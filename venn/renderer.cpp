@@ -99,8 +99,8 @@ struct Renderer::State {
     vk::UniqueSwapchainKHR chain;
     std::vector<Target> targets;
     vk::SurfaceFormatKHR format;
-    vk::PresentModeKHR mode = vk::PresentModeKHR::eFifo;
-    vk::Extent2D extent, windowSize;
+    vk::PresentModeKHR mode = vk::PresentModeKHR::eFifo, unlocked = vk::PresentModeKHR::eFifo;
+    vk::Extent2D extent{}, windowSize{};
     uint32_t serial = 0;
     bool readback, rebuild = true, gui = false;
     bool historyReady = false;
@@ -108,7 +108,7 @@ struct Renderer::State {
     View previous{};
     double probeTime = -1;
 
-    State(SDL_Window* win, bool validation, bool uncapped, bool capture)
+    State(SDL_Window* win, bool validation, bool capture)
         : window(win), gpu(win, validation), readback(capture) {
         auto formats = gpu.physical.getSurfaceFormatsKHR(*gpu.surface);
         auto found = std::ranges::find_if(formats, [](auto f) {
@@ -117,11 +117,9 @@ struct Renderer::State {
         });
         if (found == formats.end()) throw std::runtime_error("Superfície sem formato RGBA/BGRA UNORM");
         format = *found;
-        if (uncapped) {
-            const auto modes = gpu.physical.getSurfacePresentModesKHR(*gpu.surface);
-            for (auto m : {vk::PresentModeKHR::eImmediate, vk::PresentModeKHR::eMailbox}) {
-                if (std::ranges::find(modes, m) != modes.end()) { mode = m; break; }
-            }
+        const auto modes = gpu.physical.getSurfacePresentModesKHR(*gpu.surface);
+        for (auto m : {vk::PresentModeKHR::eImmediate, vk::PresentModeKHR::eMailbox}) {
+            if (std::ranges::find(modes, m) != modes.end()) { mode = unlocked = m; break; }
         }
         scene.load(gpu, format.format);
         for (auto& f : frames) {
@@ -156,6 +154,8 @@ vk::Extent2D Renderer::State::pixelSize() const {
 bool Renderer::State::resize(vk::Extent2D size) {
     auto caps = gpu.physical.getSurfaceCapabilitiesKHR(*gpu.surface);
     if (!size.width || !size.height || !caps.currentExtent.width || !caps.currentExtent.height) return false;
+    const auto oldExtent = extent;
+    const auto oldCount = targets.size();
     windowSize = size;
     extent = caps.currentExtent;
     if (extent.width == UINT32_MAX) {
@@ -180,10 +180,16 @@ bool Renderer::State::resize(vk::Extent2D size) {
                                                       .format = format.format, .subresourceRange = colorRange});
         targets.push_back({image, std::move(view), gpu.device->createSemaphoreUnique({})});
     }
-    for (auto& frame : frames) frame.resize(gpu, extent);
-    frames[0].describe(gpu, scene, frames[1].history);
-    frames[1].describe(gpu, scene, frames[0].history);
-    historyReady = false;
+    rebuild = false;
+    std::printf("Vulkan | %ux%u | %s\n", extent.width, extent.height, vk::to_string(mode).c_str());
+    // Mudar só a apresentação preserva os alvos da cena e o histórico do TAA.
+    if (extent != oldExtent) {
+        for (auto& frame : frames) frame.resize(gpu, extent);
+        frames[0].describe(gpu, scene, frames[1].history);
+        frames[1].describe(gpu, scene, frames[0].history);
+        historyReady = false;
+    }
+    if (gui && targets.size() == oldCount) return true;
     if (gui) {
         ImGui_ImplVulkan_Shutdown();
         gui = false;
@@ -205,8 +211,6 @@ bool Renderer::State::resize(vk::Extent2D size) {
     init.CheckVkResultFn = check;
     gui = ImGui_ImplVulkan_Init(&init);
     if (!gui) throw std::runtime_error("Falha ao iniciar ImGui/Vulkan");
-    rebuild = false;
-    std::printf("Vulkan | %ux%u | %s\n", extent.width, extent.height, vk::to_string(mode).c_str());
     return true;
 }
 
@@ -402,8 +406,8 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
     cmd.end();
 }
 
-Renderer::Renderer(SDL_Window* window, bool validation, bool uncapped, bool capture)
-    : state(std::make_unique<State>(window, validation, uncapped, capture)) {
+Renderer::Renderer(SDL_Window* window, bool validation, bool capture)
+    : state(std::make_unique<State>(window, validation, capture)) {
     auto& data = state->scene.header;
     initial = {data.eye, glm::normalize(data.target - data.eye)};
     metrics.adapter = state->gpu.properties.deviceName.data();
@@ -413,6 +417,23 @@ Renderer::Renderer(SDL_Window* window, bool validation, bool uncapped, bool capt
     refreshMemory();
 }
 Renderer::~Renderer() = default;
+
+bool Renderer::vsync() const { return state->mode == vk::PresentModeKHR::eFifo; }
+
+void Renderer::setVSync(bool enabled) {
+    const auto mode = enabled ? vk::PresentModeKHR::eFifo : state->unlocked;
+    if (mode == state->mode) return;
+    state->mode = mode;
+    state->rebuild = true;
+}
+
+const char* Renderer::unlockedMode() const {
+    switch (state->unlocked) {
+    case vk::PresentModeKHR::eImmediate: return "Immediate";
+    case vk::PresentModeKHR::eMailbox: return "Mailbox";
+    default: return nullptr;
+    }
+}
 
 void Renderer::refreshMemory() {
     auto& gpu = state->gpu;

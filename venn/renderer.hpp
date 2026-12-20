@@ -31,11 +31,14 @@ struct Metrics {
 
 class Renderer {
 public:
-    Renderer(SDL_Window* window, bool validation, bool uncapped, bool capture);
+    Renderer(SDL_Window* window, bool validation, bool capture);
     ~Renderer();
     View initial;
     Metrics metrics;
-    // Um quadro descartado por troca de resolução não entra nas medições.
+    bool vsync() const;
+    void setVSync(bool enabled);
+    const char* unlockedMode() const; // Nulo se a superfície exigir FIFO.
+    // Não medir quadros descartados ao recriar a swapchain.
     bool draw(const View& view, bool panel, const char* capturePath);
     void refreshMemory();
 private:

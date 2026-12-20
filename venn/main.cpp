@@ -189,7 +189,44 @@ struct Monitor {
     }
 };
 
-void panel(const Metrics& m, Camera& camera, const Monitor& stats) {
+struct FrameLimit {
+    int preset = 0, custom = 165;
+    uint64_t interval = 0;
+
+    void controls() {
+        static constexpr const char* labels[] = {
+            "Sem limite", "60 FPS", "90 FPS", "120 FPS", "144 FPS", "200 FPS", "Personalizado"
+        };
+        static constexpr int rates[] = {0, 60, 90, 120, 144, 200};
+        static_assert(IM_ARRAYSIZE(labels) == IM_ARRAYSIZE(rates) + 1);
+        ImGui::SetNextItemWidth(165);
+        bool changed = ImGui::Combo("Limite de FPS", &preset, labels, IM_ARRAYSIZE(labels));
+        const bool manual = preset == IM_ARRAYSIZE(rates);
+        if (manual) {
+            ImGui::SetNextItemWidth(165);
+            if (ImGui::InputInt("FPS (10 a 1000)", &custom, 1, 10)) {
+                custom = std::clamp(custom, 10, 1000);
+                changed = true;
+            }
+        }
+        if (changed) {
+            const int fps = manual ? custom : rates[preset];
+            interval = fps ? (SDL_NS_PER_SECOND + fps - 1) / fps : 0;
+        }
+    }
+
+    uint64_t finish(uint64_t previous) const {
+        const auto now = SDL_GetTicksNS();
+        const auto elapsed = now - previous;
+        // A apresentação já pode ter consumido parte ou todo o intervalo.
+        if (elapsed >= interval) return now;
+        SDL_DelayPrecise(interval - elapsed);
+        return SDL_GetTicksNS();
+    }
+};
+
+void panel(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor& stats) {
+    const auto& m = renderer.metrics;
     auto& view = camera.view;
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplSDL3_NewFrame();
@@ -212,6 +249,15 @@ void panel(const Metrics& m, Camera& camera, const Monitor& stats) {
     else ImGui::TextDisabled("RAM do processo  indisponível");
     ImGui::Text("Alocações VMA locais  %.1f MiB", m.allocated / 1048576.);
     if (m.driverBudget) ImGui::Text("Heap local  %.0f / %.0f MiB", m.localUsage / 1048576., m.localBudget / 1048576.);
+    ImGui::Separator();
+    bool vsync = renderer.vsync();
+    const char* unlocked = renderer.unlockedMode();
+    ImGui::BeginDisabled(!unlocked);
+    if (ImGui::Checkbox("VSync", &vsync)) renderer.setVSync(vsync);
+    ImGui::EndDisabled();
+    ImGui::SameLine(185);
+    ImGui::TextDisabled("%s", !unlocked ? "FIFO obrigatório" : vsync ? "FIFO" : unlocked);
+    limit.controls();
     ImGui::Separator();
     ImGui::SetNextItemWidth(165);
     ImGui::Combo("Período  [T]", &camera.period, periods, IM_ARRAYSIZE(periods));
@@ -286,7 +332,7 @@ struct Benchmark {
 
 void run(SDL_Window* window, const Options& opts) {
     auto load = SDL_GetTicksNS();
-    Renderer renderer(window, opts.validation, opts.benchmark, opts.capture != nullptr);
+    Renderer renderer(window, opts.validation, opts.capture != nullptr);
     Camera camera(renderer.initial, opts);
     const auto& m = renderer.metrics;
     std::printf("%s | %u triângulos | %s | %s | início Vulkan + cena %.0f ms\n", m.adapter.c_str(), m.triangles,
@@ -294,6 +340,7 @@ void run(SDL_Window* window, const Options& opts) {
     bool show = opts.panel && !opts.benchmark;
     Benchmark benchmark;
     Monitor monitor;
+    FrameLimit limit;
     if (opts.benchmark) benchmark.times.reserve(16384);
     else monitor.times.reserve(512);
     uint64_t previous = SDL_GetTicksNS();
@@ -302,6 +349,8 @@ void run(SDL_Window* window, const Options& opts) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             if (show) ImGui_ImplSDL3_ProcessEvent(&event);
+            if (show && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode != SDL_SCANCODE_F1 &&
+                ImGui::GetIO().WantCaptureKeyboard) continue;
             if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED ||
                 (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE)) {
                 if (opts.capture || opts.benchmark) throw std::runtime_error("Execução interrompida");
@@ -317,15 +366,18 @@ void run(SDL_Window* window, const Options& opts) {
         }
         if (!opts.benchmark && !opts.capture && (!show || !ImGui::GetIO().WantCaptureKeyboard))
             camera.move(float(dtMs * .001));
-        if (show) panel(m, camera, monitor);
+        if (show) panel(renderer, limit, camera, monitor);
         camera.advance(opts.capture ? 0. : std::min(.1,dtMs * .001));
         const char* capture = monitor.fps > 0 ? opts.capture : nullptr;
-        if (!renderer.draw(camera.view, show, capture)) continue;
+        if (!renderer.draw(camera.view, show, capture)) {
+            dtMs = 0;
+            continue;
+        }
         if (capture) {
             std::printf("Captura: %s | CPU envio %.2f ms | GPU %.2f ms\n", capture, m.cpuMs, m.gpuMs);
             return;
         }
-        const auto now = SDL_GetTicksNS();
+        const auto now = limit.finish(previous);
         dtMs = (now - previous) * 1e-6;
         previous = now;
         if (opts.benchmark) {
@@ -354,7 +406,7 @@ int main(int argc, char** argv) {
         ImGui::GetIO().Fonts->AddFontDefault(&font);
         auto& style = ImGui::GetStyle();
         style.WindowPadding = {16,12};
-        style.ItemSpacing = {8,8};
+        style.ItemSpacing = {8,5};
         auto& colors = style.Colors;
         colors[ImGuiCol_WindowBg] = {.03f,.06f,.09f,1};
         colors[ImGuiCol_TitleBg] = colors[ImGuiCol_TitleBgActive] = {.13f,.18f,.2f,1};
