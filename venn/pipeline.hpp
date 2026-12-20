@@ -3,7 +3,7 @@
 #include "scene.hpp"
 
 namespace venn {
-inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Format output) const {
+inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Format output) const {
     auto shader = [&](const char* path) {
         std::ifstream file(base / path, std::ios::binary | std::ios::ate);
         const std::streamoff bytes = file.tellg();
@@ -13,10 +13,12 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Format output) c
         if (!file.read(reinterpret_cast<char*>(code.get()), bytes)) throw std::runtime_error(path);
         return gpu.device->createShaderModuleUnique({.codeSize = size_t(bytes), .pCode = code.get()});
     };
-    bool color = output != Format::eUndefined;
-    auto vs = shader(color ? "room.vert.spv" : "shadow.vert.spv");
+    const bool surface = pass == Pass::Surfaces, shadow = pass == Pass::Shadows;
+    const bool geometryPass = shadow || surface;
+    auto vs = shader(shadow ? "shadow.vert.spv" : surface ? "room.vert.spv" : "screen.vert.spv");
     vk::UniqueShaderModule fs;
-    if (color) fs = shader("room.frag.spv");
+    if (!shadow) fs = shader(surface ? "room.frag.spv" :
+                             pass == Pass::Lighting ? "lighting.frag.spv" : "resolve.frag.spv");
     vk::PipelineShaderStageCreateInfo shaders[] = {
         {.stage = vk::ShaderStageFlagBits::eVertex, .module = *vs, .pName = "main"},
         {.stage = vk::ShaderStageFlagBits::eFragment, .module = fs.get(), .pName = "main"}};
@@ -26,25 +28,32 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Format output) c
         {1, 0, Format::eR32G32B32Sfloat, offsetof(Vertex, normal)},
         {2, 0, Format::eR32G32Sfloat, offsetof(Vertex, uv)},
         {3, 0, Format::eR32G32Sfloat, offsetof(Vertex, material)}};
-    vk::PipelineVertexInputStateCreateInfo vertex{.vertexBindingDescriptionCount = 1,
-        .pVertexBindingDescriptions = &binding, .vertexAttributeDescriptionCount = color ? 4u : 1u,
+    vk::PipelineVertexInputStateCreateInfo vertex{.vertexBindingDescriptionCount = geometryPass ? 1u : 0u,
+        .pVertexBindingDescriptions = &binding, .vertexAttributeDescriptionCount = surface ? 4u : shadow ? 1u : 0u,
         .pVertexAttributeDescriptions = attributes};
     vk::PipelineInputAssemblyStateCreateInfo assembly{.topology = vk::PrimitiveTopology::eTriangleList};
     vk::PipelineViewportStateCreateInfo window{.viewportCount = 1, .scissorCount = 1};
     vk::PipelineRasterizationStateCreateInfo raster{.polygonMode = vk::PolygonMode::eFill,
-        .cullMode = vk::CullModeFlagBits::eNone, .depthBiasEnable = !color,
+        .cullMode = vk::CullModeFlagBits::eNone, .depthBiasEnable = shadow,
         .depthBiasConstantFactor = 1.5f, .depthBiasSlopeFactor = 1.5f, .lineWidth = 1};
     vk::PipelineMultisampleStateCreateInfo samples{.rasterizationSamples = vk::SampleCountFlagBits::e1};
-    vk::PipelineDepthStencilStateCreateInfo depth{.depthTestEnable = true, .depthWriteEnable = true,
+    vk::PipelineDepthStencilStateCreateInfo depth{.depthTestEnable = geometryPass, .depthWriteEnable = geometryPass,
                                                    .depthCompareOp = vk::CompareOp::eLess};
     using C = vk::ColorComponentFlagBits;
     vk::PipelineColorBlendAttachmentState rgba{.colorWriteMask = C::eR | C::eG | C::eB | C::eA};
-    vk::PipelineColorBlendStateCreateInfo blend{.attachmentCount = color ? 1u : 0u, .pAttachments = &rgba};
+    vk::PipelineColorBlendAttachmentState attachments[] = {rgba, rgba, rgba};
+    Format formats[] = {hdrFormat, materialFormat, materialFormat};
+    if (pass == Pass::Resolve) {
+        formats[0] = output;
+        formats[1] = historyFormat;
+    }
+    uint32_t count = shadow ? 0u : surface ? 3u : pass == Pass::Resolve ? 2u : 1u;
+    vk::PipelineColorBlendStateCreateInfo blend{.attachmentCount = count, .pAttachments = attachments};
     vk::DynamicState states[] = {vk::DynamicState::eViewport, vk::DynamicState::eScissor};
     vk::PipelineDynamicStateCreateInfo dynamic{.dynamicStateCount = 2, .pDynamicStates = states};
-    vk::PipelineRenderingCreateInfo target{.colorAttachmentCount = color ? 1u : 0u,
-        .pColorAttachmentFormats = &output, .depthAttachmentFormat = depthFormat};
-    vk::GraphicsPipelineCreateInfo info{.pNext = &target, .stageCount = color ? 2u : 1u, .pStages = shaders,
+    vk::PipelineRenderingCreateInfo target{.colorAttachmentCount = count,
+        .pColorAttachmentFormats = formats, .depthAttachmentFormat = geometryPass ? depthFormat : Format::eUndefined};
+    vk::GraphicsPipelineCreateInfo info{.pNext = &target, .stageCount = shadow ? 1u : 2u, .pStages = shaders,
         .pVertexInputState = &vertex, .pInputAssemblyState = &assembly, .pViewportState = &window,
         .pRasterizationState = &raster, .pMultisampleState = &samples, .pDepthStencilState = &depth,
         .pColorBlendState = &blend, .pDynamicState = &dynamic, .layout = *layout};

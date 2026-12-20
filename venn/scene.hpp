@@ -2,6 +2,8 @@
 
 #include "gpu.hpp"
 #include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+#include <array>
 #include <bit>
 #include <filesystem>
 #include <fstream>
@@ -19,12 +21,20 @@ struct Vertex {
     glm::vec3 position, normal;
     glm::vec2 uv, material;
 };
-struct Push {
-    glm::mat4 viewProjection;
+// Disposição std140 de light.glsl; cada quadro em voo possui sua cópia.
+struct Uniforms {
+    glm::mat4 viewProjection, inverseVP, previousVP, sunVP, flashVP;
     glm::vec4 eyeExposure, lamp, sun, beam;
+    glm::vec4 effects, screen, projection;
 };
 static_assert(std::endian::native == std::endian::little);
-static_assert(sizeof(Header) == 72 && sizeof(Vertex) == 40 && sizeof(Push) == 128);
+static_assert(sizeof(Header) == 72 && sizeof(Vertex) == 40 && sizeof(Uniforms) == 432);
+enum class Pass { Shadows, Surfaces, Lighting, Resolve };
+constexpr auto hdrFormat = Format::eB10G11R11UfloatPack32;
+constexpr auto materialFormat = Format::eR8G8B8A8Unorm;
+constexpr auto historyFormat = Format::eR16G16B16A16Sfloat;
+constexpr uint32_t textureCount = 11;
+constexpr vk::Extent2D lampSize{768, 768}, beamSize{1536, 1536};
 constexpr vk::Extent2D shadowSize{2048, 2048};
 constexpr auto stages = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
 constexpr auto depthStages = Stage::eEarlyFragmentTests | Stage::eLateFragmentTests;
@@ -65,24 +75,52 @@ inline void uploadTexture(vk::CommandBuffer cmd, const Image& image, vk::Buffer 
 struct Scene {
     Header header{};
     Buffer geometry;
-    Image albedo, normals, shadow;
-    vk::UniqueSampler surfaceSampler, depthSampler;
+    Image albedo, normals, shadow, lampShadow;
+    std::array<vk::UniqueImageView, 6> lampFaces;
+    glm::mat4 sunVP, lampProjection;
+    float cachedBulb = 0;
+    vk::UniqueSampler surfaceSampler, depthSampler, pointSampler, linearSampler;
     vk::UniqueDescriptorSetLayout sets;
     vk::UniqueDescriptorPool descriptors;
-    vk::DescriptorSet material;
     vk::UniquePipelineLayout layout;
-    vk::UniquePipeline pipeline;
+    vk::UniquePipeline shadows, surfaces, lighting, resolve;
     fs::path base;
 
-    void bind(vk::CommandBuffer cmd, vk::Pipeline pass, const Push& push) const {
-        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pass);
+    void bindGeometry(vk::CommandBuffer cmd) const {
         cmd.bindVertexBuffers(0, vk::Buffer(geometry.handle), vk::DeviceSize(0));
         cmd.bindIndexBuffer(geometry.handle, header.vertices * sizeof(Vertex), vk::IndexType::eUint32);
-        cmd.pushConstants(*layout, stages, 0, sizeof(push), &push);
+    }
+
+    void cast(vk::CommandBuffer cmd, vk::ImageView face, vk::Extent2D size, const glm::mat4& vp) const {
+        vk::RenderingAttachmentInfo depth{.imageView = face, .imageLayout = Layout::eDepthStencilAttachmentOptimal,
+            .loadOp = vk::AttachmentLoadOp::eClear, .storeOp = vk::AttachmentStoreOp::eStore,
+            .clearValue = vk::ClearDepthStencilValue{1.f, 0}};
+        cmd.beginRendering({.renderArea = {{0,0}, size}, .layerCount = 1, .pDepthAttachment = &depth});
+        viewport(cmd, size);
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *shadows);
+        bindGeometry(cmd);
+        cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
+        cmd.drawIndexed(header.indices, 1, 0, 0, 0);
+        cmd.endRendering();
+    }
+
+    // O cubo é compartilhado: esperar leituras do quadro anterior antes de mover a lâmpada.
+    void castLamp(vk::CommandBuffer cmd, float offset) {
+        constexpr glm::vec3 directions[] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+        constexpr glm::vec3 up[] = {{0,-1,0},{0,-1,0},{0,0,1},{0,0,-1},{0,-1,0},{0,-1,0}};
+        cachedBulb = offset;
+        auto center = header.lamp + glm::vec3(0,offset,0);
+        transition(cmd, lampShadow.handle, lampShadow.range, Layout::eUndefined, Layout::eDepthStencilAttachmentOptimal,
+                   Stage::eFragmentShader, Access::eShaderSampledRead, depthStages, Access::eDepthStencilAttachmentWrite);
+        for (size_t i = 0; i < lampFaces.size(); ++i)
+            cast(cmd, *lampFaces[i], lampSize, lampProjection * glm::lookAt(center, center + directions[i], up[i]));
+        transition(cmd, lampShadow.handle, lampShadow.range, Layout::eDepthStencilAttachmentOptimal,
+                   Layout::eShaderReadOnlyOptimal, depthStages, Access::eDepthStencilAttachmentWrite,
+                   Stage::eFragmentShader, Access::eShaderSampledRead);
     }
 
     void load(const GPU& gpu, Format output);
-    vk::UniquePipeline createPipeline(const GPU& gpu, Format output) const;
+    vk::UniquePipeline createPipeline(const GPU& gpu, Pass pass, Format output = Format::eUndefined) const;
 };
 
 inline void Scene::load(const GPU& gpu, Format output) {
@@ -113,6 +151,15 @@ inline void Scene::load(const GPU& gpu, Format output) {
     albedo.create(gpu, tile, Format::eR8G8B8A8Srgb, usage, levels, header.layers);
     normals.create(gpu, tile, Format::eR8G8B8A8Unorm, usage, levels, header.layers);
     shadow.create(gpu, shadowSize, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled);
+    lampShadow.create(gpu, lampSize, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled, 1, 6, true);
+    for (uint32_t i = 0; i < lampFaces.size(); ++i)
+        lampFaces[i] = gpu.device->createImageViewUnique({.image = lampShadow.handle,
+            .viewType = vk::ImageViewType::e2D, .format = depthFormat, .subresourceRange = {Aspect::eDepth,0,1,i,1}});
+    // A cúpula de tecido (raio 37,4 cm) transmite luz; não é um oclusor opaco.
+    lampProjection = glm::perspective(glm::radians(90.f), 1.f, .42f, 12.f);
+    header.sun = glm::normalize(header.sun);
+    sunVP = glm::ortho(-5.f,5.f,-5.f,5.f,0.f,16.f) *
+            glm::lookAt(header.sun * 8.f, glm::vec3(0), glm::vec3(0,1,0));
     surfaceSampler = gpu.device->createSamplerUnique({.magFilter = vk::Filter::eLinear, .minFilter = vk::Filter::eLinear,
         .mipmapMode = vk::SamplerMipmapMode::eLinear, .anisotropyEnable = gpu.anisotropy,
         .maxAnisotropy = std::min(8.f, gpu.properties.limits.maxSamplerAnisotropy), .maxLod = float(levels)});
@@ -120,24 +167,26 @@ inline void Scene::load(const GPU& gpu, Format output) {
     depthSampler = gpu.device->createSamplerUnique({.magFilter = vk::Filter::eLinear, .minFilter = vk::Filter::eLinear,
         .addressModeU = clamp, .addressModeV = clamp, .addressModeW = clamp,
         .compareEnable = true, .compareOp = vk::CompareOp::eLessOrEqual, .borderColor = vk::BorderColor::eFloatOpaqueWhite});
+    constexpr auto edge = vk::SamplerAddressMode::eClampToEdge;
+    pointSampler = gpu.device->createSamplerUnique({.addressModeU = edge, .addressModeV = edge});
+    linearSampler = gpu.device->createSamplerUnique({.magFilter = vk::Filter::eLinear, .minFilter = vk::Filter::eLinear,
+        .addressModeU = edge, .addressModeV = edge});
     constexpr auto type = vk::DescriptorType::eCombinedImageSampler;
-    vk::DescriptorSetLayoutBinding bindings[3];
-    for (uint32_t i = 0; i < 3; ++i)
+    constexpr auto uniform = vk::DescriptorType::eUniformBuffer;
+    vk::DescriptorSetLayoutBinding bindings[textureCount + 1];
+    for (uint32_t i = 0; i < textureCount; ++i)
         bindings[i] = vk::DescriptorSetLayoutBinding{i, type, 1, vk::ShaderStageFlagBits::eFragment};
-    sets = gpu.device->createDescriptorSetLayoutUnique({.bindingCount = 3, .pBindings = bindings});
-    vk::DescriptorPoolSize size{type, 3};
-    descriptors = gpu.device->createDescriptorPoolUnique({.maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &size});
-    material = gpu.device->allocateDescriptorSets({.descriptorPool = *descriptors, .descriptorSetCount = 1,
-                                                   .pSetLayouts = &*sets}).front();
-    vk::DescriptorImageInfo images[] = {{*surfaceSampler, *albedo.view, Layout::eShaderReadOnlyOptimal},
-        {*surfaceSampler, *normals.view, Layout::eShaderReadOnlyOptimal}, {*depthSampler, *shadow.view, Layout::eShaderReadOnlyOptimal}};
-    vk::WriteDescriptorSet write{.dstSet = material, .descriptorCount = 3, .descriptorType = type, .pImageInfo = images};
-    gpu.device->updateDescriptorSets(write, {});
-    vk::PushConstantRange constants{stages, 0, sizeof(Push)};
+    bindings[textureCount] = {textureCount, uniform, 1, stages};
+    sets = gpu.device->createDescriptorSetLayoutUnique({.bindingCount = textureCount + 1, .pBindings = bindings});
+    vk::DescriptorPoolSize sizes[] = {{type, 2 * textureCount}, {uniform, 2}};
+    descriptors = gpu.device->createDescriptorPoolUnique({.maxSets = 2, .poolSizeCount = 2, .pPoolSizes = sizes});
+    vk::PushConstantRange constants{vk::ShaderStageFlagBits::eVertex, 0, sizeof(glm::mat4)};
     layout = gpu.device->createPipelineLayoutUnique({.setLayoutCount = 1, .pSetLayouts = &*sets,
         .pushConstantRangeCount = 1, .pPushConstantRanges = &constants});
-    pipeline = createPipeline(gpu, output);
-    auto sunPass = createPipeline(gpu, Format::eUndefined);
+    shadows = createPipeline(gpu, Pass::Shadows);
+    surfaces = createPipeline(gpu, Pass::Surfaces);
+    lighting = createPipeline(gpu, Pass::Lighting);
+    resolve = createPipeline(gpu, Pass::Resolve, output);
 
     auto cmd = gpu.allocate();
     cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
@@ -150,16 +199,10 @@ inline void Scene::load(const GPU& gpu, Format output) {
     // A sala e o sol são fixos: gerar a sombra só ao carregar, nunca por quadro.
     transition(cmd, shadow.handle, shadow.range, Layout::eUndefined, Layout::eDepthStencilAttachmentOptimal,
                Stage::eNone, {}, depthStages, Access::eDepthStencilAttachmentWrite);
-    vk::RenderingAttachmentInfo depth{.imageView = *shadow.view, .imageLayout = Layout::eDepthStencilAttachmentOptimal,
-        .loadOp = vk::AttachmentLoadOp::eClear, .storeOp = vk::AttachmentStoreOp::eStore,
-        .clearValue = vk::ClearDepthStencilValue{1.f, 0}};
-    cmd.beginRendering({.renderArea = {{0,0}, shadowSize}, .layerCount = 1, .pDepthAttachment = &depth});
-    viewport(cmd, shadowSize);
-    bind(cmd, *sunPass, Push{.sun = glm::vec4(glm::normalize(header.sun), 1)});
-    cmd.drawIndexed(header.indices, 1, 0, 0, 0);
-    cmd.endRendering();
+    cast(cmd, *shadow.view, shadowSize, sunVP);
     transition(cmd, shadow.handle, shadow.range, Layout::eDepthStencilAttachmentOptimal, Layout::eShaderReadOnlyOptimal,
                depthStages, Access::eDepthStencilAttachmentWrite, Stage::eFragmentShader, Access::eShaderSampledRead);
+    castLamp(cmd, 0);
     cmd.end();
     gpu.queue.submit(vk::SubmitInfo{.commandBufferCount = 1, .pCommandBuffers = &cmd});
     gpu.queue.waitIdle();

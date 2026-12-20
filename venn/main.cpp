@@ -114,7 +114,8 @@ void panel(const Metrics& m, View& view, const Monitor& stats) {
     ImGui::NewFrame();
     ImGui::SetNextWindowPos({18, 18}, ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowBgAlpha(.91f);
-    ImGui::Begin("VIGÍLIA  /  ENGINE 0.1", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse);
+    ImGui::SetNextWindowSizeConstraints({0,0}, {FLT_MAX, ImGui::GetIO().DisplaySize.y - 36.f});
+    ImGui::Begin("VIGÍLIA  /  ENGINE 0.2", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse);
     ImGui::TextColored({.94f,.75f,.48f,1}, "CASA DOS VENN    /    Sala");
     ImGui::Text("%s", m.adapter.c_str());
     ImGui::Text("%u x %u    %u triângulos", m.width, m.height, m.triangles);
@@ -123,17 +124,32 @@ void panel(const Metrics& m, View& view, const Monitor& stats) {
         ImGui::Text("%.1f FPS   %.2f ms   1%% low %.1f FPS", stats.fps, 1000./stats.fps, stats.low);
     else ImGui::TextUnformatted("Aquecendo...");
     ImGui::Text("Envio CPU  %.2f ms     GPU  %.2f ms", m.cpuMs, m.gpuMs);
+    ImGui::TextDisabled("Sombras %.2f ms    Materiais %.2f ms", m.shadowsMs, m.surfacesMs);
+    ImGui::TextDisabled("Luz     %.2f ms    Saída     %.2f ms", m.lightingMs, m.resolveMs);
     if (stats.rss > 0.) ImGui::Text("RAM do processo  %.1f MiB", stats.rss);
     else ImGui::TextDisabled("RAM do processo  indisponível");
     ImGui::Text("Alocações VMA locais  %.1f MiB", m.allocated / 1048576.);
     if (m.driverBudget) ImGui::Text("Heap local  %.0f / %.0f MiB", m.localUsage / 1048576., m.localBudget / 1048576.);
     ImGui::Separator();
-    ImGui::Checkbox("Sombras direcionais", &view.shadows);
     ImGui::Checkbox("Abajur  [L]", &view.lamp);
-    ImGui::SameLine();
+    ImGui::SameLine(195);
     ImGui::Checkbox("Lanterna  [F]", &view.flashlight);
-    ImGui::SetNextItemWidth(145);
+    ImGui::BeginDisabled(!view.lamp);
+    ImGui::SetNextItemWidth(165);
+    ImGui::SliderFloat("Altura da lâmpada", &view.bulbOffset, -.10f, .14f, "%+.2f m", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::EndDisabled();
+    ImGui::SetNextItemWidth(165);
     ImGui::SliderFloat("Exposição", &view.exposure, .15f, 3.f, "%.2f");
+    ImGui::Separator();
+    ImGui::Checkbox("Sombras", &view.shadows);
+    ImGui::SameLine(195);
+    ImGui::Checkbox("Luz indireta", &view.indirect);
+    ImGui::Checkbox("Reflexos", &view.reflections);
+    ImGui::SameLine(195);
+    ImGui::Checkbox("Oclusão", &view.ao);
+    ImGui::Checkbox("Atmosfera", &view.atmosphere);
+    ImGui::SameLine(195);
+    ImGui::Checkbox("TAA", &view.temporal);
     ImGui::Separator();
     ImGui::TextDisabled("WASD mover   Q/E altura   Shift rápido");
     ImGui::TextDisabled("Botão direito + mouse para olhar");
@@ -146,28 +162,34 @@ struct Benchmark {
     std::vector<double> times;
     uint32_t warmup = 120;
     double elapsed = 0, cpu = 0, gpu = 0;
+    double shadows = 0, surfaces = 0, lighting = 0, resolve = 0;
     bool sample(double ms, const Metrics& m, bool& flashlight) {
         if (m.width != 1920 || m.height != 1080) throw std::runtime_error("Benchmark requer 1920x1080 reais");
         if (warmup) { --warmup; return false; }
         times.push_back(ms);
         cpu += m.cpuMs;
         gpu += m.gpuMs;
+        shadows += m.shadowsMs;
+        surfaces += m.surfacesMs;
+        lighting += m.lightingMs;
+        resolve += m.resolveMs;
         elapsed += ms;
         if (elapsed < 10000.) return false;
         std::ranges::sort(times);
         const size_t n = times.size();
         std::printf("Sala 1920x1080 | lanterna %s | %zu quadros em %.3f s | %.1f FPS | 1%% low %.1f FPS | "
                     "p50 %.2f ms | p95 %.2f ms | p99 %.2f ms | máximo %.2f ms | CPU envio médio %.2f ms | "
-                    "GPU média %.2f ms | VMA local %.1f MiB",
+                    "GPU média %.2f ms (sombras %.3f, materiais %.3f, luz %.3f, saída %.3f) | VMA local %.1f MiB",
                     flashlight ? "on" : "off", n, elapsed / 1000., n * 1000. / elapsed, onePercentLow(times),
                     times[(n-1)/2], times[(95*n-1)/100], times[(99*n-1)/100], times.back(),
-                    cpu/n, gpu/n, m.allocated / 1048576.);
+                    cpu/n, gpu/n, shadows/n, surfaces/n, lighting/n, resolve/n, m.allocated / 1048576.);
         if (auto rss = residentMiB(); rss > 0) std::printf(" | RAM RSS %.1f MiB", rss);
         std::putchar('\n');
         if (flashlight) return true;
         flashlight = true;
         warmup = 120;
         elapsed = cpu = gpu = 0;
+        shadows = surfaces = lighting = resolve = 0;
         times.clear();
         return false;
     }
@@ -230,7 +252,7 @@ int main(int argc, char** argv) {
         const auto opts = venn::parse(argc, argv);
         if (!SDL_Init(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
         bool fixed = opts.capture || opts.benchmark;
-        window = SDL_CreateWindow("VIGÍLIA Engine 0.1 | Casa dos Venn", fixed ? 1920 : 1280, fixed ? 1080 : 720,
+        window = SDL_CreateWindow("VIGÍLIA Engine 0.2 | Casa dos Venn", fixed ? 1920 : 1280, fixed ? 1080 : 720,
                                   SDL_WINDOW_VULKAN | (fixed ? SDL_WINDOW_BORDERLESS : SDL_WINDOW_RESIZABLE));
         if (!window) throw std::runtime_error(SDL_GetError());
         IMGUI_CHECKVERSION();

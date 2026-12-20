@@ -12,12 +12,15 @@ struct View {
     glm::vec3 eye, forward;
     float exposure = 1.0f;
     bool lamp = true, flashlight = false, shadows = true;
+    bool indirect = true, ao = true, reflections = true, temporal = true, atmosphere = true;
+    float bulbOffset = 0;
 };
 
 struct Metrics {
     std::string adapter;
     uint32_t width{}, height{}, triangles{};
     double cpuMs{}, gpuMs{};
+    double shadowsMs{}, surfacesMs{}, lightingMs{}, resolveMs{};
     uint64_t allocated{}, localUsage{}, localBudget{};
     bool driverBudget{};
 };

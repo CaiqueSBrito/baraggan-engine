@@ -1,6 +1,6 @@
 #include "renderer.hpp"
 #include "pipeline.hpp"
-#include <glm/gtc/matrix_transform.hpp>
+#include <cstring>
 #include <imgui.h>
 #include <backends/imgui_impl_vulkan.h>
 #include <array>
@@ -9,13 +9,69 @@
 namespace venn {
 namespace {
 constexpr vk::ImageSubresourceRange colorRange{Aspect::eColor, 0, 1, 0, 1};
+constexpr auto render = Stage::eColorAttachmentOutput;
+constexpr auto write = Access::eColorAttachmentWrite;
+constexpr auto sampled = Layout::eShaderReadOnlyOptimal;
+constexpr uint32_t stamps = 5;
+
+void readable(vk::CommandBuffer cmd, const Image& image) {
+    const bool depth = image.range.aspectMask == Aspect::eDepth;
+    transition(cmd, image.handle, image.range,
+               depth ? Layout::eDepthStencilAttachmentOptimal : Layout::eColorAttachmentOptimal,
+               sampled, depth ? depthStages : render, depth ? Access::eDepthStencilAttachmentWrite : write,
+               Stage::eFragmentShader, Access::eShaderSampledRead);
+}
+
+vk::RenderingAttachmentInfo colorTarget(vk::CommandBuffer cmd, const Image& image, bool clear = false) {
+    transition(cmd, image.handle, image.range, Layout::eUndefined, Layout::eColorAttachmentOptimal,
+               Stage::eFragmentShader, Access::eShaderSampledRead, render, write);
+    return {.imageView = *image.view, .imageLayout = Layout::eColorAttachmentOptimal,
+            .loadOp = clear ? vk::AttachmentLoadOp::eClear : vk::AttachmentLoadOp::eDontCare,
+            .storeOp = vk::AttachmentStoreOp::eStore};
+}
+
 struct Frame {
     vk::CommandBuffer cmd;
     vk::UniqueSemaphore acquired;
     vk::UniqueFence submitted;
     vk::UniqueQueryPool timestamps;
-    Image depth;
-    bool used = false;
+    Buffer uniforms;
+    vk::DescriptorSet set;
+    Image beam, depth, radiance, surfaces, pigments, lit, history;
+    bool used = false, beamReady = false;
+
+    void resize(const GPU& gpu, vk::Extent2D extent) {
+        constexpr auto usage = Usage::eColorAttachment | Usage::eSampled;
+        depth.create(gpu, extent, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled);
+        radiance.create(gpu, extent, hdrFormat, usage);
+        surfaces.create(gpu, extent, materialFormat, usage);
+        pigments.create(gpu, extent, materialFormat, usage);
+        lit.create(gpu, extent, hdrFormat, usage);
+        history.create(gpu, extent, historyFormat, usage);
+    }
+
+    void describe(const GPU& gpu, const Scene& scene, const Image& previous) const {
+        const vk::DescriptorImageInfo images[] = {
+            {*scene.surfaceSampler, *scene.albedo.view, sampled},
+            {*scene.surfaceSampler, *scene.normals.view, sampled},
+            {*scene.depthSampler, *scene.shadow.view, sampled},
+            {*scene.depthSampler, *scene.lampShadow.view, sampled},
+            {*scene.depthSampler, *beam.view, sampled},
+            {*scene.linearSampler, *radiance.view, sampled},
+            {*scene.pointSampler, *surfaces.view, sampled},
+            {*scene.pointSampler, *pigments.view, sampled},
+            {*scene.pointSampler, *depth.view, sampled},
+            {*scene.pointSampler, *lit.view, sampled},
+            {*scene.linearSampler, *previous.view, sampled}};
+        static_assert(std::size(images) == textureCount);
+        vk::DescriptorBufferInfo buffer{uniforms.handle, 0, sizeof(Uniforms)};
+        vk::WriteDescriptorSet writes[] = {
+            {.dstSet = set, .descriptorCount = textureCount,
+             .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = images},
+            {.dstSet = set, .dstBinding = textureCount, .descriptorCount = 1,
+             .descriptorType = vk::DescriptorType::eUniformBuffer, .pBufferInfo = &buffer}};
+        gpu.device->updateDescriptorSets(writes, {});
+    }
 };
 struct Target {
     vk::Image image;
@@ -34,9 +90,11 @@ struct Renderer::State {
     std::vector<Target> targets;
     vk::SurfaceFormatKHR format;
     vk::PresentModeKHR mode = vk::PresentModeKHR::eFifo;
-    vk::Extent2D extent;
+    vk::Extent2D extent, windowSize;
     uint32_t serial = 0;
     bool readback, rebuild = true, gui = false;
+    bool historyReady = false;
+    View previous{};
 
     State(SDL_Window* win, bool validation, bool uncapped, bool capture)
         : window(win), gpu(win, validation), readback(capture) {
@@ -53,32 +111,44 @@ struct Renderer::State {
                 if (std::ranges::find(modes, m) != modes.end()) { mode = m; break; }
             }
         }
+        scene.load(gpu, format.format);
         for (auto& f : frames) {
             f.cmd = gpu.allocate();
             f.acquired = gpu.device->createSemaphoreUnique({});
             f.submitted = gpu.device->createFenceUnique({});
-            f.timestamps = gpu.device->createQueryPoolUnique({.queryType = vk::QueryType::eTimestamp, .queryCount = 2});
+            f.timestamps = gpu.device->createQueryPoolUnique({.queryType = vk::QueryType::eTimestamp, .queryCount = stamps});
+            f.uniforms.create(gpu, sizeof(Uniforms), vk::BufferUsageFlagBits::eUniformBuffer,
+                VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+            f.set = gpu.device->allocateDescriptorSets({.descriptorPool = *scene.descriptors,
+                .descriptorSetCount = 1, .pSetLayouts = &*scene.sets}).front();
+            f.beam.create(gpu, beamSize, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled);
         }
-        scene.load(gpu, format.format);
-        resize();
+        resize(pixelSize());
     }
     ~State() {
         vkDeviceWaitIdle(*gpu.device);
         if (gui) ImGui_ImplVulkan_Shutdown();
     }
-    bool resize();
+    vk::Extent2D pixelSize() const;
+    bool resize(vk::Extent2D size);
+    Uniforms camera(const View& view) const;
     void encode(Frame& frame, const Target& target, const View& view, bool panel, Buffer* capture);
 };
 
-bool Renderer::State::resize() {
+vk::Extent2D Renderer::State::pixelSize() const {
     int w, h;
     if (!SDL_GetWindowSizeInPixels(window, &w, &h)) throw std::runtime_error(SDL_GetError());
+    return {uint32_t(w), uint32_t(h)};
+}
+
+bool Renderer::State::resize(vk::Extent2D size) {
     auto caps = gpu.physical.getSurfaceCapabilitiesKHR(*gpu.surface);
-    if (w <= 0 || h <= 0 || !caps.currentExtent.width || !caps.currentExtent.height) return false;
+    if (!size.width || !size.height || !caps.currentExtent.width || !caps.currentExtent.height) return false;
+    windowSize = size;
     extent = caps.currentExtent;
     if (extent.width == UINT32_MAX) {
-        extent.width = std::clamp(uint32_t(w), caps.minImageExtent.width, caps.maxImageExtent.width);
-        extent.height = std::clamp(uint32_t(h), caps.minImageExtent.height, caps.maxImageExtent.height);
+        extent.width = std::clamp(size.width, caps.minImageExtent.width, caps.maxImageExtent.width);
+        extent.height = std::clamp(size.height, caps.minImageExtent.height, caps.maxImageExtent.height);
     }
     gpu.device->waitIdle();
     auto count = std::max(caps.minImageCount, 3u);
@@ -98,7 +168,10 @@ bool Renderer::State::resize() {
                                                       .format = format.format, .subresourceRange = colorRange});
         targets.push_back({image, std::move(view), gpu.device->createSemaphoreUnique({})});
     }
-    for (auto& frame : frames) frame.depth.create(gpu, extent, depthFormat, Usage::eDepthStencilAttachment);
+    for (auto& frame : frames) frame.resize(gpu, extent);
+    frames[0].describe(gpu, scene, frames[1].history);
+    frames[1].describe(gpu, scene, frames[0].history);
+    historyReady = false;
     if (gui) {
         ImGui_ImplVulkan_Shutdown();
         gui = false;
@@ -125,48 +198,131 @@ bool Renderer::State::resize() {
     return true;
 }
 
+Uniforms Renderer::State::camera(const View& view) const {
+    constexpr glm::vec3 up(0,1,0);
+    // Halton (2,3) centrado no pixel.
+    constexpr glm::vec2 jitter[] = {
+        {0,-1.f/6}, {-.25f,1.f/6}, {.25f,-7.f/18}, {-.375f,-1.f/18},
+        {.125f,5.f/18}, {-.125f,-5.f/18}, {.375f,1.f/18}, {-.4375f,7.f/18}};
+    uint32_t phase = view.temporal ? serial % std::size(jitter) : 0;
+    auto projection = glm::perspective(glm::radians(scene.header.fov), float(extent.width)/extent.height, .025f, 80.f);
+    projection[1][1] *= -1;
+    if (view.temporal) {
+        projection[2][0] += 2.f * jitter[phase].x / extent.width;
+        projection[2][1] += 2.f * jitter[phase].y / extent.height;
+    }
+    auto vp = projection * glm::lookAt(view.eye, view.eye + view.forward, up);
+    bool reuse = historyReady && view.temporal && previous.temporal && view.lamp == previous.lamp &&
+        view.flashlight == previous.flashlight && view.shadows == previous.shadows &&
+        view.bulbOffset == previous.bulbOffset && view.indirect == previous.indirect && view.ao == previous.ao &&
+        view.reflections == previous.reflections && view.atmosphere == previous.atmosphere &&
+        glm::distance(view.eye, previous.eye) < .45f && glm::dot(view.forward,previous.forward) > .95f;
+    // O histórico acumula no centro do pixel. Usar a mesma fase nas duas
+    // projeções remove o deslocamento subpixel do movimento da câmera.
+    bool still = reuse && view.eye == previous.eye && view.forward == previous.forward;
+    auto previousVP = reuse && !still
+        ? projection * glm::lookAt(previous.eye, previous.eye + previous.forward, up) : glm::mat4(1.f);
+    // Fonte à direita e abaixo dos olhos: a silhueta projetada não coincide com a do observador.
+    glm::vec3 beam = view.eye + .26f * glm::normalize(glm::cross(view.forward,up)) - .18f * up;
+    glm::mat4 flashVP(1.f);
+    if (view.flashlight) {
+        flashVP = glm::perspective(glm::radians(61.f), 1.f, .04f, 15.f) *
+                  glm::lookAt(beam, view.eye + 3.f * view.forward, up);
+    }
+    return {vp, glm::inverse(vp), previousVP, scene.sunVP, flashVP,
+        {view.eye, view.exposure}, {scene.header.lamp + view.bulbOffset * up, float(view.lamp)},
+        {scene.header.sun, float(view.shadows)}, {beam, float(view.flashlight)},
+        {view.indirect, view.ao, view.reflections, view.atmosphere},
+        {extent.width, extent.height, phase, still ? 2.f : float(reuse)},
+        {-projection[2][2], projection[3][2], -scene.lampProjection[2][2], scene.lampProjection[3][2]}};
+}
+
 void Renderer::State::encode(Frame& frame, const Target& target, const View& view, bool panel, Buffer* capture) {
     auto cmd = frame.cmd;
+    auto data = camera(view);
+    std::memcpy(frame.uniforms.mapped, &data, sizeof(data));
+    check(vmaFlushAllocation(frame.uniforms.allocator, frame.uniforms.memory, 0, sizeof(data)));
     cmd.reset();
     cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
-    cmd.resetQueryPool(*frame.timestamps, 0, 2);
-    cmd.writeTimestamp2(Stage::eTopOfPipe, *frame.timestamps, 0);
-    constexpr auto render = Stage::eColorAttachmentOutput;
-    constexpr auto write = Access::eColorAttachmentWrite;
-    transition(cmd, target.image, colorRange, Layout::eUndefined, Layout::eColorAttachmentOptimal,
-               render, {}, render, write);
+    cmd.resetQueryPool(*frame.timestamps, 0, stamps);
+    cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, 0);
+    if (!historyReady) {
+        auto& previousImage = frames[(serial + 1) % 2].history;
+        transition(cmd, previousImage.handle, previousImage.range, Layout::eUndefined, sampled,
+                   Stage::eNone, {}, Stage::eFragmentShader, Access::eShaderSampledRead);
+    }
+    if (view.lamp && view.shadows && view.bulbOffset != scene.cachedBulb)
+        scene.castLamp(cmd, view.bulbOffset);
+    if (view.flashlight && view.shadows) {
+        transition(cmd, frame.beam.handle, frame.beam.range, Layout::eUndefined, Layout::eDepthStencilAttachmentOptimal,
+                   Stage::eNone, {}, depthStages, Access::eDepthStencilAttachmentWrite);
+        scene.cast(cmd, *frame.beam.view, beamSize, data.flashVP);
+        readable(cmd, frame.beam);
+    } else if (!frame.beamReady) {
+        transition(cmd, frame.beam.handle, frame.beam.range, Layout::eUndefined, sampled,
+                   Stage::eNone, {}, Stage::eFragmentShader, Access::eShaderSampledRead);
+    }
+    frame.beamReady = true;
+    cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, 1);
+
     transition(cmd, frame.depth.handle, frame.depth.range, Layout::eUndefined, Layout::eDepthStencilAttachmentOptimal,
                Stage::eNone, {}, depthStages, Access::eDepthStencilAttachmentWrite);
-    vk::RenderingAttachmentInfo color{.imageView = *target.view, .imageLayout = Layout::eColorAttachmentOptimal,
-        .loadOp = vk::AttachmentLoadOp::eClear, .storeOp = vk::AttachmentStoreOp::eStore,
-        .clearValue = vk::ClearColorValue(std::array{.055f,.063f,.074f,1.f})};
+    vk::RenderingAttachmentInfo buffers[] = {colorTarget(cmd,frame.radiance,true),
+        colorTarget(cmd,frame.surfaces,true), colorTarget(cmd,frame.pigments,true)};
     vk::RenderingAttachmentInfo depth{.imageView = *frame.depth.view, .imageLayout = Layout::eDepthStencilAttachmentOptimal,
-        .loadOp = vk::AttachmentLoadOp::eClear, .storeOp = vk::AttachmentStoreOp::eDontCare,
+        .loadOp = vk::AttachmentLoadOp::eClear, .storeOp = vk::AttachmentStoreOp::eStore,
         .clearValue = vk::ClearDepthStencilValue{1.f,0}};
     vk::RenderingInfo info{.renderArea = {{0,0}, extent}, .layerCount = 1,
-        .colorAttachmentCount = 1, .pColorAttachments = &color, .pDepthAttachment = &depth};
+        .colorAttachmentCount = 3, .pColorAttachments = buffers, .pDepthAttachment = &depth};
     cmd.beginRendering(info);
     viewport(cmd, extent);
-    const auto& data = scene.header;
-    auto projection = glm::perspective(glm::radians(data.fov), float(extent.width)/extent.height, .025f, 80.f);
-    projection[1][1] *= -1;
-    Push push{projection * glm::lookAt(view.eye, view.eye + view.forward, glm::vec3(0,1,0)),
-        {view.eye, view.exposure}, {data.lamp, float(view.lamp)}, {data.sun, float(view.shadows)},
-        {view.forward, float(view.flashlight)}};
-    scene.bind(cmd, *scene.pipeline, push);
-    cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *scene.layout, 0, scene.material, {});
-    cmd.drawIndexed(data.indices, 1, 0, 0, 0);
+    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *scene.surfaces);
+    cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *scene.layout, 0, frame.set, {});
+    scene.bindGeometry(cmd);
+    cmd.drawIndexed(scene.header.indices, 1, 0, 0, 0);
     cmd.endRendering();
+    readable(cmd, frame.depth);
+    readable(cmd, frame.radiance);
+    readable(cmd, frame.surfaces);
+    readable(cmd, frame.pigments);
+    cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, 2);
+
+    auto lit = colorTarget(cmd, frame.lit);
+    info.pDepthAttachment = nullptr;
+    info.colorAttachmentCount = 1;
+    info.pColorAttachments = &lit;
+    cmd.beginRendering(info);
+    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *scene.lighting);
+    cmd.draw(3,1,0,0);
+    cmd.endRendering();
+    readable(cmd, frame.lit);
+    cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, 3);
+
+    transition(cmd, target.image, colorRange, Layout::eUndefined, Layout::eColorAttachmentOptimal,
+               render, {}, render, write);
+    vk::RenderingAttachmentInfo outputs[] = {
+        {.imageView = *target.view, .imageLayout = Layout::eColorAttachmentOptimal,
+         .loadOp = vk::AttachmentLoadOp::eDontCare, .storeOp = vk::AttachmentStoreOp::eStore},
+        colorTarget(cmd, frame.history)};
+    info.pColorAttachments = outputs;
+    info.colorAttachmentCount = 2;
+    cmd.beginRendering(info);
+    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *scene.resolve);
+    cmd.draw(3,1,0,0);
+    cmd.endRendering();
+    readable(cmd, frame.history);
+    previous = view;
+    historyReady = true;
     if (panel) {
         transition(cmd, target.image, colorRange, Layout::eColorAttachmentOptimal, Layout::eColorAttachmentOptimal,
                    render, write, render, write | Access::eColorAttachmentRead);
-        color.loadOp = vk::AttachmentLoadOp::eLoad;
-        info.pDepthAttachment = nullptr;
+        outputs[0].loadOp = vk::AttachmentLoadOp::eLoad;
+        info.colorAttachmentCount = 1;
         cmd.beginRendering(info);
         ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
         cmd.endRendering();
     }
-    cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, 1);
+    cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, 4);
     if (capture) {
         transition(cmd, target.image, colorRange, Layout::eColorAttachmentOptimal, Layout::eTransferSrcOptimal,
                    render, write, Stage::eTransfer, Access::eTransferRead);
@@ -187,7 +343,6 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
 Renderer::Renderer(SDL_Window* window, bool validation, bool uncapped, bool capture)
     : state(std::make_unique<State>(window, validation, uncapped, capture)) {
     auto& data = state->scene.header;
-    data.sun = glm::normalize(data.sun);
     initial = {data.eye, glm::normalize(data.target - data.eye)};
     metrics.adapter = state->gpu.properties.deviceName.data();
     metrics.triangles = data.indices / 3;
@@ -216,8 +371,10 @@ void Renderer::refreshMemory() {
 bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
     auto& s = *state;
     auto& gpu = s.gpu;
-    if (s.rebuild) {
-        if (!s.resize()) return false;
+    // No Wayland a superfície pode continuar válida mesmo depois de a janela mudar.
+    auto size = s.pixelSize();
+    if (s.rebuild || size != s.windowSize) {
+        if (!s.resize(size)) return false;
         metrics.width = s.extent.width;
         metrics.height = s.extent.height;
         return false;
@@ -229,11 +386,16 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
     };
     if (frame.used) {
         wait();
-        uint64_t ticks[2];
-        check(vkGetQueryPoolResults(*gpu.device, *frame.timestamps, 0, 2, sizeof(ticks), ticks, sizeof(uint64_t),
+        uint64_t ticks[stamps];
+        check(vkGetQueryPoolResults(*gpu.device, *frame.timestamps, 0, stamps, sizeof(ticks), ticks, sizeof(uint64_t),
                                     VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
         auto mask = UINT64_MAX >> (64 - gpu.timestampBits);
-        metrics.gpuMs = double((ticks[1] - ticks[0]) & mask) * gpu.properties.limits.timestampPeriod * 1e-6;
+        const double ms = gpu.properties.limits.timestampPeriod * 1e-6;
+        metrics.shadowsMs = double((ticks[1] - ticks[0]) & mask) * ms;
+        metrics.surfacesMs = double((ticks[2] - ticks[1]) & mask) * ms;
+        metrics.lightingMs = double((ticks[3] - ticks[2]) & mask) * ms;
+        metrics.resolveMs = double((ticks[4] - ticks[3]) & mask) * ms;
+        metrics.gpuMs = double((ticks[4] - ticks[0]) & mask) * ms;
     }
     uint32_t index;
     auto acquired = vkAcquireNextImageKHR(*gpu.device, *s.chain, UINT64_MAX, *frame.acquired, nullptr, &index);

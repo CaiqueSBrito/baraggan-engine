@@ -144,17 +144,19 @@ struct Image {
         handle = nullptr;
     }
     void create(const GPU& gpu, vk::Extent2D size, Format format, vk::ImageUsageFlags usage,
-                uint32_t levels = 1, uint32_t layers = 1) {
+                uint32_t levels = 1, uint32_t layers = 1, bool cube = false) {
         reset();
         allocator = gpu.allocator.get();
-        vk::ImageCreateInfo info{.imageType = vk::ImageType::e2D, .format = format,
+        vk::ImageCreateInfo info{.flags = cube ? vk::ImageCreateFlagBits::eCubeCompatible : vk::ImageCreateFlags{},
+            .imageType = vk::ImageType::e2D, .format = format,
             .extent = {size.width, size.height, 1}, .mipLevels = levels, .arrayLayers = layers,
             .samples = vk::SampleCountFlagBits::e1, .usage = usage};
         VmaAllocationCreateInfo alloc{.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
         check(vmaCreateImage(allocator, &static_cast<const VkImageCreateInfo&>(info), &alloc, &handle, &memory, nullptr));
         range = vk::ImageSubresourceRange{format == depthFormat ? Aspect::eDepth : Aspect::eColor, 0, levels, 0, layers};
         view = gpu.device->createImageViewUnique({.image = handle,
-            .viewType = layers > 1 ? vk::ImageViewType::e2DArray : vk::ImageViewType::e2D,
+            .viewType = cube ? vk::ImageViewType::eCube :
+                        layers > 1 ? vk::ImageViewType::e2DArray : vk::ImageViewType::e2D,
             .format = format, .subresourceRange = range});
     }
 };

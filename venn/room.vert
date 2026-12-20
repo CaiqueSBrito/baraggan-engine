@@ -15,6 +15,6 @@ void main() {
     n = normal;
     tex = vec3(uv, material.x);
     occlusion = material.y;
-    shadow = sunClip(position + .004 * normal) * vec3(.5,.5,1.) + vec3(.5,.5,0);
+    shadow = (frame.sunVP * vec4(position + .004 * normal, 1)).xyz * vec3(.5,.5,1.) + vec3(.5,.5,0);
     gl_Position = frame.viewProjection * vec4(position, 1);
 }

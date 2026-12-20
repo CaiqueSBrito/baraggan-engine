@@ -10,6 +10,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from engraving import engraving
+
 
 SCENE_DIR = Path(__file__).resolve().parent
 ASSET_DIR = SCENE_DIR.parents[1] / 'game' / 'Furniture' / 'LivingRoom'
@@ -18,6 +20,26 @@ MAX_LAYERS = 24
 HEADER = struct.Struct('<4s4I13f')
 COMPONENT_TYPES = {5120: 'i1', 5121: 'u1', 5122: '<i2', 5123: '<u2', 5125: '<u4', 5126: '<f4'}
 ELEMENT_WIDTHS = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3, 'VEC4': 4}
+# Células de tecido dos atlas conferidas em tools/venn, na ordem de linhas glTF.
+# Cada entrada usa (x, y, lado) em oitavos do atlas, ciclos U/V e relevo em texels.
+TEXTILE_REGIONS = {
+    'sofa': (
+        (0, 0, 4, 86, 76, .12),   # Encosto e tecido da estrutura.
+        (4, 0, 4, 80, 78, .11),   # Assentos.
+        (0, 4, 4, 86, 68, .10),   # Braços.
+        (4, 4, 2, 44, 40, .14),   # Manta.
+        (6, 4, 2, 42, 40, .12),   # Linho.
+        (6, 7, 1, 22, 8, .09),    # Franjas.
+        (7, 7, 1, 22, 18, .08),   # Vivo.
+    ),
+    'armchair': (
+        (0, 0, 4, 106, 96, .13),  # Sarja.
+        (4, 0, 4, 96, 90, .09),   # Brocado.
+        (4, 6, 2, 44, 38, .10),   # Galão de linho.
+    ),
+    'lamp': ((0, 0, 4, 106, 80, .10),),  # Só o tecido; a armação compartilha a malha.
+    'kilim': ((0, 0, 8, 192, 224, .14),),
+}
 
 
 @dataclass
@@ -211,6 +233,7 @@ class Glb:
         else:
             vectors = self.data_image(normal).astype(np.float32) * (2 / 255) - 1
             vectors[..., :2] *= normal.get('scale', 1.0)
+            apply_textile_detail(self.filename, material.get('name'), vectors, layer.base[..., 3])
             layer.normal[..., :3] = unorm8(unit_vectors(vectors, (0, 0, 1)) * 0.5 + 0.5)
 
         if occlusion is not None:
@@ -288,16 +311,110 @@ def make_mesh(positions, normals, uv, layer, ao, faces):
     return Mesh(vertices, np.require(faces, dtype='<u4', requirements=('C', 'W')).ravel())
 
 
-def plaster_relief():
-    # Ruído periódico em várias escalas. A borda repetida sustenta o filtro bicúbico.
+def smoothstep(lo, hi, x):
+    t = np.clip((x - lo) / (hi - lo), 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def height_slopes(height, texel):
+    # -dh/dUV: coluna e linha avançam respectivamente em +U e +V.
+    scale = .5 / texel
+    return tuple((np.roll(height, 1, axis) - np.roll(height, -1, axis)) * scale
+                 for axis in (1, 0))
+
+
+def apply_textile_detail(filename, material, vectors, roughness):
+    if material is None or filename != f'{material}.glb':
+        return
+    cell = LAYER_SIZE // 8
+    for x, y, size, warp, weft, relief in TEXTILE_REGIONS.get(material, ()):
+        n = size * cell
+        region = np.s_[y * cell:(y + size) * cell, x * cell:(x + size) * cell]
+        t = (np.arange(n, dtype=np.float32) + .5) / n
+        u, v = t[None, :], t[:, None]
+        # Fios alternam por cima/baixo no cruzamento; a tensão varia sem trocar a tintura.
+        pu = math.tau * (warp * u + .11 * np.sin(math.tau * (3 * v + 2 * u)))
+        pv = math.tau * (weft * v + .09 * np.sin(math.tau * (2 * v - 4 * u)))
+        crossing = np.cos(.5 * pu) * np.cos(.5 * pv)
+        warp_ridge = (.5 + .5 * np.cos(pu)) ** 2
+        weft_ridge = (.5 + .5 * np.cos(pv)) ** 2
+        weave = warp_ridge * (.64 + .30 * crossing) + weft_ridge * (.64 - .30 * crossing)
+        loft = .77 + .23 * np.sin(math.tau * (3 * u - v)) * np.cos(math.tau * (u + 2 * v))
+        # A margem sem relevo evita contaminar células vizinhas na filtragem.
+        edge = smoothstep(2, 7, np.minimum(t, 1 - t) * n)
+        mask = edge[:, None] * edge[None, :]
+        if material == 'kilim':
+            # As franjas longitudinais ocupam a banda inferior; não são nós cruzados.
+            fringe = smoothstep(.94, .95, v)
+            weave = weave * (1 - fringe) + warp_ridge * fringe
+        height = relief * (weave - .48) * loft * mask
+        slopes = height_slopes(height, 1)
+        patch = vectors[region]
+        # Soma de derivadas: (x/z, y/z) + relevo, sem descartar a normal do atlas.
+        z = patch[..., 2]
+        for i, slope in enumerate(slopes):
+            patch[..., i] += z * slope
+        roughness[region] = unorm8(roughness[region].astype(np.float32) / 255
+                                  + mask * (.038 * (.48 - weave) + .047 * (.77 - loft)))
+
+
+def periodic_field(rng, u_cells, v_cells):
+    # A vizinhança inteira do filtro cúbico cruza a borda, inclusive para as derivadas.
+    grid = rng.standard_normal((v_cells, u_cells), dtype=np.float32)
+    tile = Image.fromarray(np.pad(grid, 2, mode='wrap'))
+    return np.asarray(tile.resize((LAYER_SIZE, LAYER_SIZE), Image.Resampling.BICUBIC,
+                                  box=(2, 2, u_cells + 2, v_cells + 2)))
+
+
+def wood_surface(parquet):
+    rng = np.random.default_rng(417 if parquet else 479)
+    t = (np.arange(LAYER_SIZE, dtype=np.float32) + .5) / LAYER_SIZE
+    u, v = t[None, :], t[:, None]
+    face = 1.
+    board_tone = 0.
+    phase = 0.
+    if parquet:
+        # Réguas de 50 × 12,5 cm, com juntas de topo desencontradas.
+        row = np.floor(v * 8).astype(np.intp)
+        along = u * 2 + (row % 2).astype(np.float32) * .5
+        board = np.floor(along).astype(np.intp) % 2
+        du = np.abs((along + .5) % 1 - .5) / 2
+        dv = np.abs((v * 8 + .5) % 1 - .5) / 8
+        # O miolo plano da junta esconde a descontinuidade entre as réguas.
+        face = smoothstep(.0007, .004, du) * smoothstep(.0007, .0032, dv)
+        board_tone = rng.uniform(-.11, .11, (8, 2)).astype(np.float32)[row, board]
+        phase = rng.uniform(0, 1, (8, 2)).astype(np.float32)[row, board]
+
+    bend = .28 * periodic_field(rng, 4, 11) + .11 * np.sin(math.tau * (2 * u - v))
+    rings = np.cos(math.tau * (76 * v + bend + phase))
+    fibers = periodic_field(rng, 16, 188)
+    pores = smoothstep(.32, 1.65, periodic_field(rng, 42, 208) - .36 * rings)
+    # Verniz fosco em ilhas de atrito, com riscos alongados abertos só nessas ilhas.
+    wear = (1 if parquet else .6) * smoothstep(.16, 1.38, periodic_field(rng, 7, 13))
+    scratches = wear * smoothstep(.55, 1.8, -fibers)
+    grain = .031 * rings + .037 * np.tanh(fibers) - .12 * pores
+    seam = 1 - face
+    variation = 1 + face * (board_tone + grain + .066 * wear + .065 * scratches) - .27 * seam
+    roughness = face * (.065 * wear + .069 * scratches + .032 * pores - .026) + .13 * seam
+    height = face * (.000095 * rings + .000085 * np.tanh(fibers) - .00023 * pores
+                     - .00018 * scratches) - .00078 * seam
+    return variation, roughness, height
+
+
+def plaster_surface():
     rng = np.random.default_rng(71)
-    relief = np.zeros((LAYER_SIZE, LAYER_SIZE), dtype=np.float32)
-    for cells, amplitude in ((4, .65), (16, .4), (64, .22), (256, .12), (512, .06)):
-        grid = rng.standard_normal((cells, cells), dtype=np.float32)
-        tile = Image.fromarray(np.pad(grid, 2, mode='wrap'))
-        relief += amplitude * np.asarray(tile.resize(relief.shape, Image.Resampling.BICUBIC,
-                                                     box=(2, 2, cells + 2, cells + 2)))
-    return relief
+    cloud = periodic_field(rng, 5, 6) + .34 * periodic_field(rng, 18, 21)
+    mottling = smoothstep(.12, 1.55, cloud)
+    trowel = periodic_field(rng, 22, 54)
+    scuff = smoothstep(.47, 1.65, periodic_field(rng, 9, 26) + .24 * trowel)
+    grit = np.tanh(periodic_field(rng, 127, 153))
+    pores = smoothstep(.53, 1.85, periodic_field(rng, 272, 240) + .27 * cloud)
+    pores *= 1 - .56 * scuff
+    variation = 1.025 - .112 * mottling + .047 * scuff + .018 * grit - .11 * pores
+    roughness = .018 * mottling - .054 * scuff + .043 * pores + .011 * grit
+    height = (.00053 * np.tanh(trowel) + .00028 * mottling - .00022 * scuff
+              + .00017 * (1 - .65 * scuff) * grit - .00063 * pores)
+    return variation, roughness, height
 
 
 def procedural_layer(material):
@@ -306,36 +423,27 @@ def procedural_layer(material):
     pattern = material.get('pattern')
     variation = 1.0
     roughness = material['roughness']
-    layer.normal[..., :3] = (128, 128, 255)
-    if pattern == 'parquet':
-        t = (np.arange(LAYER_SIZE, dtype=np.float32) + 0.5) / LAYER_SIZE
-        u, v = t[None, :], t[:, None]
-        # Réguas alternadas e juntas periódicas dentro de cada metro quadrado.
-        row = np.floor(v * 8).astype(np.intp)
-        board_u = u * 2 + (row % 2) * 0.5
-        board = np.floor(board_u).astype(np.intp) % 2
-        du = np.abs((board_u + 0.5) % 1 - 0.5) / 2
-        dv = np.abs((v * 8 + 0.5) % 1 - 0.5) / 8
-        seam = np.clip(1 - np.minimum(du, dv) / 0.0025, 0, 1)
-        tone = 1 + 0.085 * np.sin(2.4 * row + 3.7 * board)
-        grain = 0.022 * np.sin(math.tau * (93 * v + 0.42 * np.sin(math.tau * (2 * u + v))))
-        variation = tone + grain - 0.24 * seam
-        roughness += 0.08 * seam
-    elif pattern == 'plaster':
-        relief = plaster_relief()
-        variation = .96 + .095 * relief
-        slopes = [(np.roll(relief, 1, axis) - np.roll(relief, -1, axis)) * .55 for axis in (1, 0)]
-        normal = unit_vectors(np.stack((*slopes, np.ones_like(relief)), axis=-1))
+    if pattern in ('parquet', 'wood', 'plaster'):
+        variation, rough_delta, height = (plaster_surface() if pattern == 'plaster'
+                                          else wood_surface(pattern == 'parquet'))
+        roughness += rough_delta
+        slopes = height_slopes(height, 1 / LAYER_SIZE)
+        normal = unit_vectors(np.stack((*slopes, np.ones_like(height)), axis=-1))
         layer.normal[..., :3] = unorm8(.5 + .5 * normal)
-    elif pattern is not None:
+    elif pattern in (None, 'engraving'):
+        layer.normal[..., :3] = (128, 128, 255)
+    else:
         raise ValueError(f'padrão procedural desconhecido: {pattern}')
-    layer.base[..., :3] = unorm8(linear_to_srgb(np.asarray(variation)[..., None] * color))
+    if pattern == 'engraving':
+        layer.base[..., :3] = engraving(LAYER_SIZE)
+    else:
+        layer.base[..., :3] = unorm8(linear_to_srgb(np.asarray(variation)[..., None] * color))
     layer.base[..., 3] = unorm8(roughness)
     layer.normal[..., 3] = unorm8(material['metalness'])
     return layer
 
 
-def box_mesh(spec, layer):
+def box_mesh(spec, layer, pattern):
     center = np.asarray(spec['center'], dtype=np.float64)
     size = np.asarray(spec['size'], dtype=np.float64)
     # U × V aponta para fora. As UVs em metros também alinham peças coplanares.
@@ -353,7 +461,12 @@ def box_mesh(spec, layer):
         positions[:, v_axis] = center[v_axis] + v_sign * size[v_axis] * v.ravel()
         normals = np.zeros(3)
         normals[axis] = side
-        uv = positions[:, [u_axis, v_axis]] * (u_sign, v_sign)
+        if pattern == 'engraving':
+            uv = np.column_stack((.5 - u.ravel(), .5 + v.ravel()))
+        else:
+            uv = positions[:, [u_axis, v_axis]] * (u_sign, v_sign)
+            if pattern == 'wood' and size[v_axis] > size[u_axis]:
+                uv = uv[:, ::-1]
         start = (np.arange(nv, dtype='<u4')[:, None] * (nu + 1) + np.arange(nu, dtype='<u4')).ravel()
         faces = np.column_stack((start, start + 1, start + nu + 2, start, start + nu + 2, start + nu + 1))
         sides.append(make_mesh(positions, normals, uv, layer, 1.0, faces))
@@ -423,8 +536,9 @@ def bake(scene, output):
 
     for box in scene['boxes']:
         material = box['material']
-        index = layer_index(('box', material), lambda: procedural_layer(scene['materials'][material]))
-        meshes.append(box_mesh(box, index))
+        spec = scene['materials'][material]
+        index = layer_index(('box', material), lambda: procedural_layer(spec))
+        meshes.append(box_mesh(box, index, spec.get('pattern')))
     files = {}
     for spec in scene['assets']:
         name = spec['file']

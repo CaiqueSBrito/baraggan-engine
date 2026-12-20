@@ -10,8 +10,12 @@
     "parquet": {"color": [141, 99, 69], "roughness": 0.52, "metalness": 0, "pattern": "parquet"},
     "limewash": {"color": [176, 167, 143], "roughness": 0.91, "metalness": 0, "pattern": "plaster"},
     "sage": {"color": [129, 140, 132], "roughness": 0.9, "metalness": 0, "pattern": "plaster"},
-    "skirting": {"color": [88, 62, 46], "roughness": 0.56, "metalness": 0},
-    "bead": {"color": [110, 81, 59], "roughness": 0.46, "metalness": 0}
+    "skirting": {"color": [88, 62, 46], "roughness": 0.56, "metalness": 0, "pattern": "wood"},
+    "bead": {"color": [110, 81, 59], "roughness": 0.46, "metalness": 0, "pattern": "wood"},
+    "engraving": {"color": [255, 255, 255], "roughness": 0.94, "metalness": 0, "pattern": "engraving"},
+    "frame_recess": {"color": [66, 44, 33], "roughness": 0.64, "metalness": 0, "pattern": "wood"},
+    "frame_walnut": {"color": [99, 68, 48], "roughness": 0.5, "metalness": 0, "pattern": "wood"},
+    "frame_fillet": {"color": [139, 101, 65], "roughness": 0.47, "metalness": 0, "pattern": "wood"}
   },
   "boxes": [
     {"center": [0, -0.06, 2.61], "size": [5.08, 0.12, 6.78], "material": "parquet"},
@@ -23,7 +27,21 @@
     {"center": [2.428, 0.06, 2.672], "size": [0.024, 0.12, 6.656], "material": "skirting"},
     {"center": [0, 0.128, -0.671], "size": [4.88, 0.016, 0.018], "material": "bead"},
     {"center": [-2.431, 0.128, 2.669], "size": [0.018, 0.016, 6.662], "material": "bead"},
-    {"center": [2.431, 0.128, 2.669], "size": [0.018, 0.016, 6.662], "material": "bead"}
+    {"center": [2.431, 0.128, 2.669], "size": [0.018, 0.016, 6.662], "material": "bead"},
+    {"center": [-0.315, 1.82, -0.6625], "size": [1.504, 0.914, 0.037], "material": "frame_recess"},
+    {"center": [-0.315, 1.82, -0.642], "size": [1.36, 0.77, 0.008], "material": "engraving"},
+    {"center": [-0.315, 2.262, -0.632], "size": [1.494, 0.02, 0.028], "material": "frame_walnut"},
+    {"center": [-0.315, 1.378, -0.632], "size": [1.494, 0.02, 0.028], "material": "frame_walnut"},
+    {"center": [-1.052, 1.82, -0.632], "size": [0.02, 0.864, 0.028], "material": "frame_walnut"},
+    {"center": [0.422, 1.82, -0.632], "size": [0.02, 0.864, 0.028], "material": "frame_walnut"},
+    {"center": [-0.315, 2.23, -0.639], "size": [1.44, 0.03, 0.014], "material": "frame_walnut"},
+    {"center": [-0.315, 1.41, -0.639], "size": [1.44, 0.03, 0.014], "material": "frame_walnut"},
+    {"center": [-1.02, 1.82, -0.639], "size": [0.03, 0.79, 0.014], "material": "frame_walnut"},
+    {"center": [0.39, 1.82, -0.639], "size": [0.03, 0.79, 0.014], "material": "frame_walnut"},
+    {"center": [-0.315, 2.2065, -0.636], "size": [1.376, 0.013, 0.022], "material": "frame_fillet"},
+    {"center": [-0.315, 1.4335, -0.636], "size": [1.376, 0.013, 0.022], "material": "frame_fillet"},
+    {"center": [-0.9965, 1.82, -0.636], "size": [0.013, 0.76, 0.022], "material": "frame_fillet"},
+    {"center": [0.3665, 1.82, -0.636], "size": [0.013, 0.76, 0.022], "material": "frame_fillet"}
   ],
   "assets": [
     {"file": "sofa.glb", "position": [0.22, 0.0044, 0], "yaw": 0},

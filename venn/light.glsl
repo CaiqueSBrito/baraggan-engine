@@ -1,15 +1,25 @@
-layout(push_constant) uniform Frame {
+layout(std140, binding = 11) uniform Frame {
     mat4 viewProjection;
+    mat4 inverseVP;
+    mat4 previousVP;
+    mat4 sunVP;
+    mat4 flashVP;
     vec4 eyeExposure;
     vec4 lamp;
     vec4 sun;
     vec4 beam;
+    vec4 effects;     // Indireta, oclusão, reflexos, atmosfera.
+    vec4 screen;      // Largura, altura, fase, histórico (0: inválido, 1: móvel, 2: imóvel).
+    vec4 projection;  // Coeficientes A, B de z = A + B/distância (câmera e cubo).
 } frame;
 
-// Ortográfica estável para o recorte de 10 metros, profundidade Vulkan em [0,1].
-vec3 sunClip(vec3 position) {
-    vec3 z = frame.sun.xyz;
-    vec3 x = normalize(cross(vec3(0,1,0), z));
-    vec3 y = cross(z, x);
-    return vec3(dot(position,x) / 5., dot(position,y) / 5., .5 - dot(position,z) / 16.);
+const vec3 tungsten = vec3(1., .455, .155);
+
+float linearDepth(float z) {
+    return frame.projection.y / (z - frame.projection.x);
+}
+
+vec3 positionAt(vec2 uv, float z) {
+    vec4 p = frame.inverseVP * vec4(uv * 2. - 1., z, 1.);
+    return p.xyz / p.w;
 }
