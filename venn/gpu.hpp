@@ -1,0 +1,161 @@
+#pragma once
+
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
+#include <vulkan/vulkan.hpp>
+#include <vk_mem_alloc.h>
+#include <algorithm>
+#include <memory>
+#include <stdexcept>
+
+namespace venn {
+inline void check(VkResult result) {
+    if (result != VK_SUCCESS)
+        throw std::runtime_error("Vulkan: " + vk::to_string(vk::Result(result)));
+}
+
+struct GPU {
+    vk::UniqueInstance instance;
+    vk::UniqueSurfaceKHR surface;
+    vk::PhysicalDevice physical;
+    vk::PhysicalDeviceProperties properties;
+    uint32_t family{}, timestampBits{};
+    bool budget{}, anisotropy{};
+    vk::UniqueDevice device;
+    vk::Queue queue;
+    std::unique_ptr<VmaAllocator_T, decltype(&vmaDestroyAllocator)> allocator{nullptr, vmaDestroyAllocator};
+    vk::UniqueCommandPool pool;
+
+    GPU(SDL_Window* window, bool validation) {
+        uint32_t count = 0;
+        auto extensions = SDL_Vulkan_GetInstanceExtensions(&count);
+        if (!extensions) throw std::runtime_error(SDL_GetError());
+        const char* layer = "VK_LAYER_KHRONOS_validation";
+        vk::ApplicationInfo app{.pApplicationName = "VIGÍLIA", .apiVersion = VK_API_VERSION_1_3};
+        instance = vk::createInstanceUnique({.pApplicationInfo = &app,
+            .enabledLayerCount = validation ? 1u : 0u, .ppEnabledLayerNames = &layer,
+            .enabledExtensionCount = count, .ppEnabledExtensionNames = extensions});
+        VkSurfaceKHR raw;
+        if (!SDL_Vulkan_CreateSurface(window, *instance, nullptr, &raw))
+            throw std::runtime_error(SDL_GetError());
+        surface = vk::UniqueSurfaceKHR(raw, {*instance});
+
+        int best = -1;
+        for (auto candidate : instance->enumeratePhysicalDevices()) {
+            auto props = candidate.getProperties();
+            if (props.apiVersion < VK_API_VERSION_1_3) continue;
+            auto features = candidate.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan13Features>();
+            const auto& core = features.get<vk::PhysicalDeviceVulkan13Features>();
+            if (!core.dynamicRendering || !core.synchronization2) continue;
+            const auto supported = candidate.enumerateDeviceExtensionProperties();
+            auto has = [&](std::string_view name) {
+                return std::ranges::any_of(supported, [&](auto& ext) { return name == ext.extensionName.data(); });
+            };
+            if (!has(VK_KHR_SWAPCHAIN_EXTENSION_NAME)) continue;
+            int score = props.deviceType == vk::PhysicalDeviceType::eDiscreteGpu ? 2 :
+                        props.deviceType == vk::PhysicalDeviceType::eIntegratedGpu ? 1 : 0;
+            if (score <= best) continue;
+            auto families = candidate.getQueueFamilyProperties();
+            for (uint32_t i = 0; i < families.size(); ++i) {
+                if (!(families[i].queueFlags & vk::QueueFlagBits::eGraphics) ||
+                    !families[i].timestampValidBits || !candidate.getSurfaceSupportKHR(i, *surface)) continue;
+                physical = candidate;
+                properties = props;
+                family = i;
+                timestampBits = families[i].timestampValidBits;
+                budget = has(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+                anisotropy = features.get<vk::PhysicalDeviceFeatures2>().features.samplerAnisotropy;
+                best = score;
+                break;
+            }
+        }
+        if (!physical) throw std::runtime_error("GPU Vulkan 1.3 com apresentação e timestamps não encontrada");
+        const char* enabled[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME};
+        float priority = 1;
+        vk::DeviceQueueCreateInfo queueInfo{.queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority};
+        vk::PhysicalDeviceVulkan13Features core{.synchronization2 = true, .dynamicRendering = true};
+        vk::PhysicalDeviceFeatures requested{.samplerAnisotropy = anisotropy};
+        device = physical.createDeviceUnique({.pNext = &core, .queueCreateInfoCount = 1, .pQueueCreateInfos = &queueInfo,
+            .enabledExtensionCount = budget ? 2u : 1u, .ppEnabledExtensionNames = enabled, .pEnabledFeatures = &requested});
+        queue = device->getQueue(family, 0);
+        VmaAllocatorCreateInfo info{.flags = budget ? VmaAllocatorCreateFlags(VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT) : 0u,
+            .physicalDevice = physical, .device = *device, .instance = *instance, .vulkanApiVersion = VK_API_VERSION_1_3};
+        VmaAllocator result;
+        check(vmaCreateAllocator(&info, &result));
+        allocator.reset(result);
+        pool = device->createCommandPoolUnique({.flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer,
+                                                .queueFamilyIndex = family});
+    }
+
+    vk::CommandBuffer allocate() const {
+        return device->allocateCommandBuffers({.commandPool = *pool, .commandBufferCount = 1}).front();
+    }
+};
+
+struct Buffer {
+    VmaAllocator allocator{};
+    VkBuffer handle{};
+    VmaAllocation memory{};
+    void* mapped{};
+    Buffer() = default;
+    Buffer(const Buffer&) = delete;
+    ~Buffer() { if (handle) vmaDestroyBuffer(allocator, handle, memory); }
+
+    void create(const GPU& gpu, size_t bytes, vk::BufferUsageFlags usage, VmaAllocationCreateFlags flags = 0) {
+        allocator = gpu.allocator.get();
+        vk::BufferCreateInfo info{.size = bytes, .usage = usage};
+        VmaAllocationCreateInfo alloc{.flags = flags, .usage = VMA_MEMORY_USAGE_AUTO};
+        VmaAllocationInfo result;
+        check(vmaCreateBuffer(allocator, &static_cast<const VkBufferCreateInfo&>(info), &alloc, &handle, &memory, &result));
+        mapped = result.pMappedData;
+    }
+};
+
+using Stage = vk::PipelineStageFlagBits2;
+using Access = vk::AccessFlagBits2;
+using Layout = vk::ImageLayout;
+using Aspect = vk::ImageAspectFlagBits;
+using Usage = vk::ImageUsageFlagBits;
+using Format = vk::Format;
+constexpr auto depthFormat = Format::eD32Sfloat;
+
+inline void transition(vk::CommandBuffer cmd, vk::Image image, vk::ImageSubresourceRange range,
+                       Layout from, Layout to, vk::PipelineStageFlags2 src, vk::AccessFlags2 written,
+                       vk::PipelineStageFlags2 dst, vk::AccessFlags2 next) {
+    vk::ImageMemoryBarrier2 barrier{.srcStageMask = src, .srcAccessMask = written,
+        .dstStageMask = dst, .dstAccessMask = next, .oldLayout = from, .newLayout = to,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = image, .subresourceRange = range};
+    cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &barrier});
+}
+
+struct Image {
+    VmaAllocator allocator{};
+    VkImage handle{};
+    VmaAllocation memory{};
+    vk::UniqueImageView view;
+    vk::ImageSubresourceRange range;
+    Image() = default;
+    Image(const Image&) = delete;
+    ~Image() { reset(); }
+    void reset() {
+        view.reset();
+        if (handle) vmaDestroyImage(allocator, handle, memory);
+        handle = nullptr;
+    }
+    void create(const GPU& gpu, vk::Extent2D size, Format format, vk::ImageUsageFlags usage,
+                uint32_t levels = 1, uint32_t layers = 1) {
+        reset();
+        allocator = gpu.allocator.get();
+        vk::ImageCreateInfo info{.imageType = vk::ImageType::e2D, .format = format,
+            .extent = {size.width, size.height, 1}, .mipLevels = levels, .arrayLayers = layers,
+            .samples = vk::SampleCountFlagBits::e1, .usage = usage};
+        VmaAllocationCreateInfo alloc{.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        check(vmaCreateImage(allocator, &static_cast<const VkImageCreateInfo&>(info), &alloc, &handle, &memory, nullptr));
+        range = vk::ImageSubresourceRange{format == depthFormat ? Aspect::eDepth : Aspect::eColor, 0, levels, 0, layers};
+        view = gpu.device->createImageViewUnique({.image = handle,
+            .viewType = layers > 1 ? vk::ImageViewType::e2DArray : vk::ImageViewType::e2D,
+            .format = format, .subresourceRange = range});
+    }
+};
+}

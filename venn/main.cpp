@@ -1,0 +1,268 @@
+#include "renderer.hpp"
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+#include <imgui.h>
+#include <backends/imgui_impl_sdl3.h>
+#include <backends/imgui_impl_vulkan.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <numeric>
+#include <stdexcept>
+#include <string_view>
+#include <vector>
+
+namespace venn {
+namespace {
+struct Options {
+    bool benchmark{}, validation{}, panel = true, flashlight{};
+    const char* capture = nullptr;
+};
+
+Options parse(int argc, char** argv) {
+    Options opts;
+    for (int i = 1; i < argc; ++i) {
+        std::string_view arg = argv[i];
+        if (arg == "--benchmark") opts.benchmark = true;
+        else if (arg == "--validation") opts.validation = true;
+        else if (arg == "--no-hud") opts.panel = false;
+        else if (arg == "--flashlight") opts.flashlight = true;
+        else if (arg == "--capture" && i + 1 < argc && std::string_view(argv[i+1]).ends_with(".png"))
+            opts.capture = argv[++i];
+        else throw std::runtime_error("Uso: ./engine/run [--validation] [--benchmark | --capture arquivo.png] [--no-hud] [--flashlight]");
+    }
+    if (opts.benchmark && (opts.capture || opts.flashlight))
+        throw std::runtime_error("--benchmark já percorre os dois estados da lanterna e não grava PNG");
+    return opts;
+}
+
+struct Camera {
+    View view;
+    bool looking = false;
+    void event(SDL_Window* window, const SDL_Event& event, const View& initial, bool& panel) {
+        if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
+            switch (event.key.scancode) {
+            case SDL_SCANCODE_F1: panel = !panel; break;
+            case SDL_SCANCODE_R: view = initial; break;
+            case SDL_SCANCODE_F: view.flashlight = !view.flashlight; break;
+            case SDL_SCANCODE_L: view.lamp = !view.lamp; break;
+            default: break;
+            }
+        }
+        if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_RIGHT &&
+            (!panel || !ImGui::GetIO().WantCaptureMouse)) looking = SDL_SetWindowRelativeMouseMode(window, true);
+        if ((event.type == SDL_EVENT_MOUSE_BUTTON_UP && event.button.button == SDL_BUTTON_RIGHT) ||
+            event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+            SDL_SetWindowRelativeMouseMode(window, false);
+            looking = false;
+        }
+        if (looking && event.type == SDL_EVENT_MOUSE_MOTION) {
+            const float yaw = std::atan2(view.forward.x, -view.forward.z) + .002f * event.motion.xrel;
+            const float pitch = std::clamp(std::asin(view.forward.y) - .002f * event.motion.yrel, -1.55f, 1.55f);
+            view.forward = {std::sin(yaw) * std::cos(pitch), std::sin(pitch), -std::cos(yaw) * std::cos(pitch)};
+        }
+    }
+    void move(float dt) {
+        auto keys = SDL_GetKeyboardState(nullptr);
+        auto right = glm::normalize(glm::cross(view.forward, glm::vec3(0,1,0)));
+        auto velocity = view.forward * float(keys[SDL_SCANCODE_W] - keys[SDL_SCANCODE_S])
+                      + right * float(keys[SDL_SCANCODE_D] - keys[SDL_SCANCODE_A]);
+        velocity.y += keys[SDL_SCANCODE_E] - keys[SDL_SCANCODE_Q];
+        if (glm::dot(velocity, velocity) > 0.f)
+            view.eye += glm::normalize(velocity) * std::min(dt, .05f) * (keys[SDL_SCANCODE_LSHIFT] ? 4.f : 1.45f);
+    }
+};
+
+double residentMiB() {
+    // VmRSS do processo, não a capacidade de memória do sistema.
+    auto file = std::fopen("/proc/self/status", "r");
+    if (!file) return 0;
+    char line[256];
+    unsigned long kib = 0;
+    while (std::fgets(line, sizeof(line), file))
+        if (std::sscanf(line, "VmRSS: %lu", &kib) == 1) break;
+    std::fclose(file);
+    return kib / 1024.;
+}
+
+double onePercentLow(const std::vector<double>& sorted) {
+    const size_t worst = (sorted.size() + 99) / 100;
+    return 1000. * worst / std::accumulate(sorted.end() - worst, sorted.end(), 0.);
+}
+
+struct Monitor {
+    std::vector<double> times;
+    double elapsed = 0, fps = 0, low = 0, rss = 0;
+
+    void sample(double ms, Renderer& renderer) {
+        times.push_back(ms);
+        elapsed += ms;
+        if (elapsed < 1000.) return;
+        std::ranges::sort(times);
+        fps = times.size() * 1000. / elapsed;
+        low = onePercentLow(times);
+        rss = residentMiB();
+        renderer.refreshMemory();
+        times.clear();
+        elapsed = 0;
+    }
+};
+
+void panel(const Metrics& m, View& view, const Monitor& stats) {
+    ImGui_ImplVulkan_NewFrame();
+    ImGui_ImplSDL3_NewFrame();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos({18, 18}, ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowBgAlpha(.91f);
+    ImGui::Begin("VIGÍLIA  /  ENGINE 0.1", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse);
+    ImGui::TextColored({.94f,.75f,.48f,1}, "CASA DOS VENN    /    Sala");
+    ImGui::Text("%s", m.adapter.c_str());
+    ImGui::Text("%u x %u    %u triângulos", m.width, m.height, m.triangles);
+    ImGui::Separator();
+    if (stats.fps > 0.)
+        ImGui::Text("%.1f FPS   %.2f ms   1%% low %.1f FPS", stats.fps, 1000./stats.fps, stats.low);
+    else ImGui::TextUnformatted("Aquecendo...");
+    ImGui::Text("Envio CPU  %.2f ms     GPU  %.2f ms", m.cpuMs, m.gpuMs);
+    if (stats.rss > 0.) ImGui::Text("RAM do processo  %.1f MiB", stats.rss);
+    else ImGui::TextDisabled("RAM do processo  indisponível");
+    ImGui::Text("Alocações VMA locais  %.1f MiB", m.allocated / 1048576.);
+    if (m.driverBudget) ImGui::Text("Heap local  %.0f / %.0f MiB", m.localUsage / 1048576., m.localBudget / 1048576.);
+    ImGui::Separator();
+    ImGui::Checkbox("Sombras direcionais", &view.shadows);
+    ImGui::Checkbox("Abajur  [L]", &view.lamp);
+    ImGui::SameLine();
+    ImGui::Checkbox("Lanterna  [F]", &view.flashlight);
+    ImGui::SetNextItemWidth(145);
+    ImGui::SliderFloat("Exposição", &view.exposure, .15f, 3.f, "%.2f");
+    ImGui::Separator();
+    ImGui::TextDisabled("WASD mover   Q/E altura   Shift rápido");
+    ImGui::TextDisabled("Botão direito + mouse para olhar");
+    ImGui::TextDisabled("R restaurar   F1 painel   Esc sair");
+    ImGui::End();
+    ImGui::Render();
+}
+
+struct Benchmark {
+    std::vector<double> times;
+    uint32_t warmup = 120;
+    double elapsed = 0, cpu = 0, gpu = 0;
+    bool sample(double ms, const Metrics& m, bool& flashlight) {
+        if (m.width != 1920 || m.height != 1080) throw std::runtime_error("Benchmark requer 1920x1080 reais");
+        if (warmup) { --warmup; return false; }
+        times.push_back(ms);
+        cpu += m.cpuMs;
+        gpu += m.gpuMs;
+        elapsed += ms;
+        if (elapsed < 10000.) return false;
+        std::ranges::sort(times);
+        const size_t n = times.size();
+        std::printf("Sala 1920x1080 | lanterna %s | %zu quadros em %.3f s | %.1f FPS | 1%% low %.1f FPS | "
+                    "p50 %.2f ms | p95 %.2f ms | p99 %.2f ms | máximo %.2f ms | CPU envio médio %.2f ms | "
+                    "GPU média %.2f ms | VMA local %.1f MiB",
+                    flashlight ? "on" : "off", n, elapsed / 1000., n * 1000. / elapsed, onePercentLow(times),
+                    times[(n-1)/2], times[(95*n-1)/100], times[(99*n-1)/100], times.back(),
+                    cpu/n, gpu/n, m.allocated / 1048576.);
+        if (auto rss = residentMiB(); rss > 0) std::printf(" | RAM RSS %.1f MiB", rss);
+        std::putchar('\n');
+        if (flashlight) return true;
+        flashlight = true;
+        warmup = 120;
+        elapsed = cpu = gpu = 0;
+        times.clear();
+        return false;
+    }
+};
+
+void run(SDL_Window* window, const Options& opts) {
+    auto load = SDL_GetTicksNS();
+    Renderer renderer(window, opts.validation, opts.benchmark, opts.capture != nullptr);
+    const auto& m = renderer.metrics;
+    std::printf("%s | %u triângulos | início Vulkan + cena %.0f ms\n", m.adapter.c_str(), m.triangles,
+                (SDL_GetTicksNS() - load)*1e-6);
+    bool show = opts.panel && !opts.benchmark;
+    Camera camera{renderer.initial};
+    camera.view.flashlight = opts.flashlight;
+    Benchmark benchmark;
+    Monitor monitor;
+    if (opts.benchmark) benchmark.times.reserve(16384);
+    else monitor.times.reserve(512);
+    uint64_t previous = SDL_GetTicksNS();
+    double dtMs = 0;
+    for (;;) {
+        SDL_Event event;
+        while (SDL_PollEvent(&event)) {
+            if (show) ImGui_ImplSDL3_ProcessEvent(&event);
+            if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED ||
+                (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE)) {
+                if (opts.capture || opts.benchmark) throw std::runtime_error("Execução interrompida");
+                return;
+            }
+            if (!opts.benchmark && !opts.capture) camera.event(window, event, renderer.initial, show);
+        }
+        if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) {
+            SDL_WaitEventTimeout(nullptr, 100);
+            continue;
+        }
+        if (!opts.benchmark && !opts.capture && (!show || !ImGui::GetIO().WantCaptureKeyboard))
+            camera.move(float(dtMs * .001));
+        if (show) panel(m, camera.view, monitor);
+        const char* capture = monitor.fps > 0 ? opts.capture : nullptr;
+        if (!renderer.draw(camera.view, show, capture)) continue;
+        if (capture) {
+            std::printf("Captura: %s | CPU envio %.2f ms | GPU %.2f ms\n", capture, m.cpuMs, m.gpuMs);
+            return;
+        }
+        const auto now = SDL_GetTicksNS();
+        dtMs = (now - previous) * 1e-6;
+        previous = now;
+        if (opts.benchmark) {
+            if (benchmark.sample(dtMs, m, camera.view.flashlight)) return;
+        } else if (show || opts.capture) monitor.sample(dtMs, renderer);
+    }
+}
+}
+}
+
+int main(int argc, char** argv) {
+    SDL_Window* window = nullptr;
+    int result = 0;
+    try {
+        const auto opts = venn::parse(argc, argv);
+        if (!SDL_Init(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
+        bool fixed = opts.capture || opts.benchmark;
+        window = SDL_CreateWindow("VIGÍLIA Engine 0.1 | Casa dos Venn", fixed ? 1920 : 1280, fixed ? 1080 : 720,
+                                  SDL_WINDOW_VULKAN | (fixed ? SDL_WINDOW_BORDERLESS : SDL_WINDOW_RESIZABLE));
+        if (!window) throw std::runtime_error(SDL_GetError());
+        IMGUI_CHECKVERSION();
+        ImGui::CreateContext();
+        ImGui::GetIO().IniFilename = nullptr;
+        ImFontConfig font;
+        font.SizePixels = 16.f;
+        ImGui::GetIO().Fonts->AddFontDefault(&font);
+        auto& style = ImGui::GetStyle();
+        style.WindowPadding = {16,12};
+        style.ItemSpacing = {8,8};
+        auto& colors = style.Colors;
+        colors[ImGuiCol_WindowBg] = {.03f,.06f,.09f,1};
+        colors[ImGuiCol_TitleBg] = colors[ImGuiCol_TitleBgActive] = {.13f,.18f,.2f,1};
+        colors[ImGuiCol_Text] = {.91f,.88f,.79f,1};
+        colors[ImGuiCol_TextDisabled] = {.73f,.74f,.68f,1};
+        colors[ImGuiCol_FrameBg] = {.18f,.25f,.27f,1};
+        colors[ImGuiCol_FrameBgHovered] = {.27f,.36f,.38f,1};
+        colors[ImGuiCol_FrameBgActive] = {.4f,.27f,.19f,1};
+        colors[ImGuiCol_CheckMark] = colors[ImGuiCol_SliderGrab] = {.95f,.74f,.47f,1};
+        colors[ImGuiCol_SliderGrabActive] = colors[ImGuiCol_Text];
+        if (!ImGui_ImplSDL3_InitForVulkan(window)) throw std::runtime_error(SDL_GetError());
+        venn::run(window, opts);
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "VIGÍLIA: %s\n", error.what());
+        result = 1;
+    }
+    if (ImGui::GetCurrentContext()) {
+        if (ImGui::GetIO().BackendPlatformUserData) ImGui_ImplSDL3_Shutdown();
+        ImGui::DestroyContext();
+    }
+    if (window) SDL_DestroyWindow(window);
+    SDL_Quit();
+    return result;
+}

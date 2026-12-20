@@ -1,0 +1,481 @@
+#!/usr/bin/env python3
+import argparse
+import io
+import json
+import math
+import struct
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+
+SCENE_DIR = Path(__file__).resolve().parent
+ASSET_DIR = SCENE_DIR.parents[1] / 'game' / 'Furniture' / 'LivingRoom'
+LAYER_SIZE = 1024
+MAX_LAYERS = 24
+HEADER = struct.Struct('<4s4I13f')
+COMPONENT_TYPES = {5120: 'i1', 5121: 'u1', 5122: '<i2', 5123: '<u2', 5125: '<u4', 5126: '<f4'}
+ELEMENT_WIDTHS = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3, 'VEC4': 4}
+
+
+@dataclass
+class Layer:
+    base: np.ndarray
+    normal: np.ndarray
+    occlusion: np.ndarray | None = None
+    uv_set: int = 0
+
+
+@dataclass
+class Mesh:
+    vertices: np.ndarray
+    indices: np.ndarray
+
+
+def srgb_to_linear(x):
+    return np.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4)
+
+
+def linear_to_srgb(x):
+    x = np.clip(x, 0, 1)
+    return np.where(x <= 0.0031308, x * 12.92, 1.055 * x ** (1 / 2.4) - 0.055)
+
+
+def unorm8(x):
+    return np.rint(np.clip(x, 0, 1) * 255).astype(np.uint8)
+
+
+def unit_vectors(vectors, fallback=(0, 1, 0)):
+    length = np.linalg.norm(vectors, axis=-1, keepdims=True)
+    valid = length > 0
+    return np.divide(vectors, length, out=np.full_like(vectors, fallback), where=valid)
+
+
+def empty_layer():
+    shape = (LAYER_SIZE, LAYER_SIZE, 4)
+    return Layer(np.empty(shape, dtype=np.uint8), np.empty(shape, dtype=np.uint8))
+
+
+def resize_linear_channel(channel):
+    # Pillow recebe um plano de floats, sem conversão de gama durante o filtro.
+    if channel.shape == (LAYER_SIZE, LAYER_SIZE):
+        return channel
+    return np.asarray(Image.fromarray(channel).resize((LAYER_SIZE, LAYER_SIZE), Image.Resampling.LANCZOS))
+
+
+def transform(translation, rotation, scale):
+    x, y, z, w = rotation / np.linalg.norm(rotation)
+    matrix = np.eye(4)
+    matrix[:3, :3] = np.array([
+        [1 - 2 * (y*y + z*z), 2 * (x*y - z*w), 2 * (x*z + y*w)],
+        [2 * (x*y + z*w), 1 - 2 * (x*x + z*z), 2 * (y*z - x*w)],
+        [2 * (x*z - y*w), 2 * (y*z + x*w), 1 - 2 * (x*x + y*y)],
+    ]) * scale
+    matrix[:3, 3] = translation
+    return matrix
+
+
+def node_transform(node):
+    if 'matrix' in node:
+        return np.asarray(node['matrix'], dtype=np.float64).reshape((4, 4), order='F')
+    return transform(node.get('translation', (0, 0, 0)),
+                     np.asarray(node.get('rotation', (0, 0, 0, 1)), dtype=np.float64),
+                     node.get('scale', (1, 1, 1)))
+
+
+def triangle_indices(indices, mode):
+    if mode == 4:
+        return indices.reshape((-1, 3))
+    if mode == 5:
+        triangles = np.column_stack((indices[:-2], indices[1:-1], indices[2:]))
+        triangles[1::2] = triangles[1::2, [1, 0, 2]]
+        return triangles
+    if mode == 6:
+        return np.column_stack((np.full_like(indices[1:-1], indices[0]), indices[1:-1], indices[2:]))
+    raise ValueError(f'modo de primitiva glTF não triangular: {mode}')
+
+
+class Glb:
+    def __init__(self, filename):
+        self.filename = filename
+        raw = (ASSET_DIR / filename).read_bytes()
+        if len(raw) < 12 or struct.unpack_from('<4s2I', raw) != (b'glTF', 2, len(raw)):
+            raise ValueError(f'{filename}: cabeçalho GLB 2 inválido')
+
+        self.data = None
+        self.binary = None
+        offset = 12
+        while offset < len(raw):
+            size, kind = struct.unpack_from('<I4s', raw, offset)
+            start = offset + 8
+            offset = start + size
+            if offset > len(raw):
+                raise ValueError(f'{filename}: bloco GLB truncado')
+            if kind == b'JSON':
+                self.data = json.loads(raw[start:offset])
+            elif kind == b'BIN\x00':
+                self.binary = memoryview(raw)[start:offset]
+        if self.data is None or self.binary is None:
+            raise ValueError(f'{filename}: faltam blocos JSON ou BIN')
+        if self.data.get('extensionsRequired'):
+            raise ValueError(f'{filename}: extensões glTF obrigatórias não suportadas: '
+                             f'{self.data["extensionsRequired"]}')
+
+    def buffer_view(self, number):
+        view = self.data['bufferViews'][number]
+        if view['buffer'] != 0:
+            raise ValueError(f'{self.filename}: somente o buffer BIN interno é suportado')
+        start = view.get('byteOffset', 0)
+        end = start + view['byteLength']
+        if start < 0 or end > len(self.binary):
+            raise ValueError(f'{self.filename}: bufferView fora do bloco BIN')
+        return self.binary[start:end]
+
+    def read_elements(self, view, offset, count, width, dtype, stride):
+        return np.ndarray((count, width), dtype=dtype, buffer=self.buffer_view(view),
+                          offset=offset, strides=(stride, dtype.itemsize))
+
+    def accessor(self, index):
+        spec = self.data['accessors'][index]
+        width = ELEMENT_WIDTHS[spec['type']]
+        dtype = np.dtype(COMPONENT_TYPES[spec['componentType']])
+        count = spec['count']
+        packed_stride = width * dtype.itemsize
+        view = spec.get('bufferView')
+        if view is None:
+            values = np.zeros((count, width), dtype=dtype)
+        else:
+            stride = self.data['bufferViews'][view].get('byteStride', packed_stride)
+            values = self.read_elements(view, spec.get('byteOffset', 0), count, width, dtype, stride)
+        if 'sparse' in spec:
+            sparse = spec['sparse']
+            indices = sparse['indices']
+            values_spec = sparse['values']
+            index_dtype = np.dtype(COMPONENT_TYPES[indices['componentType']])
+            rows = self.read_elements(indices['bufferView'], indices.get('byteOffset', 0),
+                                      sparse['count'], 1, index_dtype, index_dtype.itemsize)[:, 0]
+            if view is not None:
+                values = values.copy()
+            values[rows] = self.read_elements(values_spec['bufferView'], values_spec.get('byteOffset', 0),
+                                              sparse['count'], width, dtype, packed_stride)
+        if spec.get('normalized', False):
+            return np.maximum(values.astype(np.float32) / np.iinfo(dtype).max, -1)
+        return values
+
+    def image(self, texture):
+        number = self.data['textures'][texture['index']]['source']
+        source = self.data['images'][number]
+        with Image.open(io.BytesIO(self.buffer_view(source['bufferView']))) as image:
+            return image.convert('RGB')
+
+    def data_image(self, texture):
+        # ORM e normais são dados lineares, não cores sRGB.
+        image = self.image(texture)
+        if image.size != (LAYER_SIZE, LAYER_SIZE):
+            image = image.resize((LAYER_SIZE, LAYER_SIZE), Image.Resampling.LANCZOS)
+        return np.asarray(image)
+
+    def material(self, index):
+        material = {} if index is None else self.data['materials'][index]
+        pbr = material.get('pbrMetallicRoughness', {})
+        albedo = pbr.get('baseColorTexture')
+        orm = pbr.get('metallicRoughnessTexture')
+        normal = material.get('normalTexture')
+        occlusion = material.get('occlusionTexture')
+        uv_sets = {texture.get('texCoord', 0) for texture in (albedo, orm, normal, occlusion)
+                   if texture is not None}
+        if len(uv_sets) > 1:
+            raise ValueError(f'{self.filename}: VIG1 exige o mesmo conjunto UV em todo o material {index}')
+
+        layer = empty_layer()
+        layer.uv_set = next(iter(uv_sets), 0)
+        factor = np.asarray(pbr.get('baseColorFactor', (1, 1, 1, 1)), dtype=np.float32)[:3]
+        if albedo is None:
+            layer.base[..., :3] = unorm8(linear_to_srgb(factor))
+        else:
+            rgb = np.asarray(self.image(albedo))
+            for channel in range(3):
+                linear = srgb_to_linear(rgb[..., channel].astype(np.float32) / 255)
+                layer.base[..., channel] = unorm8(linear_to_srgb(resize_linear_channel(linear) * factor[channel]))
+
+        orm_rgb = None if orm is None else self.data_image(orm)
+        roughness = 1 if orm_rgb is None else orm_rgb[..., 1].astype(np.float32) / 255
+        metalness = 1 if orm_rgb is None else orm_rgb[..., 2].astype(np.float32) / 255
+        layer.base[..., 3] = unorm8(roughness * pbr.get('roughnessFactor', 1.0))
+        layer.normal[..., 3] = unorm8(metalness * pbr.get('metallicFactor', 1.0))
+
+        if normal is None:
+            layer.normal[..., :3] = (128, 128, 255)
+        else:
+            vectors = self.data_image(normal).astype(np.float32) * (2 / 255) - 1
+            vectors[..., :2] *= normal.get('scale', 1.0)
+            layer.normal[..., :3] = unorm8(unit_vectors(vectors, (0, 0, 1)) * 0.5 + 0.5)
+
+        if occlusion is not None:
+            same_image = orm is not None and self.data['textures'][orm['index']]['source'] == self.data['textures'][occlusion['index']]['source']
+            red = orm_rgb[..., 0] if same_image else self.data_image(occlusion)[..., 0]
+            strength = occlusion.get('strength', 1.0)
+            layer.occlusion = 1 - strength * (1 - red.astype(np.float32) / 255)
+        return layer
+
+    def primitives(self, instance):
+        scene = self.data['scenes'][self.data.get('scene', 0)]
+        nodes = self.data['nodes']
+
+        def visit(index, parent):
+            node = nodes[index]
+            world = parent @ node_transform(node)
+            if 'mesh' in node:
+                for primitive in self.data['meshes'][node['mesh']]['primitives']:
+                    yield primitive, world
+            for child in node.get('children', ()):
+                yield from visit(child, world)
+
+        for root in scene.get('nodes', ()):
+            yield from visit(root, instance)
+
+    def mesh(self, primitive, world, layer_index, layer):
+        attributes = primitive['attributes']
+        positions = self.accessor(attributes['POSITION'])
+        if 'indices' in primitive:
+            indices = self.accessor(primitive['indices'])[:, 0]
+        else:
+            indices = np.arange(len(positions), dtype='<u4')
+        faces = triangle_indices(indices, primitive.get('mode', 4))
+        uv_name = f'TEXCOORD_{layer.uv_set}'
+        uv = self.accessor(attributes[uv_name]) if uv_name in attributes else np.zeros((len(positions), 2))
+        linear = world[:3, :3]
+        positions = positions @ linear.T + world[:3, 3]
+        if np.linalg.det(linear) < 0:
+            faces = faces[:, [0, 2, 1]]  # Reflexão troca a frente do triângulo.
+        if 'NORMAL' in attributes:
+            normals = unit_vectors(self.accessor(attributes['NORMAL']) @ np.linalg.inv(linear))
+        else:
+            corners = faces.ravel()
+            uv = uv[corners]
+            positions = positions[corners]
+            a, b, c = positions.reshape((-1, 3, 3)).transpose((1, 0, 2))
+            normals = np.repeat(unit_vectors(np.cross(b - a, c - a)), 3, axis=0)
+            faces = np.arange(len(corners), dtype='<u4').reshape((-1, 3))
+        # Coordenadas e linhas das imagens ficam na ordem glTF, sem flip vertical.
+        ao = 1.0 if layer.occlusion is None else sample_occlusion(layer.occlusion, uv)
+        return make_mesh(positions, normals, uv, layer_index, ao, faces)
+
+
+def sample_occlusion(image, uv):
+    # Interpolação bilinear com repetição; os samplers dos ativos usam REPEAT.
+    height, width = image.shape
+    texel = (uv % 1) * (width, height) - 0.5
+    base = np.floor(texel).astype(np.intp)
+    fx, fy = (texel - base).T
+    x, y = base.T
+    x0, x1 = x % width, (x + 1) % width
+    y0, y1 = y % height, (y + 1) % height
+    top = image[y0, x0] * (1 - fx) + image[y0, x1] * fx
+    bottom = image[y1, x0] * (1 - fx) + image[y1, x1] * fx
+    return top * (1 - fy) + bottom * fy
+
+
+def make_mesh(positions, normals, uv, layer, ao, faces):
+    vertices = np.empty((len(positions), 10), dtype='<f4')
+    vertices[:, :3] = positions
+    vertices[:, 3:6] = normals
+    vertices[:, 6:8] = uv
+    vertices[:, 8] = layer
+    vertices[:, 9] = ao
+    return Mesh(vertices, np.require(faces, dtype='<u4', requirements=('C', 'W')).ravel())
+
+
+def plaster_relief():
+    # Ruído periódico em várias escalas. A borda repetida sustenta o filtro bicúbico.
+    rng = np.random.default_rng(71)
+    relief = np.zeros((LAYER_SIZE, LAYER_SIZE), dtype=np.float32)
+    for cells, amplitude in ((4, .65), (16, .4), (64, .22), (256, .12), (512, .06)):
+        grid = rng.standard_normal((cells, cells), dtype=np.float32)
+        tile = Image.fromarray(np.pad(grid, 2, mode='wrap'))
+        relief += amplitude * np.asarray(tile.resize(relief.shape, Image.Resampling.BICUBIC,
+                                                     box=(2, 2, cells + 2, cells + 2)))
+    return relief
+
+
+def procedural_layer(material):
+    layer = empty_layer()
+    color = srgb_to_linear(np.asarray(material['color'], dtype=np.float32) / 255)
+    pattern = material.get('pattern')
+    variation = 1.0
+    roughness = material['roughness']
+    layer.normal[..., :3] = (128, 128, 255)
+    if pattern == 'parquet':
+        t = (np.arange(LAYER_SIZE, dtype=np.float32) + 0.5) / LAYER_SIZE
+        u, v = t[None, :], t[:, None]
+        # Réguas alternadas e juntas periódicas dentro de cada metro quadrado.
+        row = np.floor(v * 8).astype(np.intp)
+        board_u = u * 2 + (row % 2) * 0.5
+        board = np.floor(board_u).astype(np.intp) % 2
+        du = np.abs((board_u + 0.5) % 1 - 0.5) / 2
+        dv = np.abs((v * 8 + 0.5) % 1 - 0.5) / 8
+        seam = np.clip(1 - np.minimum(du, dv) / 0.0025, 0, 1)
+        tone = 1 + 0.085 * np.sin(2.4 * row + 3.7 * board)
+        grain = 0.022 * np.sin(math.tau * (93 * v + 0.42 * np.sin(math.tau * (2 * u + v))))
+        variation = tone + grain - 0.24 * seam
+        roughness += 0.08 * seam
+    elif pattern == 'plaster':
+        relief = plaster_relief()
+        variation = .96 + .095 * relief
+        slopes = [(np.roll(relief, 1, axis) - np.roll(relief, -1, axis)) * .55 for axis in (1, 0)]
+        normal = unit_vectors(np.stack((*slopes, np.ones_like(relief)), axis=-1))
+        layer.normal[..., :3] = unorm8(.5 + .5 * normal)
+    elif pattern is not None:
+        raise ValueError(f'padrão procedural desconhecido: {pattern}')
+    layer.base[..., :3] = unorm8(linear_to_srgb(np.asarray(variation)[..., None] * color))
+    layer.base[..., 3] = unorm8(roughness)
+    layer.normal[..., 3] = unorm8(material['metalness'])
+    return layer
+
+
+def box_mesh(spec, layer):
+    center = np.asarray(spec['center'], dtype=np.float64)
+    size = np.asarray(spec['size'], dtype=np.float64)
+    # U × V aponta para fora. As UVs em metros também alinham peças coplanares.
+    frames = ((0, 1, 2, 1, 1, -1), (0, -1, 2, -1, 1, -1),
+              (1, 1, 0, 1, 2, -1), (1, -1, 0, 1, 2, 1),
+              (2, 1, 0, -1, 1, -1), (2, -1, 0, 1, 1, -1))
+    sides = []
+    for axis, side, u_axis, u_sign, v_axis, v_sign in frames:
+        # A malha regular permite que o AO varie também no meio do piso e das paredes.
+        nu, nv = (max(1, math.ceil(size[a] / 0.16)) for a in (u_axis, v_axis))
+        u, v = np.meshgrid(np.linspace(-0.5, 0.5, nu + 1), np.linspace(-0.5, 0.5, nv + 1))
+        positions = np.empty((u.size, 3))
+        positions[:, axis] = center[axis] + side * 0.5 * size[axis]
+        positions[:, u_axis] = center[u_axis] + u_sign * size[u_axis] * u.ravel()
+        positions[:, v_axis] = center[v_axis] + v_sign * size[v_axis] * v.ravel()
+        normals = np.zeros(3)
+        normals[axis] = side
+        uv = positions[:, [u_axis, v_axis]] * (u_sign, v_sign)
+        start = (np.arange(nv, dtype='<u4')[:, None] * (nu + 1) + np.arange(nu, dtype='<u4')).ravel()
+        faces = np.column_stack((start, start + 1, start + nu + 2, start, start + nu + 2, start + nu + 1))
+        sides.append(make_mesh(positions, normals, uv, layer, 1.0, faces))
+    return join_meshes(sides)
+
+
+def join_meshes(meshes):
+    if len(meshes) == 1:
+        return meshes[0]
+    vertices = np.concatenate([mesh.vertices for mesh in meshes])
+    indices = np.empty(sum(mesh.indices.size for mesh in meshes), dtype='<u4')
+    index_start = vertex_start = 0
+    for mesh in meshes:
+        end = index_start + mesh.indices.size
+        np.add(mesh.indices, vertex_start, out=indices[index_start:end])
+        index_start = end
+        vertex_start += len(mesh.vertices)
+    return Mesh(vertices, indices)
+
+
+def contact_occlusion(meshes):
+    # Cinco raios curtos, contra AABBs das outras instâncias; sem auto-oclusão pelo proxy.
+    radius = 0.28
+    bounds = [(mesh.vertices[:, :3].min(axis=0), mesh.vertices[:, :3].max(axis=0)) for mesh in meshes]
+    for index, (mesh, (low, high)) in enumerate(zip(meshes, bounds)):
+        points = mesh.vertices[:, :3]
+        normals = mesh.vertices[:, 3:6]
+        origins = points + normals * 0.012
+        tangent = unit_vectors(np.cross(np.where(np.abs(normals[:, 1:2]) < 0.9, (0, 1, 0), (1, 0, 0)), normals))
+        bitangent = np.cross(normals, tangent)
+        diagonal = normals * 0.6
+        rays = np.stack((normals, diagonal + 0.8 * tangent, diagonal - 0.8 * tangent,
+                         diagonal + 0.8 * bitangent, diagonal - 0.8 * bitangent), axis=1)
+        coverage = np.zeros(rays.shape[:2], dtype=np.float32)
+        for other, (lo, hi) in enumerate(bounds):
+            if other == index or np.any(low > hi + radius) or np.any(high < lo - radius):
+                continue
+            near = np.flatnonzero(np.all((origins >= lo - radius) & (origins <= hi + radius), axis=1))
+            if not near.size:
+                continue
+            direction = rays[near]
+            moving = np.abs(direction) > 1e-8
+            a = lo - origins[near, None, :]
+            b = hi - origins[near, None, :]
+            t0 = np.divide(a, direction, out=np.full_like(direction, -np.inf), where=moving)
+            t1 = np.divide(b, direction, out=np.full_like(direction, np.inf), where=moving)
+            entry = np.maximum(np.minimum(t0, t1).max(axis=2), 0)
+            exit_ = np.maximum(t0, t1).min(axis=2)
+            outside = np.any(~moving & ((a > 0) | (b < 0)), axis=2)
+            hit = np.where((exit_ > entry) & ~outside, np.maximum(1 - entry / radius, 0), 0)
+            coverage[near] = np.maximum(coverage[near], hit)
+        mesh.vertices[:, 9] *= 1 - 0.38 * coverage.mean(axis=1)
+
+
+def bake(scene, output):
+    layers = []
+    layer_by_key = {}
+    meshes = []
+
+    def layer_index(key, create):
+        if key not in layer_by_key:
+            if len(layers) == MAX_LAYERS:
+                raise ValueError(f'mais de {MAX_LAYERS} materiais em uso; próximo material: {key}')
+            layer_by_key[key] = len(layers)
+            layers.append(create())
+        return layer_by_key[key]
+
+    for box in scene['boxes']:
+        material = box['material']
+        index = layer_index(('box', material), lambda: procedural_layer(scene['materials'][material]))
+        meshes.append(box_mesh(box, index))
+    files = {}
+    for spec in scene['assets']:
+        name = spec['file']
+        if name not in files:
+            files[name] = Glb(name)
+        glb = files[name]
+        half_yaw = math.radians(spec['yaw']) * 0.5
+        instance = transform(spec['position'], np.array((0, math.sin(half_yaw), 0, math.cos(half_yaw))),
+                             spec.get('scale', 1.0))
+        parts = []
+        for primitive, world in glb.primitives(instance):
+            material = primitive.get('material')
+            index = layer_index(('glb', name, material), lambda: glb.material(material))
+            part = glb.mesh(primitive, world, index, layers[index])
+            if part.indices.size:
+                parts.append(part)
+        if parts:
+            meshes.append(join_meshes(parts))
+    del files
+
+    contact_occlusion(meshes)
+    vertex_count = sum(len(mesh.vertices) for mesh in meshes)
+    index_count = sum(mesh.indices.size for mesh in meshes)
+    lighting = scene['lighting']
+    with output.open('wb') as out:
+        out.write(HEADER.pack(b'VIG1', vertex_count, index_count, len(layers), LAYER_SIZE,
+                              *scene['camera'], *scene['target'], *scene['warm_light'],
+                              *lighting['directional_toward_source'], lighting['vertical_fov_degrees']))
+        for mesh in meshes:
+            out.write(memoryview(mesh.vertices).cast('B'))
+        offset = 0
+        for mesh in meshes:
+            mesh.indices += offset
+            out.write(memoryview(mesh.indices).cast('B'))
+            offset += len(mesh.vertices)
+        for layer in layers:
+            out.write(memoryview(layer.base).cast('B'))
+        for layer in layers:
+            out.write(memoryview(layer.normal).cast('B'))
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Grava o recorte offline da sala em formato VIG1.')
+    parser.add_argument('output', type=Path, metavar='OUTPUT')
+    args = parser.parse_args()
+    try:
+        scene = json.loads((SCENE_DIR / 'scene.json').read_text(encoding='utf-8'))
+        bake(scene, args.output)
+    except (OSError, ValueError, KeyError, struct.error, np.linalg.LinAlgError) as error:
+        parser.exit(1, f'bake: {error}\n')
+
+
+if __name__ == '__main__':
+    main()

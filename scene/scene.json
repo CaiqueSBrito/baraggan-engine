@@ -1,0 +1,37 @@
+{
+  "camera": [0.65, 1.54, 5.28],
+  "target": [-0.12, 0.9, 0.58],
+  "warm_light": [-1.72, 1.65, 0.04],
+  "lighting": {
+    "vertical_fov_degrees": 36,
+    "directional_toward_source": [0.30, 0.87, 0.39]
+  },
+  "materials": {
+    "parquet": {"color": [141, 99, 69], "roughness": 0.52, "metalness": 0, "pattern": "parquet"},
+    "limewash": {"color": [176, 167, 143], "roughness": 0.91, "metalness": 0, "pattern": "plaster"},
+    "sage": {"color": [129, 140, 132], "roughness": 0.9, "metalness": 0, "pattern": "plaster"},
+    "skirting": {"color": [88, 62, 46], "roughness": 0.56, "metalness": 0},
+    "bead": {"color": [110, 81, 59], "roughness": 0.46, "metalness": 0}
+  },
+  "boxes": [
+    {"center": [0, -0.06, 2.61], "size": [5.08, 0.12, 6.78], "material": "parquet"},
+    {"center": [0, 1.42, -0.73], "size": [5.08, 2.84, 0.1], "material": "limewash"},
+    {"center": [-2.49, 1.42, 2.66], "size": [0.1, 2.84, 6.68], "material": "sage"},
+    {"center": [2.49, 1.42, 2.66], "size": [0.1, 2.84, 6.68], "material": "sage"},
+    {"center": [0, 0.06, -0.668], "size": [4.88, 0.12, 0.024], "material": "skirting"},
+    {"center": [-2.428, 0.06, 2.672], "size": [0.024, 0.12, 6.656], "material": "skirting"},
+    {"center": [2.428, 0.06, 2.672], "size": [0.024, 0.12, 6.656], "material": "skirting"},
+    {"center": [0, 0.128, -0.671], "size": [4.88, 0.016, 0.018], "material": "bead"},
+    {"center": [-2.431, 0.128, 2.669], "size": [0.018, 0.016, 6.662], "material": "bead"},
+    {"center": [2.431, 0.128, 2.669], "size": [0.018, 0.016, 6.662], "material": "bead"}
+  ],
+  "assets": [
+    {"file": "sofa.glb", "position": [0.22, 0.0044, 0], "yaw": 0},
+    {"file": "kilim.glb", "position": [-0.25, 0, 1.94], "yaw": 90, "scale": 0.86},
+    {"file": "armchair.glb", "position": [-1.43, 0.0085, 1.58], "yaw": 68},
+    {"file": "coffee.glb", "position": [0.05, 0.0085, 1.31], "yaw": -4},
+    {"file": "lamp.glb", "position": [-1.72, 0, 0.04], "yaw": 0},
+    {"file": "library.glb", "position": [2.19, 0, 0.38], "yaw": -90},
+    {"file": "regulator.glb", "position": [1.23, 1.87, -0.679], "yaw": 0}
+  ]
+}

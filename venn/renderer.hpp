@@ -1,0 +1,38 @@
+#pragma once
+
+#include <glm/glm.hpp>
+#include <cstdint>
+#include <memory>
+#include <string>
+
+struct SDL_Window;
+
+namespace venn {
+struct View {
+    glm::vec3 eye, forward;
+    float exposure = 1.0f;
+    bool lamp = true, flashlight = false, shadows = true;
+};
+
+struct Metrics {
+    std::string adapter;
+    uint32_t width{}, height{}, triangles{};
+    double cpuMs{}, gpuMs{};
+    uint64_t allocated{}, localUsage{}, localBudget{};
+    bool driverBudget{};
+};
+
+class Renderer {
+public:
+    Renderer(SDL_Window* window, bool validation, bool uncapped, bool capture);
+    ~Renderer();
+    View initial;
+    Metrics metrics;
+    // Um quadro descartado por troca de resolução não entra nas medições.
+    bool draw(const View& view, bool panel, const char* capturePath);
+    void refreshMemory();
+private:
+    struct State;
+    std::unique_ptr<State> state;
+};
+}
