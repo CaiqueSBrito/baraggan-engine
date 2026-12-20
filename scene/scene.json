@@ -7,6 +7,8 @@
     "directional_toward_source": [[-1, 0.49, 0.36], [-1, 0.198, 0.24], [0.26, 0.42, -1]]
   },
   "materials": {
+    "interior_cabinet": {"color": [55, 72, 71], "roughness": 0.76, "metalness": 0, "pattern": "wood"},
+    "interior_worktop": {"color": [63, 59, 52], "roughness": 0.65, "metalness": 0},
     "parquet": {"color": [139, 94, 63], "roughness": 0.39, "metalness": 0, "pattern": "parquet"},
     "limewash": {"color": [176, 167, 143], "roughness": 0.91, "metalness": 0, "pattern": "plaster"},
     "sage": {"color": [129, 140, 132], "roughness": 0.9, "metalness": 0, "pattern": "plaster"},
@@ -16,35 +18,5 @@
     "frame_recess": {"color": [66, 44, 33], "roughness": 0.64, "metalness": 0, "pattern": "wood"},
     "frame_walnut": {"color": [99, 68, 48], "roughness": 0.5, "metalness": 0, "pattern": "wood"},
     "frame_fillet": {"color": [139, 101, 65], "roughness": 0.47, "metalness": 0, "pattern": "wood"}
-  },
-  "boxes": [
-    {"center": [0, -0.06, 2.66], "size": [5.08, 0.12, 6.88], "material": "parquet"},
-    {"center": [0.315, 1.82, 5.9825], "size": [1.504, 0.914, 0.037], "material": "frame_recess"},
-    {"center": [0.315, 1.82, 5.962], "size": [1.36, 0.77, 0.008], "material": "engraving"},
-    {"center": [0.315, 2.262, 5.952], "size": [1.494, 0.02, 0.028], "material": "frame_walnut"},
-    {"center": [0.315, 1.378, 5.952], "size": [1.494, 0.02, 0.028], "material": "frame_walnut"},
-    {"center": [1.052, 1.82, 5.952], "size": [0.02, 0.864, 0.028], "material": "frame_walnut"},
-    {"center": [-0.422, 1.82, 5.952], "size": [0.02, 0.864, 0.028], "material": "frame_walnut"},
-    {"center": [0.315, 2.23, 5.959], "size": [1.44, 0.03, 0.014], "material": "frame_walnut"},
-    {"center": [0.315, 1.41, 5.959], "size": [1.44, 0.03, 0.014], "material": "frame_walnut"},
-    {"center": [1.02, 1.82, 5.959], "size": [0.03, 0.79, 0.014], "material": "frame_walnut"},
-    {"center": [-0.39, 1.82, 5.959], "size": [0.03, 0.79, 0.014], "material": "frame_walnut"},
-    {"center": [0.315, 2.2065, 5.956], "size": [1.376, 0.013, 0.022], "material": "frame_fillet"},
-    {"center": [0.315, 1.4335, 5.956], "size": [1.376, 0.013, 0.022], "material": "frame_fillet"},
-    {"center": [0.9965, 1.82, 5.956], "size": [0.013, 0.76, 0.022], "material": "frame_fillet"},
-    {"center": [-0.3665, 1.82, 5.956], "size": [0.013, 0.76, 0.022], "material": "frame_fillet"}
-  ],
-  "assets": [
-    {"file": "sofa.glb", "position": [0.22, 0.0044, 0], "yaw": 0},
-    {"file": "kilim.glb", "position": [-0.25, 0, 1.94], "yaw": 90, "scale": 0.86},
-    {"file": "armchair.glb", "position": [-1.43, 0.0085, 1.58], "yaw": 68},
-    {"file": "coffee.glb", "position": [0.05, 0.0085, 1.31], "yaw": -4},
-    {"file": "lamp.glb", "position": [-1.72, 0, 0.04], "yaw": 0},
-    {"file": "library.glb", "position": [2.17, 0, 0.38], "yaw": -90},
-    {"file": "regulator.glb", "position": [1.84, 1.87, -0.679], "yaw": 0},
-    {"file": "sideboard.glb", "position": [1.98, 0, 1.70], "yaw": -114},
-    {"file": "radiogram.glb", "position": [0.315, 0.002, 5.67], "yaw": 180},
-    {"file": "sewing.glb", "position": [-2.1, -0.006, 3.99], "yaw": 90},
-    {"file": "pendant.glb", "position": [0, 2.841, 3.83], "yaw": 0, "scale": 0.78}
-  ]
+  }
 }

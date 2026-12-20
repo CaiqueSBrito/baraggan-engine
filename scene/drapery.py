@@ -3,8 +3,6 @@ import math
 import numpy as np
 from PIL import Image, ImageDraw
 
-from architecture import panes
-
 
 # Coordenadas locais: largura, altura absoluta e afastamento para dentro da sala.
 _ROD_Y, _ROD_Z = 2.66, .151
@@ -29,16 +27,10 @@ def _faces(rows, columns, flip=False):
 
 
 def _emit(make_mesh, window, layer, points, normal, uv, ao, faces):
-    x, z, turn = window
-    world = points.reshape(-1, 3).copy()
-    normal = normal.reshape(-1, 3)
-    if turn:
-        world = world[:, (2, 1, 0)]
-        world[:, 2] *= -1
-        normal = normal[:, (2, 1, 0)]
-        normal[:, 2] *= -1
-    world[:, 0] += x
-    world[:, 2] += z
+    wall, center = window
+    basis = np.array(((wall.ux, 0, wall.uz), (0, 1, 0), (-wall.uz, 0, wall.ux)))
+    world = points.reshape(-1, 3) @ basis + wall.point(center, 0, 0)
+    normal = normal.reshape(-1, 3) @ basis
     return make_mesh(world, normal, uv.reshape(-1, 2), layer, ao, faces)
 
 
@@ -179,15 +171,14 @@ def _curtain(window, side, emit):
         yield emit(window, 'brass', points, normal, uv, .95, faces)
 
 
-def meshes(make_mesh, layers):
-    """Emite um par de cortinas e seu varão para cada vão da sala."""
+def meshes(make_mesh, layers, windows):
+    """Um par de cortinas e seu varão por janela com tecido."""
     def emit(window, material, points, normal, uv, ao, faces):
         return _emit(make_mesh, window, layers[material], points, normal, uv, ao, faces)
 
     origin = (0, _ROD_Y, _ROD_Z)
     across, inward = np.eye(3)[[0, 2]]
-    for (x, _, z), horizontal, _ in panes(0):
-        window = (x, z, horizontal[2] < 0)
+    for window in windows:
         for side in (-1, 1):
             yield from _curtain(window, side, emit)
 

@@ -56,7 +56,7 @@ void main() {
     float z = texture(depthMap,uv).r;
     // Sem pigmento difuso no vidro. Guardar o movimento no sinal da profundidade
     // para rejeitar também o caso inverso: a cortina passa na frente do vidro.
-    bool glass = frame.weather.z > 0. && texelFetch(pigments,ivec2(gl_FragCoord.xy),0).rgb == vec3(0.);
+    bool glass = z < 1. && frame.weather.z > 0. && texelFetch(pigments,ivec2(gl_FragCoord.xy),0).rgb == vec3(0.);
     vec3 x = resolve(uv,z,texture(lighting,uv).rgb,glass);
     // Histórico linear antes de exposição e composição do diagnóstico.
     nextHistory = vec4(x,glass ? -linearDepth(z) : linearDepth(z));

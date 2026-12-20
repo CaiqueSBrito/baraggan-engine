@@ -2,21 +2,37 @@
 
 #include <glm/glm.hpp>
 #include <array>
+#include <cstdint>
 #include <vector>
 
 namespace venn {
 class Audio;
 struct View;
 
-// VIG6: eixo local X e sua perpendicular no plano do piso, em metros.
+// VIG8: eixo local X e sua perpendicular no plano do piso, em metros.
 struct Body {
     glm::vec2 center, half, axis;
     float bottom, top;
 };
 static_assert(sizeof(Body) == 32);
+struct Zone {
+    glm::vec2 low, high;
+    float floor;
+    char name[48];
+};
+static_assert(sizeof(Zone) == 68);
 struct Room {
-    enum { SideDoor, RearDoor, Table, Chair, Rug, Radiogram, FirstFixed };
+    int doors{};
+    uint32_t reversed{};
+    int table() const { return doors; }
+    int chair() const { return doors+1; }
+    int rug() const { return doors+2; }
+    int radiogram() const { return doors+3; }
+    std::vector<Zone> zones;
+    const Zone* zone(glm::vec3 eye) const;
     std::array<glm::vec3,3> clues;
+    // X inicial/final e Z do primeiro/último espelho da escada.
+    glm::vec4 stairs;
     std::vector<Body> bodies;
 };
 
@@ -38,8 +54,8 @@ public:
 
 private:
     const Room& room;
-    std::array<Body, Room::Rug> moving;
-    const Body& body(int i) const { return i < Room::Rug ? moving[i] : room.bodies[i]; }
+    std::vector<Body> moving;
+    const Body& body(int i) const { return i < room.rug() ? moving[i] : room.bodies[i]; }
     bool clear(int index, const Body& candidate, glm::vec2 player) const;
     void swing(View& view, int index, float dt);
     void walk(View& view, glm::vec2 delta);
@@ -48,8 +64,9 @@ private:
 
     glm::vec2 position;
     glm::vec3 oldDirection{};
-    float standing, lowered = 0, gait = 0, effort = 0, focus = 0;
-    struct Door { float angle = 0; bool open = false, blocked = false; } doors[2];
+    float standing, floor = 0, lowered = 0, gait = 0, effort = 0, focus = 0;
+    struct Door { float angle = 0; bool open = false, blocked = false; };
+    std::vector<Door> doors;
     int target = -1, evidence = -1, held = -1, inspection = -1;
 };
 } // namespace venn

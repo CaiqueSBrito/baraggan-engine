@@ -22,7 +22,7 @@ layout(location = 4) out vec3 shadow;
 layout(location = 5) out vec3 indirect;
 layout(location = 6) flat out float grainLayer;
 
-// VIG6: seis faces por fonte empilhadas em Z, com interpolação trilinear
+// Seis faces por fonte empilhadas em Z, com interpolação trilinear
 // entre células, nunca entre faces. O alfa diurno mede o céu visível.
 vec4 ambientCube(vec3 p, int source) {
     vec4 sum = vec4(0.);
@@ -47,7 +47,7 @@ void main() {
     vec3 sunBounce, lampBounce;
     if (night.a > 0.) {
         vec3 size = vec3(textureSize(irradiance,0)) / vec3(1,1,24);
-        vec3 cell = (world - vec3(-2.5,0.,-.75)) * 4.;
+        vec3 cell = (world - frame.gridOrigin.xyz) * 4.;
         vec3 p = clamp(cell,vec3(.5),size-.5) / size;
         vec4 sky = ambientCube(p,0);
         diffuse.y = sky.a;

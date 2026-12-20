@@ -8,7 +8,48 @@ layout(binding = 6) uniform sampler2D surfaces;
 layout(binding = 7) uniform sampler2D pigments;
 layout(binding = 8) uniform sampler2D depthMap;
 layout(binding = 11) uniform samplerCube roomProbe;
+layout(binding = 18) uniform sampler2DArray panoramaMap;
 layout(location = 0) out vec4 lit;
+
+vec2 valleyUV(vec3 ray, vec3 eye) {
+    // O raio sai do olho; o azimute zero do bake olha para -Z.
+    float horizontal = length(ray.xz);
+    float slope = ray.y / max(horizontal,1e-4);
+    // Uma casca contínua aproxima o casario e o chão sem mover o céu.
+    // O vale não tem mapa de profundidade: entre copas e serras a distância é estimada.
+    float nearWeight = 1. - smoothstep(-.025,.065,slope);
+    float inverseRadius = mix(1./72.,1./23.,smoothstep(.002,.10,-slope)) * nearWeight;
+    vec3 origin = vec3(2.5,1.54,6.5);
+    vec3 point = ray + (horizontal * inverseRadius) * (eye - origin);
+    return vec2(.5 + atan(point.x,-point.z) / 6.2831853,
+                clamp(.5 - atan(point.y,length(point.xz)) / radians(105.),.001,.999));
+}
+
+vec3 outside(vec2 uv, float film) {
+    // Derivadas de U na menor distância circular, inclusive na emenda do atan.
+    vec2 dx = dFdx(uv), dy = dFdy(uv);
+    dx.x -= round(dx.x);
+    dy.x -= round(dy.x);
+    // O alfa segue a mesma projeção, mas não recebe o desfoque da película.
+    float mask = textureGrad(panoramaMap,vec3(uv,0.),dx,dy).a;
+    float phase = 3.1 * frame.air.x + (13. * 6.2831853) * uv.x + 33. * uv.y;
+    float sway = frame.air.w + (.05 + .22 * frame.weather.x) * sin(phase);
+    uv += mask * vec2(-.0011 * sway,.0008 * abs(sway));
+    float blur = exp2(1.85 * film);
+    dx *= blur;
+    dy *= blur;
+    vec3 day = vec3(0.);
+    if (frame.daylight.x > 0. || frame.daylight.w > 0.)
+        day = textureGrad(panoramaMap,vec3(uv,0.),dx,dy).rgb;
+    vec3 valley = day * (2.6 * frame.daylight.x);
+    if (frame.daylight.y > 0.)
+        valley += textureGrad(panoramaMap,vec3(uv,1.),dx,dy).rgb * (1.5 * frame.daylight.y);
+    if (frame.daylight.z > 0.)
+        valley += textureGrad(panoramaMap,vec3(uv,2.),dx,dy).rgb * (.72 * frame.daylight.z);
+    valley *= mix(vec3(1.),vec3(.32,.44,.57),frame.weather.x);
+    valley += day * vec3(2.4,3.9,6.) * frame.daylight.w;
+    return valley;
+}
 
 // Só a lanterna precisa de transporte difuso em tela; as fontes fixas já
 // chegam com três rebatidas e não devem contribuir uma segunda vez.
@@ -43,9 +84,10 @@ vec4 gatherLight(vec2 uv, vec3 p, vec3 n, float depth, float noise) {
     return vec4(bounce,blocked) / float(count);
 }
 
-// Projeta o raio nas paredes da sala, em vez de assumir um ambiente infinito.
+// Projetar no volume do ambiente atual; a céu aberto usar a direção.
 vec3 roomReflection(vec3 p, vec3 ray, float rough) {
-    const vec3 halfSize = vec3(2.44,1.42,3.34);
+    vec3 halfSize = frame.probeExtent.xyz;
+    if (halfSize.x == 0.) return textureLod(roomProbe,ray,rough * 7.).rgb;
     vec3 local = clamp(p - frame.probeCenter.xyz,-halfSize,halfSize);
     vec3 side = mix(-halfSize,halfSize,greaterThanEqual(ray,vec3(0.)));
     vec3 distances = abs(side - local) / max(abs(ray),vec3(1e-6));
@@ -145,7 +187,11 @@ vec3 atmosphere(vec3 p, vec3 V, float noise, vec3 light) {
 void main() {
     vec2 uv = gl_FragCoord.xy / frame.screen.xy;
     float z = texture(depthMap,uv).r;
-    if (z >= 1.) { lit = vec4(.006,.011,.016,1.); return; }
+    if (z >= 1.) {
+        vec3 eye = frame.eyeExposure.xyz;
+        lit = vec4(outside(valleyUV(normalize(positionAt(uv,z)-eye),eye),0.),1.);
+        return;
+    }
     vec3 p = positionAt(uv,z);
     vec4 surface = texture(surfaces,uv);
     vec3 n = decodeNormal(surface.xy);
@@ -154,6 +200,28 @@ void main() {
     vec3 V = normalize(frame.eyeExposure.xyz - p);
     vec3 light = texture(radiance,uv).rgb;
     float seed = fract(52.982 * fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))) + frame.screen.z*.618034);
+    if (pigment.rgb == vec3(0.)) {
+        // A radiância opaca permanece atrás do vidro. Distorcer a vista
+        // renderizada do terreno; o panorama só preenche o fundo sem geometria.
+        float film = clamp((surface.a - .055) / .46,0.,1.);
+        vec3 axis = abs(n.x) > abs(n.z) ? vec3(sign(n.x),0,0) : vec3(0,0,sign(n.z));
+        vec4 clip = frame.viewProjection * vec4(p + .06 * (n-axis),1.);
+        vec2 q = clamp(.5 + .5 * clip.xy / clip.w,vec2(0.),vec2(1.));
+        if (textureLod(depthMap,q,0.).r < z - .0002) q = uv;
+        light = textureLod(radiance,q,0.).rgb;
+        if (light == vec3(0.)) {
+            vec3 eye = frame.eyeExposure.xyz;
+            light = outside(valleyUV(normalize(positionAt(q,1.)-eye),eye),film);
+        }
+        vec3 sky = skyLight();
+        light = mix(light,sky*.35,.33*film) + pigment.a * (.38 * sky + vec3(.045,.066,.095));
+        float fresnel = .04 + .96 * pow(1. - clamp(dot(n,V),0.,1.),5.);
+        light *= (1. - fresnel) * vec3(.95,1.,.98);
+        if (frame.effects.z > 0.) light += reflection(p,n,V,vec3(.04),surface.a,vec2(0.));
+        if (frame.effects.w > 0.) light = atmosphere(p,V,seed,light);
+        lit = vec4(light,1.);
+        return;
+    }
     vec4 gather = vec4(0.);
     if (frame.effects.y > 0. || frame.effects.x * frame.beam.w > 0.)
         gather = gatherLight(uv,p,n,linearDepth(z),seed);

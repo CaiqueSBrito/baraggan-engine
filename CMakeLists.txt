@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Venn VERSION 0.7 LANGUAGES CXX)
+project(Venn VERSION 0.8 LANGUAGES CXX)
 
 find_package(SDL3 3.4 CONFIG REQUIRED)
 find_package(Vulkan 1.3 REQUIRED COMPONENTS glslangValidator)
@@ -31,15 +31,16 @@ target_include_directories(daylight SYSTEM PRIVATE ${GLM_INCLUDE_DIR} ${EMBREE_I
 target_link_libraries(daylight PRIVATE ${EMBREE_LIBRARY} OpenMP::OpenMP_CXX)
 set(inputs "${scene}/bake.py" "${scene}/engraving.py" "${scene}/scene.json"
            "${scene}/architecture.py" "${scene}/drapery.py" "${scene}/valley.py" "${scene}/grain.py"
-           "${scene}/upholstery.py" "${scene}/evidence.py")
-foreach(model IN ITEMS sofa kilim armchair coffee lamp library regulator sideboard radiogram sewing pendant)
-    list(APPEND inputs "${CMAKE_CURRENT_SOURCE_DIR}/../game/Furniture/LivingRoom/${model}.glb")
-endforeach()
-add_custom_command(OUTPUT sala.vig
-    COMMAND Python3::Interpreter "${scene}/bake.py" $<TARGET_FILE:daylight> "${CMAKE_CURRENT_BINARY_DIR}/sala.vig"
+           "${scene}/upholstery.py" "${scene}/evidence.py" "${scene}/house.py"
+           "${scene}/grounds.py" "${scene}/plan.json")
+file(GLOB models CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../game/Furniture/*/*.glb"
+     "${CMAKE_CURRENT_SOURCE_DIR}/../game/Props/Service/*.glb")
+list(APPEND inputs ${models} "${CMAKE_CURRENT_SOURCE_DIR}/../game/Props/Miscellaneous/workbench.glb")
+add_custom_command(OUTPUT casa.vig
+    COMMAND Python3::Interpreter "${scene}/bake.py" $<TARGET_FILE:daylight> "${CMAKE_CURRENT_BINARY_DIR}/casa.vig"
     DEPENDS daylight ${inputs} VERBATIM)
 foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert screen.vert lighting.frag
-                        dust.vert dust.frag meter.comp resolve.frag)
+                        glass.vert glass.frag dust.vert dust.frag meter.comp resolve.frag)
     set(source ${shader})
     set(defines)
     set(extra)
@@ -48,7 +49,9 @@ foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert sc
         set(defines -DPROBE)
     endif()
     if(source STREQUAL "room.frag")
-        set(extra venn/grain.glsl venn/penumbra.glsl venn/rain.glsl)
+        set(extra venn/grain.glsl venn/penumbra.glsl)
+    elseif(source STREQUAL "glass.frag")
+        set(extra venn/rain.glsl)
     elseif(source STREQUAL "room.vert" OR source STREQUAL "shadow.vert")
         set(extra venn/wind.glsl)
     endif()
@@ -58,7 +61,7 @@ foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert sc
                 ${defines} -o ${shader}.spv "${CMAKE_CURRENT_SOURCE_DIR}/venn/${source}"
         DEPENDS venn/${source} venn/light.glsl scene/daylight.glsl ${extra} VERBATIM)
 endforeach()
-add_executable(vigilia-engine venn/main.cpp venn/exploration.cpp venn/audio.cpp venn/renderer.cpp sala.vig ${shaders})
+add_executable(vigilia-engine venn/main.cpp venn/exploration.cpp venn/audio.cpp venn/renderer.cpp casa.vig ${shaders})
 target_compile_features(vigilia-engine PRIVATE cxx_std_23)
 target_compile_definitions(vigilia-engine PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE VULKAN_HPP_NO_STRUCT_CONSTRUCTORS)
 target_compile_options(vigilia-engine PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wno-missing-field-initializers>)

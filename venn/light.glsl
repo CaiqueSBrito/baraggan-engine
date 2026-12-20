@@ -16,8 +16,11 @@ layout(std140, binding = 15) uniform Frame {
     vec4 probeCenter;
     vec4 daylight;    // Pesos de dia, entardecer, noite; pulso do relâmpago.
     vec4 weather;     // Chuva, umidade acumulada, tempo em movimento, variação do pulso.
-    vec4 motion[4];   // Rotação e deslocamento XZ de portas, mesa e poltrona.
+    vec4 motion[32];  // Rotação e deslocamento XZ de portas, mesa e poltrona.
     vec4 sunScale;    // XY: UV por metro; Z: profundidade ortográfica em metros.
+    vec4 probeExtent;
+    vec4 gridOrigin;
+    ivec4 pages[16];  // >= 0: camada residente; < 0: -(miniatura + 1).
 } frame;
 
 #include "../scene/daylight.glsl"

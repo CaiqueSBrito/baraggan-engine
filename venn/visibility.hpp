@@ -3,14 +3,15 @@
 #include <glm/glm.hpp>
 #include <array>
 #include <cstdint>
+#include <vector>
 
 namespace venn {
-// VIG6: intervalos contíguos de índices, em coordenadas de repouso.
+// VIG8: intervalos contíguos de índices, em coordenadas de repouso.
 struct Batch {
     glm::vec3 center, half;
-    uint32_t end, motion;
+    uint32_t end, motion, layer, occluder;
 };
-static_assert(sizeof(Batch) == 32);
+static_assert(sizeof(Batch) == 40);
 
 struct Bounds {
     glm::vec3 center, half;
@@ -38,6 +39,63 @@ struct Frustum {
             if (glm::dot(n,box.center) + p.w + glm::dot(glm::abs(n),box.half) < 0) return false;
         }
         return true;
+    }
+};
+
+// Pirâmide de oclusão de uma face maciça. Testar a caixa inteira, não
+// apenas o centro: um vão parcial ou uma fresta nunca basta para descartá-la.
+struct Occluder {
+    int axis;
+    float sign, distance;
+    glm::vec2 low, high;
+
+    static glm::vec2 plane(glm::vec3 p, int axis) {
+        return axis == 0 ? glm::vec2(p.y,p.z) : axis == 1 ? glm::vec2(p.x,p.z) : glm::vec2(p.x,p.y);
+    }
+    bool hides(glm::vec3 relative, glm::vec3 half) const {
+        float z = relative[axis]*sign, h = half[axis];
+        if (z-h <= distance) return false;
+        auto p = plane(relative,axis), r = plane(half,axis);
+        return glm::all(glm::greaterThan(p-r,low*z + glm::abs(low)*h)) &&
+               glm::all(glm::lessThan(p+r,high*z - glm::abs(high)*h));
+    }
+};
+
+struct Visibility {
+    std::vector<Occluder> walls;
+    std::vector<uint8_t> visible;
+    uint32_t triangles = 0, hidden = 0;
+
+    void select(const std::vector<Batch>& batches, const std::vector<Bounds>& bounds,
+                const glm::mat4& vp, glm::vec3 eye) {
+        Frustum frustum(vp);
+        walls.clear();
+        visible.resize(batches.size());
+        for (size_t i = 0; i < batches.size(); ++i) {
+            const auto& b = bounds[i];
+            visible[i] = frustum.sees(b);
+            if (!visible[i] || !batches[i].occluder) continue;
+            auto d = b.center-eye;
+            int a = b.half.x < b.half.y ? 0 : 1;
+            if (b.half.z < b.half[a]) a = 2;
+            float z = std::abs(d[a]);
+            if (z <= b.half[a]+.03f) continue;
+            auto center = Occluder::plane(d,a);
+            auto half = Occluder::plane(b.half,a) - .001f;
+            walls.push_back({a,glm::sign(d[a]),z,(center-half)/z,(center+half)/z});
+        }
+        triangles = hidden = 0;
+        for (size_t i = 0; i < batches.size(); ++i) {
+            if (!visible[i]) continue;
+            for (const auto& wall : walls) {
+                if (wall.hides(bounds[i].center-eye,bounds[i].half)) {
+                    visible[i] = 0;
+                    ++hidden;
+                    break;
+                }
+            }
+            if (visible[i]) triangles += (batches[i].end - (i ? batches[i-1].end : 0))/3;
+        }
     }
 };
 }

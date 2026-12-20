@@ -6,7 +6,8 @@ layout(binding = 1) uniform sampler2DArray normalMap;
 layout(binding = 2) uniform sampler2DShadow depthMap;
 layout(binding = 3) uniform samplerCubeShadow lampMap;
 layout(binding = 4) uniform sampler2DShadow beamMap;
-layout(binding = 18) uniform sampler2DArray panoramaMap;
+layout(binding = 19) uniform sampler2DArray smallColor;
+layout(binding = 20) uniform sampler2DArray smallNormal;
 layout(location = 0) in vec3 world;
 layout(location = 1) in vec3 n;
 layout(location = 2) in vec3 tex;
@@ -32,48 +33,6 @@ vec3 surfaceNormal(vec3 detail) {
 }
 
 #include "penumbra.glsl"
-#include "rain.glsl"
-
-vec2 valleyUV(vec3 ray, vec3 eye) {
-    // O raio sai do olho; o azimute zero do bake olha para -Z.
-    float horizontal = length(ray.xz);
-    float slope = ray.y / max(horizontal,1e-4);
-    // Uma casca contínua aproxima o casario e o chão sem mover o céu.
-    // O vale não tem mapa de profundidade: entre copas e serras a distância é estimada.
-    float nearWeight = 1. - smoothstep(-.025,.065,slope);
-    float inverseRadius = mix(1./72.,1./23.,smoothstep(.002,.10,-slope)) * nearWeight;
-    vec3 origin = vec3(frame.probeCenter.x,1.54,frame.probeCenter.z);
-    vec3 point = ray + (horizontal * inverseRadius) * (eye - origin);
-    return vec2(.5 + atan(point.x,-point.z) / 6.2831853,
-                .5 - atan(point.y,length(point.xz)) / radians(105.));
-}
-
-vec3 outside(vec2 uv, float film) {
-    // Derivadas de U na menor distância circular, inclusive na emenda do atan.
-    vec2 dx = dFdx(uv), dy = dFdy(uv);
-    dx.x -= round(dx.x);
-    dy.x -= round(dy.x);
-    // O alfa segue a mesma projeção, mas não recebe o desfoque da película.
-    float mask = textureGrad(panoramaMap,vec3(uv,0.),dx,dy).a;
-    float phase = 3.1 * frame.air.x + (13. * 6.2831853) * uv.x + 33. * uv.y;
-    float sway = frame.air.w + (.05 + .22 * frame.weather.x) * sin(phase);
-    uv += mask * vec2(-.0011 * sway,.0008 * abs(sway));
-    float blur = exp2(1.85 * film);
-    dx *= blur;
-    dy *= blur;
-    vec3 day = vec3(0.);
-    if (frame.daylight.x > 0. || frame.daylight.w > 0.)
-        day = textureGrad(panoramaMap,vec3(uv,0.),dx,dy).rgb;
-    vec3 valley = day * (2.6 * frame.daylight.x);
-    if (frame.daylight.y > 0.)
-        valley += textureGrad(panoramaMap,vec3(uv,1.),dx,dy).rgb * (1.5 * frame.daylight.y);
-    if (frame.daylight.z > 0.)
-        valley += textureGrad(panoramaMap,vec3(uv,2.),dx,dy).rgb * (.72 * frame.daylight.z);
-    valley *= mix(vec3(1.),vec3(.32,.44,.57),frame.weather.x);
-    valley += day * vec3(2.4,3.9,6.) * frame.daylight.w;
-    return valley;
-}
-
 // Distribuição GGX, visibilidade de Smith e Fresnel de Schlick.
 vec3 shade(vec3 N, vec3 V, vec3 L, vec3 base, float rough, float metal) {
     vec3 H = normalize(V + L);
@@ -95,21 +54,18 @@ void main() {
     vec3 eye = frame.eyeExposure.xyz;
 #endif
     vec3 V = normalize(eye - world);
-    vec4 detail = texture(normalMap, tex);
-    vec4 albedo = texture(colorMap, tex);
+    int layer = int(round(tex.z));
+    int page = frame.pages[layer/4][layer%4];
+    vec3 address = vec3(tex.xy, page < 0 ? -page-1 : page);
+    vec2 dx = dFdx(tex.xy), dy = dFdy(tex.xy);
+    vec4 detail = page < 0 ? textureGrad(smallNormal,address,dx,dy) : textureGrad(normalMap,address,dx,dy);
+    vec4 albedo = page < 0 ? textureGrad(smallColor,address,dx,dy) : textureGrad(colorMap,address,dx,dy);
 #ifndef PROBE
     refine(albedo,detail,tex.xy,grainLayer,distance(eye,world));
 #endif
     vec3 sky = skyLight();
-    vec2 pixel = fwidth(tex.xy);
-    vec4 water = vec4(0.);
     float wet = frame.weather.y;
-    if (tex.z < .5) {
-        if (frame.weather.x > 0.)
-            water = rainOnPane(tex.xy,pixel,frame.air.x,frame.air.w,frame.weather.x);
-        detail.xyz = mix(vec3(.5,.5,1.),detail.xyz,wet * (1. - .72 * water.z));
-        detail.xy += .41 * water.xy;
-    } else if (diffuse.z * wet > 0.) {
+    if (diffuse.z * wet > 0.) {
         // Verniz úmido junto ao vidro: preservar o relevo das fibras.
         float coat = wet * diffuse.z * (.32 + .63 * max(n.y,0.));
         albedo.rgb *= 1. - .23 * coat;
@@ -117,22 +73,6 @@ void main() {
         detail.xy = mix(detail.xy,vec2(.5),.55 * coat);
     }
     vec3 N = surfaceNormal(2. * detail.xyz - 1.);
-    if (tex.z < .5) {
-        // Só o relevo da água fica preso ao vidro, tanto na câmera quanto na probe.
-        vec2 panorama = valleyUV(-V,eye);
-        panorama += .023 * (detail.xy - .5) + .013 * water.xy;
-        panorama.y = clamp(panorama.y,.01,.99);
-        float film = clamp(wet * detail.a + .14 * frame.weather.x - .48 * water.z,0.,1.);
-        vec3 glass = mix(outside(panorama,film),sky*.35,.33*film);
-        glass += water.w * (.38 * sky + vec3(.045,.066,.095));
-        float fresnel = .04 + .96 * pow(1. - clamp(dot(N,V),0.,1.),5.);
-        outColor = vec4(glass * (1. - fresnel) * vec3(.95,1.,.98),1.);
-#ifndef PROBE
-        normalRough = vec4(encodeNormal(N),0.,.055 + .46*film);
-        baseMetal = vec4(0.);
-#endif
-        return;
-    }
     vec3 bias = .003 * normalize(n);
     float contact = frame.effects.y > 0. ? diffuse.x : 1.;
     vec3 ambient = sky * (.006 + .002*N.y + diffuse.y) + frame.effects.x * indirect;

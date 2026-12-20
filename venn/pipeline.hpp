@@ -20,13 +20,14 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Forma
         return gpu.device->createComputePipelineUnique({}, info).value;
     }
     const bool surface = pass == Pass::Surfaces, shadow = pass == Pass::Shadows, cube = pass == Pass::Probe;
-    const bool geometryPass = shadow || surface || cube;
+    const bool pane = pass == Pass::Glass;
+    const bool geometryPass = shadow || surface || cube || pane;
     const bool dustPass = pass == Pass::Dust;
     auto vs = shader(cube ? "probe.vert.spv" : shadow ? "shadow.vert.spv" : surface ? "room.vert.spv" :
-                     dustPass ? "dust.vert.spv" : "screen.vert.spv");
+                     pane ? "glass.vert.spv" : dustPass ? "dust.vert.spv" : "screen.vert.spv");
     vk::UniqueShaderModule fs;
     if (!shadow) fs = shader(cube ? "probe.frag.spv" : surface ? "room.frag.spv" :
-                             pass == Pass::Lighting ? "lighting.frag.spv" :
+                             pane ? "glass.frag.spv" : pass == Pass::Lighting ? "lighting.frag.spv" :
                              dustPass ? "dust.frag.spv" : "resolve.frag.spv");
     vk::PipelineShaderStageCreateInfo shaders[] = {
         {.stage = vk::ShaderStageFlagBits::eVertex, .module = *vs, .pName = "main"},
@@ -41,10 +42,11 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Forma
         {4, 0, Format::eR8G8B8A8Unorm, offsetof(Vertex, day)},
         {5, 0, Format::eR8G8B8A8Unorm, offsetof(Vertex, dusk)},
         {7, 0, Format::eR8G8B8A8Unorm, offsetof(Vertex, lamp)}};
+    const vk::VertexInputAttributeDescription glassAttributes[] = {attributes[0],attributes[3],attributes[4]};
     vk::PipelineVertexInputStateCreateInfo vertex{.vertexBindingDescriptionCount = geometryPass ? 1u : 0u,
         .pVertexBindingDescriptions = &binding,
-        .vertexAttributeDescriptionCount = surface || cube ? uint32_t(std::size(attributes)) : shadow ? 3u : 0u,
-        .pVertexAttributeDescriptions = attributes};
+        .vertexAttributeDescriptionCount = surface || cube ? uint32_t(std::size(attributes)) : shadow || pane ? 3u : 0u,
+        .pVertexAttributeDescriptions = pane ? glassAttributes : attributes};
     vk::PipelineInputAssemblyStateCreateInfo assembly{.topology = vk::PrimitiveTopology::eTriangleList};
     vk::PipelineViewportStateCreateInfo window{.viewportCount = 1, .scissorCount = 1};
     vk::PipelineRasterizationStateCreateInfo raster{.polygonMode = vk::PolygonMode::eFill,
@@ -66,7 +68,8 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Forma
         formats[0] = output;
         formats[1] = historyFormat;
     }
-    uint32_t count = shadow ? 0u : surface ? 3u : pass == Pass::Resolve ? 2u : 1u;
+    if (pane) formats[0] = materialFormat;
+    uint32_t count = shadow ? 0u : surface ? 3u : pane || pass == Pass::Resolve ? 2u : 1u;
     vk::PipelineColorBlendStateCreateInfo blend{.attachmentCount = count, .pAttachments = attachments};
     vk::DynamicState states[] = {vk::DynamicState::eViewport, vk::DynamicState::eScissor};
     vk::PipelineDynamicStateCreateInfo dynamic{.dynamicStateCount = 2, .pDynamicStates = states};

@@ -17,6 +17,11 @@ struct Pane {
     vec3 center, horizontal, vertical;
 };
 static_assert(sizeof(Pane) == 36);
+struct Lamp {
+    vec3 position;
+    float power, radius;
+};
+static_assert(sizeof(Lamp) == 20);
 constexpr float pi = std::numbers::pi_v<float>;
 
 RTCRay ray(vec3 p, vec3 d, float end) {
@@ -34,7 +39,8 @@ float skylight(RTCScene scene, const Vertex& v, const Pane& pane) {
     if (!linen && glm::dot(center,v.normal) + std::abs(glm::dot(pane.horizontal,v.normal))
         + std::abs(glm::dot(pane.vertical,v.normal)) <= 0) return 0;
     float sum = 0;
-    constexpr int count = 64;
+    const float distance2 = glm::dot(center,center);
+    const int count = distance2 < 25 ? 64 : distance2 < 81 ? 16 : 8;
     for (int i = 0; i < count; ++i) {
         // Látice de baixa discrepância, idêntica nos dois lados de cada costura de UV.
         float u = (2.f*i+1)/count - 1.f, w = (2.f*((i*39)%count)+1)/count - 1.f;
@@ -62,11 +68,11 @@ uint32_t pack(vec3 light) {
     return glm::packUnorm4x8(glm::vec4(glm::sqrt(light),0.f));
 }
 
-// Cubo ambiente em cada célula de 25 cm. O mesmo raio alimenta três
-// hemisférios e as quatro fontes. A no plano do dia guarda o céu visível.
+// Cubo ambiente em cada célula de 25 cm no térreo, onde há objetos móveis.
+// O alfa no plano do dia guarda o céu visível.
 using Light = glm::mat4x3;
 void volume(RTCScene scene, const uint32_t* indices, const Light* source, const Pane* windows,
-            uint32_t panes, glm::uvec3 grid, uint32_t* data) {
+            uint32_t panes, glm::uvec3 grid, uint32_t* data, const float* limits) {
     constexpr int rays = 256;
     std::array<vec3,rays> sphere;
     for (int j = 0; j < rays; ++j) {
@@ -76,7 +82,7 @@ void volume(RTCScene scene, const uint32_t* indices, const Light* source, const 
     uint32_t cells = grid.x*grid.y*grid.z;
     #pragma omp parallel for schedule(static)
     for (uint32_t i = 0; i < cells; ++i) {
-        vec3 p = vec3(-2.375f,.125f,-.625f) + .25f*vec3(i%grid.x,i/grid.x%grid.y,i/(grid.x*grid.y));
+        vec3 p = vec3(limits[0],0.f,limits[1]) + .125f + .25f*vec3(i%grid.x,i/grid.x%grid.y,i/(grid.x*grid.y));
         Light sum[6];
         for (auto& s : sum) s = Light(0.f);
         for (vec3 d : sphere) {
@@ -107,7 +113,8 @@ void volume(RTCScene scene, const uint32_t* indices, const Light* source, const 
 // Leitura direta dos arrays contíguos do bake; o vidro não entra na BVH.
 extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* indices, uint32_t triangles,
                              const Pane* windows, uint32_t panes, const vec3* towardSun,
-                             const vec3* lamp, const vec3* reflectance, const glm::uvec3* grid, uint32_t* field) {
+                             const Lamp* lamp, uint32_t lamps, const vec3* reflectance,
+                             const glm::uvec3* grid, uint32_t* field, const float* limits) {
     auto device = rtcNewDevice(nullptr);
     if (!device) return -1;
     auto scene = rtcNewScene(device);
@@ -135,39 +142,58 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* i
     auto direct = std::make_unique_for_overwrite<Light[]>(count);
     auto outgoing = std::make_unique_for_overwrite<Light[]>(count);
     auto next = std::make_unique_for_overwrite<Light[]>(count);
+    auto local = std::make_unique_for_overwrite<vec3[]>(count);
     auto links = std::make_unique_for_overwrite<Link[]>(size_t(count)*samples);
     #pragma omp parallel for schedule(dynamic,256)
     for (uint32_t i = 0; i < count; ++i) {
         auto& v = vertices[i];
         float light = 0;
-        for (uint32_t j = 0; j < panes; ++j) light += skylight(scene,v,windows[j]);
-        v.sky = light;
+        const bool outside = v.position.x < limits[0] || v.position.x > limits[2] ||
+                             v.position.z < limits[1] || v.position.z > limits[3] || v.position.y > limits[4];
+        if (!outside)
+            for (uint32_t j = 0; j < panes; ++j) light += skylight(scene,v,windows[j]);
         const vec3 n = v.normal, p = v.position + n*.001f;
         for (int k = 0; k < 3; ++k) {
             vec3 incident = light * skyColor(k);
             float cosine = glm::dot(n,sun[k]);
             if (cosine > 0) {
-                auto r = ray(p, sun[k], 10.f);
+                auto r = ray(p, sun[k], 36.f);
                 rtcOccluded1(scene,&r);
                 if (r.tfar >= 0) incident += cosine * sunColor(k);
             }
             direct[i][k] = reflectance[i] * incident;
         }
         // Começar fora da cúpula, com a mesma exclusão do cubo de sombras.
-        vec3 delta = p - *lamp;
+        vec3 delta = p - lamp->position;
         float major = std::max(std::abs(delta.x), std::max(std::abs(delta.y),std::abs(delta.z)));
         vec3 bulb(0.f);
-        if (major > .42f && glm::dot(n,delta) < 0) {
-            auto r = ray(*lamp,delta,.9999f);
-            r.tnear = .42f / major;
+        if (major > lamp->radius && glm::dot(n,delta) < 0) {
+            auto r = ray(lamp->position,delta,.9999f);
+            r.tnear = lamp->radius / major;
             rtcOccluded1(scene,&r);
             if (r.tfar >= 0) {
                 vec3 l = -glm::normalize(delta);
                 float transmission = .32f + .68f*glm::smoothstep(.32f,.78f,std::abs(l.y));
-                bulb = tungsten * (1.21f * transmission * glm::dot(n,l) / (.07f + glm::dot(delta,delta)));
+                bulb = tungsten * (lamp->power * transmission * glm::dot(n,l) / (.07f + glm::dot(delta,delta)));
             }
         }
-        direct[i][3] = reflectance[i] * bulb;
+        // As luminárias fixas compartilham o circuito. Só o abajur da sala
+        // repete o teste de visibilidade por pixel em tempo real.
+        vec3 fixed(0.f);
+        for (uint32_t j = 1; j < lamps; ++j) {
+            auto d = p - lamp[j].position;
+            float d2 = glm::dot(d,d);
+            if (d2 > 49.f || glm::dot(n,d) >= 0) continue;
+            float radius = lamp[j].radius;
+            float distance = std::sqrt(d2);
+            auto r = ray(lamp[j].position,d,.9999f);
+            r.tnear = radius / distance;
+            if (distance > radius) rtcOccluded1(scene,&r);
+            if (r.tfar < 0) continue;
+            fixed += tungsten * (lamp[j].power * -glm::dot(n,d) / (distance * (.16f + d2)));
+        }
+        local[i] = fixed;
+        direct[i][3] = reflectance[i] * (bulb + fixed);
 
         vec3 u = glm::normalize(glm::cross(std::abs(n.y) < .95f ? vec3(0,1,0) : vec3(1,0,0), n));
         vec3 w = glm::cross(n,u);
@@ -175,17 +201,23 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* i
         float blocked = 0;
         for (vec3 h : hemisphere) {
             RTCRayHit hit{};
-            hit.ray = ray(p, u*h.x + w*h.y + n*h.z, 10.f);
+            hit.ray = ray(p, u*h.x + w*h.y + n*h.z, 32.f);
             hit.hit.geomID = RTC_INVALID_GEOMETRY_ID;
             rtcIntersect1(scene,&hit);
             link->triangle = hit.hit.geomID == RTC_INVALID_GEOMETRY_ID ? RTC_INVALID_GEOMETRY_ID : hit.hit.primID;
             if (link->triangle != RTC_INVALID_GEOMETRY_ID)
                 link->barycentric = glm::packUnorm2x16({hit.hit.u,hit.hit.v});
             ++link;
-            if (hit.hit.geomID == RTC_INVALID_GEOMETRY_ID) continue;
+            if (hit.hit.geomID == RTC_INVALID_GEOMETRY_ID) {
+                if (outside && hit.ray.dir_y > 0) light += (.67f + .33f*hit.ray.dir_y)/samples;
+                continue;
+            }
             float near = std::max(0.f,1.f - hit.ray.tfar/.46f);
             blocked += near*near;
         }
+        v.sky = light;
+        if (outside)
+            for (int k = 0; k < 3; ++k) direct[i][k] += reflectance[i] * (light * skyColor(k));
         v.occlusion *= 1.f - .84f*blocked/hemisphere.size();
     }
 
@@ -215,12 +247,12 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* i
                 v.day = pack(incoming[0]);
                 v.dusk = pack(incoming[1]);
                 v.night = pack(incoming[2]);
-                v.lamp = pack(incoming[3]);
+                v.lamp = pack(incoming[3] + local[i]);
             }
         }
         if (pass != bounces) outgoing.swap(next);
     }
-    volume(scene,indices,outgoing.get(),windows,panes,*grid,field);
+    volume(scene,indices,outgoing.get(),windows,panes,*grid,field,limits);
     rtcReleaseScene(scene);
     rtcReleaseDevice(device);
     return 0;

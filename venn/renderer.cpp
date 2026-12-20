@@ -9,6 +9,8 @@
 
 namespace venn {
 namespace {
+using glm::vec3;
+#include "../scene/daylight.glsl"
 constexpr vk::ImageSubresourceRange colorRange{Aspect::eColor, 0, 1, 0, 1};
 constexpr auto render = Stage::eColorAttachmentOutput;
 constexpr auto write = Access::eColorAttachmentWrite;
@@ -75,6 +77,8 @@ struct Frame {
         vk::DescriptorBufferInfo exposure{scene.exposure.handle, 0, sizeof(float)};
         vk::DescriptorImageInfo irradiance{*scene.linearSampler, *scene.irradiance.view, sampled};
         vk::DescriptorImageInfo valley{*scene.surfaceSampler, *scene.valley.view, sampled};
+        vk::DescriptorImageInfo smallColor{*scene.surfaceSampler, *scene.smallColor.view, sampled};
+        vk::DescriptorImageInfo smallNormal{*scene.surfaceSampler, *scene.smallNormal.view, sampled};
         vk::WriteDescriptorSet writes[] = {
             {.dstSet = set, .descriptorCount = textureCount,
              .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = images},
@@ -85,7 +89,11 @@ struct Frame {
             {.dstSet = set, .dstBinding = textureCount+2, .descriptorCount = 1,
              .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &irradiance},
             {.dstSet = set, .dstBinding = textureCount+3, .descriptorCount = 1,
-             .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &valley}};
+             .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &valley},
+            {.dstSet = set, .dstBinding = textureCount+4, .descriptorCount = 1,
+             .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &smallColor},
+            {.dstSet = set, .dstBinding = textureCount+5, .descriptorCount = 1,
+             .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &smallNormal}};
         gpu.device->updateDescriptorSets(writes, {});
     }
 };
@@ -169,8 +177,8 @@ bool Renderer::State::resize(vk::Extent2D size) {
         extent.height = std::clamp(size.height, caps.minImageExtent.height, caps.maxImageExtent.height);
     }
     gpu.device->waitIdle();
-    // No Mailbox, manter uma imagem livre enquanto o compositor retém a anterior.
-    auto count = std::max(caps.minImageCount, mode == vk::PresentModeKHR::eMailbox ? 4u : 3u);
+    // Reter duas imagens em voo mesmo quando o compositor segura a atual e a próxima.
+    auto count = std::max(caps.minImageCount, mode == vk::PresentModeKHR::eFifo ? 3u : 5u);
     if (caps.maxImageCount) count = std::min(count, caps.maxImageCount);
     vk::ImageUsageFlags usage = Usage::eColorAttachment;
     if (readback) usage |= Usage::eTransferSrc;
@@ -259,6 +267,13 @@ Uniforms Renderer::State::camera(const View& view, float dt) const {
     float t = float(view.time);
     float wind = (.16f + .84f*view.rain) * (.55f*std::sin(1.61f*t) +
         .29f*std::sin(2.73f*t + .7f) + .16f*std::sin(.59f*t - .42f));
+    const auto* zone = scene.room.zone(view.eye);
+    glm::vec3 center = view.eye, half(0);
+    if (zone) {
+        auto middle = (zone->low+zone->high)*.5f, size = (zone->high-zone->low)*.5f;
+        center = {middle.x,zone->floor+1.42f,middle.y};
+        half = {size.x,1.42f,size.y};
+    }
     return {vp, glm::inverse(vp), previousVP, scene.sunVP, flashVP,
         {view.eye, view.exposure}, {scene.header.lamp + view.bulbOffset * up, float(view.lamp)},
         {scene.sunDirection, float(view.shadows)}, {beam, float(view.flashlight)},
@@ -266,10 +281,10 @@ Uniforms Renderer::State::camera(const View& view, float dt) const {
         {extent.width, extent.height, phase, still ? 2.f : float(reuse)},
         {-projection[2][2], projection[3][2], -scene.lampProjection[2][2], scene.lampProjection[3][2]},
         {t, projection[0][0], -projection[1][1], wind},
-        {dt, view.autoExposure, !historyReady || !previous.autoExposure, view.temporal}, {roomCenter, 0.f},
+        {dt, view.autoExposure, !historyReady || !previous.autoExposure, view.temporal}, {center, 0.f},
         {view.daylight, view.lightning},
         {view.rain, view.wetness, float(view.time != previous.time), std::abs(view.lightning - previous.lightning)},
-        view.motion, scene.sunScale};
+        view.motion, scene.sunScale, {half,0.f}, {scene.header.origin.x,0,scene.header.origin.y,0}};
 }
 
 void Renderer::State::encode(Frame& frame, const Target& target, const View& view, bool panel, Buffer* capture) {
@@ -289,19 +304,20 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
     auto stale = [&](double time, double hz) { return view.time < time || view.time - time >= 1. / hz; };
     bool moving = view.motion != previous.motion;
     if (moving) {
-        scene.place(view.motion);
-        scene.sunTime = -1;
+        scene.place(view.motion,previous.motion);
         for (auto& f : frames) f.beamTime = -1;
     }
     auto weights = view.daylight;
     auto direction = glm::normalize(weights.x*scene.header.sun[0] + weights.y*scene.header.sun[1] +
                                     weights.z*scene.header.sun[2]);
-    if (direction != scene.sunDirection || (view.shadows && stale(scene.sunTime,60)))
+    if (direction != scene.sunDirection || (view.shadows && (moving || !previous.shadows || stale(scene.sunTime,60))))
         scene.castSun(cmd, direction, view.time);
     const auto now = SDL_GetTicksNS();
     float dt = std::min(.1f, float((now - lastFrame)*1e-9));
     lastFrame = now;
     auto data = camera(view, dt);
+    scene.camera.select(scene.batches,scene.bounds,data.viewProjection,view.eye);
+    scene.stream.update(cmd,data,scene.batches,scene.bounds,scene.camera,scene.albedo,scene.normals);
     std::memcpy(frame.uniforms.mapped, &data, sizeof(data));
     check(vmaFlushAllocation(frame.uniforms.allocator, frame.uniforms.memory, 0, sizeof(data)));
     if (scene.lampTime < 0 || (view.lamp && view.shadows &&
@@ -322,12 +338,17 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
     // A sonda não inclui a lanterna. Amostrar vento e transições a 8 Hz,
     // sem atrasar as trocas de efeitos nem o ataque de um relâmpago.
     bool flash = view.lightning != previous.lightning;
-    if (probeTime < 0 || (view.reflections && (!previous.reflections || view.lamp != previous.lamp ||
+    bool changedRoom = glm::vec3(data.probeExtent) != glm::vec3(0) ?
+        glm::vec3(data.probeCenter) != scene.probeCenter : glm::distance(view.eye,scene.probeCenter) > 1.f;
+    if (probeTime < 0 || (view.reflections && (changedRoom || !previous.reflections || view.lamp != previous.lamp ||
         view.shadows != previous.shadows || view.indirect != previous.indirect || view.ao != previous.ao ||
         (view.lamp && view.bulbOffset != previous.bulbOffset) || stale(probeTime,moving ? 16 : 8) ||
         (flash && (view.lightning == 0 || stale(probeTime,30)))))) {
         probeTime = view.time;
-        scene.reflectRoom(cmd);
+        scene.probeCenter = glm::vec3(data.probeCenter);
+        auto sky = weights.x*skyColor(0) + weights.y*skyColor(1) + weights.z*skyColor(2);
+        scene.reflectRoom(cmd,sky * glm::mix(vec3(1),vec3(.46,.56,.68),view.rain)
+                          + view.lightning * vec3(2.15,3.25,5.1));
     }
     cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, 1);
 
@@ -346,6 +367,22 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
     scene.bindGeometry(cmd);
     scene.drawVisible(cmd, data.viewProjection, true);
     cmd.endRendering();
+    // O vidro altera a profundidade e o material, preservando a radiância do fundo.
+    if (scene.header.indices > scene.header.opaqueIndices) {
+        vk::MemoryBarrier2 keep{.srcStageMask = depthStages | render,
+            .srcAccessMask = Access::eDepthStencilAttachmentWrite | write,
+            .dstStageMask = depthStages | render,
+            .dstAccessMask = Access::eDepthStencilAttachmentRead | Access::eDepthStencilAttachmentWrite |
+                             Access::eColorAttachmentRead | write};
+        cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &keep});
+        depth.loadOp = buffers[1].loadOp = buffers[2].loadOp = vk::AttachmentLoadOp::eLoad;
+        info.colorAttachmentCount = 2;
+        info.pColorAttachments = buffers+1;
+        cmd.beginRendering(info);
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *scene.glass);
+        cmd.drawIndexed(scene.header.indices-scene.header.opaqueIndices,1,scene.header.opaqueIndices,0,0);
+        cmd.endRendering();
+    }
     readable(cmd, frame.depth);
     readable(cmd, frame.radiance);
     readable(cmd, frame.surfaces);
@@ -488,6 +525,7 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
         if (gpu.device->waitForFences(*frame.submitted, true, UINT64_MAX) != vk::Result::eSuccess)
             throw std::runtime_error("Falha aguardando a GPU");
     };
+    auto beforeWait = SDL_GetTicksNS();
     if (frame.used) {
         wait();
         uint64_t ticks[stamps];
@@ -501,8 +539,11 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
         metrics.resolveMs = double((ticks[4] - ticks[3]) & mask) * ms;
         metrics.gpuMs = double((ticks[4] - ticks[0]) & mask) * ms;
     }
+    auto beforeAcquire = SDL_GetTicksNS();
+    metrics.fenceMs = (beforeAcquire-beforeWait)*1e-6;
     uint32_t index;
     auto acquired = vkAcquireNextImageKHR(*gpu.device, *s.chain, UINT64_MAX, *frame.acquired, nullptr, &index);
+    metrics.acquireMs = (SDL_GetTicksNS()-beforeAcquire)*1e-6;
     if (acquired == VK_ERROR_OUT_OF_DATE_KHR) { s.rebuild = true; return false; }
     if (acquired != VK_SUBOPTIMAL_KHR) check(acquired);
     auto& target = s.targets[index];
@@ -511,6 +552,10 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
         vk::BufferUsageFlagBits::eTransferDst, VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
     const auto start = SDL_GetTicksNS();
     s.encode(frame, target, view, panel, capturePath ? &capture : nullptr);
+    metrics.visibleTriangles = s.scene.camera.triangles;
+    metrics.occluded = s.scene.camera.hidden;
+    metrics.uploads = s.scene.stream.uploads;
+    metrics.evictions = s.scene.stream.evictions;
     gpu.device->resetFences(*frame.submitted);
     vk::PipelineStageFlags waitStage = vk::PipelineStageFlagBits::eColorAttachmentOutput;
     gpu.queue.submit(vk::SubmitInfo{.waitSemaphoreCount = 1, .pWaitSemaphores = &*frame.acquired,
@@ -521,7 +566,9 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
     ++s.serial;
     vk::PresentInfoKHR present{.waitSemaphoreCount = 1, .pWaitSemaphores = &*target.rendered,
         .swapchainCount = 1, .pSwapchains = &*s.chain, .pImageIndices = &index};
+    auto beforePresent = SDL_GetTicksNS();
     auto result = vkQueuePresentKHR(gpu.queue, &static_cast<const VkPresentInfoKHR&>(present));
+    metrics.presentMs = (SDL_GetTicksNS()-beforePresent)*1e-6;
     if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) s.rebuild = true;
     else check(result);
     if (capturePath) {

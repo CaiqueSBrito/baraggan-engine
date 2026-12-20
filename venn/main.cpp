@@ -228,10 +228,12 @@ void panel(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor&
     ImGui::SetNextWindowSizeConstraints({0,0}, {FLT_MAX, ImGui::GetIO().DisplaySize.y - 36.f});
     ImGui::SetNextWindowPos({18, 18}, ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowBgAlpha(.91f);
-    ImGui::Begin("VIGÍLIA  /  ENGINE 0.7", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse);
-    ImGui::TextColored({.94f,.75f,.48f,1}, "CASA DOS VENN    /    Sala");
+    ImGui::Begin("VIGÍLIA  /  ENGINE 0.8", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse);
+    const auto* zone = renderer.room().zone(view.eye);
+    ImGui::TextColored({.94f,.75f,.48f,1}, "CASA DOS VENN    /    %s", zone ? zone->name : "Exterior");
     ImGui::Text("%s", m.adapter.c_str());
-    ImGui::Text("%u x %u    %u triângulos", m.width, m.height, m.triangles);
+    ImGui::Text("%u x %u    %u / %u triângulos", m.width, m.height, m.visibleTriangles, m.triangles);
+    ImGui::TextDisabled("%u lotes ocultos   Páginas: %u entradas, %u saídas", m.occluded, m.uploads, m.evictions);
     ImGui::Separator();
     if (stats.fps > 0.)
         ImGui::Text("%.1f FPS   %.2f ms   1%% low %.1f FPS", stats.fps, 1000./stats.fps, stats.low);
@@ -239,6 +241,7 @@ void panel(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor&
     ImGui::Text("Envio CPU  %.2f ms     GPU  %.2f ms", m.cpuMs, m.gpuMs);
     ImGui::TextDisabled("Sombras %.2f ms    Materiais %.2f ms", m.shadowsMs, m.surfacesMs);
     ImGui::TextDisabled("Luz     %.2f ms    Saída     %.2f ms", m.lightingMs, m.resolveMs);
+    ImGui::TextDisabled("Espera GPU %.2f   Imagem %.2f   Apresentar %.2f ms", m.fenceMs, m.acquireMs, m.presentMs);
     if (stats.rss > 0.) ImGui::Text("RAM do processo  %.1f MiB", stats.rss);
     else ImGui::TextDisabled("RAM do processo  indisponível");
     ImGui::Text("Alocações VMA locais  %.1f MiB", m.allocated / 1048576.);
@@ -323,10 +326,19 @@ struct Benchmark {
     uint32_t warmup = 120;
     double elapsed = 0, cpu = 0, gpu = 0;
     double shadows = 0, surfaces = 0, lighting = 0, resolve = 0;
+    double worstFrame = 0, fence = 0, acquire = 0, present = 0;
+    uint32_t late = 0;
     bool sample(double ms, const Metrics& m, bool& flashlight) {
         if (m.width != 1920 || m.height != 1080) throw std::runtime_error("Benchmark requer 1920x1080 reais");
         if (warmup) { --warmup; return false; }
         times.push_back(ms);
+        if (ms > 1000./60.) ++late;
+        if (ms > worstFrame) {
+            worstFrame = ms;
+            fence = m.fenceMs;
+            acquire = m.acquireMs;
+            present = m.presentMs;
+        }
         cpu += m.cpuMs;
         gpu += m.gpuMs;
         shadows += m.shadowsMs;
@@ -337,12 +349,14 @@ struct Benchmark {
         if (elapsed < 10000.) return false;
         std::ranges::sort(times);
         const size_t n = times.size();
-        std::printf("Sala 1920x1080 | lanterna %s | %zu quadros em %.3f s | %.1f FPS | 1%% low %.1f FPS | "
+        std::printf("Casa 1920x1080 | lanterna %s | %zu quadros em %.3f s | %.1f FPS | 1%% low %.1f FPS | "
                     "p50 %.2f ms | p95 %.2f ms | p99 %.2f ms | máximo %.2f ms | CPU envio médio %.2f ms | "
                     "GPU média %.2f ms (sombras %.3f, materiais %.3f, luz %.3f, saída %.3f) | VMA local %.1f MiB",
                     flashlight ? "on" : "off", n, elapsed / 1000., n * 1000. / elapsed, onePercentLow(times),
                     times[(n-1)/2], times[(95*n-1)/100], times[(99*n-1)/100], times.back(),
                     cpu/n, gpu/n, shadows/n, surfaces/n, lighting/n, resolve/n, m.allocated / 1048576.);
+        std::printf(" | acima de 16,67 ms: %u | no pior quadro: cerca %.2f, aquisição %.2f, apresentação %.2f ms",
+                    late, fence, acquire, present);
         if (auto rss = residentMiB(); rss > 0) std::printf(" | RAM RSS %.1f MiB", rss);
         std::putchar('\n');
         if (flashlight) return true;
@@ -350,6 +364,8 @@ struct Benchmark {
         warmup = 120;
         elapsed = cpu = gpu = 0;
         shadows = surfaces = lighting = resolve = 0;
+        worstFrame = 0;
+        late = 0;
         times.clear();
         return false;
     }
@@ -447,7 +463,7 @@ int main(int argc, char** argv) {
         const auto opts = venn::parse(argc, argv);
         if (!SDL_Init(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
         bool fixed = opts.capture || opts.benchmark;
-        window = SDL_CreateWindow("VIGÍLIA Engine 0.7 | Casa dos Venn", fixed ? 1920 : 1280, fixed ? 1080 : 720,
+        window = SDL_CreateWindow("VIGÍLIA Engine 0.8 | Casa dos Venn", fixed ? 1920 : 1280, fixed ? 1080 : 720,
                                   SDL_WINDOW_VULKAN | (fixed ? SDL_WINDOW_BORDERLESS : SDL_WINDOW_RESIZABLE));
         if (!window) throw std::runtime_error(SDL_GetError());
         IMGUI_CHECKVERSION();

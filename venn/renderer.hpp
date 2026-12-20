@@ -22,12 +22,14 @@ struct View {
     bool autoExposure = true;
     float zoom = 1;
     // Cosseno, seno, translação XZ por objeto, na ordem do bake.
-    std::array<glm::vec4,4> motion{};
+    std::array<glm::vec4,32> motion{};
 };
 
 struct Metrics {
     std::string adapter;
     uint32_t width{}, height{}, triangles{};
+    uint32_t visibleTriangles{}, occluded{}, uploads{}, evictions{};
+    double fenceMs{}, acquireMs{}, presentMs{};
     double cpuMs{}, gpuMs{};
     double shadowsMs{}, surfacesMs{}, lightingMs{}, resolveMs{};
     uint64_t allocated{}, localUsage{}, localBudget{};

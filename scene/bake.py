@@ -14,6 +14,8 @@ from PIL import Image
 import architecture
 import drapery
 import evidence
+import grounds
+import house
 import upholstery
 from valley import valley
 from engraving import engraving
@@ -21,11 +23,10 @@ from grain import grain
 
 
 SCENE_DIR = Path(__file__).resolve().parent
-ASSET_DIR = SCENE_DIR.parents[1] / 'game' / 'Furniture' / 'LivingRoom'
+ASSET_DIR = SCENE_DIR.parents[1] / 'game'
 LAYER_SIZE = 1024
-MAX_LAYERS = 32
-HEADER = struct.Struct('<4s5I19f5I')
-GRID = np.array([26, 12, 34], dtype='<u4')
+MAX_LAYERS = 64
+HEADER = struct.Struct('<4s5I19f9I2f')
 COMPONENT_TYPES = {5120: 'i1', 5121: 'u1', 5122: '<i2', 5123: '<u2', 5125: '<u4', 5126: '<f4'}
 ELEMENT_WIDTHS = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3, 'VEC4': 4}
 # Células de tecido dos atlas conferidas em tools/venn, na ordem de linhas glTF.
@@ -129,7 +130,7 @@ def triangle_indices(indices, mode):
 
 class Glb:
     def __init__(self, filename):
-        self.filename = filename
+        self.filename = Path(filename).name
         raw = (ASSET_DIR / filename).read_bytes()
         if len(raw) < 12 or struct.unpack_from('<4s2I', raw) != (b'glTF', 2, len(raw)):
             raise ValueError(f'{filename}: cabeçalho GLB 2 inválido')
@@ -465,7 +466,7 @@ def box_mesh(spec, layer, pattern):
     sides = []
     for axis, side, u_axis, u_sign, v_axis, v_sign in frames:
         # Amostras mais próximas nas faces largas que recebem luz e sombras de contato.
-        spacing = .052 if min(size[u_axis], size[v_axis]) > .24 else .14
+        spacing = .085 if min(size[u_axis], size[v_axis]) > .24 else .16
         nu, nv = (max(1, math.ceil(size[a] / spacing)) for a in (u_axis, v_axis))
         u, v = np.meshgrid(np.linspace(-0.5, 0.5, nu + 1), np.linspace(-0.5, 0.5, nv + 1))
         positions = np.empty((u.size, 3))
@@ -525,7 +526,7 @@ def glazing(panes):
         yield make_mesh(positions, normal, uv * (1.6, 1) + i * .37, 0, 1., (0, 1, 2, 2, 3, 0))
 
 
-def illuminate(library, mesh, static_indices, panes, lighting, lamp, layers):
+def illuminate(library, mesh, static_indices, panes, lighting, lamp, layers, plan):
     # Refletância linear difusa de cada vértice para o transporte entre superfícies.
     reflectance = np.empty((len(mesh.vertices), 3), dtype='<f4')
     linear = srgb_to_linear(np.arange(256, dtype=np.float32) / 255)
@@ -543,30 +544,44 @@ def illuminate(library, mesh, static_indices, panes, lighting, lamp, layers):
     floats = np.ctypeslib.ndpointer(dtype='<f4', flags='C_CONTIGUOUS')
     indices = np.ctypeslib.ndpointer(dtype='<u4', flags='C_CONTIGUOUS')
     daylight.argtypes = (floats, ctypes.c_uint32, indices, ctypes.c_uint32, floats, ctypes.c_uint32,
-                         floats, floats, floats, indices, indices)
+                         floats, floats, ctypes.c_uint32, floats, indices, indices, floats)
     daylight.restype = ctypes.c_int
-    field = np.empty((4, 6, *GRID[::-1]), dtype='<u4')
+    lamps = np.array([[*lamp, 1.21, .42],
+                      *[(*l['position'], l.get('power', .78), l.get('radius', .22)) for l in plan.lights]],
+                     dtype='<f4')
+    rects = np.array([zone[1:] for zone in plan.zones])
+    limits = np.array([*rects[:, :2].min(axis=0) - .04, *rects[:, 2:4].max(axis=0) + .04,
+                       rects[:, 4].max()+2.93], dtype='<f4')
+    grid = np.ceil(4 * np.array([limits[2]-limits[0], limits[4], limits[3]-limits[1]])).astype('<u4')
+    if np.any(grid > 64):
+        raise ValueError('grade de luz excede o volume de 16 m por eixo')
+    field = np.empty((4, 6, *grid[::-1]), dtype='<u4')
     # Móveis e folhas recebem luz, mas não deixam sombras permanentes no piso.
     result = daylight(mesh.vertices, len(mesh.vertices), mesh.indices, static_indices // 3, panes, len(panes),
-                      lighting, np.asarray(lamp, dtype='<f4'), reflectance, GRID, field)
+                      lighting, lamps, len(lamps), reflectance, grid, field, limits)
     if result:
         raise ValueError(f'falha na preparação de luz com Embree: {result}')
-    return field
+    return field, grid, limits[:2]
 
 
-def draw_batches(meshes, moving):
+def draw_batches(meshes, moving, boxes):
     # Ordem idêntica a join_meshes: os índices de cada peça são contíguos.
     batches = bytearray()
     end = 0
     for slot, group in enumerate((meshes, *moving)):
-        for part in group:
+        for i, part in enumerate(group):
             points = part.vertices[:, :3]
             lo, hi = points.min(axis=0), points.max(axis=0)
             wind = slot == 0 and np.any(part.vertices[:, 8] == 1)
             # A dobra mais solta em wind.glsl desloca até 7,3 cm.
             half = (hi - lo) * .5 + (.08 if wind else .0001)
             end += part.indices.size
-            batches.extend(struct.pack('<6f2I', *((lo + hi) * .5), *half, end, 5 if wind else slot))
+            # Só prismas maciços podem ocultar outros lotes. Nunca usar a
+            # caixa envolvente de um móvel vazado como se fosse uma parede.
+            occluder = slot == 0 and i < boxes and np.count_nonzero(half > .38) >= 2
+            layer = int(part.vertices[:, 8].max())
+            batches.extend(struct.pack('<6f4I', *((lo + hi) * .5), *half, end,
+                                       len(moving)+1 if wind else slot, layer, int(occluder)))
     return batches
 
 
@@ -583,14 +598,16 @@ def footprint(parts, yaw):
     return (*center, *((high[:2] - low[:2]) * .5), *axis, low[2], high[2])
 
 
-def bake(scene, library, output):
+def bake(scene, plan, library, output):
     layers = [glass(), Layer(*drapery.linen(LAYER_SIZE)), Layer(*evidence.atlas())]
     layers.extend(Layer(*pair) for pair in grain(LAYER_SIZE))
     layer_by_key = {'linen': 1}
     meshes = []
-    # Mesma ordem que Room em exploration.hpp: duas portas, mesa, poltrona.
-    moving = [[], [], [], []]
-    bodies = list(architecture.leaves()) + [None] * 4
+    # Folhas na ordem da planta, depois os quatro objetos interativos.
+    bodies = list(architecture.leaves(plan.doors))
+    table = len(bodies)
+    moving = [[] for _ in range(table + 2)]
+    bodies.extend([None] * 4)
     clues = np.empty((3, 3), dtype='<f4')
 
     def layer_index(key, create):
@@ -601,8 +618,9 @@ def bake(scene, library, output):
             layers.append(create())
         return layer_by_key[key]
 
-    materials = scene['materials'] | architecture.MATERIALS
-    for box in scene['boxes'] + architecture.boxes():
+    materials = scene['materials'] | architecture.MATERIALS | grounds.MATERIALS
+    lot, outdoor_assets = grounds.build(plan.entrances)
+    for box in plan.boxes + lot:
         material = box['material']
         spec = materials[material]
         index = layer_index(material, lambda: procedural_layer(spec))
@@ -615,16 +633,22 @@ def bake(scene, library, output):
             x, y, z = box['center']
             w, h, d = box['size']
             bodies.append((x, z, w/2, d/2, 1, 0, y-h/2, y+h/2))
-    for group, knob in zip(moving, architecture.meshes(make_mesh, layer_by_key)):
+    box_count = len(meshes)
+    for material, spec in grounds.MATERIALS.items():
+        layer_index(material, lambda: procedural_layer(spec))
+    meshes.extend(grounds.meshes(make_mesh, layer_by_key, plan.entrances))
+    for group, knob in zip(moving, architecture.meshes(make_mesh, layer_by_key, plan.doors)):
         group.append(knob)
-    meshes.extend(drapery.meshes(make_mesh, layer_by_key))
+    meshes.extend(drapery.meshes(make_mesh, layer_by_key, plan.curtains))
+    resident = len(layers)
     files = {}
-    for spec in scene['assets']:
+    for spec in plan.assets + outdoor_assets:
+        role = spec.get('role')
         name = spec['file']
         if name not in files:
             files[name] = Glb(name)
         glb = files[name]
-        half_yaw = math.radians(spec['yaw']) * 0.5
+        half_yaw = math.radians(spec.get('yaw', 0)) * 0.5
         instance = transform(spec['position'], np.array((0, math.sin(half_yaw), 0, math.cos(half_yaw))),
                              spec.get('scale', 1.0))
         parts = []
@@ -633,32 +657,35 @@ def bake(scene, library, output):
             index = layer_index(('glb', name, material), lambda: glb.material(material))
             part = glb.mesh(primitive, world, index, layers[index])
             if part.indices.size:
-                evidence.remap(name, part.vertices, spec['position'][1])
+                if role in ('table', 'radiogram'):
+                    evidence.remap(glb.filename, part.vertices, spec['position'][1])
                 parts.append(part)
         if parts:
             bounds = footprint(parts, half_yaw * 2)
-            if name in ('coffee.glb', 'armchair.glb'):
-                slot = 2 if name == 'coffee.glb' else 3
+            if role in ('table', 'chair'):
+                slot = table if role == 'table' else table+1
                 moving[slot].extend(parts)
                 bodies[slot] = bounds
             else:
                 meshes.extend(parts)
-                if name == 'kilim.glb':
-                    bodies[4] = bounds
-                elif name == 'radiogram.glb':
-                    bodies[5] = bounds
-                elif bounds[6] < 2.04:
+                if role == 'rug':
+                    bodies[table+2] = bounds
+                elif role == 'radiogram':
+                    bodies[table+3] = bounds
+                elif spec.get('solid', True):
                     bodies.append(bounds)
             # Pontos em coordenadas glTF dos objetos de coffee.py e radiogram.py.
-            if name == 'coffee.glb':
+            if role == 'table':
                 clues[0] = instance[:3] @ (-.186, .505, -.032, 1)
                 clues[1] = instance[:3] @ (.267, .55, -.062, 1)
-            elif name == 'radiogram.glb':
+            elif role == 'radiogram':
                 clues[2] = instance[:3] @ (-.266, .896, 0, 1)
     del files
+    if None in bodies:
+        raise ValueError('a ocorrência requer table, chair, rug e radiogram')
 
-    panes = np.asarray(list(architecture.panes(-.035)), dtype='<f4')
-    batches = draw_batches(meshes, moving)
+    panes = np.asarray(plan.panes, dtype='<f4')
+    batches = draw_batches(meshes, moving, box_count)
     static_indices = sum(part.indices.size for part in meshes)
     start = sum(len(part.vertices) for part in meshes)
     for group in moving:
@@ -667,7 +694,7 @@ def bake(scene, library, output):
     del meshes
     lighting = scene['lighting']
     directions = np.asarray(lighting['directional_toward_source'], dtype='<f4').reshape(3, 3)
-    field = illuminate(library, solid, static_indices, panes, directions, scene['warm_light'], layers)
+    field, grid, origin = illuminate(library, solid, static_indices, panes, directions, scene['warm_light'], layers, plan)
     motion = solid.vertices.view(np.uint8)[:, 55]
     for slot, group in enumerate(moving, 1):
         end = start + sum(len(part.vertices) for part in group)
@@ -694,7 +721,7 @@ def bake(scene, library, output):
         for x, y, size, *_ in regions:
             inside = (u >= x) & (u <= x + size) & (v >= y) & (v <= y + size)
             detail[rows[inside]] = 5
-    # A condensação alcança só a nogueira em contato com os dois vidros,
+    # A condensação alcança só a nogueira em contato com os vidros,
     # não as outras peças do mesmo material (por exemplo, a gravura).
     damp = vertices.view(np.uint8)[:, 51]
     damp[:] = 0
@@ -709,20 +736,41 @@ def bake(scene, library, output):
     vertex_count = len(solid.vertices) + len(windows.vertices)
     index_count = solid.indices.size + windows.indices.size
     with output.open('wb') as out:
-        out.write(HEADER.pack(b'VIG6', vertex_count, index_count, solid.indices.size, len(layers), LAYER_SIZE,
+        out.write(HEADER.pack(b'VIG8', vertex_count, index_count, solid.indices.size, len(layers), LAYER_SIZE,
                               *scene['camera'], *scene['target'], *scene['warm_light'],
-                              *directions.flat, lighting['vertical_fov_degrees'], len(bodies), len(batches)//32, *GRID))
+                              *directions.flat, lighting['vertical_fov_degrees'], len(bodies), len(batches)//40,
+                              *grid, resident, table, sum(1 << i for i, d in enumerate(plan.doors)
+                                                         if d.latch_side < 0), len(plan.zones), *origin))
         out.write(clues)
+        out.write(np.asarray(plan.stairs, dtype='<f4'))
+        for name, *bounds in plan.zones:
+            label = name.encode()
+            if len(label) >= 48:
+                raise ValueError(f'nome de ambiente muito longo: {name}')
+            out.write(struct.pack('<5f48s', *bounds, label))
         out.write(np.asarray(bodies, dtype='<f4'))
         out.write(batches)
         for mesh in (solid, windows):
             out.write(memoryview(mesh.vertices).cast('B'))
         for mesh in (solid, windows):
             out.write(memoryview(mesh.indices).cast('B'))
-        for layer in layers:
-            out.write(memoryview(layer.base).cast('B'))
-        for layer in layers:
-            out.write(memoryview(layer.normal).cast('B'))
+        for attr in ('base', 'normal'):
+            for layer in layers[:resident]:
+                out.write(memoryview(getattr(layer, attr)).cast('B'))
+        # Miniaturas permanentes: uma virada brusca da câmera nunca precisa
+        # esperar o disco. Cada par de mapas completos é lido em uma operação.
+        for attr in ('base', 'normal'):
+            for layer in layers[resident:]:
+                pixels = getattr(layer, attr)
+                small = np.empty((256, 256, 4), dtype=np.uint8)
+                for c in range(4):
+                    channel = pixels[..., c].astype(np.float32) / 255
+                    color = attr == 'base' and c < 3
+                    if color:
+                        channel = srgb_to_linear(channel)
+                    mean = channel.reshape(256, 4, 256, 4).mean(axis=(1, 3))
+                    small[..., c] = unorm8(linear_to_srgb(mean) if color else mean)
+                out.write(small)
         out.write(field)
         day, dusk, night, foliage = valley(4096, 1536)
         panorama = np.empty((*foliage.shape, 4), dtype=np.uint8)
@@ -730,16 +778,20 @@ def bake(scene, library, output):
         for image in (day, dusk, night):
             panorama[..., :3] = image
             out.write(panorama)
+        for layer in layers[resident:]:
+            out.write(memoryview(layer.base).cast('B'))
+            out.write(memoryview(layer.normal).cast('B'))
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Grava o recorte offline da sala em formato VIG6.')
+    parser = argparse.ArgumentParser(description='Grava a residência em formato VIG8.')
     parser.add_argument('library', type=Path, metavar='DAYLIGHT')
     parser.add_argument('output', type=Path, metavar='OUTPUT')
+    parser.add_argument('--plan', type=Path, default=SCENE_DIR / 'plan.json')
     args = parser.parse_args()
     try:
         scene = json.loads((SCENE_DIR / 'scene.json').read_text(encoding='utf-8'))
-        bake(scene, args.library, args.output)
+        bake(scene, house.load(args.plan), args.library, args.output)
     except (OSError, ValueError, KeyError, struct.error, np.linalg.LinAlgError) as error:
         parser.exit(1, f'bake: {error}\n')
 

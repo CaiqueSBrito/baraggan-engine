@@ -51,17 +51,25 @@ float hit(const Body& b, const View& view) {
 }
 } // namespace
 
+const Zone* Room::zone(vec3 eye) const {
+    for (const auto& z : zones)
+        if (eye.y >= z.floor && eye.y < z.floor+3.f && eye.x >= z.low.x && eye.x < z.high.x &&
+            eye.z >= z.low.y && eye.z < z.high.y) return &z;
+    return nullptr;
+}
+
 Exploration::Exploration(const Room& scene, const View& start)
-    : room(scene), position(xz(start.eye)), standing(start.eye.y) {
-    std::copy_n(scene.bodies.begin(),moving.size(),moving.begin());
+    : room(scene), moving(scene.bodies.begin(),scene.bodies.begin()+scene.rug()),
+      position(xz(start.eye)), standing(start.eye.y), doors(scene.doors) {
     aim(start);
 }
 
 bool Exploration::clear(int index, const Body& candidate, vec2 player) const {
     vec2 d = separation(candidate,player);
-    if (dot(d,d) < radius*radius - 1e-6f) return false;
+    if (candidate.top > floor && candidate.bottom < floor + standing + .12f &&
+        dot(d,d) < radius*radius - 1e-6f) return false;
     for (int i = 0; i < int(room.bodies.size()); ++i)
-        if (i != index && i != Room::Rug && overlap(candidate,body(i))) return false;
+        if (i != index && i != room.rug() && overlap(candidate,body(i))) return false;
     return true;
 }
 
@@ -70,7 +78,7 @@ void Exploration::swing(View& view, int index, float dt) {
     float goal = door.open ? pi*.5f : 0.f;
     if (door.angle == goal) return;
     const auto& closed = room.bodies[index];
-    const float sign = index == Room::SideDoor ? 1.f : -1.f;
+    const float sign = room.reversed & (1u << index) ? -1.f : 1.f;
     const vec2 hinge = closed.center - closed.axis*closed.half.x + across(closed.axis)*(sign*closed.half.y);
     // Nunca saltar o jogador ou um móvel, mesmo no limite manual de 10 FPS.
     float end = door.angle + std::clamp(goal-door.angle,-2.3f*dt,2.3f*dt);
@@ -94,13 +102,21 @@ void Exploration::walk(View& view, vec2 delta) {
     int steps = int(std::ceil(length(delta)/.025f));
     if (!steps) return;
     delta /= float(steps);
+    const float left = room.stairs.x, right = room.stairs.y;
+    const float first = room.stairs.z, last = room.stairs.w;
     for (int step = 0; step < steps; ++step) {
         vec2 next = position + delta;
         // Projetar para fora na normal de contato, conservando a componente tangente.
         for (int pass = 0; pass < 4; ++pass) {
             bool free = true;
             for (int i = 0; i < int(room.bodies.size()); ++i) {
-                if (i == Room::Rug || i == held) continue;
+                if (i == room.rug() || i == held) continue;
+                const auto& obstacle = body(i);
+                // A parede sob o patamar termina dentro do último degrau.
+                // O raio dos pés alcança sua face antes de atingir o topo.
+                if (floor > 2.7f && obstacle.top < 3.f && next.x >= left && next.x <= right &&
+                    next.y >= first && next.y <= last) continue;
+                if (obstacle.top <= floor + .025f || obstacle.bottom >= floor + standing + .12f) continue;
                 vec2 d = separation(body(i),next);
                 float d2 = dot(d,d);
                 if (d2 >= radius*radius - 1e-6f) continue;
@@ -110,21 +126,33 @@ void Exploration::walk(View& view, vec2 delta) {
             }
             if (free) break;
         }
+        // Os degraus são uma rampa contínua para a câmera. A guarda lateral
+        // separa o lance do corredor; só é possível mudar de piso pelos extremos.
+        float level = floor;
+        if (next.x >= left && next.x <= right && next.y >= first && next.y <= last) {
+            level = 3.f * (next.y-first)/(last-first);
+            if (held >= 0) return;
+        } else level = floor > 1.5f ? 3.f : 0.f;
+        if (std::abs(level-floor) > .03f) return;
         if (held >= 0) {
             Body candidate = moving[held];
             candidate.center += next-position;
+            if (candidate.center.x + length(candidate.half) > left &&
+                candidate.center.y + length(candidate.half) > first &&
+                candidate.center.y - length(candidate.half) < last) return;
             if (!clear(held,candidate,next)) return;
             moving[held] = candidate;
             view.motion[held] = {1,0,candidate.center-room.bodies[held].center};
         }
         position = next;
+        floor = level;
     }
 }
 
 vec3 Exploration::clue(int index) const {
     vec3 point = room.clues[index];
     if (index < 2) {
-        vec2 offset = body(Room::Table).center-room.bodies[Room::Table].center;
+        vec2 offset = body(room.table()).center-room.bodies[room.table()].center;
         point += vec3(offset.x,0,offset.y);
     }
     return point;
@@ -135,17 +163,17 @@ void Exploration::aim(const View& view) {
     target = evidence = -1;
     oldDirection = view.forward;
     for (int i = 0; i < int(room.bodies.size()); ++i) {
-        if (i == Room::Rug) continue;
+        if (i == room.rug()) continue;
         float distance = hit(body(i),view);
         if (distance < nearest) {
             nearest = distance;
             target = i;
         }
     }
-    if (target != Room::Table && target != Room::Radiogram) return;
+    if (target != room.table() && target != room.radiogram()) return;
     constexpr float sizes[] = {.15f,.095f,.17f};
     for (int i = 0; i < int(room.clues.size()); ++i) {
-        if ((i == 2) != (target == Room::Radiogram)) continue;
+        if ((i == 2) != (target == room.radiogram())) continue;
         vec3 to = clue(i)-view.eye;
         if (dot(to,to) > reach*reach) continue;
         vec3 miss = to - view.forward*dot(to,view.forward);
@@ -162,7 +190,7 @@ void Exploration::interact() {
         if (evidence >= 0) {
             inspection = evidence;
             examined |= 1u << evidence;
-        } else if (target == Room::SideDoor || target == Room::RearDoor) {
+        } else if (target >= 0 && target < room.doors) {
             auto& door = doors[target];
             door.open = !door.open;
             door.blocked = false;
@@ -171,21 +199,20 @@ void Exploration::interact() {
 }
 
 void Exploration::advance(View& view, Movement input, float dt, Audio& audio) {
-    swing(view,Room::SideDoor,dt);
-    swing(view,Room::RearDoor,dt);
+    for (int i = 0; i < room.doors; ++i) swing(view,i,dt);
     vec2 forward = normalize(xz(view.forward)), right = across(forward);
     const vec2 before = position;
     if (!focused()) {
         aim(view);
         if (!input.grab) held = -1;
-        else if (held < 0 && (target == Room::Table || target == Room::Chair)) held = target;
+        else if (held < 0 && (target == room.table() || target == room.chair())) held = target;
         lowered += std::clamp(float(input.crouch)-lowered,-dt*3.7f,dt*3.7f);
         vec2 dir = right*input.direction.x + forward*input.direction.y;
         if (dot(dir,dir) > 0) {
             float speed = lowered > 0 ? .82f : input.sprint ? 3.75f : 1.55f;
             if (held >= 0) {
-                speed = held == Room::Table ? .73f : .54f;
-                if (separation(body(Room::Rug),body(held).center) == vec2(0)) speed *= .78f;
+                speed = held == room.table() ? .73f : .54f;
+                if (separation(body(room.rug()),body(held).center) == vec2(0)) speed *= .78f;
             }
             walk(view,normalize(dir)*(dt*speed));
         }
@@ -199,10 +226,10 @@ void Exploration::advance(View& view, Movement input, float dt, Audio& audio) {
     if (int(oldGait) != int(gait)) {
         if (gait >= 2) gait -= 2;
         vec2 foot = position + right*(gait < 1 ? -.105f : .105f);
-        audio.step({foot.x,0,foot.y},separation(body(Room::Rug),foot) == vec2(0),strength);
+        audio.step({foot.x,floor,foot.y},floor == 0 && separation(body(room.rug()),foot) == vec2(0),strength);
     }
     vec2 head = position + right*(.024f*effort*std::sin(pi*gait));
-    float y = standing - .70f*glm::smoothstep(0.f,1.f,lowered) + .004f*std::sin(1.64f*float(view.time))
+    float y = floor + standing - .70f*glm::smoothstep(0.f,1.f,lowered) + .004f*std::sin(1.64f*float(view.time))
               - .024f*effort*std::cos(2*pi*gait);
     view.eye = {head.x,y,head.y};
     if (focused()) {
@@ -218,7 +245,7 @@ const char* Exploration::action() const {
     if (inspecting()) return "[E] Voltar";
     if (focused()) return nullptr;
     if (held >= 0) return "[WASD] Arrastar   Solte G para largar";
-    if (target == Room::SideDoor || target == Room::RearDoor) {
+    if (target >= 0 && target < room.doors) {
         const auto& door = doors[target];
         if (door.blocked) return "Passagem obstruída   [E] Inverter";
         return door.open ? "[E] Fechar porta" : "[E] Abrir porta";
@@ -226,8 +253,8 @@ const char* Exploration::action() const {
     if (evidence == 0) return "[E] Examinar revista   [G] Mover mesa";
     if (evidence == 1) return "[E] Examinar café   [G] Mover mesa";
     if (evidence == 2) return "[E] Examinar disco";
-    if (target == Room::Table) return "[G] Segure para mover a mesa";
-    if (target == Room::Chair) return "[G] Segure para mover a poltrona";
+    if (target == room.table()) return "[G] Segure para mover a mesa";
+    if (target == room.chair()) return "[G] Segure para mover a poltrona";
     return nullptr;
 }
 

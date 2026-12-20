@@ -28,9 +28,10 @@ class _Wall:
     start: float
     end: float
     plaster: str
+    floor: float
 
     def point(self, u, v, d):
-        return (self.x + self.ux * u - self.uz * d, v, self.z + self.uz * u + self.ux * d)
+        return (self.x + self.ux * u - self.uz * d, self.floor + v, self.z + self.uz * u + self.ux * d)
 
     def ends(self, depth):
         # As paredes em X atravessam os cantos; os perfis em Z encostam nelas.
@@ -47,21 +48,6 @@ class _Wall:
         })
 
 
-_FRONT = _Wall(0, -0.68, 1, 0, -2.44, 2.44, 'limewash')
-_LEFT = _Wall(-2.44, 0, 0, -1, -6.0, 0.68, 'sage')
-_RIGHT = _Wall(2.44, 0, 0, 1, -0.68, 6.0, 'sage')
-_REAR = _Wall(0, 6.0, -1, 0, -2.44, 2.44, 'limewash')
-_WINDOWS = ((_FRONT, 0.14), (_LEFT, -1.42))
-
-
-def panes(depth):
-    """Centro e meias arestas orientadas para dentro; vidro, tecido e luz usam o mesmo vão."""
-    for wall, u in _WINDOWS:
-        center = wall.point(u, (_SILL + _WINDOW_HEAD) / 2, depth)
-        yield (center, (wall.ux * _WINDOW_WIDTH / 2, 0, wall.uz * _WINDOW_WIDTH / 2),
-               (0, (_WINDOW_HEAD - _SILL) / 2, 0))
-
-
 @dataclass(frozen=True)
 class _Door:
     wall: _Wall
@@ -76,7 +62,6 @@ class _Door:
 
 _DOOR_HEAD = 2.14
 _HANDLE_HEIGHT = 1.015
-_DOORS = (_Door(_RIGHT, 2.55, 3.95, 1), _Door(_REAR, 1.05, 1.93, -1))
 
 
 def _masonry(out, wall, u0, u1, bottom, head):
@@ -175,7 +160,7 @@ def _window(out, wall, center):
         wall.box(out, a, b, cross - 0.012, cross + 0.012, -0.066, -0.008, 'frame_walnut')
 
 
-def _door(out, door):
+def _door(out, door, motion):
     wall, u0, u1 = door.wall, door.u0, door.u1
     _masonry(out, wall, u0, u1, 0, _DOOR_HEAD)
 
@@ -198,7 +183,6 @@ def _door(out, door):
     wall.box(out, u0 + jamb + 0.014, u1 - jamb - 0.014, _DOOR_HEAD - jamb - 0.014,
              _DOOR_HEAD - jamb, -0.069, -0.048, 'frame_walnut')
     wall.box(out, u0, u1, 0.001, 0.008, -0.10, 0.028, 'skirting')
-    _landing(out, door)
     start = len(out)
 
     low, high = 0.015, _DOOR_HEAD - jamb - 0.004
@@ -225,42 +209,16 @@ def _door(out, door):
     wall.box(out, handle - 0.003, handle + 0.003, _HANDLE_HEIGHT - 0.055,
              _HANDLE_HEIGHT - 0.043, -0.004, -0.002, 'frame_recess')
     for box in out[start:]:
-        box['motion'] = _DOORS.index(door) + 1
+        box['motion'] = motion
 
 
-def _landing(out, door):
-    # Patamar fechado do outro lado da soleira. A residência além dele
-    # não faz parte deste recorte da sala.
-    wall = door.wall
-    left, right = door.u0 - .28, door.u1 + .28
-    back, front = -1.82, -_WALL_DEPTH
-    wall.box(out, left, right, -.10, 0, back, front, 'parquet')
-    wall.box(out, left, right, _HEIGHT, _HEIGHT + .10, back, front, 'limewash')
-    for a, b in ((left - .1, left), (right, right + .1)):
-        wall.box(out, a, b, 0, _HEIGHT, back, front, 'sage')
-        out[-1]['solid'] = True
-        edge = left if b == left else right - .022
-        wall.box(out, edge, edge + .022, 0, .14, back, front, 'skirting')
-    wall.box(out, left, right, 0, _HEIGHT, back - .1, back, 'limewash')
-    out[-1]['solid'] = True
-    # Armário embutido, com duas folhas almofadadas e puxadores de latão.
-    mid = (left + right) * .5
-    wall.box(out, left + .08, right - .08, 0, 2.29, back, back + .09, 'frame_recess')
-    out[-1]['solid'] = True
-    for a, b, knob in ((left + .12, mid - .005, mid - .061), (mid + .005, right - .12, mid + .061)):
-        wall.box(out, a, b, .11, 2.23, back + .09, back + .12, 'frame_walnut')
-        for low, high in ((.20, .82), (.93, 2.14)):
-            wall.box(out, a + .07, b - .07, low, high, back + .12, back + .14, 'wainscot_petrol')
-        wall.box(out, knob - .011, knob + .011, .97, 1.12, back + .12, back + .16, 'brass')
-
-
-def leaves():
+def leaves(doors):
     """Centro, meias dimensões, eixo da dobradiça à fechadura, base e topo."""
-    for door in _DOORS:
+    for door in doors:
         wall = door.wall
-        x, _, z = wall.point((door.u0 + door.u1) * .5, 0, -.029)
+        x, y, z = wall.point((door.u0 + door.u1) * .5, 0, -.029)
         yield (x, z, (door.u1 - door.u0) * .5 - .025, .023, wall.ux * door.latch_side,
-               wall.uz * door.latch_side, .015, _DOOR_HEAD - .025)
+               wall.uz * door.latch_side, y + .015, y + _DOOR_HEAD - .025)
 
 
 def _electrical(out, wall, u, v, depth, switch):
@@ -273,24 +231,6 @@ def _electrical(out, wall, u, v, depth, switch):
         for x, y in ((-0.009, -0.004), (0.009, -0.004), (0, 0.007)):
             wall.box(out, u + x - 0.0023, u + x + 0.0023, v + y - 0.0023, v + y + 0.0023,
                      depth + 0.006, depth + 0.008, 'frame_recess')
-
-
-def boxes():
-    """Retorna a casca em caixas no formato de scene.json, sem piso ou mobiliário."""
-    out = []
-    for wall, center in _WINDOWS:
-        _window(out, wall, center)
-        _wall_finish(out, wall, window_center=center)
-    for door in _DOORS:
-        _door(out, door)
-        _wall_finish(out, door.wall, door)
-
-    out.append({'center': [0, _HEIGHT + 0.05, 2.66], 'size': [5.08, 0.10, 6.88], 'material': 'limewash'})
-    _electrical(out, _FRONT, -1.70, 0.325, 0.012, False)
-    _electrical(out, _RIGHT, 4.58, 0.325, 0.012, False)
-    _electrical(out, _RIGHT, 4.14, 1.335, 0, True)
-    _electrical(out, _REAR, 0.85, 1.335, 0, True)
-    return out
 
 
 def _knob(make_mesh, layer, door):
@@ -333,6 +273,6 @@ def _knob(make_mesh, layer, door):
     return make_mesh(positions, normals, uv, layer, 1.0, faces)
 
 
-def meshes(make_mesh, layers):
-    """Retorna as maçanetas; layers mapeia o nome do material ao índice do bake."""
-    return [_knob(make_mesh, layers['brass'], door) for door in _DOORS]
+def meshes(make_mesh, layers, doors):
+    for door in doors:
+        yield _knob(make_mesh, layers['brass'], door)
