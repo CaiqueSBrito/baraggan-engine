@@ -13,6 +13,7 @@ from PIL import Image
 
 import architecture
 import drapery
+import evidence
 import upholstery
 from valley import valley
 from engraving import engraving
@@ -23,7 +24,8 @@ SCENE_DIR = Path(__file__).resolve().parent
 ASSET_DIR = SCENE_DIR.parents[1] / 'game' / 'Furniture' / 'LivingRoom'
 LAYER_SIZE = 1024
 MAX_LAYERS = 32
-HEADER = struct.Struct('<4s5I19fI')
+HEADER = struct.Struct('<4s5I19f5I')
+GRID = np.array([26, 12, 34], dtype='<u4')
 COMPONENT_TYPES = {5120: 'i1', 5121: 'u1', 5122: '<i2', 5123: '<u2', 5125: '<u4', 5126: '<f4'}
 ELEMENT_WIDTHS = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3, 'VEC4': 4}
 # Células de tecido dos atlas conferidas em tools/venn, na ordem de linhas glTF.
@@ -215,7 +217,7 @@ class Glb:
         uv_sets = {texture.get('texCoord', 0) for texture in (albedo, orm, normal, occlusion)
                    if texture is not None}
         if len(uv_sets) > 1:
-            raise ValueError(f'{self.filename}: VIG5 exige o mesmo conjunto UV em todo o material {index}')
+            raise ValueError(f'{self.filename}: use o mesmo conjunto UV em todo o material {index}')
 
         layer = empty_layer()
         layer.uv_set = next(iter(uv_sets), 0)
@@ -498,12 +500,10 @@ def join_meshes(meshes):
     return Mesh(vertices, indices)
 
 
-def glass(panorama, foliage):
-    # RGB da base armazena a vista exterior. A normal e o embaçamento
-    # têm UV próprios para que as gotas não acompanhem o olhar.
+def glass():
+    # A película presa ao vidro tem UVs independentes da vista panorâmica.
     layer = empty_layer()
-    layer.base[..., :3] = panorama
-    layer.base[..., 3] = foliage
+    layer.base.fill(0)
     rng = np.random.default_rng(537)
     mist = periodic_field(rng, 13, 17) + .42 * periodic_field(rng, 75, 7)
     streaks = smoothstep(.72, 1.8, periodic_field(rng, 232, 9) + .26 * mist)
@@ -543,13 +543,31 @@ def illuminate(library, mesh, static_indices, panes, lighting, lamp, layers):
     floats = np.ctypeslib.ndpointer(dtype='<f4', flags='C_CONTIGUOUS')
     indices = np.ctypeslib.ndpointer(dtype='<u4', flags='C_CONTIGUOUS')
     daylight.argtypes = (floats, ctypes.c_uint32, indices, ctypes.c_uint32, floats, ctypes.c_uint32,
-                         floats, floats, floats)
+                         floats, floats, floats, indices, indices)
     daylight.restype = ctypes.c_int
+    field = np.empty((4, 6, *GRID[::-1]), dtype='<u4')
     # Móveis e folhas recebem luz, mas não deixam sombras permanentes no piso.
     result = daylight(mesh.vertices, len(mesh.vertices), mesh.indices, static_indices // 3, panes, len(panes),
-                      lighting, np.asarray(lamp, dtype='<f4'), reflectance)
+                      lighting, np.asarray(lamp, dtype='<f4'), reflectance, GRID, field)
     if result:
         raise ValueError(f'falha na preparação de luz com Embree: {result}')
+    return field
+
+
+def draw_batches(meshes, moving):
+    # Ordem idêntica a join_meshes: os índices de cada peça são contíguos.
+    batches = bytearray()
+    end = 0
+    for slot, group in enumerate((meshes, *moving)):
+        for part in group:
+            points = part.vertices[:, :3]
+            lo, hi = points.min(axis=0), points.max(axis=0)
+            wind = slot == 0 and np.any(part.vertices[:, 8] == 1)
+            # A dobra mais solta em wind.glsl desloca até 7,3 cm.
+            half = (hi - lo) * .5 + (.08 if wind else .0001)
+            end += part.indices.size
+            batches.extend(struct.pack('<6f2I', *((lo + hi) * .5), *half, end, 5 if wind else slot))
+    return batches
 
 
 def footprint(parts, yaw):
@@ -566,16 +584,7 @@ def footprint(parts, yaw):
 
 
 def bake(scene, library, output):
-    # Os panoramas compartilham uma única película de água presa às UVs do vidro.
-    day, dusk, night, foliage = valley(LAYER_SIZE)
-    window = glass(day, foliage)
-    layers = [window, Layer(*drapery.linen(LAYER_SIZE))]
-    for panorama in (dusk, night):
-        base = np.empty_like(window.base)
-        base[..., :3] = panorama
-        base[..., 3] = foliage
-        layers.append(Layer(base, window.normal))
-    del day, dusk, night, foliage
+    layers = [glass(), Layer(*drapery.linen(LAYER_SIZE)), Layer(*evidence.atlas())]
     layers.extend(Layer(*pair) for pair in grain(LAYER_SIZE))
     layer_by_key = {'linen': 1}
     meshes = []
@@ -624,6 +633,7 @@ def bake(scene, library, output):
             index = layer_index(('glb', name, material), lambda: glb.material(material))
             part = glb.mesh(primitive, world, index, layers[index])
             if part.indices.size:
+                evidence.remap(name, part.vertices, spec['position'][1])
                 parts.append(part)
         if parts:
             bounds = footprint(parts, half_yaw * 2)
@@ -648,6 +658,7 @@ def bake(scene, library, output):
     del files
 
     panes = np.asarray(list(architecture.panes(-.035)), dtype='<f4')
+    batches = draw_batches(meshes, moving)
     static_indices = sum(part.indices.size for part in meshes)
     start = sum(len(part.vertices) for part in meshes)
     for group in moving:
@@ -656,22 +667,22 @@ def bake(scene, library, output):
     del meshes
     lighting = scene['lighting']
     directions = np.asarray(lighting['directional_toward_source'], dtype='<f4').reshape(3, 3)
-    illuminate(library, solid, static_indices, panes, directions, scene['warm_light'], layers)
+    field = illuminate(library, solid, static_indices, panes, directions, scene['warm_light'], layers)
     motion = solid.vertices.view(np.uint8)[:, 55]
     for slot, group in enumerate(moving, 1):
         end = start + sum(len(part.vertices) for part in group)
         motion[start:end] = slot
         start = end
     del moving
-    # Famílias de microdetalhe: 4 madeira, 5 cal, 6 tecido. Os atlas mistos
+    # Famílias de microdetalhe: 3 madeira, 4 cal, 5 tecido. Os atlas mistos
     # recebem tecido apenas nas células reservadas à tapeçaria.
     family = np.zeros(len(layers), dtype=np.uint8)
     for key, index in layer_by_key.items():
         if isinstance(key, str):
             pattern = materials[key].get('pattern') if key != 'linen' else 'linen'
-            family[index] = {'wood': 4, 'parquet': 4, 'plaster': 5, 'linen': 6}.get(pattern, 0)
+            family[index] = {'wood': 3, 'parquet': 3, 'plaster': 4, 'linen': 5}.get(pattern, 0)
         elif Path(key[1]).stem not in ('pendant', 'kilim', 'lamp'):
-            family[index] = 4
+            family[index] = 3
     vertices = solid.vertices
     detail = vertices.view(np.uint8)[:, 47]
     detail[:] = family[vertices[:, 8].astype(np.intp)]
@@ -682,7 +693,7 @@ def bake(scene, library, output):
         u, v = (8 * vertices[rows, 6:8]).T
         for x, y, size, *_ in regions:
             inside = (u >= x) & (u <= x + size) & (v >= y) & (v <= y + size)
-            detail[rows[inside]] = 6
+            detail[rows[inside]] = 5
     # A condensação alcança só a nogueira em contato com os dois vidros,
     # não as outras peças do mesmo material (por exemplo, a gravura).
     damp = vertices.view(np.uint8)[:, 51]
@@ -698,11 +709,12 @@ def bake(scene, library, output):
     vertex_count = len(solid.vertices) + len(windows.vertices)
     index_count = solid.indices.size + windows.indices.size
     with output.open('wb') as out:
-        out.write(HEADER.pack(b'VIG5', vertex_count, index_count, solid.indices.size, len(layers), LAYER_SIZE,
+        out.write(HEADER.pack(b'VIG6', vertex_count, index_count, solid.indices.size, len(layers), LAYER_SIZE,
                               *scene['camera'], *scene['target'], *scene['warm_light'],
-                              *directions.flat, lighting['vertical_fov_degrees'], len(bodies)))
+                              *directions.flat, lighting['vertical_fov_degrees'], len(bodies), len(batches)//32, *GRID))
         out.write(clues)
         out.write(np.asarray(bodies, dtype='<f4'))
+        out.write(batches)
         for mesh in (solid, windows):
             out.write(memoryview(mesh.vertices).cast('B'))
         for mesh in (solid, windows):
@@ -711,10 +723,17 @@ def bake(scene, library, output):
             out.write(memoryview(layer.base).cast('B'))
         for layer in layers:
             out.write(memoryview(layer.normal).cast('B'))
+        out.write(field)
+        day, dusk, night, foliage = valley(4096, 1536)
+        panorama = np.empty((*foliage.shape, 4), dtype=np.uint8)
+        panorama[..., 3] = foliage
+        for image in (day, dusk, night):
+            panorama[..., :3] = image
+            out.write(panorama)
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Grava o recorte offline da sala em formato VIG5.')
+    parser = argparse.ArgumentParser(description='Grava o recorte offline da sala em formato VIG6.')
     parser.add_argument('library', type=Path, metavar='DAYLIGHT')
     parser.add_argument('output', type=Path, metavar='OUTPUT')
     args = parser.parse_args()

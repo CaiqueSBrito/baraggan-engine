@@ -8,7 +8,7 @@ namespace venn {
 class Audio;
 struct View;
 
-// VIG5: eixo local X e sua perpendicular no plano do piso, em metros.
+// VIG6: eixo local X e sua perpendicular no plano do piso, em metros.
 struct Body {
     glm::vec2 center, half, axis;
     float bottom, top;

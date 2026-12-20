@@ -2,6 +2,7 @@
 
 #include "gpu.hpp"
 #include "exploration.hpp"
+#include "visibility.hpp"
 #include "../scene/vertex.hpp"
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -19,7 +20,8 @@ struct Header {
     glm::vec3 eye, target, lamp;
     std::array<glm::vec3,3> sun;
     float fov;
-    uint32_t bodies;
+    uint32_t bodies, batches;
+    glm::uvec3 grid;
 };
 // Disposição std140 de light.glsl; cada quadro em voo possui sua cópia.
 struct Uniforms {
@@ -30,13 +32,14 @@ struct Uniforms {
     glm::vec4 sunScale;
 };
 static_assert(std::endian::native == std::endian::little);
-static_assert(sizeof(Header) == 104 && sizeof(Uniforms) == 592);
+static_assert(sizeof(Header) == 120 && sizeof(Uniforms) == 592);
 enum class Pass { Shadows, Surfaces, Probe, Lighting, Dust, Meter, Resolve };
 constexpr auto hdrFormat = Format::eB10G11R11UfloatPack32;
 constexpr auto materialFormat = Format::eR8G8B8A8Unorm;
 constexpr auto historyFormat = Format::eR16G16B16A16Sfloat;
 constexpr uint32_t textureCount = 15;
 constexpr vk::Extent2D probeSize{256,256};
+constexpr vk::Extent2D valleySize{4096,1536};
 constexpr glm::vec3 roomCenter{0,1.42f,2.66f};
 constexpr glm::vec3 cubeDirections[] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
 constexpr glm::vec3 cubeUp[] = {{0,-1,0},{0,-1,0},{0,0,1},{0,0,-1},{0,-1,0},{0,-1,0}};
@@ -50,9 +53,9 @@ inline void viewport(vk::CommandBuffer cmd, vk::Extent2D extent) {
     cmd.setScissor(0, vk::Rect2D{{0, 0}, extent});
 }
 
-inline void mipmaps(vk::CommandBuffer cmd, const Image& image, uint32_t side, bool rendered = false) {
+inline void mipmaps(vk::CommandBuffer cmd, const Image& image, vk::Extent2D extent, bool rendered = false) {
     const auto layers = image.range.layerCount;
-    int size = int(side);
+    vk::Offset3D size{int(extent.width), int(extent.height), 1};
     for (uint32_t i = 0; i < image.range.levelCount; ++i) {
         vk::ImageSubresourceRange mip{Aspect::eColor, i, 1, 0, layers};
         if (rendered && !i)
@@ -61,12 +64,13 @@ inline void mipmaps(vk::CommandBuffer cmd, const Image& image, uint32_t side, bo
         else
             transition(cmd, image.handle, mip, Layout::eTransferDstOptimal, Layout::eTransferSrcOptimal,
                        Stage::eTransfer, Access::eTransferWrite, Stage::eTransfer, Access::eTransferRead);
-        if (size > 1) {
+        if (i+1 < image.range.levelCount) {
             vk::ImageBlit blit{.srcSubresource = {Aspect::eColor, i, 0, layers},
                                .dstSubresource = {Aspect::eColor, i + 1, 0, layers}};
-            blit.srcOffsets[1] = vk::Offset3D{size, size, 1};
-            size /= 2;
-            blit.dstOffsets[1] = vk::Offset3D{size, size, 1};
+            blit.srcOffsets[1] = size;
+            size.x = std::max(size.x/2, 1);
+            size.y = std::max(size.y/2, 1);
+            blit.dstOffsets[1] = size;
             cmd.blitImage(image.handle, Layout::eTransferSrcOptimal, image.handle,
                           Layout::eTransferDstOptimal, blit, vk::Filter::eLinear);
         }
@@ -77,21 +81,25 @@ inline void mipmaps(vk::CommandBuffer cmd, const Image& image, uint32_t side, bo
 }
 
 inline void uploadTexture(vk::CommandBuffer cmd, const Image& image, vk::Buffer staging,
-                          uint64_t offset, uint32_t side) {
+                          uint64_t offset, vk::Extent2D extent) {
     transition(cmd, image.handle, image.range, Layout::eUndefined, Layout::eTransferDstOptimal,
                Stage::eNone, {}, Stage::eTransfer, Access::eTransferWrite);
     vk::BufferImageCopy region{.bufferOffset = offset,
-        .imageSubresource = {Aspect::eColor, 0, 0, image.range.layerCount}, .imageExtent = {side, side, 1}};
+        .imageSubresource = {Aspect::eColor, 0, 0, image.range.layerCount}, .imageExtent = {extent.width, extent.height, 1}};
     cmd.copyBufferToImage(staging, image.handle, Layout::eTransferDstOptimal, region);
-    mipmaps(cmd, image, side);
+    mipmaps(cmd, image, extent);
 }
 
 struct Scene {
     Header header{};
     Room room;
+    std::vector<Batch> batches;
+    std::vector<Bounds> bounds;
+    std::array<bool,6> lampWind{};
+    std::array<bool,6> lampDirty{};
     Buffer geometry;
     Buffer exposure;
-    Image albedo, normals, shadow, lampShadow, probe, probeDepth;
+    Image albedo, normals, shadow, lampShadow, probe, probeDepth, irradiance, valley;
     std::array<vk::UniqueImageView, 6> lampFaces, probeFaces;
     glm::mat4 sunVP{}, lampProjection;
     glm::vec3 sunDirection{};
@@ -110,7 +118,41 @@ struct Scene {
         cmd.bindIndexBuffer(geometry.handle, header.vertices * sizeof(Vertex), vk::IndexType::eUint32);
     }
 
-    void cast(vk::CommandBuffer cmd, vk::ImageView face, vk::Extent2D size, const glm::mat4& vp) const {
+    void place(const std::array<glm::vec4,Room::Rug>& motion) {
+        for (size_t i = 0; i < batches.size(); ++i) {
+            const auto& b = batches[i];
+            if (!b.motion || b.motion > Room::Rug) continue;
+            Bounds old = bounds[i];
+            bounds[i].place(b, motion[b.motion-1]);
+            if (lampTime < 0) continue;
+            auto center = header.lamp + glm::vec3(0,cachedBulb,0);
+            for (size_t face = 0; face < lampFaces.size(); ++face) {
+                if (lampDirty[face]) continue;
+                Frustum f(lampProjection * glm::lookAt(center, center + cubeDirections[face], cubeUp[face]));
+                lampDirty[face] = f.sees(old) || f.sees(bounds[i]);
+            }
+        }
+    }
+
+    // Unir vizinhos visíveis sem criar uma lista de comandos por câmera.
+    // O vidro fica no fim do índice, separado dos oclusores.
+    bool drawVisible(vk::CommandBuffer cmd, const glm::mat4& vp, bool glass) const {
+        Frustum frustum(vp);
+        uint32_t start = 0, end = 0;
+        bool wind = false;
+        for (size_t i = 0; i < batches.size(); ++i) {
+            if (!frustum.sees(bounds[i])) {
+                if (end > start) cmd.drawIndexed(end-start, 1, start, 0, 0);
+                start = batches[i].end;
+            } else if (batches[i].motion == Room::Rug + 1) wind = true;
+            end = batches[i].end;
+        }
+        if (glass) end = header.indices;
+        if (end > start) cmd.drawIndexed(end-start, 1, start, 0, 0);
+        return wind;
+    }
+
+    bool cast(vk::CommandBuffer cmd, vk::ImageView face, vk::Extent2D size, const glm::mat4& vp) const {
         vk::RenderingAttachmentInfo depth{.imageView = face, .imageLayout = Layout::eDepthStencilAttachmentOptimal,
             .loadOp = vk::AttachmentLoadOp::eClear, .storeOp = vk::AttachmentStoreOp::eStore,
             .clearValue = vk::ClearDepthStencilValue{1.f, 0}};
@@ -119,8 +161,9 @@ struct Scene {
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *shadows);
         bindGeometry(cmd);
         cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
-        cmd.drawIndexed(header.opaqueIndices, 1, 0, 0, 0);
+        bool wind = drawVisible(cmd, vp, false);
         cmd.endRendering();
+        return wind;
     }
 
     void castSun(vk::CommandBuffer cmd, glm::vec3 direction, double time) {
@@ -158,16 +201,21 @@ struct Scene {
 
     // O cubo é compartilhado: esperar leituras do quadro anterior antes de mover a lâmpada.
     void castLamp(vk::CommandBuffer cmd, float offset, double time) {
+        bool all = lampTime < 0 || cachedBulb != offset;
         lampTime = time;
         cachedBulb = offset;
         auto center = header.lamp + glm::vec3(0,offset,0);
-        transition(cmd, lampShadow.handle, lampShadow.range, Layout::eUndefined, Layout::eDepthStencilAttachmentOptimal,
-                   Stage::eFragmentShader, Access::eShaderSampledRead, depthStages, Access::eDepthStencilAttachmentWrite);
-        for (size_t i = 0; i < lampFaces.size(); ++i)
-            cast(cmd, *lampFaces[i], lampSize, lampProjection * glm::lookAt(center, center + cubeDirections[i], cubeUp[i]));
-        transition(cmd, lampShadow.handle, lampShadow.range, Layout::eDepthStencilAttachmentOptimal,
-                   Layout::eShaderReadOnlyOptimal, depthStages, Access::eDepthStencilAttachmentWrite,
-                   Stage::eFragmentShader, Access::eShaderSampledRead);
+        for (uint32_t i = 0; i < lampFaces.size(); ++i) {
+            if (!all && !lampWind[i] && !lampDirty[i]) continue;
+            lampDirty[i] = false;
+            vk::ImageSubresourceRange face{Aspect::eDepth,0,1,i,1};
+            transition(cmd, lampShadow.handle, face, Layout::eUndefined, Layout::eDepthStencilAttachmentOptimal,
+                       Stage::eFragmentShader, Access::eShaderSampledRead, depthStages, Access::eDepthStencilAttachmentWrite);
+            auto vp = lampProjection * glm::lookAt(center, center + cubeDirections[i], cubeUp[i]);
+            lampWind[i] = cast(cmd, *lampFaces[i], lampSize, vp);
+            transition(cmd, lampShadow.handle, face, Layout::eDepthStencilAttachmentOptimal, Layout::eShaderReadOnlyOptimal,
+                       depthStages, Access::eDepthStencilAttachmentWrite, Stage::eFragmentShader, Access::eShaderSampledRead);
+        }
     }
 
     void reflectRoom(vk::CommandBuffer cmd) const {
@@ -194,10 +242,10 @@ struct Scene {
                                 .pColorAttachments = &color, .pDepthAttachment = &depth});
             auto vp = projection * glm::lookAt(roomCenter, roomCenter + cubeDirections[i], cubeUp[i]);
             cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
-            cmd.drawIndexed(header.indices, 1, 0, 0, 0);
+            drawVisible(cmd, vp, true);
             cmd.endRendering();
         }
-        mipmaps(cmd, probe, probeSize.width, true);
+        mipmaps(cmd, probe, probeSize, true);
     }
     void load(const GPU& gpu, Format output);
     vk::UniquePipeline createPipeline(const GPU& gpu, Pass pass, Format output = Format::eUndefined) const;
@@ -209,7 +257,9 @@ inline void Scene::load(const GPU& gpu, Format output) {
     auto bytes = file.tellg();
     file.seekg(0);
     if (!file.read(reinterpret_cast<char*>(&header), sizeof(header)) ||
-        std::string_view(header.magic, 4) != "VIG5" || !header.vertices || !header.indices || header.indices % 3 ||
+        std::string_view(header.magic, 4) != "VIG6" || !header.vertices || !header.indices || header.indices % 3 ||
+        !header.batches || header.batches > header.opaqueIndices/3 ||
+        glm::any(glm::lessThan(header.grid, glm::uvec3(2))) || glm::any(glm::greaterThan(header.grid, glm::uvec3(64))) ||
         header.bodies <= Room::FirstFixed || header.bodies > 1024 ||
         !header.opaqueIndices || header.opaqueIndices > header.indices || header.opaqueIndices % 3 ||
         header.layers < 7 || header.layers > 32 || !std::has_single_bit(header.side) || header.side > 2048 ||
@@ -217,13 +267,26 @@ inline void Scene::load(const GPU& gpu, Format output) {
         throw std::runtime_error("Cabeçalho de sala.vig ausente ou inválido");
     const size_t mesh = header.vertices * sizeof(Vertex) + header.indices * sizeof(uint32_t);
     const size_t pixels = size_t(header.side) * header.side * header.layers * 4;
-    const size_t total = mesh + 2 * pixels;
-    const size_t collision = sizeof(room.clues) + header.bodies * sizeof(Body);
+    const auto grid = header.grid * glm::uvec3(1,1,24);
+    const size_t panorama = mesh + 2*pixels + size_t(grid.x)*grid.y*grid.z*4;
+    const size_t total = panorama + valleySize.width * valleySize.height * 3 * 4;
+    const size_t collision = sizeof(room.clues) + header.bodies * sizeof(Body) + header.batches * sizeof(Batch);
     if (bytes != std::streamoff(sizeof(header) + collision + total)) throw std::runtime_error("Tamanho inválido de sala.vig");
     room.bodies.resize(header.bodies);
+    batches.resize(header.batches);
+    bounds.resize(header.batches);
     if (!file.read(reinterpret_cast<char*>(room.clues.data()), sizeof(room.clues)) ||
-        !file.read(reinterpret_cast<char*>(room.bodies.data()), header.bodies * sizeof(Body)))
+        !file.read(reinterpret_cast<char*>(room.bodies.data()), header.bodies * sizeof(Body)) ||
+        !file.read(reinterpret_cast<char*>(batches.data()), header.batches * sizeof(Batch)))
         throw std::runtime_error("Falha lendo colisores da sala");
+    uint32_t end = 0;
+    for (size_t i = 0; i < batches.size(); ++i) {
+        auto& b = batches[i];
+        if (b.end <= end || b.end % 3 || b.motion > Room::Rug + 1) throw std::runtime_error("Lote inválido");
+        end = b.end;
+        bounds[i] = {b.center,b.half};
+    }
+    if (end != header.opaqueIndices) throw std::runtime_error("Lotes incompletos");
 
     Buffer staging;
     staging.create(gpu, total, vk::BufferUsageFlagBits::eTransferSrc,
@@ -237,6 +300,9 @@ inline void Scene::load(const GPU& gpu, Format output) {
     const uint32_t levels = std::bit_width(header.side);
     albedo.create(gpu, tile, Format::eR8G8B8A8Srgb, usage, levels, header.layers);
     normals.create(gpu, tile, Format::eR8G8B8A8Unorm, usage, levels, header.layers);
+    valley.create(gpu, valleySize, Format::eR8G8B8A8Srgb, usage, std::bit_width(valleySize.width), 3);
+    irradiance.create(gpu, {grid.x,grid.y}, Format::eR8G8B8A8Unorm, Usage::eSampled | Usage::eTransferDst,
+                      1, 1, false, grid.z);
     shadow.create(gpu, shadowSize, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled);
     lampShadow.create(gpu, lampSize, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled, 1, 6, true);
     probe.create(gpu, probeSize, hdrFormat, usage | Usage::eColorAttachment, std::bit_width(probeSize.width), 6, true);
@@ -268,13 +334,15 @@ inline void Scene::load(const GPU& gpu, Format output) {
     constexpr auto type = vk::DescriptorType::eCombinedImageSampler;
     constexpr auto uniform = vk::DescriptorType::eUniformBuffer;
     constexpr auto storage = vk::DescriptorType::eStorageBuffer;
-    vk::DescriptorSetLayoutBinding bindings[textureCount + 2];
+    vk::DescriptorSetLayoutBinding bindings[textureCount + 4];
     for (uint32_t i = 0; i < textureCount; ++i)
         bindings[i] = vk::DescriptorSetLayoutBinding{i, type, 1, pixelStages};
     bindings[textureCount] = {textureCount, uniform, 1, pixelStages | vk::ShaderStageFlagBits::eVertex};
     bindings[textureCount + 1] = {textureCount + 1, storage, 1, pixelStages};
+    bindings[textureCount + 2] = {textureCount + 2, type, 1, vk::ShaderStageFlagBits::eVertex};
+    bindings[textureCount + 3] = {textureCount + 3, type, 1, vk::ShaderStageFlagBits::eFragment};
     sets = gpu.device->createDescriptorSetLayoutUnique({.bindingCount = uint32_t(std::size(bindings)), .pBindings = bindings});
-    vk::DescriptorPoolSize sizes[] = {{type, 2 * textureCount}, {uniform, 2}, {storage, 2}};
+    vk::DescriptorPoolSize sizes[] = {{type, 2 * (textureCount + 2)}, {uniform, 2}, {storage, 2}};
     descriptors = gpu.device->createDescriptorPoolUnique({.maxSets = 2, .poolSizeCount = 3, .pPoolSizes = sizes});
     vk::PushConstantRange constants{vk::ShaderStageFlagBits::eVertex, 0, sizeof(glm::mat4)};
     layout = gpu.device->createPipelineLayoutUnique({.setLayoutCount = 1, .pSetLayouts = &*sets,
@@ -290,8 +358,16 @@ inline void Scene::load(const GPU& gpu, Format output) {
     auto cmd = gpu.allocate();
     cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
     cmd.copyBuffer(staging.handle, geometry.handle, vk::BufferCopy{0, 0, mesh});
-    uploadTexture(cmd, albedo, staging.handle, mesh, header.side);
-    uploadTexture(cmd, normals, staging.handle, mesh + pixels, header.side);
+    uploadTexture(cmd, albedo, staging.handle, mesh, tile);
+    uploadTexture(cmd, normals, staging.handle, mesh + pixels, tile);
+    uploadTexture(cmd, valley, staging.handle, panorama, valleySize);
+    transition(cmd, irradiance.handle, irradiance.range, Layout::eUndefined, Layout::eTransferDstOptimal,
+               Stage::eNone, {}, Stage::eTransfer, Access::eTransferWrite);
+    vk::BufferImageCopy volume{.bufferOffset = mesh + 2*pixels, .imageSubresource = {Aspect::eColor,0,0,1},
+                               .imageExtent = {grid.x,grid.y,grid.z}};
+    cmd.copyBufferToImage(staging.handle, irradiance.handle, Layout::eTransferDstOptimal, volume);
+    transition(cmd, irradiance.handle, irradiance.range, Layout::eTransferDstOptimal, Layout::eShaderReadOnlyOptimal,
+               Stage::eTransfer, Access::eTransferWrite, Stage::eVertexShader, Access::eShaderSampledRead);
     vk::MemoryBarrier2 vertices{.srcStageMask = Stage::eTransfer, .srcAccessMask = Access::eTransferWrite,
         .dstStageMask = Stage::eVertexInput, .dstAccessMask = Access::eIndexRead | Access::eVertexAttributeRead};
     cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &vertices});

@@ -1,9 +1,9 @@
 // Chamar para todos os fragmentos antes de qualquer ramo/retorno por material.
-// layer é a camada de microssuperfície (4/5/6), não a camada original do atlas.
+// layer é a camada de microssuperfície (3/4/5), não a camada original do atlas.
 void refine(inout vec4 albedo, inout vec4 detail, vec2 uv, float layer, float distanceToEye) {
     vec2 dx = dFdx(uv), dy = dFdy(uv);
     vec3 worldDx = dFdx(world), worldDy = dFdy(world);
-    if (tex.z < .5 || (layer != 4. && layer != 5. && layer != 6.))
+    if (tex.z < .5 || layer < 3. || layer > 5.)
         return;
 
     // Alguns atlas misturam madeira e ferragens; o A original continua intacto.
@@ -15,7 +15,7 @@ void refine(inout vec4 albedo, inout vec4 detail, vec2 uv, float layer, float di
     // atlas nem repetição em fase nas paredes e nas superfícies horizontais.
     const mat2x3 broad = mat2x3(vec3(.27, .05, .20), vec3(-.13, .29, .10));
     const mat2x3 breakup = mat2x3(vec3(.30, -.16, .62), vec3(.46, .52, -.09));
-    float patchScale = layer == 4. ? 1.85 : layer == 6. ? 1.22 : 1.;
+    float patchScale = layer == 3. ? 1.85 : layer == 5. ? 1.22 : 1.;
     vec3 p = world * patchScale, px = worldDx * patchScale, py = worldDy * patchScale;
     float patches = textureGrad(normalMap, vec3(p * broad, layer), px * broad, py * broad).a;
     float flecks = textureGrad(normalMap, vec3(p * breakup, layer), px * breakup, py * breakup).a;
@@ -23,7 +23,7 @@ void refine(inout vec4 albedo, inout vec4 detail, vec2 uv, float layer, float di
 
     // O micro mantém seu fade original por distância e cobertura do pixel.
     // Madeira/reboco: ladrilho de 12,5 cm; no atlas têxtil o relevo é subfio.
-    float tiling = layer == 6. ? 18. : 8.;
+    float tiling = layer == 5. ? 18. : 8.;
     float weight = 0.;
     if (distanceToEye < 1.65) {
         dx *= tiling;
@@ -40,7 +40,7 @@ void refine(inout vec4 albedo, inout vec4 detail, vec2 uv, float layer, float di
         vec3 tint;
         float roughness, relief;
         float up = normalize(n).y;
-        if (layer == 5.) {
+        if (layer == 4.) {
             // A parte baixa do reboco recebe mais marcas; o teto fica mais íntegro.
             float low = 1. - smoothstep(1.10, 2.55, world.y);
             wear *= (.38 + .62 * low) * (1. - .70 * abs(up));
@@ -52,7 +52,7 @@ void refine(inout vec4 albedo, inout vec4 detail, vec2 uv, float layer, float di
             // uma faixa de contato nem dependem da posição de um móvel.
             float reach = smoothstep(.08, .42, world.y) * (1. - smoothstep(.90, 1.55, world.y));
             float top = smoothstep(-.35, .85, up);
-            if (layer == 4.) {
+            if (layer == 3.) {
                 wear *= (.38 + .62 * top) * (.65 + .35 * reach);
                 tint = vec3(.039, .031, .023);
                 roughness = .042;

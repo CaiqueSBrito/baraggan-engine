@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Venn VERSION 0.6 LANGUAGES CXX)
+project(Venn VERSION 0.7 LANGUAGES CXX)
 
 find_package(SDL3 3.4 CONFIG REQUIRED)
 find_package(Vulkan 1.3 REQUIRED COMPONENTS glslangValidator)
@@ -31,7 +31,7 @@ target_include_directories(daylight SYSTEM PRIVATE ${GLM_INCLUDE_DIR} ${EMBREE_I
 target_link_libraries(daylight PRIVATE ${EMBREE_LIBRARY} OpenMP::OpenMP_CXX)
 set(inputs "${scene}/bake.py" "${scene}/engraving.py" "${scene}/scene.json"
            "${scene}/architecture.py" "${scene}/drapery.py" "${scene}/valley.py" "${scene}/grain.py"
-           "${scene}/upholstery.py")
+           "${scene}/upholstery.py" "${scene}/evidence.py")
 foreach(model IN ITEMS sofa kilim armchair coffee lamp library regulator sideboard radiogram sewing pendant)
     list(APPEND inputs "${CMAKE_CURRENT_SOURCE_DIR}/../game/Furniture/LivingRoom/${model}.glb")
 endforeach()

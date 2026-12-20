@@ -73,13 +73,19 @@ struct Frame {
         static_assert(std::size(images) == textureCount);
         vk::DescriptorBufferInfo buffer{uniforms.handle, 0, sizeof(Uniforms)};
         vk::DescriptorBufferInfo exposure{scene.exposure.handle, 0, sizeof(float)};
+        vk::DescriptorImageInfo irradiance{*scene.linearSampler, *scene.irradiance.view, sampled};
+        vk::DescriptorImageInfo valley{*scene.surfaceSampler, *scene.valley.view, sampled};
         vk::WriteDescriptorSet writes[] = {
             {.dstSet = set, .descriptorCount = textureCount,
              .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = images},
             {.dstSet = set, .dstBinding = textureCount, .descriptorCount = 1,
              .descriptorType = vk::DescriptorType::eUniformBuffer, .pBufferInfo = &buffer},
             {.dstSet = set, .dstBinding = textureCount+1, .descriptorCount = 1,
-             .descriptorType = vk::DescriptorType::eStorageBuffer, .pBufferInfo = &exposure}};
+             .descriptorType = vk::DescriptorType::eStorageBuffer, .pBufferInfo = &exposure},
+            {.dstSet = set, .dstBinding = textureCount+2, .descriptorCount = 1,
+             .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &irradiance},
+            {.dstSet = set, .dstBinding = textureCount+3, .descriptorCount = 1,
+             .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &valley}};
         gpu.device->updateDescriptorSets(writes, {});
     }
 };
@@ -163,7 +169,8 @@ bool Renderer::State::resize(vk::Extent2D size) {
         extent.height = std::clamp(size.height, caps.minImageExtent.height, caps.maxImageExtent.height);
     }
     gpu.device->waitIdle();
-    auto count = std::max(caps.minImageCount, 3u);
+    // No Mailbox, manter uma imagem livre enquanto o compositor retém a anterior.
+    auto count = std::max(caps.minImageCount, mode == vk::PresentModeKHR::eMailbox ? 4u : 3u);
     if (caps.maxImageCount) count = std::min(count, caps.maxImageCount);
     vk::ImageUsageFlags usage = Usage::eColorAttachment;
     if (readback) usage |= Usage::eTransferSrc;
@@ -280,8 +287,10 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
     // A direção da fonte acompanha o período a cada quadro. Para o movimento
     // pequeno do linho, limitar o custo dos mapas, em especial das seis faces.
     auto stale = [&](double time, double hz) { return view.time < time || view.time - time >= 1. / hz; };
-    if (view.motion != previous.motion) {
-        scene.sunTime = scene.lampTime = probeTime = -1;
+    bool moving = view.motion != previous.motion;
+    if (moving) {
+        scene.place(view.motion);
+        scene.sunTime = -1;
         for (auto& f : frames) f.beamTime = -1;
     }
     auto weights = view.daylight;
@@ -296,7 +305,7 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
     std::memcpy(frame.uniforms.mapped, &data, sizeof(data));
     check(vmaFlushAllocation(frame.uniforms.allocator, frame.uniforms.memory, 0, sizeof(data)));
     if (scene.lampTime < 0 || (view.lamp && view.shadows &&
-        (view.bulbOffset != scene.cachedBulb || stale(scene.lampTime,30))))
+        (moving || view.bulbOffset != scene.cachedBulb || stale(scene.lampTime,30))))
         scene.castLamp(cmd, view.bulbOffset, view.time);
     if (view.flashlight && view.shadows && (frame.cachedBeam != data.flashVP || stale(frame.beamTime,60))) {
         frame.cachedBeam = data.flashVP;
@@ -315,7 +324,7 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
     bool flash = view.lightning != previous.lightning;
     if (probeTime < 0 || (view.reflections && (!previous.reflections || view.lamp != previous.lamp ||
         view.shadows != previous.shadows || view.indirect != previous.indirect || view.ao != previous.ao ||
-        (view.lamp && view.bulbOffset != previous.bulbOffset) || stale(probeTime,8) ||
+        (view.lamp && view.bulbOffset != previous.bulbOffset) || stale(probeTime,moving ? 16 : 8) ||
         (flash && (view.lightning == 0 || stale(probeTime,30)))))) {
         probeTime = view.time;
         scene.reflectRoom(cmd);
@@ -335,7 +344,7 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
     viewport(cmd, extent);
     cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *scene.surfaces);
     scene.bindGeometry(cmd);
-    cmd.drawIndexed(scene.header.indices, 1, 0, 0, 0);
+    scene.drawVisible(cmd, data.viewProjection, true);
     cmd.endRendering();
     readable(cmd, frame.depth);
     readable(cmd, frame.radiance);

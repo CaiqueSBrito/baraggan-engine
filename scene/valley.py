@@ -231,13 +231,13 @@ def _tone(color, distance, offset=0):
 
 
 class _Patch:
-    def __init__(self, size, bounds, moving=False):
-        self.size = size
+    def __init__(self, shape, bounds, moving=False):
+        self.height, self.width = shape
         pad = 5 if moving else 2
-        self.x = math.floor(min(p[0] for p in bounds) * size) - pad
-        self.y = math.floor(min(p[1] for p in bounds) * size) - pad
-        width = math.ceil(max(p[0] for p in bounds) * size) - self.x + pad + 1
-        height = math.ceil(max(p[1] for p in bounds) * size) - self.y + pad + 1
+        self.x = math.floor(min(p[0] for p in bounds) * self.width) - pad
+        self.y = math.floor(min(p[1] for p in bounds) * self.height) - pad
+        width = math.ceil(max(p[0] for p in bounds) * self.width) - self.x + pad + 1
+        height = math.ceil(max(p[1] for p in bounds) * self.height) - self.y + pad + 1
         self.image = Image.new('RGBA', (width * _AA, height * _AA))
         self.draw = ImageDraw.Draw(self.image)
         self.emission = None
@@ -246,7 +246,7 @@ class _Patch:
         self.flex_draw = None if self.flex is None else ImageDraw.Draw(self.flex)
 
     def _point(self, p):
-        return (_AA * (p[0] * self.size - self.x), _AA * (p[1] * self.size - self.y))
+        return (_AA * (p[0] * self.width - self.x), _AA * (p[1] * self.height - self.y))
 
     def polygon(self, points, color, emission=0, *, flex=0):
         points = [self._point(p) for p in points]
@@ -261,7 +261,7 @@ class _Patch:
 
     def line(self, points, color, width):
         points = [self._point(p) for p in points]
-        width = max(1, round(width * self.size * _AA))
+        width = max(1, round(width * self.height * _AA))
         self.draw.line(points, fill=color, width=width)
         if self.emit is not None:
             self.emit.line(points, fill=0, width=width)
@@ -276,7 +276,7 @@ class _Patch:
         rgb, dusk, night = images
         w, h = (n // _AA for n in self.image.size)
         pixels = np.asarray(self.image.resize((w, h), Image.Resampling.LANCZOS))
-        top, bottom = max(self.y, 0), min(self.y + h, self.size)
+        top, bottom = max(self.y, 0), min(self.y + h, self.height)
         if top >= bottom:
             return
         # BOX mantém a emissão dentro da cobertura dos vidros, sem halos de reamostragem.
@@ -292,8 +292,8 @@ class _Patch:
         # O objeto é projetado em U contínuo; só o destino do recorte se enrola.
         start = 0
         while start < w:
-            x = (self.x + start) % self.size
-            count = min(w - start, self.size - x)
+            x = (self.x + start) % self.width
+            count = min(w - start, self.width - x)
             local = (slice(top - self.y, bottom - self.y), slice(start, start + count))
             patch = pixels[local]
             dest = rgb[top:bottom, x:x + count]
@@ -395,8 +395,7 @@ def _house(images, wind, rng, u, distance, grade, width, height, style, lit=Fals
     bounds.extend(project((a, 0, b)) for a, b in walls)
     if tank:
         bounds.extend(project((a * .7, apex + 1.15, z * .46)) for a in (-x, x))
-    size = len(images[0])
-    patch = _Patch(size, bounds)
+    patch = _Patch(wind.shape, bounds)
     night_lit = tank or (lit and min(abs(_wrapped_delta(u, p)) for p in (.25, .50)) < .061)
     wall = ((138, 126, 103), (151, 145, 128), (97, 109, 98),
             (116, 98, 79), (124, 119, 110), (114, 104, 90))[rng.integers(6)]
@@ -479,7 +478,7 @@ def _house(images, wind, rng, u, distance, grade, width, height, style, lit=Fals
             corners = ((s, t), (s+w, t+.02), (s+w*.81, t+h), (s+w*.14, t+h*.8))
             patch.polygon([project(_quad(roof, a, b)) for a, b in corners],
                           _tone(roof_color, distance, shade + rng.uniform(-25, 19) * detail))
-        span = size * max(abs(points[3][1] - points[0][1]), abs(points[2][1] - points[1][1]))
+        span = patch.height * max(abs(points[3][1] - points[0][1]), abs(points[2][1] - points[1][1]))
         courses = min(12, int(span / 1.3))
         for row in range(1, courses):
             t = row / courses
@@ -600,7 +599,7 @@ def _tree(images, wind, rng, u, distance, grade, height, spread, sparse=False):
     if not sparse:
         foliage((trunk[-1][0], height * 1.01, trunk[-1][2] - spread * .14), .84)
     bounds = [p for _, points, _, _ in shapes for p in points]
-    patch = _Patch(len(images[0]), bounds, moving=True)
+    patch = _Patch(wind.shape, bounds, moving=True)
     for _, points, color, flex in sorted(shapes, key=lambda shape: shape[0], reverse=True):
         patch.polygon(points, color, flex=flex)
     patch.paste(images, wind, u)
@@ -608,21 +607,21 @@ def _tree(images, wind, rng, u, distance, grade, height, spread, sparse=False):
 
 def _contact(images, u, distance, grade, width, strength):
     # Sombra de contato macia antes do casario e das copas; não grava no alfa de vento.
-    size = len(images[0])
+    rows, cols = images[0].shape[:2]
     _, v = _project(u, distance, 0, grade, 0)
     ru = width / (math.tau * distance)
     _, far_v = _project(u, distance, 0, grade, width * .69)
-    rv = max(v - far_v, .85 / size)
-    x0, x1 = math.ceil((u - ru) * size - .5), math.floor((u + ru) * size - .5)
-    y0 = max(0, math.ceil((v - rv) * size - .5))
-    y1 = min(size - 1, math.floor((v + rv) * size - .5))
+    rv = max(v - far_v, .85 / rows)
+    x0, x1 = math.ceil((u - ru) * cols - .5), math.floor((u + ru) * cols - .5)
+    y0 = max(0, math.ceil((v - rv) * rows - .5))
+    y1 = min(rows - 1, math.floor((v + rv) * rows - .5))
     if x0 > x1 or y0 > y1:
         return
     xs, ys = np.arange(x0, x1 + 1), np.arange(y0, y1 + 1)
-    dx = ((xs + .5) / size - u) / ru
-    dy = ((ys + .5) / size - v) / rv
+    dx = ((xs + .5) / cols - u) / ru
+    dy = ((ys + .5) / rows - v) / rv
     falloff = _smooth(1 - dx**2 - dy[:, None]**2)
-    region = np.ix_(ys, xs % size)
+    region = np.ix_(ys, xs % cols)
     strength *= math.exp(-distance / 135)
     for image, light in zip(images, (1, .86, .71)):
         image[region] = np.rint(image[region] * (1 - light * strength * falloff[..., None]))
@@ -640,7 +639,7 @@ def _scrub(images, wind, rng, u, distance, grade, width, height):
                    (tilt+w*.57, h*.78), (w, h*.41), (w*.48, 0))
         points = [_project(u, distance, x + a, grade + b, z) for a, b in outline]
         fronds.append((z, i, points, _tone(leaf, distance + z, rng.uniform(-17, 12))))
-    patch = _Patch(len(images[0]), [p for _, _, points, _ in fronds for p in points], moving=True)
+    patch = _Patch(wind.shape, [p for _, _, points, _ in fronds for p in points], moving=True)
     for _, i, points, color in sorted(fronds, reverse=True):
         patch.polygon(points, color, flex=144 + (19 * i) % 89)
     patch.paste(images, wind, u)
@@ -655,7 +654,7 @@ def _wall(images, wind, rng, u, distance, grade, length, height):
 
     top = height * rng.uniform(.89, 1.04)
     points = [at(f, y) for f, y in ((0, 0), (1, .02), (1, top), (0, height))]
-    patch = _Patch(len(images[0]), points)
+    patch = _Patch(wind.shape, points)
     mortar = (100, 94, 79)
     patch.polygon(points, _tone(mortar, distance))
     for i in range(3):
@@ -736,33 +735,29 @@ def _settlements(images, wind, rng):
         draw(images, wind, np.random.default_rng(seed), *data)
 
 
-def valley(size: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Retorna dia, entardecer e noite RGB sRGB (H×W×3) e peso de vento (H×W).
-
-    Os quatro arrays são uint8, com H = W = size.
-
-    U é cíclico e o horizonte geométrico fica em V=.5.
-    """
+def valley(width: int, height: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Dia, entardecer e noite sRGB e peso de vento. U cíclico; horizonte em V=.5."""
     rng = np.random.default_rng(7829)
-    sky = tuple(_Field(rng, size, x, y) for x, y in ((10, 8), (34, 17), (93, 33), (231, 88)))
-    land = tuple(_Field(rng, size, x, y) for x, y in ((74, 26), (163, 61), (393, 149)))
-    ticks = (np.arange(size, dtype=np.float32) + .5) / size
+    sky = tuple(_Field(rng, width, x, y) for x, y in ((10, 8), (34, 17), (93, 33), (231, 88)))
+    land = tuple(_Field(rng, width, x, y) for x, y in ((74, 26), (163, 61), (393, 149)))
+    ticks = (np.arange(width, dtype=np.float32) + .5) / width
+    rows = (np.arange(height, dtype=np.float32) + .5) / height
     layers = _terrain_profiles(rng, ticks)
     field_edge = .509 + .009 * _profile(ticks, (0, 1, -.3, .65, .5, -.45, .1, 1, .25, .7, 0))
-    images = tuple(np.empty((size, size, 3), dtype=np.uint8) for _ in range(3))
+    images = tuple(np.empty((height, width, 3), dtype=np.uint8) for _ in range(3))
     sunward = _sunward(ticks)
-    for top in range(0, size, _STRIP):
-        v = ticks[top:top + _STRIP, None]
+    for top in range(0, height, _STRIP):
+        v = rows[top:top + _STRIP, None]
         strips = _sky(sky, ticks, v)
-        _land(strips, layers, land, field_edge, sunward, ticks, v, size)
+        _land(strips, layers, land, field_edge, sunward, ticks, v, height)
         for image, strip in zip(images, strips):
             np.clip(strip, 0, 255, out=strip)
             np.rint(strip, out=strip)
             image[top:top + len(v)] = strip
-    wind = np.zeros((size, size), dtype=np.uint8)
+    wind = np.zeros((height, width), dtype=np.uint8)
     _settlements(images, wind, rng)
     np.bitwise_and(wind, 254, out=wind)
-    for top in range(0, size, _STRIP):
+    for top in range(0, height, _STRIP):
         strip = wind[top:top + _STRIP]
         strip[strip == 254] = 255
     return (*images, wind)

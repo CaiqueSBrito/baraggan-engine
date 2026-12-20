@@ -61,12 +61,53 @@ struct Link {
 uint32_t pack(vec3 light) {
     return glm::packUnorm4x8(glm::vec4(glm::sqrt(light),0.f));
 }
+
+// Cubo ambiente em cada célula de 25 cm. O mesmo raio alimenta três
+// hemisférios e as quatro fontes. A no plano do dia guarda o céu visível.
+using Light = glm::mat4x3;
+void volume(RTCScene scene, const uint32_t* indices, const Light* source, const Pane* windows,
+            uint32_t panes, glm::uvec3 grid, uint32_t* data) {
+    constexpr int rays = 256;
+    std::array<vec3,rays> sphere;
+    for (int j = 0; j < rays; ++j) {
+        float y = (2.f*j+1)/rays - 1.f, r = std::sqrt(1.f-y*y), a = j*2.39996323f;
+        sphere[j] = {r*std::cos(a),y,r*std::sin(a)};
+    }
+    uint32_t cells = grid.x*grid.y*grid.z;
+    #pragma omp parallel for schedule(static)
+    for (uint32_t i = 0; i < cells; ++i) {
+        vec3 p = vec3(-2.375f,.125f,-.625f) + .25f*vec3(i%grid.x,i/grid.x%grid.y,i/(grid.x*grid.y));
+        Light sum[6];
+        for (auto& s : sum) s = Light(0.f);
+        for (vec3 d : sphere) {
+            RTCRayHit h{};
+            h.ray = ray(p,d,12.f);
+            h.hit.geomID = RTC_INVALID_GEOMETRY_ID;
+            rtcIntersect1(scene,&h);
+            if (h.hit.geomID == RTC_INVALID_GEOMETRY_ID) continue;
+            const auto* f = indices + 3*h.hit.primID;
+            Light radiance = source[f[0]]*(1.f-h.hit.u-h.hit.v) + source[f[1]]*h.hit.u + source[f[2]]*h.hit.v;
+            for (int axis = 0; axis < 3; ++axis)
+                sum[2*axis + (d[axis] < 0)] += radiance*std::abs(d[axis]);
+        }
+        for (int face = 0; face < 6; ++face) {
+            Vertex v{.position = p, .normal = vec3(0.f)};
+            v.normal[face/2] = face%2 ? -1.f : 1.f;
+            float sky = 0;
+            for (uint32_t j = 0; j < panes; ++j) sky += skylight(scene,v,windows[j]);
+            for (int k = 0; k < 4; ++k) {
+                auto light = sum[face][k]*(4.f/rays);
+                data[(6*k + face)*cells + i] = glm::packUnorm4x8(glm::vec4(glm::sqrt(light),k == 0 ? sky : 0.f));
+            }
+        }
+    }
+}
 }
 
 // Leitura direta dos arrays contíguos do bake; o vidro não entra na BVH.
 extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* indices, uint32_t triangles,
                              const Pane* windows, uint32_t panes, const vec3* towardSun,
-                             const vec3* lamp, const vec3* reflectance) {
+                             const vec3* lamp, const vec3* reflectance, const glm::uvec3* grid, uint32_t* field) {
     auto device = rtcNewDevice(nullptr);
     if (!device) return -1;
     auto scene = rtcNewScene(device);
@@ -91,7 +132,6 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* i
     }
     vec3 sun[3];
     for (int k = 0; k < 3; ++k) sun[k] = glm::normalize(towardSun[k]);
-    using Light = glm::mat4x3; // dia, entardecer, noite, abajur
     auto direct = std::make_unique_for_overwrite<Light[]>(count);
     auto outgoing = std::make_unique_for_overwrite<Light[]>(count);
     auto next = std::make_unique_for_overwrite<Light[]>(count);
@@ -148,8 +188,6 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* i
         }
         v.occlusion *= 1.f - .84f*blocked/hemisphere.size();
     }
-    rtcReleaseScene(scene);
-    rtcReleaseDevice(device);
 
     // Jacobi: cada iteração lê apenas a radiância de saída anterior.
     // O termo direto entra uma vez por caminho; o receptor só aplica o
@@ -180,7 +218,10 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* i
                 v.lamp = pack(incoming[3]);
             }
         }
-        outgoing.swap(next);
+        if (pass != bounces) outgoing.swap(next);
     }
+    volume(scene,indices,outgoing.get(),windows,panes,*grid,field);
+    rtcReleaseScene(scene);
+    rtcReleaseDevice(device);
     return 0;
 }

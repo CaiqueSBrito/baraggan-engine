@@ -6,6 +6,7 @@ layout(binding = 1) uniform sampler2DArray normalMap;
 layout(binding = 2) uniform sampler2DShadow depthMap;
 layout(binding = 3) uniform samplerCubeShadow lampMap;
 layout(binding = 4) uniform sampler2DShadow beamMap;
+layout(binding = 18) uniform sampler2DArray panoramaMap;
 layout(location = 0) in vec3 world;
 layout(location = 1) in vec3 n;
 layout(location = 2) in vec3 tex;
@@ -53,21 +54,21 @@ vec3 outside(vec2 uv, float film) {
     dx.x -= round(dx.x);
     dy.x -= round(dy.x);
     // O alfa segue a mesma projeção, mas não recebe o desfoque da película.
-    float mask = textureGrad(colorMap,vec3(uv,0.),dx,dy).a;
+    float mask = textureGrad(panoramaMap,vec3(uv,0.),dx,dy).a;
     float phase = 3.1 * frame.air.x + (13. * 6.2831853) * uv.x + 33. * uv.y;
     float sway = frame.air.w + (.05 + .22 * frame.weather.x) * sin(phase);
-    uv += mask * vec2(-.0038 * sway,.0024 * abs(sway));
+    uv += mask * vec2(-.0011 * sway,.0008 * abs(sway));
     float blur = exp2(1.85 * film);
     dx *= blur;
     dy *= blur;
     vec3 day = vec3(0.);
     if (frame.daylight.x > 0. || frame.daylight.w > 0.)
-        day = textureGrad(colorMap,vec3(uv,0.),dx,dy).rgb;
+        day = textureGrad(panoramaMap,vec3(uv,0.),dx,dy).rgb;
     vec3 valley = day * (2.6 * frame.daylight.x);
     if (frame.daylight.y > 0.)
-        valley += textureGrad(colorMap,vec3(uv,2.),dx,dy).rgb * (1.5 * frame.daylight.y);
+        valley += textureGrad(panoramaMap,vec3(uv,1.),dx,dy).rgb * (1.5 * frame.daylight.y);
     if (frame.daylight.z > 0.)
-        valley += textureGrad(colorMap,vec3(uv,3.),dx,dy).rgb * (.72 * frame.daylight.z);
+        valley += textureGrad(panoramaMap,vec3(uv,2.),dx,dy).rgb * (.72 * frame.daylight.z);
     valley *= mix(vec3(1.),vec3(.32,.44,.57),frame.weather.x);
     valley += day * vec3(2.4,3.9,6.) * frame.daylight.w;
     return valley;
