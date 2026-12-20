@@ -9,7 +9,7 @@ layout(binding = 4) uniform sampler2DShadow beamMap;
 layout(location = 0) in vec3 world;
 layout(location = 1) in vec3 n;
 layout(location = 2) in vec3 tex;
-layout(location = 3) in vec2 diffuse; // Oclusão e céu visível.
+layout(location = 3) in vec3 diffuse; // Oclusão, céu visível e alcance da condensação.
 layout(location = 4) in vec3 shadow;
 layout(location = 5) in vec3 indirect;
 layout(location = 6) flat in float grainLayer;
@@ -31,6 +31,27 @@ vec3 surfaceNormal(vec3 detail) {
 }
 
 #include "penumbra.glsl"
+#include "rain.glsl"
+
+vec3 outside(vec2 uv, float film) {
+    // O alfa é a influência do vento no panorama, não uma segunda camada de cor.
+    float mask = textureLod(colorMap,vec3(uv,0.),0.).a;
+    float phase = 3.1 * frame.air.x + 81. * uv.x + 33. * uv.y;
+    float sway = frame.air.w + (.05 + .22 * frame.weather.x) * sin(phase);
+    uv += mask * vec2(-.0038 * sway,.0024 * abs(sway));
+    float lod = 1.85 * film;
+    vec3 valley = vec3(0.);
+    if (frame.daylight.x > 0.)
+        valley += textureLod(colorMap,vec3(uv,0.),lod).rgb * (2.6 * frame.daylight.x);
+    if (frame.daylight.y > 0.)
+        valley += textureLod(colorMap,vec3(uv,2.),lod).rgb * (1.5 * frame.daylight.y);
+    if (frame.daylight.z > 0.)
+        valley += textureLod(colorMap,vec3(uv,3.),lod).rgb * (.72 * frame.daylight.z);
+    valley *= mix(vec3(1.),vec3(.32,.44,.57),frame.weather.x);
+    if (frame.daylight.w > 0.)
+        valley += textureLod(colorMap,vec3(uv,0.),lod).rgb * vec3(2.4,3.9,6.) * frame.daylight.w;
+    return valley;
+}
 
 // Distribuição GGX, visibilidade de Smith e Fresnel de Schlick.
 vec3 shade(vec3 N, vec3 V, vec3 L, vec3 base, float rough, float metal) {
@@ -58,19 +79,32 @@ void main() {
 #ifndef PROBE
     refine(albedo,detail,tex.xy,grainLayer,distance(eye,world));
 #endif
-    int period = int(frame.air.w);
-    vec3 sky = skyColor(period);
+    vec3 sky = skyLight();
+    vec2 pixel = fwidth(tex.xy);
+    vec4 water = vec4(0.);
+    float wet = frame.weather.y;
+    if (tex.z < .5) {
+        if (frame.weather.x > 0.)
+            water = rainOnPane(tex.xy,pixel,frame.air.x,frame.air.w,frame.weather.x);
+        detail.xyz = mix(vec3(.5,.5,1.),detail.xyz,wet * (1. - .72 * water.z));
+        detail.xy += .41 * water.xy;
+    } else if (diffuse.z * wet > 0.) {
+        // Verniz úmido junto ao vidro: preservar o relevo das fibras.
+        float coat = wet * diffuse.z * (.32 + .63 * max(n.y,0.));
+        albedo.rgb *= 1. - .23 * coat;
+        albedo.a = mix(albedo.a,.105,coat);
+        detail.xy = mix(detail.xy,vec2(.5),.55 * coat);
+    }
     vec3 N = surfaceNormal(2. * detail.xyz - 1.);
     if (tex.z < .5) {
         // O panorama acompanha o raio de visão. Só o relevo da água fica preso ao vidro.
         vec2 panorama = vec2(.5 + atan(-V.x,V.z) / 6.2831853,
                              .5 + asin(clamp(V.y,-1.,1.)) / radians(105.));
-        panorama += .024 * (detail.xy - .5);
+        panorama += .023 * (detail.xy - .5) + .013 * water.xy;
         panorama.y = clamp(panorama.y,.01,.99);
-        float film = detail.a;
-        float layer = period == 0 ? 0. : float(period + 1);
-        vec3 valley = textureLod(colorMap,vec3(panorama,layer),2.1*film).rgb;
-        vec3 glass = mix(valley * (period == 0 ? 2.6 : period == 1 ? 1.5 : .72),sky*.39,.25*film);
+        float film = clamp(wet * detail.a + .14 * frame.weather.x - .48 * water.z,0.,1.);
+        vec3 glass = mix(outside(panorama,film),sky*.35,.33*film);
+        glass += water.w * (.38 * sky + vec3(.045,.066,.095));
         float fresnel = .04 + .96 * pow(1. - clamp(dot(N,V),0.,1.),5.);
         outColor = vec4(glass * (1. - fresnel) * vec3(.95,1.,.98),1.);
 #ifndef PROBE
@@ -84,7 +118,7 @@ void main() {
     vec3 ambient = sky * (.006 + .002*N.y + diffuse.y) + frame.effects.x * indirect;
     vec3 light = albedo.rgb * (1. - detail.a) * ambient * contact;
     if (dot(N,frame.sun.xyz) > 0.)
-        light += shade(N,V,frame.sun.xyz,albedo.rgb,albedo.a,detail.a) * sunColor(period) * visibility();
+        light += shade(N,V,frame.sun.xyz,albedo.rgb,albedo.a,detail.a) * directLight() * visibility();
     if (tex.z < 1.5) {
         // O linho recebe também luz pelo avesso, com a trama ainda visível.
         light += albedo.rgb * sky * (.036 + .62*diffuse.y) * contact;

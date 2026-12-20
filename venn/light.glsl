@@ -11,12 +11,26 @@ layout(std140, binding = 15) uniform Frame {
     vec4 effects;     // Indireta, oclusão, reflexos, atmosfera.
     vec4 screen;      // Largura, altura, fase, histórico (0: inválido, 1: móvel, 2: imóvel).
     vec4 projection;  // Coeficientes A, B de z = A + B/distância (câmera e cubo).
-    vec4 air;         // Tempo da poeira, escala da projeção em X e Y, período.
+    vec4 air;         // Tempo em segundos, escala da projeção em X e Y, rajada.
     vec4 meter;       // Δt, exposição automática, reinício, fase temporal ativa.
     vec4 probeCenter;
+    vec4 daylight;    // Pesos de dia, entardecer, noite; pulso do relâmpago.
+    vec4 weather;     // Chuva, umidade acumulada, tempo em movimento, variação do pulso.
 } frame;
 
 #include "../scene/daylight.glsl"
+
+// O clarão é uma fonte exterior: entra pelas mesmas aberturas que o céu
+// e a luz direcional. O abajur e a lanterna não mudam com o clima.
+vec3 skyLight() {
+    vec3 sky = frame.daylight.x * skyColor(0) + frame.daylight.y * skyColor(1) + frame.daylight.z * skyColor(2);
+    return sky * mix(vec3(1.),vec3(.46,.56,.68),frame.weather.x)
+         + frame.daylight.w * vec3(2.15,3.25,5.1);
+}
+vec3 directLight() {
+    vec3 sun = frame.daylight.x * sunColor(0) + frame.daylight.y * sunColor(1) + frame.daylight.z * sunColor(2);
+    return sun * (1. - .91 * frame.weather.x) + frame.daylight.w * vec3(6.8,9.4,13.);
+}
 
 float luminance(vec3 c) {
     return dot(c,vec3(.2126,.7152,.0722));

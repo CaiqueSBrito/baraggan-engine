@@ -1,7 +1,7 @@
 import math
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 
 _EYE = 1.54
@@ -207,23 +207,28 @@ def _tone(color, distance, offset=0):
 
 
 class _Patch:
-    def __init__(self, size, bounds):
+    def __init__(self, size, bounds, moving=False):
         self.size = size
-        self.x = math.floor(min(p[0] for p in bounds) * size) - 2
-        self.y = math.floor(min(p[1] for p in bounds) * size) - 2
-        width = math.ceil(max(p[0] for p in bounds) * size) - self.x + 3
-        height = math.ceil(max(p[1] for p in bounds) * size) - self.y + 3
+        pad = 5 if moving else 2
+        self.x = math.floor(min(p[0] for p in bounds) * size) - pad
+        self.y = math.floor(min(p[1] for p in bounds) * size) - pad
+        width = math.ceil(max(p[0] for p in bounds) * size) - self.x + pad + 1
+        height = math.ceil(max(p[1] for p in bounds) * size) - self.y + pad + 1
         self.image = Image.new('RGBA', (width * _AA, height * _AA))
         self.draw = ImageDraw.Draw(self.image)
         self.emission = None
         self.emit = None
+        self.flex = Image.new('L', self.image.size) if moving else None
+        self.flex_draw = None if self.flex is None else ImageDraw.Draw(self.flex)
 
     def _point(self, p):
         return (_AA * (p[0] * self.size - self.x), _AA * (p[1] * self.size - self.y))
 
-    def polygon(self, points, color, emission=0):
+    def polygon(self, points, color, emission=0, *, flex=0):
         points = [self._point(p) for p in points]
         self.draw.polygon(points, fill=color)
+        if self.flex_draw is not None:
+            self.flex_draw.polygon(points, fill=flex)
         if emission and self.emit is None:
             self.emission = Image.new('L', self.image.size)
             self.emit = ImageDraw.Draw(self.emission)
@@ -243,7 +248,7 @@ class _Patch:
         if self.emit is not None:
             self.emit.ellipse(bounds, fill=0)
 
-    def paste(self, images, u):
+    def paste(self, images, wind, u):
         rgb, dusk, night = images
         w, h = (n // _AA for n in self.image.size)
         pixels = np.asarray(self.image.resize((w, h), Image.Resampling.LANCZOS))
@@ -253,13 +258,20 @@ class _Patch:
         # BOX mantém a emissão dentro da cobertura dos vidros, sem halos de reamostragem.
         lamps = (None if self.emission is None else
                  np.asarray(self.emission.resize((w, h), Image.Resampling.BOX)))
+        flex = fringe = None
+        if self.flex is not None:
+            moving = self.flex.resize((w, h), Image.Resampling.LANCZOS)
+            flex = np.asarray(moving)
+            fringe = np.asarray(moving.filter(ImageFilter.MaxFilter(3))
+                                .filter(ImageFilter.GaussianBlur(.85)))
         dusk_warmth = _sunward(u)
         # O objeto é projetado em U contínuo; só o destino do recorte se enrola.
         start = 0
         while start < w:
             x = (self.x + start) % self.size
             count = min(w - start, self.size - x)
-            patch = pixels[top - self.y:bottom - self.y, start:start + count]
+            local = (slice(top - self.y, bottom - self.y), slice(start, start + count))
+            patch = pixels[local]
             dest = rgb[top:bottom, x:x + count]
             alpha = patch[..., 3:4].astype(np.uint16)
             dest[:] = (dest * (255 - alpha) + patch[..., :3] * alpha + 127) // 255
@@ -267,12 +279,29 @@ class _Patch:
             # Reaproveita a cor rasterizada e o alfa; a luminância guarda juntas e folhagem.
             alpha = alpha[..., 0]
             uncovered = 255 - alpha
+
+            # O bit baixo guarda oclusores já pintados; os outros guardam vento.
+            # A copa à frente pode substituí-los onde tem cobertura, mas sua margem não.
+            mask = wind[top:bottom, x:x + count]
+            blocked = mask & 1
+            retained = ((mask & 254) * uncovered + 127) // 255
+            if flex is None:
+                blocked |= alpha != 0
+            else:
+                moving = np.minimum(flex[local], alpha)
+                blocked |= (alpha != 0) & (moving == 0)
+                margin = (fringe[local] * uncovered + 127) // 255
+                margin[blocked != 0] = 0
+                np.maximum(retained, margin, out=retained)
+                retained += moving
+            mask[:] = (retained & 254) | blocked
+
             luma = (patch[..., 0] + 2 * patch[..., 1].astype(np.float32) + patch[..., 2]) * .25
             dusk_base = .80 * luma
             # Reserva contraste antes da atenuação noturna de .55 em espaço linear.
             night_base = .72 * (luma - 96)
             if lamps is not None:
-                lamp = np.minimum(lamps[top - self.y:bottom - self.y, start:start + count], alpha)
+                lamp = np.minimum(lamps[local], alpha)
                 night_alpha = alpha - lamp
             else:
                 night_alpha = alpha
@@ -305,7 +334,7 @@ def _quad(quad, s, t):
     return tuple(_lerp(_lerp(a[k], b[k], s), _lerp(d[k], c[k], s), t) for k in range(3))
 
 
-def _house(images, rng, u, distance, grade, width, height, lit=False, tank=False):
+def _house(images, wind, rng, u, distance, grade, width, height, lit=False, tank=False):
     length = width * rng.uniform(.60, .96)
     yaw = rng.uniform(-.66, .66)
     if tank:
@@ -417,67 +446,130 @@ def _house(images, rng, u, distance, grade, width, height, lit=False, tank=False
         patch.polygon((a, (b[0], a[1]), b, (a[0], b[1])), wall_color)
         patch.ellipse((a[0], a[1] - .0008), (b[0], a[1] + .0008), wall_color)
         patch.ellipse((a[0], b[1] - .0011), (b[0], b[1] + .0011), _tone((110, 122, 120), distance))
-    patch.paste(images, u)
+    patch.paste(images, wind, u)
 
 
-def _tree(images, rng, u, distance, grade, height, spread, sparse=False):
-    # Os galhos nascem em alturas distintas e dobram antes da segunda bifurcação.
-    def project(x, y):
-        return _project(u, distance, x, y + grade, 0)
+def _tree(images, wind, rng, u, distance, grade, height, spread, sparse=False):
+    # O esqueleto cresce em metros: X tangencial, Y vertical e Z radial.
+    def project(p):
+        x, y, z = p
+        return _project(u, distance, x, y + grade, z)
 
-    lean = spread * rng.uniform(-.34, .29)
-    bounds = [project(x * spread, y * height) for x, y in ((-2.1, .5), (2.1, .5), (0, 0), (0, 1.35))]
-    patch = _Patch(len(images[0]), bounds)
-    wood = _tone((55, 52, 43), distance)
-    foliage = ((51, 65, 53), (59, 73, 55), (65, 77, 57), (51, 68, 59))[rng.integers(4)]
-    trunk = [project(x, y * height) for x, y in
-             ((-.036*height, 0), (.034*height, 0), (lean*.63+.014*height, .55), (lean, .91),
-              (lean*.60-.019*height, .53))]
-    patch.polygon(trunk, wood)
-    shoots = []
-    for i, sign in enumerate((-1, 1, 1, -1, 1, -1, 1)):
-        base = .23 + .093 * i + rng.uniform(-.051, .041)
-        root = lean * base
-        bend = root + sign * spread * rng.uniform(.22, .46)
-        tip = root + sign * spread * rng.uniform(.44, .81) * (1 - .06 * i)
-        y = min(.98, base + rng.uniform(.24, .40))
-        mid = _lerp(base, y, .49)
-        branch_width = height * .015 * (1 - .064 * i)
-        patch.polygon([project(a, b * height) for a, b in
-                       ((root-branch_width, base), (bend-branch_width*.62, mid), (tip, y),
-                        (bend+branch_width*.5, mid+.016), (root+branch_width, base+.012))], wood)
-        for j in range(2 if sparse else 3):
-            dx = spread * rng.uniform(.10, .33) * (sign if j != 1 else -sign)
-            ex = _lerp(bend, tip, .52 + .17 * j) + dx
-            ey = y + rng.uniform(-.04, .14)
-            patch.line((project(bend, mid * height), project(ex, ey * height)),
-                       wood, branch_width * .6 / (distance * _VERTICAL))
-            if j != 1 or not sparse or rng.random() > .48:
-                shoots.append((ex, ey * height))
-    shoots.extend((lean + k * .14 * spread, y * height) for k, y in ((-.6, 1), (.6, .94)))
-    for cx, cy in sorted(shoots, key=lambda p: p[1]):
-        rx = spread * rng.uniform(.17, .33) * (.83 if sparse else 1)
-        ry = height * rng.uniform(.043, .094) * (.86 if sparse else 1)
+    shapes = []
+    contrast = .42 + .58 * math.exp(-distance / 100)
+    leaf = ((47, 63, 51), (56, 71, 52), (63, 76, 54), (49, 67, 58))[rng.integers(4)]
+    wood = (56, 51, 44)
+    crown_flex = round(255 * (.55 + .45 * math.exp(-max(0, distance - 35) / 105)))
+
+    def limb(path, radii, strengths):
+        # Fita afilada em espaço angular, com juntas contínuas nas dobras.
+        points = [project(p) for p in path]
+        sides = []
+        for i, ((a, b), radius) in enumerate(zip(points, radii)):
+            before, after = points[max(0, i - 1)], points[min(i + 1, len(points) - 1)]
+            dx = (after[0] - before[0]) * math.tau
+            dy = (after[1] - before[1]) * _VERTICAL
+            scale = radius / ((distance + path[i][2]) * max(1e-9, math.hypot(dx, dy)))
+            du, dv = dy * scale / math.tau, dx * scale / _VERTICAL
+            sides.append(((a - du, b + dv), (a + du, b - dv)))
+        for i, strength in enumerate(strengths):
+            a, b = sides[i]
+            c, d = sides[i + 1]
+            z = .5 * (path[i][2] + path[i + 1][2])
+            color = _tone(wood, distance + z, -i * 1.8 * contrast)
+            shapes.append((z, (a, b, d, c), color, round(strength * crown_flex)))
+
+    def foliage(tip, fullness):
+        x, y, z = tip
+        rx = spread * fullness * rng.uniform(.16, .31)
+        ry = height * fullness * rng.uniform(.046, .108)
         phase = rng.uniform(0, math.tau)
-        points = []
-        for k in range(13):
-            angle = phase + math.tau * k / 13
-            edge = rng.uniform(.72, 1.29)
-            points.append(project(cx + rx * math.cos(angle) * edge, cy + ry * math.sin(angle) * edge))
-        tint = rng.uniform(-9, 8) + 8 * (cy / height - .56)
-        patch.polygon(points, _tone(foliage, distance, tint))
-        # Folíolos nas bordas e manchas iluminadas no alto separam os volumes sem contorno.
-        for k in range(7):
-            a = phase + k * math.tau / 7
-            x = cx + rx * math.cos(a) * rng.uniform(.47, .94)
-            y = cy + ry * math.sin(a) * rng.uniform(.39, .89)
-            w, h = rx * rng.uniform(.13, .36), ry * rng.uniform(.12, .35)
-            patch.ellipse(project(x-w, y+h), project(x+w, y-h),
-                          _tone(foliage, distance, tint + rng.uniform(-7, 11) + 5 * math.sin(a)))
-    patch.paste(images, u)
+        tint = rng.uniform(-11, 8) + 13 * (y / height - .65)
+
+        def lobe(cx, cy, cz, w, h, tilt, shade, count):
+            points = []
+            for i in range(count):
+                a = tilt + math.tau * i / count
+                edge = rng.uniform(.79, 1.17)
+                points.append(project((cx + w * math.cos(a) * edge,
+                                       cy + h * math.sin(a) * edge,
+                                       cz + w * .33 * math.sin(a + phase))))
+            color = _tone(leaf, distance + cz, shade * contrast)
+            shapes.append((cz, points, color, crown_flex))
+
+        # Núcleo sombreado e volumes menores sobrepostos, com vazios entre as pontas.
+        lobe(x, y - .14 * ry, z, rx * .73, ry * .67, phase, tint - 8, 11)
+        for _ in range(5 if sparse else 7):
+            a = rng.uniform(0, math.tau)
+            r = rng.uniform(.42, 1.19)
+            cx, cy = x + rx * r * math.cos(a), y + ry * r * math.sin(a)
+            cz = z + rx * rng.uniform(-.86, .67)
+            light = 12 * math.sin(a) + rng.uniform(-6, 8)
+            lobe(cx, cy, cz, rx * rng.uniform(.27, .60), ry * rng.uniform(.28, .65),
+                 a, tint + light, 8)
+
+    trunk_levels = (0, .26, .53, .76, .92)
+    lean_x, lean_z = rng.uniform(-.27, .27, 2) * spread
+    trunk = [(0., 0., 0.)]
+    for t in trunk_levels[1:]:
+        trunk.append((lean_x * t + spread * rng.uniform(-.062, .062), height * t,
+                      lean_z * t + spread * rng.uniform(-.062, .062)))
+    limb(trunk, tuple(height * r for r in (.029, .022, .015, .008, 0)), (0, 0, 0, 0))
+
+    phase = rng.uniform(0, math.tau)
+    for i in range(6 if sparse else 8):
+        t = (.33 if sparse else .24) + .073 * i + rng.uniform(-.033, .034)
+        segment = next(j for j in range(1, len(trunk)) if t <= trunk_levels[j])
+        f = (t - trunk_levels[segment - 1]) / (trunk_levels[segment] - trunk_levels[segment - 1])
+        root = tuple(_lerp(a, b, f) for a, b in zip(trunk[segment - 1], trunk[segment]))
+        angle = phase + i * 2.39996 + rng.uniform(-.63, .63)
+        reach = spread * rng.uniform(.62, 1.15) * (1.13 - .46 * t)
+        rise = height * min(1.01 - t, rng.uniform(.20, .39))
+
+        def out(a, r, y):
+            return (root[0] + reach * r * math.cos(a), root[1] + rise * y,
+                    root[2] + reach * r * math.sin(a))
+
+        elbow = out(angle, rng.uniform(.37, .58), rng.uniform(.35, .63))
+        tip = out(angle + rng.uniform(-.31, .31), 1, 1)
+        radius = height * rng.uniform(.008, .014) * (1.1 - .58 * t)
+        limb((root, elbow, tip), (radius, radius * .61, 0), (0, .32))
+        foliage(tip, rng.uniform(.79, 1.38))
+        for j in range(1 if sparse else 2):
+            a = angle + (-1 if j == 0 else 1) * rng.uniform(.44, 1.37)
+            offshoot = out(a, rng.uniform(.65, 1.18), rng.uniform(.70, 1.21))
+            joint = tuple(_lerp(m, n, .42) for m, n in zip(elbow, offshoot))
+            limb((elbow, joint, offshoot), (radius * .54, radius * .29, 0), (.24, .64))
+            if not sparse or rng.random() < .72:
+                foliage(offshoot, rng.uniform(.59, 1.08))
+
+    foliage(trunk[-1], rng.uniform(.78, 1.16))
+    if not sparse:
+        foliage((trunk[-1][0], height * 1.01, trunk[-1][2] - spread * .14), .84)
+    bounds = [p for _, points, _, _ in shapes for p in points]
+    patch = _Patch(len(images[0]), bounds, moving=True)
+    for _, points, color, flex in sorted(shapes, key=lambda shape: shape[0], reverse=True):
+        patch.polygon(points, color, flex=flex)
+    patch.paste(images, wind, u)
 
 
-def _wall(images, rng, u, distance, grade, length, height):
+def _consume_legacy_tree_rng(rng, sparse):
+    # Preserva a posição do RNG do casario, inclusive o cache da escolha inteira.
+    # A antiga árvore sorteava a inclinação, a paleta, os galhos e 52 valores por copa.
+    rng.random()
+    rng.integers(4)
+    crowns = 23
+    if sparse:
+        crowns = 16
+        for _ in range(7):
+            rng.random(8)
+            crowns -= rng.random() <= .48
+    else:
+        rng.random(70)
+    rng.random(52 * crowns)
+
+
+def _wall(images, wind, rng, u, distance, grade, length, height):
     turn = rng.uniform(-.64, .36)
 
     def at(f, y):
@@ -498,10 +590,10 @@ def _wall(images, rng, u, distance, grade, length, height):
                            ((left, low), (right, low), (right, high), (left, high))],
                           _tone((114, 96, 79), distance, rng.uniform(-13, 9)))
     patch.line(points[2:], _tone(mortar, distance, 14), .0007)
-    patch.paste(images, u)
+    patch.paste(images, wind, u)
 
 
-def _settlements(images, rng):
+def _settlements(images, wind, rng):
     # No primeiro recorte o casario desce para a sela; no outro, a empena fica à frente.
     houses = [
         (.205, 106, -.20, 6.3, 3.5), (.234, 76, -.78, 5.6, 3.6, True),
@@ -535,14 +627,21 @@ def _settlements(images, rng):
         trees.append((u, distance, rng.uniform(-1.4, .4), rng.uniform(2.6, 6.1),
                       rng.uniform(1.1, 3.3), rng.random() < .22))
 
-    objects = [(data[1], draw, data) for draw, group in
-               ((_house, houses), (_tree, trees), (_wall, walls)) for data in group]
-    for _, draw, data in sorted(objects, key=lambda item: item[0], reverse=True):
-        draw(images, rng, *data)
+    objects = [(data[1], draw, data, index) for draw, group in
+               ((_house, houses), (_tree, trees), (_wall, walls))
+               for index, data in enumerate(group)]
+    for _, draw, data, index in sorted(objects, key=lambda item: item[0], reverse=True):
+        if draw is _tree:
+            _consume_legacy_tree_rng(rng, data[-1])
+            draw(images, wind, np.random.default_rng(43627 + index), *data)
+        else:
+            draw(images, wind, rng, *data)
 
 
-def valley(size: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Retorna (dia, entardecer, noite), cada um RGB sRGB uint8 de forma (size, size, 3).
+def valley(size: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Retorna dia, entardecer e noite RGB sRGB (H×W×3) e peso de vento (H×W).
+
+    Os quatro arrays são uint8, com H = W = size.
 
     U é cíclico e o horizonte geométrico fica em V=.5.
     """
@@ -562,5 +661,10 @@ def valley(size: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
             np.clip(strip, 0, 255, out=strip)
             np.rint(strip, out=strip)
             image[top:top + len(v)] = strip
-    _settlements(images, rng)
-    return images
+    wind = np.zeros((size, size), dtype=np.uint8)
+    _settlements(images, wind, rng)
+    np.bitwise_and(wind, 254, out=wind)
+    for top in range(0, size, _STRIP):
+        strip = wind[top:top + _STRIP]
+        strip[strip == 254] = 255
+    return (*images, wind)

@@ -5,7 +5,7 @@
 #include <cstdint>
 
 namespace venn {
-// VIG3: quatro retornos independentes; o último byte de dia identifica a microtextura.
+// VIG4: o último byte de dia identifica a microtextura; o de entardecer, a condensação.
 struct Vertex {
     glm::vec3 position, normal;
     glm::vec2 uv;

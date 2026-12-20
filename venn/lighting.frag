@@ -102,8 +102,7 @@ vec3 atmosphere(vec3 p, vec3 V, float noise, vec3 light) {
     vec3 eye = frame.eyeExposure.xyz;
     float distanceToEye = length(p-eye);
     float fog = 1. - exp(-.0075 * distanceToEye);
-    int period = int(frame.air.w);
-    vec3 mist = mix(light,skyColor(period)*vec3(.013,.018,.020),fog);
+    vec3 mist = mix(light,skyLight()*vec3(.013,.018,.020),fog);
     // O mapa ortográfico inclui caixilhos, cortinas e móveis. Interpolar em
     // espaço de sombra evita reprojetar cada amostra ao longo do raio.
     if (frame.sun.w > 0.) {
@@ -116,7 +115,7 @@ vec3 atmosphere(vec3 p, vec3 V, float noise, vec3 light) {
         // A luz rasante percorre mais ar na sala. Manter o contraluz sem
         // transformar a sombra do caixilho em uma faixa opaca no entardecer.
         float phase = .0045 + .020*pow(max(0.,dot(-V,frame.sun.xyz)),4.);
-        mist += sunColor(period) * (phase * clear * distanceToEye / float(count));
+        mist += directLight() * (phase * clear * distanceToEye / float(count));
     }
     // Integral analítica da dispersão ao longo do raio, limitada pela primeira superfície.
     vec3 d = frame.lamp.xyz - eye;

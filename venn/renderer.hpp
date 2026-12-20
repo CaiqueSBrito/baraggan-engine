@@ -14,7 +14,9 @@ struct View {
     bool lamp = true, flashlight = false, shadows = true;
     bool indirect = true, ao = true, reflections = true, temporal = true, atmosphere = true;
     float bulbOffset = 0;
-    int period = 0;
+    glm::vec3 daylight{1,0,0}; // Pesos lineares: dia, entardecer, noite.
+    double time = 0;
+    float rain = 0, wetness = 0, lightning = 0;
     bool autoExposure = true;
 };
 

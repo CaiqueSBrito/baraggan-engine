@@ -5,6 +5,7 @@
 #include <backends/imgui_impl_sdl3.h>
 #include <backends/imgui_impl_vulkan.h>
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <numeric>
@@ -14,9 +15,14 @@
 
 namespace venn {
 namespace {
+constexpr const char* periods[] = {"Dia", "Entardecer", "Noite"};
+constexpr const char* skies[] = {"Seco", "Chuva", "Tempestade"};
+constexpr float intensity[] = {0.f, .62f, 1.f};
+
 struct Options {
     bool benchmark{}, validation{}, panel = true, flashlight{};
-    int period = 0;
+    int period = 0, sky = 1;
+    double time = -1;
     const char* capture = nullptr;
 };
 
@@ -35,27 +41,92 @@ Options parse(int argc, char** argv) {
             else if (period == "night") opts.period = 2;
             else throw std::runtime_error("--period requer day, dusk ou night");
         }
+        else if (arg == "--weather" && i + 1 < argc) {
+            std::string_view sky = argv[++i];
+            if (sky == "dry") opts.sky = 0;
+            else if (sky == "rain") opts.sky = 1;
+            else if (sky == "storm") opts.sky = 2;
+            else throw std::runtime_error("--weather requer dry, rain ou storm");
+        }
+        else if (arg == "--time" && i + 1 < argc) {
+            std::string_view text = argv[++i];
+            auto end = text.data() + text.size();
+            auto [ptr, ec] = std::from_chars(text.data(), end, opts.time);
+            if (ec != std::errc{} || ptr != end || !(opts.time >= 0 && opts.time <= 86400))
+                throw std::runtime_error("--time requer segundos entre 0 e 86400");
+        }
         else if (arg == "--capture" && i + 1 < argc && std::string_view(argv[i+1]).ends_with(".png"))
             opts.capture = argv[++i];
         else throw std::runtime_error("Uso: ./engine/run [--validation] [--benchmark | --capture arquivo.png] "
-                                      "[--no-hud] [--flashlight] [--period day|dusk|night]");
+                                      "[--no-hud] [--flashlight] [--period day|dusk|night] "
+                                      "[--weather dry|rain|storm] [--time segundos]");
     }
     if (opts.benchmark && (opts.capture || opts.flashlight))
         throw std::runtime_error("--benchmark já percorre os dois estados da lanterna e não grava PNG");
+    if (opts.time >= 0 && !opts.capture) throw std::runtime_error("--time requer --capture");
     return opts;
+}
+
+// Um clarão isolado por célula de tempestade. A cauda azul dura mais que o ataque.
+float discharge(double seconds) {
+    constexpr double strikes[] = {3., 11.7, 24.1, 31.5};
+    double cycle = std::fmod(seconds, 43.);
+    for (double strike : strikes) {
+        float age = float(cycle - strike);
+        if (age >= 0 && age < 1.3f)
+            return glm::smoothstep(0.f,.085f,age) * std::exp(-5.8f * std::max(0.f,age - .085f));
+    }
+    return 0;
 }
 
 struct Camera {
     View view;
     bool looking = false;
-    void event(SDL_Window* window, const SDL_Event& event, const View& initial, bool& panel) {
+    int period, sky, destination;
+    bool flashes = true;
+    glm::vec3 origin{};
+    float progress = 1;
+
+    Camera(const View& initial, const Options& opts)
+        : view(initial), period(opts.period), sky(opts.sky), destination(period) {
+        view.daylight = glm::vec3(0);
+        view.daylight[period] = 1;
+        view.rain = view.wetness = intensity[sky];
+        view.time = std::max(0.,opts.time);
+        view.flashlight = opts.flashlight;
+    }
+
+    void advance(double seconds) {
+        view.time += seconds;
+        if (destination != period) {
+            destination = period;
+            origin = view.daylight; // Trocar de ideia no meio do crepúsculo não corta a luz.
+            progress = 0;
+        }
+        float dt = float(seconds);
+        if (progress < 1) {
+            progress = std::min(1.f,progress + dt / 5.f);
+            glm::vec3 target(0);
+            target[period] = 1;
+            view.daylight = glm::mix(origin,target,glm::smoothstep(0.f,1.f,progress));
+        }
+        view.rain += std::clamp(intensity[sky] - view.rain,-dt*.46f,dt*.46f);
+        view.wetness += std::clamp(view.rain - view.wetness,-dt*.075f,dt*.18f);
+        view.lightning = flashes && sky == 2 ? glm::smoothstep(.64f,1.f,view.rain) * discharge(view.time) : 0;
+    }
+
+    void event(SDL_Window* window, const SDL_Event& event, const View& initial, const Options& opts, bool& panel) {
         if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
             switch (event.key.scancode) {
             case SDL_SCANCODE_F1: panel = !panel; break;
-            case SDL_SCANCODE_R: view = initial; break;
+            case SDL_SCANCODE_R:
+                SDL_SetWindowRelativeMouseMode(window, false);
+                *this = Camera(initial, opts);
+                break;
             case SDL_SCANCODE_F: view.flashlight = !view.flashlight; break;
             case SDL_SCANCODE_L: view.lamp = !view.lamp; break;
-            case SDL_SCANCODE_T: view.period = (view.period + 1) % 3; break;
+            case SDL_SCANCODE_T: period = (period + 1) % 3; break;
+            case SDL_SCANCODE_C: sky = (sky + 1) % 3; break;
             default: break;
             }
         }
@@ -118,16 +189,15 @@ struct Monitor {
     }
 };
 
-constexpr const char* periods[] = {"Dia", "Entardecer", "Noite"};
-
-void panel(const Metrics& m, View& view, const Monitor& stats) {
+void panel(const Metrics& m, Camera& camera, const Monitor& stats) {
+    auto& view = camera.view;
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
     ImGui::SetNextWindowPos({18, 18}, ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowBgAlpha(.91f);
     ImGui::SetNextWindowSizeConstraints({0,0}, {FLT_MAX, ImGui::GetIO().DisplaySize.y - 36.f});
-    ImGui::Begin("VIGÍLIA  /  ENGINE 0.4", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse);
+    ImGui::Begin("VIGÍLIA  /  ENGINE 0.5", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse);
     ImGui::TextColored({.94f,.75f,.48f,1}, "CASA DOS VENN    /    Sala");
     ImGui::Text("%s", m.adapter.c_str());
     ImGui::Text("%u x %u    %u triângulos", m.width, m.height, m.triangles);
@@ -144,7 +214,10 @@ void panel(const Metrics& m, View& view, const Monitor& stats) {
     if (m.driverBudget) ImGui::Text("Heap local  %.0f / %.0f MiB", m.localUsage / 1048576., m.localBudget / 1048576.);
     ImGui::Separator();
     ImGui::SetNextItemWidth(165);
-    ImGui::Combo("Período  [T]", &view.period, periods, IM_ARRAYSIZE(periods));
+    ImGui::Combo("Período  [T]", &camera.period, periods, IM_ARRAYSIZE(periods));
+    ImGui::SetNextItemWidth(165);
+    ImGui::Combo("Clima  [C]", &camera.sky, skies, IM_ARRAYSIZE(skies));
+    if (camera.sky == 2) ImGui::Checkbox("Relâmpagos", &camera.flashes);
     ImGui::Checkbox("Abajur  [L]", &view.lamp);
     ImGui::SameLine(195);
     ImGui::Checkbox("Lanterna  [F]", &view.flashlight);
@@ -214,13 +287,11 @@ struct Benchmark {
 void run(SDL_Window* window, const Options& opts) {
     auto load = SDL_GetTicksNS();
     Renderer renderer(window, opts.validation, opts.benchmark, opts.capture != nullptr);
-    renderer.initial.period = opts.period;
+    Camera camera(renderer.initial, opts);
     const auto& m = renderer.metrics;
-    std::printf("%s | %u triângulos | %s | início Vulkan + cena %.0f ms\n", m.adapter.c_str(), m.triangles,
-                periods[opts.period], (SDL_GetTicksNS() - load)*1e-6);
+    std::printf("%s | %u triângulos | %s | %s | início Vulkan + cena %.0f ms\n", m.adapter.c_str(), m.triangles,
+                periods[opts.period], skies[opts.sky], (SDL_GetTicksNS() - load)*1e-6);
     bool show = opts.panel && !opts.benchmark;
-    Camera camera{renderer.initial};
-    camera.view.flashlight = opts.flashlight;
     Benchmark benchmark;
     Monitor monitor;
     if (opts.benchmark) benchmark.times.reserve(16384);
@@ -236,15 +307,18 @@ void run(SDL_Window* window, const Options& opts) {
                 if (opts.capture || opts.benchmark) throw std::runtime_error("Execução interrompida");
                 return;
             }
-            if (!opts.benchmark && !opts.capture) camera.event(window, event, renderer.initial, show);
+            if (!opts.benchmark && !opts.capture) camera.event(window, event, renderer.initial, opts, show);
         }
         if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) {
             SDL_WaitEventTimeout(nullptr, 100);
+            previous = SDL_GetTicksNS();
+            dtMs = 0;
             continue;
         }
         if (!opts.benchmark && !opts.capture && (!show || !ImGui::GetIO().WantCaptureKeyboard))
             camera.move(float(dtMs * .001));
-        if (show) panel(m, camera.view, monitor);
+        if (show) panel(m, camera, monitor);
+        camera.advance(opts.capture ? 0. : std::min(.1,dtMs * .001));
         const char* capture = monitor.fps > 0 ? opts.capture : nullptr;
         if (!renderer.draw(camera.view, show, capture)) continue;
         if (capture) {
@@ -269,7 +343,7 @@ int main(int argc, char** argv) {
         const auto opts = venn::parse(argc, argv);
         if (!SDL_Init(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
         bool fixed = opts.capture || opts.benchmark;
-        window = SDL_CreateWindow("VIGÍLIA Engine 0.4 | Casa dos Venn", fixed ? 1920 : 1280, fixed ? 1080 : 720,
+        window = SDL_CreateWindow("VIGÍLIA Engine 0.5 | Casa dos Venn", fixed ? 1920 : 1280, fixed ? 1080 : 720,
                                   SDL_WINDOW_VULKAN | (fixed ? SDL_WINDOW_BORDERLESS : SDL_WINDOW_RESIZABLE));
         if (!window) throw std::runtime_error(SDL_GetError());
         IMGUI_CHECKVERSION();

@@ -34,16 +34,16 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Forma
     vk::VertexInputBindingDescription binding{0, sizeof(Vertex), vk::VertexInputRate::eVertex};
     vk::VertexInputAttributeDescription attributes[] = {
         {0, 0, Format::eR32G32B32Sfloat, offsetof(Vertex, position)},
+        {3, 0, Format::eR32G32B32Sfloat, offsetof(Vertex, layer)},
         {1, 0, Format::eR32G32B32Sfloat, offsetof(Vertex, normal)},
         {2, 0, Format::eR32G32Sfloat, offsetof(Vertex, uv)},
-        {3, 0, Format::eR32G32B32Sfloat, offsetof(Vertex, layer)},
         {4, 0, Format::eR8G8B8A8Unorm, offsetof(Vertex, day)},
         {5, 0, Format::eR8G8B8A8Unorm, offsetof(Vertex, dusk)},
         {6, 0, Format::eR8G8B8A8Unorm, offsetof(Vertex, night)},
         {7, 0, Format::eR8G8B8A8Unorm, offsetof(Vertex, lamp)}};
     vk::PipelineVertexInputStateCreateInfo vertex{.vertexBindingDescriptionCount = geometryPass ? 1u : 0u,
         .pVertexBindingDescriptions = &binding,
-        .vertexAttributeDescriptionCount = surface || cube ? uint32_t(std::size(attributes)) : shadow ? 1u : 0u,
+        .vertexAttributeDescriptionCount = surface || cube ? uint32_t(std::size(attributes)) : shadow ? 2u : 0u,
         .pVertexAttributeDescriptions = attributes};
     vk::PipelineInputAssemblyStateCreateInfo assembly{.topology = vk::PrimitiveTopology::eTriangleList};
     vk::PipelineViewportStateCreateInfo window{.viewportCount = 1, .scissorCount = 1};

@@ -1,5 +1,6 @@
 #include "renderer.hpp"
 #include "pipeline.hpp"
+#include <cmath>
 #include <cstring>
 #include <imgui.h>
 #include <backends/imgui_impl_vulkan.h>
@@ -40,6 +41,7 @@ struct Frame {
     Image beam, depth, radiance, surfaces, pigments, lit, history;
     bool used = false, beamReady = false;
     glm::mat4 cachedBeam{0.f};
+    double beamTime = -1;
 
     void resize(const GPU& gpu, vk::Extent2D extent) {
         constexpr auto usage = Usage::eColorAttachment | Usage::eSampled;
@@ -104,6 +106,7 @@ struct Renderer::State {
     bool historyReady = false;
     uint64_t lastFrame = 0;
     View previous{};
+    double probeTime = -1;
 
     State(SDL_Window* win, bool validation, bool uncapped, bool capture)
         : window(win), gpu(win, validation), readback(capture) {
@@ -222,7 +225,7 @@ Uniforms Renderer::State::camera(const View& view, float dt) const {
     }
     auto vp = projection * glm::lookAt(view.eye, view.eye + view.forward, up);
     bool reuse = historyReady && view.temporal && previous.temporal && view.lamp == previous.lamp &&
-        view.period == previous.period && view.flashlight == previous.flashlight && view.shadows == previous.shadows &&
+        view.flashlight == previous.flashlight && view.shadows == previous.shadows &&
         view.bulbOffset == previous.bulbOffset && view.indirect == previous.indirect && view.ao == previous.ao &&
         view.reflections == previous.reflections && view.atmosphere == previous.atmosphere &&
         glm::distance(view.eye, previous.eye) < .45f && glm::dot(view.forward,previous.forward) > .95f;
@@ -238,14 +241,19 @@ Uniforms Renderer::State::camera(const View& view, float dt) const {
         flashVP = glm::perspective(glm::radians(61.f), 1.f, .04f, 15.f) *
                   glm::lookAt(beam, view.eye + 3.f * view.forward, up);
     }
+    float t = float(view.time);
+    float wind = (.16f + .84f*view.rain) * (.55f*std::sin(1.61f*t) +
+        .29f*std::sin(2.73f*t + .7f) + .16f*std::sin(.59f*t - .42f));
     return {vp, glm::inverse(vp), previousVP, scene.sunVP, flashVP,
         {view.eye, view.exposure}, {scene.header.lamp + view.bulbOffset * up, float(view.lamp)},
-        {scene.header.sun[view.period], float(view.shadows)}, {beam, float(view.flashlight)},
+        {scene.sunDirection, float(view.shadows)}, {beam, float(view.flashlight)},
         {view.indirect, view.ao, view.reflections, view.atmosphere},
         {extent.width, extent.height, phase, still ? 2.f : float(reuse)},
         {-projection[2][2], projection[3][2], -scene.lampProjection[2][2], scene.lampProjection[3][2]},
-        {readback ? 0.f : float(lastFrame * 1e-9), projection[0][0], -projection[1][1], view.period},
-        {dt, view.autoExposure, !historyReady || !previous.autoExposure, view.temporal}, {roomCenter, 0.f}};
+        {t, projection[0][0], -projection[1][1], wind},
+        {dt, view.autoExposure, !historyReady || !previous.autoExposure, view.temporal}, {roomCenter, 0.f},
+        {view.daylight, view.lightning},
+        {view.rain, view.wetness, float(view.time != previous.time), std::abs(view.lightning - previous.lightning)}};
 }
 
 void Renderer::State::encode(Frame& frame, const Target& target, const View& view, bool panel, Buffer* capture) {
@@ -259,18 +267,27 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
         transition(cmd, previousImage.handle, previousImage.range, Layout::eUndefined, sampled,
                    Stage::eNone, {}, Stage::eFragmentShader, Access::eShaderSampledRead);
     }
-    bool newSun = view.period != scene.period;
-    if (newSun) scene.castSun(cmd, view.period);
+    cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *scene.layout, 0, frame.set, {});
+    // A direção da fonte acompanha o período a cada quadro. Para o movimento
+    // pequeno do linho, limitar o custo dos mapas, em especial das seis faces.
+    auto stale = [&](double time, double hz) { return view.time < time || view.time - time >= 1. / hz; };
+    auto weights = view.daylight;
+    auto direction = glm::normalize(weights.x*scene.header.sun[0] + weights.y*scene.header.sun[1] +
+                                    weights.z*scene.header.sun[2]);
+    if (direction != scene.sunDirection || (view.shadows && stale(scene.sunTime,60)))
+        scene.castSun(cmd, direction, view.time);
     const auto now = SDL_GetTicksNS();
     float dt = std::min(.1f, float((now - lastFrame)*1e-9));
     lastFrame = now;
     auto data = camera(view, dt);
     std::memcpy(frame.uniforms.mapped, &data, sizeof(data));
     check(vmaFlushAllocation(frame.uniforms.allocator, frame.uniforms.memory, 0, sizeof(data)));
-    if (view.lamp && view.shadows && view.bulbOffset != scene.cachedBulb)
-        scene.castLamp(cmd, view.bulbOffset);
-    if (view.flashlight && view.shadows && frame.cachedBeam != data.flashVP) {
+    if (scene.lampTime < 0 || (view.lamp && view.shadows &&
+        (view.bulbOffset != scene.cachedBulb || stale(scene.lampTime,30))))
+        scene.castLamp(cmd, view.bulbOffset, view.time);
+    if (view.flashlight && view.shadows && (frame.cachedBeam != data.flashVP || stale(frame.beamTime,60))) {
         frame.cachedBeam = data.flashVP;
+        frame.beamTime = view.time;
         transition(cmd, frame.beam.handle, frame.beam.range, Layout::eUndefined, Layout::eDepthStencilAttachmentOptimal,
                    Stage::eNone, {}, depthStages, Access::eDepthStencilAttachmentWrite);
         scene.cast(cmd, *frame.beam.view, beamSize, data.flashVP);
@@ -280,12 +297,16 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
                    Stage::eNone, {}, Stage::eFragmentShader, Access::eShaderSampledRead);
     }
     frame.beamReady = true;
-    cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *scene.layout, 0, frame.set, {});
-    // O cubo representa a sala, não a câmera nem a lanterna portátil.
-    if (newSun || (view.reflections && (!previous.reflections || view.lamp != previous.lamp ||
+    // A sonda não inclui a lanterna. Amostrar vento e transições a 8 Hz,
+    // sem atrasar as trocas de efeitos nem o ataque de um relâmpago.
+    bool flash = view.lightning != previous.lightning;
+    if (probeTime < 0 || (view.reflections && (!previous.reflections || view.lamp != previous.lamp ||
         view.shadows != previous.shadows || view.indirect != previous.indirect || view.ao != previous.ao ||
-        (view.lamp && view.bulbOffset != previous.bulbOffset))))
+        (view.lamp && view.bulbOffset != previous.bulbOffset) || stale(probeTime,8) ||
+        (flash && (view.lightning == 0 || stale(probeTime,30)))))) {
+        probeTime = view.time;
         scene.reflectRoom(cmd);
+    }
     cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, 1);
 
     transition(cmd, frame.depth.handle, frame.depth.range, Layout::eUndefined, Layout::eDepthStencilAttachmentOptimal,

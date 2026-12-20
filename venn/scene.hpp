@@ -23,10 +23,10 @@ struct Header {
 struct Uniforms {
     glm::mat4 viewProjection, inverseVP, previousVP, sunVP, flashVP;
     glm::vec4 eyeExposure, lamp, sun, beam;
-    glm::vec4 effects, screen, projection, air, meter, probeCenter;
+    glm::vec4 effects, screen, projection, air, meter, probeCenter, daylight, weather;
 };
 static_assert(std::endian::native == std::endian::little);
-static_assert(sizeof(Header) == 100 && sizeof(Uniforms) == 480);
+static_assert(sizeof(Header) == 100 && sizeof(Uniforms) == 512);
 enum class Pass { Shadows, Surfaces, Probe, Lighting, Dust, Meter, Resolve };
 constexpr auto hdrFormat = Format::eB10G11R11UfloatPack32;
 constexpr auto materialFormat = Format::eR8G8B8A8Unorm;
@@ -88,8 +88,9 @@ struct Scene {
     Buffer exposure;
     Image albedo, normals, shadow, lampShadow, probe, probeDepth;
     std::array<vk::UniqueImageView, 6> lampFaces, probeFaces;
-    glm::mat4 sunVP, lampProjection;
-    int period = -1;
+    glm::mat4 sunVP{}, lampProjection;
+    glm::vec3 sunDirection{};
+    double sunTime = -1, lampTime = -1;
     float cachedBulb = 0;
     vk::UniqueSampler surfaceSampler, depthSampler, pointSampler, linearSampler, probeSampler;
     vk::UniqueDescriptorSetLayout sets;
@@ -116,10 +117,13 @@ struct Scene {
         cmd.endRendering();
     }
 
-    void castSun(vk::CommandBuffer cmd, int time) {
-        period = time;
-        sunVP = glm::ortho(-4.25f,4.25f,-3.f,3.f,0.f,16.f) *
-                glm::lookAt(roomCenter + header.sun[time]*8.f, roomCenter, glm::vec3(0,1,0));
+    void castSun(vk::CommandBuffer cmd, glm::vec3 direction, double time) {
+        sunTime = time;
+        if (direction != sunDirection) {
+            sunDirection = direction;
+            sunVP = glm::ortho(-4.25f,4.25f,-3.f,3.f,0.f,16.f) *
+                    glm::lookAt(roomCenter + direction*8.f, roomCenter, glm::vec3(0,1,0));
+        }
         transition(cmd, shadow.handle, shadow.range, Layout::eUndefined, Layout::eDepthStencilAttachmentOptimal,
                    Stage::eFragmentShader, Access::eShaderSampledRead, depthStages, Access::eDepthStencilAttachmentWrite);
         cast(cmd, *shadow.view, shadowSize, sunVP);
@@ -128,7 +132,8 @@ struct Scene {
     }
 
     // O cubo é compartilhado: esperar leituras do quadro anterior antes de mover a lâmpada.
-    void castLamp(vk::CommandBuffer cmd, float offset) {
+    void castLamp(vk::CommandBuffer cmd, float offset, double time) {
+        lampTime = time;
         cachedBulb = offset;
         auto center = header.lamp + glm::vec3(0,offset,0);
         transition(cmd, lampShadow.handle, lampShadow.range, Layout::eUndefined, Layout::eDepthStencilAttachmentOptimal,
@@ -179,7 +184,7 @@ inline void Scene::load(const GPU& gpu, Format output) {
     auto bytes = file.tellg();
     file.seekg(0);
     if (!file.read(reinterpret_cast<char*>(&header), sizeof(header)) ||
-        std::string_view(header.magic, 4) != "VIG3" || !header.vertices || !header.indices || header.indices % 3 ||
+        std::string_view(header.magic, 4) != "VIG4" || !header.vertices || !header.indices || header.indices % 3 ||
         !header.opaqueIndices || header.opaqueIndices > header.indices || header.opaqueIndices % 3 ||
         header.layers < 7 || header.layers > 32 || !std::has_single_bit(header.side) || header.side > 2048 ||
         !(header.fov > 0 && header.fov < 180))
@@ -259,7 +264,6 @@ inline void Scene::load(const GPU& gpu, Format output) {
     vk::MemoryBarrier2 vertices{.srcStageMask = Stage::eTransfer, .srcAccessMask = Access::eTransferWrite,
         .dstStageMask = Stage::eVertexInput, .dstAccessMask = Access::eIndexRead | Access::eVertexAttributeRead};
     cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &vertices});
-    castLamp(cmd, 0);
     cmd.end();
     gpu.queue.submit(vk::SubmitInfo{.commandBufferCount = 1, .pCommandBuffers = &cmd});
     gpu.queue.waitIdle();

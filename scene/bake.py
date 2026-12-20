@@ -494,12 +494,12 @@ def join_meshes(meshes):
     return Mesh(vertices, indices)
 
 
-def glass(panorama):
+def glass(panorama, foliage):
     # RGB da base armazena a vista exterior. A normal e o embaçamento
     # têm UV próprios para que as gotas não acompanhem o olhar.
     layer = empty_layer()
     layer.base[..., :3] = panorama
-    layer.base[..., 3] = 255
+    layer.base[..., 3] = foliage
     rng = np.random.default_rng(537)
     mist = periodic_field(rng, 13, 17) + .42 * periodic_field(rng, 75, 7)
     streaks = smoothstep(.72, 1.8, periodic_field(rng, 232, 9) + .26 * mist)
@@ -549,15 +549,15 @@ def illuminate(library, mesh, panes, lighting, lamp, layers):
 
 def bake(scene, library, output):
     # Os panoramas compartilham uma única película de água presa às UVs do vidro.
-    day, dusk, night = valley(LAYER_SIZE)
-    window = glass(day)
+    day, dusk, night, foliage = valley(LAYER_SIZE)
+    window = glass(day, foliage)
     layers = [window, Layer(*drapery.linen(LAYER_SIZE))]
     for panorama in (dusk, night):
         base = np.empty_like(window.base)
         base[..., :3] = panorama
-        base[..., 3] = 255
+        base[..., 3] = foliage
         layers.append(Layer(base, window.normal))
-    del day, dusk, night
+    del day, dusk, night, foliage
     layers.extend(Layer(*pair) for pair in grain(LAYER_SIZE))
     layer_by_key = {'linen': 1}
     meshes = []
@@ -624,12 +624,22 @@ def bake(scene, library, output):
         for x, y, size, *_ in regions:
             inside = (u >= x) & (u <= x + size) & (v >= y) & (v <= y + size)
             detail[rows[inside]] = 6
+    # A condensação alcança só a nogueira em contato com os dois vidros,
+    # não as outras peças do mesmo material (por exemplo, a gravura).
+    damp = vertices.view(np.uint8)[:, 51]
+    damp[:] = 0
+    frames = np.flatnonzero(vertices[:, 8] == layer_by_key['frame_walnut'])
+    for center, horizontal, vertical in panes:
+        delta = vertices[frames, :3] - center
+        half = np.abs(horizontal) + np.abs(vertical)
+        inside = np.all(np.abs(delta) <= half + .101, axis=1)
+        damp[frames[inside]] = 255
     windows = join_meshes(list(glazing(panes)))
     windows.indices += len(solid.vertices)
     vertex_count = len(solid.vertices) + len(windows.vertices)
     index_count = solid.indices.size + windows.indices.size
     with output.open('wb') as out:
-        out.write(HEADER.pack(b'VIG3', vertex_count, index_count, solid.indices.size, len(layers), LAYER_SIZE,
+        out.write(HEADER.pack(b'VIG4', vertex_count, index_count, solid.indices.size, len(layers), LAYER_SIZE,
                               *scene['camera'], *scene['target'], *scene['warm_light'],
                               *directions.flat, lighting['vertical_fov_degrees']))
         for mesh in (solid, windows):

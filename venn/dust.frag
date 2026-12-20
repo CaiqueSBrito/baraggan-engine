@@ -15,7 +15,7 @@ void main() {
     float edge = max(0.,1.-dot(corner,corner));
     vec3 lamp = frame.lamp.xyz - world;
     vec3 light = tungsten * (.046 * frame.lamp.w / (.23 + dot(lamp,lamp)));
-    if (frame.sun.w > 0.) light += sunColor(int(frame.air.w)) * (.115*texture(sunMap,sunCoord(world)));
+    if (frame.sun.w > 0.) light += directLight() * (.115*texture(sunMap,sunCoord(world)));
     if (frame.beam.w > 0.) {
         vec4 c = frame.flashVP * vec4(world,1.);
         if (c.z > 0.) {

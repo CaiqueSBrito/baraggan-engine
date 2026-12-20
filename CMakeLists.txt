@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Venn VERSION 0.4 LANGUAGES CXX)
+project(Venn VERSION 0.5 LANGUAGES CXX)
 
 find_package(SDL3 3.4 CONFIG REQUIRED)
 find_package(Vulkan 1.3 REQUIRED COMPONENTS glslangValidator)
@@ -47,7 +47,9 @@ foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert sc
         set(defines -DPROBE)
     endif()
     if(source STREQUAL "room.frag")
-        set(extra venn/grain.glsl venn/penumbra.glsl)
+        set(extra venn/grain.glsl venn/penumbra.glsl venn/rain.glsl)
+    elseif(source STREQUAL "room.vert" OR source STREQUAL "shadow.vert")
+        set(extra venn/wind.glsl)
     endif()
     list(APPEND shaders "${shader}.spv")
     add_custom_command(OUTPUT ${shader}.spv
