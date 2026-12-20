@@ -14,12 +14,12 @@ constexpr auto write = Access::eColorAttachmentWrite;
 constexpr auto sampled = Layout::eShaderReadOnlyOptimal;
 constexpr uint32_t stamps = 5;
 
-void readable(vk::CommandBuffer cmd, const Image& image) {
+void readable(vk::CommandBuffer cmd, const Image& image, vk::PipelineStageFlags2 readers = Stage::eFragmentShader) {
     const bool depth = image.range.aspectMask == Aspect::eDepth;
     transition(cmd, image.handle, image.range,
                depth ? Layout::eDepthStencilAttachmentOptimal : Layout::eColorAttachmentOptimal,
                sampled, depth ? depthStages : render, depth ? Access::eDepthStencilAttachmentWrite : write,
-               Stage::eFragmentShader, Access::eShaderSampledRead);
+               readers, Access::eShaderSampledRead);
 }
 
 vk::RenderingAttachmentInfo colorTarget(vk::CommandBuffer cmd, const Image& image, bool clear = false) {
@@ -39,6 +39,7 @@ struct Frame {
     vk::DescriptorSet set;
     Image beam, depth, radiance, surfaces, pigments, lit, history;
     bool used = false, beamReady = false;
+    glm::mat4 cachedBeam{0.f};
 
     void resize(const GPU& gpu, vk::Extent2D extent) {
         constexpr auto usage = Usage::eColorAttachment | Usage::eSampled;
@@ -62,14 +63,21 @@ struct Frame {
             {*scene.pointSampler, *pigments.view, sampled},
             {*scene.pointSampler, *depth.view, sampled},
             {*scene.pointSampler, *lit.view, sampled},
-            {*scene.linearSampler, *previous.view, sampled}};
+            {*scene.linearSampler, *previous.view, sampled},
+            {*scene.probeSampler, *scene.probe.view, sampled},
+            {*scene.pointSampler, *scene.shadow.view, sampled},
+            {*scene.pointSampler, *scene.lampShadow.view, sampled},
+            {*scene.pointSampler, *beam.view, sampled}};
         static_assert(std::size(images) == textureCount);
         vk::DescriptorBufferInfo buffer{uniforms.handle, 0, sizeof(Uniforms)};
+        vk::DescriptorBufferInfo exposure{scene.exposure.handle, 0, sizeof(float)};
         vk::WriteDescriptorSet writes[] = {
             {.dstSet = set, .descriptorCount = textureCount,
              .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = images},
             {.dstSet = set, .dstBinding = textureCount, .descriptorCount = 1,
-             .descriptorType = vk::DescriptorType::eUniformBuffer, .pBufferInfo = &buffer}};
+             .descriptorType = vk::DescriptorType::eUniformBuffer, .pBufferInfo = &buffer},
+            {.dstSet = set, .dstBinding = textureCount+1, .descriptorCount = 1,
+             .descriptorType = vk::DescriptorType::eStorageBuffer, .pBufferInfo = &exposure}};
         gpu.device->updateDescriptorSets(writes, {});
     }
 };
@@ -94,6 +102,7 @@ struct Renderer::State {
     uint32_t serial = 0;
     bool readback, rebuild = true, gui = false;
     bool historyReady = false;
+    uint64_t lastFrame = 0;
     View previous{};
 
     State(SDL_Window* win, bool validation, bool uncapped, bool capture)
@@ -131,7 +140,7 @@ struct Renderer::State {
     }
     vk::Extent2D pixelSize() const;
     bool resize(vk::Extent2D size);
-    Uniforms camera(const View& view) const;
+    Uniforms camera(const View& view, float dt) const;
     void encode(Frame& frame, const Target& target, const View& view, bool panel, Buffer* capture);
 };
 
@@ -198,7 +207,7 @@ bool Renderer::State::resize(vk::Extent2D size) {
     return true;
 }
 
-Uniforms Renderer::State::camera(const View& view) const {
+Uniforms Renderer::State::camera(const View& view, float dt) const {
     constexpr glm::vec3 up(0,1,0);
     // Halton (2,3) centrado no pixel.
     constexpr glm::vec2 jitter[] = {
@@ -213,7 +222,7 @@ Uniforms Renderer::State::camera(const View& view) const {
     }
     auto vp = projection * glm::lookAt(view.eye, view.eye + view.forward, up);
     bool reuse = historyReady && view.temporal && previous.temporal && view.lamp == previous.lamp &&
-        view.flashlight == previous.flashlight && view.shadows == previous.shadows &&
+        view.period == previous.period && view.flashlight == previous.flashlight && view.shadows == previous.shadows &&
         view.bulbOffset == previous.bulbOffset && view.indirect == previous.indirect && view.ao == previous.ao &&
         view.reflections == previous.reflections && view.atmosphere == previous.atmosphere &&
         glm::distance(view.eye, previous.eye) < .45f && glm::dot(view.forward,previous.forward) > .95f;
@@ -231,18 +240,16 @@ Uniforms Renderer::State::camera(const View& view) const {
     }
     return {vp, glm::inverse(vp), previousVP, scene.sunVP, flashVP,
         {view.eye, view.exposure}, {scene.header.lamp + view.bulbOffset * up, float(view.lamp)},
-        {scene.header.sun, float(view.shadows)}, {beam, float(view.flashlight)},
+        {scene.header.sun[view.period], float(view.shadows)}, {beam, float(view.flashlight)},
         {view.indirect, view.ao, view.reflections, view.atmosphere},
         {extent.width, extent.height, phase, still ? 2.f : float(reuse)},
         {-projection[2][2], projection[3][2], -scene.lampProjection[2][2], scene.lampProjection[3][2]},
-        {readback ? 0.f : float(SDL_GetTicksNS() * 1e-9), projection[0][0], -projection[1][1], 0.f}};
+        {readback ? 0.f : float(lastFrame * 1e-9), projection[0][0], -projection[1][1], view.period},
+        {dt, view.autoExposure, !historyReady || !previous.autoExposure, view.temporal}, {roomCenter, 0.f}};
 }
 
 void Renderer::State::encode(Frame& frame, const Target& target, const View& view, bool panel, Buffer* capture) {
     auto cmd = frame.cmd;
-    auto data = camera(view);
-    std::memcpy(frame.uniforms.mapped, &data, sizeof(data));
-    check(vmaFlushAllocation(frame.uniforms.allocator, frame.uniforms.memory, 0, sizeof(data)));
     cmd.reset();
     cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
     cmd.resetQueryPool(*frame.timestamps, 0, stamps);
@@ -252,9 +259,18 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
         transition(cmd, previousImage.handle, previousImage.range, Layout::eUndefined, sampled,
                    Stage::eNone, {}, Stage::eFragmentShader, Access::eShaderSampledRead);
     }
+    bool newSun = view.period != scene.period;
+    if (newSun) scene.castSun(cmd, view.period);
+    const auto now = SDL_GetTicksNS();
+    float dt = std::min(.1f, float((now - lastFrame)*1e-9));
+    lastFrame = now;
+    auto data = camera(view, dt);
+    std::memcpy(frame.uniforms.mapped, &data, sizeof(data));
+    check(vmaFlushAllocation(frame.uniforms.allocator, frame.uniforms.memory, 0, sizeof(data)));
     if (view.lamp && view.shadows && view.bulbOffset != scene.cachedBulb)
         scene.castLamp(cmd, view.bulbOffset);
-    if (view.flashlight && view.shadows) {
+    if (view.flashlight && view.shadows && frame.cachedBeam != data.flashVP) {
+        frame.cachedBeam = data.flashVP;
         transition(cmd, frame.beam.handle, frame.beam.range, Layout::eUndefined, Layout::eDepthStencilAttachmentOptimal,
                    Stage::eNone, {}, depthStages, Access::eDepthStencilAttachmentWrite);
         scene.cast(cmd, *frame.beam.view, beamSize, data.flashVP);
@@ -264,6 +280,12 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
                    Stage::eNone, {}, Stage::eFragmentShader, Access::eShaderSampledRead);
     }
     frame.beamReady = true;
+    cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *scene.layout, 0, frame.set, {});
+    // O cubo representa a sala, não a câmera nem a lanterna portátil.
+    if (newSun || (view.reflections && (!previous.reflections || view.lamp != previous.lamp ||
+        view.shadows != previous.shadows || view.indirect != previous.indirect || view.ao != previous.ao ||
+        (view.lamp && view.bulbOffset != previous.bulbOffset))))
+        scene.reflectRoom(cmd);
     cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, 1);
 
     transition(cmd, frame.depth.handle, frame.depth.range, Layout::eUndefined, Layout::eDepthStencilAttachmentOptimal,
@@ -278,7 +300,6 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
     cmd.beginRendering(info);
     viewport(cmd, extent);
     cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *scene.surfaces);
-    cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *scene.layout, 0, frame.set, {});
     scene.bindGeometry(cmd);
     cmd.drawIndexed(scene.header.indices, 1, 0, 0, 0);
     cmd.endRendering();
@@ -300,8 +321,23 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
         cmd.draw(6,3072,0,0);
     }
     cmd.endRendering();
-    readable(cmd, frame.lit);
+    readable(cmd, frame.lit, Stage::eFragmentShader | Stage::eComputeShader);
     cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, 3);
+
+    if (view.autoExposure) {
+        // O estado de adaptação é único para os dois quadros em voo.
+        vk::MemoryBarrier2 adapt{.srcStageMask = Stage::eFragmentShader | Stage::eComputeShader,
+            .srcAccessMask = Access::eShaderStorageRead | Access::eShaderStorageWrite,
+            .dstStageMask = Stage::eComputeShader,
+            .dstAccessMask = Access::eShaderStorageRead | Access::eShaderStorageWrite};
+        cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &adapt});
+        cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *scene.meter);
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *scene.layout, 0, frame.set, {});
+        cmd.dispatch(1,1,1);
+        vk::MemoryBarrier2 expose{.srcStageMask = Stage::eComputeShader, .srcAccessMask = Access::eShaderStorageWrite,
+            .dstStageMask = Stage::eFragmentShader, .dstAccessMask = Access::eShaderStorageRead};
+        cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &expose});
+    }
 
     transition(cmd, target.image, colorRange, Layout::eUndefined, Layout::eColorAttachmentOptimal,
                render, {}, render, write);

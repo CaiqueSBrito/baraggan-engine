@@ -15,13 +15,14 @@ import architecture
 import drapery
 from valley import valley
 from engraving import engraving
+from grain import grain
 
 
 SCENE_DIR = Path(__file__).resolve().parent
 ASSET_DIR = SCENE_DIR.parents[1] / 'game' / 'Furniture' / 'LivingRoom'
 LAYER_SIZE = 1024
 MAX_LAYERS = 32
-HEADER = struct.Struct('<4s5I13f')
+HEADER = struct.Struct('<4s5I19f')
 COMPONENT_TYPES = {5120: 'i1', 5121: 'u1', 5122: '<i2', 5123: '<u2', 5125: '<u4', 5126: '<f4'}
 ELEMENT_WIDTHS = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3, 'VEC4': 4}
 # Células de tecido dos atlas conferidas em tools/venn, na ordem de linhas glTF.
@@ -213,7 +214,7 @@ class Glb:
         uv_sets = {texture.get('texCoord', 0) for texture in (albedo, orm, normal, occlusion)
                    if texture is not None}
         if len(uv_sets) > 1:
-            raise ValueError(f'{self.filename}: VIG2 exige o mesmo conjunto UV em todo o material {index}')
+            raise ValueError(f'{self.filename}: VIG3 exige o mesmo conjunto UV em todo o material {index}')
 
         layer = empty_layer()
         layer.uv_set = next(iter(uv_sets), 0)
@@ -306,7 +307,7 @@ def sample_occlusion(image, uv):
 
 
 def make_mesh(positions, normals, uv, layer, ao, faces):
-    vertices = np.empty((len(positions), 12), dtype='<f4')
+    vertices = np.empty((len(positions), 15), dtype='<f4')
     vertices[:, :3] = positions
     vertices[:, 3:6] = normals
     vertices[:, 6:8] = uv
@@ -493,11 +494,11 @@ def join_meshes(meshes):
     return Mesh(vertices, indices)
 
 
-def glass():
+def glass(panorama):
     # RGB da base armazena a vista exterior. A normal e o embaçamento
     # têm UV próprios para que as gotas não acompanhem o olhar.
     layer = empty_layer()
-    layer.base[..., :3] = valley(LAYER_SIZE)
+    layer.base[..., :3] = panorama
     layer.base[..., 3] = 255
     rng = np.random.default_rng(537)
     mist = periodic_field(rng, 13, 17) + .42 * periodic_field(rng, 75, 7)
@@ -520,34 +521,44 @@ def glazing(panes):
         yield make_mesh(positions, normal, uv * (1.6, 1) + i * .37, 0, 1., (0, 1, 2, 2, 3, 0))
 
 
-def illuminate(library, mesh, panes, sun, layers):
-    # Refletância difusa em RGB linear. O integrador sobrescreve este temporário
-    # com a contribuição do céu e do sol antes de traçar a primeira rebatida.
+def illuminate(library, mesh, panes, lighting, lamp, layers):
+    # Refletância linear difusa de cada vértice para o transporte entre superfícies.
     reflectance = np.empty((len(mesh.vertices), 3), dtype='<f4')
     linear = srgb_to_linear(np.arange(256, dtype=np.float32) / 255)
     for i, layer in enumerate(layers):
         selected = np.flatnonzero(mesh.vertices[:, 8] == i)
+        if not selected.size:
+            continue
         uv = mesh.vertices[selected, 6:8]
         x, y = np.floor(uv * LAYER_SIZE).astype(np.int32).T % LAYER_SIZE
         base = linear[layer.base[y, x, :3]]
         metal = layer.normal[y, x, 3:4].astype(np.float32) / 255
         reflectance[selected] = base * (1 - metal)
 
-    daylight = ctypes.CDLL(str(library.resolve())).daylight
+    daylight = ctypes.CDLL(str(library.resolve())).bake_daylight
     floats = np.ctypeslib.ndpointer(dtype='<f4', flags='C_CONTIGUOUS')
     indices = np.ctypeslib.ndpointer(dtype='<u4', flags='C_CONTIGUOUS')
     daylight.argtypes = (floats, ctypes.c_uint32, indices, ctypes.c_uint32, floats, ctypes.c_uint32,
-                         floats, floats)
+                         floats, floats, floats)
     daylight.restype = ctypes.c_int
     result = daylight(mesh.vertices, len(mesh.vertices), mesh.indices, mesh.indices.size // 3, panes, len(panes),
-                      np.asarray(sun, dtype='<f4').reshape(3), reflectance)
+                      lighting, np.asarray(lamp, dtype='<f4'), reflectance)
     if result:
         raise ValueError(f'falha na preparação de luz com Embree: {result}')
 
 
 def bake(scene, library, output):
-    # As duas primeiras camadas identificam vidro e linho translúcido no Vulkan e no bake.
-    layers = [glass(), Layer(*drapery.linen(LAYER_SIZE))]
+    # Os panoramas compartilham uma única película de água presa às UVs do vidro.
+    day, dusk, night = valley(LAYER_SIZE)
+    window = glass(day)
+    layers = [window, Layer(*drapery.linen(LAYER_SIZE))]
+    for panorama in (dusk, night):
+        base = np.empty_like(window.base)
+        base[..., :3] = panorama
+        base[..., 3] = 255
+        layers.append(Layer(base, window.normal))
+    del day, dusk, night
+    layers.extend(Layer(*pair) for pair in grain(LAYER_SIZE))
     layer_by_key = {'linen': 1}
     meshes = []
 
@@ -591,15 +602,36 @@ def bake(scene, library, output):
     solid = join_meshes(meshes)
     del meshes
     lighting = scene['lighting']
-    illuminate(library, solid, panes, lighting['directional_toward_source'], layers)
+    directions = np.asarray(lighting['directional_toward_source'], dtype='<f4').reshape(3, 3)
+    illuminate(library, solid, panes, directions, scene['warm_light'], layers)
+    # Famílias de microdetalhe: 4 madeira, 5 cal, 6 tecido. Os atlas mistos
+    # recebem tecido apenas nas células reservadas à tapeçaria.
+    family = np.zeros(len(layers), dtype=np.uint8)
+    for key, index in layer_by_key.items():
+        if isinstance(key, str):
+            pattern = materials[key].get('pattern') if key != 'linen' else 'linen'
+            family[index] = {'wood': 4, 'parquet': 4, 'plaster': 5, 'linen': 6}.get(pattern, 0)
+        elif Path(key[1]).stem not in ('pendant', 'kilim', 'lamp'):
+            family[index] = 4
+    vertices = solid.vertices
+    detail = vertices.view(np.uint8)[:, 47]
+    detail[:] = family[vertices[:, 8].astype(np.intp)]
+    for key, index in layer_by_key.items():
+        if isinstance(key, str) or not (regions := TEXTILE_REGIONS.get(Path(key[1]).stem)):
+            continue
+        rows = np.flatnonzero(vertices[:, 8] == index)
+        u, v = (8 * vertices[rows, 6:8]).T
+        for x, y, size, *_ in regions:
+            inside = (u >= x) & (u <= x + size) & (v >= y) & (v <= y + size)
+            detail[rows[inside]] = 6
     windows = join_meshes(list(glazing(panes)))
     windows.indices += len(solid.vertices)
     vertex_count = len(solid.vertices) + len(windows.vertices)
     index_count = solid.indices.size + windows.indices.size
     with output.open('wb') as out:
-        out.write(HEADER.pack(b'VIG2', vertex_count, index_count, solid.indices.size, len(layers), LAYER_SIZE,
+        out.write(HEADER.pack(b'VIG3', vertex_count, index_count, solid.indices.size, len(layers), LAYER_SIZE,
                               *scene['camera'], *scene['target'], *scene['warm_light'],
-                              *lighting['directional_toward_source'], lighting['vertical_fov_degrees']))
+                              *directions.flat, lighting['vertical_fov_degrees']))
         for mesh in (solid, windows):
             out.write(memoryview(mesh.vertices).cast('B'))
         for mesh in (solid, windows):
@@ -611,7 +643,7 @@ def bake(scene, library, output):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Grava o recorte offline da sala em formato VIG2.')
+    parser = argparse.ArgumentParser(description='Grava o recorte offline da sala em formato VIG3.')
     parser.add_argument('library', type=Path, metavar='DAYLIGHT')
     parser.add_argument('output', type=Path, metavar='OUTPUT')
     args = parser.parse_args()

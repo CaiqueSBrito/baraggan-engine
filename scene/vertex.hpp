@@ -5,12 +5,12 @@
 #include <cstdint>
 
 namespace venn {
-// VIG2: 11 floats e quatro bytes de luz difusa no mesmo buffer do bake e do Vulkan.
+// VIG3: quatro retornos independentes; o último byte de dia identifica a microtextura.
 struct Vertex {
     glm::vec3 position, normal;
     glm::vec2 uv;
     float layer, occlusion, sky;
-    uint32_t bounce;
+    uint32_t day, dusk, night, lamp;
 };
-static_assert(sizeof(Vertex) == 48);
+static_assert(sizeof(Vertex) == 60);
 }

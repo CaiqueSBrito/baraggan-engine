@@ -40,20 +40,23 @@ vec3 resolve(vec2 uv, float z, vec3 color) {
     return max(vec3(0.),mix(color,clipped,weight));
 }
 
+layout(std430, binding = 16) readonly buffer Exposure { float ev; } exposure;
+
 void main() {
     vec2 uv = gl_FragCoord.xy / frame.screen.xy;
     float z = texture(depthMap,uv).r;
     vec3 x = resolve(uv,z,texture(lighting,uv).rgb);
     // Histórico linear antes de exposição e composição do diagnóstico.
     nextHistory = vec4(x,linearDepth(z));
-    x *= frame.eyeExposure.w;
+    x *= frame.eyeExposure.w * (frame.meter.y > 0. ? exp2(exposure.ev) : 1.);
     if (frame.effects.w > 0.) {
         vec2 q = uv - .5;
         x *= 1. - .38 * dot(q,q);
-        float luma = dot(x,vec3(.2126,.7152,.0722));
+        float luma = luminance(x);
         x = mix(vec3(luma),x,.92) * mix(vec3(.91,1.,1.035),vec3(1.04,1.,.94),smoothstep(.055,.55,luma));
     }
-    vec3 mapped = clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.);
+    // Preservar a leitura da madeira na penumbra sem levantar o preto absoluto.
+    vec3 mapped = clamp((x*(2.51*x+.105))/(x*(2.43*x+.665)+.14),0.,1.);
     vec3 srgb = mix(12.92 * mapped,1.055*pow(mapped,vec3(1./2.4))-.055,greaterThan(mapped,vec3(.0031308)));
     float grain = fract(52.982 * fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715)))) - .5;
     displayColor = vec4(srgb + grain * (1. + frame.effects.w) / 255.,1.);

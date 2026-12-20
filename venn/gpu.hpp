@@ -57,7 +57,8 @@ struct GPU {
             if (score <= best) continue;
             auto families = candidate.getQueueFamilyProperties();
             for (uint32_t i = 0; i < families.size(); ++i) {
-                if (!(families[i].queueFlags & vk::QueueFlagBits::eGraphics) ||
+                constexpr auto flags = vk::QueueFlagBits::eGraphics | vk::QueueFlagBits::eCompute;
+                if ((families[i].queueFlags & flags) != flags ||
                     !families[i].timestampValidBits || !candidate.getSurfaceSupportKHR(i, *surface)) continue;
                 physical = candidate;
                 properties = props;

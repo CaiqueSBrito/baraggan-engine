@@ -13,13 +13,19 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Forma
         if (!file.read(reinterpret_cast<char*>(code.get()), bytes)) throw std::runtime_error(path);
         return gpu.device->createShaderModuleUnique({.codeSize = size_t(bytes), .pCode = code.get()});
     };
-    const bool surface = pass == Pass::Surfaces, shadow = pass == Pass::Shadows;
-    const bool geometryPass = shadow || surface;
+    if (pass == Pass::Meter) {
+        auto compute = shader("meter.comp.spv");
+        vk::ComputePipelineCreateInfo info{.stage = {.stage = vk::ShaderStageFlagBits::eCompute,
+            .module = *compute, .pName = "main"}, .layout = *layout};
+        return gpu.device->createComputePipelineUnique({}, info).value;
+    }
+    const bool surface = pass == Pass::Surfaces, shadow = pass == Pass::Shadows, cube = pass == Pass::Probe;
+    const bool geometryPass = shadow || surface || cube;
     const bool dustPass = pass == Pass::Dust;
-    auto vs = shader(shadow ? "shadow.vert.spv" : surface ? "room.vert.spv" :
+    auto vs = shader(cube ? "probe.vert.spv" : shadow ? "shadow.vert.spv" : surface ? "room.vert.spv" :
                      dustPass ? "dust.vert.spv" : "screen.vert.spv");
     vk::UniqueShaderModule fs;
-    if (!shadow) fs = shader(surface ? "room.frag.spv" :
+    if (!shadow) fs = shader(cube ? "probe.frag.spv" : surface ? "room.frag.spv" :
                              pass == Pass::Lighting ? "lighting.frag.spv" :
                              dustPass ? "dust.frag.spv" : "resolve.frag.spv");
     vk::PipelineShaderStageCreateInfo shaders[] = {
@@ -31,9 +37,13 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Forma
         {1, 0, Format::eR32G32B32Sfloat, offsetof(Vertex, normal)},
         {2, 0, Format::eR32G32Sfloat, offsetof(Vertex, uv)},
         {3, 0, Format::eR32G32B32Sfloat, offsetof(Vertex, layer)},
-        {4, 0, Format::eR8G8B8A8Unorm, offsetof(Vertex, bounce)}};
+        {4, 0, Format::eR8G8B8A8Unorm, offsetof(Vertex, day)},
+        {5, 0, Format::eR8G8B8A8Unorm, offsetof(Vertex, dusk)},
+        {6, 0, Format::eR8G8B8A8Unorm, offsetof(Vertex, night)},
+        {7, 0, Format::eR8G8B8A8Unorm, offsetof(Vertex, lamp)}};
     vk::PipelineVertexInputStateCreateInfo vertex{.vertexBindingDescriptionCount = geometryPass ? 1u : 0u,
-        .pVertexBindingDescriptions = &binding, .vertexAttributeDescriptionCount = surface ? uint32_t(std::size(attributes)) : shadow ? 1u : 0u,
+        .pVertexBindingDescriptions = &binding,
+        .vertexAttributeDescriptionCount = surface || cube ? uint32_t(std::size(attributes)) : shadow ? 1u : 0u,
         .pVertexAttributeDescriptions = attributes};
     vk::PipelineInputAssemblyStateCreateInfo assembly{.topology = vk::PrimitiveTopology::eTriangleList};
     vk::PipelineViewportStateCreateInfo window{.viewportCount = 1, .scissorCount = 1};

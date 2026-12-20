@@ -14,6 +14,8 @@ struct View {
     bool lamp = true, flashlight = false, shadows = true;
     bool indirect = true, ao = true, reflections = true, temporal = true, atmosphere = true;
     float bulbOffset = 0;
+    int period = 0;
+    bool autoExposure = true;
 };
 
 struct Metrics {

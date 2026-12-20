@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Venn VERSION 0.3 LANGUAGES CXX)
+project(Venn VERSION 0.4 LANGUAGES CXX)
 
 find_package(SDL3 3.4 CONFIG REQUIRED)
 find_package(Vulkan 1.3 REQUIRED COMPONENTS glslangValidator)
@@ -30,18 +30,30 @@ target_compile_features(daylight PRIVATE cxx_std_23)
 target_include_directories(daylight SYSTEM PRIVATE ${GLM_INCLUDE_DIR} ${EMBREE_INCLUDE_DIR})
 target_link_libraries(daylight PRIVATE ${EMBREE_LIBRARY} OpenMP::OpenMP_CXX)
 set(inputs "${scene}/bake.py" "${scene}/engraving.py" "${scene}/scene.json"
-           "${scene}/architecture.py" "${scene}/drapery.py" "${scene}/valley.py")
+           "${scene}/architecture.py" "${scene}/drapery.py" "${scene}/valley.py" "${scene}/grain.py")
 foreach(model IN ITEMS sofa kilim armchair coffee lamp library regulator sideboard radiogram sewing pendant)
     list(APPEND inputs "${CMAKE_CURRENT_SOURCE_DIR}/../game/Furniture/LivingRoom/${model}.glb")
 endforeach()
 add_custom_command(OUTPUT sala.vig
     COMMAND Python3::Interpreter "${scene}/bake.py" $<TARGET_FILE:daylight> "${CMAKE_CURRENT_BINARY_DIR}/sala.vig"
     DEPENDS daylight ${inputs} VERBATIM)
-foreach(shader IN ITEMS room.vert room.frag shadow.vert screen.vert lighting.frag dust.vert dust.frag resolve.frag)
+foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert screen.vert lighting.frag
+                        dust.vert dust.frag meter.comp resolve.frag)
+    set(source ${shader})
+    set(defines)
+    set(extra)
+    if(shader MATCHES "^probe\\.")
+        string(REPLACE "probe." "room." source ${shader})
+        set(defines -DPROBE)
+    endif()
+    if(source STREQUAL "room.frag")
+        set(extra venn/grain.glsl venn/penumbra.glsl)
+    endif()
     list(APPEND shaders "${shader}.spv")
     add_custom_command(OUTPUT ${shader}.spv
-        COMMAND Vulkan::glslangValidator -V --target-env vulkan1.3 -o ${shader}.spv "${CMAKE_CURRENT_SOURCE_DIR}/venn/${shader}"
-        DEPENDS venn/${shader} venn/light.glsl scene/daylight.glsl VERBATIM)
+        COMMAND Vulkan::glslangValidator -V --target-env vulkan1.3 --target-env spirv1.5
+                ${defines} -o ${shader}.spv "${CMAKE_CURRENT_SOURCE_DIR}/venn/${source}"
+        DEPENDS venn/${source} venn/light.glsl scene/daylight.glsl ${extra} VERBATIM)
 endforeach()
 add_executable(vigilia-engine venn/main.cpp venn/renderer.cpp sala.vig ${shaders})
 target_compile_features(vigilia-engine PRIVATE cxx_std_23)

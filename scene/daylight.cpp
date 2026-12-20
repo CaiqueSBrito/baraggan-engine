@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <numbers>
 
 namespace {
@@ -50,11 +51,22 @@ float skylight(RTCScene scene, const Vertex& v, const Pane& pane) {
     }
     return std::min(1.f, sum * projected * (4.f/(count*pi)));
 }
+
+// Um raio liga o receptor a um triângulo. Reutilizar a ligação nas quatro
+// fontes e nas três iterações sem guardar posições ou repetir interseções.
+struct Link {
+    uint32_t triangle, barycentric;
+};
+
+uint32_t pack(vec3 light) {
+    return glm::packUnorm4x8(glm::vec4(glm::sqrt(light),0.f));
+}
 }
 
 // Leitura direta dos arrays contíguos do bake; o vidro não entra na BVH.
-extern "C" int daylight(Vertex* vertices, uint32_t count, const uint32_t* indices, uint32_t triangles,
-                         const Pane* windows, uint32_t panes, const vec3* towardSun, vec3* reflected) {
+extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* indices, uint32_t triangles,
+                             const Pane* windows, uint32_t panes, const vec3* towardSun,
+                             const vec3* lamp, const vec3* reflectance) {
     auto device = rtcNewDevice(nullptr);
     if (!device) return -1;
     auto scene = rtcNewScene(device);
@@ -71,56 +83,104 @@ extern "C" int daylight(Vertex* vertices, uint32_t count, const uint32_t* indice
         return error;
     }
 
-    std::array<vec3,64> hemisphere;
+    constexpr size_t samples = 64;
+    std::array<vec3,samples> hemisphere;
     for (size_t i = 0; i < hemisphere.size(); ++i) {
         float r2 = (float(i)+.5f)/hemisphere.size(), a = i*2.39996323f;
         hemisphere[i] = {std::sqrt(r2)*std::cos(a),std::sqrt(r2)*std::sin(a),std::sqrt(1.f-r2)};
     }
-    const vec3 sun = glm::normalize(*towardSun);
+    vec3 sun[3];
+    for (int k = 0; k < 3; ++k) sun[k] = glm::normalize(towardSun[k]);
+    using Light = glm::mat4x3; // dia, entardecer, noite, abajur
+    auto direct = std::make_unique_for_overwrite<Light[]>(count);
+    auto outgoing = std::make_unique_for_overwrite<Light[]>(count);
+    auto next = std::make_unique_for_overwrite<Light[]>(count);
+    auto links = std::make_unique_for_overwrite<Link[]>(size_t(count)*samples);
     #pragma omp parallel for schedule(dynamic,256)
     for (uint32_t i = 0; i < count; ++i) {
         auto& v = vertices[i];
         float light = 0;
         for (uint32_t j = 0; j < panes; ++j) light += skylight(scene,v,windows[j]);
         v.sky = light;
-        float cosine = glm::dot(v.normal,sun);
-        vec3 incident = light * skylightColor;
-        if (cosine > 0) {
-            auto r = ray(v.position + v.normal*.001f, sun, 10.f);
-            rtcOccluded1(scene,&r);
-            if (r.tfar >= 0) incident += cosine * sunlight;
+        const vec3 n = v.normal, p = v.position + n*.001f;
+        for (int k = 0; k < 3; ++k) {
+            vec3 incident = light * skyColor(k);
+            float cosine = glm::dot(n,sun[k]);
+            if (cosine > 0) {
+                auto r = ray(p, sun[k], 10.f);
+                rtcOccluded1(scene,&r);
+                if (r.tfar >= 0) incident += cosine * sunColor(k);
+            }
+            direct[i][k] = reflectance[i] * incident;
         }
-        // Reutilizar a refletância linear como radiância de saída para a segunda passagem.
-        reflected[i] *= incident;
-    }
+        // Começar fora da cúpula, com a mesma exclusão do cubo de sombras.
+        vec3 delta = p - *lamp;
+        float major = std::max(std::abs(delta.x), std::max(std::abs(delta.y),std::abs(delta.z)));
+        vec3 bulb(0.f);
+        if (major > .42f && glm::dot(n,delta) < 0) {
+            auto r = ray(*lamp,delta,.9999f);
+            r.tnear = .42f / major;
+            rtcOccluded1(scene,&r);
+            if (r.tfar >= 0) {
+                vec3 l = -glm::normalize(delta);
+                float transmission = .32f + .68f*glm::smoothstep(.32f,.78f,std::abs(l.y));
+                bulb = tungsten * (1.21f * transmission * glm::dot(n,l) / (.07f + glm::dot(delta,delta)));
+            }
+        }
+        direct[i][3] = reflectance[i] * bulb;
 
-    // O primeiro impacto pode estar fora da tela. Interpolar a radiância dos
-    // três vértices; os mesmos raios medem o contato de curto alcance.
-    #pragma omp parallel for schedule(dynamic,256)
-    for (uint32_t i = 0; i < count; ++i) {
-        auto& v = vertices[i];
-        vec3 n = v.normal, p = v.position + n*.001f;
         vec3 u = glm::normalize(glm::cross(std::abs(n.y) < .95f ? vec3(0,1,0) : vec3(1,0,0), n));
         vec3 w = glm::cross(n,u);
-        vec3 bounce(0.f);
+        auto link = links.get() + i*samples;
         float blocked = 0;
         for (vec3 h : hemisphere) {
             RTCRayHit hit{};
             hit.ray = ray(p, u*h.x + w*h.y + n*h.z, 10.f);
             hit.hit.geomID = RTC_INVALID_GEOMETRY_ID;
             rtcIntersect1(scene,&hit);
+            link->triangle = hit.hit.geomID == RTC_INVALID_GEOMETRY_ID ? RTC_INVALID_GEOMETRY_ID : hit.hit.primID;
+            if (link->triangle != RTC_INVALID_GEOMETRY_ID)
+                link->barycentric = glm::packUnorm2x16({hit.hit.u,hit.hit.v});
+            ++link;
             if (hit.hit.geomID == RTC_INVALID_GEOMETRY_ID) continue;
-            const auto* face = indices + 3*hit.hit.primID;
-            float a = hit.hit.u, b = hit.hit.v;
-            bounce += (1.f-a-b)*reflected[face[0]] + a*reflected[face[1]] + b*reflected[face[2]];
             float near = std::max(0.f,1.f - hit.ray.tfar/.46f);
             blocked += near*near;
         }
         v.occlusion *= 1.f - .84f*blocked/hemisphere.size();
-        // A raiz preserva precisão nas sombras. O vertex shader lineariza antes de interpolar.
-        v.bounce = glm::packUnorm4x8(glm::vec4(glm::sqrt(bounce / float(hemisphere.size())),0.f));
     }
     rtcReleaseScene(scene);
     rtcReleaseDevice(device);
+
+    // Jacobi: cada iteração lê apenas a radiância de saída anterior.
+    // O termo direto entra uma vez por caminho; o receptor só aplica o
+    // próprio albedo no shader para manter intacto o detalhe das texturas.
+    constexpr int bounces = 3;
+    for (int pass = 1; pass <= bounces; ++pass) {
+        const auto* source = pass == 1 ? direct.get() : outgoing.get();
+        #pragma omp parallel for schedule(static)
+        for (uint32_t i = 0; i < count; ++i) {
+            Light incoming(0.f);
+            const auto* row = links.get() + i*samples;
+            for (size_t j = 0; j < samples; ++j) {
+                if (row[j].triangle == RTC_INVALID_GEOMETRY_ID) continue;
+                const auto* face = indices + 3*row[j].triangle;
+                auto ab = glm::unpackUnorm2x16(row[j].barycentric);
+                float c = std::max(0.f,1.f-ab.x-ab.y);
+                incoming += source[face[0]]*c + source[face[1]]*ab.x + source[face[2]]*ab.y;
+            }
+            incoming *= 1.f/samples;
+            if (pass != bounces) {
+                for (int k = 0; k < 4; ++k)
+                    next[i][k] = direct[i][k] + reflectance[i]*incoming[k];
+            } else {
+                auto& v = vertices[i];
+                v.day = pack(incoming[0]);
+                v.dusk = pack(incoming[1]);
+                v.night = pack(incoming[2]);
+                v.lamp = pack(incoming[3]);
+            }
+        }
+        outgoing.swap(next);
+    }
     return 0;
 }

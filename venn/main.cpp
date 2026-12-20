@@ -16,6 +16,7 @@ namespace venn {
 namespace {
 struct Options {
     bool benchmark{}, validation{}, panel = true, flashlight{};
+    int period = 0;
     const char* capture = nullptr;
 };
 
@@ -27,9 +28,17 @@ Options parse(int argc, char** argv) {
         else if (arg == "--validation") opts.validation = true;
         else if (arg == "--no-hud") opts.panel = false;
         else if (arg == "--flashlight") opts.flashlight = true;
+        else if (arg == "--period" && i + 1 < argc) {
+            std::string_view period = argv[++i];
+            if (period == "day") opts.period = 0;
+            else if (period == "dusk") opts.period = 1;
+            else if (period == "night") opts.period = 2;
+            else throw std::runtime_error("--period requer day, dusk ou night");
+        }
         else if (arg == "--capture" && i + 1 < argc && std::string_view(argv[i+1]).ends_with(".png"))
             opts.capture = argv[++i];
-        else throw std::runtime_error("Uso: ./engine/run [--validation] [--benchmark | --capture arquivo.png] [--no-hud] [--flashlight]");
+        else throw std::runtime_error("Uso: ./engine/run [--validation] [--benchmark | --capture arquivo.png] "
+                                      "[--no-hud] [--flashlight] [--period day|dusk|night]");
     }
     if (opts.benchmark && (opts.capture || opts.flashlight))
         throw std::runtime_error("--benchmark já percorre os dois estados da lanterna e não grava PNG");
@@ -46,6 +55,7 @@ struct Camera {
             case SDL_SCANCODE_R: view = initial; break;
             case SDL_SCANCODE_F: view.flashlight = !view.flashlight; break;
             case SDL_SCANCODE_L: view.lamp = !view.lamp; break;
+            case SDL_SCANCODE_T: view.period = (view.period + 1) % 3; break;
             default: break;
             }
         }
@@ -108,6 +118,8 @@ struct Monitor {
     }
 };
 
+constexpr const char* periods[] = {"Dia", "Entardecer", "Noite"};
+
 void panel(const Metrics& m, View& view, const Monitor& stats) {
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplSDL3_NewFrame();
@@ -115,7 +127,7 @@ void panel(const Metrics& m, View& view, const Monitor& stats) {
     ImGui::SetNextWindowPos({18, 18}, ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowBgAlpha(.91f);
     ImGui::SetNextWindowSizeConstraints({0,0}, {FLT_MAX, ImGui::GetIO().DisplaySize.y - 36.f});
-    ImGui::Begin("VIGÍLIA  /  ENGINE 0.3", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse);
+    ImGui::Begin("VIGÍLIA  /  ENGINE 0.4", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse);
     ImGui::TextColored({.94f,.75f,.48f,1}, "CASA DOS VENN    /    Sala");
     ImGui::Text("%s", m.adapter.c_str());
     ImGui::Text("%u x %u    %u triângulos", m.width, m.height, m.triangles);
@@ -131,6 +143,8 @@ void panel(const Metrics& m, View& view, const Monitor& stats) {
     ImGui::Text("Alocações VMA locais  %.1f MiB", m.allocated / 1048576.);
     if (m.driverBudget) ImGui::Text("Heap local  %.0f / %.0f MiB", m.localUsage / 1048576., m.localBudget / 1048576.);
     ImGui::Separator();
+    ImGui::SetNextItemWidth(165);
+    ImGui::Combo("Período  [T]", &view.period, periods, IM_ARRAYSIZE(periods));
     ImGui::Checkbox("Abajur  [L]", &view.lamp);
     ImGui::SameLine(195);
     ImGui::Checkbox("Lanterna  [F]", &view.flashlight);
@@ -138,8 +152,10 @@ void panel(const Metrics& m, View& view, const Monitor& stats) {
     ImGui::SetNextItemWidth(165);
     ImGui::SliderFloat("Altura da lâmpada", &view.bulbOffset, -.10f, .14f, "%+.2f m", ImGuiSliderFlags_AlwaysClamp);
     ImGui::EndDisabled();
+    ImGui::Checkbox("Adaptação ocular", &view.autoExposure);
     ImGui::SetNextItemWidth(165);
-    ImGui::SliderFloat("Exposição", &view.exposure, .15f, 3.f, "%.2f");
+    ImGui::SliderFloat(view.autoExposure ? "Compensação" : "Exposição", &view.exposure, .15f, 3.f, "%.2fx",
+                       ImGuiSliderFlags_AlwaysClamp);
     ImGui::Separator();
     ImGui::Checkbox("Sombras", &view.shadows);
     ImGui::SameLine(195);
@@ -198,9 +214,10 @@ struct Benchmark {
 void run(SDL_Window* window, const Options& opts) {
     auto load = SDL_GetTicksNS();
     Renderer renderer(window, opts.validation, opts.benchmark, opts.capture != nullptr);
+    renderer.initial.period = opts.period;
     const auto& m = renderer.metrics;
-    std::printf("%s | %u triângulos | início Vulkan + cena %.0f ms\n", m.adapter.c_str(), m.triangles,
-                (SDL_GetTicksNS() - load)*1e-6);
+    std::printf("%s | %u triângulos | %s | início Vulkan + cena %.0f ms\n", m.adapter.c_str(), m.triangles,
+                periods[opts.period], (SDL_GetTicksNS() - load)*1e-6);
     bool show = opts.panel && !opts.benchmark;
     Camera camera{renderer.initial};
     camera.view.flashlight = opts.flashlight;
@@ -252,7 +269,7 @@ int main(int argc, char** argv) {
         const auto opts = venn::parse(argc, argv);
         if (!SDL_Init(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
         bool fixed = opts.capture || opts.benchmark;
-        window = SDL_CreateWindow("VIGÍLIA Engine 0.3 | Casa dos Venn", fixed ? 1920 : 1280, fixed ? 1080 : 720,
+        window = SDL_CreateWindow("VIGÍLIA Engine 0.4 | Casa dos Venn", fixed ? 1920 : 1280, fixed ? 1080 : 720,
                                   SDL_WINDOW_VULKAN | (fixed ? SDL_WINDOW_BORDERLESS : SDL_WINDOW_RESIZABLE));
         if (!window) throw std::runtime_error(SDL_GetError());
         IMGUI_CHECKVERSION();

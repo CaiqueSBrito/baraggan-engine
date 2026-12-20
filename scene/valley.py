@@ -8,6 +8,22 @@ _EYE = 1.54
 _VERTICAL = math.radians(105)
 _STRIP = 48
 _AA = 3
+_SUN_U = .5 + math.atan2(-1, .36) / math.tau
+_SUN_ELEVATION = math.atan2(.155, math.hypot(1, .36))
+
+_DUSK_LAND = (
+    ((62, 77, 100), (114, 124, 144)),
+    ((49, 65, 84), (100, 114, 128)),
+    ((42, 58, 70), (87, 103, 112)),
+    ((43, 57, 60), (73, 88, 91)),
+)
+_NIGHT_LAND = (
+    ((50, 66, 82), (71, 88, 106)),
+    ((44, 60, 74), (63, 81, 96)),
+    ((37, 54, 62), (58, 77, 87)),
+    ((33, 49, 53), (51, 69, 75)),
+)
+_LAMP = (249, 173, 89)
 
 
 def _project(u: float, distance: float, x: float, y: float, z: float) -> tuple[float, float]:
@@ -28,6 +44,10 @@ def _lerp(a, b, t):
 
 def _wrapped_delta(u, center):
     return (u - center + .5) % 1 - .5
+
+
+def _sunward(u):
+    return np.exp(-(_wrapped_delta(u, _SUN_U) / .118) ** 2)
 
 
 class _Field:
@@ -82,7 +102,31 @@ def _sky(fields, u, v):
                                                         (107, 175, 32, 27),
                                                         (127, 177, 30, 4))):
         rgb[..., channel] = _lerp(top, low, horizon) - deck * cover + light + opening * glow + rim * 12
-    return rgb
+
+    # O halo e o núcleo usam distância angular ao mesmo ponto no céu esférico.
+    elevation = (.5 - v) * _VERTICAL
+    cos_angle = (np.sin(elevation) * math.sin(_SUN_ELEVATION)
+                 + np.cos(elevation) * math.cos(_SUN_ELEVATION)
+                 * np.cos(math.tau * _wrapped_delta(u, _SUN_U)))
+    angular = np.maximum(1 - cos_angle, 0)
+    clear = _smooth(.99 - .77 * deck - .24 * clouds)
+    halo = np.exp(-angular / .019) * (.25 + .75 * clear)
+    core = np.exp(-angular / .00046) * clear
+    underside = (np.exp(-angular / .032) * np.exp(-((v - .455 - .012 * bank) / .047) ** 2)
+                 * _smooth((deck - .19) * 2.8) * _smooth((.96 - deck) * 2.5))
+    dusk = np.empty_like(rgb)
+    night = np.empty_like(rgb)
+    low_glow = np.exp(-((horizontal - .470) / .084) ** 2) * (1 - .52 * deck)
+    for c, (top, low, cover, warm, sun, rim_light) in enumerate((
+            (62, 136, 32, 88, 89, 96), (75, 134, 33, 50, 66, 57),
+            (99, 145, 35, 17, 32, 25))):
+        dusk[..., c] = (_lerp(top, low, horizon) - deck * cover + light * .79
+                        + halo * warm + core * sun + underside * rim_light)
+    for c, (top, low, cover, glow) in enumerate((
+            (38, 98, 17, 9), (55, 119, 20, 12), (74, 136, 23, 15))):
+        night[..., c] = (_lerp(top, low, horizon) - deck * cover + light * .57
+                         + low_glow * glow)
+    return rgb, dusk, night
 
 def _terrain_profiles(rng, u):
     # Alturas em metros numa seção radial para cada distância; não partem da borda da imagem.
@@ -109,7 +153,8 @@ def _terrain_profiles(rng, u):
     return layers
 
 
-def _land(rgb, layers, fields, field_edge, v, size):
+def _land(strips, layers, fields, field_edge, sunward, v, size):
+    rgb, dusk, night = strips
     rolling, small, grain = (field.sample(v) for field in fields)
     # O contraste se perde do alto das copas ao fundo úmido do vale, em distâncias distintas.
     for i, (edge, folds, canopy, fog, air) in enumerate(layers):
@@ -119,9 +164,21 @@ def _land(rgb, layers, fields, field_edge, v, size):
         pooling = np.clip(_lerp(air, .94, pooling) + .08 * rolling, 0, 1)
         relief = (3.4 + 1.8 * i) * rolling + (1 + .65 * i) * small + (1 + .2 * i) * grain
         relief += (3 + i) * np.clip(folds, -1, 1) * (1 - pooling)
+        day_relief = relief * (1 - .65 * pooling)
         for c in range(3):
-            color = _lerp(canopy[c], fog[c], pooling) + relief * (1 - .65 * pooling)
+            color = _lerp(canopy[c], fog[c], pooling) + day_relief
             rgb[..., c] += (color - rgb[..., c]) * opacity
+        # A mesma bruma recebe luz rasante só perto do azimute do sol.
+        warmth = sunward * (.63 + .37 * pooling)
+        dusk_relief = day_relief + 3 * sunward * np.clip(folds, -1, 1)
+        night_relief = relief * (1.06 - .61 * pooling)
+        dusk_canopy, dusk_fog = _DUSK_LAND[i]
+        night_canopy, night_fog = _NIGHT_LAND[i]
+        for c, warm in enumerate((40, 21, 5)):
+            color = _lerp(dusk_canopy[c], dusk_fog[c], pooling) + dusk_relief + warmth * warm
+            dusk[..., c] += (color - dusk[..., c]) * opacity
+            color = _lerp(night_canopy[c], night_fog[c], pooling) + night_relief
+            night[..., c] += (color - night[..., c]) * opacity
 
     # A distância ao chão cresce com a tangente do ângulo de depressão.
     depression = np.maximum((v - .5) * _VERTICAL, .001)
@@ -134,6 +191,14 @@ def _land(rgb, layers, fields, field_edge, v, size):
     for c, (soil, leaf, vapor) in enumerate(((77, 51, 103), (73, 66, 117), (62, 52, 109))):
         color = _lerp(_lerp(soil, leaf, grass) + mottling, vapor, haze * .77)
         rgb[..., c] += (color - rgb[..., c]) * opacity
+    for c, (soil, leaf, vapor, warm) in enumerate((
+            (58, 41, 92, 27), (55, 54, 104, 13), (53, 50, 111, 3))):
+        color = _lerp(_lerp(soil, leaf, grass) + mottling * .82,
+                      vapor + sunward * warm, haze * .77)
+        dusk[..., c] += (color - dusk[..., c]) * opacity
+    for c, (soil, leaf, vapor) in enumerate(((43, 32, 62), (53, 50, 80), (56, 53, 85))):
+        color = _lerp(_lerp(soil, leaf, grass) + mottling * .70, vapor, haze * .77)
+        night[..., c] += (color - night[..., c]) * opacity
 
 
 def _tone(color, distance, offset=0):
@@ -150,26 +215,45 @@ class _Patch:
         height = math.ceil(max(p[1] for p in bounds) * size) - self.y + 3
         self.image = Image.new('RGBA', (width * _AA, height * _AA))
         self.draw = ImageDraw.Draw(self.image)
+        self.emission = None
+        self.emit = None
 
     def _point(self, p):
         return (_AA * (p[0] * self.size - self.x), _AA * (p[1] * self.size - self.y))
 
-    def polygon(self, points, color):
-        self.draw.polygon([self._point(p) for p in points], fill=color)
+    def polygon(self, points, color, emission=0):
+        points = [self._point(p) for p in points]
+        self.draw.polygon(points, fill=color)
+        if emission and self.emit is None:
+            self.emission = Image.new('L', self.image.size)
+            self.emit = ImageDraw.Draw(self.emission)
+        if self.emit is not None:
+            self.emit.polygon(points, fill=emission)
 
     def line(self, points, color, width):
-        self.draw.line([self._point(p) for p in points], fill=color,
-                       width=max(1, round(width * self.size * _AA)))
+        points = [self._point(p) for p in points]
+        width = max(1, round(width * self.size * _AA))
+        self.draw.line(points, fill=color, width=width)
+        if self.emit is not None:
+            self.emit.line(points, fill=0, width=width)
 
     def ellipse(self, lo, hi, color):
-        self.draw.ellipse((self._point(lo), self._point(hi)), fill=color)
+        bounds = (self._point(lo), self._point(hi))
+        self.draw.ellipse(bounds, fill=color)
+        if self.emit is not None:
+            self.emit.ellipse(bounds, fill=0)
 
-    def paste(self, rgb):
+    def paste(self, images, u):
+        rgb, dusk, night = images
         w, h = (n // _AA for n in self.image.size)
         pixels = np.asarray(self.image.resize((w, h), Image.Resampling.LANCZOS))
         top, bottom = max(self.y, 0), min(self.y + h, self.size)
         if top >= bottom:
             return
+        # BOX mantém a emissão dentro da cobertura dos vidros, sem halos de reamostragem.
+        lamps = (None if self.emission is None else
+                 np.asarray(self.emission.resize((w, h), Image.Resampling.BOX)))
+        dusk_warmth = _sunward(u)
         # O objeto é projetado em U contínuo; só o destino do recorte se enrola.
         start = 0
         while start < w:
@@ -179,6 +263,33 @@ class _Patch:
             dest = rgb[top:bottom, x:x + count]
             alpha = patch[..., 3:4].astype(np.uint16)
             dest[:] = (dest * (255 - alpha) + patch[..., :3] * alpha + 127) // 255
+
+            # Reaproveita a cor rasterizada e o alfa; a luminância guarda juntas e folhagem.
+            alpha = alpha[..., 0]
+            uncovered = 255 - alpha
+            luma = (patch[..., 0] + 2 * patch[..., 1].astype(np.float32) + patch[..., 2]) * .25
+            dusk_base = .80 * luma
+            # Reserva contraste antes da atenuação noturna de .55 em espaço linear.
+            night_base = .72 * (luma - 96)
+            if lamps is not None:
+                lamp = np.minimum(lamps[top - self.y:bottom - self.y, start:start + count], alpha)
+                night_alpha = alpha - lamp
+            else:
+                night_alpha = alpha
+            for c, (cool, warm, ambient) in enumerate(zip((-4, 3, 13), (19, 9, -1), (50, 66, 73))):
+                chroma = patch[..., c] - luma
+                color = dusk_base + .52 * chroma + cool + warm * dusk_warmth
+                color = np.rint(np.clip(color, 0, 255)).astype(np.uint16)
+                dest = dusk[top:bottom, x:x + count, c]
+                dest[:] = (dest * uncovered + color * alpha + 127) // 255
+
+                color = night_base + .11 * chroma + ambient
+                color = np.rint(np.clip(color, 0, 255)).astype(np.uint16)
+                dest = night[top:bottom, x:x + count, c]
+                mixed = dest * uncovered + color * night_alpha
+                if lamps is not None:
+                    mixed += _LAMP[c] * lamp
+                dest[:] = (mixed + 127) // 255
             start += count
 
 
@@ -194,7 +305,7 @@ def _quad(quad, s, t):
     return tuple(_lerp(_lerp(a[k], b[k], s), _lerp(d[k], c[k], s), t) for k in range(3))
 
 
-def _house(rgb, rng, u, distance, grade, width, height, lit=False, tank=False):
+def _house(images, rng, u, distance, grade, width, height, lit=False, tank=False):
     length = width * rng.uniform(.60, .96)
     yaw = rng.uniform(-.66, .66)
     if tank:
@@ -221,7 +332,9 @@ def _house(rgb, rng, u, distance, grade, width, height, lit=False, tank=False):
     bounds.extend(project((a, 0, b)) for a, b in walls)
     if tank:
         bounds.extend(project((a * .7, apex + 1.15, z * .46)) for a in (-x, x))
-    patch = _Patch(len(rgb), bounds)
+    patch = _Patch(len(images[0]), bounds)
+    # No vão da direita a casa do tanque recebe uma lâmpada sem mudar a janela diurna.
+    night_lit = tank or (lit and min(abs(_wrapped_delta(u, p)) for p in (.25, .50)) < .061)
     wall = ((129, 122, 105), (143, 134, 117), (110, 109, 97),
             (125, 113, 99), (143, 143, 128))[rng.integers(5)]
     clay = ((134, 84, 69), (111, 72, 57), (153, 94, 72),
@@ -237,9 +350,9 @@ def _house(rgb, rng, u, distance, grade, width, height, lit=False, tank=False):
             continue
         patch.polygon(points, _tone(wall, distance, shade))
 
-        def panel(x0, y0, x1, y1, color):
+        def panel(x0, y0, x1, y1, color, emission=0):
             patch.polygon([project(_quad(face, s, t)) for s, t in
-                           ((x0, y0), (x1, y0), (x1, y1), (x0, y1))], color)
+                           ((x0, y0), (x1, y0), (x1, y1), (x0, y1))], color, emission)
 
         panel(0, 0, 1, .13, _tone(wall, distance, shade - 31))
         panel(0, .87, 1, 1, _tone(wall, distance, shade - 24))
@@ -265,9 +378,11 @@ def _house(rgb, rng, u, distance, grade, width, height, lit=False, tank=False):
                 panel(s-.022, t-.047, s+.167, t+.262, _tone(wall, distance, shade - 34))
                 warm = lit and s == .50
                 inner = _tone((236, 166, 83) if warm else (60, 65, 63), distance * (.30 if warm else 1))
-                panel(s, t, s+.144, t+.22, inner)
+                lamp = night_lit and s == .50
+                panel(s, t, s+.144, t+.22, inner, 174 if lamp else 0)
                 if warm:
-                    panel(s+.022, t+.035, s+.072, t+.18, _tone((252, 206, 130), distance * .4))
+                    panel(s+.022, t+.035, s+.072, t+.18, _tone((252, 206, 130), distance * .4),
+                          245 if lamp else 0)
                 panel(s+.083, t, s+.098, t+.22, shadow)
 
     for i, roof in enumerate(roofs):
@@ -302,17 +417,17 @@ def _house(rgb, rng, u, distance, grade, width, height, lit=False, tank=False):
         patch.polygon((a, (b[0], a[1]), b, (a[0], b[1])), wall_color)
         patch.ellipse((a[0], a[1] - .0008), (b[0], a[1] + .0008), wall_color)
         patch.ellipse((a[0], b[1] - .0011), (b[0], b[1] + .0011), _tone((110, 122, 120), distance))
-    patch.paste(rgb)
+    patch.paste(images, u)
 
 
-def _tree(rgb, rng, u, distance, grade, height, spread, sparse=False):
+def _tree(images, rng, u, distance, grade, height, spread, sparse=False):
     # Os galhos nascem em alturas distintas e dobram antes da segunda bifurcação.
     def project(x, y):
         return _project(u, distance, x, y + grade, 0)
 
     lean = spread * rng.uniform(-.34, .29)
     bounds = [project(x * spread, y * height) for x, y in ((-2.1, .5), (2.1, .5), (0, 0), (0, 1.35))]
-    patch = _Patch(len(rgb), bounds)
+    patch = _Patch(len(images[0]), bounds)
     wood = _tone((55, 52, 43), distance)
     foliage = ((51, 65, 53), (59, 73, 55), (65, 77, 57), (51, 68, 59))[rng.integers(4)]
     trunk = [project(x, y * height) for x, y in
@@ -359,10 +474,10 @@ def _tree(rgb, rng, u, distance, grade, height, spread, sparse=False):
             w, h = rx * rng.uniform(.13, .36), ry * rng.uniform(.12, .35)
             patch.ellipse(project(x-w, y+h), project(x+w, y-h),
                           _tone(foliage, distance, tint + rng.uniform(-7, 11) + 5 * math.sin(a)))
-    patch.paste(rgb)
+    patch.paste(images, u)
 
 
-def _wall(rgb, rng, u, distance, grade, length, height):
+def _wall(images, rng, u, distance, grade, length, height):
     turn = rng.uniform(-.64, .36)
 
     def at(f, y):
@@ -371,7 +486,7 @@ def _wall(rgb, rng, u, distance, grade, length, height):
 
     top = height * rng.uniform(.89, 1.04)
     points = [at(f, y) for f, y in ((0, 0), (1, .02), (1, top), (0, height))]
-    patch = _Patch(len(rgb), points)
+    patch = _Patch(len(images[0]), points)
     mortar = (100, 94, 79)
     patch.polygon(points, _tone(mortar, distance))
     for i in range(3):
@@ -383,10 +498,10 @@ def _wall(rgb, rng, u, distance, grade, length, height):
                            ((left, low), (right, low), (right, high), (left, high))],
                           _tone((114, 96, 79), distance, rng.uniform(-13, 9)))
     patch.line(points[2:], _tone(mortar, distance, 14), .0007)
-    patch.paste(rgb)
+    patch.paste(images, u)
 
 
-def _settlements(rgb, rng):
+def _settlements(images, rng):
     # No primeiro recorte o casario desce para a sela; no outro, a empena fica à frente.
     houses = [
         (.205, 106, -.20, 6.3, 3.5), (.234, 76, -.78, 5.6, 3.6, True),
@@ -423,24 +538,29 @@ def _settlements(rgb, rng):
     objects = [(data[1], draw, data) for draw, group in
                ((_house, houses), (_tree, trees), (_wall, walls)) for data in group]
     for _, draw, data in sorted(objects, key=lambda item: item[0], reverse=True):
-        draw(rgb, rng, *data)
+        draw(images, rng, *data)
 
 
-def valley(size: int) -> np.ndarray:
-    """Gera o panorama RGB sRGB uint8; U é cíclico e o horizonte geométrico fica em V=.5."""
+def valley(size: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Retorna (dia, entardecer, noite), cada um RGB sRGB uint8 de forma (size, size, 3).
+
+    U é cíclico e o horizonte geométrico fica em V=.5.
+    """
     rng = np.random.default_rng(7829)
     sky = tuple(_Field(rng, size, x, y) for x, y in ((10, 8), (34, 17), (93, 33), (231, 88)))
     land = tuple(_Field(rng, size, x, y) for x, y in ((74, 26), (163, 61), (393, 149)))
     ticks = (np.arange(size, dtype=np.float32) + .5) / size
     layers = _terrain_profiles(rng, ticks)
     field_edge = .509 + .009 * _profile(ticks, (0, 1, -.3, .65, .5, -.45, .1, 1, .25, .7, 0))
-    rgb = np.empty((size, size, 3), dtype=np.uint8)
+    images = tuple(np.empty((size, size, 3), dtype=np.uint8) for _ in range(3))
+    sunward = _sunward(ticks)
     for top in range(0, size, _STRIP):
         v = ticks[top:top + _STRIP, None]
-        strip = _sky(sky, ticks, v)
-        _land(strip, layers, land, field_edge, v, size)
-        np.clip(strip, 0, 255, out=strip)
-        np.rint(strip, out=strip)
-        rgb[top:top + len(v)] = strip
-    _settlements(rgb, rng)
-    return rgb
+        strips = _sky(sky, ticks, v)
+        _land(strips, layers, land, field_edge, sunward, v, size)
+        for image, strip in zip(images, strips):
+            np.clip(strip, 0, 255, out=strip)
+            np.rint(strip, out=strip)
+            image[top:top + len(v)] = strip
+    _settlements(images, rng)
+    return images
