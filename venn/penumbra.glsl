@@ -27,13 +27,12 @@ float visibility() {
 #ifdef PROBE
     return textureLod(depthMap,coord,0.);
 #else
-    // Extensão da projeção ortográfica em metros. Ao contato, só PCF bilinear.
-    const vec2 scale = 1. / vec2(8.5,6.);
+    vec2 scale = frame.sunScale.xy;
     vec2 axis = diskAxis();
     vec2 blockers = vec2(0.);
     for (int i=0; i<5; ++i) {
         vec2 q = coord.xy + scale * axis * (.008 * float(i));
-        float gap = 16. * (coord.z - textureLod(sunDepth,q,0.).r);
+        float gap = frame.sunScale.z * (coord.z - textureLod(sunDepth,q,0.).r);
         if (gap > 0.) blockers += vec2(gap,1.);
         axis = turn * axis;
     }

@@ -1,6 +1,13 @@
-// O painel, a bainha e o vivo têm UVs independentes. O deslocamento
-// em metros mantém as costuras unidas, inclusive nas projeções de sombra.
-vec3 drape(vec3 p, float layer, inout vec3 normal) {
+vec3 deform(vec3 p, float layer, float motion, inout vec3 normal) {
+    if (motion > 0.) {
+        vec4 pose = frame.motion[int(round(motion * 255.)) - 1];
+        mat2 rotation = mat2(pose.xy, -pose.y, pose.x);
+        normal.xz = rotation * normal.xz;
+        p.xz = rotation * p.xz + pose.zw;
+        return p;
+    }
+    // O painel, a bainha e o vivo têm UVs independentes. O deslocamento
+    // em metros mantém as costuras unidas, inclusive nas projeções de sombra.
     if (layer != 1.) return p;
     bool side = p.x < -2.;
     vec3 inward = side ? vec3(1,0,0) : vec3(0,0,1);

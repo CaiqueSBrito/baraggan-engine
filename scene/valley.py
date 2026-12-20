@@ -4,7 +4,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 
-_EYE = 1.54
+_EYE = 1.54  # Altura da âncora panorâmica em venn/room.frag.
 _VERTICAL = math.radians(105)
 _STRIP = 48
 _AA = 3
@@ -153,25 +153,29 @@ def _terrain_profiles(rng, u):
     return layers
 
 
-def _land(strips, layers, fields, field_edge, sunward, v, size):
+def _land(strips, layers, fields, field_edge, sunward, u, v, size):
     rgb, dusk, night = strips
     rolling, small, grain = (field.sample(v) for field in fields)
+    canopy_cover = _smooth(.48 + .69 * rolling + .38 * small)
     # O contraste se perde do alto das copas ao fundo úmido do vale, em distâncias distintas.
     for i, (edge, folds, canopy, fog, air) in enumerate(layers):
         below = v - edge
         opacity = _smooth(below * (size / (2.25 - .35 * i)) + .5)
-        pooling = _smooth((v - .462 + .007 * rolling - .003 * folds) / (.057 + .003 * i))
-        pooling = np.clip(_lerp(air, .94, pooling) + .08 * rolling, 0, 1)
-        relief = (3.4 + 1.8 * i) * rolling + (1 + .65 * i) * small + (1 + .2 * i) * grain
-        relief += (3 + i) * np.clip(folds, -1, 1) * (1 - pooling)
-        day_relief = relief * (1 - .65 * pooling)
+        pooling = _smooth((below + .009 + .008 * rolling - .003 * folds) / (.065 + .004 * i))
+        pooling = np.clip(_lerp(air, .92, pooling) + .09 * rolling, 0, 1)
+        # Dobras largas e manchas de mata de bordas partidas; o grão some primeiro na serra.
+        cover = (canopy_cover - .45) * (3 + 15 * (1 - air))
+        relief = (4 + 1.2 * i) * rolling + (1 + 2 * i) * small + (.4 + 1.1 * i) * grain
+        relief += (5 + 2 * i) * np.clip(folds, -1, 1) * (1 - pooling)
+        day_relief = (cover + relief) * (1 - .66 * pooling)
         for c in range(3):
-            color = _lerp(canopy[c], fog[c], pooling) + day_relief
+            color = (_lerp(canopy[c], fog[c], pooling) + day_relief
+                     + (0, 3, -2)[c] * canopy_cover * (1 - pooling))
             rgb[..., c] += (color - rgb[..., c]) * opacity
         # A mesma bruma recebe luz rasante só perto do azimute do sol.
         warmth = sunward * (.63 + .37 * pooling)
         dusk_relief = day_relief + 3 * sunward * np.clip(folds, -1, 1)
-        night_relief = relief * (1.06 - .61 * pooling)
+        night_relief = (cover * .63 + relief) * (1.02 - .65 * pooling)
         dusk_canopy, dusk_fog = _DUSK_LAND[i]
         night_canopy, night_fog = _NIGHT_LAND[i]
         for c, warm in enumerate((40, 21, 5)):
@@ -180,24 +184,44 @@ def _land(strips, layers, fields, field_edge, sunward, v, size):
             color = _lerp(night_canopy[c], night_fog[c], pooling) + night_relief
             night[..., c] += (color - night[..., c]) * opacity
 
-    # A distância ao chão cresce com a tangente do ângulo de depressão.
+    # A textura do chão acompanha a profundidade; pequenas manchas desaparecem ao longe.
     depression = np.maximum((v - .5) * _VERTICAL, .001)
     distance = _EYE / np.tan(depression)
-    opacity = _smooth((v - field_edge + .004 * rolling) / .037)
-    haze = _smooth(distance / 56)
-    # Terra batida e capim desigual, mais próximos apenas no rodapé da vista.
-    grass = _smooth(.52 + rolling * .44 + small * .32 + grain * .12)
-    mottling = rolling * 7 + small * 5 + grain * 3
-    for c, (soil, leaf, vapor) in enumerate(((77, 51, 103), (73, 66, 117), (62, 52, 109))):
-        color = _lerp(_lerp(soil, leaf, grass) + mottling, vapor, haze * .77)
+    ground_v = np.clip(.88 - .17 * np.log1p(distance / 2), 0, 1)
+    patches = fields[0].sample(ground_v + .038 * rolling)
+    stems = fields[1].sample(ground_v + .026 * patches)
+    speckles = fields[2].sample(ground_v)
+    detail = 1 / (1 + (distance / 34) ** 2)
+    opacity = _smooth((v - field_edge + .006 * rolling + .002 * small) / .042)
+    haze = _smooth(distance / 112)
+    grass = _smooth(.52 + .67 * patches + (.16 + .28 * detail) * stems)
+    mottling = 10 * patches + detail * (8 * stems + 5 * speckles)
+
+    # Caminhos de terra variam de largura e se perdem tanto no capim quanto na bruma.
+    bend = _smooth((distance - 10) / 88)
+    width = (1.25 + .33 * stems) / (math.tau * np.maximum(distance, 8))
+    track = np.zeros_like(patches)
+    for start, end, curve in ((.218, .278, -.020), (.466, .514, .016), (.845, .934, .025)):
+        center = _lerp(start, end, bend) + curve * bend * (1 - bend) * 4
+        delta = np.abs(_wrapped_delta(u, center + .0019 * patches))
+        track = np.maximum(track, 1 - _smooth((delta / width - .45) / .95))
+    track *= _smooth((distance - 8) / 16) * (1 - _smooth((distance - 67) / 94))
+    track *= .76 + .21 * stems
+
+    for c, (soil, leaf, vapor, tread) in enumerate((
+            (79, 48, 108, 103), (73, 70, 120, 93), (59, 47, 112, 76))):
+        color = _lerp(_lerp(soil, leaf, grass), tread, track) + mottling
+        color = _lerp(color, vapor, haze * .79)
         rgb[..., c] += (color - rgb[..., c]) * opacity
-    for c, (soil, leaf, vapor, warm) in enumerate((
-            (58, 41, 92, 27), (55, 54, 104, 13), (53, 50, 111, 3))):
-        color = _lerp(_lerp(soil, leaf, grass) + mottling * .82,
-                      vapor + sunward * warm, haze * .77)
+    for c, (soil, leaf, vapor, warm, tread) in enumerate((
+            (63, 40, 95, 27, 87), (57, 57, 106, 13, 75), (52, 47, 113, 3, 67))):
+        color = _lerp(_lerp(soil, leaf, grass), tread, track) + mottling * .82
+        color = _lerp(color, vapor + sunward * warm, haze * .79)
         dusk[..., c] += (color - dusk[..., c]) * opacity
-    for c, (soil, leaf, vapor) in enumerate(((43, 32, 62), (53, 50, 80), (56, 53, 85))):
-        color = _lerp(_lerp(soil, leaf, grass) + mottling * .70, vapor, haze * .77)
+    for c, (soil, leaf, vapor, tread) in enumerate((
+            (43, 30, 64, 54), (53, 52, 80, 63), (56, 52, 85, 64))):
+        color = _lerp(_lerp(soil, leaf, grass), tread, track) + mottling * .70
+        color = _lerp(color, vapor, haze * .79)
         night[..., c] += (color - night[..., c]) * opacity
 
 
@@ -334,11 +358,9 @@ def _quad(quad, s, t):
     return tuple(_lerp(_lerp(a[k], b[k], s), _lerp(d[k], c[k], s), t) for k in range(3))
 
 
-def _house(images, wind, rng, u, distance, grade, width, height, lit=False, tank=False):
-    length = width * rng.uniform(.60, .96)
-    yaw = rng.uniform(-.66, .66)
-    if tank:
-        yaw = -.47
+def _house(images, wind, rng, u, distance, grade, width, height, style, lit=False, tank=False):
+    length = width * rng.uniform(.56, .97)
+    yaw = -.47 if tank else rng.uniform(-1.15, 1.08)
     cos, sin = math.cos(yaw), math.sin(yaw)
 
     def project(p):
@@ -346,97 +368,126 @@ def _house(images, wind, rng, u, distance, grade, width, height, lit=False, tank
         return _project(u, distance, x * cos - z * sin, y + grade, z * cos + x * sin)
 
     x, z = width / 2, length / 2
-    apex = height + width * rng.uniform(.18, .29)
-    inset = 0 if tank else rng.choice((0, .08, .23, .38))
-    crest = rng.uniform(-.23, .12) * z
-    over = rng.uniform(.23, .42)
+    shed = style == 'shed'
+    gable = style == 'gable'
+    rise = height * (rng.uniform(.18, .39) if shed else rng.uniform(.30, .64))
+    apex = height + rise
+    crest = rng.uniform(-.24, .23) * z
+    over = rng.uniform(.17, .39)
     walls = ((-x, -z), (x, -z), (x, z), (-x, z))
-    eaves = ((-x-over, height, -z-over), (x+over, height, -z-over),
-             (x+over, height, z+over), (-x-over, height, z+over))
-    ridge_x = x + over if inset == 0 else x - inset * width
+
+    def eave(yz):
+        return height + rise * (yz + z) / length if shed else height
+
+    eaves = tuple((a + math.copysign(over, a), eave(b + math.copysign(over, b)),
+                  b + math.copysign(over, b)) for a, b in walls)
+    ridge_x = x + over if gable else x * rng.uniform(.24, .69)
     lo, hi = (-ridge_x, apex, crest), (ridge_x, apex, crest)
-    roofs = ((eaves[0], eaves[1], hi, lo), (eaves[1], eaves[2], hi, hi),
-             (eaves[2], eaves[3], lo, hi), (eaves[3], eaves[0], lo, lo))
-    bounds = [project(p) for p in (*eaves, lo, hi)]
+    if shed:
+        roofs = ((0, eaves),)
+    else:
+        roofs = [(0, (eaves[0], eaves[1], hi, lo)), (2, (eaves[2], eaves[3], lo, hi))]
+        if not gable:
+            roofs += [(1, (eaves[1], eaves[2], hi, hi)), (3, (eaves[3], eaves[0], lo, lo))]
+    bounds = [project(p) for p in eaves]
+    if not shed:
+        bounds.extend((project(lo), project(hi)))
     bounds.extend(project((a, 0, b)) for a, b in walls)
     if tank:
         bounds.extend(project((a * .7, apex + 1.15, z * .46)) for a in (-x, x))
-    patch = _Patch(len(images[0]), bounds)
-    # No vão da direita a casa do tanque recebe uma lâmpada sem mudar a janela diurna.
+    size = len(images[0])
+    patch = _Patch(size, bounds)
     night_lit = tank or (lit and min(abs(_wrapped_delta(u, p)) for p in (.25, .50)) < .061)
-    wall = ((129, 122, 105), (143, 134, 117), (110, 109, 97),
-            (125, 113, 99), (143, 143, 128))[rng.integers(5)]
-    clay = ((134, 84, 69), (111, 72, 57), (153, 94, 72),
-            (123, 88, 71), (104, 75, 68))[rng.integers(5)]
-    shadow = _tone((54, 50, 45), distance)
-    faces = ((0, 0), (1, -14), (2, -7), (3, -11))
-    for i, shade in faces:
+    wall = ((138, 126, 103), (151, 145, 128), (97, 109, 98),
+            (116, 98, 79), (124, 119, 110), (114, 104, 90))[rng.integers(6)]
+    roof_colors = ((115, 76, 62), (88, 81, 74), (135, 95, 73), (92, 102, 96))
+    roof_color = roof_colors[rng.integers(4) if shed else rng.integers(3)]
+    shadow = _tone((49, 47, 44), distance)
+    sun = math.tau * (_SUN_U - u) + yaw
+    side_light = (-math.cos(sun), math.sin(sun), math.cos(sun), -math.sin(sun))
+    detail = math.exp(-distance / 132)
+    layout = rng.integers(3)
+
+    for i, light in enumerate(side_light):
         a, b = walls[i]
         c, d = walls[(i + 1) % 4]
         face = ((a, 0, b), (c, 0, d), (c, height, d), (a, height, b))
-        points = [project(p) for p in face]
+        outline = (face[0], face[1], (c, eave(d), d), (a, eave(b), b))
+        points = [project(p) for p in outline]
         if not _visible(points):
             continue
+        shade = -17 + 27 * max(light, 0)
+        if gable and i in (1, 3):
+            points.insert(3, project((a, apex, crest)))
         patch.polygon(points, _tone(wall, distance, shade))
 
         def panel(x0, y0, x1, y1, color, emission=0):
             patch.polygon([project(_quad(face, s, t)) for s, t in
                            ((x0, y0), (x1, y0), (x1, y1), (x0, y1))], color, emission)
 
-        panel(0, 0, 1, .13, _tone(wall, distance, shade - 31))
-        panel(0, .87, 1, 1, _tone(wall, distance, shade - 24))
-        # Escorridos estreitos no reboco e umidade junto à fundação.
-        for _ in range(8):
-            s = rng.uniform(.03, .92)
-            t = rng.uniform(.12, .30)
-            panel(s, t, s + rng.uniform(.012, .059), t + rng.uniform(.04, .21),
-                  _tone(wall, distance, shade + rng.uniform(-16, 4)))
-        if i in (1, 3):
-            panel(.35, .38, .61, .67, shadow)
-            if inset == 0:
-                peak = project((a, apex, crest))
-                patch.polygon([points[3], points[2], peak], _tone(wall, distance, shade - 9))
-                v0 = peak[1] + .40 * (points[2][1] - peak[1])
-                v1 = peak[1] + .56 * (points[2][1] - peak[1])
-                patch.ellipse((peak[0] - .0007, v0), (peak[0] + .0007, v1), shadow)
-        else:
-            door = rng.uniform(.13, .27)
-            panel(door, .12, door + .16, .64, _tone((73, 65, 56), distance, shade))
-            for s in (.50, .76):
-                t = rng.uniform(.44, .54)
-                panel(s-.022, t-.047, s+.167, t+.262, _tone(wall, distance, shade - 34))
-                warm = lit and s == .50
-                inner = _tone((236, 166, 83) if warm else (60, 65, 63), distance * (.30 if warm else 1))
-                lamp = night_lit and s == .50
-                panel(s, t, s+.144, t+.22, inner, 174 if lamp else 0)
-                if warm:
-                    panel(s+.022, t+.035, s+.072, t+.18, _tone((252, 206, 130), distance * .4),
-                          245 if lamp else 0)
-                panel(s+.083, t, s+.098, t+.22, shadow)
+        # A umidade sobe irregularmente; o escurecimento mais forte fica junto ao chão.
+        damp = [(0, 0), (1, 0)] + [(s / 8, rng.uniform(.035, .17)) for s in range(8, -1, -1)]
+        patch.polygon([project(_quad(face, s, t)) for s, t in damp],
+                      _tone(wall, distance, shade - 29 * detail))
+        if not shed:
+            panel(0, .90, 1, 1, _tone(wall, distance, shade - 15 * detail))
+        for _ in range(5):
+            s = rng.uniform(.04, .91)
+            t = rng.uniform(.07, .18)
+            panel(s, t, s + rng.uniform(.025, .082), t + rng.uniform(.08, .29),
+                  _tone(wall, distance, shade - rng.uniform(3, 17) * detail))
 
-    for i, roof in enumerate(roofs):
-        if i % 2 and inset == 0:
-            continue
+        if i in (1, 3):
+            windows = ((.37, .45, .24, .18),) if layout != 2 else ((.22, .36, .10, .31),)
+            if gable and layout == 1:
+                center = project((a, height + rise * .38, crest))
+                ru = .17 / (math.tau * distance)
+                rv = .19 / (_VERTICAL * distance)
+                patch.ellipse((center[0] - ru, center[1] - rv), (center[0] + ru, center[1] + rv), shadow)
+        else:
+            door = (.13, .66, .37)[layout]
+            panel(door, 0, door + (.24 if shed else .16), .68 if shed else .63,
+                  _tone((75, 60, 46), distance, shade))
+            windows = (((.58, .43, .19, .26), (.82, .49, .11, .19)),
+                       ((.16, .47, .32, .21),),
+                       ((.13, .43, .13, .28), (.73, .43, .16, .28)))[layout]
+        for j, (s, t, w, h) in enumerate(windows):
+            t += rng.uniform(-.045, .045)
+            panel(s-.018, t-.028, s+w+.018, t+h+.023, _tone(wall, distance, shade - 28))
+            warm = lit and j == 0 and i == 0
+            lamp = night_lit and j == 0 and (i == 0 or tank)
+            inner = _tone((228, 155, 82) if warm else (53, 62, 59), distance * (.32 if warm else 1))
+            panel(s, t, s+w, t+h, inner, 174 if lamp else 0)
+            if w > .15:
+                panel(s+w*.55, t, s+w*.64, t+h, shadow)
+            if warm:
+                panel(s+w*.11, t+h*.18, s+w*.36, t+h*.78, _tone((249, 198, 119), distance * .33),
+                      236 if lamp else 0)
+
+    ridge_visible = False
+    for i, roof in roofs:
         points = [project(p) for p in roof]
         if not _visible(points):
             continue
-        shade = (4, -10, -18, -6)[i]
-        patch.polygon(points, _tone(clay, distance, shade))
-        patch.line(points[:2], shadow, max(.00018, .09 / (distance * _VERTICAL)))
-        # Fiadas e juntas seguem as faces em perspectiva; barro velho não tem cor uniforme.
-        rows = max(3, min(17, round(math.dist(roof[0], roof[3]) / .29)))
-        cols = max(4, min(28, round(math.dist(roof[0], roof[1]) / .26)))
-        for row in range(rows):
-            t = row / rows
+        ridge_visible = True
+        shade = -12 + 21 * max(side_light[i], 0)
+        patch.polygon(points, _tone(roof_color, distance, shade))
+        # Manchas largas sobrevivem aos mips; fiadas só onde a face tem cobertura.
+        for _ in range(7):
+            s, t = rng.uniform(.02, .76, 2)
+            w, h = rng.uniform(.10, .22), rng.uniform(.07, .22)
+            corners = ((s, t), (s+w, t+.02), (s+w*.81, t+h), (s+w*.14, t+h*.8))
+            patch.polygon([project(_quad(roof, a, b)) for a, b in corners],
+                          _tone(roof_color, distance, shade + rng.uniform(-25, 19) * detail))
+        span = size * max(abs(points[3][1] - points[0][1]), abs(points[2][1] - points[1][1]))
+        courses = min(12, int(span / 1.3))
+        for row in range(1, courses):
+            t = row / courses
             patch.line([project(_quad(roof, s, t)) for s in (0, 1)],
-                       _tone(clay, distance, shade - 12), .00016)
-            for col in range(cols):
-                s = (col + .23 + .47 * (row % 2)) / cols
-                if rng.random() < .29:
-                    points = [project(_quad(roof, a, b)) for a, b in
-                              ((s, t), (s+.27/cols, t), (s+.27/cols, (row+1)/rows), (s, (row+1)/rows))]
-                    patch.polygon(points, _tone(clay, distance, shade + rng.uniform(-16, 13)))
-    patch.line([project(lo), project(hi)], _tone(clay, distance, 16), .00029)
+                       _tone(roof_color, distance, shade - 11 * detail), .065 / (distance * _VERTICAL))
+        patch.line(points[:2], _tone(roof_color, distance, shade - 27), .10 / (distance * _VERTICAL))
+    if ridge_visible and not shed:
+        patch.line([project(lo), project(hi)], _tone(roof_color, distance, 6), .12 / (distance * _VERTICAL))
 
     if tank:
         tx, tz = x * .44, z * .46
@@ -460,6 +511,8 @@ def _tree(images, wind, rng, u, distance, grade, height, spread, sparse=False):
     leaf = ((47, 63, 51), (56, 71, 52), (63, 76, 54), (49, 67, 58))[rng.integers(4)]
     wood = (56, 51, 44)
     crown_flex = round(255 * (.55 + .45 * math.exp(-max(0, distance - 35) / 105)))
+    narrow = spread / height < .37
+    lobes = (4 if sparse else 6) if distance < 93 else (2 if sparse else 4)
 
     def limb(path, radii, strengths):
         # Fita afilada em espaço angular, com juntas contínuas nas dobras.
@@ -481,8 +534,8 @@ def _tree(images, wind, rng, u, distance, grade, height, spread, sparse=False):
 
     def foliage(tip, fullness):
         x, y, z = tip
-        rx = spread * fullness * rng.uniform(.16, .31)
-        ry = height * fullness * rng.uniform(.046, .108)
+        rx = spread * fullness * rng.uniform(.16, .26 if narrow else .35)
+        ry = height * fullness * rng.uniform(.053 if narrow else .032, .127 if narrow else .089)
         phase = rng.uniform(0, math.tau)
         tint = rng.uniform(-11, 8) + 13 * (y / height - .65)
 
@@ -499,7 +552,7 @@ def _tree(images, wind, rng, u, distance, grade, height, spread, sparse=False):
 
         # Núcleo sombreado e volumes menores sobrepostos, com vazios entre as pontas.
         lobe(x, y - .14 * ry, z, rx * .73, ry * .67, phase, tint - 8, 11)
-        for _ in range(5 if sparse else 7):
+        for _ in range(lobes):
             a = rng.uniform(0, math.tau)
             r = rng.uniform(.42, 1.19)
             cx, cy = x + rx * r * math.cos(a), y + ry * r * math.sin(a)
@@ -553,20 +606,44 @@ def _tree(images, wind, rng, u, distance, grade, height, spread, sparse=False):
     patch.paste(images, wind, u)
 
 
-def _consume_legacy_tree_rng(rng, sparse):
-    # Preserva a posição do RNG do casario, inclusive o cache da escolha inteira.
-    # A antiga árvore sorteava a inclinação, a paleta, os galhos e 52 valores por copa.
-    rng.random()
-    rng.integers(4)
-    crowns = 23
-    if sparse:
-        crowns = 16
-        for _ in range(7):
-            rng.random(8)
-            crowns -= rng.random() <= .48
-    else:
-        rng.random(70)
-    rng.random(52 * crowns)
+def _contact(images, u, distance, grade, width, strength):
+    # Sombra de contato macia antes do casario e das copas; não grava no alfa de vento.
+    size = len(images[0])
+    _, v = _project(u, distance, 0, grade, 0)
+    ru = width / (math.tau * distance)
+    _, far_v = _project(u, distance, 0, grade, width * .69)
+    rv = max(v - far_v, .85 / size)
+    x0, x1 = math.ceil((u - ru) * size - .5), math.floor((u + ru) * size - .5)
+    y0 = max(0, math.ceil((v - rv) * size - .5))
+    y1 = min(size - 1, math.floor((v + rv) * size - .5))
+    if x0 > x1 or y0 > y1:
+        return
+    xs, ys = np.arange(x0, x1 + 1), np.arange(y0, y1 + 1)
+    dx = ((xs + .5) / size - u) / ru
+    dy = ((ys + .5) / size - v) / rv
+    falloff = _smooth(1 - dx**2 - dy[:, None]**2)
+    region = np.ix_(ys, xs % size)
+    strength *= math.exp(-distance / 135)
+    for image, light in zip(images, (1, .86, .71)):
+        image[region] = np.rint(image[region] * (1 - light * strength * falloff[..., None]))
+
+
+def _scrub(images, wind, rng, u, distance, grade, width, height):
+    # Touceiras de bases desencontradas, com miolo escuro e pontas móveis.
+    fronds = []
+    leaf = ((58, 71, 50), (70, 78, 52), (46, 61, 48), (73, 73, 52))[rng.integers(4)]
+    for i in range(rng.integers(5, 10)):
+        x, z = width * rng.uniform(-.52, .52), width * rng.uniform(-.44, .44)
+        w, h = width * rng.uniform(.11, .28), height * rng.uniform(.38, 1.12)
+        tilt = w * rng.uniform(-1.2, 1.2)
+        outline = ((-w*.46, 0), (-w, h*.49), (tilt-w*.39, h*.87), (tilt, h),
+                   (tilt+w*.57, h*.78), (w, h*.41), (w*.48, 0))
+        points = [_project(u, distance, x + a, grade + b, z) for a, b in outline]
+        fronds.append((z, i, points, _tone(leaf, distance + z, rng.uniform(-17, 12))))
+    patch = _Patch(len(images[0]), [p for _, _, points, _ in fronds for p in points], moving=True)
+    for _, i, points, color in sorted(fronds, reverse=True):
+        patch.polygon(points, color, flex=144 + (19 * i) % 89)
+    patch.paste(images, wind, u)
 
 
 def _wall(images, wind, rng, u, distance, grade, length, height):
@@ -594,48 +671,69 @@ def _wall(images, wind, rng, u, distance, grade, length, height):
 
 
 def _settlements(images, wind, rng):
-    # No primeiro recorte o casario desce para a sela; no outro, a empena fica à frente.
+    # Pequenos núcleos em cotas diferentes, com vazios entre eles.
     houses = [
-        (.205, 106, -.20, 6.3, 3.5), (.234, 76, -.78, 5.6, 3.6, True),
-        (.251, 134, -1.8, 7.3, 3.2), (.260, 96, -1.4, 6.2, 3.1),
-        (.277, 66, -.88, 6.2, 3.9, True), (.303, 91, .24, 5.4, 3.1),
-        (.450, 84, -.72, 6.2, 3.4), (.470, 57, -.59, 5.8, 3.4, True),
-        (.489, 105, .70, 7.5, 4.4), (.500, 43, -.23, 6.8, 3.3, False, True),
-        (.522, 67, -.63, 6.4, 3.3, True), (.552, 97, -.54, 5.6, 3.3),
+        (.200, 130, .12, 5.4, 2.7, 'hip'),
+        (.230, 72, -.94, 7.4, 4.1, 'gable', True),
+        (.244, 61, -.91, 3.7, 1.95, 'shed'),
+        (.259, 105, -1.70, 6.1, 2.7, 'hip'),
+        (.284, 58, -.56, 5.1, 3.7, 'gable', True),
+        (.303, 116, .48, 8.0, 3.0, 'hip'),
+        (.447, 118, .78, 7.9, 2.8, 'hip'),
+        (.469, 66, -.99, 5.0, 2.4, 'shed', True),
+        (.487, 83, .27, 4.8, 4.0, 'gable'),
+        (.500, 43, -.23, 6.8, 3.3, 'gable', False, True),
+        (.516, 55, -.92, 4.2, 2.15, 'shed'),
+        (.545, 102, .14, 7.8, 3.7, 'hip', True),
     ]
     trees = [
-        (.217, 29, -.12, 4.9, 2.05, True), (.286, 56, -.68, 3.15, 1.6),
-        (.305, 34, -.3, 3.8, 1.65), (.195, 48, -.51, 3.5, 1.75),
-        (.542, 27, -.15, 5.5, 2.45, True), (.455, 45, -.43, 3.85, 1.3),
-        (.498, 64, -.52, 3.9, 1.55), (.565, 72, -.86, 4.8, 2.35),
-        (.250, 24, -.32, .88, 1.65), (.278, 20, -.28, 1.16, 1.7),
-        (.475, 22, -.24, 1.42, 1.65), (.515, 26, -.46, 1.32, 1.67),
+        (.217, 31, -.31, 4.5, 1.41, True), (.265, 71, -.77, 3.6, 2.34),
+        (.306, 38, -.3, 3.0, 2.01), (.196, 48, -.51, 3.5, 1.75),
+        (.540, 29, -.35, 4.65, 2.62, True), (.455, 45, -.43, 3.85, 1.3),
+        (.479, 62, -.52, 3.9, 1.55), (.555, 71, -.86, 4.8, 2.35),
         (.993, 42, -.40, 5.15, 3.45), (.008, 81, -.83, 3.6, 1.8),
     ]
-    walls = [(.262, 31, -.46, 4.6, 1.10), (.494, 26, -.31, 4.3, 1.25),
-             (.536, 36, -.42, 5.4, 1.11)]
+    walls = [(.257, 47, -.72, 5.5, .70), (.492, 34, -.35, 4.9, .79),
+             (.530, 50, -.77, 6.1, .91)]
+    scrub = [(.250, 24, -.32, 2.85, .81), (.278, 20, -.28, 2.4, 1.16),
+             (.475, 22, -.24, 2.3, .98), (.515, 26, -.46, 2.8, 1.45)]
+    for center, distance, grade, count in (
+            (.202, 43, -.51, 5), (.240, 55, -.82, 7), (.274, 69, -1.08, 5),
+            (.300, 33, -.68, 4), (.466, 57, -.87, 6), (.499, 40, -.24, 5),
+            (.517, 48, -.91, 7), (.545, 32, -.66, 5), (.995, 51, -.58, 7)):
+        for _ in range(count):
+            scrub.append((center + rng.normal(0, .009), distance + rng.uniform(-7.5, 6),
+                          grade + rng.uniform(-.30, .18), rng.uniform(.85, 3.75),
+                          rng.uniform(.48, 1.71)))
 
     for center, count in ((.035, 6), (.103, 5), (.384, 4), (.664, 7), (.780, 6), (.916, 4)):
         for i in range(count):
-            u = center + (i - (count - 1) / 2) * rng.uniform(.011, .017)
-            houses.append((u, rng.uniform(79, 156), rng.uniform(-1.7, 1.0),
-                           rng.uniform(4.7, 8.3), rng.uniform(2.9, 3.9), rng.random() < .12))
-    for i in range(105):
-        u = (i + rng.uniform(-.44, .44)) / 105
-        in_view = min(abs(_wrapped_delta(u, p)) for p in (.25, .50)) < .061
-        distance = rng.uniform(110, 220) if in_view else rng.uniform(29, 199)
-        trees.append((u, distance, rng.uniform(-1.4, .4), rng.uniform(2.6, 6.1),
-                      rng.uniform(1.1, 3.3), rng.random() < .22))
+            u = center + (i - (count - 1) / 2) * rng.uniform(.009, .020)
+            style = rng.choice(('gable', 'hip', 'shed'))
+            houses.append((u, rng.uniform(75, 165), rng.uniform(-1.9, 1.3),
+                           rng.uniform(3.8, 8.6), rng.uniform(2.05, 4.5), style, rng.random() < .12))
+    for _ in range(19):
+        center = rng.random()
+        for _ in range(rng.integers(3, 9)):
+            u = center + rng.normal(0, .018)
+            in_view = min(abs(_wrapped_delta(u, p)) for p in (.25, .50)) < .061
+            distance = rng.uniform(95, 218) if in_view else rng.uniform(28, 200)
+            trees.append((u, distance, rng.uniform(-1.4, .45), rng.uniform(2.4, 6.5),
+                          rng.uniform(1.0, 3.65), rng.random() < .25))
 
-    objects = [(data[1], draw, data, index) for draw, group in
-               ((_house, houses), (_tree, trees), (_wall, walls))
+    objects = [(data[1], draw, data, seed + index)
+               for draw, group, seed in ((_house, houses, 61482), (_tree, trees, 43627),
+                                         (_wall, walls, 73281), (_scrub, scrub, 28263))
                for index, data in enumerate(group)]
-    for _, draw, data, index in sorted(objects, key=lambda item: item[0], reverse=True):
-        if draw is _tree:
-            _consume_legacy_tree_rng(rng, data[-1])
-            draw(images, wind, np.random.default_rng(43627 + index), *data)
-        else:
-            draw(images, wind, rng, *data)
+    ordered = sorted(objects, key=lambda item: item[0], reverse=True)
+    for _, draw, data, _ in ordered:
+        u, distance, grade = data[:3]
+        if draw is _house or draw is _wall or draw is _scrub:
+            _contact(images, u, distance, grade, data[3] * .76, .29 if draw is _scrub else .43)
+        elif distance < 110:
+            _contact(images, u, distance, grade, data[4] * .69, .28)
+    for _, draw, data, seed in ordered:
+        draw(images, wind, np.random.default_rng(seed), *data)
 
 
 def valley(size: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -656,7 +754,7 @@ def valley(size: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     for top in range(0, size, _STRIP):
         v = ticks[top:top + _STRIP, None]
         strips = _sky(sky, ticks, v)
-        _land(strips, layers, land, field_edge, sunward, v, size)
+        _land(strips, layers, land, field_edge, sunward, ticks, v, size)
         for image, strip in zip(images, strips):
             np.clip(strip, 0, 255, out=strip)
             np.rint(strip, out=strip)

@@ -33,23 +33,43 @@ vec3 surfaceNormal(vec3 detail) {
 #include "penumbra.glsl"
 #include "rain.glsl"
 
+vec2 valleyUV(vec3 ray, vec3 eye) {
+    // O raio sai do olho; o azimute zero do bake olha para -Z.
+    float horizontal = length(ray.xz);
+    float slope = ray.y / max(horizontal,1e-4);
+    // Uma casca contínua aproxima o casario e o chão sem mover o céu.
+    // O vale não tem mapa de profundidade: entre copas e serras a distância é estimada.
+    float nearWeight = 1. - smoothstep(-.025,.065,slope);
+    float inverseRadius = mix(1./72.,1./23.,smoothstep(.002,.10,-slope)) * nearWeight;
+    vec3 origin = vec3(frame.probeCenter.x,1.54,frame.probeCenter.z);
+    vec3 point = ray + (horizontal * inverseRadius) * (eye - origin);
+    return vec2(.5 + atan(point.x,-point.z) / 6.2831853,
+                .5 - atan(point.y,length(point.xz)) / radians(105.));
+}
+
 vec3 outside(vec2 uv, float film) {
-    // O alfa é a influência do vento no panorama, não uma segunda camada de cor.
-    float mask = textureLod(colorMap,vec3(uv,0.),0.).a;
-    float phase = 3.1 * frame.air.x + 81. * uv.x + 33. * uv.y;
+    // Derivadas de U na menor distância circular, inclusive na emenda do atan.
+    vec2 dx = dFdx(uv), dy = dFdy(uv);
+    dx.x -= round(dx.x);
+    dy.x -= round(dy.x);
+    // O alfa segue a mesma projeção, mas não recebe o desfoque da película.
+    float mask = textureGrad(colorMap,vec3(uv,0.),dx,dy).a;
+    float phase = 3.1 * frame.air.x + (13. * 6.2831853) * uv.x + 33. * uv.y;
     float sway = frame.air.w + (.05 + .22 * frame.weather.x) * sin(phase);
     uv += mask * vec2(-.0038 * sway,.0024 * abs(sway));
-    float lod = 1.85 * film;
-    vec3 valley = vec3(0.);
-    if (frame.daylight.x > 0.)
-        valley += textureLod(colorMap,vec3(uv,0.),lod).rgb * (2.6 * frame.daylight.x);
+    float blur = exp2(1.85 * film);
+    dx *= blur;
+    dy *= blur;
+    vec3 day = vec3(0.);
+    if (frame.daylight.x > 0. || frame.daylight.w > 0.)
+        day = textureGrad(colorMap,vec3(uv,0.),dx,dy).rgb;
+    vec3 valley = day * (2.6 * frame.daylight.x);
     if (frame.daylight.y > 0.)
-        valley += textureLod(colorMap,vec3(uv,2.),lod).rgb * (1.5 * frame.daylight.y);
+        valley += textureGrad(colorMap,vec3(uv,2.),dx,dy).rgb * (1.5 * frame.daylight.y);
     if (frame.daylight.z > 0.)
-        valley += textureLod(colorMap,vec3(uv,3.),lod).rgb * (.72 * frame.daylight.z);
+        valley += textureGrad(colorMap,vec3(uv,3.),dx,dy).rgb * (.72 * frame.daylight.z);
     valley *= mix(vec3(1.),vec3(.32,.44,.57),frame.weather.x);
-    if (frame.daylight.w > 0.)
-        valley += textureLod(colorMap,vec3(uv,0.),lod).rgb * vec3(2.4,3.9,6.) * frame.daylight.w;
+    valley += day * vec3(2.4,3.9,6.) * frame.daylight.w;
     return valley;
 }
 
@@ -97,9 +117,8 @@ void main() {
     }
     vec3 N = surfaceNormal(2. * detail.xyz - 1.);
     if (tex.z < .5) {
-        // O panorama acompanha o raio de visão. Só o relevo da água fica preso ao vidro.
-        vec2 panorama = vec2(.5 + atan(-V.x,V.z) / 6.2831853,
-                             .5 + asin(clamp(V.y,-1.,1.)) / radians(105.));
+        // Só o relevo da água fica preso ao vidro, tanto na câmera quanto na probe.
+        vec2 panorama = valleyUV(-V,eye);
         panorama += .023 * (detail.xy - .5) + .013 * water.xy;
         panorama.y = clamp(panorama.y,.01,.99);
         float film = clamp(wet * detail.a + .14 * frame.weather.x - .48 * water.z,0.,1.);

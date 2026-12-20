@@ -1,4 +1,6 @@
 #include "renderer.hpp"
+#include "audio.hpp"
+#include "exploration.hpp"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <imgui.h>
@@ -9,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -115,14 +118,10 @@ struct Camera {
         view.lightning = flashes && sky == 2 ? glm::smoothstep(.64f,1.f,view.rain) * discharge(view.time) : 0;
     }
 
-    void event(SDL_Window* window, const SDL_Event& event, const View& initial, const Options& opts, bool& panel) {
+    void event(SDL_Window* window, const SDL_Event& event, bool& panel, bool focused) {
         if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
             switch (event.key.scancode) {
             case SDL_SCANCODE_F1: panel = !panel; break;
-            case SDL_SCANCODE_R:
-                SDL_SetWindowRelativeMouseMode(window, false);
-                *this = Camera(initial, opts);
-                break;
             case SDL_SCANCODE_F: view.flashlight = !view.flashlight; break;
             case SDL_SCANCODE_L: view.lamp = !view.lamp; break;
             case SDL_SCANCODE_T: period = (period + 1) % 3; break;
@@ -137,22 +136,20 @@ struct Camera {
             SDL_SetWindowRelativeMouseMode(window, false);
             looking = false;
         }
-        if (looking && event.type == SDL_EVENT_MOUSE_MOTION) {
+        if (looking && !focused && event.type == SDL_EVENT_MOUSE_MOTION) {
             const float yaw = std::atan2(view.forward.x, -view.forward.z) + .002f * event.motion.xrel;
             const float pitch = std::clamp(std::asin(view.forward.y) - .002f * event.motion.yrel, -1.55f, 1.55f);
             view.forward = {std::sin(yaw) * std::cos(pitch), std::sin(pitch), -std::cos(yaw) * std::cos(pitch)};
         }
     }
-    void move(float dt) {
-        auto keys = SDL_GetKeyboardState(nullptr);
-        auto right = glm::normalize(glm::cross(view.forward, glm::vec3(0,1,0)));
-        auto velocity = view.forward * float(keys[SDL_SCANCODE_W] - keys[SDL_SCANCODE_S])
-                      + right * float(keys[SDL_SCANCODE_D] - keys[SDL_SCANCODE_A]);
-        velocity.y += keys[SDL_SCANCODE_E] - keys[SDL_SCANCODE_Q];
-        if (glm::dot(velocity, velocity) > 0.f)
-            view.eye += glm::normalize(velocity) * std::min(dt, .05f) * (keys[SDL_SCANCODE_LSHIFT] ? 4.f : 1.45f);
-    }
 };
+
+Movement movement() {
+    const auto keys = SDL_GetKeyboardState(nullptr);
+    return {{float(keys[SDL_SCANCODE_D] - keys[SDL_SCANCODE_A]),
+             float(keys[SDL_SCANCODE_W] - keys[SDL_SCANCODE_S])},
+            keys[SDL_SCANCODE_LSHIFT], keys[SDL_SCANCODE_LCTRL], keys[SDL_SCANCODE_G]};
+}
 
 double residentMiB() {
     // VmRSS do processo, não a capacidade de memória do sistema.
@@ -228,13 +225,10 @@ struct FrameLimit {
 void panel(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor& stats) {
     const auto& m = renderer.metrics;
     auto& view = camera.view;
-    ImGui_ImplVulkan_NewFrame();
-    ImGui_ImplSDL3_NewFrame();
-    ImGui::NewFrame();
+    ImGui::SetNextWindowSizeConstraints({0,0}, {FLT_MAX, ImGui::GetIO().DisplaySize.y - 36.f});
     ImGui::SetNextWindowPos({18, 18}, ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowBgAlpha(.91f);
-    ImGui::SetNextWindowSizeConstraints({0,0}, {FLT_MAX, ImGui::GetIO().DisplaySize.y - 36.f});
-    ImGui::Begin("VIGÍLIA  /  ENGINE 0.5", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse);
+    ImGui::Begin("VIGÍLIA  /  ENGINE 0.6", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse);
     ImGui::TextColored({.94f,.75f,.48f,1}, "CASA DOS VENN    /    Sala");
     ImGui::Text("%s", m.adapter.c_str());
     ImGui::Text("%u x %u    %u triângulos", m.width, m.height, m.triangles);
@@ -286,11 +280,42 @@ void panel(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor&
     ImGui::SameLine(195);
     ImGui::Checkbox("TAA", &view.temporal);
     ImGui::Separator();
-    ImGui::TextDisabled("WASD mover   Q/E altura   Shift rápido");
-    ImGui::TextDisabled("Botão direito + mouse para olhar");
+    ImGui::TextDisabled("WASD andar   Shift correr   Ctrl agachar");
+    ImGui::TextDisabled("Mouse direito olhar   E usar   G mover");
     ImGui::TextDisabled("R restaurar   F1 painel   Esc sair");
     ImGui::End();
+}
+
+bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor& stats,
+               bool show, const Exploration* player) {
+    const char* action = player ? player->action() : nullptr;
+    if (!show && !action) return false;
+    ImGui_ImplVulkan_NewFrame();
+    ImGui_ImplSDL3_NewFrame();
+    ImGui::NewFrame();
+    if (show) panel(renderer,limit,camera,stats);
+    if (action) {
+        auto size = ImGui::GetIO().DisplaySize;
+        if (!player->inspecting()) {
+            auto* draw = ImGui::GetBackgroundDrawList();
+            ImVec2 center(size.x*.5f,size.y*.5f);
+            draw->AddCircleFilled(center,3.5f,IM_COL32(8,16,23,200));
+            draw->AddCircleFilled(center,2.f,IM_COL32(243,189,121,255));
+        }
+        ImGui::SetNextWindowPos({size.x*.5f,size.y*.92f}, ImGuiCond_Always, {.5f,1.f});
+        ImGui::SetNextWindowBgAlpha(.93f);
+        ImGui::Begin("##ação",nullptr,ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                     ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoFocusOnAppearing);
+        if (auto note = player->observation()) {
+            ImGui::PushTextWrapPos(std::min(480.f,size.x*.7f));
+            ImGui::TextUnformatted(note);
+            ImGui::PopTextWrapPos();
+        }
+        ImGui::TextColored({.95f,.74f,.47f,1},"%s",action);
+        ImGui::End();
+    }
     ImGui::Render();
+    return true;
 }
 
 struct Benchmark {
@@ -338,6 +363,12 @@ void run(SDL_Window* window, const Options& opts) {
     std::printf("%s | %u triângulos | %s | %s | início Vulkan + cena %.0f ms\n", m.adapter.c_str(), m.triangles,
                 periods[opts.period], skies[opts.sky], (SDL_GetTicksNS() - load)*1e-6);
     bool show = opts.panel && !opts.benchmark;
+    std::optional<Exploration> player;
+    std::optional<Audio> audio;
+    if (!opts.benchmark && !opts.capture) {
+        player.emplace(renderer.room(),camera.view);
+        audio.emplace();
+    }
     Benchmark benchmark;
     Monitor monitor;
     FrameLimit limit;
@@ -356,20 +387,41 @@ void run(SDL_Window* window, const Options& opts) {
                 if (opts.capture || opts.benchmark) throw std::runtime_error("Execução interrompida");
                 return;
             }
-            if (!opts.benchmark && !opts.capture) camera.event(window, event, renderer.initial, opts, show);
+            if (!player) continue;
+            if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
+                if (event.key.scancode == SDL_SCANCODE_R) {
+                    SDL_SetWindowRelativeMouseMode(window,false);
+                    camera = Camera(renderer.initial,opts);
+                    player.emplace(renderer.room(),camera.view);
+                    audio->reset();
+                }
+                if (event.key.scancode == SDL_SCANCODE_E) player->interact();
+            }
+            if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) audio->reset();
+            camera.event(window,event,show,player->focused());
         }
-        if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) {
+        auto flags = SDL_GetWindowFlags(window);
+        if (flags & SDL_WINDOW_MINIMIZED) {
+            if (audio) audio->update(camera.view.eye,camera.view.forward,0,false,true);
             SDL_WaitEventTimeout(nullptr, 100);
             previous = SDL_GetTicksNS();
             dtMs = 0;
             continue;
         }
-        if (!opts.benchmark && !opts.capture && (!show || !ImGui::GetIO().WantCaptureKeyboard))
-            camera.move(float(dtMs * .001));
-        if (show) panel(renderer, limit, camera, monitor);
-        camera.advance(opts.capture ? 0. : std::min(.1,dtMs * .001));
+        const double dt = opts.capture ? 0. : std::min(.1,dtMs * .001);
+        const bool lit = camera.view.lightning > 0;
+        camera.advance(dt);
+        if (player) {
+            bool muted = !(flags & SDL_WINDOW_INPUT_FOCUS);
+            bool control = !muted && (!show || !ImGui::GetIO().WantCaptureKeyboard);
+            player->advance(camera.view,control ? movement() : Movement{},float(dt),*audio);
+            const auto& v = camera.view;
+            audio->update(v.eye,v.forward,v.rain,!lit && v.lightning > 0,muted);
+        }
+        bool overlay = interface(renderer,limit,camera,monitor,show,
+                                 player && (opts.panel || show) ? &*player : nullptr);
         const char* capture = monitor.fps > 0 ? opts.capture : nullptr;
-        if (!renderer.draw(camera.view, show, capture)) {
+        if (!renderer.draw(camera.view, overlay, capture)) {
             dtMs = 0;
             continue;
         }
@@ -395,7 +447,7 @@ int main(int argc, char** argv) {
         const auto opts = venn::parse(argc, argv);
         if (!SDL_Init(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
         bool fixed = opts.capture || opts.benchmark;
-        window = SDL_CreateWindow("VIGÍLIA Engine 0.5 | Casa dos Venn", fixed ? 1920 : 1280, fixed ? 1080 : 720,
+        window = SDL_CreateWindow("VIGÍLIA Engine 0.6 | Casa dos Venn", fixed ? 1920 : 1280, fixed ? 1080 : 720,
                                   SDL_WINDOW_VULKAN | (fixed ? SDL_WINDOW_BORDERLESS : SDL_WINDOW_RESIZABLE));
         if (!window) throw std::runtime_error(SDL_GetError());
         IMGUI_CHECKVERSION();

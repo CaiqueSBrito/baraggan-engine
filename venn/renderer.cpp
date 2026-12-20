@@ -222,6 +222,8 @@ Uniforms Renderer::State::camera(const View& view, float dt) const {
         {.125f,5.f/18}, {-.125f,-5.f/18}, {.375f,1.f/18}, {-.4375f,7.f/18}};
     uint32_t phase = view.temporal ? serial % std::size(jitter) : 0;
     auto projection = glm::perspective(glm::radians(scene.header.fov), float(extent.width)/extent.height, .025f, 80.f);
+    projection[0][0] *= view.zoom;
+    projection[1][1] *= view.zoom;
     projection[1][1] *= -1;
     if (view.temporal) {
         projection[2][0] += 2.f * jitter[phase].x / extent.width;
@@ -232,18 +234,20 @@ Uniforms Renderer::State::camera(const View& view, float dt) const {
         view.flashlight == previous.flashlight && view.shadows == previous.shadows &&
         view.bulbOffset == previous.bulbOffset && view.indirect == previous.indirect && view.ao == previous.ao &&
         view.reflections == previous.reflections && view.atmosphere == previous.atmosphere &&
+        view.zoom == previous.zoom && view.motion == previous.motion &&
         glm::distance(view.eye, previous.eye) < .45f && glm::dot(view.forward,previous.forward) > .95f;
     // O histórico acumula no centro do pixel. Usar a mesma fase nas duas
     // projeções remove o deslocamento subpixel do movimento da câmera.
     bool still = reuse && view.eye == previous.eye && view.forward == previous.forward;
     auto previousVP = reuse && !still
         ? projection * glm::lookAt(previous.eye, previous.eye + previous.forward, up) : glm::mat4(1.f);
-    // Fonte à direita e abaixo dos olhos: a silhueta projetada não coincide com a do observador.
-    glm::vec3 beam = view.eye + .26f * glm::normalize(glm::cross(view.forward,up)) - .18f * up;
+    // Manter a mão dentro do raio de colisão, mesmo encostado à parede.
+    auto right = glm::normalize(glm::cross(view.forward,up));
+    glm::vec3 beam = view.eye + .16f * right - .18f * up;
     glm::mat4 flashVP(1.f);
     if (view.flashlight) {
         flashVP = glm::perspective(glm::radians(61.f), 1.f, .04f, 15.f) *
-                  glm::lookAt(beam, view.eye + 3.f * view.forward, up);
+                  glm::lookAt(beam, view.eye + (3.f/view.zoom) * view.forward, up);
     }
     float t = float(view.time);
     float wind = (.16f + .84f*view.rain) * (.55f*std::sin(1.61f*t) +
@@ -257,7 +261,8 @@ Uniforms Renderer::State::camera(const View& view, float dt) const {
         {t, projection[0][0], -projection[1][1], wind},
         {dt, view.autoExposure, !historyReady || !previous.autoExposure, view.temporal}, {roomCenter, 0.f},
         {view.daylight, view.lightning},
-        {view.rain, view.wetness, float(view.time != previous.time), std::abs(view.lightning - previous.lightning)}};
+        {view.rain, view.wetness, float(view.time != previous.time), std::abs(view.lightning - previous.lightning)},
+        view.motion, scene.sunScale};
 }
 
 void Renderer::State::encode(Frame& frame, const Target& target, const View& view, bool panel, Buffer* capture) {
@@ -275,6 +280,10 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
     // A direção da fonte acompanha o período a cada quadro. Para o movimento
     // pequeno do linho, limitar o custo dos mapas, em especial das seis faces.
     auto stale = [&](double time, double hz) { return view.time < time || view.time - time >= 1. / hz; };
+    if (view.motion != previous.motion) {
+        scene.sunTime = scene.lampTime = probeTime = -1;
+        for (auto& f : frames) f.beamTime = -1;
+    }
     auto weights = view.daylight;
     auto direction = glm::normalize(weights.x*scene.header.sun[0] + weights.y*scene.header.sun[1] +
                                     weights.z*scene.header.sun[2]);
@@ -410,6 +419,7 @@ Renderer::Renderer(SDL_Window* window, bool validation, bool capture)
     : state(std::make_unique<State>(window, validation, capture)) {
     auto& data = state->scene.header;
     initial = {data.eye, glm::normalize(data.target - data.eye)};
+    initial.motion.fill({1,0,0,0});
     metrics.adapter = state->gpu.properties.deviceName.data();
     metrics.triangles = data.indices / 3;
     metrics.width = state->extent.width;
@@ -417,6 +427,8 @@ Renderer::Renderer(SDL_Window* window, bool validation, bool capture)
     refreshMemory();
 }
 Renderer::~Renderer() = default;
+
+const Room& Renderer::room() const { return state->scene.room; }
 
 bool Renderer::vsync() const { return state->mode == vk::PresentModeKHR::eFifo; }
 

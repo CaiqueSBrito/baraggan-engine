@@ -13,6 +13,7 @@ from PIL import Image
 
 import architecture
 import drapery
+import upholstery
 from valley import valley
 from engraving import engraving
 from grain import grain
@@ -22,7 +23,7 @@ SCENE_DIR = Path(__file__).resolve().parent
 ASSET_DIR = SCENE_DIR.parents[1] / 'game' / 'Furniture' / 'LivingRoom'
 LAYER_SIZE = 1024
 MAX_LAYERS = 32
-HEADER = struct.Struct('<4s5I19f')
+HEADER = struct.Struct('<4s5I19fI')
 COMPONENT_TYPES = {5120: 'i1', 5121: 'u1', 5122: '<i2', 5123: '<u2', 5125: '<u4', 5126: '<f4'}
 ELEMENT_WIDTHS = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3, 'VEC4': 4}
 # Células de tecido dos atlas conferidas em tools/venn, na ordem de linhas glTF.
@@ -214,7 +215,7 @@ class Glb:
         uv_sets = {texture.get('texCoord', 0) for texture in (albedo, orm, normal, occlusion)
                    if texture is not None}
         if len(uv_sets) > 1:
-            raise ValueError(f'{self.filename}: VIG3 exige o mesmo conjunto UV em todo o material {index}')
+            raise ValueError(f'{self.filename}: VIG5 exige o mesmo conjunto UV em todo o material {index}')
 
         layer = empty_layer()
         layer.uv_set = next(iter(uv_sets), 0)
@@ -238,7 +239,8 @@ class Glb:
         else:
             vectors = self.data_image(normal).astype(np.float32) * (2 / 255) - 1
             vectors[..., :2] *= normal.get('scale', 1.0)
-            apply_textile_detail(self.filename, material.get('name'), vectors, layer.base[..., 3])
+            if self.filename not in ('sofa.glb', 'armchair.glb'):
+                apply_textile_detail(self.filename, material.get('name'), vectors, layer.base[..., 3])
             layer.normal[..., :3] = unorm8(unit_vectors(vectors, (0, 0, 1)) * 0.5 + 0.5)
 
         if occlusion is not None:
@@ -246,6 +248,8 @@ class Glb:
             red = orm_rgb[..., 0] if same_image else self.data_image(occlusion)[..., 0]
             strength = occlusion.get('strength', 1.0)
             layer.occlusion = 1 - strength * (1 - red.astype(np.float32) / 255)
+        if self.filename in ('sofa.glb', 'armchair.glb'):
+            upholstery.finish(self.filename, layer.base, layer.normal, TEXTILE_REGIONS[Path(self.filename).stem])
         return layer
 
     def primitives(self, instance):
@@ -521,7 +525,7 @@ def glazing(panes):
         yield make_mesh(positions, normal, uv * (1.6, 1) + i * .37, 0, 1., (0, 1, 2, 2, 3, 0))
 
 
-def illuminate(library, mesh, panes, lighting, lamp, layers):
+def illuminate(library, mesh, static_indices, panes, lighting, lamp, layers):
     # Refletância linear difusa de cada vértice para o transporte entre superfícies.
     reflectance = np.empty((len(mesh.vertices), 3), dtype='<f4')
     linear = srgb_to_linear(np.arange(256, dtype=np.float32) / 255)
@@ -541,10 +545,24 @@ def illuminate(library, mesh, panes, lighting, lamp, layers):
     daylight.argtypes = (floats, ctypes.c_uint32, indices, ctypes.c_uint32, floats, ctypes.c_uint32,
                          floats, floats, floats)
     daylight.restype = ctypes.c_int
-    result = daylight(mesh.vertices, len(mesh.vertices), mesh.indices, mesh.indices.size // 3, panes, len(panes),
+    # Móveis e folhas recebem luz, mas não deixam sombras permanentes no piso.
+    result = daylight(mesh.vertices, len(mesh.vertices), mesh.indices, static_indices // 3, panes, len(panes),
                       lighting, np.asarray(lamp, dtype='<f4'), reflectance)
     if result:
         raise ValueError(f'falha na preparação de luz com Embree: {result}')
+
+
+def footprint(parts, yaw):
+    axis = np.array([math.cos(yaw), -math.sin(yaw)])
+    basis = np.array([axis, [-axis[1], axis[0]]])
+    low, high = np.full(3, np.inf), np.full(3, -np.inf)
+    for part in parts:
+        p = part.vertices[:, :3]
+        plan = p[:, (0, 2)] @ basis.T
+        low = np.minimum(low, (*plan.min(axis=0), p[:, 1].min()))
+        high = np.maximum(high, (*plan.max(axis=0), p[:, 1].max()))
+    center = (low[:2] + high[:2]) * .5 @ basis
+    return (*center, *((high[:2] - low[:2]) * .5), *axis, low[2], high[2])
 
 
 def bake(scene, library, output):
@@ -561,6 +579,10 @@ def bake(scene, library, output):
     layers.extend(Layer(*pair) for pair in grain(LAYER_SIZE))
     layer_by_key = {'linen': 1}
     meshes = []
+    # Mesma ordem que Room em exploration.hpp: duas portas, mesa, poltrona.
+    moving = [[], [], [], []]
+    bodies = list(architecture.leaves()) + [None] * 4
+    clues = np.empty((3, 3), dtype='<f4')
 
     def layer_index(key, create):
         if key not in layer_by_key:
@@ -575,8 +597,17 @@ def bake(scene, library, output):
         material = box['material']
         spec = materials[material]
         index = layer_index(material, lambda: procedural_layer(spec))
-        meshes.append(box_mesh(box, index, spec.get('pattern')))
-    meshes.extend(architecture.meshes(make_mesh, layer_by_key))
+        part = box_mesh(box, index, spec.get('pattern'))
+        if 'motion' in box:
+            moving[box['motion'] - 1].append(part)
+        else:
+            meshes.append(part)
+        if box.get('solid'):
+            x, y, z = box['center']
+            w, h, d = box['size']
+            bodies.append((x, z, w/2, d/2, 1, 0, y-h/2, y+h/2))
+    for group, knob in zip(moving, architecture.meshes(make_mesh, layer_by_key)):
+        group.append(knob)
     meshes.extend(drapery.meshes(make_mesh, layer_by_key))
     files = {}
     for spec in scene['assets']:
@@ -595,15 +626,43 @@ def bake(scene, library, output):
             if part.indices.size:
                 parts.append(part)
         if parts:
-            meshes.extend(parts)
+            bounds = footprint(parts, half_yaw * 2)
+            if name in ('coffee.glb', 'armchair.glb'):
+                slot = 2 if name == 'coffee.glb' else 3
+                moving[slot].extend(parts)
+                bodies[slot] = bounds
+            else:
+                meshes.extend(parts)
+                if name == 'kilim.glb':
+                    bodies[4] = bounds
+                elif name == 'radiogram.glb':
+                    bodies[5] = bounds
+                elif bounds[6] < 2.04:
+                    bodies.append(bounds)
+            # Pontos em coordenadas glTF dos objetos de coffee.py e radiogram.py.
+            if name == 'coffee.glb':
+                clues[0] = instance[:3] @ (-.186, .505, -.032, 1)
+                clues[1] = instance[:3] @ (.267, .55, -.062, 1)
+            elif name == 'radiogram.glb':
+                clues[2] = instance[:3] @ (-.266, .896, 0, 1)
     del files
 
     panes = np.asarray(list(architecture.panes(-.035)), dtype='<f4')
+    static_indices = sum(part.indices.size for part in meshes)
+    start = sum(len(part.vertices) for part in meshes)
+    for group in moving:
+        meshes.extend(group)
     solid = join_meshes(meshes)
     del meshes
     lighting = scene['lighting']
     directions = np.asarray(lighting['directional_toward_source'], dtype='<f4').reshape(3, 3)
-    illuminate(library, solid, panes, directions, scene['warm_light'], layers)
+    illuminate(library, solid, static_indices, panes, directions, scene['warm_light'], layers)
+    motion = solid.vertices.view(np.uint8)[:, 55]
+    for slot, group in enumerate(moving, 1):
+        end = start + sum(len(part.vertices) for part in group)
+        motion[start:end] = slot
+        start = end
+    del moving
     # Famílias de microdetalhe: 4 madeira, 5 cal, 6 tecido. Os atlas mistos
     # recebem tecido apenas nas células reservadas à tapeçaria.
     family = np.zeros(len(layers), dtype=np.uint8)
@@ -639,9 +698,11 @@ def bake(scene, library, output):
     vertex_count = len(solid.vertices) + len(windows.vertices)
     index_count = solid.indices.size + windows.indices.size
     with output.open('wb') as out:
-        out.write(HEADER.pack(b'VIG4', vertex_count, index_count, solid.indices.size, len(layers), LAYER_SIZE,
+        out.write(HEADER.pack(b'VIG5', vertex_count, index_count, solid.indices.size, len(layers), LAYER_SIZE,
                               *scene['camera'], *scene['target'], *scene['warm_light'],
-                              *directions.flat, lighting['vertical_fov_degrees']))
+                              *directions.flat, lighting['vertical_fov_degrees'], len(bodies)))
+        out.write(clues)
+        out.write(np.asarray(bodies, dtype='<f4'))
         for mesh in (solid, windows):
             out.write(memoryview(mesh.vertices).cast('B'))
         for mesh in (solid, windows):
@@ -653,7 +714,7 @@ def bake(scene, library, output):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Grava o recorte offline da sala em formato VIG3.')
+    parser = argparse.ArgumentParser(description='Grava o recorte offline da sala em formato VIG5.')
     parser.add_argument('library', type=Path, metavar='DAYLIGHT')
     parser.add_argument('output', type=Path, metavar='OUTPUT')
     args = parser.parse_args()

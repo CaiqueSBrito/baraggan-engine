@@ -86,6 +86,8 @@ def _masonry(out, wall, u0, u1, bottom, head):
 
     def span(a, b, low, high):
         wall.box(out, a, b, low, high, -_WALL_DEPTH, 0, wall.plaster)
+        if low == 0:
+            out[-1]['solid'] = True
 
     if bottom:
         # O peitoril ocupa o rasgo do topo, sem faces coplanares com o reboco.
@@ -180,6 +182,7 @@ def _door(out, door):
     jamb = 0.021
     for a, b in ((u0, u0 + jamb), (u1 - jamb, u1)):
         wall.box(out, a, b, 0, _DOOR_HEAD, -0.098, 0.019, 'frame_recess')
+        out[-1]['solid'] = True
     wall.box(out, u0 + jamb, u1 - jamb, _DOOR_HEAD - jamb, _DOOR_HEAD,
              -0.098, 0.019, 'frame_recess')
 
@@ -195,6 +198,8 @@ def _door(out, door):
     wall.box(out, u0 + jamb + 0.014, u1 - jamb - 0.014, _DOOR_HEAD - jamb - 0.014,
              _DOOR_HEAD - jamb, -0.069, -0.048, 'frame_walnut')
     wall.box(out, u0, u1, 0.001, 0.008, -0.10, 0.028, 'skirting')
+    _landing(out, door)
+    start = len(out)
 
     low, high = 0.015, _DOOR_HEAD - jamb - 0.004
     left, right = u0 + jamb + 0.004, u1 - jamb - 0.004
@@ -219,6 +224,43 @@ def _door(out, door):
              _HANDLE_HEIGHT + 0.041, -0.011, -0.003, 'brass')
     wall.box(out, handle - 0.003, handle + 0.003, _HANDLE_HEIGHT - 0.055,
              _HANDLE_HEIGHT - 0.043, -0.004, -0.002, 'frame_recess')
+    for box in out[start:]:
+        box['motion'] = _DOORS.index(door) + 1
+
+
+def _landing(out, door):
+    # Patamar fechado do outro lado da soleira. A residência além dele
+    # não faz parte deste recorte da sala.
+    wall = door.wall
+    left, right = door.u0 - .28, door.u1 + .28
+    back, front = -1.82, -_WALL_DEPTH
+    wall.box(out, left, right, -.10, 0, back, front, 'parquet')
+    wall.box(out, left, right, _HEIGHT, _HEIGHT + .10, back, front, 'limewash')
+    for a, b in ((left - .1, left), (right, right + .1)):
+        wall.box(out, a, b, 0, _HEIGHT, back, front, 'sage')
+        out[-1]['solid'] = True
+        edge = left if b == left else right - .022
+        wall.box(out, edge, edge + .022, 0, .14, back, front, 'skirting')
+    wall.box(out, left, right, 0, _HEIGHT, back - .1, back, 'limewash')
+    out[-1]['solid'] = True
+    # Armário embutido, com duas folhas almofadadas e puxadores de latão.
+    mid = (left + right) * .5
+    wall.box(out, left + .08, right - .08, 0, 2.29, back, back + .09, 'frame_recess')
+    out[-1]['solid'] = True
+    for a, b, knob in ((left + .12, mid - .005, mid - .061), (mid + .005, right - .12, mid + .061)):
+        wall.box(out, a, b, .11, 2.23, back + .09, back + .12, 'frame_walnut')
+        for low, high in ((.20, .82), (.93, 2.14)):
+            wall.box(out, a + .07, b - .07, low, high, back + .12, back + .14, 'wainscot_petrol')
+        wall.box(out, knob - .011, knob + .011, .97, 1.12, back + .12, back + .16, 'brass')
+
+
+def leaves():
+    """Centro, meias dimensões, eixo da dobradiça à fechadura, base e topo."""
+    for door in _DOORS:
+        wall = door.wall
+        x, _, z = wall.point((door.u0 + door.u1) * .5, 0, -.029)
+        yield (x, z, (door.u1 - door.u0) * .5 - .025, .023, wall.ux * door.latch_side,
+               wall.uz * door.latch_side, .015, _DOOR_HEAD - .025)
 
 
 def _electrical(out, wall, u, v, depth, switch):

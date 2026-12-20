@@ -22,7 +22,7 @@ layout(location = 5) out vec3 indirect;
 layout(location = 6) flat out float grainLayer;
 void main() {
     vec3 bent = normal;
-    world = drape(position,material.x,bent);
+    world = deform(position,material.x,night.a,bent);
     n = bent;
     tex = vec3(uv, material.x);
     diffuse = vec3(material.yz,dusk.a);

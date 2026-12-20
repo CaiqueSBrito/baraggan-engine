@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Venn VERSION 0.5 LANGUAGES CXX)
+project(Venn VERSION 0.6 LANGUAGES CXX)
 
 find_package(SDL3 3.4 CONFIG REQUIRED)
 find_package(Vulkan 1.3 REQUIRED COMPONENTS glslangValidator)
@@ -30,7 +30,8 @@ target_compile_features(daylight PRIVATE cxx_std_23)
 target_include_directories(daylight SYSTEM PRIVATE ${GLM_INCLUDE_DIR} ${EMBREE_INCLUDE_DIR})
 target_link_libraries(daylight PRIVATE ${EMBREE_LIBRARY} OpenMP::OpenMP_CXX)
 set(inputs "${scene}/bake.py" "${scene}/engraving.py" "${scene}/scene.json"
-           "${scene}/architecture.py" "${scene}/drapery.py" "${scene}/valley.py" "${scene}/grain.py")
+           "${scene}/architecture.py" "${scene}/drapery.py" "${scene}/valley.py" "${scene}/grain.py"
+           "${scene}/upholstery.py")
 foreach(model IN ITEMS sofa kilim armchair coffee lamp library regulator sideboard radiogram sewing pendant)
     list(APPEND inputs "${CMAKE_CURRENT_SOURCE_DIR}/../game/Furniture/LivingRoom/${model}.glb")
 endforeach()
@@ -57,7 +58,7 @@ foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert sc
                 ${defines} -o ${shader}.spv "${CMAKE_CURRENT_SOURCE_DIR}/venn/${source}"
         DEPENDS venn/${source} venn/light.glsl scene/daylight.glsl ${extra} VERBATIM)
 endforeach()
-add_executable(vigilia-engine venn/main.cpp venn/renderer.cpp sala.vig ${shaders})
+add_executable(vigilia-engine venn/main.cpp venn/exploration.cpp venn/audio.cpp venn/renderer.cpp sala.vig ${shaders})
 target_compile_features(vigilia-engine PRIVATE cxx_std_23)
 target_compile_definitions(vigilia-engine PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE VULKAN_HPP_NO_STRUCT_CONSTRUCTORS)
 target_compile_options(vigilia-engine PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wno-missing-field-initializers>)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gpu.hpp"
+#include "exploration.hpp"
 #include "../scene/vertex.hpp"
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -18,15 +19,18 @@ struct Header {
     glm::vec3 eye, target, lamp;
     std::array<glm::vec3,3> sun;
     float fov;
+    uint32_t bodies;
 };
 // Disposição std140 de light.glsl; cada quadro em voo possui sua cópia.
 struct Uniforms {
     glm::mat4 viewProjection, inverseVP, previousVP, sunVP, flashVP;
     glm::vec4 eyeExposure, lamp, sun, beam;
     glm::vec4 effects, screen, projection, air, meter, probeCenter, daylight, weather;
+    std::array<glm::vec4,Room::Rug> motion;
+    glm::vec4 sunScale;
 };
 static_assert(std::endian::native == std::endian::little);
-static_assert(sizeof(Header) == 100 && sizeof(Uniforms) == 512);
+static_assert(sizeof(Header) == 104 && sizeof(Uniforms) == 592);
 enum class Pass { Shadows, Surfaces, Probe, Lighting, Dust, Meter, Resolve };
 constexpr auto hdrFormat = Format::eB10G11R11UfloatPack32;
 constexpr auto materialFormat = Format::eR8G8B8A8Unorm;
@@ -84,12 +88,14 @@ inline void uploadTexture(vk::CommandBuffer cmd, const Image& image, vk::Buffer 
 
 struct Scene {
     Header header{};
+    Room room;
     Buffer geometry;
     Buffer exposure;
     Image albedo, normals, shadow, lampShadow, probe, probeDepth;
     std::array<vk::UniqueImageView, 6> lampFaces, probeFaces;
     glm::mat4 sunVP{}, lampProjection;
     glm::vec3 sunDirection{};
+    glm::vec4 sunScale{};
     double sunTime = -1, lampTime = -1;
     float cachedBulb = 0;
     vk::UniqueSampler surfaceSampler, depthSampler, pointSampler, linearSampler, probeSampler;
@@ -121,8 +127,27 @@ struct Scene {
         sunTime = time;
         if (direction != sunDirection) {
             sunDirection = direction;
-            sunVP = glm::ortho(-4.25f,4.25f,-3.f,3.f,0.f,16.f) *
-                    glm::lookAt(roomCenter + direction*8.f, roomCenter, glm::vec3(0,1,0));
+            const auto view = glm::lookAt(roomCenter + direction*8.f, roomCenter, glm::vec3(0,1,0));
+            // Projetar a planta, inclusive os patamares. O peitoril colide só
+            // até a janela, mas o mapa precisa cobrir a parede até o teto.
+            const glm::mat2 floorToLight{glm::vec2(view[0]), glm::vec2(view[2])};
+            glm::vec2 low(0), high(0);
+            for (size_t i = Room::FirstFixed; i < room.bodies.size(); ++i) {
+                const auto& box = room.bodies[i];
+                auto center = floorToLight * (box.center - glm::vec2(roomCenter.x,roomCenter.z));
+                auto along = floorToLight * box.axis;
+                auto across = floorToLight * glm::vec2(-box.axis.y,box.axis.x);
+                auto half = glm::abs(along)*box.half.x + glm::abs(across)*box.half.y;
+                low = glm::min(low, center-half);
+                high = glm::max(high, center+half);
+            }
+            // Espessura de piso/teto, cantos externos e raio do filtro de penumbra.
+            auto margin = glm::abs(glm::vec2(view[1]))*roomCenter.y + .20f;
+            low -= margin;
+            high += margin;
+            constexpr float depth = 16.f;
+            sunVP = glm::ortho(low.x,high.x,low.y,high.y,0.f,depth) * view;
+            sunScale = {1.f/(high-low), depth, 0.f};
         }
         transition(cmd, shadow.handle, shadow.range, Layout::eUndefined, Layout::eDepthStencilAttachmentOptimal,
                    Stage::eFragmentShader, Access::eShaderSampledRead, depthStages, Access::eDepthStencilAttachmentWrite);
@@ -184,7 +209,8 @@ inline void Scene::load(const GPU& gpu, Format output) {
     auto bytes = file.tellg();
     file.seekg(0);
     if (!file.read(reinterpret_cast<char*>(&header), sizeof(header)) ||
-        std::string_view(header.magic, 4) != "VIG4" || !header.vertices || !header.indices || header.indices % 3 ||
+        std::string_view(header.magic, 4) != "VIG5" || !header.vertices || !header.indices || header.indices % 3 ||
+        header.bodies <= Room::FirstFixed || header.bodies > 1024 ||
         !header.opaqueIndices || header.opaqueIndices > header.indices || header.opaqueIndices % 3 ||
         header.layers < 7 || header.layers > 32 || !std::has_single_bit(header.side) || header.side > 2048 ||
         !(header.fov > 0 && header.fov < 180))
@@ -192,7 +218,12 @@ inline void Scene::load(const GPU& gpu, Format output) {
     const size_t mesh = header.vertices * sizeof(Vertex) + header.indices * sizeof(uint32_t);
     const size_t pixels = size_t(header.side) * header.side * header.layers * 4;
     const size_t total = mesh + 2 * pixels;
-    if (bytes != std::streamoff(sizeof(header) + total)) throw std::runtime_error("Tamanho inválido de sala.vig");
+    const size_t collision = sizeof(room.clues) + header.bodies * sizeof(Body);
+    if (bytes != std::streamoff(sizeof(header) + collision + total)) throw std::runtime_error("Tamanho inválido de sala.vig");
+    room.bodies.resize(header.bodies);
+    if (!file.read(reinterpret_cast<char*>(room.clues.data()), sizeof(room.clues)) ||
+        !file.read(reinterpret_cast<char*>(room.bodies.data()), header.bodies * sizeof(Body)))
+        throw std::runtime_error("Falha lendo colisores da sala");
 
     Buffer staging;
     staging.create(gpu, total, vk::BufferUsageFlagBits::eTransferSrc,

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <glm/glm.hpp>
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -8,6 +9,7 @@
 struct SDL_Window;
 
 namespace venn {
+struct Room;
 struct View {
     glm::vec3 eye, forward;
     float exposure = 1.0f;
@@ -18,6 +20,9 @@ struct View {
     double time = 0;
     float rain = 0, wetness = 0, lightning = 0;
     bool autoExposure = true;
+    float zoom = 1;
+    // Cosseno, seno, translação XZ por objeto, na ordem do bake.
+    std::array<glm::vec4,4> motion{};
 };
 
 struct Metrics {
@@ -35,6 +40,7 @@ public:
     ~Renderer();
     View initial;
     Metrics metrics;
+    const Room& room() const;
     bool vsync() const;
     void setVSync(bool enabled);
     const char* unlockedMode() const; // Nulo se a superfície exigir FIFO.
