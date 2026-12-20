@@ -1,11 +1,14 @@
 cmake_minimum_required(VERSION 3.24)
-project(Venn VERSION 0.2 LANGUAGES CXX)
+project(Venn VERSION 0.3 LANGUAGES CXX)
 
 find_package(SDL3 3.4 CONFIG REQUIRED)
 find_package(Vulkan 1.3 REQUIRED COMPONENTS glslangValidator)
 find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
 find_path(GLM_INCLUDE_DIR glm/glm.hpp REQUIRED)
 find_path(VMA_INCLUDE_DIR vk_mem_alloc.h REQUIRED)
+find_path(EMBREE_INCLUDE_DIR embree4/rtcore.h REQUIRED)
+find_library(EMBREE_LIBRARY embree4 REQUIRED)
+find_package(OpenMP REQUIRED COMPONENTS CXX)
 
 include(FetchContent)
 FetchContent_Declare(imgui
@@ -22,18 +25,23 @@ target_include_directories(venn_support SYSTEM PUBLIC ${imgui_SOURCE_DIR} ${VMA_
 target_link_libraries(venn_support PUBLIC Vulkan::Vulkan SDL3::SDL3)
 
 set(scene "${CMAKE_CURRENT_SOURCE_DIR}/scene")
-set(inputs "${scene}/bake.py" "${scene}/engraving.py" "${scene}/scene.json")
-foreach(model IN ITEMS sofa kilim armchair coffee lamp library regulator)
+add_library(daylight SHARED scene/daylight.cpp)
+target_compile_features(daylight PRIVATE cxx_std_23)
+target_include_directories(daylight SYSTEM PRIVATE ${GLM_INCLUDE_DIR} ${EMBREE_INCLUDE_DIR})
+target_link_libraries(daylight PRIVATE ${EMBREE_LIBRARY} OpenMP::OpenMP_CXX)
+set(inputs "${scene}/bake.py" "${scene}/engraving.py" "${scene}/scene.json"
+           "${scene}/architecture.py" "${scene}/drapery.py" "${scene}/valley.py")
+foreach(model IN ITEMS sofa kilim armchair coffee lamp library regulator sideboard radiogram sewing pendant)
     list(APPEND inputs "${CMAKE_CURRENT_SOURCE_DIR}/../game/Furniture/LivingRoom/${model}.glb")
 endforeach()
 add_custom_command(OUTPUT sala.vig
-    COMMAND Python3::Interpreter "${scene}/bake.py" "${CMAKE_CURRENT_BINARY_DIR}/sala.vig"
-    DEPENDS ${inputs} VERBATIM)
-foreach(shader IN ITEMS room.vert room.frag shadow.vert screen.vert lighting.frag resolve.frag)
+    COMMAND Python3::Interpreter "${scene}/bake.py" $<TARGET_FILE:daylight> "${CMAKE_CURRENT_BINARY_DIR}/sala.vig"
+    DEPENDS daylight ${inputs} VERBATIM)
+foreach(shader IN ITEMS room.vert room.frag shadow.vert screen.vert lighting.frag dust.vert dust.frag resolve.frag)
     list(APPEND shaders "${shader}.spv")
     add_custom_command(OUTPUT ${shader}.spv
         COMMAND Vulkan::glslangValidator -V --target-env vulkan1.3 -o ${shader}.spv "${CMAKE_CURRENT_SOURCE_DIR}/venn/${shader}"
-        DEPENDS venn/${shader} venn/light.glsl VERBATIM)
+        DEPENDS venn/${shader} venn/light.glsl scene/daylight.glsl VERBATIM)
 endforeach()
 add_executable(vigilia-engine venn/main.cpp venn/renderer.cpp sala.vig ${shaders})
 target_compile_features(vigilia-engine PRIVATE cxx_std_23)

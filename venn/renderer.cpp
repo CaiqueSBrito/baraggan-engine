@@ -234,7 +234,8 @@ Uniforms Renderer::State::camera(const View& view) const {
         {scene.header.sun, float(view.shadows)}, {beam, float(view.flashlight)},
         {view.indirect, view.ao, view.reflections, view.atmosphere},
         {extent.width, extent.height, phase, still ? 2.f : float(reuse)},
-        {-projection[2][2], projection[3][2], -scene.lampProjection[2][2], scene.lampProjection[3][2]}};
+        {-projection[2][2], projection[3][2], -scene.lampProjection[2][2], scene.lampProjection[3][2]},
+        {readback ? 0.f : float(SDL_GetTicksNS() * 1e-9), projection[0][0], -projection[1][1], 0.f}};
 }
 
 void Renderer::State::encode(Frame& frame, const Target& target, const View& view, bool panel, Buffer* capture) {
@@ -294,6 +295,10 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
     cmd.beginRendering(info);
     cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *scene.lighting);
     cmd.draw(3,1,0,0);
+    if (view.atmosphere) {
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *scene.dust);
+        cmd.draw(6,3072,0,0);
+    }
     cmd.endRendering();
     readable(cmd, frame.lit);
     cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, 3);

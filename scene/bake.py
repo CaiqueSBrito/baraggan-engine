@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import ctypes
 import io
 import json
 import math
@@ -10,14 +11,17 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+import architecture
+import drapery
+from valley import valley
 from engraving import engraving
 
 
 SCENE_DIR = Path(__file__).resolve().parent
 ASSET_DIR = SCENE_DIR.parents[1] / 'game' / 'Furniture' / 'LivingRoom'
 LAYER_SIZE = 1024
-MAX_LAYERS = 24
-HEADER = struct.Struct('<4s4I13f')
+MAX_LAYERS = 32
+HEADER = struct.Struct('<4s5I13f')
 COMPONENT_TYPES = {5120: 'i1', 5121: 'u1', 5122: '<i2', 5123: '<u2', 5125: '<u4', 5126: '<f4'}
 ELEMENT_WIDTHS = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3, 'VEC4': 4}
 # Células de tecido dos atlas conferidas em tools/venn, na ordem de linhas glTF.
@@ -209,7 +213,7 @@ class Glb:
         uv_sets = {texture.get('texCoord', 0) for texture in (albedo, orm, normal, occlusion)
                    if texture is not None}
         if len(uv_sets) > 1:
-            raise ValueError(f'{self.filename}: VIG1 exige o mesmo conjunto UV em todo o material {index}')
+            raise ValueError(f'{self.filename}: VIG2 exige o mesmo conjunto UV em todo o material {index}')
 
         layer = empty_layer()
         layer.uv_set = next(iter(uv_sets), 0)
@@ -302,12 +306,13 @@ def sample_occlusion(image, uv):
 
 
 def make_mesh(positions, normals, uv, layer, ao, faces):
-    vertices = np.empty((len(positions), 10), dtype='<f4')
+    vertices = np.empty((len(positions), 12), dtype='<f4')
     vertices[:, :3] = positions
     vertices[:, 3:6] = normals
     vertices[:, 6:8] = uv
     vertices[:, 8] = layer
     vertices[:, 9] = ao
+    vertices[:, 10:] = 0
     return Mesh(vertices, np.require(faces, dtype='<u4', requirements=('C', 'W')).ravel())
 
 
@@ -452,8 +457,9 @@ def box_mesh(spec, layer, pattern):
               (2, 1, 0, -1, 1, -1), (2, -1, 0, 1, 1, -1))
     sides = []
     for axis, side, u_axis, u_sign, v_axis, v_sign in frames:
-        # A malha regular permite que o AO varie também no meio do piso e das paredes.
-        nu, nv = (max(1, math.ceil(size[a] / 0.16)) for a in (u_axis, v_axis))
+        # Amostras mais próximas nas faces largas que recebem luz e sombras de contato.
+        spacing = .052 if min(size[u_axis], size[v_axis]) > .24 else .14
+        nu, nv = (max(1, math.ceil(size[a] / spacing)) for a in (u_axis, v_axis))
         u, v = np.meshgrid(np.linspace(-0.5, 0.5, nu + 1), np.linspace(-0.5, 0.5, nv + 1))
         positions = np.empty((u.size, 3))
         positions[:, axis] = center[axis] + side * 0.5 * size[axis]
@@ -487,43 +493,62 @@ def join_meshes(meshes):
     return Mesh(vertices, indices)
 
 
-def contact_occlusion(meshes):
-    # Cinco raios curtos, contra AABBs das outras instâncias; sem auto-oclusão pelo proxy.
-    radius = 0.28
-    bounds = [(mesh.vertices[:, :3].min(axis=0), mesh.vertices[:, :3].max(axis=0)) for mesh in meshes]
-    for index, (mesh, (low, high)) in enumerate(zip(meshes, bounds)):
-        points = mesh.vertices[:, :3]
-        normals = mesh.vertices[:, 3:6]
-        origins = points + normals * 0.012
-        tangent = unit_vectors(np.cross(np.where(np.abs(normals[:, 1:2]) < 0.9, (0, 1, 0), (1, 0, 0)), normals))
-        bitangent = np.cross(normals, tangent)
-        diagonal = normals * 0.6
-        rays = np.stack((normals, diagonal + 0.8 * tangent, diagonal - 0.8 * tangent,
-                         diagonal + 0.8 * bitangent, diagonal - 0.8 * bitangent), axis=1)
-        coverage = np.zeros(rays.shape[:2], dtype=np.float32)
-        for other, (lo, hi) in enumerate(bounds):
-            if other == index or np.any(low > hi + radius) or np.any(high < lo - radius):
-                continue
-            near = np.flatnonzero(np.all((origins >= lo - radius) & (origins <= hi + radius), axis=1))
-            if not near.size:
-                continue
-            direction = rays[near]
-            moving = np.abs(direction) > 1e-8
-            a = lo - origins[near, None, :]
-            b = hi - origins[near, None, :]
-            t0 = np.divide(a, direction, out=np.full_like(direction, -np.inf), where=moving)
-            t1 = np.divide(b, direction, out=np.full_like(direction, np.inf), where=moving)
-            entry = np.maximum(np.minimum(t0, t1).max(axis=2), 0)
-            exit_ = np.maximum(t0, t1).min(axis=2)
-            outside = np.any(~moving & ((a > 0) | (b < 0)), axis=2)
-            hit = np.where((exit_ > entry) & ~outside, np.maximum(1 - entry / radius, 0), 0)
-            coverage[near] = np.maximum(coverage[near], hit)
-        mesh.vertices[:, 9] *= 1 - 0.38 * coverage.mean(axis=1)
+def glass():
+    # RGB da base armazena a vista exterior. A normal e o embaçamento
+    # têm UV próprios para que as gotas não acompanhem o olhar.
+    layer = empty_layer()
+    layer.base[..., :3] = valley(LAYER_SIZE)
+    layer.base[..., 3] = 255
+    rng = np.random.default_rng(537)
+    mist = periodic_field(rng, 13, 17) + .42 * periodic_field(rng, 75, 7)
+    streaks = smoothstep(.72, 1.8, periodic_field(rng, 232, 9) + .26 * mist)
+    beads = smoothstep(1.5, 2.65, periodic_field(rng, 340, 263))
+    drops = smoothstep(1.72, 2.65, periodic_field(rng, 163, 89) + .42 * streaks)
+    height = .0011 * drops + .00051 * beads + .00014 * streaks + .00013 * mist
+    slopes = height_slopes(height, 1 / LAYER_SIZE)
+    normal = unit_vectors(np.stack((*slopes, np.ones_like(height)), axis=-1))
+    layer.normal[..., :3] = unorm8(.5 + .5 * normal)
+    layer.normal[..., 3] = unorm8(.24 + .085 * mist + .19 * streaks - .18 * drops)
+    return layer
 
 
-def bake(scene, output):
-    layers = []
-    layer_by_key = {}
+def glazing(panes):
+    uv = np.array(((0, 1), (1, 1), (1, 0), (0, 0)), dtype=np.float32)
+    for i, (center, horizontal, vertical) in enumerate(panes):
+        positions = center + (2 * uv[:, :1] - 1) * horizontal + (1 - 2 * uv[:, 1:]) * vertical
+        normal = unit_vectors(np.cross(horizontal, vertical))
+        yield make_mesh(positions, normal, uv * (1.6, 1) + i * .37, 0, 1., (0, 1, 2, 2, 3, 0))
+
+
+def illuminate(library, mesh, panes, sun, layers):
+    # Refletância difusa em RGB linear. O integrador sobrescreve este temporário
+    # com a contribuição do céu e do sol antes de traçar a primeira rebatida.
+    reflectance = np.empty((len(mesh.vertices), 3), dtype='<f4')
+    linear = srgb_to_linear(np.arange(256, dtype=np.float32) / 255)
+    for i, layer in enumerate(layers):
+        selected = np.flatnonzero(mesh.vertices[:, 8] == i)
+        uv = mesh.vertices[selected, 6:8]
+        x, y = np.floor(uv * LAYER_SIZE).astype(np.int32).T % LAYER_SIZE
+        base = linear[layer.base[y, x, :3]]
+        metal = layer.normal[y, x, 3:4].astype(np.float32) / 255
+        reflectance[selected] = base * (1 - metal)
+
+    daylight = ctypes.CDLL(str(library.resolve())).daylight
+    floats = np.ctypeslib.ndpointer(dtype='<f4', flags='C_CONTIGUOUS')
+    indices = np.ctypeslib.ndpointer(dtype='<u4', flags='C_CONTIGUOUS')
+    daylight.argtypes = (floats, ctypes.c_uint32, indices, ctypes.c_uint32, floats, ctypes.c_uint32,
+                         floats, floats)
+    daylight.restype = ctypes.c_int
+    result = daylight(mesh.vertices, len(mesh.vertices), mesh.indices, mesh.indices.size // 3, panes, len(panes),
+                      np.asarray(sun, dtype='<f4').reshape(3), reflectance)
+    if result:
+        raise ValueError(f'falha na preparação de luz com Embree: {result}')
+
+
+def bake(scene, library, output):
+    # As duas primeiras camadas identificam vidro e linho translúcido no Vulkan e no bake.
+    layers = [glass(), Layer(*drapery.linen(LAYER_SIZE))]
+    layer_by_key = {'linen': 1}
     meshes = []
 
     def layer_index(key, create):
@@ -534,11 +559,14 @@ def bake(scene, output):
             layers.append(create())
         return layer_by_key[key]
 
-    for box in scene['boxes']:
+    materials = scene['materials'] | architecture.MATERIALS
+    for box in scene['boxes'] + architecture.boxes():
         material = box['material']
-        spec = scene['materials'][material]
-        index = layer_index(('box', material), lambda: procedural_layer(spec))
+        spec = materials[material]
+        index = layer_index(material, lambda: procedural_layer(spec))
         meshes.append(box_mesh(box, index, spec.get('pattern')))
+    meshes.extend(architecture.meshes(make_mesh, layer_by_key))
+    meshes.extend(drapery.meshes(make_mesh, layer_by_key))
     files = {}
     for spec in scene['assets']:
         name = spec['file']
@@ -556,24 +584,26 @@ def bake(scene, output):
             if part.indices.size:
                 parts.append(part)
         if parts:
-            meshes.append(join_meshes(parts))
+            meshes.extend(parts)
     del files
 
-    contact_occlusion(meshes)
-    vertex_count = sum(len(mesh.vertices) for mesh in meshes)
-    index_count = sum(mesh.indices.size for mesh in meshes)
+    panes = np.asarray(list(architecture.panes(-.035)), dtype='<f4')
+    solid = join_meshes(meshes)
+    del meshes
     lighting = scene['lighting']
+    illuminate(library, solid, panes, lighting['directional_toward_source'], layers)
+    windows = join_meshes(list(glazing(panes)))
+    windows.indices += len(solid.vertices)
+    vertex_count = len(solid.vertices) + len(windows.vertices)
+    index_count = solid.indices.size + windows.indices.size
     with output.open('wb') as out:
-        out.write(HEADER.pack(b'VIG1', vertex_count, index_count, len(layers), LAYER_SIZE,
+        out.write(HEADER.pack(b'VIG2', vertex_count, index_count, solid.indices.size, len(layers), LAYER_SIZE,
                               *scene['camera'], *scene['target'], *scene['warm_light'],
                               *lighting['directional_toward_source'], lighting['vertical_fov_degrees']))
-        for mesh in meshes:
+        for mesh in (solid, windows):
             out.write(memoryview(mesh.vertices).cast('B'))
-        offset = 0
-        for mesh in meshes:
-            mesh.indices += offset
+        for mesh in (solid, windows):
             out.write(memoryview(mesh.indices).cast('B'))
-            offset += len(mesh.vertices)
         for layer in layers:
             out.write(memoryview(layer.base).cast('B'))
         for layer in layers:
@@ -581,12 +611,13 @@ def bake(scene, output):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Grava o recorte offline da sala em formato VIG1.')
+    parser = argparse.ArgumentParser(description='Grava o recorte offline da sala em formato VIG2.')
+    parser.add_argument('library', type=Path, metavar='DAYLIGHT')
     parser.add_argument('output', type=Path, metavar='OUTPUT')
     args = parser.parse_args()
     try:
         scene = json.loads((SCENE_DIR / 'scene.json').read_text(encoding='utf-8'))
-        bake(scene, args.output)
+        bake(scene, args.library, args.output)
     except (OSError, ValueError, KeyError, struct.error, np.linalg.LinAlgError) as error:
         parser.exit(1, f'bake: {error}\n')
 

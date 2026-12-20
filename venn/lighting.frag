@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "light.glsl"
+layout(binding = 2) uniform sampler2DShadow sunMap;
 layout(binding = 4) uniform sampler2DShadow beamMap;
 layout(binding = 5) uniform sampler2D radiance;
 layout(binding = 6) uniform sampler2D surfaces;
@@ -103,6 +104,17 @@ vec3 atmosphere(vec3 p, vec3 V, float noise, vec3 light) {
     float distanceToEye = length(p-eye);
     float fog = 1. - exp(-.0075 * distanceToEye);
     vec3 mist = mix(light,vec3(.029,.054,.071),fog);
+    // O mapa ortográfico inclui caixilhos, cortinas e móveis. Interpolar em
+    // espaço de sombra evita reprojetar cada amostra ao longo do raio.
+    if (frame.sun.w > 0.) {
+        vec3 origin = sunCoord(eye);
+        vec3 stepUV = (sunCoord(p) - origin) / 16.;
+        float clear = 0.;
+        for (int i=0; i<16; ++i)
+            clear += texture(sunMap,origin + (float(i)+noise)*stepUV);
+        float phase = .014 + .038*pow(max(0.,dot(-V,frame.sun.xyz)),4.);
+        mist += sunlight * (phase * clear * distanceToEye / 16.);
+    }
     // Integral analítica da dispersão ao longo do raio, limitada pela primeira superfície.
     vec3 d = frame.lamp.xyz - eye;
     float along = dot(d,-V);
@@ -140,12 +152,12 @@ void main() {
     float seed = fract(52.982 * fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))) + frame.screen.z*.618034);
     vec4 gather = vec4(0.);
     if (frame.effects.x + frame.effects.y > 0.) gather = gatherLight(uv,p,n,linearDepth(z),seed);
-    if (frame.effects.x > 0.) light += base * (1. - pigment.a) * (diffuseRoom(p,n) + 3.2*gather.rgb);
+    if (frame.effects.x > 0.) light += base * (1. - pigment.a) * (diffuseRoom(p,n) + 1.7*gather.rgb);
     if (frame.effects.z > 0.) {
         vec2 jitter = vec2(seed,fract(seed*19.33)) * 2. - 1.;
         light += reflection(p,n,V,mix(vec3(.04),base,pigment.a),surface.a,jitter);
     }
-    if (frame.effects.y > 0.) light *= max(.28,1. - 2.35 * gather.a);
+    if (frame.effects.y > 0.) light *= max(.46,1. - 1.42 * gather.a);
     if (frame.effects.w > 0.) light = atmosphere(p,V,seed,light);
     lit = vec4(light,1.);
 }

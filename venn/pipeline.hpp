@@ -15,10 +15,13 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Forma
     };
     const bool surface = pass == Pass::Surfaces, shadow = pass == Pass::Shadows;
     const bool geometryPass = shadow || surface;
-    auto vs = shader(shadow ? "shadow.vert.spv" : surface ? "room.vert.spv" : "screen.vert.spv");
+    const bool dustPass = pass == Pass::Dust;
+    auto vs = shader(shadow ? "shadow.vert.spv" : surface ? "room.vert.spv" :
+                     dustPass ? "dust.vert.spv" : "screen.vert.spv");
     vk::UniqueShaderModule fs;
     if (!shadow) fs = shader(surface ? "room.frag.spv" :
-                             pass == Pass::Lighting ? "lighting.frag.spv" : "resolve.frag.spv");
+                             pass == Pass::Lighting ? "lighting.frag.spv" :
+                             dustPass ? "dust.frag.spv" : "resolve.frag.spv");
     vk::PipelineShaderStageCreateInfo shaders[] = {
         {.stage = vk::ShaderStageFlagBits::eVertex, .module = *vs, .pName = "main"},
         {.stage = vk::ShaderStageFlagBits::eFragment, .module = fs.get(), .pName = "main"}};
@@ -27,9 +30,10 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Forma
         {0, 0, Format::eR32G32B32Sfloat, offsetof(Vertex, position)},
         {1, 0, Format::eR32G32B32Sfloat, offsetof(Vertex, normal)},
         {2, 0, Format::eR32G32Sfloat, offsetof(Vertex, uv)},
-        {3, 0, Format::eR32G32Sfloat, offsetof(Vertex, material)}};
+        {3, 0, Format::eR32G32B32Sfloat, offsetof(Vertex, layer)},
+        {4, 0, Format::eR8G8B8A8Unorm, offsetof(Vertex, bounce)}};
     vk::PipelineVertexInputStateCreateInfo vertex{.vertexBindingDescriptionCount = geometryPass ? 1u : 0u,
-        .pVertexBindingDescriptions = &binding, .vertexAttributeDescriptionCount = surface ? 4u : shadow ? 1u : 0u,
+        .pVertexBindingDescriptions = &binding, .vertexAttributeDescriptionCount = surface ? uint32_t(std::size(attributes)) : shadow ? 1u : 0u,
         .pVertexAttributeDescriptions = attributes};
     vk::PipelineInputAssemblyStateCreateInfo assembly{.topology = vk::PrimitiveTopology::eTriangleList};
     vk::PipelineViewportStateCreateInfo window{.viewportCount = 1, .scissorCount = 1};
@@ -42,6 +46,11 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Forma
     using C = vk::ColorComponentFlagBits;
     vk::PipelineColorBlendAttachmentState rgba{.colorWriteMask = C::eR | C::eG | C::eB | C::eA};
     vk::PipelineColorBlendAttachmentState attachments[] = {rgba, rgba, rgba};
+    if (dustPass) {
+        attachments[0].blendEnable = true;
+        attachments[0].srcColorBlendFactor = vk::BlendFactor::eOne;
+        attachments[0].dstColorBlendFactor = vk::BlendFactor::eOne;
+    }
     Format formats[] = {hdrFormat, materialFormat, materialFormat};
     if (pass == Pass::Resolve) {
         formats[0] = output;

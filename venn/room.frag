@@ -9,8 +9,9 @@ layout(binding = 4) uniform sampler2DShadow beamMap;
 layout(location = 0) in vec3 world;
 layout(location = 1) in vec3 n;
 layout(location = 2) in vec3 tex;
-layout(location = 3) in float occlusion;
+layout(location = 3) in vec2 diffuse; // Oclusão e céu visível.
 layout(location = 4) in vec3 shadow;
+layout(location = 5) in vec3 indirect;
 layout(location = 0) out vec4 outColor;
 layout(location = 1) out vec4 normalRough;
 layout(location = 2) out vec4 baseMetal;
@@ -27,12 +28,17 @@ vec3 surfaceNormal(vec3 detail) {
 
 float visibility() {
     if (frame.sun.w == 0.) return 1.;
-    vec2 stepUV = 1. / vec2(textureSize(depthMap, 0));
+    // Disco no plano da luz. A fase temporal distribui a penumbra entre quadros.
+    float angle = 6.2831853 * fract(dot(gl_FragCoord.xy,vec2(.75488,.56984)) + frame.screen.z*.618034);
+    vec2 dir = vec2(cos(angle),sin(angle));
+    vec2 stepUV = 3.25 / vec2(textureSize(depthMap, 0));
     float sum = 0.;
-    for (int i=-1; i<=1; ++i)
-        for (int j=-1; j<=1; ++j)
-            sum += texture(depthMap, shadow + vec3(vec2(i,j) * stepUV, -.00035));
-    return sum / 9.;
+    for (int i=0; i<8; ++i) {
+        vec2 offset = dir * stepUV * sqrt((float(i)+.5)/8.);
+        sum += texture(depthMap, shadow + vec3(offset,-.0004));
+        dir = mat2(-.737369,.67549,-.67549,-.737369) * dir;
+    }
+    return sum / 8.;
 }
 
 float lampVisibility(vec3 d) {
@@ -82,13 +88,35 @@ vec3 shade(vec3 N, vec3 V, vec3 L, vec3 base, float rough, float metal) {
 }
 
 void main() {
-    vec4 albedo = texture(colorMap, tex);
+    vec3 V = normalize(frame.eyeExposure.xyz - world);
     vec4 detail = texture(normalMap, tex);
     vec3 N = surfaceNormal(2. * detail.xyz - 1.);
-    vec3 V = normalize(frame.eyeExposure.xyz - world);
+    if (tex.z < .5) {
+        // O panorama acompanha o raio de visão. Só o relevo da água fica preso ao vidro.
+        vec2 panorama = vec2(.5 + atan(-V.x,V.z) / 6.2831853,
+                             .5 + asin(clamp(V.y,-1.,1.)) / radians(105.));
+        panorama += .016 * (detail.xy - .5);
+        panorama.y = clamp(panorama.y,.01,.99);
+        float film = detail.a;
+        vec3 valley = textureLod(colorMap,vec3(panorama,0.),1.25*film).rgb;
+        vec3 glass = mix(valley,vec3(.37,.45,.52),.25*film);
+        outColor = vec4(2.6*glass,1.);
+        normalRough = vec4(.5 + .5*N,.09 + .42*film);
+        baseMetal = vec4(0.);
+        return;
+    }
+    vec4 albedo = texture(colorMap, tex);
     vec3 bias = .003 * normalize(n);
-    vec3 light = albedo.rgb * vec3(.034,.062,.089) * (.7 + .3 * N.y) * occlusion;
-    light += shade(N,V,frame.sun.xyz,albedo.rgb,albedo.a,detail.a) * vec3(.16,.29,.435) * visibility();
+    float contact = frame.effects.y > 0. ? diffuse.x : 1.;
+    vec3 ambient = vec3(.024,.038,.053) * (.74 + .26*N.y);
+    ambient += skylightColor * diffuse.y + frame.effects.x * indirect;
+    vec3 light = albedo.rgb * (1. - detail.a) * ambient * contact;
+    if (dot(N,frame.sun.xyz) > 0.)
+        light += shade(N,V,frame.sun.xyz,albedo.rgb,albedo.a,detail.a) * sunlight * visibility();
+    if (tex.z < 1.5) {
+        // O linho recebe também luz pelo avesso, com a trama ainda visível.
+        light += albedo.rgb * vec3(.84,.91,.98) * (.11 + 1.9*diffuse.y) * contact;
+    }
     if (frame.lamp.w > 0.) {
         vec3 delta = frame.lamp.xyz - world;
         float r2 = dot(delta,delta);

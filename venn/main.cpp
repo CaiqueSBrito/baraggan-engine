@@ -115,7 +115,7 @@ void panel(const Metrics& m, View& view, const Monitor& stats) {
     ImGui::SetNextWindowPos({18, 18}, ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowBgAlpha(.91f);
     ImGui::SetNextWindowSizeConstraints({0,0}, {FLT_MAX, ImGui::GetIO().DisplaySize.y - 36.f});
-    ImGui::Begin("VIGÍLIA  /  ENGINE 0.2", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse);
+    ImGui::Begin("VIGÍLIA  /  ENGINE 0.3", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse);
     ImGui::TextColored({.94f,.75f,.48f,1}, "CASA DOS VENN    /    Sala");
     ImGui::Text("%s", m.adapter.c_str());
     ImGui::Text("%u x %u    %u triângulos", m.width, m.height, m.triangles);
@@ -252,7 +252,7 @@ int main(int argc, char** argv) {
         const auto opts = venn::parse(argc, argv);
         if (!SDL_Init(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
         bool fixed = opts.capture || opts.benchmark;
-        window = SDL_CreateWindow("VIGÍLIA Engine 0.2 | Casa dos Venn", fixed ? 1920 : 1280, fixed ? 1080 : 720,
+        window = SDL_CreateWindow("VIGÍLIA Engine 0.3 | Casa dos Venn", fixed ? 1920 : 1280, fixed ? 1080 : 720,
                                   SDL_WINDOW_VULKAN | (fixed ? SDL_WINDOW_BORDERLESS : SDL_WINDOW_RESIZABLE));
         if (!window) throw std::runtime_error(SDL_GetError());
         IMGUI_CHECKVERSION();

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gpu.hpp"
+#include "../scene/vertex.hpp"
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <array>
@@ -13,23 +14,19 @@ namespace fs = std::filesystem;
 
 struct Header {
     char magic[4];
-    uint32_t vertices, indices, layers, side;
+    uint32_t vertices, indices, opaqueIndices, layers, side;
     glm::vec3 eye, target, lamp, sun;
     float fov;
-};
-struct Vertex {
-    glm::vec3 position, normal;
-    glm::vec2 uv, material;
 };
 // Disposição std140 de light.glsl; cada quadro em voo possui sua cópia.
 struct Uniforms {
     glm::mat4 viewProjection, inverseVP, previousVP, sunVP, flashVP;
     glm::vec4 eyeExposure, lamp, sun, beam;
-    glm::vec4 effects, screen, projection;
+    glm::vec4 effects, screen, projection, air;
 };
 static_assert(std::endian::native == std::endian::little);
-static_assert(sizeof(Header) == 72 && sizeof(Vertex) == 40 && sizeof(Uniforms) == 432);
-enum class Pass { Shadows, Surfaces, Lighting, Resolve };
+static_assert(sizeof(Header) == 76 && sizeof(Uniforms) == 448);
+enum class Pass { Shadows, Surfaces, Lighting, Dust, Resolve };
 constexpr auto hdrFormat = Format::eB10G11R11UfloatPack32;
 constexpr auto materialFormat = Format::eR8G8B8A8Unorm;
 constexpr auto historyFormat = Format::eR16G16B16A16Sfloat;
@@ -83,7 +80,7 @@ struct Scene {
     vk::UniqueDescriptorSetLayout sets;
     vk::UniqueDescriptorPool descriptors;
     vk::UniquePipelineLayout layout;
-    vk::UniquePipeline shadows, surfaces, lighting, resolve;
+    vk::UniquePipeline shadows, surfaces, lighting, dust, resolve;
     fs::path base;
 
     void bindGeometry(vk::CommandBuffer cmd) const {
@@ -100,7 +97,7 @@ struct Scene {
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *shadows);
         bindGeometry(cmd);
         cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
-        cmd.drawIndexed(header.indices, 1, 0, 0, 0);
+        cmd.drawIndexed(header.opaqueIndices, 1, 0, 0, 0);
         cmd.endRendering();
     }
 
@@ -129,8 +126,9 @@ inline void Scene::load(const GPU& gpu, Format output) {
     auto bytes = file.tellg();
     file.seekg(0);
     if (!file.read(reinterpret_cast<char*>(&header), sizeof(header)) ||
-        std::string_view(header.magic, 4) != "VIG1" || !header.vertices || !header.indices || header.indices % 3 ||
-        header.layers < 2 || header.layers > 24 || !std::has_single_bit(header.side) || header.side > 2048 ||
+        std::string_view(header.magic, 4) != "VIG2" || !header.vertices || !header.indices || header.indices % 3 ||
+        !header.opaqueIndices || header.opaqueIndices > header.indices || header.opaqueIndices % 3 ||
+        header.layers < 2 || header.layers > 32 || !std::has_single_bit(header.side) || header.side > 2048 ||
         !(header.fov > 0 && header.fov < 180))
         throw std::runtime_error("Cabeçalho de sala.vig ausente ou inválido");
     const size_t mesh = header.vertices * sizeof(Vertex) + header.indices * sizeof(uint32_t);
@@ -158,8 +156,9 @@ inline void Scene::load(const GPU& gpu, Format output) {
     // A cúpula de tecido (raio 37,4 cm) transmite luz; não é um oclusor opaco.
     lampProjection = glm::perspective(glm::radians(90.f), 1.f, .42f, 12.f);
     header.sun = glm::normalize(header.sun);
-    sunVP = glm::ortho(-5.f,5.f,-5.f,5.f,0.f,16.f) *
-            glm::lookAt(header.sun * 8.f, glm::vec3(0), glm::vec3(0,1,0));
+    const auto center = glm::vec3(0,1.42f,2.66f);
+    sunVP = glm::ortho(-4.25f,4.25f,-3.f,3.f,0.f,16.f) *
+            glm::lookAt(center + header.sun * 8.f, center, glm::vec3(0,1,0));
     surfaceSampler = gpu.device->createSamplerUnique({.magFilter = vk::Filter::eLinear, .minFilter = vk::Filter::eLinear,
         .mipmapMode = vk::SamplerMipmapMode::eLinear, .anisotropyEnable = gpu.anisotropy,
         .maxAnisotropy = std::min(8.f, gpu.properties.limits.maxSamplerAnisotropy), .maxLod = float(levels)});
@@ -186,6 +185,7 @@ inline void Scene::load(const GPU& gpu, Format output) {
     shadows = createPipeline(gpu, Pass::Shadows);
     surfaces = createPipeline(gpu, Pass::Surfaces);
     lighting = createPipeline(gpu, Pass::Lighting);
+    dust = createPipeline(gpu, Pass::Dust);
     resolve = createPipeline(gpu, Pass::Resolve, output);
 
     auto cmd = gpu.allocate();
