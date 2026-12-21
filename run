@@ -1,10 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 project=$(dirname -- "$(realpath -- "$0")")
-if [[ ${1:-} == scene ]]; then
-    shift
-    exec python3 "$project/scene/authoring.py" "$@"
-fi
 build="$project/build"
 sdk=${VIGILIA_SDK:-"$HOME/.local/share/vigilia-sdk"}
 if [[ -d $sdk/usr ]]; then
@@ -13,9 +9,17 @@ if [[ -d $sdk/usr ]]; then
     export LD_LIBRARY_PATH="$sdk/usr/lib/$(g++ -dumpmachine)${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     export VK_ADD_LAYER_PATH="$sdk/usr/share/vulkan/explicit_layer.d${VK_ADD_LAYER_PATH:+:$VK_ADD_LAYER_PATH}"
 fi
-if [[ ${1:-} == build || ! -x $build/vigilia-engine ]]; then
+if [[ ${1:-} == scene ]]; then
+    shift
+    exec python3 "$project/scene/authoring.py" "$@"
+fi
+if [[ ${1:-} == build || ! -x $build/vigilia-engine || ( ${1:-} == editor && ! -f $build/casa.edit.json ) ]]; then
     cmake -S "$project" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release
     cmake --build "$build" --parallel 4
     if [[ ${1:-} == build ]]; then exit 0; fi
+fi
+if [[ ${1:-} == editor ]]; then
+    shift
+    exec python3 "$project/scene/editor.py" "$@"
 fi
 exec "$build/vigilia-engine" "$@"

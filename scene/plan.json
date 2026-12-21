@@ -47,11 +47,11 @@
         {"id": "pendant", "file": "Furniture/LivingRoom/pendant.glb", "position": [4.65, 2.84, 4.76], "yaw": 0, "scale": 0.85, "solid": false}
       ],
       "boxes": [
-        {"center": [4.65, 0.735, 4.76], "size": [1.58, 0.03, 0.85], "material": "frame_walnut", "solid": true},
-        {"center": [4.232, 0.451, 4.208], "size": [0.36, 0.018, 0.33], "material": "frame_walnut", "solid": true},
-        {"center": [5.068, 0.451, 4.208], "size": [0.36, 0.018, 0.33], "material": "frame_walnut", "solid": true},
-        {"center": [4.232, 0.451, 5.489], "size": [0.36, 0.018, 0.33], "material": "frame_walnut", "solid": true},
-        {"center": [5.068, 0.451, 5.312], "size": [0.36, 0.018, 0.33], "material": "frame_walnut", "solid": true}
+        {"mount": "supper", "center": [0, 0.735, 0], "size": [1.58, 0.03, 0.85], "material": "frame_walnut", "solid": true},
+        {"mount": "supper", "center": [-0.418, 0.451, -0.552], "size": [0.36, 0.018, 0.33], "material": "frame_walnut", "solid": true},
+        {"mount": "supper", "center": [0.418, 0.451, -0.552], "size": [0.36, 0.018, 0.33], "material": "frame_walnut", "solid": true},
+        {"mount": "supper", "center": [-0.418, 0.451, 0.729], "size": [0.36, 0.018, 0.33], "material": "frame_walnut", "solid": true},
+        {"mount": "supper", "center": [0.418, 0.451, 0.552], "size": [0.36, 0.018, 0.33], "material": "frame_walnut", "solid": true}
       ],
       "north": {"door": 4.03, "width": 1.32, "panels": true},
       "east": {"window": 0.60}
@@ -155,8 +155,8 @@
         {"id": "sanitary", "file": "Furniture/Bathroom/sanitary.glb", "position": [4.38, 0, 2.81], "yaw": 180}
       ],
       "boxes": [
-        {"center": [4.659, 0.136, 1.48], "size": [0.045, 0.024, 1.38], "material": "frame_fillet", "solid": true},
-        {"center": [5.204, 0.136, 0.782], "size": [1.06, 0.024, 0.027], "material": "frame_fillet", "solid": true}
+        {"mount": "bathware", "center": [0, 0.136, 1.091], "size": [1.38, 0.024, 0.045], "material": "frame_fillet", "solid": true},
+        {"mount": "bathware", "center": [-0.698, 0.136, 0.546], "size": [0.027, 0.024, 1.06], "material": "frame_fillet", "solid": true}
       ],
       "north": {"window": 3.67}, "south": {"arch": 2.875}
     },
@@ -191,8 +191,8 @@
         {"id": "herbarium", "file": "Furniture/Bedroom/herbarium.glb", "position": [-2.43, 1.66, 10.11], "yaw": 90, "solid": false}
       ],
       "boxes": [
-        {"center": [2.07, 0.735, 11.57], "size": [0.55, 0.028, 1.43], "material": "frame_walnut", "solid": true},
-        {"center": [1.395, 0.425, 11.57], "size": [0.31, 0.024, 0.37], "material": "frame_walnut", "solid": true}
+        {"mount": "study", "center": [0, 0.735, 0], "size": [1.43, 0.028, 0.55], "material": "frame_walnut", "solid": true},
+        {"mount": "study", "center": [0, 0.425, 0.675], "size": [0.37, 0.024, 0.31], "material": "frame_walnut", "solid": true}
       ],
       "north": {"arch": 0.85, "width": 1.30}, "south": {"window": 0}
     },
@@ -208,11 +208,11 @@
     }
   },
   "lights": [
-    {"id": "jantar", "position": [4.65, 2.17, 4.76], "power": 2.2, "radius": 0.42},
-    {"id": "espelho-norte", "position": [2.03, 4.81, 0.464]},
-    {"id": "espelho-sul", "position": [2.03, 4.81, 1.596]},
-    {"id": "hall", "position": [-1.99, 4.35, 6.73]},
-    {"id": "lia", "position": [1.92, 4.123, 11.77]},
-    {"id": "casal", "position": [6.496, 4.015, 12.606]}
+    {"id": "jantar", "mount": "room/entrada/asset/pendant", "offset": [0, -0.788235294, 0], "power": 2.2, "radius": 0.42},
+    {"id": "espelho-norte", "mount": "room/banheiro/asset/vanity", "offset": [0.566, 1.81, 0.1]},
+    {"id": "espelho-sul", "mount": "room/banheiro/asset/vanity", "offset": [-0.566, 1.81, 0.1]},
+    {"id": "hall", "mount": "room/hall/asset/lamp", "offset": [0, 1.646341463, 0]},
+    {"id": "lia", "mount": "room/lia/asset/study", "offset": [0.2, 1.123, 0.15]},
+    {"id": "casal", "mount": "room/casal/asset/bedside", "offset": [-0.106, 1.015, -0.036]}
   ]
 }

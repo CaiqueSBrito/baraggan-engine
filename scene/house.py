@@ -1,8 +1,9 @@
 """Compila retângulos medidos pelos eixos das paredes, em metros."""
 from collections import defaultdict
 from dataclasses import dataclass, field
+import hashlib
 import json
-from math import isclose
+from math import cos, isclose, radians, sin
 from pathlib import Path
 import sys
 
@@ -16,8 +17,9 @@ from structure import Building, Invalid, bounds, intersects, key, number, vector
 class Plan:
     building: Building
     stairs: list
-    lights: list
+    lights: list = field(default_factory=list)
     zones: list = field(default_factory=list)
+    attachments: dict = field(default_factory=dict)
     boxes: list = field(default_factory=list)
     assets: list = field(default_factory=list)
     doors: list = field(default_factory=list)
@@ -162,12 +164,25 @@ def _partitions(plan, edges):
             _wall(plan, path, rooms, side, line, lo, hi, level, cfg)
 
 
+def _mounted(building, owner, mount, point):
+    asset = building.entities.get(mount)
+    if not asset or asset.kind != 'asset':
+        raise Invalid(owner, 'mount', f'modelo ausente: {mount}', 'Indique um modelo desta casa')
+    pose = asset.components
+    angle = radians(pose['yaw'])
+    a, b = cos(angle), -sin(angle)
+    scale = pose['scale']
+    x, y, z = pose['position']
+    u, v, w = point
+    return [x+scale*(a*u-b*w), y+scale*v, z+scale*(b*u+a*w)], a, b, scale
+
+
 def build(data, identifier='A', position=(0, 0, 0), lamp=None):
     building = Building(identifier, 'playable', position)
     if data.get('destructible', True) is not True:
         raise Invalid(identifier, 'destructible', 'planta jogável imune a dano', 'Remova a exceção da planta')
     base = building.add('foundation', 'foundation')
-    plan = Plan(building, vector(data['stairs'], identifier, 'stairs', 4), data.get('lights', []))
+    plan = Plan(building, vector(data['stairs'], identifier, 'stairs', 4))
     boxes = plan.boxes
     left, right, first, last = plan.stairs
     if right-left < .65 or last-first < 3:
@@ -225,16 +240,33 @@ def build(data, identifier='A', position=(0, 0, 0), lamp=None):
             building.add(asset_path, 'asset', [rid], resource=item['file'], position=spec['position'],
                          scale=scale, yaw=number(item.get('yaw', 0), aid, 'yaw'),
                          collider='footprint' if item.get('solid', True) else 'none', role=item.get('role'))
-        begin = len(boxes)
+        fixtures = []
         for item in room.get('boxes', []):
             x, height, z = vector(item['center'], rid, 'center')
             if min(vector(item['size'], rid, 'size')) <= 0 or 'motion' in item:
                 raise Invalid(rid, 'boxes', 'caixa de acabamento inválida', 'Use medidas positivas e geometria fixa')
             key(item.get('material'), rid, 'boxes.material')
-            boxes.append({**item, 'center': [x, y+height, z]})
-        if len(boxes) > begin:
-            fixtures = boxes[begin:]
-            collider = 'fixed' if any(b.get('solid') for b in fixtures) else 'none'
+            if 'mount' in item:
+                mount = f"{rid}/asset/{key(item['mount'], rid, 'mount')}"
+                center, a, b, scale = _mounted(building, rid, mount, item['center'])
+                w, h, d = (s*scale for s in item['size'])
+                cx, cy, cz = center
+                # O inspetor vê a envolvente; a validação e o pacote usam a caixa orientada.
+                shape = (cx, cz, w/2, d/2, a, b, cy-h/2, cy+h/2)
+                box_spec = dict(item, mount=mount, local=item, footprint=shape, center=center,
+                                size=[abs(a)*w+abs(b)*d, h, abs(b)*w+abs(a)*d])
+                plan.attachments.setdefault(mount, []).append(box_spec)
+                if item.get('solid'):
+                    asset = building.entities[mount]
+                    if asset.components['collider'] == 'footprint' or asset.components['role']:
+                        raise Invalid(mount, 'collider', 'dois colisores', 'Use solid: false no modelo sem papel interativo')
+                    asset.components['collider'] = 'compound'
+            else:
+                box_spec = dict(item, center=[x, y+height, z])
+                boxes.append(box_spec)
+            fixtures.append(box_spec)
+        if fixtures:
+            collider = 'fixed' if any(b.get('solid') and 'mount' not in b for b in fixtures) else 'none'
             building.add(path+'/fixtures', 'fixtures', [rid], boxes=fixtures, collider=collider)
         for ceiling in (False, True):
             begin = len(boxes)
@@ -304,20 +336,30 @@ def build(data, identifier='A', position=(0, 0, 0), lamp=None):
             kind = item['part'].split('/')[0]
             building.part(item['part'], kind, [], [item], [base], 'metal' if kind == 'gate' else 'concrete')
     building.add('grounds/fixtures', 'fixtures', boxes=[b for b in lot if 'part' not in b], collider='fixed')
-    lights = plan.lights
+    lights = data.get('lights', [])
     if lamp is not None:
-        lights = [*lights, dict(id='abajur', position=lamp, power=1.21, radius=.42)]
+        lights = [*lights, dict(lamp, id='abajur', power=1.21, radius=.42)]
     for light in lights:
         light_id = 'light/'+key(light.get('id'), identifier, 'lights.id')
         owner = f'{identifier}/{light_id}'
-        x, y, z = vector(light['position'], owner, 'position')
+        attachment = {}
+        if 'mount' in light:
+            mount = f"{identifier}/{light['mount']}"
+            offset = vector(light.get('offset'), owner, 'offset')
+            point, *_ = _mounted(building, owner, mount, offset)
+            attachment = dict(mount=mount, offset=offset)
+        else:
+            point = vector(light['position'], owner, 'position')
+        x, y, z = point
         power = number(light.get('power', .78), owner, 'power')
         radius = number(light.get('radius', .22), owner, 'radius')
         if power < 0 or radius <= 0:
             raise Invalid(owner, 'power' if power < 0 else 'radius', 'luz inválida', 'Use potência ≥ 0 e raio > 0')
         owners = [f"{identifier}/room/{rooms[name]['id']}" for name, a, b, c, d, h in plan.zones
                   if a <= x < c and b <= z < d and h <= y < h+3]
-        building.add(light_id, 'light', owners, position=light['position'], power=power, radius=radius)
+        building.add(light_id, 'light', owners, position=point, power=power, radius=radius, **attachment)
+        if light['id'] != 'abajur' or lamp is None:
+            plan.lights.append(building.entities[owner].components)
     building.validate()
     return plan
 
@@ -333,11 +375,51 @@ def read_json(path):
     return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique)
 
 
-def load(path, identifier='A', position=(0, 0, 0), scene=None):
+def layout(building):
+    """A prévia reaproveita a geometria preparada somente se a planta for compatível."""
+    items = {}
+    for e in building.entities.values():
+        if e.kind == 'building':
+            continue
+        fields = {k: v for k, v in e.components.items()
+                  if e.kind != 'asset' or k not in ('position', 'scale', 'yaw')}
+        if e.kind == 'light' and 'mount' in fields:
+            del fields['position']
+        items[e.id.split('/', 1)[1]] = (e.kind, fields, [b.get('local', b) for b in e.boxes])
+    # Identificadores de apoios e montagens usam o prefixo da instância.
+    def local(value):
+        if isinstance(value, str):
+            return value.removeprefix(building.id + '/')
+        if isinstance(value, dict):
+            return {k: local(v) for k, v in value.items()}
+        if isinstance(value, (tuple, list)):
+            return [local(v) for v in value]
+        return value
+    return hashlib.sha256(json.dumps(local(items), sort_keys=True).encode()).hexdigest()
+
+
+TRANSFORM = ('position', 'yaw', 'scale')
+
+
+def assets(data):
+    return {f"room/{room['id']}/asset/{item['id']}": item
+            for room in data['rooms'].values() for item in room.get('assets', ())}
+
+
+def load(path, identifier='A', position=(0, 0, 0), scene=None, *, data=None, overrides=None):
     if scene is None:
         scene = read_json(Path(__file__).with_name('scene.json'))
     try:
-        plan = build(read_json(path), identifier, position, scene['warm_light'])
+        if data is None:
+            data = read_json(path)
+        if overrides is not None:
+            items = assets(data)
+            for target, fields in overrides.items():
+                if target not in items or not isinstance(fields, dict) or fields.keys() - set(TRANSFORM):
+                    raise Invalid(f'{identifier}/{target}', 'overrides', 'substituição inválida',
+                                  'Use o caminho local de um modelo e campos de transformação')
+                items[target].update(fields)
+        plan = build(data, identifier, position, scene['warm_light'])
         plan.building.entities[identifier].components['resource'] = path.name
         return plan
     except Invalid:

@@ -1,4 +1,4 @@
-"""API de leitura do editor. O adaptador de terminal não conhece a geometria da planta."""
+"""API de autoria. O adaptador de terminal não conhece a geometria da planta."""
 import argparse
 from collections import Counter
 import json
@@ -6,7 +6,8 @@ from pathlib import Path
 import sys
 
 import district
-import house as plans
+import editing
+import house
 from structure import Invalid, RESISTANCE, STRUCTURAL
 
 
@@ -21,6 +22,12 @@ OPTIONS = {
     'resource': ('string', 'Caminho ou nome do recurso, material ou núcleo estrutural.'),
     'kind': ('enum', 'Tipo da entidade, por exemplo wall ou door.'),
     'json': ('bool', 'Emitir JSON para automação.'),
+    'position': ('vec3', 'Posição XYZ em metros, relativa à casa.'),
+    'yaw': ('number', 'Rotação em torno de Y, em graus.'),
+    'scale': ('number', 'Fator uniforme de escala.'),
+    'revision': ('string', 'Revisão da entidade consultada, para detectar alterações desde query.'),
+    'changes': ('path', 'Lista JSON de operações {id, after, revision opcional}; - para stdin.'),
+    'proposal': ('path', 'Saída de preview --json da mesma fonte; - para stdin.'),
 }
 COMMANDS = {
     'catalog': ('Listar comandos, componentes, tipos e limites.', (), 'catalog --json'),
@@ -28,6 +35,11 @@ COMMANDS = {
               'query --house A --room Cozinha --kind wall'),
     'validate': ('Validar identidades, vãos, dano e caminhos de sustentação.', SOURCES,
                  'validate --district engine/scene/district.json'),
+    'preview': ('Validar transformações sem gravar.', SOURCES+('entity', 'position', 'yaw', 'scale', 'revision', 'changes'),
+                'preview --entity A/room/sala/asset/coffee --yaw 15 --json'),
+    'apply': ('Salvar uma prévia inteira sob controle de revisão.', SOURCES+('proposal',), 'apply --proposal -'),
+    'undo': ('Desfazer a última alteração salva.', SOURCES, 'undo'),
+    'redo': ('Refazer a última alteração desfeita.', SOURCES, 'redo'),
 }
 KINDS = sorted(STRUCTURAL.keys() | {'building', 'foundation', 'room', 'asset', 'fixtures', 'switch', 'outlet',
                                     'passage', 'arch', 'light'})
@@ -38,11 +50,11 @@ COMPONENTS = {
     'rect': {'type': 'vec4', 'unit': 'm', 'axes': 'x0 z0 x1 z1 (stairs: x0 x1 z0 z1)'},
     'floor': {'type': 'int', 'min': 0, 'max': 1},
     'resource': {'type': 'path'},
-    'scale': {'type': 'number', 'exclusiveMin': 0},
-    'yaw': {'type': 'number', 'unit': 'deg'},
+    'scale': {'type': 'number', 'min': editing.MIN_SCALE, 'max': editing.MAX_SCALE},
+    'yaw': {'type': 'number', 'unit': 'deg', 'min': -editing.MAX_YAW, 'max': editing.MAX_YAW},
     'role': {'type': 'string|null'},
     'mesh': {'type': 'object', 'fields': {'bounds': 'XYZ[min,max] m', 'materials': 'string[]', 'boxes': 'int'}},
-    'collider': {'type': 'enum', 'values': sorted(set(STRUCTURAL.values()) | {'footprint', 'none'})},
+    'collider': {'type': 'enum', 'values': sorted(set(STRUCTURAL.values()) | {'footprint', 'compound', 'none'})},
     'supports': {'type': 'id[]', 'minItems': 1},
     'bearing': {'type': 'bool'},
     'exterior': {'type': 'bool'},
@@ -51,6 +63,7 @@ COMPONENTS = {
     'opening': {'type': 'object', 'fields': {'center': 'vec3 m', 'size': 'vec3 m'}},
     'parts': {'type': 'map', 'values': 'material'},
     'mount': {'type': 'id'},
+    'offset': {'type': 'vec3', 'unit': 'm', 'axes': 'XYZ'},
     'interaction': {'type': 'enum', 'values': ['swing']},
     'latch_side': {'type': 'int', 'values': [-1, 1]},
     'power': {'type': 'number', 'min': 0},
@@ -63,6 +76,7 @@ def _catalog():
                           for name, (text, args, example) in COMMANDS.items()},
                 options={name: dict(type=t, description=help_) for name, (t, help_) in OPTIONS.items()},
                 exclusive=[SOURCES], kinds=KINDS, components=COMPONENTS, structural=STRUCTURAL,
+                editable={'asset': list(house.TRANSFORM)},
                 resistance=dict(fields=['cavity', 'breach', 'failure'], unit='PD', profiles=RESISTANCE))
 
 
@@ -82,6 +96,9 @@ def _links(entity):
     yield from entity.components.get('supports', ())
     if 'mount' in entity.components:
         yield entity.components['mount']
+    for box in entity.boxes:
+        if 'mount' in box:
+            yield box['mount']
 
 
 def _uses(entity, resource):
@@ -92,7 +109,7 @@ def _uses(entity, resource):
             any(box['material'] == resource for box in entity.boxes))
 
 
-def _query(buildings, *, house=None, room=None, entity=None, resource=None, kind=None):
+def select(buildings, *, house=None, room=None, entity=None, resource=None, kind=None):
     selected, dependencies = [], []
     roots_only = not any((house, room, entity, resource, kind))
     for building in buildings.values():
@@ -113,6 +130,8 @@ def _query(buildings, *, house=None, room=None, entity=None, resource=None, kind
                 continue
             matches.add(item.id)
             selected.append(item.describe())
+            if item.kind == 'asset':
+                selected[-1]['revision'] = editing.revision(building, item)
         if not matches:
             continue
         # Dependentes diretos (inclusive os vãos) e cadeia de apoios. Não expandir os irmãos.
@@ -134,6 +153,26 @@ def _query(buildings, *, house=None, room=None, entity=None, resource=None, kind
     return dict(entities=selected, dependencies=dependencies)
 
 
+def _input(value):
+    if isinstance(value, (dict, list)):
+        return value
+    return json.load(sys.stdin) if value == '-' else house.read_json(Path(value))
+
+
+def _edits(options):
+    if 'changes' in options:
+        changes = _input(options['changes'])
+        if len(options) != 1 or not isinstance(changes, list):
+            raise Invalid('scene', 'changes', 'lote inválido', 'Use somente --changes com uma lista de operações')
+        return changes
+    if 'entity' not in options:
+        raise Invalid('scene', 'entity', 'alvo ausente', 'Indique --entity ou --changes')
+    edit = dict(id=options.pop('entity'), after=options)
+    if 'revision' in options:
+        edit['revision'] = options.pop('revision')
+    return [edit]
+
+
 def execute(command, **options):
     """Única entrada das operações de autoria; argumentos são os nomes publicados por catalog."""
     if command not in COMMANDS or options.keys() - set(COMMANDS[command][1]):
@@ -145,12 +184,16 @@ def execute(command, **options):
     plan = options.pop('plan', None)
     if source is not None and plan is not None:
         raise Invalid('scene', 'source', 'duas fontes de dados', 'Use plan ou district')
-    if source is None:
-        building = plans.load(Path(plan) if plan is not None else district.DEFAULT_PLAN).building
-        buildings = {building.id: building}
-    else:
-        buildings = district.load(source)
-    return result | (_summary(buildings) if command == 'validate' else _query(buildings, **options))
+    document = editing.Document(source if source is not None else plan or district.DEFAULT_PLAN, source is not None)
+    if command == 'query':
+        return result | select(document.buildings, **options)
+    if command == 'validate':
+        return result | _summary(document.buildings)
+    if command == 'preview':
+        return result | document.preview(_edits(options))
+    if command == 'apply' and 'proposal' not in options:
+        raise Invalid('scene', 'proposal', 'prévia ausente', 'Informe --proposal arquivo ou --proposal -')
+    return result | document.publish(command, _input(options['proposal']) if command == 'apply' else None)
 
 
 class Parser(argparse.ArgumentParser):
@@ -169,6 +212,10 @@ def _parser():
             kwargs = {'action': 'store_true'} if arg == 'json' else {'default': argparse.SUPPRESS}
             if arg == 'kind':
                 kwargs['choices'] = KINDS
+            elif arg == 'position':
+                kwargs.update(nargs=3, type=float, metavar=('X', 'Y', 'Z'))
+            elif arg in ('yaw', 'scale'):
+                kwargs['type'] = float
             target.add_argument('--'+arg, help=OPTIONS[arg][1], **kwargs)
     return parser
 
@@ -189,6 +236,14 @@ def _print(result):
             print('{id} · {classification} · {entities} {noun} · {rooms} ambientes · '
                   '{damage} peças destrutíveis · {supports} apoios'.format(noun=noun, **row))
         print('Estrutura válida.')
+    elif 'changes' in result:
+        print('Prévia, sem gravação.' if result['command'] == 'preview' else 'Gravado:', result['source'])
+        for row in result['changes']:
+            print(row['id'])
+            for field, value in row['after'].items():
+                if value != row['before'][field]:
+                    print(f"  {field}: {row['before'][field]} → {value}")
+        print('Regenerar:', ', '.join(result['regenerate']))
     else:
         for row in result['entities']:
             print(f"{row['id']} · {row['kind']}  {', '.join(row['rooms'])}")

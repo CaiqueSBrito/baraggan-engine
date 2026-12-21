@@ -10,6 +10,7 @@ struct SDL_Window;
 
 namespace venn {
 struct Room;
+struct EditMesh;
 struct View {
     glm::vec3 eye, forward;
     float exposure = 1.0f;
@@ -38,7 +39,7 @@ struct Metrics {
 
 class Renderer {
 public:
-    Renderer(SDL_Window* window, bool validation, bool capture);
+    Renderer(SDL_Window* window, bool validation, bool capture, EditMesh* edit = nullptr);
     ~Renderer();
     View initial;
     Metrics metrics;

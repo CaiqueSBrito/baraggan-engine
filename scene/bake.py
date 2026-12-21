@@ -639,8 +639,14 @@ def bake(scene, plan, library, output):
     for group, knob in zip(moving, architecture.meshes(make_mesh, layer_by_key, plan.doors)):
         group.append(knob)
     meshes.extend(drapery.meshes(make_mesh, layer_by_key, plan.curtains))
+    for boxes in plan.attachments.values():
+        for box in boxes:
+            material = box['material']
+            layer_index(material, lambda: procedural_layer(materials[material]))
+    lamp = plan.building.entities[plan.building.id+'/light/abajur'].components
     resident = len(layers)
     files = {}
+    records = {}
     for spec in plan.assets:
         role = spec.get('role')
         name = spec['file']
@@ -657,24 +663,41 @@ def bake(scene, plan, library, output):
             part = glb.mesh(primitive, world, index, layers[index])
             if part.indices.size:
                 if role in ('table', 'radiogram'):
-                    evidence.remap(glb.filename, part.vertices, spec['position'][1])
+                    evidence.remap(glb.filename, part.vertices, spec['position'][1], spec.get('scale', 1))
                 parts.append(part)
         if parts:
-            bounds = footprint(parts, half_yaw * 2)
-            if spec.get('solid', True) and role != 'rug':
-                plan.building.check_footprint(spec['id'], bounds)
-            if role in ('table', 'chair'):
-                slot = table if role == 'table' else table+1
-                moving[slot].extend(parts)
+            solids = spec.get('solid', True)
+            slot = {'table': table, 'chair': table+1, 'rug': table+2, 'radiogram': table+3}.get(role)
+            if solids or slot is not None:
+                bounds = footprint(parts, half_yaw * 2)
+                if solids and role != 'rug':
+                    plan.building.check_footprint(spec['id'], bounds)
+            if slot is not None:
                 bodies[slot] = bounds
-            else:
-                meshes.extend(parts)
-                if role == 'rug':
-                    bodies[table+2] = bounds
-                elif role == 'radiogram':
-                    bodies[table+3] = bounds
-                elif spec.get('solid', True):
-                    bodies.append(bounds)
+            elif solids:
+                slot = len(bodies)
+                bodies.append(bounds)
+            # Malhas de acabamento e colisores contíguos pertencem ao mesmo modelo.
+            body_count = int(slot is not None)
+            for box in plan.attachments.get(spec['id'], ()):
+                material = box['material']
+                part = box_mesh(box['local'], layer_by_key[material], materials[material].get('pattern'))
+                linear = instance[:3, :3]
+                v = part.vertices
+                v[:, :3] = v[:, :3] @ linear.T + instance[:3, 3]
+                v[:, 3:6] = v[:, 3:6] @ (linear.T / spec.get('scale', 1))
+                parts.append(part)
+                if box.get('solid'):
+                    if slot is None:
+                        slot = len(bodies)
+                    bodies.append(box['footprint'])
+                    body_count += 1
+            group = moving[slot] if role in ('table', 'chair') else meshes
+            group.extend(parts)
+            records[id(parts[0])] = dict(path=spec['id'].split('/', 1)[1], body=slot if slot is not None else 0,
+                                         bodies=body_count, lamp=lamp.get('mount') == spec['id'],
+                                         pose=[*spec['position'], spec.get('yaw', 0), spec.get('scale', 1)],
+                                         count=len(parts), vertices=sum(len(p.vertices) for p in parts))
             # Pontos em coordenadas glTF dos objetos de coffee.py e radiogram.py.
             if role == 'table':
                 clues[0] = instance[:3] @ (-.186, .505, -.032, 1)
@@ -691,11 +714,16 @@ def bake(scene, plan, library, output):
     start = sum(len(part.vertices) for part in meshes)
     for group in moving:
         meshes.extend(group)
+    vertex = 0
+    for batch, part in enumerate(meshes):
+        if record := records.get(id(part)):
+            record.update(batch=batch, vertex=vertex)
+        vertex += len(part.vertices)
     solid = join_meshes(meshes)
     del meshes
     lighting = scene['lighting']
     directions = np.asarray(lighting['directional_toward_source'], dtype='<f4').reshape(3, 3)
-    field, grid, origin = illuminate(library, solid, static_indices, panes, directions, scene['warm_light'], layers, plan)
+    field, grid, origin = illuminate(library, solid, static_indices, panes, directions, lamp['position'], layers, plan)
     motion = solid.vertices.view(np.uint8)[:, 55]
     for slot, group in enumerate(moving, 1):
         end = start + sum(len(part.vertices) for part in group)
@@ -738,7 +766,7 @@ def bake(scene, plan, library, output):
     index_count = solid.indices.size + windows.indices.size
     with output.open('wb') as out:
         out.write(HEADER.pack(b'VIG8', vertex_count, index_count, solid.indices.size, len(layers), LAYER_SIZE,
-                              *scene['camera'], *scene['target'], *scene['warm_light'],
+                              *scene['camera'], *scene['target'], *lamp['position'],
                               *directions.flat, lighting['vertical_fov_degrees'], len(bodies), len(batches)//40,
                               *grid, resident, table, sum(1 << i for i, d in enumerate(plan.doors)
                                                          if d.latch_side < 0), len(plan.zones), *origin))
@@ -782,6 +810,8 @@ def bake(scene, plan, library, output):
         for layer in layers[resident:]:
             out.write(memoryview(layer.base).cast('B'))
             out.write(memoryview(layer.normal).cast('B'))
+    index = dict(layout=house.layout(plan.building), objects=list(records.values()), bytes=output.stat().st_size)
+    output.with_suffix('.edit.json').write_text(json.dumps(index), encoding='utf-8')
 
 
 def main():

@@ -10,13 +10,13 @@ _FACES = {
 }
 
 
-def remap(filename, vertices, base_y):
+def remap(filename, vertices, base_y, scale):
     if filename not in _FACES:
         return
     uv = vertices[:, 6:8]
     for x, y, size, height, u, v in _FACES[filename]:
         local = (uv * 8 - (x, y)) / size
-        face = ((vertices[:, 4] > .999) & (np.abs(vertices[:, 1] - base_y - height) < .0001)
+        face = ((vertices[:, 4] > .999) & (np.abs(vertices[:, 1] - base_y - scale*height) < .0001*scale + 1e-6)
                 & np.all((local > 0) & (local < 1), axis=1))
         # Preservar a margem do atlas original e as UVs das laterais.
         uv[face] = (local[face] + (u, v)) * .5

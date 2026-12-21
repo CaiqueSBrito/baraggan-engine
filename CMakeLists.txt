@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Venn VERSION 0.9.1 LANGUAGES CXX)
+project(Venn VERSION 0.9.2 LANGUAGES CXX)
 
 find_package(SDL3 3.4 CONFIG REQUIRED)
 find_package(Vulkan 1.3 REQUIRED COMPONENTS glslangValidator)
@@ -36,7 +36,7 @@ set(inputs "${scene}/bake.py" "${scene}/engraving.py" "${scene}/scene.json"
 file(GLOB models CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../game/Furniture/*/*.glb"
      "${CMAKE_CURRENT_SOURCE_DIR}/../game/Props/Service/*.glb")
 list(APPEND inputs ${models} "${CMAKE_CURRENT_SOURCE_DIR}/../game/Props/Miscellaneous/workbench.glb")
-add_custom_command(OUTPUT casa.vig
+add_custom_command(OUTPUT casa.vig casa.edit.json
     COMMAND Python3::Interpreter "${scene}/bake.py" $<TARGET_FILE:daylight> "${CMAKE_CURRENT_BINARY_DIR}/casa.vig"
     DEPENDS daylight ${inputs} VERBATIM)
 foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert screen.vert lighting.frag
@@ -61,7 +61,8 @@ foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert sc
                 ${defines} -o ${shader}.spv "${CMAKE_CURRENT_SOURCE_DIR}/venn/${source}"
         DEPENDS venn/${source} venn/light.glsl scene/daylight.glsl ${extra} VERBATIM)
 endforeach()
-add_executable(vigilia-engine venn/main.cpp venn/exploration.cpp venn/audio.cpp venn/renderer.cpp casa.vig ${shaders})
+add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/exploration.cpp venn/audio.cpp venn/renderer.cpp
+                              casa.vig casa.edit.json ${shaders})
 target_compile_features(vigilia-engine PRIVATE cxx_std_23)
 target_compile_definitions(vigilia-engine PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE VULKAN_HPP_NO_STRUCT_CONSTRUCTORS
                                                  VIGILIA_VERSION="${PROJECT_VERSION}")

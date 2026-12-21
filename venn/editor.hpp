@@ -1,0 +1,90 @@
+#pragma once
+
+#include "exploration.hpp"
+#include "visibility.hpp"
+#include "../scene/vertex.hpp"
+#include <array>
+#include <cstdio>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace venn {
+// Espelho de CPU só na janela de autoria. Os intervalos alterados são enviados
+// na próxima gravação de comandos, nunca no meio de um quadro em voo.
+struct EditMesh {
+    struct Range { uint32_t vertex, vertices, batch, count; };
+    std::vector<Vertex> vertices;
+    std::vector<uint32_t> indices;
+    std::vector<Range> uploads;
+    std::span<Batch> batches;
+    Room* room{};
+    glm::vec3 lamp{};
+    float fov{};
+};
+
+class Editor {
+public:
+    enum Mode { Editing, Playing, Paused } mode = Editing;
+    EditMesh mesh;
+    bool closing = false, quit = false;
+    explicit Editor(int fd);
+    void open();
+    void draw(View& view);
+
+private:
+    using Pose = std::array<float,5>; // XYZ, graus Y, escala uniforme
+    struct Object {
+        std::string path, room, resource;
+        const char* name() const { return path.c_str()+path.rfind('/')+1; }
+        uint32_t body, bodies;
+        bool lamp;
+        EditMesh::Range range;
+        Pose baked, saved, pose;
+        struct Point { glm::vec3 position, normal; };
+        std::vector<Point> original;
+    };
+    struct Field {
+        std::string name, unit;
+        uint32_t offset, count;
+        float low, high;
+    };
+    struct Change { int index; Pose before, after; };
+    struct CloseFile {
+        void operator()(FILE* file) const noexcept { std::fclose(file); }
+    };
+    using File = std::unique_ptr<FILE,CloseFile>;
+    File input, output;
+    std::string source, message;
+    std::vector<std::string> houses;
+    std::vector<Field> fields;
+    std::vector<Object> objects;
+    std::vector<int> owners;
+    std::vector<Change> edits;
+    size_t cursor = 0;
+    uint32_t house{}, undos{}, redos{};
+    std::array<glm::vec3,3> clues;
+    glm::vec3 bakedLamp{};
+    std::vector<Body> bakedBodies;
+    int selected = -1;
+    char filter[96]{};
+    bool error = false, reveal = false, dragging = false, snap = false;
+    glm::vec3 anchor{};
+    Pose start{};
+    void read(void* data, size_t size);
+    uint32_t integer();
+    std::string text();
+    void snapshot();
+    bool request(const char* command, uint32_t active);
+    bool dirty() const;
+    void transform(Object& object, const Pose& pose);
+    void finishEdit();
+    Bounds extent(const Object& object) const;
+    void history(bool redo);
+    void select(int index);
+    void viewport(View& view);
+    void focus(View& view) const;
+    void inspector(View& view);
+};
+} // namespace venn

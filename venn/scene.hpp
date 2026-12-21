@@ -3,6 +3,7 @@
 #include "gpu.hpp"
 #include "exploration.hpp"
 #include "visibility.hpp"
+#include "editor.hpp"
 #include "../scene/vertex.hpp"
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -392,11 +393,11 @@ struct Scene {
         }
         mipmaps(cmd, probe, probeSize, probe.range, true);
     }
-    void load(const GPU& gpu, Format output);
+    void load(const GPU& gpu, Format output, EditMesh* edit);
     vk::UniquePipeline createPipeline(const GPU& gpu, Pass pass, Format output = Format::eUndefined) const;
 };
 
-inline void Scene::load(const GPU& gpu, Format output) {
+inline void Scene::load(const GPU& gpu, Format output, EditMesh* edit) {
     base = SDL_GetBasePath();
     std::ifstream file(base / "casa.vig", std::ios::binary | std::ios::ate);
     auto bytes = file.tellg();
@@ -455,6 +456,16 @@ inline void Scene::load(const GPU& gpu, Format output) {
     staging.create(gpu, total, vk::BufferUsageFlagBits::eTransferSrc,
                    VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
     if (!file.read(static_cast<char*>(staging.mapped), total)) throw std::runtime_error("Falha lendo a casa");
+    if (edit) {
+        auto* points = static_cast<const Vertex*>(staging.mapped);
+        auto* indices = reinterpret_cast<const uint32_t*>(points + header.vertices);
+        edit->vertices.assign(points,points+header.vertices);
+        edit->indices.assign(indices,indices+header.opaqueIndices);
+        edit->room = &room;
+        edit->lamp = header.lamp;
+        edit->batches = batches;
+        edit->fov = header.fov;
+    }
     check(vmaFlushAllocation(staging.allocator, staging.memory, 0, total));
     geometry.create(gpu, mesh, vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eVertexBuffer |
                                 vk::BufferUsageFlagBits::eIndexBuffer);

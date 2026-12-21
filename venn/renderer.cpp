@@ -109,6 +109,7 @@ struct Renderer::State {
     SDL_Window* window;
     GPU gpu;
     Scene scene;
+    EditMesh* edit;
     std::array<Frame, 2> frames;
     vk::UniqueSwapchainKHR chain;
     std::vector<Target> targets;
@@ -122,8 +123,8 @@ struct Renderer::State {
     View previous{};
     double probeTime = -1;
 
-    State(SDL_Window* win, bool validation, bool capture)
-        : window(win), gpu(win, validation), readback(capture) {
+    State(SDL_Window* win, bool validation, bool capture, EditMesh* editor)
+        : window(win), gpu(win, validation), edit(editor), readback(capture) {
         auto formats = gpu.physical.getSurfaceFormatsKHR(*gpu.surface);
         auto found = std::ranges::find_if(formats, [](auto f) {
             return (f.format == Format::eB8G8R8A8Unorm || f.format == Format::eR8G8B8A8Unorm) &&
@@ -135,7 +136,7 @@ struct Renderer::State {
         for (auto m : {vk::PresentModeKHR::eImmediate, vk::PresentModeKHR::eMailbox}) {
             if (std::ranges::find(modes, m) != modes.end()) { mode = unlocked = m; break; }
         }
-        scene.load(gpu, format.format);
+        scene.load(gpu, format.format, edit);
         for (auto& f : frames) {
             f.cmd = gpu.allocate();
             f.acquired = gpu.device->createSemaphoreUnique({});
@@ -156,6 +157,7 @@ struct Renderer::State {
     vk::Extent2D pixelSize() const;
     bool resize(vk::Extent2D size);
     Uniforms camera(const View& view, float dt) const;
+    void uploadEdits(vk::CommandBuffer cmd);
     void encode(Frame& frame, const Target& target, const View& view, bool panel, Buffer* capture);
 };
 
@@ -287,12 +289,40 @@ Uniforms Renderer::State::camera(const View& view, float dt) const {
         view.motion, scene.sunScale, {half,0.f}, {scene.header.origin.x,0,scene.header.origin.y,0}};
 }
 
+void Renderer::State::uploadEdits(vk::CommandBuffer cmd) {
+    vk::MemoryBarrier2 wait{.srcStageMask = Stage::eVertexInput, .srcAccessMask = Access::eVertexAttributeRead,
+        .dstStageMask = Stage::eTransfer, .dstAccessMask = Access::eTransferWrite};
+    cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &wait});
+    for (auto range : edit->uploads) {
+        auto offset = range.vertex * sizeof(Vertex);
+        auto bytes = range.vertices * sizeof(Vertex);
+        auto* data = reinterpret_cast<const std::byte*>(edit->vertices.data()+range.vertex);
+        // vkCmdUpdateBuffer copia no máximo 64 KiB por chamada, em múltiplos de quatro.
+        for (size_t i = 0; i < bytes; i += 65536)
+            cmd.updateBuffer(scene.geometry.handle, offset+i, std::min<size_t>(bytes-i,65536), data+i);
+        for (uint32_t i = range.batch; i < range.batch + range.count; ++i) {
+            auto& b = scene.batches[i];
+            scene.bounds[i] = {b.center,b.half};
+        }
+    }
+    edit->uploads.clear();
+    scene.header.lamp = edit->lamp;
+    vk::MemoryBarrier2 ready{.srcStageMask = Stage::eTransfer, .srcAccessMask = Access::eTransferWrite,
+        .dstStageMask = Stage::eVertexInput, .dstAccessMask = Access::eVertexAttributeRead};
+    cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &ready});
+    scene.sunDirection = {};
+    scene.lampTime = probeTime = -1;
+    for (auto& f : frames) f.beamTime = -1;
+    previous.temporal = false;
+}
+
 void Renderer::State::encode(Frame& frame, const Target& target, const View& view, bool panel, Buffer* capture) {
     auto cmd = frame.cmd;
     cmd.reset();
     cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
     cmd.resetQueryPool(*frame.timestamps, 0, stamps);
     cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, 0);
+    if (edit && !edit->uploads.empty()) uploadEdits(cmd);
     if (!historyReady) {
         auto& previousImage = frames[(serial + 1) % 2].history;
         transition(cmd, previousImage.handle, previousImage.range, Layout::eUndefined, sampled,
@@ -461,8 +491,8 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
     cmd.end();
 }
 
-Renderer::Renderer(SDL_Window* window, bool validation, bool capture)
-    : state(std::make_unique<State>(window, validation, capture)) {
+Renderer::Renderer(SDL_Window* window, bool validation, bool capture, EditMesh* edit)
+    : state(std::make_unique<State>(window, validation, capture, edit)) {
     auto& data = state->scene.header;
     initial = {data.eye, glm::normalize(data.target - data.eye)};
     initial.motion.fill({1,0,0,0});

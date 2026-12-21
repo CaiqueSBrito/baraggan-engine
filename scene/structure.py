@@ -139,7 +139,9 @@ class Building:
         gaps = [(owner, bounds(box)) for owner, box in self._openings()]
         for part in self.entities.values():
             for box in part.boxes:
-                if box.get('solid') or part.kind in ('fixtures', 'floor', 'ceiling'):
+                if 'footprint' in box:
+                    self.check_footprint(box['mount'], box['footprint'])
+                elif box.get('solid') or part.kind in ('fixtures', 'floor', 'ceiling'):
                     fixed.append((part.id, bounds(box)))
         for opening, gap in gaps:
             for owner, solid in fixed:

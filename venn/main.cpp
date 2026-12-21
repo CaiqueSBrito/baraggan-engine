@@ -1,6 +1,7 @@
 #include "renderer.hpp"
 #include "audio.hpp"
 #include "exploration.hpp"
+#include "editor.hpp"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <imgui.h>
@@ -25,6 +26,7 @@ constexpr float intensity[] = {0.f, .62f, 1.f};
 struct Options {
     bool benchmark{}, validation{}, panel = true, flashlight{};
     int period = 0, sky = 1;
+    int editorFd = -1;
     double time = -1;
     const char* capture = nullptr;
 };
@@ -37,6 +39,13 @@ Options parse(int argc, char** argv) {
         else if (arg == "--validation") opts.validation = true;
         else if (arg == "--no-hud") opts.panel = false;
         else if (arg == "--flashlight") opts.flashlight = true;
+        else if (arg == "--editor-fd" && i+1 < argc) {
+            std::string_view fd = argv[++i];
+            auto end = fd.data()+fd.size();
+            auto [ptr, ec] = std::from_chars(fd.data(),end,opts.editorFd);
+            if (ec != std::errc{} || ptr != end || opts.editorFd < 0)
+                throw std::runtime_error("Canal de edição inválido");
+        }
         else if (arg == "--period" && i + 1 < argc) {
             std::string_view period = argv[++i];
             if (period == "day") opts.period = 0;
@@ -290,14 +299,15 @@ void panel(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor&
 }
 
 bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor& stats,
-               bool show, const Exploration* player) {
+               bool show, const Exploration* player, Editor* editor) {
     const char* action = player ? player->action() : nullptr;
-    if (!show && !action) return false;
+    if (!show && !action && !editor) return false;
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
-    if (show) panel(renderer,limit,camera,stats);
-    if (action) {
+    if (editor) editor->draw(camera.view);
+    else if (show) panel(renderer,limit,camera,stats);
+    if (action && (!editor || editor->mode == Editor::Playing)) {
         auto size = ImGui::GetIO().DisplaySize;
         if (!player->inspecting()) {
             auto* draw = ImGui::GetBackgroundDrawList();
@@ -373,15 +383,20 @@ struct Benchmark {
 
 void run(SDL_Window* window, const Options& opts) {
     auto load = SDL_GetTicksNS();
-    Renderer renderer(window, opts.validation, opts.capture != nullptr);
+    std::optional<Editor> session;
+    if (opts.editorFd >= 0) session.emplace(opts.editorFd);
+    Editor* editor = session ? &*session : nullptr;
+    Renderer renderer(window, opts.validation, opts.capture != nullptr, editor ? &editor->mesh : nullptr);
+    if (editor) editor->open();
     Camera camera(renderer.initial, opts);
+    std::optional<Camera> workbench;
     const auto& m = renderer.metrics;
     std::printf("%s | %u triângulos | %s | %s | início Vulkan + cena %.0f ms\n", m.adapter.c_str(), m.triangles,
                 periods[opts.period], skies[opts.sky], (SDL_GetTicksNS() - load)*1e-6);
     bool show = opts.panel && !opts.benchmark;
     std::optional<Exploration> player;
     std::optional<Audio> audio;
-    if (!opts.benchmark && !opts.capture) {
+    if (!editor && !opts.benchmark && !opts.capture) {
         player.emplace(renderer.room(),camera.view);
         audio.emplace();
     }
@@ -395,15 +410,25 @@ void run(SDL_Window* window, const Options& opts) {
     for (;;) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
-            if (show) ImGui_ImplSDL3_ProcessEvent(&event);
-            if (show && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode != SDL_SCANCODE_F1 &&
+            if (editor || show) ImGui_ImplSDL3_ProcessEvent(&event);
+            if ((editor || show) && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode != SDL_SCANCODE_F1 &&
                 ImGui::GetIO().WantCaptureKeyboard) continue;
             if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED ||
-                (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE)) {
+                (!editor && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE)) {
                 if (opts.capture || opts.benchmark) throw std::runtime_error("Execução interrompida");
+                if (editor) {
+                    editor->closing = true;
+                    continue;
+                }
                 return;
             }
+            if (editor && editor->mode != Editor::Playing) {
+                if (editor->mode == Editor::Editing && event.type != SDL_EVENT_KEY_DOWN)
+                    camera.event(window,event,show,false);
+                continue;
+            }
             if (!player) continue;
+            if (editor && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F1) continue;
             if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
                 if (event.key.scancode == SDL_SCANCODE_R) {
                     SDL_SetWindowRelativeMouseMode(window,false);
@@ -426,16 +451,38 @@ void run(SDL_Window* window, const Options& opts) {
         }
         const double dt = opts.capture ? 0. : std::min(.1,dtMs * .001);
         const bool lit = camera.view.lightning > 0;
-        camera.advance(dt);
-        if (player) {
+        const bool running = !editor || editor->mode == Editor::Playing;
+        if (running) camera.advance(dt);
+        if (player && running) {
             bool muted = !(flags & SDL_WINDOW_INPUT_FOCUS);
             bool control = !muted && (!show || !ImGui::GetIO().WantCaptureKeyboard);
             player->advance(camera.view,control ? movement() : Movement{},float(dt),*audio);
             const auto& v = camera.view;
             audio->update(v.eye,v.forward,v.rain,!lit && v.lightning > 0,muted);
         }
+        auto previousMode = editor ? editor->mode : Editor::Playing;
         bool overlay = interface(renderer,limit,camera,monitor,show,
-                                 player && (opts.panel || show) ? &*player : nullptr);
+                                 player && (opts.panel || show) ? &*player : nullptr,editor);
+        if (editor) {
+            if (editor->quit) return;
+            if (previousMode != editor->mode && camera.looking) {
+                SDL_SetWindowRelativeMouseMode(window,false);
+                camera.looking = false;
+            }
+            if (editor->mode == Editor::Editing && player) {
+                player.reset();
+                audio.reset();
+                camera = *workbench;
+                workbench.reset();
+            } else if (editor->mode == Editor::Playing && !player) {
+                workbench = camera;
+                camera = Camera(renderer.initial,opts);
+                player.emplace(renderer.room(),camera.view);
+                audio.emplace();
+            } else if (editor->mode == Editor::Paused) {
+                audio->update(camera.view.eye,camera.view.forward,0,false,true);
+            }
+        }
         const char* capture = monitor.fps > 0 ? opts.capture : nullptr;
         if (!renderer.draw(camera.view, overlay, capture)) {
             dtMs = 0;
@@ -450,7 +497,7 @@ void run(SDL_Window* window, const Options& opts) {
         previous = now;
         if (opts.benchmark) {
             if (benchmark.sample(dtMs, m, camera.view.flashlight)) return;
-        } else if (show || opts.capture) monitor.sample(dtMs, renderer);
+        } else if ((!editor && show) || opts.capture) monitor.sample(dtMs, renderer);
     }
 }
 }
@@ -466,6 +513,10 @@ int main(int argc, char** argv) {
         window = SDL_CreateWindow("VIGÍLIA Engine " VIGILIA_VERSION " | Casa dos Venn", fixed ? 1920 : 1280, fixed ? 1080 : 720,
                                   SDL_WINDOW_VULKAN | (fixed ? SDL_WINDOW_BORDERLESS : SDL_WINDOW_RESIZABLE));
         if (!window) throw std::runtime_error(SDL_GetError());
+        if (opts.editorFd >= 0) {
+            SDL_SetWindowTitle(window,"VIGÍLIA Engine " VIGILIA_VERSION " | Editor 3D");
+            SDL_SetWindowMinimumSize(window,960,580);
+        }
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
         ImGui::GetIO().IniFilename = nullptr;

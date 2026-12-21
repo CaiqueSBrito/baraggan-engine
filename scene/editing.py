@@ -1,0 +1,260 @@
+"""Transformações por ID. O pacote de desenho nunca é uma fonte de autoria."""
+from copy import deepcopy
+import fcntl
+from functools import cached_property, lru_cache
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+import district
+import house
+from structure import Invalid, number, vector
+
+MIN_SCALE, MAX_SCALE = .01, 100
+MAX_YAW = 36000
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def revision(building, asset):
+    # Não incluir móveis vizinhos. Incluir o pavimento, vãos e a cadeia portante,
+    # mesmo se um apoio remoto tiver mudado sem mover a peça selecionada.
+    items = building.entities
+    pending = [e.id for e in items.values() if e.kind not in ('asset', 'light') and asset.rooms[0] in e.rooms]
+    pending.extend(e.id for e in items.values() if e.components.get('mount') == asset.id)
+    pending.extend(asset.rooms)
+    dependencies = {building.id: items[building.id].components, asset.id: asset.components}
+    while pending:
+        key = pending.pop()
+        if key not in dependencies:
+            e = items[key]
+            dependencies[key] = (e.components, [b.get('local', b) for b in e.boxes])
+            pending.extend(e.components.get('supports', ()))
+    return digest(dependencies)
+
+
+def pose(entity):
+    return {k: entity.components[k] for k in house.TRANSFORM}
+
+
+@lru_cache(maxsize=128)
+def _shape(resource, modified):
+    # Mesmo leitor, nós glTF e convenção de eixos do bake, sem decodificar texturas.
+    import bake
+    import numpy as np
+    glb = bake.Glb(resource)
+    low, high = np.full(3, np.inf), np.full(3, -np.inf)
+    for primitive, world in glb.primitives(np.eye(4)):
+        points = glb.accessor(primitive['attributes']['POSITION']) @ world[:3, :3].T + world[:3, 3]
+        low = np.minimum(low, points.min(axis=0))
+        high = np.maximum(high, points.max(axis=0))
+    if not np.all(np.isfinite([low, high])):
+        raise ValueError('modelo sem geometria finita')
+    return (low+high)*.5, (high-low)*.5
+
+
+def _validate_model(building, entity):
+    fields = entity.components
+    try:
+        import bake
+        resource = fields['resource']
+        center, half = _shape(resource, (bake.ASSET_DIR / resource).stat().st_mtime_ns)
+    except (ImportError, OSError, ValueError, KeyError) as error:
+        raise Invalid(entity.id, 'resource', str(error), 'Confira o GLB e o ambiente Python do bake') from error
+    x, y, z = fields['position']
+    angle = math.radians(fields['yaw'])
+    a, b = math.cos(angle), -math.sin(angle)
+    cx, cy, cz = center * fields['scale']
+    u, h, v = half * fields['scale']
+    if fields['collider'] == 'footprint' and fields['role'] != 'rug':
+        building.check_footprint(entity.id, (x+a*cx-b*cz, z+b*cx+a*cz, u, v, a, b, y+cy-h, y+cy+h))
+    room = building.entities[entity.rooms[0]].components
+    x0, z0, x1, z1 = room['rect']
+    floor = 3 * room['floor']
+    if not (x0 <= x <= x1 and z0 <= z <= z1 and floor-.05 <= y < floor+3):
+        raise Invalid(entity.id, 'position', 'origem fora do cômodo', 'Use coordenadas XYZ da casa dentro do setor')
+
+
+def _replace(path, text):
+    with NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as file:
+        try:
+            file.write(text)
+            file.flush()
+            if path.exists():
+                os.fchmod(file.fileno(), path.stat().st_mode & 0o777)
+            os.fsync(file.fileno())
+            os.replace(file.name, path)
+        finally:
+            Path(file.name).unlink(missing_ok=True)
+
+
+def _encode(path, data):
+    # As plantas e bairros do projeto usam uma linha por modelo ou construção.
+    # Conservar os demais bytes, inclusive a precisão das medidas do projeto.
+    lines = path.read_text(encoding='utf-8').splitlines(keepends=True)
+    if 'buildings' in data:
+        rows = iter(data['buildings'])
+        field = 'classification'
+    else:
+        rows = iter(house.assets(data).values())
+        field = 'file'
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith('{"id":') and f'"{field}":' in line:
+            old = line[line.index('{'):line.rindex('}')+1]
+            row = next(rows, None)
+            if row is None:
+                break
+            try:
+                if json.loads(old) != row:
+                    lines[i] = line.replace(old, json.dumps(row, ensure_ascii=False, allow_nan=False))
+            except ValueError:
+                break
+    else:
+        text = ''.join(lines)
+        if json.loads(text) == data:
+            return text
+    return json.dumps(data, ensure_ascii=False, allow_nan=False, indent=2) + '\n'
+
+
+class Document:
+    def __init__(self, path, neighborhood=False):
+        self.path = Path(path).resolve()
+        self.neighborhood = neighborhood
+        self.history = self.path.parent / '.vigilia-history' / self.path.name
+        self.data = house.read_json(self.path)
+        self.buildings = self._build(self.data)
+
+    def _build(self, data):
+        if self.neighborhood:
+            return district.load(self.path, data=data)
+        return {'A': house.load(self.path, data=data).building}
+
+    def asset(self, target):
+        root = target.partition('/')[0] if isinstance(target, str) else None
+        building = self.buildings.get(root)
+        entity = building and building.entities.get(target)
+        if not entity or entity.kind != 'asset':
+            raise Invalid(target, 'id', 'modelo editável não encontrado', 'Consulte query --kind asset')
+        return building, entity
+
+    def _fields(self, data, target, values=None):
+        root, _, local = target.partition('/')
+        if self.neighborhood:
+            spec = next(b for b in data['buildings'] if b['id'] == root)
+            overrides = spec.get('overrides', {})
+            if values is not None:
+                if values:
+                    spec.setdefault('overrides', {})[local] = values
+                else:
+                    overrides.pop(local, None)
+                    if not overrides:
+                        spec.pop('overrides', None)
+            return overrides.get(local, {}).copy()
+        item = house.assets(data)[local]
+        if values is not None:
+            for field in house.TRANSFORM:
+                item.pop(field, None)
+            item.update(values)
+        return {k: item[k] for k in house.TRANSFORM if k in item}
+
+    def _stage(self, edits, *, restore=False, require_revision=False):
+        data = deepcopy(self.data)
+        changes, inverse = [], []
+        seen = set()
+        for edit in edits:
+            if not isinstance(edit, dict):
+                raise Invalid('scene', 'changes', 'operação inválida', 'Use a saída da prévia')
+            target = edit.get('id')
+            building, entity = self.asset(target)
+            if target in seen:
+                raise Invalid(target, 'id', 'alvo repetido', 'Agrupe os campos do modelo em uma operação')
+            seen.add(target)
+            token = revision(building, entity)
+            if (require_revision or 'revision' in edit) and token != edit.get('revision'):
+                raise Invalid(target, 'revision', 'conflito: alvo ou apoio mudou', 'Consulte novamente e refaça a prévia')
+            fields = edit.get('after')
+            if not isinstance(fields, dict) or fields.keys() - set(house.TRANSFORM):
+                raise Invalid(target, 'after', 'transformação inválida', 'Use position, yaw e scale')
+            original = self._fields(self.data, target)
+            if restore:
+                updated = fields
+            else:
+                updated = original.copy()
+                for field, value in fields.items():
+                    if field == 'position':
+                        x, y, z = vector(value, target, field)
+                        value = [x, y-3*building.entities[entity.rooms[0]].components['floor'], z]
+                    else:
+                        number(value, target, field)
+                        if field == 'scale' and not MIN_SCALE <= value <= MAX_SCALE:
+                            raise Invalid(target, field, 'escala fora da faixa', 'Use um fator de 0,01 a 100')
+                        if field == 'yaw' and abs(value) > MAX_YAW:
+                            raise Invalid(target, field, 'rotação fora da faixa', 'Use até 100 voltas em graus')
+                    if fields[field] != entity.components[field]:
+                        updated[field] = value
+            if updated == original:
+                continue
+            self._fields(data, target, updated)
+            changes.append(dict(id=target, revision=token, before=pose(entity)))
+            inverse.append(dict(id=target, after=original))
+        if not changes:
+            raise Invalid('scene', 'changes', 'nenhuma alteração', 'Escolha um modelo e ajuste sua transformação')
+        buildings = self._build(data)
+        for change, undo in zip(changes, inverse):
+            target = change['id']
+            building = buildings[target.split('/')[0]]
+            entity = building.entities[target]
+            _validate_model(building, entity)
+            change['after'] = pose(entity)
+            undo['revision'] = revision(building, entity)
+        report = dict(changes=changes, regenerate=['geometry', 'colliders', 'lighting'],
+                      source=str(self.path), neighborhood=self.neighborhood)
+        return report, data, inverse
+
+    def preview(self, edits):
+        return self._stage(edits)[0]
+
+    @cached_property
+    def stacks(self):
+        if not self.history.exists():
+            return {'undo': [], 'redo': []}
+        journal = house.read_json(self.history)
+        # Se a publicação foi interrompida entre os dois renames, vale o cursor antigo.
+        return journal['old'] if digest(self.data) == journal['before'] else journal['new']
+
+    def publish(self, command, proposal=None):
+        # Travar o diretório, não o inode substituído pelo rename. Reconsultar os alvos
+        # sob a trava preserva alterações independentes de outras janelas e do terminal.
+        fd = os.open(self.path.parent, os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            current = Document(self.path, self.neighborhood)
+            old = current.stacks
+            new = {k: list(v) for k, v in old.items()}
+            if command == 'apply':
+                if (not isinstance(proposal, dict) or proposal.get('source') != str(self.path) or
+                        proposal.get('neighborhood') != self.neighborhood or not isinstance(proposal.get('changes'), list)):
+                    raise Invalid('scene', 'proposal', 'proposta de outra fonte ou inválida', 'Gere preview --json para esta cena')
+                edits = proposal['changes']
+                new['redo'].clear()
+            else:
+                if not new[command]:
+                    raise Invalid('scene', command, 'histórico vazio', 'Consulte a cena atual')
+                edits = new[command].pop()
+                if self.stacks[command] != old[command]:
+                    raise Invalid('scene', 'revision', 'histórico mudou', 'Reabra a cena antes de alterar o histórico')
+            report, data, inverse = current._stage(edits, restore=command != 'apply', require_revision=True)
+            new['redo' if command == 'undo' else 'undo'].append(inverse)
+            text = _encode(self.path, data)
+            journal = dict(before=digest(current.data), old=old, new=new)
+            self.history.parent.mkdir(exist_ok=True)
+            _replace(self.history, json.dumps(journal, ensure_ascii=False, allow_nan=False))
+            _replace(self.path, text)
+            return report
+        finally:
+            os.close(fd)

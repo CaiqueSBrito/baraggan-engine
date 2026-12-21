@@ -13,7 +13,10 @@ DEFAULT_PLAN = Path(__file__).with_name('plan.json')
 def _instance(identifier, spec, directory):
     position = vector(spec.get('position'), identifier, 'position')
     classification = spec.get('classification')
-    unknown = spec.keys() - {'id', 'position', 'classification', 'plan', 'size'}
+    allowed = {'id', 'position', 'classification', 'plan', 'size'}
+    if classification == 'playable':
+        allowed.add('overrides')
+    unknown = spec.keys() - allowed
     if unknown:
         raise Invalid(identifier, min(unknown), 'campo de construção desconhecido',
                       'Declare plan para playable ou size para scenery; a classificação determina o dano')
@@ -22,7 +25,10 @@ def _instance(identifier, spec, directory):
         if not isinstance(plan, str) or not plan or Path(plan).is_absolute() or 'size' in spec:
             raise Invalid(identifier, 'plan', 'estrutura jogável exige planta, não volume estático',
                           'Substitua size por plan com caminho relativo ao bairro')
-        building = house.load(directory / plan, identifier, position).building
+        overrides = spec.get('overrides', {})
+        if not isinstance(overrides, dict):
+            raise Invalid(identifier, 'overrides', 'mapa inválido', 'Use caminhos locais de modelos')
+        building = house.load(directory / plan, identifier, position, overrides=overrides).building
         building.entities[identifier].components['resource'] = plan
         return building
     if classification != 'scenery':
@@ -54,9 +60,10 @@ def _volumes(building):
         yield entity.id, tuple((a+delta, b+delta) for (a, b), delta in zip(local, offset))
 
 
-def load(path):
+def load(path, *, data=None):
     path = Path(path)
-    data = house.read_json(path)
+    if data is None:
+        data = house.read_json(path)
     if not isinstance(data, dict) or type(data.get('format')) is not int or data['format'] != FORMAT:
         raise Invalid(str(path), 'format', 'formato de bairro inválido', f'Use format: {FORMAT}')
     if not isinstance(data.get('buildings'), list) or not data['buildings']:
