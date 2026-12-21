@@ -70,7 +70,7 @@ def compile_locked(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(prog='./engine/run', description='VIGÍLIA Engine · desenvolvimento',
+    parser = argparse.ArgumentParser(prog='./engine/run', description='UmbraCore Engine 1.0.0 · desenvolvimento',
         epilog='Também: ./engine/run [opções do jogo] | editor | scene | blueprint. Use --json após o subcomando.')
     parser.add_argument('--json', action='store_true', help='Saída compacta para automação')
     commands = parser.add_subparsers(dest='command', required=True)

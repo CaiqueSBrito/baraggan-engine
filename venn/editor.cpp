@@ -682,7 +682,7 @@ void Editor::draw(View& view) {
     ImGui::Begin("##toolbar",nullptr,fixed);
     ImGui::AlignTextToFramePadding();
     if (size.x >= 1130 || mode != Editing)
-        ImGui::TextColored(amber,"VIGÍLIA  /  %s",mode == Editing ? "EDITOR 3D" : mode == Paused ? "PAUSA" : "EM JOGO");
+        ImGui::TextColored(amber,"UmbraCore  /  %s",mode == Editing ? "EDITOR 3D" : mode == Paused ? "PAUSA" : "EM JOGO");
     if (mode == Editing) {
         if (size.x >= 1130) ImGui::SameLine(208);
         ImGui::BeginDisabled(dragging);
