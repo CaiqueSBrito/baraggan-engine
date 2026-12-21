@@ -4,6 +4,7 @@
 #include "visibility.hpp"
 #include <nlohmann/json_fwd.hpp>
 #include <filesystem>
+#include <span>
 
 namespace venn {
 struct Studio {
@@ -23,7 +24,7 @@ struct Studio {
     size_t offset{}, vertexBytes{}, meshBytes{}, baseBodies{};
     uint32_t materials{};
     bool changed = false;
-    void load(Room& room, const std::filesystem::path& path);
-    void update(Room& room, const nlohmann::json& data);
+    void load(Room& room, std::span<Batch> batches, const std::filesystem::path& path);
+    void update(Room& room, std::span<Batch> batches, const nlohmann::json& data);
 };
 }

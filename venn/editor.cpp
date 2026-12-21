@@ -27,6 +27,7 @@ int pick(const EditMesh& mesh, vec3 eye, vec3 ray, float& depth) {
         const Batch& box = mesh.batches[i];
         uint32_t first = begin;
         begin = box.end;
+        if (box.removed()) continue;
         float near = .025f, far = depth;
         for (int a = 0; a < 3; ++a) {
             float distance = box.center[a]-eye[a];
@@ -163,7 +164,7 @@ void Editor::resources(bool reset) {
     auto& studio = *mesh.studio;
     studio.payload.resize(integer());
     if (!studio.payload.empty()) read(studio.payload.data(),studio.payload.size());
-    studio.update(*mesh.room,data);
+    studio.update(*mesh.room,mesh.batches,data);
     if (data.contains("catalog")) catalog = std::move(data.at("catalog"));
     entities = std::move(data.at("entities"));
     draft = std::move(data.at("studio"));
@@ -203,6 +204,7 @@ void Editor::resources(bool reset) {
         o.saved = originals.contains(id) ? pose(originals.at(id)) : o.pose;
     }
     auto find = [&](const std::string& id) {
+        if (!entities.contains(id)) return -1;
         auto it = std::ranges::find(objects,id,&Object::id);
         return it == objects.end() ? -1 : int(it-objects.begin());
     };
@@ -232,7 +234,8 @@ void Editor::arrange(Json action, vec3 p) {
         action["position"] = {p.x,p.y,p.z};
     if (request("arrange",house,action)) {
         recordStudio();
-        message = "Biblioteca atualizada. Salve para publicar na cena.";
+        message = action.at("op") == "remove" ? "Modelo apagado do mapa. Ctrl+Z para desfazer." :
+                  "Biblioteca atualizada. Salve para publicar na cena.";
     }
 }
 
@@ -245,12 +248,12 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
     std::string_view action(command);
     auto out = output.get();
     const auto count = std::ranges::count_if(std::span(objects).first(bakedCount),
-                                             [](const Object& o) { return o.pose != o.saved; });
+        [&](const Object& o) { return o.pose != o.saved && !mesh.batches[o.range.batch].removed(); });
     bool send = action == "preview" || action == "apply" || action == "arrange" || action == "restore";
     std::fprintf(out,"%s %u %td\n",command,active,send ? count+1 : 0);
     if (send) for (size_t i = 0; i < bakedCount; ++i) {
         const auto& o = objects[i];
-        if (o.pose == o.saved) continue;
+        if (o.pose == o.saved || mesh.batches[o.range.batch].removed()) continue;
         std::fprintf(out,"%zu",i);
         for (size_t k = 0; k < o.pose.size(); ++k) {
             if (o.pose[k] == o.saved[k]) std::fputs(" -",out);
@@ -278,7 +281,10 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
     error = !message.empty();
     if (error) {
         for (size_t i = 0; i < objects.size(); ++i)
-            if (message.find(objects[i].path) != std::string::npos) { select(int(i)); break; }
+            if (entities.contains(objects[i].id) && message.find(objects[i].path) != std::string::npos) {
+                select(int(i));
+                break;
+            }
         return false;
     }
     if (action == "preview" || action == "arrange" || action == "restore") resources(false);
@@ -541,20 +547,33 @@ void Editor::inspector(View& view) {
         finishEdit();
     }
     ImGui::EndDisabled();
+    ImGui::PushStyleColor(ImGuiCol_Button,{.36f,.17f,.14f,1});
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,{.50f,.21f,.16f,1});
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive,{.29f,.12f,.10f,1});
+    bool remove = ImGui::Button("Apagar do mapa",{-1,28});
+    ImGui::PopStyleColor(3);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove só este modelo da cena. A biblioteca mantém o recurso.");
+    if (remove) {
+        arrange({{"op","remove"},{"id",o.id}},{});
+        ImGui::End();
+        return;
     }
-    graph.inspector(draft,entities,o.id);
+    }
     if (o.instance >= 0) {
         auto& item = draft.at("instances").at(o.id);
-        ImGui::SeparatorText("Componentes");
         bool solid = item.at("solid");
         if (ImGui::Checkbox("Colisão",&solid)) item["solid"] = solid;
+        ImGui::SameLine();
         bool light = item.contains("light");
-        if (ImGui::Checkbox("Luz",&light)) {
+        if (ImGui::Checkbox("Emitir luz",&light)) {
             if (light) item["light"] = {{"offset",{0,1,0}},{"power",1.2}};
             else item.erase("light");
             if (!request("restore",house)) draft = checkpoint;
+            ImGui::End();
+            return;
         }
     }
+    graph.inspector(draft,entities,o.id);
     ImGui::End();
 }
 
@@ -670,6 +689,7 @@ void Editor::draw(View& view) {
         std::string_view room;
         for (size_t i = 0; i < objects.size(); ++i) {
             const auto& o = objects[i];
+            if (i < bakedCount && mesh.batches[o.range.batch].removed()) continue;
             if (*filter && !strcasestr(o.path.c_str(),filter) && !strcasestr(o.room.c_str(),filter) &&
                 !strcasestr(o.resource.c_str(),filter)) continue;
             if (o.room != room) {

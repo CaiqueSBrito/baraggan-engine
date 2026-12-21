@@ -346,7 +346,8 @@ struct Scene {
         uint32_t start = 0, end = 0;
         bool wind = false;
         for (size_t i = 0; i < batches.size(); ++i) {
-            if (pass == Pass::Surfaces ? camera.status[i] != Visibility::Visible : !frustum.sees(bounds[i])) {
+            if (pass == Pass::Surfaces ? camera.status[i] != Visibility::Visible :
+                batches[i].removed() || !frustum.sees(bounds[i])) {
                 if (end > start) cmd.drawIndexed(end-start, 1, start, 0, 0);
                 start = batches[i].end;
             } else {
@@ -535,7 +536,7 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit) {
         if (zone.name[47] || zone.high.x <= zone.low.x || zone.high.y <= zone.low.y)
             throw std::runtime_error("Setor inválido");
     camera.status.resize(header.batches);
-    camera.walls.reserve(std::ranges::count_if(batches, [](const Batch& b) { return b.occluder != 0; }));
+    camera.walls.reserve(std::ranges::count_if(batches, [](const Batch& b) { return b.flags & Batch::Occludes; }));
     uint32_t end = 0;
     for (size_t i = 0; i < batches.size(); ++i) {
         auto& b = batches[i];
@@ -562,7 +563,7 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit) {
         edit->studio = &studio;
         studio.baseBodies = room.bodies.size();
     } else {
-        studio.load(room,base / "casa.studio");
+        studio.load(room,batches,base / "casa.studio");
         uploadModels(gpu);
     }
     check(vmaFlushAllocation(staging.allocator, staging.memory, 0, total));

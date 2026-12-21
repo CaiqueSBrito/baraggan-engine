@@ -21,7 +21,7 @@ layout(std140, binding = 15) uniform Frame {
     vec4 probeExtent;
     vec4 gridOrigin;
     ivec4 pages[16];  // >= 0: camada residente; < 0: -(miniatura + 1).
-    ivec4 debug;      // X: modo diagnóstico; zero preserva a composição normal.
+    ivec4 debug;      // X: modo diagnóstico; Z: circuito das luzes pré-calculadas.
     vec4 lights[32];  // debug.y fontes ativas, XYZ em metros e potência em W.
 } frame;
 

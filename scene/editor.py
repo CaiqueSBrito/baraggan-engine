@@ -81,10 +81,10 @@ class Session:
 
     def resources(self, doc, d, created=(), playable=True):
         items = studio.entities(doc, d)
-        data, payload, model_key = stage.prepare(doc, d, self.houses[self.active], items, self.models)
+        data, payload, model_key = stage.prepare(doc, d, self.houses[self.active], items, self.index, self.models)
         data.update(studio=d, created=created, playable=playable)
         if self.catalog != d['imports']:
-            data['catalog'] = library.catalog(doc.path, d, items)
+            data['catalog'] = library.catalog(doc.path, d, studio.originals(doc) if d.get('removed') else items)
         header = stage.block(data)
         self.models, self.catalog = model_key, d['imports']
         return header + struct.pack('<I', len(payload)) + payload

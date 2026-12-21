@@ -20,7 +20,7 @@ def model_key(d, root):
     return sorted((name, d['imports'].get(name, {}).get('digest')) for name in used)
 
 
-def prepare(doc, d, root, entities, previous=None):
+def prepare(doc, d, root, entities, index, previous=None):
     key = model_key(d, root)
     if previous and previous[0] == key:
         names, payload = previous[1], b''
@@ -33,14 +33,18 @@ def prepare(doc, d, root, entities, previous=None):
             file = bake.ASSET_DIR / item['resource']
             center, half = editing._shape(item['resource'], file.stat().st_mtime_ns)
             item.update(center=center.tolist(), half=half.tolist())
-    return dict(entities=local, names=names), payload, (key, names)
+    removed = d.get('removed', {})
+    ranges = [[obj['batch'], obj['count'], obj['body'], obj['bodies']] for obj in index['objects']
+              if root+'/'+obj['path'] in removed] if removed else []
+    return dict(entities=local, names=names, removed=ranges), payload, (key, names)
 
 
 def build(source, output):
     doc = editing.Document(source)
     d = studio.contents(doc.data)
     items = studio.validate(doc, d)
-    data, payload, _ = prepare(doc, d, 'A', items)
+    index = json.loads(output.with_suffix('.edit.json').read_bytes()) if d.get('removed') else None
+    data, payload, _ = prepare(doc, d, 'A', items, index)
     data['studio'] = {k: d[k] for k in ('instances', 'graphs', 'bindings')}
     with bake.staged(output) as file:
         file.write(block(data))

@@ -49,7 +49,7 @@ add_custom_command(OUTPUT casa.full.stamp casa.vig casa.edit.json
     DEPENDS daylight ${inputs} VERBATIM)
 add_custom_command(OUTPUT casa.studio
     COMMAND Python3::Interpreter "${scene}/stage.py" "${scene}/plan.json" "${CMAKE_CURRENT_BINARY_DIR}/casa.studio"
-    DEPENDS ${inputs} "${scene}/stage.py" "${scene}/studio.py" "${scene}/models.py" "${scene}/editing.py" "${scene}/library.py"
+    DEPENDS casa.edit.json ${inputs} "${scene}/stage.py" "${scene}/studio.py" "${scene}/models.py" "${scene}/editing.py" "${scene}/library.py"
             "${scene}/blueprint.py" venn/blueprint.inc VERBATIM)
 foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert screen.vert lighting.frag
                         glass.vert glass.frag dust.vert dust.frag meter.comp resolve.frag)

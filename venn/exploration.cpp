@@ -70,7 +70,7 @@ bool Exploration::clear(int index, const Body& candidate, vec2 player) const {
     if (candidate.top > floor && candidate.bottom < floor + standing + .12f &&
         dot(d,d) < radius*radius - 1e-6f) return false;
     for (int i = 0; i < int(room.bodies.size()); ++i)
-        if (i != index && i != room.rug() && overlap(candidate,body(i))) return false;
+        if (i != index && room.collides(i) && overlap(candidate,body(i))) return false;
     return true;
 }
 
@@ -111,7 +111,7 @@ void Exploration::walk(View& view, vec2 delta) {
         for (int pass = 0; pass < 4; ++pass) {
             bool free = true;
             for (int i = 0; i < int(room.bodies.size()); ++i) {
-                if (i == room.rug() || i == held) continue;
+                if (i == held || !room.collides(i)) continue;
                 const auto& obstacle = body(i);
                 // A parede sob o patamar termina dentro do último degrau.
                 // O raio dos pés alcança sua face antes de atingir o topo.
@@ -164,7 +164,7 @@ void Exploration::aim(const View& view) {
     target = evidence = -1;
     oldDirection = view.forward;
     for (int i = 0; i < int(room.bodies.size()); ++i) {
-        if (i == room.rug()) continue;
+        if (!room.collides(i)) continue;
         float distance = hit(body(i),view);
         if (distance < nearest) {
             nearest = distance;
@@ -231,7 +231,7 @@ void Exploration::advance(View& view, Movement input, float dt, Audio& audio) {
             float speed = lowered > 0 ? .82f : input.sprint ? 3.75f : 1.55f;
             if (held >= 0) {
                 speed = held == room.table() ? .73f : .54f;
-                if (separation(body(room.rug()),body(held).center) == vec2(0)) speed *= .78f;
+                if (!room.removed[room.rug()] && separation(body(room.rug()),body(held).center) == vec2(0)) speed *= .78f;
             }
             walk(view,normalize(dir)*(dt*speed));
         }
@@ -245,7 +245,8 @@ void Exploration::advance(View& view, Movement input, float dt, Audio& audio) {
     if (int(oldGait) != int(gait)) {
         if (gait >= 2) gait -= 2;
         vec2 foot = position + right*(gait < 1 ? -.105f : .105f);
-        audio.step({foot.x,floor,foot.y},floor == 0 && separation(body(room.rug()),foot) == vec2(0),strength);
+        bool carpet = floor == 0 && !room.removed[room.rug()] && separation(body(room.rug()),foot) == vec2(0);
+        audio.step({foot.x,floor,foot.y},carpet,strength);
     }
     vec2 head = position + right*(.024f*effort*std::sin(pi*gait));
     float y = floor + standing - .70f*glm::smoothstep(0.f,1.f,lowered) + .004f*std::sin(1.64f*float(view.time))

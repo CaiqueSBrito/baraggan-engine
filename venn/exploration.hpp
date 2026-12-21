@@ -37,6 +37,8 @@ struct Room {
     // X inicial/final e Z do primeiro/último espelho da escada.
     glm::vec4 stairs;
     std::vector<Body> bodies;
+    std::vector<uint8_t> removed;
+    bool collides(int i) const { return i != rug() && !removed[i]; }
     struct Trigger { Body volume; int body; };
     std::vector<Trigger> triggers;
     std::shared_ptr<const Circuit> circuit;

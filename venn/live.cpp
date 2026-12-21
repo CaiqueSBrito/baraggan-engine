@@ -58,6 +58,7 @@ void Live::inspect(const View& view, const Room& room, std::string_view id) {
     if (first > room.bodies.size() || count > room.bodies.size()-first)
         throw std::runtime_error("Colisor inexistente");
     for (uint32_t i = first; i < first+count; ++i) {
+        if (room.removed[i]) throw std::runtime_error("Modelo apagado do mapa");
         const auto& b = room.bodies[i];
         auto m = i < uint32_t(room.rug()) ? view.motion[i] : glm::vec4(1,0,0,0);
         auto center = glm::mat2(m.x,m.y,-m.y,m.x)*b.center + glm::vec2(m.z,m.w);

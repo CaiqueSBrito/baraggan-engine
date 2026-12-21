@@ -4,7 +4,9 @@ import unittest
 
 import authoring
 import district
+import editing
 import house
+import studio
 from structure import Invalid
 
 
@@ -65,6 +67,32 @@ class EditingTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), saved)
         self.scene('undo')
         self.assertEqual(house.read_json(self.path), original)
+
+    def test_removing_a_lamp_is_local_to_one_house_and_keeps_its_prefab(self):
+        lamp = 'B/room/sala/asset/lamp'
+        light = 'B/light/abajur'
+        doc = editing.Document(self.path, neighborhood=True)
+        draft, original, revision = studio.load(self.path, neighborhood=True)
+        studio.arrange(doc, draft, 'B', dict(op='prefab', name='abajur', selection=[lamp]))
+        studio.arrange(doc, draft, 'B', dict(op='remove', id=lamp))
+        proposal = studio.preview(self.path, True, draft, revision)
+        studio.apply(self.path, True, proposal)
+
+        saved, items, _ = studio.load(self.path, neighborhood=True)
+        self.assertNotIn(lamp, items)
+        self.assertNotIn(light, items)
+        self.assertEqual(items['A/light/abajur'], original['A/light/abajur'])
+        self.assertEqual(self.plan.read_bytes(), district.DEFAULT_PLAN.read_bytes())
+        copy, = studio.arrange(doc, saved, 'B', dict(op='instantiate', name='abajur',
+                                                    position=original[lamp]['position']))
+        restored = studio.validate(doc, saved)
+        self.assertEqual(restored[copy]['resource'], original[lamp]['resource'])
+        self.assertEqual(restored[copy+'/light']['power'], original[light]['power'])
+
+        self.scene('undo')
+        self.assertEqual(studio.load(self.path, neighborhood=True)[1], original)
+        self.scene('redo')
+        self.assertEqual(studio.load(self.path, neighborhood=True)[1], items)
 
     def test_compound_collider_blocks_door_even_when_model_has_no_automatic_body(self):
         with self.assertRaises(Invalid) as blocked:

@@ -23,7 +23,7 @@ Body Studio::Instance::place(vec3 p, float yaw, float scale, const Model& mesh) 
     return volume(center,half,{c,-s});
 }
 
-void Studio::load(Room& room, const std::filesystem::path& path) {
+void Studio::load(Room& room, std::span<Batch> batches, const std::filesystem::path& path) {
     std::ifstream file(path,std::ios::binary | std::ios::ate);
     auto bytes = file.tellg();
     file.seekg(0);
@@ -38,10 +38,10 @@ void Studio::load(Room& room, const std::filesystem::path& path) {
     block(metadata);
     block(payload);
     baseBodies = room.bodies.size();
-    update(room,Json::parse(metadata));
+    update(room,batches,Json::parse(metadata));
 }
 
-void Studio::update(Room& room, const Json& data) {
+void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
     static_assert(sizeof(Model) == 32 && sizeof(Transform) == 32);
     if (!payload.empty()) {
         uint32_t header[4];
@@ -62,6 +62,17 @@ void Studio::update(Room& room, const Json& data) {
     changed = true;
     instances.clear();
     room.bodies.resize(baseBodies);
+    // As portas, pistas e transformações usam índices estáveis, inclusive após Ctrl+Z.
+    room.removed.assign(baseBodies,0);
+    for (auto& batch : batches) batch.flags &= ~Batch::Removed;
+    for (const auto& range : data.at("removed")) {
+        auto [first,count,body,bodies] = range.get<std::array<uint32_t,4>>();
+        if (first > batches.size() || count > batches.size()-first ||
+            body > baseBodies || bodies > baseBodies-body)
+            throw std::runtime_error("Intervalo de modelo removido incompatível com casa.vig");
+        for (auto& batch : batches.subspan(first,count)) batch.flags |= Batch::Removed;
+        std::fill_n(room.removed.begin()+body,bodies,1);
+    }
     room.triggers.clear();
     room.lights.clear();
     room.lightIds.clear();
@@ -106,6 +117,7 @@ void Studio::update(Room& room, const Json& data) {
             room.triggers.push_back({box,body});
         }
     }
+    room.removed.resize(room.bodies.size());
     if (triggers.empty()) return;
     for (const auto& id : triggers) for (const auto& target : bindings.at(id).at("refs")) {
         auto found = std::ranges::find(room.lightIds,target.get_ref<const std::string&>());

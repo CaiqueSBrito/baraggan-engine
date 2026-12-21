@@ -732,10 +732,11 @@ def light_grid(plan):
 
 
 def prepare_light(cache, library, mesh, static_indices, panes, lighting, lamp, layers, plan, grid, limits,
-                  vertex_mask, cell_mask):
+                  vertex_mask, cell_mask, removed):
     reflectance = diffuse_reflectance(mesh, layers)
-    lamps = np.array([[*lamp, 1.21, .42],
-                      *[(*l['position'], l.get('power', .78), l.get('radius', .22)) for l in plan.lights]],
+    lamps = np.array([[*lamp['position'], 0 if lamp.get('mount') in removed else lamp['power'], lamp['radius']],
+                      *[(*l['position'], l.get('power', .78), l.get('radius', .22)) for l in plan.lights
+                        if l.get('mount') not in removed]],
                      dtype='<f4')
     vertices = mesh.vertices.view(np.uint8)
 
@@ -982,7 +983,7 @@ def write_package(out, prefix, solid, windows, layers, layer_names, resident, fi
         out.write(layer.normal)
 
 
-def bake(scene, plan, library, output, room=None):
+def bake(scene, plan, library, output, room=None, removed=()):
     cache = Cache()
     rooms = room_names(plan)
     zone = find_zone(plan, rooms, room) if room is not None else None
@@ -1004,6 +1005,7 @@ def bake(scene, plan, library, output, room=None):
     layers.extend(Layer(*pair) for pair in zip(grains[::2], grains[1::2], strict=True))
     layer_by_key = {'linen': 1}
     meshes = []
+    removed_meshes = []
     # Folhas na ordem da planta, depois os quatro objetos interativos.
     bodies = list(architecture.leaves(plan.doors))
     table = len(bodies)
@@ -1196,8 +1198,12 @@ def bake(scene, plan, library, output, room=None):
                         slot = len(bodies)
                     bodies.append(box['footprint'])
                     body_count += 1
-            group = moving[slot] if role in ('table', 'chair') else meshes
-            group.extend(parts)
+            if role in ('table', 'chair'):
+                moving[slot].extend(parts)
+            elif spec['id'] in removed:
+                removed_meshes.extend(parts)
+            else:
+                meshes.extend(parts)
             if zone is not None and not entities[spec['id']].rooms:
                 skipped.update(map(id, parts))
             records[id(parts[0])] = dict(path=spec['id'].split('/', 1)[1], body=slot if slot is not None else 0,
@@ -1217,8 +1223,11 @@ def bake(scene, plan, library, output, room=None):
         raise ValueError('a ocorrência requer table, chair, rug e radiogram')
 
     panes = np.asarray(plan.panes, dtype='<f4')
-    batches = draw_batches(meshes, moving, box_count)
+    # Conservar as malhas para desfazer e alternar casas, sem projetar
+    # sombra permanente de objetos retirados na iluminação pré-calculada.
     static_indices = sum(part.indices.size for part in meshes)
+    meshes.extend(removed_meshes)
+    batches = draw_batches(meshes, moving, box_count)
     start = sum(len(part.vertices) for part in meshes)
     for group in moving:
         meshes.extend(group)
@@ -1305,8 +1314,8 @@ def bake(scene, plan, library, output, room=None):
                 raise ValueError('tamanho da base VIG8 incompatível; execute a preparação completa, sem --room')
             with mmap.mmap(base.fileno(), 0, access=mmap.ACCESS_READ) as data:
                 validate_base(data, prefix, solid, windows, base_index, objects, layer_names, rooms, size)
-        field = prepare_light(cache, library, solid, static_indices, panes, directions, lamp['position'],
-                              layers, plan, grid, limits, vertex_mask, cell_mask)
+        field = prepare_light(cache, library, solid, static_indices, panes, directions, lamp,
+                              layers, plan, grid, limits, vertex_mask, cell_mask, removed)
         out = stack.enter_context(staged(output))
         if base is not None:
             shutil.copyfileobj(base, out, length=1024 * 1024)
@@ -1350,12 +1359,13 @@ def main():
     args = parser.parse_args()
     try:
         scene = house.read_json(SCENE_DIR / 'scene.json')
-        plan = house.load(args.plan, scene=scene)
+        data = house.read_json(args.plan)
+        plan = house.load(args.plan, scene=scene, data=data)
         output = args.output.resolve()
         BUILD_DIR.mkdir(parents=True, exist_ok=True)
         with (BUILD_DIR / ('.bake-' + digest(str(output)) + '.lock')).open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            result = bake(scene, plan, args.library.resolve(), output, args.room)
+            result = bake(scene, plan, args.library.resolve(), output, args.room, data.get('studio', {}).get('removed', {}))
         print(encode(result).decode('utf-8'))
     except (OSError, ValueError, KeyError, IndexError, AttributeError, struct.error, np.linalg.LinAlgError) as error:
         parser.exit(1, f'preparação da casa: {error}\n')

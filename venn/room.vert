@@ -52,7 +52,7 @@ void main() {
         indirect = sky.rgb * frame.daylight.x;
         if (frame.daylight.y > 0.) indirect += ambientCube(p,1).rgb * frame.daylight.y;
         if (frame.daylight.z > 0.) indirect += ambientCube(p,2).rgb * frame.daylight.z;
-        lampBounce = frame.lamp.w > 0. ? ambientCube(p,3).rgb : vec3(0.);
+        lampBounce = frame.debug.z != 0 ? ambientCube(p,3).rgb : vec3(0.);
     } else {
         sunBounce = day.rgb * day.rgb;
         indirect = sunBounce * frame.daylight.x + dusk.rgb * dusk.rgb * frame.daylight.y
@@ -61,7 +61,7 @@ void main() {
     }
     indirect = indirect * mix(vec3(1.),vec3(.37,.48,.61),frame.weather.x)
              + sunBounce * vec3(.76,1.14,1.74) * frame.daylight.w
-             + frame.lamp.w * lampBounce;
+             + float(frame.debug.z) * lampBounce;
     shadow = sunCoord(world + .004 * bent);
 #ifdef PROBE
     gl_Position = placement.vp * vec4(world, 1);

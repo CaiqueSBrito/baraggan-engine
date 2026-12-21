@@ -66,10 +66,19 @@ def _add(result, name, item):
 
 
 def entities(doc, d):
-    if not isinstance(d, dict) or set(d) != set(SECTIONS) or not all(isinstance(v, dict) for v in d.values()):
+    if not isinstance(d, dict) or set(d) - {'removed'} != set(SECTIONS) or not all(isinstance(v, dict) for v in d.values()):
         raise ValueError('Estrutura de biblioteca inválida')
     result = originals(doc)
     resources = {e['resource'] for e in result.values() if e['kind'] == 'asset'}
+    # A planta continua sendo a fonte dos recursos e dos índices de edição.
+    # Só a ocorrência indicada sai do mapa, inclusive no bairro.
+    removed = d.get('removed', {})
+    for owner, flag in removed.items():
+        if flag is not True or result.get(owner, {}).get('kind') != 'asset':
+            raise ValueError(f'{owner}: modelo da planta inválido para remoção')
+        del result[owner]
+    if removed:
+        result = {name: item for name, item in result.items() if item.get('mount') not in removed}
     for name, metadata in d['imports'].items():
         key(name, 'imports')
         if (not isinstance(metadata, dict) or not all(isinstance(metadata.get(k), str) and metadata[k]
@@ -122,10 +131,10 @@ def load(path, neighborhood=False):
 
 def affected(old, new):
     def changed(section):
-        a, b = old[section], new[section]
+        a, b = old.get(section, {}), new.get(section, {})
         return {k for k in a.keys() | b.keys() if a.get(k) != b.get(k)}
     graphs, models = changed('graphs'), changed('imports')
-    targets = changed('bindings') | changed('instances')
+    targets = changed('bindings') | changed('instances') | changed('removed')
     for d in (old, new):
         targets.update(k for k, v in d['bindings'].items() if v['graph'] in graphs)
         targets.update(k for k, v in d['instances'].items() if v['resource'] in models)
@@ -152,6 +161,22 @@ def _remap(binding, names):
 
 def arrange(doc, d, root, action):
     op = action['op']
+    if op == 'remove':
+        owner = action['id']
+        items = entities(doc, d)
+        if not owner.startswith(root+'/') or items.get(owner, {}).get('kind') != 'asset':
+            raise ValueError(f'{owner}: escolha um modelo da casa atual')
+        lights = {name for name, item in items.items() if item.get('mount') == owner}
+        lights.add(owner+'/light')
+        for trigger, binding in d['bindings'].items():
+            if trigger != owner and not lights.isdisjoint(binding['refs'].values()):
+                raise ValueError(f'Troque a luz ou remova o vínculo de {trigger} antes de apagar este modelo.')
+        d['bindings'].pop(owner, None)
+        if owner in d['instances']:
+            del d['instances'][owner]
+        else:
+            d.setdefault('removed', {})[owner] = True
+        return []
     if op in ('import', 'reimport'):
         import library
         name = key(action['name'], 'imports')

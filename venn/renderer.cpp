@@ -325,7 +325,7 @@ Uniforms Renderer::State::camera(const View& view, float dt) const {
         half = {size.x,1.42f,size.y};
     }
     Uniforms data{vp, glm::inverse(vp), previousVP, scene.sunVP, flashVP,
-        {view.eye, view.exposure}, {scene.header.lamp + view.bulbOffset * up, float(view.lamp)},
+        {view.eye, view.exposure}, {scene.header.lamp + view.bulbOffset * up, float(view.lamp && room.mainLight >= 0)},
         {scene.sunDirection, float(view.shadows)}, {beam, float(view.flashlight)},
         {view.indirect, view.ao, view.reflections, view.atmosphere},
         {extent.width, extent.height, phase, still ? 2.f : float(reuse)},
@@ -336,6 +336,7 @@ Uniforms Renderer::State::camera(const View& view, float dt) const {
         {view.rain, view.wetness, float(view.time != previous.time), std::abs(view.lightning - previous.lightning)},
         view.motion, scene.sunScale, {half,0.f}, {scene.header.origin.x,0,scene.header.origin.y,0}};
     data.debug.x = view.debug;
+    data.debug.z = view.lamp; // O circuito pré-calculado inclui também as outras luminárias fixas.
     // As fontes da planta não vinculadas conservam a iluminação original.
     // Uma luminária nova, sem interruptor, começa acesa.
     uint32_t enabled = view.circuits | ~(room.fixedLights | room.controlled);
@@ -426,7 +427,7 @@ uint32_t Renderer::State::prepareWires(Frame& frame, const View& view) {
         }
     } else {
         for (int i = 0; i < int(room.bodies.size()); ++i) {
-            if (i == room.rug()) continue; // O tapete não participa da colisão.
+            if (!room.collides(i)) continue;
             const auto& body = room.bodies[i];
             auto center = body.center, axis = body.axis;
             bool moving = i < room.rug();
@@ -507,7 +508,7 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
     std::memcpy(frame.uniforms.mapped, &data, sizeof(data));
     check(vmaFlushAllocation(frame.uniforms.allocator, frame.uniforms.memory, 0, sizeof(data)));
     mark(Streaming);
-    if (scene.lampTime < 0 || (view.lamp && view.shadows &&
+    if (scene.lampTime < 0 || (data.lamp.w > 0 && view.shadows &&
         (moving || view.bulbOffset != scene.cachedBulb || stale(scene.lampTime,30))))
         scene.castLamp(cmd, view.bulbOffset, view.time);
     mark(Lamp);
@@ -775,7 +776,7 @@ bool Renderer::reloadScene() {
     next->load(s.gpu,room,nullptr);
     const auto& old = s.room;
     bool reset = room.doors != old.doors || room.reversed != old.reversed ||
-        room.stairs != old.stairs || room.clues != old.clues || room.bodies.size() != old.bodies.size() ||
+        room.stairs != old.stairs || room.clues != old.clues || room.removed != old.removed ||
         std::memcmp(room.bodies.data(),old.bodies.data(),room.bodies.size()*sizeof(Body)) != 0;
     // load drenou a fila. Sem maintenance4, o layout original deve sobreviver
     // a todos os pipelines que o usam. Os dois conjuntos podem ser reescritos.
