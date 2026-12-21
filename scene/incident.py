@@ -1,7 +1,8 @@
 """Lança a ocorrência VIG-001 e converte contatos em deltas do pacote da casa."""
 import argparse
 from collections import defaultdict
-from copy import deepcopy
+from copy import copy
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -73,6 +74,20 @@ class Structure:
         self.previous = self.base
         self.points = ()
 
+    def _damage_plan(self, hits):
+        # O recorte substitui caixas, sem alterar seus dados. Preserve a identidade
+        # entre a lista da planta e as entidades, mas isole listas e registros de dano.
+        building = copy(self.base.building)
+        building.entities = {}
+        targets = {hit['id'] for hit in hits}
+        for identifier, entity in self.base.building.entities.items():
+            components = entity.components
+            if identifier in targets:
+                damage_state = components['damage']
+                components = dict(components, damage=dict(damage_state, hits=damage_state['hits'].copy()))
+            building.entities[identifier] = replace(entity, boxes=entity.boxes.copy(), components=components)
+        return replace(self.base, building=building, boxes=self.base.boxes.copy())
+
     def rebuild(self, points, applied):
         # Uma fratura por impacto, inclusive no F9: os índices persistidos identificam
         # a ordem de criação, não a diferença entre a planta inteira e o último rombo.
@@ -88,7 +103,7 @@ class Structure:
             hits.append(hit)
             if i < prefix:
                 continue
-            before, after = after, deepcopy(self.base)
+            before, after = after, self._damage_plan(hits)
             damage.apply(after, hits)
             pieces = fracture.fracture(before, after, self.index)
             if i >= applied:
