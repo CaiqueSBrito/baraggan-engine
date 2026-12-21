@@ -73,8 +73,10 @@ float4 gatherLight(float2 uv, float3 p, float3 n, float depth, float noise) {
         if (dynamicBounce && cosine > 0. && d2 < .81) {
             float3 other = surfaces.SampleLevel(sampleUV,0.).rgb;
             float transfer = cosine * max(0.,dot(-ray,decodeNormal(other.xy))) * (1. - d2 / .81);
-            float3 albedo = pigments.SampleLevel(sampleUV,0.).rgb;
-            bounce += albedo * albedo * (4. * other.z * other.z * transfer);
+            if (other.z != 0. && transfer != 0.) {
+                float3 albedo = pigments.SampleLevel(sampleUV,0.).rgb;
+                bounce += albedo * albedo * (4. * other.z * other.z * transfer);
+            }
         }
     }
     return float4(bounce,blocked) / float(count);
@@ -174,6 +176,7 @@ float3 atmosphere(float3 p, float3 V, float noise, float3 light) {
             if (c.z <= 0.) continue;
             float3 q = c.xyz / c.w;
             float cone = 1. - smoothstep(.12,1.,dot(q.xy,q.xy));
+            if (cone == 0.) continue;
             float visibility = frame.sun.w == 0. ? 1. : beamMap.SampleCmpLevelZero(q.xy*.5+.5,q.z);
             scattering += visibility * cone / (1. + c.w*c.w);
         }
