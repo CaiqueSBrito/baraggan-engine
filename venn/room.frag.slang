@@ -11,13 +11,14 @@
 
 #include "room.slang"
 #include "penumbra.slang"
+#include "runoff.slang"
 #ifndef PROBE
 #include "grain.slang"
 #endif
 
 struct Targets {
     float4 color : SV_Target0;
-#ifndef PROBE
+#if !defined(PROBE) && !defined(BLEND)
     float4 normalRough : SV_Target1;
     float4 baseMetal : SV_Target2;
 #endif
@@ -84,7 +85,8 @@ bool applyDecals(inout float4 albedo, float3 world, float3 normal, int count) {
 }
 
 // Distribuição GGX, visibilidade de Smith e Fresnel de Schlick.
-float3 shade(float3 N, float3 V, float3 L, float3 base, float rough, float metal) {
+// A oclusão modula apenas a difusão; o especular nativo permanece intacto.
+float3 shade(float3 N, float3 V, float3 L, float3 base, float rough, float metal, float occlusion) {
     float3 H = normalize(V + L);
     float nl = max(dot(N,L), 0.), nv = max(dot(N,V), .001);
     float nh = max(dot(N,H), 0.), vh = max(dot(V,H), 0.);
@@ -94,12 +96,18 @@ float3 shade(float3 N, float3 V, float3 L, float3 base, float rough, float metal
     float g = .5 / lerp(2. * nl * nv, nl + nv, a);
     float3 f0 = lerp(float3(.04), base, metal);
     float3 f = f0 + (1. - f0) * pow(1. - min(vh,1.), 5.);
-    return nl * ((1. - metal) * (1. - f) * base + f * (d*g));
+    return nl * ((1. - metal) * (1. - f) * base * occlusion + f * (d*g));
 }
 
 [shader("fragment")]
-Targets main(Surface s) {
+Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
     Targets result;
+#ifndef BLEND
+    // Transparentes apenas no passe BLEND, sobre o lit já formado.
+    if (s.blend > .5) discard;
+#else
+    if (s.blend < .5) discard;
+#endif
     float3 world = s.world;
     float3 tex = s.tex;
     float3 diffuse = s.diffuse;
@@ -111,33 +119,45 @@ Targets main(Surface s) {
 #endif
     float3 V = normalize(eye - world);
     int layer = int(round(tex.z));
-    bool model = layer >= 64;
-    bool editable = layer >= 6 && !model;
+    bool model = layer >= 128;
+    bool editable = layer >= 6 && layer < 64;
     int sourceLayer = layer;
     float4 params = float4(0.,-1.,-1.,0.);
     float3 tint = float3(1.);
+    bool unitySource = false;
     if (editable && frame.finish.flags.x > 0) {
         params = frame.finish.materials[layer].params;
         if (params.w > 0.) {
             float4 finishTint = frame.finish.materials[layer].tint;
             tint = finishTint.rgb;
-            if (finishTint.w > 0.) sourceLayer = int(finishTint.w) - 1;
+            if (finishTint.w != 0.) {
+                int chosen = int(round(abs(finishTint.w))) - 1;
+                if (chosen >= 0 && chosen < 128) {
+                    sourceLayer = chosen;
+                    unitySource = finishTint.w < 0.;
+                }
+            }
         }
     }
     bool editedMaterial = params.w > 0.;
-    int page = layer - 64;
+    int page = layer - 128;
     if (!model) page = frame.pages[sourceLayer/4][sourceLayer%4];
     float3 address = float3(tex.xy, page < 0 ? -page-1 : page);
     float2 dx = ddx(tex.xy), dy = ddy(tex.xy);
     float3 worldDx = ddx(world), worldDy = ddy(world);
     SurfaceFrame basis = surfaceFrame(normalize(s.n),worldDx,worldDy,dx,dy);
+    if (s.cutout > 0.) {
+        // Atenua gradientes para preservar fios finos de 256² nos mips distantes.
+        dx *= .65;
+        dy *= .65;
+    }
     if (editedMaterial) {
         address.xy *= params.w;
         dx *= params.w;
         dy *= params.w;
     }
     float4 detail = model ? modelNormal.SampleGrad(address,dx,dy) : atlasNormal(address,dx,dy,page < 0);
-    if (editedMaterial && params.x > 1.) {
+    if (editedMaterial && params.x > 1. && !unitySource) {
         float2 offset = reliefOffset(address,dx,dy,page < 0,detail.xy,params.x - 1.,params.w,basis,V);
         if (any(offset != float2(0.))) {
             address.xy += offset;
@@ -146,9 +166,27 @@ Targets main(Surface s) {
     }
     float4 albedo = model ? modelColor.SampleGrad(address,dx,dy) :
                   page < 0 ? smallColor.SampleGrad(address,dx,dy) : colorMap.SampleGrad(address,dx,dy);
+    if (s.cutout > 0.) {
+        if (albedo.a < s.cutout) discard;
+        albedo.a = s.cutoutRoughness;
+    }
+    int auxCode = int(round(s.auxLayer));
+    float4 aux = float4(0.,0.,0.,1.);
+    if (auxCode > 0) {
+        int auxLayer = auxCode - 1;
+        if (model) {
+            aux = modelColor.SampleGrad(float3(address.xy,float(auxLayer)),dx,dy);
+        } else {
+            int auxPage = frame.pages[auxLayer/4][auxLayer%4];
+            aux = auxPage >= 0
+                ? colorMap.SampleGrad(float3(address.xy,float(auxPage)),dx,dy)
+                : smallColor.SampleGrad(float3(address.xy,float(-auxPage-1)),dx,dy);
+        }
+    }
 #ifndef PROBE
-    refine(albedo,detail,s,distance(eye,world));
+    if (!unitySource) refine(albedo,detail,s,distance(eye,world));
 #endif
+    float unityOcclusion = unitySource ? saturate(detail.b) : 1.;
     if (editedMaterial) {
         albedo.rgb *= tint;
         if (params.y >= 0.) albedo.a = params.y;
@@ -166,20 +204,32 @@ Targets main(Surface s) {
     bool editedDecal = false;
     if (editable && frame.finish.flags.y > 0)
         editedDecal = applyDecals(albedo,world,basis.n,frame.finish.flags.y);
-    float3 normalDetail = 2. * detail.xyz - 1.;
-    if (editedMaterial && params.x != 1.) {
-        normalDetail.xy *= params.x;
-        normalDetail.z = max(normalDetail.z,.001);
+    float3 normalDetail;
+    if (unitySource) {
+        // Fonte Unity: RG é o normal codificado; B é AO e A é metalicidade.
+        float2 slope = detail.rg * 2. - 1.;
+        if (editedMaterial && params.x != 1.) slope *= params.x;
+        normalDetail = float3(slope,sqrt(saturate(1. - dot(slope,slope))));
+    } else {
+        normalDetail = 2. * detail.xyz - 1.;
+        if (editedMaterial && params.x != 1.) {
+            normalDetail.xy *= params.x;
+            normalDetail.z = max(normalDetail.z,.001);
+        }
     }
+    exteriorWet(albedo,normalDetail,world,basis.n,diffuse.y,basis.t,basis.b,
+                frame.air.x,frame.weather.x,frame.weather.y);
     float3 N = surfaceNormal(basis,normalDetail);
+    // Cartões de cabelo/barba são dupla-face: inverter normal no verso para não escurecer.
+    if (s.cutout > 0. && !frontFace) N = -N;
     float3 bias = .003 * basis.n;
     float contact = frame.effects.y > 0. ? diffuse.x : 1.;
-    float3 ambient = sky * (.006 + .002*N.y + diffuse.y) + frame.effects.x * s.indirect;
+    float3 ambient = (sky * (.006 + .002*N.y + diffuse.y) + frame.effects.x * s.indirect) * unityOcclusion;
     float3 light = albedo.rgb * (1. - detail.a) * ambient * contact;
     float3 clear = float3(0.);
     if (dot(N,frame.sun.xyz) > 0.) {
         clear.r = visibility(s.shadow,pixel);
-        light += shade(N,V,frame.sun.xyz,albedo.rgb,albedo.a,detail.a) * directLight() * clear.r;
+        light += shade(N,V,frame.sun.xyz,albedo.rgb,albedo.a,detail.a,unityOcclusion) * directLight() * clear.r;
     }
     if (tex.z < 1.5) {
         // O linho recebe também luz pelo avesso, com a trama ainda visível.
@@ -193,7 +243,7 @@ Targets main(Surface s) {
         float transmission = .32 + .68 * smoothstep(.32,.78,abs(L.y));
         if (dot(N,L) > 0.) {
             clear.g = lampVisibility(bias - delta,pixel);
-            light += shade(N,V,L,albedo.rgb,albedo.a,detail.a) * tungsten *
+            light += shade(N,V,L,albedo.rgb,albedo.a,detail.a,unityOcclusion) * tungsten *
                      (1.21 * transmission * clear.g * lamp.w / (.07 + r2));
         }
         // O tecido da cúpula difunde a luz por dentro, sem acender a haste de metal.
@@ -205,7 +255,7 @@ Targets main(Surface s) {
         float r2 = dot(delta,delta);
         if (r2 < 16. && dot(N,delta) > 0.) {
             float power = frame.lights[i].w * (1. - smoothstep(4.,16.,r2)) / (.08 + r2);
-            light += shade(N,V,normalize(delta),albedo.rgb,albedo.a,detail.a) * tungsten * power;
+            light += shade(N,V,normalize(delta),albedo.rgb,albedo.a,detail.a,unityOcclusion) * tungsten * power;
         }
     }
 #ifndef PROBE
@@ -215,10 +265,19 @@ Targets main(Surface s) {
         float3 L = normalize(delta);
         if (dot(N,L) > 0.) {
             float intensity = 14. * flashlight(world + bias,pixel,clear.b) / (.24 + dot(delta,delta));
-            light += shade(N,V,L,albedo.rgb,albedo.a,detail.a) * float3(.87,.935,1.) * intensity;
+            light += shade(N,V,L,albedo.rgb,albedo.a,detail.a,unityOcclusion) * float3(.87,.935,1.) * intensity;
             beamLight = dot(N,L) * intensity * (1. - detail.a);
         }
     }
+#endif
+    if (auxCode > 0) light += aux.rgb;
+#ifdef BLEND
+    float nv = max(dot(N,V),0.);
+    float3 f0 = lerp(float3(.04),albedo.rgb,detail.a);
+    float3 fresnel = f0 + (1. - f0) * pow(1. - nv,5.);
+    light += fresnel * sky * ((1. - saturate(albedo.a)) * .35 * frame.effects.z);
+#endif
+#if !defined(PROBE) && !defined(BLEND)
     result.normalRough = float4(encodeNormal(N),sqrt(min(1.,beamLight * .25)),albedo.a);
     float3 pigment = sqrt(albedo.rgb);
     // O vidro reserva RGB zero no G-buffer UNORM8; manter o preto opaco distinguível.
@@ -238,6 +297,10 @@ Targets main(Surface s) {
         light = mipColor(mip,page < 0);
     }
 #endif
-    result.color = float4(light,1.);
+#ifdef BLEND
+    result.color = float4(light, saturate(aux.a));
+#else
+    result.color = float4(light, 1.);
+#endif
     return result;
 }

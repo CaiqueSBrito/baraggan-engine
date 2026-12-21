@@ -11,12 +11,6 @@
 namespace venn {
 class Renderer;
 
-struct Breach {
-    std::vector<uint32_t> hidden;
-    std::vector<Vertex> vertices;
-    std::vector<uint32_t> indices;
-};
-
 class Incident {
 public:
     Incident(int channel, Renderer& renderer, Audio& audio);

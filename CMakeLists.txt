@@ -38,8 +38,21 @@ target_link_libraries(daylight PRIVATE ${EMBREE_LIBRARY} OpenMP::OpenMP_CXX)
 set(inputs "${scene}/bake.py" "${scene}/engraving.py" "${scene}/scene.json"
            "${scene}/architecture.py" "${scene}/drapery.py" "${scene}/valley.py" "${scene}/grain.py"
            "${scene}/upholstery.py" "${scene}/evidence.py" "${scene}/house.py"
-           "${scene}/partitions.py" "${scene}/damage.py"
-           "${scene}/structure.py" "${scene}/grounds.py" "${scene}/case_pickup.py" "${scene}/plan.json")
+           "${scene}/damage.py" "${scene}/unity_finishes.py")
+file(GLOB unity_finishes CONFIGURE_DEPENDS
+     "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Assets/Source/paredes_*.png"
+     "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Assets/Source/reboco_*.png"
+     "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Assets/Source/plaster_*.png"
+     "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Assets/Source/verniz_*.png"
+     "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Assets/Source/wood_*.png"
+     "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Assets/Source/ladrilho_*.png"
+     "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Assets/Source/granilite_*.png"
+     "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Assets/Source/esmalte_*.png"
+     "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Assets/Source/linho_*.png"
+     "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Assets/Source/calcamento_*.png"
+     "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Assets/Source/terra_*.png")
+list(FILTER unity_finishes EXCLUDE REGEX "_height\\.png$")
+list(APPEND inputs ${unity_finishes})
 file(GLOB models CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../game/Furniture/*/*.glb"
      "${CMAKE_CURRENT_SOURCE_DIR}/../game/Props/Service/*.glb")
 list(APPEND inputs ${models} "${CMAKE_CURRENT_SOURCE_DIR}/../game/Props/Miscellaneous/workbench.glb")
@@ -51,10 +64,11 @@ add_custom_command(OUTPUT casa.full.stamp casa.vig casa.edit.json
     DEPENDS daylight ${inputs} VERBATIM)
 add_custom_command(OUTPUT casa.studio
     COMMAND Python3::Interpreter "${scene}/stage.py" "${scene}/plan.json" "${CMAKE_CURRENT_BINARY_DIR}/casa.studio"
-    DEPENDS casa.edit.json ${inputs} "${scene}/stage.py" "${scene}/studio.py" "${scene}/models.py" "${scene}/editing.py" "${scene}/library.py"
+    DEPENDS "${scene}/plan.json" casa.edit.json ${inputs} "${scene}/stage.py" "${scene}/studio.py" "${scene}/models.py" "${scene}/editing.py" "${scene}/library.py"
             "${scene}/blueprint.py" venn/blueprint.inc VERBATIM)
-foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert screen.vert lighting.frag
-                        glass.vert glass.frag dust.vert dust.frag meter.comp resolve.frag)
+foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert shadow_cutout.vert shadow_cutout.frag
+                        screen.vert lighting.frag blend.frag glass.vert glass.frag dust.vert dust.frag meter.comp
+                        resolve.frag bloom.frag)
     set(source "${shader}.slang")
     set(defines)
     set(extra venn/light.slang scene/daylight.slang)
@@ -65,15 +79,18 @@ foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert sc
     if(source MATCHES "^(glass|dust)\\.")
         list(APPEND extra venn/geometry.slang)
     endif()
-    if(source STREQUAL "room.frag.slang")
-        list(APPEND extra venn/room.slang venn/grain.slang venn/penumbra.slang)
+    if(source STREQUAL "room.frag.slang" OR source STREQUAL "blend.frag.slang")
+        list(APPEND extra venn/room.slang venn/grain.slang venn/penumbra.slang venn/runoff.slang venn/rain.slang)
+        if(source STREQUAL "blend.frag.slang")
+            list(APPEND extra venn/room.frag.slang)
+        endif()
     elseif(source STREQUAL "glass.frag.slang")
         list(APPEND extra venn/rain.slang)
     elseif(source STREQUAL "room.vert.slang")
         list(APPEND extra venn/room.slang venn/wind.slang)
-    elseif(source STREQUAL "shadow.vert.slang" OR source STREQUAL "glass.vert.slang")
+    elseif(source MATCHES "^(shadow|shadow_cutout|glass)\\.vert")
         list(APPEND extra venn/wind.slang)
-    elseif(source STREQUAL "screen.vert.slang")
+    elseif(source STREQUAL "screen.vert.slang" OR source STREQUAL "shadow_cutout.frag.slang")
         set(extra)
     endif()
     list(APPEND shaders "${shader}.spv")
@@ -84,18 +101,59 @@ foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert sc
         COMMAND ${CMAKE_COMMAND} -E rename ${shader}.spv.tmp ${shader}.spv
         DEPENDS "${SLANGC_EXECUTABLE}" venn/${source} ${extra} VERBATIM)
 endforeach()
+# tv_program.slang tem dois estágios no mesmo arquivo; cada SPIR-V usa sua entrada.
+foreach(stage IN ITEMS vertex fragment)
+    set(shader "tv_program.${stage}")
+    add_custom_command(OUTPUT ${shader}.spv
+        COMMAND "${SLANGC_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/venn/tv_program.slang"
+                -entry ${stage}Main -stage ${stage} -target spirv -emit-spirv-directly
+                -profile spirv_1_5+spvImageQuery -matrix-layout-column-major -O2 -o ${shader}.spv.tmp
+        COMMAND ${CMAKE_COMMAND} -E rename ${shader}.spv.tmp ${shader}.spv
+        DEPENDS "${SLANGC_EXECUTABLE}" venn/tv_program.slang venn/light.slang scene/daylight.slang VERBATIM)
+    list(APPEND shaders ${shader}.spv)
+endforeach()
 add_custom_target(shaders DEPENDS ${shaders})
 add_custom_target(residence DEPENDS casa.vig casa.edit.json casa.studio)
-set(characters "${CMAKE_CURRENT_SOURCE_DIR}/../game/Characters")
+set(unity_assets "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Assets")
+file(GLOB unity_anims CONFIGURE_DEPENDS "${unity_assets}/Generated/*.anim")
+# O Blender do sistema (3.14, sem numpy) falha em import_scene.fbx; prefira a
+# versão do usuário (numpy embutido) e isole o config sujo (~/.config/blender).
+find_program(BLENDER_EXECUTABLE blender HINTS "$ENV{HOME}/.local/opt/blender-5.0.1-linux-x64"
+    REQUIRED)
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/blender-config"
+    "${CMAKE_CURRENT_BINARY_DIR}/blender-scripts")
+add_custom_command(OUTPUT duster.npz
+    COMMAND ${CMAKE_COMMAND} -E env
+            BLENDER_USER_CONFIG=${CMAKE_CURRENT_BINARY_DIR}/blender-config
+            BLENDER_USER_SCRIPTS=${CMAKE_CURRENT_BINARY_DIR}/blender-scripts
+            "${BLENDER_EXECUTABLE}" --background --factory-startup --python-exit-code 1
+            --python "${scene}/actor_duster.py" -- "${unity_assets}"
+            "${CMAKE_CURRENT_BINARY_DIR}/duster.npz"
+    DEPENDS "${scene}/actor_duster.py" "${unity_assets}/Source/Bane.glb"
+            "${unity_assets}/Characters/Duster/HeroDuster.prefab"
+            "${unity_assets}/Characters/Duster/Duster.fbx" "${unity_assets}/Characters/Duster/Duster.fbx.meta"
+            "${unity_assets}/Characters/Duster/Hat.fbx" "${unity_assets}/Characters/Duster/Hat.fbx.meta"
+    VERBATIM)
 add_custom_command(OUTPUT elenco.vig
     COMMAND Python3::Interpreter "${scene}/actors.py" "${CMAKE_CURRENT_BINARY_DIR}/elenco.vig"
-    DEPENDS "${scene}/actors.py" "${scene}/bake.py" "${characters}/Vig001/parasite.glb"
-            "${characters}/Venn/Mara.glb" "${characters}/Venn/Daren.glb"
-            "${characters}/Venn/Lia.glb" "${characters}/Venn/Nilo.glb" VERBATIM)
-add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/exploration.cpp venn/audio.cpp venn/renderer.cpp
+            --duster "${CMAKE_CURRENT_BINARY_DIR}/duster.npz"
+            --generated-dir "${unity_assets}/Generated"
+            --motion-bin "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Source/motion.bin"
+            --depfile "${CMAKE_CURRENT_BINARY_DIR}/elenco.vig.d"
+    DEPFILE "${CMAKE_CURRENT_BINARY_DIR}/elenco.vig.d"
+    DEPENDS duster.npz "${scene}/actors.py" "${scene}/actor_motion.py" "${scene}/bake.py"
+            "${unity_assets}/Source/Bane.glb" "${unity_assets}/Source/Daren.glb"
+            "${unity_assets}/Source/Lia.glb" "${unity_assets}/Source/Mara.glb"
+            "${unity_assets}/Source/Nilo.glb" "${unity_assets}/Source/parasite.glb"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Source/motion.bin" ${unity_anims} VERBATIM)
+add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/exploration.cpp venn/devices.cpp
+                              venn/devices_camera.cpp venn/audio.cpp venn/weather.cpp venn/dust.cpp
+                              venn/bloom.cpp venn/renderer.cpp
                               venn/camera.cpp venn/replay.cpp venn/profile.cpp venn/studio.cpp
                               venn/library_panel.cpp venn/graph_editor.cpp venn/floorplan.cpp
                               venn/actors.cpp venn/behavior.cpp venn/case.cpp venn/case_ui.cpp venn/case_save.cpp
+                              venn/clinic.cpp venn/tutorial.cpp venn/occurrence_spec.cpp venn/dialogue.cpp
+                              venn/dialogue_panel.cpp venn/notebook.cpp venn/instruments.cpp venn/consequences.cpp
                               venn/incident.cpp venn/pilot.cpp venn/finishes.cpp elenco.vig
                               casa.studio casa.vig casa.edit.json ${shaders})
 if(VIGILIA_DEVELOPMENT)

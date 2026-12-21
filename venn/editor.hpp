@@ -5,6 +5,7 @@
 #include "studio.hpp"
 #include "graph_editor.hpp"
 #include "library_panel.hpp"
+#include "dialogue_panel.hpp"
 #include "floorplan.hpp"
 #include <nlohmann/json.hpp>
 #include "../scene/vertex.hpp"
@@ -53,6 +54,8 @@ private:
         std::string path, room, resource, id;
         int instance = -1;
         bool isSwitch = false;
+        bool isNpc = false;
+        float npcHeight = 1.7f, npcRadius = .25f;
         Bounds switchBox{};
         const char* name() const { return path.c_str()+path.rfind('/')+1; }
         uint32_t body, bodies;
@@ -86,6 +89,7 @@ private:
     std::vector<std::string> selection;
     LibraryPanel library;
     GraphEditor graph;
+    DialoguePanel dialoguePanel;
     Json catalog, types, entities, draft, saved, checkpoint;
     bool studioDirty = false;
     std::vector<Change> edits;

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "devices.hpp"
+#include "devices_camera.hpp"
 #include "occurrence.hpp"
 #include <SDL3/SDL_scancode.h>
 #include <array>
@@ -11,18 +13,23 @@ namespace venn {
 class Audio;
 class Exploration;
 class Incident;
+class Renderer;
 class Rubble;
 struct Room;
 struct View;
-namespace dialogue { struct Line; }
+namespace dialogue { struct Line; struct Topic; }
 
 class Case {
 public:
     explicit Case(const Room& room);
     GameState state;
     std::vector<glm::vec3> impacts;
+    struct WallImpact { glm::vec3 point, normal; bool mineral, collapse; };
+    std::vector<WallImpact> wallImpacts;
     uint64_t loadRevision{};
     void key(SDL_Scancode scancode);
+    void release(SDL_Scancode scancode);
+    bool escape();
     void advance(Exploration&, View&, Audio&, Incident&, float dt);
     void draw();
     bool paused() const { return notebook_; }
@@ -32,6 +39,11 @@ public:
     bool allowsInteraction(const Exploration&) const;
     bool seated() const { return inCab_; }
     void rebuild();
+    void captureDevices(Renderer&, View&);
+    bool pointerOpen() const;
+    bool monitorOpen() const;
+    bool photoMode() const;
+    bool openInterview(int resident);
 
 private:
     friend struct Pilot;
@@ -45,6 +57,9 @@ private:
                                    Seal, Trail, Work, DarenRecovered, Body, Count };
     enum class DoorVisit : uint8_t { Waiting, Knocked, Open, Received };
     enum class Request : uint8_t { None, Save, Load };
+    enum class Section : uint8_t { Report, Matters, People, Routine, Evidence, Photo, After, Count };
+    static constexpr std::array sectionNames{"Relato", "Assuntos", "Pessoas", "Rotina",
+                                             "Provas", "Foto", "Depois"};
     struct Device {
         DeviceKind kind{};
         glm::vec3 position{}, forward{};
@@ -101,6 +116,7 @@ private:
     bool at(const View&, glm::vec3 point, float reach) const;
     int nearbyResident(const View&, float reach) const;
     void updatePrompt(const Exploration&, const View&);
+    void updateCameraPlacement(const Exploration&, const View&);
     void act(Exploration&, View&, Audio&, SDL_Scancode);
 
     void save(const Exploration&, const View&, const Rubble*);
@@ -110,6 +126,19 @@ private:
     void collectPayment(bool transfer);
     void talk(const dialogue::Line&, Evidence = Evidence::Count);
     void addEvidence(Evidence);
+    void stopTalking();
+    void closeInterview();
+    void selectInterviewSection(int section);
+    void sayLine(const dialogue::Line&, const char* title);
+    Evidence interviewEvidence(const dialogue::Line&) const;
+    bool interviewAfterUnlocked() const;
+    bool interviewHasSection(int resident, const char* section) const;
+    int interviewSectionCount(int resident) const;
+    static const char* interviewSectionName(int section);
+    int interviewTopicCount(int resident, int section) const;
+    const dialogue::Topic* interviewTopicAt(int resident, int section, int index) const;
+    bool interviewTopicVisible(int resident, const dialogue::Topic&) const;
+    bool interviewTermsMatch(const char* title) const;
     void sample(const View&);
     void advanceSound(const Exploration&, const View&, Audio&, float);
     void advanceHealth(const View&, float);
@@ -127,6 +156,8 @@ private:
     int weakBody_ = -1;
     std::vector<uint8_t> locked_, sealed_;
     std::vector<Device> devices_;
+    Devices electronics_;
+    CameraSurveillance cameras_;
     std::vector<Sample> samples_;
     std::vector<Link> links_;
     std::vector<Sample> album_;
@@ -148,8 +179,12 @@ private:
     bool notebook_{}, help_ = true, supplied_{}, watch_{}, braced_{}, amplifierOn_{};
     bool breakerOn_ = true, playerFatal_{}, weakWarned_{}, structureFailed_{}, amplifierCarried_{};
     bool inCab_ = true;
+    bool holdingE_{}; // E segurado; release() solta. Sem leitor até o socorro (passo b).
     bool paymentAutoAttempted_{}; // Uma nova tentativa após falha só parte de I ou de F9.
-    std::string subtitle_, feedback_;
+    bool interview_{}, stopVoice_{};
+    uint8_t interviewResident_{}, interviewSection_{};
+    int interviewFocus_{-1};
+    std::string subtitle_, feedback_, interviewAnswer_;
     const char* prompt_ = nullptr; // Texto estático recalculado pela simulação.
     std::array<SDL_Scancode, 32> inputs_{};
     std::size_t inputCount_{};

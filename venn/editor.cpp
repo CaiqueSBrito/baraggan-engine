@@ -233,6 +233,27 @@ void Editor::resources(bool reset) {
         const auto& originals = saved.at("instances");
         o.saved = originals.contains(id) ? pose(originals.at(id)) : o.pose;
     }
+    if (draft.contains("npcs") && draft.at("npcs").is_object()) {
+        const std::string npcPrefix = houses[house] + "/npc/";
+        const bool hasSavedNpcs = saved.contains("npcs") && saved.at("npcs").is_object();
+        auto npcPose = [&](const Json& item) {
+            auto p = xyz(item.at("position"));
+            return Pose{p.x,p.y,p.z,item.at("yaw").get<float>(),1.f};
+        };
+        for (const auto& [id,item] : draft.at("npcs").items()) {
+            if (!id.starts_with(npcPrefix) || !item.is_object()) continue;
+            auto& o = objects.emplace_back();
+            o.id = id;
+            o.isNpc = true;
+            o.path = id.substr(prefix);
+            o.room = "NPCs";
+            o.resource = item.value("name",o.path);
+            o.npcHeight = item.value("height",1.7f);
+            o.npcRadius = item.value("radius",.25f);
+            o.pose = npcPose(item);
+            o.saved = hasSavedNpcs && saved.at("npcs").contains(id) ? npcPose(saved.at("npcs").at(id)) : o.pose;
+        }
+    }
     auto find = [&](const std::string& id) {
         if (!entities.contains(id)) return -1;
         auto it = std::ranges::find(objects,id,&Object::id);
@@ -270,6 +291,8 @@ void Editor::arrange(Json action, vec3 p) {
             const auto& name = action.at("name").get_ref<const std::string&>();
             message = name + (changed ? ": reimportado. Ctrl+Z desfaz; Ctrl+S publica." :
                                         ": a origem não mudou.");
+        } else if (op == "duplicate") {
+            message = "Modelo duplicado. Ctrl+Z para desfazer; Ctrl+S publica.";
         } else {
             message = op == "remove" ? "Modelo apagado do mapa. Ctrl+Z para desfazer." :
                                        "Biblioteca atualizada. Salve para publicar na cena.";
@@ -365,12 +388,26 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
 
 void Editor::transform(Object& o, const Pose& pose) {
     if (pose == o.pose) return;
+    if (o.isNpc) {
+        o.pose = pose;
+        return;
+    }
     if (o.instance >= 0) {
         auto& studio = *mesh.studio;
         auto& instance = studio.instances[o.instance];
         instance.place({pose[0],pose[1],pose[2]},pose[3],pose[4],studio.models[instance.model]);
         studio.changed = true;
         o.pose = pose;
+        for (auto& dev : studio.devices) {
+            if (dev.id == o.id) {
+                const float half = glm::radians(pose[3]) * .5f;
+                dev.position = {pose[0],pose[1],pose[2]};
+                dev.yaw = pose[3];
+                dev.rotation = {0.f,std::sin(half),0.f,std::cos(half)};
+                dev.scale = glm::vec3{pose[4]};
+                break;
+            }
+        }
         return;
     }
     const auto r = o.range;
@@ -405,6 +442,18 @@ void Editor::transform(Object& o, const Pose& pose) {
     if (std::ranges::find(mesh.uploads,r.vertex,&EditMesh::Range::vertex) == mesh.uploads.end())
         mesh.uploads.push_back(r);
     if (o.lamp) mesh.lamp = place(bakedLamp);
+    if (mesh.studio) {
+        for (auto& dev : mesh.studio->devices) {
+            if (dev.id == o.id) {
+                const float half = glm::radians(pose[3]) * .5f;
+                dev.position = target;
+                dev.yaw = pose[3];
+                dev.rotation = {0.f,std::sin(half),0.f,std::cos(half)};
+                dev.scale = glm::vec3{pose[4]};
+                break;
+            }
+        }
+    }
     if (!o.bodies) return;
     auto& room = *mesh.room;
     for (uint32_t i = o.body; i < o.body+o.bodies; ++i) {
@@ -426,6 +475,13 @@ void Editor::transform(Object& o, const Pose& pose) {
 void Editor::finishEdit() {
     const auto& o = objects[selected];
     if (start == o.pose) return;
+    if (o.isNpc) {
+        auto& item = draft.at("npcs").at(o.id);
+        item["position"] = {o.pose[0],o.pose[1],o.pose[2]};
+        item["yaw"] = o.pose[3];
+        recordStudio();
+        return;
+    }
     if (o.instance >= 0) {
         auto& item = draft.at("instances").at(o.id);
         item["position"] = {o.pose[0],o.pose[1],o.pose[2]};
@@ -465,7 +521,7 @@ void Editor::history(bool redo) {
 
 void Editor::select(int index, bool extend) {
     if (!extend) selection.clear();
-    if (index >= 0 && !objects[index].isSwitch) {
+    if (index >= 0 && !objects[index].isSwitch && !objects[index].isNpc) {
         const auto& id = objects[index].id;
         auto it = std::ranges::find(selection,id);
         if (it == selection.end()) selection.push_back(id);
@@ -477,6 +533,7 @@ void Editor::select(int index, bool extend) {
 }
 
 Bounds Editor::extent(const Object& o) const {
+    if (o.isNpc) return {{o.pose[0],o.pose[1]+o.npcHeight*.5f,o.pose[2]},{o.npcRadius,o.npcHeight*.5f,o.npcRadius}};
     if (o.instance >= 0) return mesh.studio->instances[o.instance].bounds;
     if (o.isSwitch) return o.switchBox;
     vec3 lo(INFINITY), hi(-INFINITY);
@@ -525,6 +582,46 @@ void Editor::viewport(View& view) {
             start = objects[selected].pose;
         }
     }
+    auto* draw = ImGui::GetBackgroundDrawList();
+    auto project = [&](vec3 world, ImVec2& out) {
+        vec3 p = world-view.eye;
+        float z = dot(p,view.forward);
+        if (z <= .025f) return false;
+        out = {center.x+dot(p,right)*focal/z,center.y-dot(p,up)*focal/z};
+        return true;
+    };
+    auto drawWireBox = [&](const Bounds& box, ImU32 color, float thickness) {
+        ImVec2 corners[8];
+        for (int k = 0; k < 8; ++k) {
+            vec3 corner = box.center+box.half*vec3(k&1 ? 1:-1,k&2 ? 1:-1,k&4 ? 1:-1);
+            if (!project(corner,corners[k])) return;
+        }
+        for (int k = 0; k < 8; ++k) for (int bit : {1,2,4}) if (!(k&bit)) {
+            draw->AddLine(corners[k],corners[k|bit],IM_COL32(8,16,23,145),thickness+1.6f);
+            draw->AddLine(corners[k],corners[k|bit],color,thickness);
+        }
+    };
+    for (size_t i = bakedCount; i < objects.size(); ++i) {
+        const auto& npc = objects[i];
+        if (!npc.isNpc) continue;
+        const bool isSelected = int(i) == selected;
+        const ImU32 color = isSelected ? ImGui::GetColorU32(error ? warning : amber) : IM_COL32(115,212,218,220);
+        drawWireBox(extent(npc),color,isSelected ? 1.8f : 1.2f);
+        const float angle = glm::radians(npc.pose[3]);
+        const vec3 facing(std::sin(angle),0.f,std::cos(angle));
+        const vec3 side(std::cos(angle),0.f,-std::sin(angle));
+        const vec3 origin(npc.pose[0],npc.pose[1]+npc.npcHeight*.65f,npc.pose[2]);
+        const vec3 tip = origin+facing*(npc.npcRadius+.45f);
+        const vec3 leftWing = tip-facing*.16f+side*.1f;
+        const vec3 rightWing = tip-facing*.16f-side*.1f;
+        ImVec2 a,b,c,d;
+        if (project(origin,a) && project(tip,b)) {
+            draw->AddLine(a,b,IM_COL32(8,16,23,155),3.2f);
+            draw->AddLine(a,b,color,1.8f);
+            if (project(leftWing,c)) draw->AddLine(b,c,color,1.6f);
+            if (project(rightWing,d)) draw->AddLine(b,d,color,1.6f);
+        }
+    }
     if (selected < 0) return;
     auto& o = objects[selected];
     if (dragging) {
@@ -546,19 +643,7 @@ void Editor::viewport(View& view) {
             }
         }
     }
-    auto box = extent(o);
-    auto* draw = ImGui::GetBackgroundDrawList();
-    ImVec2 corners[8];
-    for (int k = 0; k < 8; ++k) {
-        vec3 p = box.center-view.eye+box.half*vec3(k&1 ? 1:-1,k&2 ? 1:-1,k&4 ? 1:-1);
-        float z = dot(p,view.forward);
-        if (z <= .025f) return;
-        corners[k] = {center.x+dot(p,right)*focal/z,center.y-dot(p,up)*focal/z};
-    }
-    for (int k = 0; k < 8; ++k) for (int bit : {1,2,4}) if (!(k&bit)) {
-        draw->AddLine(corners[k],corners[k|bit],IM_COL32(8,16,23,145),3);
-        draw->AddLine(corners[k],corners[k|bit],ImGui::GetColorU32(error ? warning : amber),1.4f);
-    }
+    if (!o.isNpc) drawWireBox(extent(o),ImGui::GetColorU32(error ? warning : amber),1.4f);
 }
 
 void Editor::inspector(View& view) {
@@ -568,7 +653,7 @@ void Editor::inspector(View& view) {
     ImGui::SetNextWindowSizeConstraints({284,0},{284,size.y-142});
     ImGui::Begin("##inspector",nullptr,(fixed & ~ImGuiWindowFlags_NoScrollbar) | ImGuiWindowFlags_AlwaysAutoResize);
     auto& o = objects[selected];
-    ImGui::TextColored(amber,"INSPETOR   /   %s",o.isSwitch ? "Interruptor" : o.name());
+    ImGui::TextColored(amber,"INSPETOR   /   %s",o.isSwitch ? "Interruptor" : o.isNpc ? o.resource.c_str() : o.name());
     ImGui::TextWrapped("%s",o.id.c_str());
     ImGui::TextDisabled("%s",o.room.c_str());
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s",o.resource.c_str());
@@ -578,6 +663,7 @@ void Editor::inspector(View& view) {
     ImGui::Spacing();
     ImGui::PushID(selected);
     for (const auto& f : fields) {
+        if (o.isNpc && f.unit != "deg" && f.count != 3) continue;
         ImGui::PushID(f.name.c_str());
         bool angle = f.unit == "deg";
         if (f.count == 3) ImGui::TextUnformatted("Posição na casa");
@@ -616,17 +702,67 @@ void Editor::inspector(View& view) {
         finishEdit();
     }
     ImGui::EndDisabled();
-    ImGui::PushStyleColor(ImGuiCol_Button,{.36f,.17f,.14f,1});
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,{.50f,.21f,.16f,1});
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive,{.29f,.12f,.10f,1});
-    bool remove = ImGui::Button("Apagar do mapa",{-1,28});
-    ImGui::PopStyleColor(3);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove só este modelo da cena. A biblioteca mantém o recurso.");
-    if (remove) {
-        arrange({{"op","remove"},{"id",o.id}},{});
+    if (!o.isNpc) {
+        if (ImGui::Button("Duplicar",{-1,28})) {
+            arrange({{"op","duplicate"},{"id",o.id},{"offset",{0.35,0.0,0.0}}},{});
+            ImGui::End();
+            return;
+        }
+        ImGui::PushStyleColor(ImGuiCol_Button,{.36f,.17f,.14f,1});
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,{.50f,.21f,.16f,1});
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive,{.29f,.12f,.10f,1});
+        bool remove = ImGui::Button("Apagar do mapa",{-1,28});
+        ImGui::PopStyleColor(3);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove só este modelo da cena. A biblioteca mantém o recurso.");
+        if (remove) {
+            arrange({{"op","remove"},{"id",o.id}},{});
+            ImGui::End();
+            return;
+        }
+        ImGui::Spacing();
+        ImGui::Separator();
+        constexpr struct { const char* key; const char* label; } deviceOptions[] = {
+            {"", "Nenhum"},
+            {"tv", "TV"},
+            {"amplificador", "Amplificador"},
+            {"gravador", "Gravador"},
+        };
+        std::string currentKind;
+        if (auto devs = draft.find("devices"); devs != draft.end() && devs->is_object()) {
+            if (auto it = devs->find(o.id); it != devs->end() && it->is_string())
+                currentKind = it->get<std::string>();
+        }
+        const char* currentLabel = "Nenhum";
+        for (const auto& opt : deviceOptions) {
+            if (currentKind == opt.key) { currentLabel = opt.label; break; }
+        }
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::BeginCombo("Aparelho",currentLabel)) {
+            for (const auto& opt : deviceOptions) {
+                const bool chosen = currentKind == opt.key;
+                if (ImGui::Selectable(opt.label,chosen) && !chosen) {
+                    if (opt.key[0] == '\0') {
+                        if (auto devs = draft.find("devices"); devs != draft.end() && devs->is_object()) {
+                            devs->erase(o.id);
+                            if (devs->empty()) draft.erase("devices");
+                        }
+                    } else {
+                        if (!draft.contains("devices") || !draft.at("devices").is_object())
+                            draft["devices"] = Json::object();
+                        draft["devices"][o.id] = opt.key;
+                    }
+                    recordStudio();
+                }
+            }
+            ImGui::EndCombo();
+        }
+    }
+    }
+    if (o.isNpc) {
+        ImGui::Spacing();
+        if (dialoguePanel.draw(draft,o.id)) recordStudio();
         ImGui::End();
         return;
-    }
     }
     if (o.instance >= 0) {
         auto& item = draft.at("instances").at(o.id);
@@ -779,7 +915,7 @@ void Editor::draw(View& view) {
         if (modified && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("Salve ou descarte as alterações antes de trocar de casa.");
         ImGui::SetNextItemWidth(-1);
-        ImGui::InputTextWithHint("##buscar","Modelo ou interruptor",filter,sizeof(filter));
+        ImGui::InputTextWithHint("##buscar","Modelo, interruptor ou NPC",filter,sizeof(filter));
         ImGui::TextDisabled("Ctrl + clique: agrupar (%zu)",selection.size());
         ImGui::Spacing();
         ImGui::BeginChild("##objects");
@@ -798,8 +934,8 @@ void Editor::draw(View& view) {
                 ImGui::Separator();
             }
             ImGui::PushID(int(i));
-            bool chosen = o.isSwitch ? int(i) == selected : std::ranges::find(selection,o.id) != selection.end();
-            const char* label = o.isSwitch ? o.path.c_str() : o.name();
+            bool chosen = (o.isSwitch || o.isNpc) ? int(i) == selected : std::ranges::find(selection,o.id) != selection.end();
+            const char* label = o.isSwitch ? o.path.c_str() : o.isNpc ? o.resource.c_str() : o.name();
             if (ImGui::Selectable(label,chosen,ImGuiSelectableFlags_AllowDoubleClick)) {
                 select(int(i),io.KeyCtrl);
                 reveal = false;

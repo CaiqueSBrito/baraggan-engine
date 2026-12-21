@@ -92,7 +92,10 @@ def _inputs():
                              for part in p.relative_to(directory).parts) and p.suffix != '.pyc')
     # Os padrões também servem se um arquivo de fonte ou o manifesto forem removidos.
     globs = ['game/Furniture/*/*.glb', 'game/Props/Service/*.glb',
-             'unity/Dublagem/fala_*.mp3', 'engine/voices/fala_*.ogg']
+             'unity/Dublagem/fala_*.mp3', 'engine/voices/fala_*.ogg',
+             'unity/Assets/SoundEffects/*.mp3', 'unity/Assets/SoundEffects/P04/*.wav',
+             'unity/Assets/Source/*.wav', 'unity/Assets/Source/*.mp3',
+             'engine/scene/sounds.json']
     if MANIFEST.is_file():
         try:
             _, declared, patterns, _ = _manifest()
@@ -694,7 +697,7 @@ def _vig(path):
         if not (magic == b'VIG8' and vertices and indices and 0 < opaque <= indices and not (indices % 3 or opaque % 3)
                 and 0 < batches <= opaque // 3 and all(2 <= n <= 64 for n in (gx, gy, gz))
                 and doors <= 30 and doors + 4 <= bodies <= 1024 and 0 < zones <= 1024 and
-                7 <= resident < layers <= 64 and side == 1024 and 0 < fov < 180 and
+                7 <= resident < layers <= 128 and side == 1024 and 0 < fov < 180 and
                 all(map(math.isfinite, (*values[6:25], *values[34:])))):
             raise ValueError('Campos incompatíveis com o leitor VIG8')
         streamed = layers - resident

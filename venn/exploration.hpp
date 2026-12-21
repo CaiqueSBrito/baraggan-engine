@@ -78,6 +78,7 @@ public:
     const char* action() const;
     const char* observation() const;
     unsigned examined = 0;
+    glm::vec3 feet() const { return {position.x, floor, position.y}; }
 
 private:
     friend struct Pilot;

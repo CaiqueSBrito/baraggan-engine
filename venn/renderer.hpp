@@ -6,6 +6,9 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include "dust.hpp"
+#include "tv_screen.hpp"
+#include <vector>
 
 struct SDL_Window;
 
@@ -32,9 +35,13 @@ struct View {
     const char* overlay = nullptr; // Caminho emprestado, válido durante o uso da vista.
     // Cosseno, seno, translação XZ por objeto, na ordem do bake.
     std::array<glm::vec4,32> motion{};
+    glm::vec4 dustFeet{}, dustMotion{};
+    std::array<glm::vec4, dust::breachFloats> dustBreach{};
+    bool bloom = false; // Difusão HDR das altas luzes; ligar no perfil padrão só após medir custo.
+    tv::Screen television; // Preenchido em Case::captureDevices; padrão é apagada.
 };
 
-enum Effect { Sun, Streaming, Lamp, Beam, Probe, Materials, Glass, Lighting, Dust, Meter, Resolve, EffectCount };
+enum Effect { Sun, Streaming, Lamp, Beam, Probe, Materials, Glass, Lighting, Dust, Meter, BloomPass, Resolve, EffectCount };
 
 struct Metrics {
     std::string adapter;
@@ -69,6 +76,14 @@ public:
     void enableProfile();
     void resetWork();
     Resources resources() const;
+    // Vigilância: cena real offscreen (FOV ~78°) e texturas RGBA8 para o ImGui.
+    // Os slots 1..3 são reutilizados; recursos só são criados quando usados.
+    // verticalFovDegrees: FOV vertical alvo do feed (14..75 no modo foto).
+    std::vector<std::uint8_t> captureFeed(const View& view, std::uint32_t width, std::uint32_t height,
+                                          float verticalFovDegrees = 78.f);
+    float baseFov() const; // FOV vertical do pacote; View.zoom é relativo a ele.
+    std::uint64_t uploadFeedTexture(std::uint32_t slot, std::uint32_t width, std::uint32_t height,
+                                    const std::uint8_t* pixels);
 #ifdef VIGILIA_DEVELOPMENT
     void reloadShaders();
     bool reloadScene();

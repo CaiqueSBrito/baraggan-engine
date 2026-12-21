@@ -29,6 +29,7 @@ import drapery
 import evidence
 import grounds
 import house
+import unity_finishes
 import upholstery
 from structure import bounds as box_bounds
 from valley import valley
@@ -42,12 +43,12 @@ BUILD_DIR = SCENE_DIR.parent / 'build' / 'dev'
 CACHE_DIR = BUILD_DIR / 'bake-cache'
 REPORT = BUILD_DIR / 'bake-report.json'
 LAYER_SIZE = 1024
-MAX_LAYERS = 64
+MAX_LAYERS = 128
 HEADER = struct.Struct('<4s5I19f9I2f')
 VERTEX_SIZE = 60
 PANORAMA_SIZE = (4096, 1536)
 # Campos escritos pelo solver; os alfas de dia, entardecer e noite são metadados.
-LIGHT_BYTES = (slice(36, 47), slice(48, 51), slice(52, 55), slice(56, 60))
+LIGHT_BYTES = (slice(36, 47), slice(48, 51), slice(52, 55), slice(56, 59))
 COMPONENT_TYPES = {5120: 'i1', 5121: 'u1', 5122: '<i2', 5123: '<u2', 5125: '<u4', 5126: '<f4'}
 ELEMENT_WIDTHS = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3, 'VEC4': 4}
 # Células de tecido dos atlas conferidas em tools/venn, na ordem de linhas glTF.
@@ -165,6 +166,8 @@ class Layer:
     normal: np.ndarray
     occlusion: np.ndarray | None = None
     uv_set: int = 0
+    aux: np.ndarray | None = None
+    blend: bool = False
 
 
 @dataclass
@@ -309,7 +312,8 @@ class Glb:
     def material_key(self, material):
         pbr = material.get('pbrMetallicRoughness', {})
         textures = (pbr.get('baseColorTexture'), pbr.get('metallicRoughnessTexture'),
-                    material.get('normalTexture'), material.get('occlusionTexture'))
+                    material.get('normalTexture'), material.get('occlusionTexture'),
+                    material.get('emissiveTexture'))
         images = [self.view_key(self.image_view(texture)) if texture is not None else None
                   for texture in textures]
         return digest(material, images)
@@ -359,9 +363,9 @@ class Glb:
         number = self.data['textures'][texture['index']]['source']
         return self.data['images'][number]['bufferView']
 
-    def image(self, texture):
+    def image(self, texture, mode='RGB'):
         with Image.open(io.BytesIO(self.buffer_view(self.image_view(texture)))) as image:
-            return image.convert('RGB')
+            return image.convert(mode)
 
     def data_image(self, texture):
         # ORM e normais são dados lineares, não cores sRGB.
@@ -377,18 +381,23 @@ class Glb:
         orm = pbr.get('metallicRoughnessTexture')
         normal = material.get('normalTexture')
         occlusion = material.get('occlusionTexture')
-        uv_sets = {texture.get('texCoord', 0) for texture in (albedo, orm, normal, occlusion)
+        emissive = material.get('emissiveTexture')
+        uv_sets = {texture.get('texCoord', 0) for texture in (albedo, orm, normal, occlusion, emissive)
                    if texture is not None}
         if len(uv_sets) > 1:
             raise ValueError(f'{self.filename}: use o mesmo conjunto UV em todo o material {index}')
 
         layer = empty_layer()
         layer.uv_set = next(iter(uv_sets), 0)
-        factor = np.asarray(pbr.get('baseColorFactor', (1, 1, 1, 1)), dtype=np.float32)[:3]
+        base_factor = np.asarray(pbr.get('baseColorFactor', (1, 1, 1, 1)), dtype=np.float32)
+        factor = base_factor[:3]
+        albedo_alpha = np.float32(1.0)
         if albedo is None:
             layer.base[..., :3] = unorm8(linear_to_srgb(factor))
         else:
-            rgb = np.asarray(self.image(albedo))
+            rg = np.asarray(self.image(albedo, 'RGBA'))
+            rgb = rg[..., :3]
+            albedo_alpha = rg[..., 3].astype(np.float32) / 255
             for channel in range(3):
                 linear = srgb_to_linear(rgb[..., channel].astype(np.float32) / 255)
                 layer.base[..., channel] = unorm8(linear_to_srgb(resize_linear_channel(linear) * factor[channel]))
@@ -413,6 +422,25 @@ class Glb:
             red = orm_rgb[..., 0] if same_image else self.data_image(occlusion)[..., 0]
             strength = occlusion.get('strength', 1.0)
             layer.occlusion = 1 - strength * (1 - red.astype(np.float32) / 255)
+        emissive_factor = np.asarray(material.get('emissiveFactor', (0, 0, 0)), dtype=np.float32)
+        layer.blend = material.get('alphaMode', 'OPAQUE') == 'BLEND'
+        if np.any(emissive_factor) or layer.blend:
+            aux = np.zeros_like(layer.base)
+            if np.any(emissive_factor):
+                if emissive is None:
+                    aux[..., :3] = unorm8(linear_to_srgb(np.clip(emissive_factor, 0, 1)))
+                else:
+                    emitted = np.asarray(self.image(emissive))
+                    for channel in range(3):
+                        linear = srgb_to_linear(emitted[..., channel].astype(np.float32) / 255)
+                        aux[..., channel] = unorm8(linear_to_srgb(
+                            resize_linear_channel(linear * emissive_factor[channel])))
+            alpha = albedo_alpha * base_factor[3]
+            if isinstance(alpha, np.ndarray):
+                aux[..., 3] = unorm8(resize_linear_channel(alpha))
+            else:
+                aux[..., 3] = unorm8(np.float32(alpha))
+            layer.aux = aux
         if self.filename in ('sofa.glb', 'armchair.glb'):
             upholstery.finish(self.filename, layer.base, layer.normal, TEXTILE_REGIONS[Path(self.filename).stem])
         return layer
@@ -703,7 +731,7 @@ def diffuse_reflectance(mesh, layers):
     return reflectance
 
 
-def solve_light(library, mesh, static_indices, panes, lighting, lamps, reflectance, grid, limits,
+def solve_light(library, mesh, shadow_indices, panes, lighting, lamps, reflectance, grid, limits,
                 vertex_mask, cell_mask):
     daylight = ctypes.CDLL(str(library.resolve())).bake_daylight
     floats = np.ctypeslib.ndpointer(dtype='<f4', flags='C_CONTIGUOUS')
@@ -714,7 +742,8 @@ def solve_light(library, mesh, static_indices, panes, lighting, lamps, reflectan
     daylight.restype = ctypes.c_int
     field = np.empty((4, 6, *grid[::-1]), dtype='<u4')
     # Móveis e folhas recebem luz, mas não deixam sombras permanentes no piso.
-    result = daylight(mesh.vertices, len(mesh.vertices), mesh.indices, static_indices // 3, panes, len(panes),
+    shadow_indices = np.ascontiguousarray(shadow_indices, dtype='<u4')
+    result = daylight(mesh.vertices, len(mesh.vertices), shadow_indices, shadow_indices.size // 3, panes, len(panes),
                       lighting, lamps, len(lamps), reflectance, grid, field, limits,
                       vertex_mask.ctypes.data if vertex_mask is not None else None,
                       cell_mask.ctypes.data if cell_mask is not None else None)
@@ -735,7 +764,7 @@ def light_grid(plan):
     return grid, limits
 
 
-def prepare_light(cache, library, mesh, static_indices, panes, lighting, lamp, layers, plan, grid, limits,
+def prepare_light(cache, library, mesh, shadow_indices, panes, lighting, lamp, layers, plan, grid, limits,
                   vertex_mask, cell_mask, removed):
     reflectance = diffuse_reflectance(mesh, layers)
     lamps = np.array([[*lamp['position'], 0 if lamp.get('mount') in removed else lamp['power'], lamp['radius']],
@@ -745,10 +774,10 @@ def prepare_light(cache, library, mesh, static_indices, panes, lighting, lamp, l
     vertices = mesh.vertices.view(np.uint8)
 
     def calculate():
-        metadata = vertices[:, [47, 51, 55]]
-        field = solve_light(library, mesh, static_indices, panes, lighting, lamps, reflectance, grid, limits,
+        metadata = vertices[:, [47, 51, 55, 59]].copy()
+        field = solve_light(library, mesh, shadow_indices, panes, lighting, lamps, reflectance, grid, limits,
                             vertex_mask, cell_mask)
-        vertices[:, [47, 51, 55]] = metadata
+        vertices[:, [47, 51, 55, 59]] = metadata
         return field
 
     # Nunca satisfazer um preparo localizado com o resultado salvo do solver.
@@ -760,7 +789,7 @@ def prepare_light(cache, library, mesh, static_indices, panes, lighting, lamp, l
         return vertices[:, 36:].copy(), field
 
     key = digest(library.read_bytes(), source(solve_light),
-                 mesh.vertices[:, :6], mesh.vertices[:, 8:10], mesh.indices[:static_indices],
+                 mesh.vertices[:, :6], mesh.vertices[:, 8:10], shadow_indices,
                  panes, lighting, lamps, reflectance, grid, limits)
     data, field = cache.arrays('lighting', str(library.resolve()), key, build, label='luz global')
     for columns in LIGHT_BYTES:
@@ -824,11 +853,27 @@ def footprint(parts, yaw):
 def cached_layer(cache, kind, key, dependencies, create, *, label=None):
     def build():
         layer = create()
+        tail = []
+        if layer.occlusion is not None:
+            tail.append(layer.occlusion)
+        if layer.aux is not None:
+            tail.append(layer.aux)
         return (layer.base, layer.normal, np.asarray(layer.uv_set),
-                *((layer.occlusion,) if layer.occlusion is not None else ()))
+                np.asarray(int(layer.blend), dtype=np.uint8),
+                np.asarray(int(layer.occlusion is not None), dtype=np.uint8),
+                np.asarray(int(layer.aux is not None), dtype=np.uint8), *tail)
 
-    base, normal, uv, *ao = cache.arrays(kind, key, dependencies, build, label=label)
-    return Layer(base, normal, ao[0] if ao else None, int(uv.item()))
+    base, normal, uv, blend, has_occlusion, has_aux, *tail = cache.arrays(
+        kind, key, (dependencies, 'aux-v1'), build, label=label)
+    occlusion = None
+    aux = None
+    position = 0
+    if int(has_occlusion.item()):
+        occlusion = tail[position]
+        position += 1
+    if int(has_aux.item()):
+        aux = tail[position]
+    return Layer(base, normal, occlusion, int(uv.item()), aux, bool(int(blend.item())))
 
 
 def cached_meshes(cache, key, dependencies, create, *, label=None):
@@ -944,7 +989,7 @@ def validate_base(data, prefix, solid, windows, index, objects, layer_names, roo
         count = len(mesh.vertices)
         old = np.ndarray((count, VERTEX_SIZE), dtype=np.uint8, buffer=data, offset=vertices)
         current = mesh.vertices.view(np.uint8)
-        immutable = (slice(0, 36), 47, 51, 55) if i == 0 else (slice(None),)
+        immutable = (slice(0, 36), 47, 51, 55, 59) if i == 0 else (slice(None),)
         if any(not np.array_equal(old[:, columns], current[:, columns]) for columns in immutable):
             incompatible('geometria ou atributos não luminosos dos vértices diferentes')
         old_indices = np.ndarray(mesh.indices.shape, dtype='<u4', buffer=data, offset=indices)
@@ -1173,6 +1218,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
     lamp = plan.building.entities[plan.building.id+'/light/abajur'].components
     resident = len(layers)
     files = {}
+    pending_parts = []
     records = {}
     for spec in plan.assets:
         authored_role = spec.get('role')
@@ -1229,6 +1275,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
             if part.indices.size:
                 if role in ('table', 'radiogram'):
                     evidence.remap(glb.filename, part.vertices, spec['position'][1], spec.get('scale', 1))
+                pending_parts.append((part, index))
                 parts.append(part)
         if parts:
             solids = spec.get('solid', True)
@@ -1275,6 +1322,29 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
                 clues[1] = instance[:3] @ (.267, .55, -.062, 1)
             elif role == 'radiogram':
                 clues[2] = instance[:3] @ (-.266, .896, 0, 1)
+    unity_finishes.append_layers(layers, layer_names, Layer)
+    aux_layers = {}
+    for index in sorted({index for _, index in pending_parts}):
+        layer = layers[index]
+        if layer.aux is None:
+            continue
+        if len(layers) >= MAX_LAYERS:
+            raise ValueError(f'mais de {MAX_LAYERS} materiais em uso; próximo auxiliar: {layer_names[index]}')
+        aux_layers[index] = len(layers)
+        layers.append(Layer(layer.aux, np.zeros_like(layer.normal)))
+        layer_names.append(f'auxiliar: {layer_names[index]}')
+    for part, index in pending_parts:
+        layer = layers[index]
+        aux_index = aux_layers.get(index)
+        vertices = part.vertices.view(np.uint8)
+        vertices[:, 59] = aux_index + 1 if aux_index is not None else 0
+        flags = extra_flags.get(id(part), 0)
+        if layer.blend:
+            flags |= 8
+        if aux_index is not None:
+            flags |= (aux_index + 1) << 8
+        if flags:
+            extra_flags[id(part)] = flags
     for file in files.values():
         file.save_views()
     del files
@@ -1287,6 +1357,13 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
     # Conservar as malhas para desfazer e alternar casas, sem projetar
     # sombra permanente de objetos retirados na iluminação pré-calculada.
     static_indices = sum(part.indices.size for part in meshes)
+    blend_ranges = []
+    offset = 0
+    for part in meshes:
+        size = part.indices.size
+        if extra_flags.get(id(part), 0) & 8:
+            blend_ranges.append((offset, offset + size))
+        offset += size
     meshes.extend(removed_meshes)
     batches = draw_batches(meshes, moving, box_count, extra_flags)
     start = sum(len(part.vertices) for part in meshes)
@@ -1300,6 +1377,18 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
     vertex_mask = zone_vertices(meshes, zone[1], skipped, slabs) if zone is not None else None
     solid = join_meshes(meshes)
     del meshes
+    if blend_ranges:
+        chunks = []
+        cursor = 0
+        for start, end in blend_ranges:
+            if cursor < start:
+                chunks.append(solid.indices[cursor:start])
+            cursor = end
+        if cursor < static_indices:
+            chunks.append(solid.indices[cursor:static_indices])
+        shadow_indices = np.concatenate(chunks) if chunks else np.empty(0, dtype='<u4')
+    else:
+        shadow_indices = solid.indices[:static_indices]
     lighting = scene['lighting']
     directions = np.asarray(lighting['directional_toward_source'], dtype='<f4').reshape(3, 3)
     motion = solid.vertices.view(np.uint8)[:, 55]
@@ -1383,7 +1472,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
                 raise ValueError('tamanho da base VIG8 incompatível; execute a preparação completa, sem --room')
             with mmap.mmap(base.fileno(), 0, access=mmap.ACCESS_READ) as data:
                 validate_base(data, prefix, solid, windows, base_index, objects, layer_names, rooms, size)
-        field = prepare_light(cache, library, solid, static_indices, panes, directions, lamp,
+        field = prepare_light(cache, library, solid, shadow_indices, panes, directions, lamp,
                               layers, plan, grid, limits, vertex_mask, cell_mask, removed)
         out = stack.enter_context(staged(output))
         if base is not None:

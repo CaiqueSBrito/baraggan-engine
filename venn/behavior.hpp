@@ -19,6 +19,12 @@ public:
     // Um delta positivo de elapsed avança a simulação em passos de até .25 s;
     // dt serve de relógio antes disso e de passo local quando elapsed não muda.
     void advance(GameState&, const View&, float dt);
+    // P03Damage (VennP03Combat.cs) / VennPlayer.Strike: dano corporal por golpe
+    // (.29), acertos em asa esquerda/direita e nódulo exposto (letal imediato).
+    // Grava o dano na criatura e atualiza nodeExposed; o Case aplica hurt/expelled
+    // e consome hits/nodeExposed. Retorna true se a criatura morreu.
+    bool shoot(GameState&, float bodyDamage = .29f, int leftWingHits = 0,
+               int rightWingHits = 0, bool nodule = false);
     // O Room é emprestado. Reindexa edições de geometria sem reiniciar a ocorrência.
     void rebuild(const Room&);
 

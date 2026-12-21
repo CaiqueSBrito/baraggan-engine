@@ -9,6 +9,7 @@ namespace venn {
 struct Room;
 
 struct alignas(16) FinishMaterial {
+    // W: zero preserva a fonte original; + (nativa + 1); - (Unity + 1).
     glm::vec4 tint{0.f};
     glm::vec4 params{0.f};
 };

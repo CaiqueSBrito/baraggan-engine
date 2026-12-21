@@ -24,10 +24,33 @@ using glm::quat;
 using glm::vec2;
 using glm::vec3;
 using glm::vec4;
-constexpr uint32_t MaxBones = 32;
+constexpr uint32_t MaxBones = 255;
+constexpr uint32_t MaxLayers = 128;
+constexpr size_t MaxClips = 19;
+constexpr size_t ModelCount = 6;
 constexpr uint32_t TileBytes = 256 * 256 * 4;
 constexpr float Tau = 2 * std::numbers::pi_v<float>;
+constexpr float HalfPi = std::numbers::pi_v<float> * .5f;
 constexpr vec3 Up{0, 1, 0}, Forward{0, 0, 1}, Right{1, 0, 0};
+
+enum ResidentClip : uint32_t {
+    RIdle, RWalk, RCarried, RClean, RDie, RDrink, REat, RFall, RFear, RLie, RLimp, RPain, RShock, RSit, RSleep,
+    RStand, RTalk, RTurn, RWake, ResidentClipCount
+};
+enum BaneClip : uint32_t {
+    BIdle, BWalk, BRun, BQuiet, BRetreat, BLeft, BRight, BRaise, BRecoil, BPump, BReload1, BReload2, BReload3,
+    BReload4, BStrike, BCarry, BaneClipCount
+};
+static_assert(ResidentClipCount == 19 && BaneClipCount == 16 && 4 * ResidentClipCount + BaneClipCount == 92);
+static_assert(uint32_t(ResidentMotion::Wake) == ResidentClipCount &&
+              uint32_t(BaneMotion::Carry) == BaneClipCount);
+
+struct LayerInfo {
+    uint8_t cutoff{};       // 0 = opaco (modelColor.a = roughness); >0 = recorte (modelColor.a = alpha)
+    uint8_t shadowCutoff{}; // 0 = não projeta sombra cutout; >0 = limiar na sombra
+    uint8_t roughness{};    // rugosidade constante usada quando cutoff > 0
+    uint8_t flags{};        // reservado (0)
+};
 
 struct MeshVertex {
     vec3 position, normal;
@@ -51,37 +74,46 @@ struct Pose { vec3 origin; quat rotation; };
 struct Transform { mat3 basis; vec3 origin; };
 struct Bone { int32_t parent; Transform bind; };
 struct Leg {
-    uint32_t thigh, shin, foot;
-    std::array<vec3, 2> sole;
-    quat rest;
+    uint32_t thigh{}, shin{}, foot{};
+    std::array<vec3, 2> sole{};
+    quat rest{1.f, 0.f, 0.f, 0.f};
+    bool ik{};
+    std::vector<uint32_t> footDescendants;
 };
 struct Clip {
-    uint32_t frames;
-    float duration, stride;
+    uint32_t frames{}, flags{};
+    float duration{}, stride{};
     std::vector<Sample> samples;
     std::vector<std::array<float, 2>> contact;
+    bool loops() const { return (flags & 1u) != 0; }
 };
 struct Model {
     std::array<Lod, 2> lods;
-    float floor{}, deadFloor{};
+    float floor{};
     uint32_t joints{}, hips{}, spine{}, chest{}, head{};
-    std::array<Bone, MaxBones> bones;
+    int supportArm = -1;
+    std::vector<Bone> bones;
+    std::vector<uint32_t> order;
     std::array<Leg, 2> legs;
-    Clip idle, walk;
-    std::array<Transform, MaxBones> dead;
-    float idlePhase{}, walkPhase{}, voicePhase{}, move{}, wound{}, talk{}, blink{};
+    std::vector<uint8_t> spineMask;
+    std::vector<Clip> clips;
+    std::array<float, MaxClips> clipTime{}, clipWeight{};
+    float walkPhase{}, voicePhase{}, move{}, wound{}, talk{}, blink{}, blinkClock{};
+    float upperWeight{}, upperTime{}, carryWeight{}, carryTime{};
+    int upperClip = -1;
+    int residentAction = -1;
     int lod = -1;
 };
 
 // As estruturas lidas em bloco têm o layout escalar de actors.py, não Vertex.
 static_assert(std::endian::native == std::endian::little && std::numeric_limits<float>::is_iec559);
-static_assert(sizeof(MeshVertex) == 48 && sizeof(Morph) == 76 && sizeof(Sample) == 28);
+static_assert(sizeof(LayerInfo) == 4 && sizeof(MeshVertex) == 48 && sizeof(Morph) == 76 && sizeof(Sample) == 28);
 static_assert(sizeof(std::array<float, 2>) == 8 && sizeof(vec3) == 12);
 
 class Reader {
 public:
     explicit Reader(const std::filesystem::path& path) : path(path), stream(path, std::ios::binary | std::ios::ate) {
-        const auto end = stream.tellg();
+        const std::streamoff end = static_cast<std::streamoff>(stream.tellg());
         require(end >= 0 && end <= 128 * 1024 * 1024, "tamanho inválido ou arquivo ausente");
         left = static_cast<size_t>(end);
         stream.seekg(0);
@@ -122,24 +154,55 @@ bool finite(vec3 v) { return finite(vec2(v)) && std::isfinite(v.z); }
 float lengthSquared(vec3 v) { return glm::dot(v, v); }
 vec3 unit(vec3 v, vec3 fallback) {
     const float n = lengthSquared(v);
-    return n > 1e-12f ? v * glm::inversesqrt(n) : fallback;
+    return n > 1e-12f ? v * (1.f / std::sqrt(n)) : fallback;
 }
-float scalar(float value) { return std::clamp(value, 0.f, 1.f); }
+float scalar(float value) { return std::isfinite(value) ? std::clamp(value, 0.f, 1.f) : 0.f; }
 float smooth(float low, float high, float value) {
     const float t = scalar((value - low) / (high - low));
     return t * t * (3.f - 2.f * t);
 }
 float wrap(float v) { return v - std::floor(v); }
+float seconds(float value) { return std::isfinite(value) ? std::max(0.f, value) : 0.f; }
+float motionOf(const Actor& actor) { return std::isfinite(actor.speed) ? std::max(0.f, actor.speed) : 0.f; }
+float approach(float dt, float rate, bool snap) {
+    return snap ? 1.f : -std::expm1(-std::max(0.f, dt) * rate);
+}
+
+// Piscar espontâneo determinístico por ator; cede lugar ao valor do jogo quando > 0.
+float spontaneousBlink(float& clock, uint32_t seed, float dt) {
+    clock = std::fmod(clock + dt, 1000.f);
+    const uint32_t cycle = uint32_t(clock / 4.2f);
+    uint32_t h = (cycle * 747796405u + (seed + 1u) * 2891336453u);
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    h ^= h >> 22u;
+    const float jitter = float(h & 0xFFFFu) / 65535.f; // 0..1
+    const float phase = clock - float(cycle) * 4.2f;
+    const float onset = 0.8f + jitter * 2.8f;
+    constexpr float duration = 0.16f;
+    if (phase >= onset && phase <= onset + duration) {
+        const float u = (phase - onset) / duration;
+        return std::sin(std::numbers::pi_v<float> * u);
+    }
+    return 0.f;
+}
+
+float moveToward(float value, float target, float step) {
+    if (std::abs(target - value) <= step) return target;
+    return value + std::copysign(step, target - value);
+}
 
 quat unpack(const Sample& k) { return {k.rotation.w, k.rotation.x, k.rotation.y, k.rotation.z}; }
 quat blend(quat a, quat b, float w) {
     if (glm::dot(a, b) < 0.f) b = -b;
     return glm::normalize(a + (b - a) * w);
 }
+Pose blendPose(const Pose& a, const Pose& b, float w) {
+    return {glm::mix(a.origin, b.origin, w), blend(a.rotation, b.rotation, w)};
+}
 
 void readLod(Reader& input, Lod& lod, uint32_t joints, uint32_t layers) {
     const auto [nv, ni, nm] = input.get<std::array<uint32_t, 3>>();
-    input.require(nv > 0 && nv <= 200000 && ni >= 3 && ni <= 1500000 && ni % 3 == 0 && nm > 0 && nm <= nv,
+    input.require(nv > 0 && nv <= 260000 && ni >= 3 && ni <= 1500000 && ni % 3 == 0 && nm <= nv,
                   "contagens inválidas no LOD");
     input.block(lod.vertices, nv);
     input.block(lod.indices, ni);
@@ -160,77 +223,152 @@ void readLod(Reader& input, Lod& lod, uint32_t joints, uint32_t layers) {
     for (uint32_t i : lod.indices) input.require(i < nv, "índice fora da malha");
     uint32_t previous = 0;
     for (const auto& morph : lod.morphs) {
-        input.require(morph.index < nv && (&morph == lod.morphs.data() || morph.index > previous), "ordem de morph inválida");
+        input.require(morph.index < nv && (&morph == lod.morphs.data() || morph.index > previous),
+                      "ordem de morph inválida");
         previous = morph.index;
         for (const auto& value : morph.delta)
             input.require(finite(value.position) && finite(value.normal), "delta de morph inválido");
     }
 }
 
-void readClip(Reader& input, Clip& clip, uint32_t joints, bool walk) {
-    const auto frames = clip.frames = input.get<uint32_t>();
+void readClip(Reader& input, Clip& clip, uint32_t joints, bool residentWalk) {
+    clip.frames = input.get<uint32_t>();
+    clip.flags = input.get<uint32_t>();
     clip.duration = input.get<float>();
     clip.stride = input.get<float>();
-    input.require(frames >= 2 && frames <= 1000 && clip.duration > 0.f && clip.duration <= 60.f &&
-                  (walk ? clip.stride > .1f && clip.stride < 4.f : clip.stride == 0.f), "ciclo de animação inválido");
-    input.block(clip.samples, size_t(frames) * joints);
-    if (walk) input.block(clip.contact, frames);
+    input.require(clip.frames >= 2 && clip.frames <= 100000 && (clip.flags & ~1u) == 0 &&
+                  std::isfinite(clip.duration) && clip.duration > 0.f && clip.duration <= 3600.f &&
+                  std::isfinite(clip.stride), "clipe de animação inválido");
+    input.require(residentWalk ? clip.stride > .01f && clip.stride < 10.f : clip.stride == 0.f,
+                  "passada de locomoção inválida");
+    input.block(clip.samples, size_t(clip.frames) * joints);
+    if (clip.stride > 0.f) input.block(clip.contact, clip.frames);
     for (const auto& sample : clip.samples) {
         const float norm = glm::dot(sample.rotation, sample.rotation);
-        input.require(finite(sample.origin) && std::abs(norm - 1.f) < .002f, "quadro de animação inválido");
+        input.require(finite(sample.origin) && std::isfinite(norm) && std::abs(norm - 1.f) < .002f,
+                      "quadro de animação inválido");
     }
     for (const auto& contact : clip.contact)
         for (float weight : contact) input.require(weight >= 0.f && weight <= 1.f, "peso de apoio inválido");
 }
 
-void readRig(Reader& input, Model& model) {
+void readRig(Reader& input, Model& model, uint32_t kind) {
     const uint32_t n = model.joints;
     model.hips = input.get<uint32_t>();
     model.spine = input.get<uint32_t>();
     model.chest = input.get<uint32_t>();
     model.head = input.get<uint32_t>();
-    input.require(model.hips == 0 && model.spine < n && model.chest < n && model.head < n, "marcos do rig inválidos");
+    input.require(model.hips < n && model.spine < n && model.chest < n && model.head < n,
+                  "marcos do rig inválidos");
     for (auto& leg : model.legs) {
         leg.thigh = input.get<uint32_t>();
         leg.shin = input.get<uint32_t>();
         leg.foot = input.get<uint32_t>();
         leg.sole = input.get<std::array<vec3, 2>>();
-        input.require(leg.thigh < n && leg.shin < n && leg.foot < n && finite(leg.sole[0]) && finite(leg.sole[1]),
-                      "referências do pé inválidas");
+        input.require(leg.thigh < n && leg.shin < n && leg.foot < n && leg.thigh != leg.shin &&
+                      leg.shin != leg.foot && leg.thigh != leg.foot &&
+                      finite(leg.sole[0]) && finite(leg.sole[1]), "referências do pé inválidas");
     }
+    input.require(model.legs[0].thigh != model.legs[1].thigh, "cadeia de locomoção duplicada");
+    model.bones.resize(n);
     for (uint32_t j = 0; j < n; ++j) {
         auto& bone = model.bones[j];
         bone.parent = input.get<int32_t>();
         for (int c = 0; c < 3; ++c) bone.bind.basis[c] = input.get<vec3>();
         bone.bind.origin = input.get<vec3>();
-        input.require((j == 0 ? bone.parent == -1 : bone.parent >= 0 && bone.parent < int32_t(j)) &&
-                      finite(bone.bind.origin), "hierarquia ou bind inválidos");
-        for (int a = 0; a < 3; ++a)
+        input.require((bone.parent == -1 || bone.parent >= 0 && bone.parent < int32_t(n)) &&
+                      bone.parent != int32_t(j) && finite(bone.bind.origin), "hierarquia ou bind inválidos");
+        for (int a = 0; a < 3; ++a) {
+            input.require(finite(bone.bind.basis[a]), "inverse bind não finito");
             for (int b = a; b < 3; ++b)
                 input.require(std::abs(glm::dot(bone.bind.basis[a], bone.bind.basis[b]) - float(a == b)) < .002f,
                               "inverse bind não rígido");
+        }
         input.require(glm::determinant(bone.bind.basis) > 0.f, "inverse bind refletido");
     }
-    auto parent = [&](uint32_t j) { return model.bones[j].parent; };
-    input.require(parent(model.spine) == int32_t(model.hips) && parent(model.chest) == int32_t(model.spine) &&
-                  parent(model.head) == int32_t(model.chest), "cadeia axial incompatível");
-    for (const auto& leg : model.legs) {
-        input.require(parent(leg.thigh) == int32_t(model.hips) && parent(leg.shin) == int32_t(leg.thigh) &&
-                      parent(leg.foot) == int32_t(leg.shin), "cadeia coxa/canela/pé incompatível");
-        for (uint32_t j = 0; j < n; ++j)
-            input.require((parent(j) != int32_t(leg.thigh) || j == leg.shin) &&
-                          (parent(j) != int32_t(leg.shin) || j == leg.foot) && parent(j) != int32_t(leg.foot),
-                          "filhos fora da cadeia de IK");
+    std::vector<uint32_t> depth(n);
+    for (uint32_t j = 0; j < n; ++j) {
+        uint32_t d = 0;
+        for (int32_t p = int32_t(j); p >= 0; p = model.bones[p].parent)
+            input.require(++d <= n, "ciclo hierárquico no rig");
+        depth[j] = d;
     }
-    input.require(model.legs[0].thigh != model.legs[1].thigh, "cadeia de IK duplicada");
-    readClip(input, model.idle, n, false);
-    readClip(input, model.walk, n, true);
+    model.order.resize(n);
+    for (uint32_t j = 0; j < n; ++j) model.order[j] = j;
+    std::stable_sort(model.order.begin(), model.order.end(),
+                     [&](uint32_t a, uint32_t b) { return depth[a] < depth[b]; });
+    model.spineMask.assign(n, 0);
+    for (uint32_t j = 0; j < n; ++j)
+        for (int32_t p = int32_t(j); p >= 0; p = model.bones[p].parent)
+            if (p == int32_t(model.spine)) { model.spineMask[j] = 1; break; }
+    if (kind == 5) {
+        // Caminho Unity Chest/ClavicleR/ShoulderR; no GLB nativo o lado direito
+        // fica em +X (o glTFast espelha X) e os bindings são rígidos.
+        auto bindX = [&](uint32_t j) {
+            const auto& b = model.bones[j];
+            return -(glm::transpose(b.bind.basis) * b.bind.origin).x;
+        };
+        int clavicle = -1;
+        float clavicleX = -std::numeric_limits<float>::infinity();
+        for (uint32_t j = 0; j < n; ++j)
+            if (model.bones[j].parent == int32_t(model.chest) && bindX(j) > clavicleX) {
+                clavicle = int32_t(j);
+                clavicleX = bindX(j);
+            }
+        if (clavicle >= 0 && clavicleX > 0.f) {
+            int shoulder = -1;
+            float shoulderX = -std::numeric_limits<float>::infinity();
+            for (uint32_t j = 0; j < n; ++j)
+                if (model.bones[j].parent == clavicle && bindX(j) > shoulderX) {
+                    shoulder = int32_t(j);
+                    shoulderX = bindX(j);
+                }
+            if (shoulder >= 0 && shoulderX > clavicleX && model.spineMask[shoulder])
+                model.supportArm = shoulder;
+        }
+    }
+    for (size_t i = 0; i < model.legs.size(); ++i) {
+        auto& leg = model.legs[i];
+        bool ok = model.bones[leg.shin].parent == int32_t(leg.thigh) &&
+                  model.bones[leg.foot].parent == int32_t(leg.shin);
+        const auto& other = model.legs[1 - i];
+        ok &= leg.thigh != other.thigh && leg.thigh != other.shin && leg.thigh != other.foot &&
+              leg.shin != other.thigh && leg.shin != other.shin && leg.shin != other.foot &&
+              leg.foot != other.thigh && leg.foot != other.shin && leg.foot != other.foot;
+        if (ok)
+            for (uint32_t j = 0; j < n; ++j) {
+                const int32_t parent = model.bones[j].parent;
+                if (parent == int32_t(leg.thigh) && j != leg.shin) ok = false;
+                if (parent == int32_t(leg.shin) && j != leg.foot) ok = false;
+            }
+        // Só corrige pés cuja subárvore é exatamente coxa/canela/pé e
+        // descendentes rígidos do pé; dedos acompanham o pé sem perder a
+        // animação local e ossos intermediários seguem o clipe portado.
+        leg.ik = ok;
+        if (ok)
+            for (uint32_t j = 0; j < n; ++j)
+                for (int32_t p = model.bones[j].parent; p >= 0; p = model.bones[p].parent)
+                    if (p == int32_t(leg.foot)) { leg.footDescendants.push_back(j); break; }
+    }
+    const uint32_t expected = kind == 5 ? BaneClipCount : ResidentClipCount;
+    const uint32_t count = input.get<uint32_t>();
+    input.require(count == expected, "quantidade de clipes incompatível");
+    model.clips.resize(count);
+    for (uint32_t c = 0; c < count; ++c)
+        readClip(input, model.clips[c], n, kind < 4 && c == RWalk);
 }
 
 struct Cursor { uint32_t frame; float amount; };
-Cursor cursor(const Clip& clip, float phase) {
+Cursor cursor(const Clip& clip, float time) {
+    float t = std::isfinite(time) ? time : 0.f;
+    if (clip.loops()) {
+        t = std::fmod(t, clip.duration);
+        if (t < 0.f) t += clip.duration;
+    } else {
+        t = std::clamp(t, 0.f, clip.duration);
+    }
     const auto last = clip.frames - 1;
-    const float f = phase * float(last);
+    const float f = t / clip.duration * float(last);
     const uint32_t frame = std::min(uint32_t(f), last - 1);
     return {frame, f - float(frame)};
 }
@@ -239,31 +377,183 @@ Pose sample(const Clip& clip, Cursor c, uint32_t bone, uint32_t count) {
     const auto& b = clip.samples[(c.frame + 1) * count + bone];
     return {glm::mix(a.origin, b.origin, c.amount), blend(unpack(a), unpack(b), c.amount)};
 }
-
-void pose(const Model& model, std::span<Pose> world, Cursor idle, Cursor walk,
-          float wound, float voice, float slack = 0.f) {
-    for (uint32_t j = 0; j < model.joints; ++j) {
-        auto p = sample(model.idle, idle, j, model.joints);
-        if (model.move > 0.f) {
-            const auto w = sample(model.walk, walk, j, model.joints);
-            p.origin = glm::mix(p.origin, w.origin, model.move);
-            p.rotation = blend(p.rotation, w.rotation, model.move);
+void sampleLocal(const Model& model, const Clip& clip, float time, std::array<Pose, MaxBones>& local) {
+    const Cursor c = cursor(clip, time);
+    for (uint32_t j = 0; j < model.joints; ++j) local[j] = sample(clip, c, j, model.joints);
+}
+void composeWeighted(const Model& model, std::array<Pose, MaxBones>& local) {
+    std::array<Cursor, MaxClips> cursors{};
+    float total = 0.f;
+    for (uint32_t c = 0; c < model.clips.size(); ++c)
+        if (model.clipWeight[c] > 1e-4f) {
+            cursors[c] = cursor(model.clips[c], model.clipTime[c]);
+            total += model.clipWeight[c];
         }
+    if (!(total > 0.f)) {
+        sampleLocal(model, model.clips[0], 0.f, local);
+        return;
+    }
+    for (uint32_t j = 0; j < model.joints; ++j) {
+        vec3 position{0.f};
+        quat rotation{1.f, 0.f, 0.f, 0.f};
+        float accumulated = 0.f;
+        for (uint32_t c = 0; c < model.clips.size(); ++c) {
+            if (model.clipWeight[c] <= 1e-4f) continue;
+            const float w = model.clipWeight[c] / total;
+            const Pose p = sample(model.clips[c], cursors[c], j, model.joints);
+            position += p.origin * w;
+            rotation = accumulated == 0.f ? p.rotation : blend(rotation, p.rotation, w / (accumulated + w));
+            accumulated += w;
+        }
+        local[j] = {position * (1.f / accumulated), glm::normalize(rotation)};
+    }
+}
+void solveWorld(const Model& model, const std::array<Pose, MaxBones>& local,
+                std::array<Pose, MaxBones>& world) {
+    for (uint32_t j : model.order) {
+        Pose p = local[j];
         if (const int parent = model.bones[j].parent; parent >= 0) {
             const auto& up = world[parent];
             p = {up.origin + up.rotation * p.origin, up.rotation * p.rotation};
         }
-        if (j == model.hips) p.origin.y -= .065f * wound;
-        else if (j == model.spine && (wound || slack))
-            p.rotation = glm::angleAxis(.30f * wound + .08f * slack, Right) * p.rotation;
-        else if (j == model.chest && (wound || slack))
-            p.rotation = glm::angleAxis(-.14f * wound + .12f * slack, Forward) * p.rotation;
-        else if (j == model.head && (wound || slack || voice))
-            p.rotation = glm::angleAxis(.16f * wound + .19f * slack - .025f * voice, Right) * p.rotation;
         world[j] = p;
     }
 }
+void cacheLegs(Model& model) {
+    if (model.clips.empty() || model.joints == 0) return;
+    std::array<Pose, MaxBones> local{}, world{};
+    sampleLocal(model, model.clips[0], 0.f, local);
+    solveWorld(model, local, world);
+    for (auto& leg : model.legs) leg.rest = world[leg.foot].rotation;
+}
+void smoothWeights(Model& model, const std::array<float, MaxClips>& target, float dt, bool snap, float rate) {
+    const float amount = approach(dt, rate, snap);
+    for (uint32_t c = 0; c < model.clips.size(); ++c) {
+        float value = model.clipWeight[c] + (target[c] - model.clipWeight[c]) * amount;
+        if (std::abs(value - target[c]) < 1e-4f) value = target[c];
+        model.clipWeight[c] = value;
+    }
+}
 
+void advanceResidentAuto(Model& model, const Actor& actor, uint32_t seed, bool critical, float dt, bool snap) {
+    const float response = approach(dt, 11.f, snap);
+    const float targetWound = std::max(scalar(actor.hurt), critical ? .68f : 0.f);
+    const float speed = motionOf(actor);
+    model.wound += (targetWound - model.wound) * response;
+    model.talk += (scalar(actor.talk) - model.talk) * approach(dt, 19.f, snap);
+    // A entrada do jogo prevalece; quando zerada, pisca espontaneamente.
+    const float autoBlink = spontaneousBlink(model.blinkClock, seed, dt);
+    model.blink = std::max(scalar(actor.blink), autoBlink);
+    model.voicePhase = std::fmod(model.voicePhase + dt, 100.f);
+    std::array<float, MaxClips> target{};
+    int action = -1;
+    if (!actor.alive) action = RDie;
+    else if (speed > .025f) {
+        if (model.wound > .12f || targetWound > .12f) action = RLimp;
+    } else if (model.talk > .08f) action = RTalk;
+    else if (model.wound > .12f || targetWound > .12f) action = RPain;
+    if (action != model.residentAction) {
+        if (action >= 0) model.clipTime[action] = 0.f;
+        model.residentAction = action;
+    }
+    if (action >= 0) {
+        target[action] = 1.f;
+    } else {
+        const float locomotion = smooth(.025f, .64f, speed);
+        model.move += (locomotion - model.move) * response;
+        target[RIdle] = 1.f - model.move;
+        target[RWalk] = model.move;
+    }
+    smoothWeights(model, target, dt, snap, 17.f);
+    for (uint32_t c = 0; c < model.clips.size(); ++c) {
+        const bool active = model.clipWeight[c] > 1e-4f || target[c] > 1e-4f;
+        if (!active) continue;
+        auto& clip = model.clips[c];
+        float& time = model.clipTime[c];
+        if (c == RIdle) time += dt;
+        else if (c == RWalk) time += dt * speed / clip.stride * clip.duration;
+        else time += dt;
+        if (clip.loops()) time = std::fmod(time, clip.duration);
+        else time = std::clamp(time, 0.f, clip.duration);
+        if (time < 0.f) time = 0.f;
+    }
+}
+void advanceParasite(Model& model, const Actor& actor, float dt, bool snap) {
+    const float speed = motionOf(actor);
+    const float response = approach(dt, 11.f, snap);
+    model.move = std::lerp(model.move, smooth(.025f, .64f, speed), response);
+    model.wound = std::lerp(model.wound, scalar(actor.hurt), response);
+    model.walkPhase = wrap(model.walkPhase + dt * speed / .30f);
+}
+void advanceBaneAuto(Model& model, const BanePose& pose, float dt, bool snap) {
+    model.blink = spontaneousBlink(model.blinkClock, 99u, dt);
+    const vec2 travel = finite(pose.travel) ? pose.travel : vec2{0.f};
+    const float distance = glm::length(travel);
+    const bool moving = distance > .001f;
+    const uint32_t action = uint32_t(pose.action);
+    const bool explicitAction = action > 0 && action <= uint32_t(BaneMotion::Carry);
+    const bool gesture = explicitAction && action >= uint32_t(BaneMotion::Raise) &&
+                         action <= uint32_t(BaneMotion::Reload4);
+    const float aimTime = seconds(pose.aimTime);
+    float upperTarget = 0.f;
+    if (gesture) {
+        model.upperClip = int(action - 1);
+        model.upperTime = seconds(pose.seconds);
+        upperTarget = 1.f;
+    } else if (aimTime > 0.f) {
+        model.upperClip = int(BRaise);
+        model.upperTime = aimTime;
+        upperTarget = 1.f;
+    }
+    model.upperWeight = snap ? upperTarget : moveToward(model.upperWeight, upperTarget, dt * 9.f);
+    const bool carrying = pose.carrying || (explicitAction && action == uint32_t(BaneMotion::Carry));
+    const float carryTarget = carrying ? 1.f : 0.f;
+    const float previousCarry = model.carryWeight;
+    model.carryWeight = snap ? carryTarget : moveToward(model.carryWeight, carryTarget, dt * 5.f);
+    if (model.carryWeight <= 0.f) {
+        model.carryWeight = 0.f;
+        model.carryTime = 0.f;
+    } else {
+        if (previousCarry <= 0.f) model.carryTime = 0.f;
+        model.carryTime += dt;
+        const float duration = model.clips[BCarry].duration;
+        model.carryTime = std::fmod(model.carryTime, duration);
+        if (model.carryTime < 0.f) model.carryTime += duration;
+    }
+    uint32_t gait = BIdle;
+    if (moving) {
+        if (std::abs(travel.x) > std::abs(travel.y)) gait = travel.x < 0.f ? BLeft : BRight;
+        else if (travel.y < 0.f) gait = BRetreat;
+        else if (pose.cautious) gait = BQuiet;
+        else if (pose.sprint && !carrying) gait = BRun;
+        else gait = BWalk;
+    }
+    const float goal = moving ? 1.f : 0.f;
+    if (snap) model.move = goal;
+    else model.move += std::clamp(goal - model.move, -dt * 7.f, dt * 7.f);
+    std::array<float, MaxClips> target{};
+    if (gait == BIdle) target[BIdle] = 1.f;
+    else {
+        target[BIdle] = 1.f - model.move;
+        target[gait] = model.move;
+    }
+    smoothWeights(model, target, dt, snap, 18.f);
+    for (uint32_t c = 0; c < model.clips.size(); ++c) {
+        const bool active = model.clipWeight[c] > 1e-4f || target[c] > 1e-4f;
+        if (!active) continue;
+        auto& clip = model.clips[c];
+        float& time = model.clipTime[c];
+        if (c == BIdle) {
+            time += dt;
+        } else if (moving) {
+            const float cycle = c == BRun ? 2.78f : c == BQuiet ? 1.06f : c == BRetreat ? 1.29f : 1.48f;
+            time += distance / cycle * clip.duration;
+        }
+        if (clip.loops()) time = std::fmod(time, clip.duration);
+        else time = std::clamp(time, 0.f, clip.duration);
+        if (time < 0.f) time = 0.f;
+    }
+}
 quat turn(vec3 from, vec3 to) {
     from = unit(from, Forward);
     to = unit(to, Forward);
@@ -277,6 +567,7 @@ void plantFoot(const Leg& leg, std::span<Pose> world, float floor, float plant) 
     auto& thigh = world[leg.thigh];
     auto& shin = world[leg.shin];
     auto& foot = world[leg.foot];
+    const Pose original = foot;
     const quat contact = blend(foot.rotation, leg.rest, plant);
     const float bottom = foot.origin.y + std::min((contact * leg.sole[0]).y, (contact * leg.sole[1]).y);
     const float offset = floor - bottom;
@@ -300,6 +591,13 @@ void plantFoot(const Leg& leg, std::span<Pose> world, float floor, float plant) 
         foot.origin = thigh.origin + ankle;
     }
     foot.rotation = contact;
+    if (leg.footDescendants.empty()) return;
+    const quat deltaRotation = contact * glm::conjugate(original.rotation);
+    const vec3 deltaOrigin = foot.origin - deltaRotation * original.origin;
+    for (uint32_t j : leg.footDescendants) {
+        auto& child = world[j];
+        child = {deltaRotation * child.origin + deltaOrigin, deltaRotation * child.rotation};
+    }
 }
 
 Transform skinTransform(const Pose& world, const Transform& inverseBind, const mat3& actorRotation) {
@@ -307,54 +605,9 @@ Transform skinTransform(const Pose& world, const Transform& inverseBind, const m
     return {basis * inverseBind.basis, basis * inverseBind.origin + actorRotation * world.origin};
 }
 
-vec3 skinnedPoint(const MeshVertex& v, vec3 p, std::span<const Transform> skin) {
-    if (v.weight[0] == 255) {
-        const auto& bone = skin[v.joint[0]];
-        return bone.basis * p + bone.origin;
-    }
-    vec3 result{0.f};
-    for (size_t k = 0; k < 4 && v.weight[k]; ++k) {
-        const auto& bone = skin[v.joint[k]];
-        result += (bone.basis * p + bone.origin) * float(v.weight[k]);
-    }
-    return result * (1.f / 255.f);
-}
-
-void cachePoses(Model& model) {
-    std::array<Pose, MaxBones> world;
-    pose(model, world, {}, {}, 0.f, 0.f);
-    for (auto& leg : model.legs) leg.rest = world[leg.foot].rotation;
-    pose(model, world, {}, {}, .20f, 0.f, 1.f);
-    // Decúbito fixo: os ossos continuam na pose de repouso do ativo, com
-    // tronco e cabeça relaxados. A superfície de apoio vem da malha vestida.
-    const mat3 laid = glm::mat3_cast(glm::angleAxis(-1.53f, Right) * glm::angleAxis(.18f, Forward));
-    for (uint32_t j = 0; j < model.joints; ++j)
-        model.dead[j] = skinTransform(world[j], model.bones[j].bind, laid);
-    model.deadFloor = std::numeric_limits<float>::infinity();
-    for (const auto& v : model.lods[0].vertices)
-        model.deadFloor = std::min(model.deadFloor, skinnedPoint(v, v.position, model.dead).y);
-}
-
-void advance(Model& model, const Actor& actor, bool critical, float dt) {
-    const float motion = std::max(0.f, actor.speed);
-    const bool start = model.lod < 0;
-    const float response = start ? 1.f : -std::expm1(-dt * 11.f);
-    model.move = std::lerp(model.move, smooth(.025f, .64f, motion), response);
-    model.wound = std::lerp(model.wound, std::max(scalar(actor.hurt), critical ? .68f : 0.f), response);
-    if (!model.joints) {
-        model.walkPhase = wrap(model.walkPhase + dt * motion / .30f);
-        return;
-    }
-    model.idlePhase = wrap(model.idlePhase + dt / model.idle.duration);
-    model.walkPhase = wrap(model.walkPhase + dt * motion / model.walk.stride);
-    model.voicePhase = wrap(model.voicePhase + dt * 4.7f);
-    model.talk = std::lerp(model.talk, scalar(actor.talk), start ? 1.f : -std::expm1(-dt * 19.f));
-    // A entrada já é a curva de piscar da ocorrência: não atenua o pico.
-    model.blink = scalar(actor.blink);
-}
-
 void deformMesh(const Lod& mesh, std::span<Vertex> output, const std::array<float, 3>& expression,
-                vec3 origin, std::span<const Transform> skin, const mat3& yaw, float collapse) {
+                vec3 origin, std::span<const Transform> skin, const mat3& yaw, float collapse,
+                std::span<const LayerInfo> layerInfo) {
     size_t next = 0;
     const bool morphing = expression[0] != 0.f || expression[1] != 0.f || expression[2] != 0.f;
     for (size_t i = 0; i < mesh.vertices.size(); ++i) {
@@ -387,136 +640,280 @@ void deformMesh(const Lod& mesh, std::span<Vertex> output, const std::array<floa
             p = point * (1.f / 255.f);
             n = normal; // O fator comum cancela na normalização.
         }
-        // A iluminação indireta vem do volume no renderer; os alfas da
-        // iluminação estática não são material, transparência nem emissão.
-        output[i] = {origin + p, unit(n, Up), v.uv, float(v.layer), v.occlusion, 1.f, 0, 0, 0, 0};
+        const auto& li = layerInfo[v.layer];
+        // bulb.r = rugosidade, bulb.g = cutoff superfície, bulb.b = cutoff sombra, bulb.a = 0.
+        const uint32_t lamp = uint32_t(li.roughness) | (uint32_t(li.cutoff) << 8u) |
+                              (uint32_t(li.shadowCutoff) << 16u);
+        output[i] = {origin + p, unit(n, Up), v.uv, float(v.layer), v.occlusion, 1.f, 0, 0, 0, lamp};
     }
 }
 
-void drawPose(const Model& model, const Actor& actor, const Lod& mesh, std::span<Vertex> out) {
-    const mat3 yaw = glm::mat3_cast(glm::angleAxis(actor.yaw, Up));
-    auto origin = actor.feet;
-    if (!model.joints) {
-        const float stroke = std::sin(Tau * model.walkPhase) * model.move;
-        const float retraction = model.wound;
-        const float reach = actor.alive ? std::max(0.f, stroke) * (1.f - retraction) : 0.f;
-        const float pull = actor.alive ? std::lerp(std::max(0.f, -stroke), .94f, retraction) : .72f;
-        const float height = actor.alive ? 1.f : .28f;
-        origin.y -= model.floor * height;
-        deformMesh(mesh, out, {reach, pull, 0.f}, origin, {}, yaw, height);
-        return;
+void drawParasite(const Model& model, const Actor& actor, const Lod& mesh, std::span<Vertex> out,
+                  std::span<const LayerInfo> layerInfo) {
+    const mat3 yaw = glm::mat3_cast(glm::angleAxis(std::isfinite(actor.yaw) ? actor.yaw : 0.f, Up));
+    auto origin = finite(actor.feet) ? actor.feet : vec3{0.f};
+    const float stroke = std::sin(Tau * model.walkPhase) * model.move;
+    const float retraction = model.wound;
+    const float reach = actor.alive ? std::max(0.f, stroke) * (1.f - retraction) : 0.f;
+    const float pull = actor.alive ? std::lerp(std::max(0.f, -stroke), .94f, retraction) : .72f;
+    const float height = actor.alive ? 1.f : .28f;
+    origin.y -= model.floor * height;
+    deformMesh(mesh, out, {reach, pull, 0.f}, origin, {}, yaw, height, layerInfo);
+}
+
+void drawResident(const Model& model, const Actor& actor, const Lod& mesh, std::span<Vertex> out,
+                  uint32_t motion, float clipSeconds, bool explicitPose, std::span<const LayerInfo> layerInfo) {
+    std::array<Pose, MaxBones> local{}, world{};
+    std::array<Transform, MaxBones> transforms{};
+    if (explicitPose) {
+        sampleLocal(model, model.clips[motion - 1], clipSeconds, local); // Peso 1, sem locomoção nem IK.
+    } else {
+        composeWeighted(model, local);
     }
-    std::array<Transform, MaxBones> transforms;
-    std::array<float, 3> expression;
-    if (actor.alive) {
-        // Envelope silábico guiado por talk, não reconhecimento de fonemas.
-        const float syllable = .5f + .5f * std::sin(Tau * model.voicePhase);
-        const float speech = model.talk * (.12f + .88f * syllable * syllable);
-        expression = {speech, std::max(model.blink, .28f * model.wound), model.wound};
-        std::array<Pose, MaxBones> world;
-        const Cursor idle = cursor(model.idle, model.idlePhase);
-        const Cursor walk = cursor(model.walk, model.walkPhase);
-        pose(model, world, idle, walk, model.wound, speech);
-        for (size_t i = 0; i < model.legs.size(); ++i) {
-            const float plant = model.move > 0.f ? std::lerp(1.f, std::lerp(model.walk.contact[walk.frame][i],
-                                model.walk.contact[walk.frame + 1][i], walk.amount), model.move) : 1.f;
-            plantFoot(model.legs[i], world, model.floor, plant);
+    bool applyIk = false;
+    float walkMix = 0.f;
+    if (!explicitPose) {
+        float actionWeight = 0.f;
+        for (uint32_t c = RCarried; c < model.clips.size(); ++c) actionWeight += model.clipWeight[c];
+        const float locomotionWeight = model.clipWeight[RIdle] + model.clipWeight[RWalk];
+        if (actionWeight < 1e-3f && locomotionWeight > 1e-5f) {
+            applyIk = true;
+            walkMix = model.clipWeight[RWalk] / locomotionWeight;
         }
-        for (uint32_t j = 0; j < model.joints; ++j)
-            transforms[j] = skinTransform(world[j], model.bones[j].bind, yaw);
-        origin.y -= model.floor;
+    }
+    solveWorld(model, local, world);
+    if (applyIk) {
+        const Cursor walk = cursor(model.clips[RWalk], model.clipTime[RWalk]);
+        for (size_t i = 0; i < model.legs.size(); ++i) {
+            const auto& leg = model.legs[i];
+            if (!leg.ik) continue;
+            const auto& contact = model.clips[RWalk].contact;
+            const float planted = contact[walk.frame][i] +
+                                  (contact[walk.frame + 1][i] - contact[walk.frame][i]) * walk.amount;
+            plantFoot(leg, world, model.floor, glm::mix(1.f, planted, walkMix));
+        }
+    }
+    const float yawAngle = std::isfinite(actor.yaw) ? actor.yaw : 0.f;
+    const mat3 yaw = glm::mat3_cast(glm::angleAxis(yawAngle, Up));
+    for (uint32_t j = 0; j < model.joints; ++j)
+        transforms[j] = skinTransform(world[j], model.bones[j].bind, yaw);
+    std::array<float, 3> expression{};
+    if (actor.alive) {
+        // Envelope silábico suave guiado por talk, evitando boca travada aberta.
+        const float t = model.voicePhase;
+        const float env = std::clamp(0.5f + 0.35f * std::sin(t * 13.7f) +
+                                     0.25f * std::sin(t * 21.3f + 1.3f), 0.f, 1.f);
+        const float speech = model.talk * (0.25f + 0.75f * env);
+        expression = {speech, std::max(model.blink, .28f * model.wound), model.wound};
     } else {
         expression = {0.f, .88f, 0.f};
-        for (uint32_t j = 0; j < model.joints; ++j) {
-            const auto& dead = model.dead[j];
-            transforms[j] = {yaw * dead.basis, yaw * dead.origin};
-        }
-        origin.y -= model.deadFloor;
     }
-    deformMesh(mesh, out, expression, origin, std::span{transforms}.first(model.joints), yaw, 1.f);
+    auto origin = finite(actor.feet) ? actor.feet : vec3{0.f};
+    origin.y -= model.floor;
+    deformMesh(mesh, out, expression, origin, std::span{transforms}.first(model.joints), yaw, 1.f, layerInfo);
+}
+
+void drawBane(const Model& model, const BanePose& bane, const Lod& mesh, std::span<Vertex> out,
+              uint32_t action, bool explicitAction, std::span<const LayerInfo> layerInfo) {
+    std::array<Pose, MaxBones> local{}, overlay{}, world{};
+    std::array<Transform, MaxBones> transforms{};
+    const bool fullbody = explicitAction && action >= uint32_t(BaneMotion::Idle) &&
+                          action <= uint32_t(BaneMotion::Right);
+    const bool strike = explicitAction && action == uint32_t(BaneMotion::Strike);
+    if (fullbody) {
+        sampleLocal(model, model.clips[action - 1], seconds(bane.seconds), local);
+    } else {
+        composeWeighted(model, local);
+        if (strike) {
+            const auto& clip = model.clips[BStrike];
+            const float time = seconds(bane.seconds);
+            sampleLocal(model, clip, time, overlay);
+            const float hit = scalar((clip.duration - time) / .16f);
+            for (uint32_t j = 0; j < model.joints; ++j)
+                local[j] = blendPose(local[j], overlay[j], hit);
+        }
+    }
+    if (model.upperWeight > 1e-4f && model.upperClip >= 0 &&
+        size_t(model.upperClip) < model.clips.size()) {
+        sampleLocal(model, model.clips[model.upperClip], model.upperTime, overlay);
+        const float weight = scalar(model.upperWeight);
+        for (uint32_t j = 0; j < model.joints; ++j)
+            if (model.spineMask[j]) local[j].rotation = blend(local[j].rotation, overlay[j].rotation, weight);
+    }
+    if (model.carryWeight > 1e-4f && model.supportArm >= 0 &&
+        uint32_t(model.supportArm) < model.joints && BCarry < model.clips.size()) {
+        const auto& clip = model.clips[BCarry];
+        const auto arm = uint32_t(model.supportArm);
+        const Pose pair = sample(clip, cursor(clip, model.carryTime), arm, model.joints);
+        local[arm].rotation = blend(local[arm].rotation, pair.rotation, scalar(model.carryWeight));
+    }
+    solveWorld(model, local, world);
+    const float aimTime = seconds(bane.aimTime);
+    const float aimFactor = std::clamp(aimTime / .55f, 0.f, 1.f);
+    const float pitch =
+        aimTime > 0.f && std::isfinite(bane.pitch) ? std::clamp(bane.pitch, -HalfPi, HalfPi) * aimFactor : 0.f;
+    if (pitch != 0.f) {
+        // Pitch do chamador é positivo para cima (convenção nativa de view.forward), escalado
+        // pelo fator de mira; rotação mundial em torno do lado direito, após as camadas:
+        // em GLB nativo +X é a direita e -pitch sobe a frente +Z.
+        const quat delta = glm::normalize(glm::angleAxis(-pitch, Right));
+        const vec3 pivot = world[model.spine].origin;
+        for (uint32_t j = 0; j < model.joints; ++j) {
+            if (!model.spineMask[j]) continue;
+            auto& p = world[j];
+            p.origin = pivot + delta * (p.origin - pivot);
+            p.rotation = glm::normalize(delta * p.rotation);
+        }
+    }
+    const float yawAngle = std::isfinite(bane.yaw) ? bane.yaw : 0.f;
+    const mat3 yaw = glm::mat3_cast(glm::angleAxis(yawAngle, Up));
+    for (uint32_t j = 0; j < model.joints; ++j)
+        transforms[j] = skinTransform(world[j], model.bones[j].bind, yaw);
+    auto origin = finite(bane.feet) ? bane.feet : vec3{0.f};
+    origin.y -= model.floor;
+    deformMesh(mesh, out, {0.f, model.blink, 0.f}, origin, std::span{transforms}.first(model.joints), yaw, 1.f, layerInfo);
 }
 }
 
 struct Actors::Data {
-    std::array<Model, ActorCount> models;
+    std::array<Model, ModelCount> models;
+    std::vector<LayerInfo> layerInfo;
     std::vector<Vertex> vertices;
     std::vector<uint32_t> indices;
+    std::vector<uint32_t> opaqueIndices, cutoutShadowIndices, cutoutNoShadowIndices;
     std::vector<std::byte> tiles;
-    uint32_t vertexCount{}, indexCount{};
+    uint32_t vertexCount{}, indexCount{}, opaqueCount{}, cutoutShadowCount{};
 };
 
 Actors::Actors(const std::filesystem::path& package) : data(std::make_unique<Data>()) {
     Reader input(package);
     const auto magic = input.get<std::array<char, 4>>();
     const auto [version, count, layers] = input.get<std::array<uint32_t, 3>>();
-    input.require(magic == std::array{'V', 'A', 'C', 'T'} && version == 1 && count == ActorCount &&
-                  layers > 0 && layers <= 64, "cabeçalho ou versão incompatível");
-    size_t maxV = 0, maxI = 0;
+    input.require(magic == std::array{'V', 'A', 'C', 'T'} && version == 3 && count == ModelCount &&
+                  layers > 0 && layers <= MaxLayers, "cabeçalho ou versão incompatível");
+    input.block(data->layerInfo, layers);
+    size_t maxV = 0, maxI = 0, totalClips = 0;
     for (size_t i = 0; i < data->models.size(); ++i) {
         auto& model = data->models[i];
         model.joints = input.get<uint32_t>();
         model.floor = input.get<float>();
-        input.require(std::isfinite(model.floor) && (i == Parasite ? model.joints == 0 :
-                      model.joints >= 10 && model.joints <= MaxBones), "rig do residente incompatível");
-        if (model.joints) readRig(input, model);
+        input.require(std::isfinite(model.floor) &&
+                      (i == Parasite ? model.joints == 0 : model.joints > 0 && model.joints <= MaxBones),
+                      "rig do modelo incompatível");
+        if (model.joints) {
+            readRig(input, model, uint32_t(i));
+            totalClips += model.clips.size();
+        }
         for (auto& lod : model.lods) readLod(input, lod, model.joints, layers);
         const auto& near = model.lods[0];
         const auto& far = model.lods[1];
-        input.require(far.vertices.size() <= near.vertices.size() && far.indices.size() < near.indices.size(), "LOD não reduzido");
+        input.require(far.vertices.size() <= near.vertices.size() && far.indices.size() <= near.indices.size(),
+                      "LOD maior que o próximo");
         maxV += near.vertices.size();
         maxI += near.indices.size();
-        if (model.joints) cachePoses(model);
-        model.idlePhase = .17f * float(i);
+        if (model.joints) cacheLegs(model);
+        if (i < 4 && !model.clips.empty())
+            model.clipTime[RIdle] = .17f * float(i) * model.clips[RIdle].duration;
         model.voicePhase = .23f * float(i);
+        model.blinkClock = .75f * float(i);
     }
+    input.require(totalClips == 92, "total de clipes incompatível");
     const size_t textureBytes = size_t(2) * layers * TileBytes;
     input.require(input.remaining() == textureBytes, "bloco de texturas incompatível");
     input.block(data->tiles, textureBytes);
     data->vertices.resize(maxV);
     data->indices.resize(maxI);
+    data->opaqueIndices.reserve(maxI);
+    data->cutoutShadowIndices.reserve(maxI / 2);
+    data->cutoutNoShadowIndices.reserve(4096);
 }
 
 Actors::~Actors() = default;
 
-void Actors::animate(const GameState& state, vec3 viewer, float dt) {
-    dt = std::max(0.f, dt);
+void Actors::animate(const GameState& state, vec3 viewer, float dt, const BanePose& bane,
+                     std::span<const ResidentPose> residents) {
+    dt = std::isfinite(dt) ? std::max(0.f, dt) : 0.f;
     bool layoutChanged = false;
     uint32_t nv = 0;
     for (size_t i = 0; i < data->models.size(); ++i) {
         auto& model = data->models[i];
-        const auto& actor = state.actors[i];
-        if (!actor.visible) {
+        const bool isBane = i == ModelCount - 1;
+        const bool visible = isBane ? bane.visible : state.actors[i].visible;
+        const vec3 feet = isBane ? (finite(bane.feet) ? bane.feet : vec3{0.f})
+                                 : (finite(state.actors[i].feet) ? state.actors[i].feet : vec3{0.f});
+        if (!visible) {
             layoutChanged |= model.lod >= 0;
             model.lod = -1;
             continue;
         }
-        const float distance = lengthSquared(actor.feet - viewer);
+        const float distance = lengthSquared(feet - viewer);
         const float split = i == Parasite ? 4.6f : 6.5f;
         const float threshold = split + (model.lod == 1 ? -.4f : .4f);
         const int lod = distance > threshold * threshold ? 1 : 0;
         layoutChanged |= model.lod != lod;
-        if (actor.alive) advance(model, actor, i == Daren && state.critical, dt);
-        model.lod = lod;
+        const bool snap = model.lod < 0;
         const auto& geometry = model.lods[lod];
-        drawPose(model, actor, geometry, std::span{data->vertices}.subspan(nv, geometry.vertices.size()));
+        auto out = std::span{data->vertices}.subspan(nv, geometry.vertices.size());
+        if (isBane) {
+            advanceBaneAuto(model, bane, dt, snap);
+            model.lod = lod;
+            const uint32_t action = uint32_t(bane.action);
+            const bool explicitAction = action > 0 && action <= uint32_t(BaneMotion::Carry);
+            drawBane(model, bane, geometry, out, action, explicitAction, data->layerInfo);
+        } else if (i == Parasite) {
+            const auto& actor = state.actors[i];
+            advanceParasite(model, actor, dt, snap);
+            model.lod = lod;
+            drawParasite(model, actor, geometry, out, data->layerInfo);
+        } else {
+            const auto& actor = state.actors[i];
+            advanceResidentAuto(model, actor, uint32_t(i), i == Daren && state.critical, dt, snap);
+            model.lod = lod;
+            const uint32_t motion = i < residents.size() ? uint32_t(residents[i].motion) : 0;
+            const bool explicitPose = motion > 0 && motion <= uint32_t(ResidentMotion::Wake);
+            drawResident(model, actor, geometry, out, motion,
+                         explicitPose && i < residents.size() ? seconds(residents[i].seconds) : 0.f,
+                         explicitPose, data->layerInfo);
+        }
         nv += uint32_t(geometry.vertices.size());
     }
     data->vertexCount = nv;
     // O layout só muda quando alguém aparece, some ou troca de LOD.
+    // Particiona triângulos em 3 faixas: opacos | cutout c/ sombra | cutout s/ sombra.
     if (layoutChanged) {
-        uint32_t base = 0, next = 0;
+        data->opaqueIndices.clear();
+        data->cutoutShadowIndices.clear();
+        data->cutoutNoShadowIndices.clear();
+        uint32_t base = 0;
         for (const auto& model : data->models) {
             if (model.lod < 0) continue;
             const auto& lod = model.lods[model.lod];
-            for (uint32_t index : lod.indices) data->indices[next++] = base + index;
+            for (size_t k = 0; k < lod.indices.size(); k += 3) {
+                const uint32_t i0 = lod.indices[k], i1 = lod.indices[k + 1], i2 = lod.indices[k + 2];
+                const auto& li = data->layerInfo[lod.vertices[i0].layer];
+                auto& dest = li.cutoff == 0 ? data->opaqueIndices :
+                             li.shadowCutoff > 0 ? data->cutoutShadowIndices : data->cutoutNoShadowIndices;
+                dest.push_back(base + i0);
+                dest.push_back(base + i1);
+                dest.push_back(base + i2);
+            }
             base += uint32_t(lod.vertices.size());
         }
+        uint32_t next = 0;
+        for (const auto* bucket : {&data->opaqueIndices, &data->cutoutShadowIndices, &data->cutoutNoShadowIndices}) {
+            std::copy(bucket->begin(), bucket->end(), data->indices.begin() + next);
+            next += uint32_t(bucket->size());
+        }
+        data->opaqueCount = uint32_t(data->opaqueIndices.size());
+        data->cutoutShadowCount = uint32_t(data->cutoutShadowIndices.size());
         data->indexCount = next;
     }
 }
 
 std::span<const Vertex> Actors::vertices() const { return std::span{data->vertices}.first(data->vertexCount); }
 std::span<const uint32_t> Actors::indices() const { return std::span{data->indices}.first(data->indexCount); }
+uint32_t Actors::opaqueIndexCount() const { return data->opaqueCount; }
+uint32_t Actors::cutoutShadowCount() const { return data->cutoutShadowCount; }
 std::span<const std::byte> Actors::textures() const { return data->tiles; }
 uint32_t Actors::maxVertices() const { return uint32_t(data->vertices.size()); }
 uint32_t Actors::maxIndices() const { return uint32_t(data->indices.size()); }

@@ -245,6 +245,9 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         if (game.interviews_[Mara] > 0) {
             require(game.state.speaking == Mara && (game.evidence_ & (1u << int(Case::Evidence::Denial))),
                     "a primeira conversa não registrou a denúncia de Mara");
+            // Fecha o painel de entrevista (Esc) antes de reabrir a porta;
+            // aberto, ele trava allowsInteraction e zera o movimento.
+            game.key(SDL_SCANCODE_ESCAPE);
             const unsigned visited = waypoint_;
             next(Reopen,"06-conversa-mara");
             waypoint_ = visited;
@@ -271,11 +274,15 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
                 game.key(SDL_SCANCODE_N);
                 next(Climb);
             }
-        } else if (door.angle < .03f && player.target == front && game.allowsInteraction(player)) {
+        } else if (door.angle < .03f && player.target == front) {
             require(!player.focused() && player.trigger < 0 && player.evidence < 0,
                     "o alvo de E não é a folha da porta");
+            // Mesma ordem do teclado: o caso recebe a tecla antes de liberar a interação.
+            game.key(SDL_SCANCODE_E);
+            require(game.allowsInteraction(player),"o caso negou E na porta da frente");
             ++attempts_;
             player.interact();
+            game.release(SDL_SCANCODE_E);
         }
         break;
     case Climb: {

@@ -347,8 +347,7 @@ def _material_uv(data, material):
         if slot == 'occlusionTexture':
             _range(entry.get('strength', 1.), 'occlusionTexture.strength')
         uv = _integer(entry.get('texCoord', 0), f'{slot}.texCoord')
-        if slot != 'emissiveTexture':
-            used.add(uv)
+        used.add(uv)
     if len(used) > 1:
         raise ValueError('o bake exige um único conjunto UV por material')
     return next(iter(used), None)
@@ -369,9 +368,8 @@ def _inspect(glb):
         warnings.append('Extensões opcionais: o bake usa somente a representação glTF básica.')
     if data.get('skins') or data.get('animations'):
         warnings.append('O bake usa a malha estática, sem skin ou animação.')
-    if any(m.get('alphaMode', 'OPAQUE') != 'OPAQUE' or m.get('emissiveTexture') or
-           any(m.get('emissiveFactor', ())) for m in materials):
-        warnings.append('O bake não aplica transparência nem emissão dos materiais importados.')
+    if any(m.get('alphaMode', 'OPAQUE') == 'MASK' for m in materials):
+        warnings.append('O bake não aplica recorte de transparência MASK dos materiais importados.')
     low, high = np.full(3, np.inf), np.full(3, -np.inf)
     count = 0
     area = False

@@ -10,6 +10,13 @@
 namespace venn {
 struct Room;
 
+// Malha que uma ruptura troca no pacote: índices escondidos e geometria nova.
+struct Breach {
+    std::vector<uint32_t> hidden;
+    std::vector<Vertex> vertices;
+    std::vector<uint32_t> indices;
+};
+
 class Rubble {
 public:
     static constexpr uint32_t maxFragments = 512;

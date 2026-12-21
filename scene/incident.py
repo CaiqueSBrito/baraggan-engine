@@ -1,7 +1,7 @@
-"""Lança a ocorrência VIG-001 e converte contatos em deltas do pacote da casa."""
+"""Lança uma ocorrência e converte contatos em deltas do pacote da casa."""
 import argparse
 from collections import defaultdict
-from copy import copy
+from copy import copy, deepcopy
 from dataclasses import replace
 import json
 import os
@@ -13,9 +13,13 @@ import sys
 
 import architecture
 import bake
+import construction
 import damage
+import editing
 import fracture
 import house
+import occurrence
+import studio
 from structure import bounds
 
 SCENE = Path(__file__).resolve().parent
@@ -24,10 +28,12 @@ WORD = struct.Struct('<I')
 POINT = struct.Struct('<3f')
 
 
-def impact(plan, point):
+def impact(plan, point, offset=(0.0, 0.0, 0.0)):
     # O contato está alguns milímetros dentro do colisor. Use o núcleo,
     # não a moldura, para decidir se existe parede atrás do acabamento.
-    x, y, z = point
+    ox, oy, oz = (float(v) for v in offset)
+    local = (point[0] - ox, point[1] - oy, point[2] - oz)
+    x, y, z = local
     for entity in plan.building.entities.values():
         if entity.kind not in ('floor', 'wall'):
             continue
@@ -39,11 +45,11 @@ def impact(plan, point):
             normal, height, side = 1, 0, 1
         else:
             normal = 2 if c['a'][1] == c['b'][1] else 0
-            side = 1 if point[normal] >= c['a'][normal//2] else -1
+            side = 1 if local[normal] >= c['a'][normal//2] else -1
         for box in entity.boxes:
             if entity.kind == 'wall' and not box.get('wallCore'):
                 continue
-            if all(lo-1e-6 <= a <= hi+1e-6 for (lo, hi), a in zip(bounds(box), point)):
+            if all(lo-1e-6 <= a <= hi+1e-6 for (lo, hi), a in zip(bounds(box), local)):
                 return dict(id=entity.id, x=x, z=z, height=height, side=side, pd=5, radius=.46)
     return None
 
@@ -53,10 +59,18 @@ def key(box):
 
 
 class Structure:
-    def __init__(self):
-        self.base = house.load(SCENE / 'plan.json')
-        self.index = house.read_json(BUILD / 'casa.edit.json')
+    def __init__(self, plan=None, index_path=None, offset=(0.0, 0.0, 0.0), *, occurrence_id=None):
+        base = house.load(SCENE / 'plan.json') if plan is None else plan
+        self.offset = tuple(float(v) for v in offset)
+        # Se o pacote foi assado em coordenadas de mundo, deslocamos uma cópia da planta
+        # para manter layout, impactos, fratura e navegação no mesmo referencial.
+        self.base = occurrence.shift_plan(deepcopy(base), self.offset) if any(self.offset) else base
+        self.index = house.read_json(BUILD / 'casa.edit.json' if index_path is None else index_path)
         if house.layout(self.base.building) != self.index['layout']:
+            if occurrence_id and occurrence_id != occurrence.VIG_ID:
+                raise ValueError(
+                    f'A planta mudou. Atualize o pacote com ./engine/run works occurrence prepare {occurrence_id}'
+                )
             raise ValueError('A planta mudou. Atualize o pacote com ./engine/run build --affected')
         self.layers = fracture._layers(self.index)
         self.materials = house.read_json(SCENE / 'scene.json')['materials'] | architecture.MATERIALS
@@ -155,16 +169,43 @@ def serve(channel, structure):
 
 def main():
     parser = argparse.ArgumentParser(prog='./engine/run case', description=__doc__, allow_abbrev=False)
+    parser.add_argument('--ocorrencia', default=occurrence.VIG_ID, help='ID da ocorrência (padrão: vig-001)')
     parser.add_argument('--validation', action='store_true')
     parser.add_argument('--weather', choices=('dry', 'rain', 'storm'), default='rain')
     parser.add_argument('--resgate', type=Path, help='Executar resgate automático em diretório novo, com save isolado')
     args = parser.parse_args()
     try:
-        structure = Structure()
+        resolved = occurrence.resolve(args.ocorrencia)
+        occ_id = resolved['id']
+        if resolved['is_legacy']:
+            plan = house.load(resolved['plan_path'])
+            structure = Structure(plan, resolved['index'], resolved['offset'], occurrence_id=occ_id)
+        else:
+            missing = [p for p in (resolved['package'], resolved['index'], resolved['studio']) if not p.is_file()]
+            if missing:
+                raise ValueError(
+                    f'Pacote da ocorrência "{occ_id}" ausente ({missing[0].name}). '
+                    f'Execute ./engine/run works occurrence prepare {occ_id}'
+                )
+            doc = editing.Document(resolved['district_path'], neighborhood=True)
+            expected_rev = resolved['manifest']['residencia']['revisao']
+            if not expected_rev or studio.revision(doc) != expected_rev:
+                raise ValueError(
+                    f'O bairro mudou após o preparo de "{occ_id}". '
+                    f'Execute ./engine/run works occurrence prepare {occ_id}'
+                )
+            plan = construction.plan(doc, resolved['casa'], [])
+            structure = Structure(plan, resolved['index'], resolved['offset'], occurrence_id=occ_id)
         parent, child = socket.socketpair()
         with parent, child:
             fd = child.fileno()
-            command = [BUILD / 'vigilia-engine', '--case-fd', str(fd), '--weather', args.weather]
+            command = [
+                BUILD / 'vigilia-engine', '--case-fd', str(fd),
+                '--ocorrencia', str(resolved['manifest_path']),
+            ]
+            if not resolved['is_legacy']:
+                command.extend(('--package', str(resolved['package'])))
+            command.extend(('--weather', args.weather))
             env = os.environ.copy()
             if args.validation:
                 command.append('--validation')

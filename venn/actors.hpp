@@ -1,6 +1,8 @@
 #pragma once
 
 #include "../scene/vertex.hpp"
+#include <glm/vec2.hpp>
+#include <glm/vec3.hpp>
 #include <cstddef>
 #include <filesystem>
 #include <memory>
@@ -9,15 +11,51 @@
 namespace venn {
 struct GameState;
 
+enum class ResidentMotion {
+    Auto, Idle, Walk, Carried, Clean, Die, Drink, Eat, Fall, Fear, Lie, Limp, Pain, Shock, Sit, Sleep, Stand,
+    Talk, Turn, Wake
+};
+enum class BaneMotion {
+    Auto, Idle, Walk, Run, Quiet, Retreat, Left, Right, Raise, Recoil, Pump, Reload1, Reload2, Reload3, Reload4,
+    Strike, Carry
+};
+// seconds é o tempo desde o início do clipe explícito; Auto ignora e Carry do Bane é camada.
+struct ResidentPose { ResidentMotion motion{}; float seconds{}; };
+struct BanePose {
+    glm::vec3 feet{};
+    float yaw{}; // 0 aponta para +Z; giro em torno de +Y.
+    // Deslocamento local efetivo desde o último passo, em metros: x para a direita, y para a frente.
+    // Equivale a InverseTransformDirection(pos - before) com y zerado no Unity (VennPlayer.cs:272-290).
+    glm::vec2 travel{};
+    // Radianos, positivo para cima (convenção nativa equivalente a view.forward, não o pitch
+    // positivo-para-baixo do Unity). O chamador deve fornecer o pitch já positivo-para-cima;
+    // aplicado ao Spine após a pose só com aimTime > 0 e escalado por clamp01(aimTime / .55 s).
+    float pitch{};
+    // Segundos no estado de mira do chamador, no mesmo sentido de VennPlayer.aimTime; > 0 mantém
+    // a camada superior em Raise quando não há gesto explícito e habilita o pitch do tronco.
+    float aimTime{};
+    bool visible{}, sprint{}, cautious{};
+    // Auto usa locomoção derivada de travel; Idle..Right amostram o corpo inteiro; Raise..Reload4
+    // sobrepõem gesto mascarado no Spine (e visam com aimTime); Strike mistura corpo inteiro com
+    // locomoção e desfadeia em .16 s. A camada superior não é desativada por ações de base.
+    BaneMotion action{};
+    float seconds{};
+    // Camada de apoio mascarada só em ShoulderR, com peso suavizado; Carry equivale a ativá-la.
+    bool carrying{};
+};
+
 class Actors {
 public:
     explicit Actors(const std::filesystem::path& package);
     ~Actors();
 
-    void animate(const GameState&, glm::vec3 viewer, float dt);
+    void animate(const GameState&, glm::vec3 viewer, float dt, const BanePose& bane = {},
+                 std::span<const ResidentPose> residents = {});
 
     [[nodiscard]] std::span<const Vertex> vertices() const;
     [[nodiscard]] std::span<const uint32_t> indices() const;
+    [[nodiscard]] uint32_t opaqueIndexCount() const;
+    [[nodiscard]] uint32_t cutoutShadowCount() const;
     // RGBA8 de cor/roughness de todas as camadas, seguido de normal/metalness.
     [[nodiscard]] std::span<const std::byte> textures() const;
     [[nodiscard]] uint32_t maxVertices() const;

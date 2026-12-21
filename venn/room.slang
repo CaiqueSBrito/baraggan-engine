@@ -7,4 +7,8 @@ struct Surface {
     [[vk::location(4)]] float3 shadow;
     [[vk::location(5)]] float3 indirect;
     [[vk::location(6)]] nointerpolation float grainLayer;
+    [[vk::location(7)]] nointerpolation float auxLayer;
+    [[vk::location(8)]] nointerpolation float blend;
+    [[vk::location(9)]] nointerpolation float cutout;
+    [[vk::location(10)]] nointerpolation float cutoutRoughness;
 };

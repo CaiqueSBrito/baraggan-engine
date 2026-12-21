@@ -1,58 +1,76 @@
 {
-  "maraWork": {
-    "who": "Mara",
-    "text": "Antes de parar de trabalhar, ele saía pra obra da Rua do Curtume, 118. O tapume é azul."
-  },
-  "maraReport": {
-    "who": "Mara",
-    "text": "Seu Bane, acho que alguém entra aqui de madrugada. Cheguei da lavanderia à meia-noite e quarenta, guardei a janta e tranquei as portas. Ouvi passos de madrugada. De manhã, tudo trancado, a comida sumiu da geladeira e o relógio da sala estava no chão. E agora tem essas manchas no teto da lavanderia."
-  },
-  "maraIntruder": {
-    "who": "Mara",
-    "text": "Chamei o senhor pra descobrir por onde alguém entra. Eu ouvi passos, mas não vi ninguém passar."
-  },
-  "maraAppetite": {
-    "who": "Mara",
-    "text": "Ele começou a repetir a janta quase toda noite. Mesmo assim, tive que fazer outro furo no cinto dele. E às vezes ele mal tinha força pra subir a escada."
-  },
-  "maraFever": {
-    "who": "Mara",
-    "text": "Naquela noite de febre ele não subiu: dormiu aqui na sala, no sofá. De manhã, antes de varrer, juntei uns grãos pretos que estavam junto ao sofá. Na parede do quarto só apareceu o resto, dias depois."
-  },
-  "maraParty": {
-    "who": "Mara",
-    "text": "Eu estava na cozinha quando o microfone apitou. Quem estava perto do Daren era a Lia. Pode perguntar a ela."
-  },
-  "darenRecovered": {
-    "who": "Daren",
-    "text": "Na obra, tirei um revestimento úmido e senti alguma coisa encostar na minha nuca. Depois disso, só lembro em pedaços. É na Rua do Curtume, 118. Dá pra reconhecer pelo tapume azul."
-  },
-  "darenWork": {
-    "who": "Daren",
-    "text": "Na Rua do Curtume, 118, procure o tapume azul. Foi no último turno, antes de interditarem a obra. Do que aconteceu depois, lembro em pedaços."
-  },
-  "darenSocks": {
-    "who": "Daren",
-    "text": "Lembro de vestir um par seco antes de deitar. Acordei com os pés frios. Se levantei no meio da noite, não lembro."
-  },
-  "darenShift": {
-    "who": "Daren",
-    "text": "A gente estava tirando revestimento. No fim do turno, o encarregado mandou todo mundo recolher as ferramentas e sair."
-  },
-  "liaParty": {
-    "who": "Lia",
-    "text": "Quando o microfone apitou, meu pai caiu com as mãos nos ouvidos. Eu fui segurar ele. A gola da camisa levantou contra a minha mão, como se alguma coisa empurrasse por dentro. Quando desligaram o microfone, aquilo recuou. Eu não vi nada cair no chão."
-  },
-  "liaNoise": {
-    "who": "Lia",
-    "text": "Parecia vir de dentro, não do lado de fora. Parava uns segundos e voltava mais embaixo."
-  },
-  "niloTelevision": {
-    "who": "Nilo",
-    "text": "A gente via junto. Agora, mesmo baixinho, ele põe a mão na orelha e pede pra desligar."
-  },
-  "niloBed": {
-    "who": "Nilo",
-    "text": "Não vi. Eu puxei o pé e fiquei quieto. Não senti mais nada depois."
-  }
+  "niloRelatoADenuncia": {"who": "Nilo", "text": "A Lia veio perguntar se eu tava batendo na parede. Voltei pra cama e quase peguei no sono. Aí senti alguma coisa passar bem do lado da cama, roçando no lençol.", "section": "Relato", "title": "A denúncia"},
+  "niloFotoFotografia": {"who": "Nilo", "text": "Você tirou aqui? Não lembro de ter visto isso do meu quarto.", "section": "Foto", "title": "Fotografia"},
+  "niloBed": {"who": "Nilo", "text": "Não vi. Eu puxei o pé e fiquei quieto. Não senti mais nada depois.", "section": "Assuntos", "title": "O que roçou no lençol?"},
+  "niloTelevision": {"who": "Nilo", "text": "A gente via junto. Agora, mesmo baixinho, ele põe a mão na orelha e pede pra desligar.", "section": "Assuntos", "title": "Ver TV com seu pai"},
+  "niloPessoasMara": {"who": "Nilo", "text": "Quando ela voltou, ouvi a porta da geladeira. Depois ficou tudo quieto de novo.", "section": "Pessoas", "title": "Mara"},
+  "niloPessoasDaren": {"who": "Nilo", "text": "O pai não foi no meu quarto naquela hora. Quer dizer, não ouvi ele me chamar.", "section": "Pessoas", "title": "Daren"},
+  "niloPessoasLia": {"who": "Nilo", "text": "Ela achou que era eu batendo. Eu nem tava perto da parede quando ela veio.", "section": "Pessoas", "title": "Lia"},
+  "niloRotinaAntesDeDormir": {"who": "Nilo", "text": "Eu já tava na cama quando a Lia veio. Depois deitei de novo e quase dormi.", "section": "Rotina", "title": "Antes de dormir"},
+  "niloRotinaVoceSaiuDoQuarto": {"who": "Nilo", "text": "Não depois que a Lia veio. Eu fiquei na cama até a casa clarear.", "section": "Rotina", "title": "Você saiu do quarto?"},
+  "niloProvasEntradas": {"who": "Nilo", "text": "Eu não olhei pro quintal. Fiquei com o rosto virado pra dentro da cama.", "section": "Provas", "title": "entradas"},
+  "niloProvasJanta": {"who": "Nilo", "text": "Eu não peguei. Quando acordo com fome, peço pra mãe fazer pão.", "section": "Provas", "title": "janta"},
+  "niloProvasHorario": {"who": "Nilo", "text": "Não sei que horas eram. A Lia já tinha voltado pro quarto quando o lençol mexeu.", "section": "Provas", "title": "horário"},
+  "niloProvasCano": {"who": "Nilo", "text": "Pensei que a Lia tinha ouvido um cano batendo. Não sei se era esse barulho.", "section": "Provas", "title": "cano"},
+  "niloProvasSom": {"who": "Nilo", "text": "Quando a TV chia, ele não quer que eu mexa no volume. Pede pra desligar de vez.", "section": "Provas", "title": "som"},
+  "niloProvasObra": {"who": "Nilo", "text": "Foi por isso que o pai ficou em casa? Achei que ele só tava doente.", "section": "Provas", "title": "obra"},
+  "niloProvasResiduo": {"who": "Nilo", "text": "Não vi isso no quarto. Também não olhei embaixo da cama naquela noite.", "section": "Provas", "title": "resíduo"},
+  "niloProvasMembranas": {"who": "Nilo", "text": "Eu não vi o que mexeu no lençol. Não sei se era parecido com isso.", "section": "Provas", "title": "membranas"},
+  "maraReport": {"who": "Mara", "text": "Seu Bane, acho que alguém entra aqui de madrugada. Cheguei da lavanderia à meia-noite e quarenta, guardei a janta e tranquei as portas. Ouvi passos de madrugada. De manhã, tudo trancado, a comida sumiu da geladeira e o relógio da sala estava no chão. E agora tem essas manchas no teto da lavanderia.", "section": "Relato", "title": "A denúncia"},
+  "maraDepoisDepoisDaQueda": {"who": "Mara", "text": "Ouvi o tiro lá de baixo. O Daren me chamou pelo nome, mas ainda está tremendo. Vou ficar com ele e chamar ajuda.", "section": "Depois", "title": "Depois da queda"},
+  "maraFotoFotografia": {"who": "Mara", "text": "Posso olhar, mas não consigo dizer quando isso aconteceu só pela foto.", "section": "Foto", "title": "Fotografia"},
+  "maraIntruder": {"who": "Mara", "text": "Chamei o senhor pra descobrir por onde alguém entra. Eu ouvi passos, mas não vi ninguém passar.", "section": "Assuntos", "title": "O suposto invasor"},
+  "maraParty": {"who": "Mara", "text": "Eu estava na cozinha quando o microfone apitou. Quem estava perto do Daren era a Lia. Pode perguntar a ela.", "section": "Assuntos", "title": "A festa em família"},
+  "maraFever": {"who": "Mara", "text": "Naquela noite de febre ele não subiu: dormiu aqui na sala, no sofá. De manhã, antes de varrer, juntei uns grãos pretos que estavam junto ao sofá. Na parede do quarto só apareceu o resto, dias depois.", "section": "Assuntos", "title": "A noite da febre no sofá"},
+  "maraAppetite": {"who": "Mara", "text": "Ele começou a repetir a janta quase toda noite. Mesmo assim, tive que fazer outro furo no cinto dele. E às vezes ele mal tinha força pra subir a escada.", "section": "Assuntos", "title": "Como ele tem comido?"},
+  "maraPessoasDaren": {"who": "Mara", "text": "Achei que fosse virose. Ele não costumava voltar assim do trabalho, sem vontade nem de jantar.", "section": "Pessoas", "title": "Daren"},
+  "maraPessoasLia": {"who": "Mara", "text": "Ela lê até tarde no quarto. Se ouviu alguma coisa, sabe dizer de que lado veio.", "section": "Pessoas", "title": "Lia"},
+  "maraPessoasNilo": {"who": "Mara", "text": "Desde aquela noite, pede pra eu deixar a porta do quarto dele entreaberta.", "section": "Pessoas", "title": "Nilo"},
+  "maraRotinaAVoltaDaLavanderia": {"who": "Mara", "text": "Entrei à meia-noite e quarenta. Guardei o que sobrou da janta, passei o trinco dos fundos e subi.", "section": "Rotina", "title": "A volta da lavanderia"},
+  "maraRotinaAManhaSeguinte": {"who": "Mara", "text": "Desci cedo. O relógio já estava no chão e a vasilha estava ao lado da pia. As portas continuavam trancadas quando conferi.", "section": "Rotina", "title": "A manhã seguinte"},
+  "maraProvasEntradas": {"who": "Mara", "text": "Eu testei os trincos de manhã. Não sei quando essas marcas apareceram, nem se têm a ver com os passos.", "section": "Provas", "title": "entradas"},
+  "maraProvasJanta": {"who": "Mara", "text": "Eu pus arroz e molho nessa vasilha. De manhã ela estava quase limpa, com a tampa fora.", "section": "Provas", "title": "janta"},
+  "maraProvasHorario": {"who": "Mara", "text": "O relógio estava pendurado quando cheguei. Vi que parou às duas e dez só quando encontrei no chão.", "section": "Provas", "title": "horário"},
+  "maraProvasCano": {"who": "Mara", "text": "Vi a mancha quando fui lavar roupa. Fica junto da passagem do cano. Não vi água pingando.", "section": "Provas", "title": "cano"},
+  "maraProvasSom": {"who": "Mara", "text": "O Nilo falou da TV mais de uma vez. Achei estranho porque o volume já era baixo.", "section": "Provas", "title": "som"},
+  "maraProvasObra": {"who": "Mara", "text": "Ele trabalhou até o último turno. Só soube da interdição quando vi o comunicado.", "section": "Provas", "title": "obra"},
+  "maraProvasResiduo": {"who": "Mara", "text": "Não reconheço esses grãos. Na lavanderia costumo varrer perto do cano; não reparei neles antes.", "section": "Provas", "title": "resíduo"},
+  "maraProvasMembranas": {"who": "Mara", "text": "Não vi isso no chão antes. Só posso falar do que ouvi lá de baixo.", "section": "Provas", "title": "membranas"},
+  "darenRelatoADenuncia": {"who": "Daren", "text": "A Mara acha que é virose. Tive febre, fui deitar cedo. Acordei com as meias molhadas e nem lembro de ter saído da cama.", "section": "Relato", "title": "A denúncia"},
+  "darenRecovered": {"who": "Daren", "text": "Na obra, tirei um revestimento úmido e senti alguma coisa encostar na minha nuca. Depois disso, só lembro em pedaços. É na Rua do Curtume, 118. Dá pra reconhecer pelo tapume azul.", "section": "Depois", "title": "Depois da queda"},
+  "darenFotoFotografia": {"who": "Daren", "text": "A foto não me faz lembrar de ter visto isso. Posso falar do que lembro da noite.", "section": "Foto", "title": "Fotografia"},
+  "darenSocks": {"who": "Daren", "text": "Lembro de vestir um par seco antes de deitar. Acordei com os pés frios. Se levantei no meio da noite, não lembro.", "section": "Assuntos", "title": "A febre e as meias molhadas"},
+  "darenShift": {"who": "Daren", "text": "A gente estava tirando revestimento. No fim do turno, o encarregado mandou todo mundo recolher as ferramentas e sair.", "section": "Assuntos", "title": "O último turno na obra"},
+  "darenPessoasMara": {"who": "Daren", "text": "Ela faz o turno da noite na lavanderia. Quando estou bem, deixo a mesa livre pra ela comer na volta.", "section": "Pessoas", "title": "Mara"},
+  "darenPessoasLia": {"who": "Daren", "text": "Ela diz que eu caí na festa. Eu me lembro do microfone ligado, mas do tombo mesmo quase nada.", "section": "Pessoas", "title": "Lia"},
+  "darenPessoasNilo": {"who": "Daren", "text": "Prometi ver o programa com ele. Não foi por causa do menino que eu pedi pra desligar.", "section": "Pessoas", "title": "Nilo"},
+  "darenRotinaAHoraDeSairParaAObra": {"who": "Daren", "text": "O alarme é pra sair às cinco e vinte. Na noite da febre eu mantive o horário, mas não lembro dele tocar.", "section": "Rotina", "title": "A hora de sair para a obra"},
+  "darenRotinaOCaminhoAoLevantar": {"who": "Daren", "text": "Quando saio cedo, desço e pego café na cozinha. Não sei se fiz isso naquela madrugada.", "section": "Rotina", "title": "O caminho ao levantar"},
+  "darenProvasEntradas": {"who": "Daren", "text": "Naquela noite não fui ao quintal que eu me lembre. Não posso dizer quando fizeram essa marca.", "section": "Provas", "title": "entradas"},
+  "darenProvasJanta": {"who": "Daren", "text": "A Mara guardou a janta; eu fui deitar sem comer. Não lembro de ter voltado à cozinha.", "section": "Provas", "title": "janta"},
+  "darenProvasHorario": {"who": "Daren", "text": "Eu tinha hora pra levantar, mas não vi o relógio naquela madrugada.", "section": "Provas", "title": "horário"},
+  "darenProvasCano": {"who": "Daren", "text": "O cano passa do lado do guarda-roupa. Eu não olhei pra fresta quando acordei.", "section": "Provas", "title": "cano"},
+  "darenProvasSom": {"who": "Daren", "text": "O chiado me dá uma pontada no ouvido. Desde a festa, tenho pedido pra desligar.", "section": "Provas", "title": "som"},
+  "darenProvasObra": {"who": "Daren", "text": "Meu nome está aí porque eu estava na equipe. Mandaram a gente não voltar até segunda ordem.", "section": "Provas", "title": "obra"},
+  "darenProvasResiduo": {"who": "Daren", "text": "Não sei o que é. Eu estava olhando pras meias quando acordei, não pro chão junto da cama.", "section": "Provas", "title": "resíduo"},
+  "darenProvasMembranas": {"who": "Daren", "text": "Eu estava curvado, com as mãos nos ouvidos. Não vi o chão naquela hora.", "section": "Provas", "title": "membranas"},
+  "liaRelatoADenuncia": {"who": "Lia", "text": "Eu tava lendo quando ouvi um arranhado dentro da parede. Parava, depois vinha mais de baixo. Fui até o quarto do Nilo ver se era ele.", "section": "Relato", "title": "A denúncia"},
+  "liaFotoFotografia": {"who": "Lia", "text": "Não sei se tem a ver com o que ouvi. Naquela hora eu não cheguei a ver nada.", "section": "Foto", "title": "Fotografia"},
+  "liaNoise": {"who": "Lia", "text": "Parecia vir de dentro, não do lado de fora. Parava uns segundos e voltava mais embaixo.", "section": "Assuntos", "title": "O arranhado na parede"},
+  "liaParty": {"who": "Lia", "text": "Quando o microfone apitou, meu pai caiu com as mãos nos ouvidos. Eu fui segurar ele. A gola da camisa levantou contra a minha mão, como se alguma coisa empurrasse por dentro. Quando desligaram o microfone, aquilo recuou. Eu não vi nada cair no chão.", "section": "Assuntos", "title": "O que aconteceu na festa?"},
+  "liaPessoasMara": {"who": "Lia", "text": "Minha mãe conferiu os trincos de manhã. De madrugada, depois que ouvi o barulho, não fui até lá embaixo.", "section": "Pessoas", "title": "Mara"},
+  "liaPessoasDaren": {"who": "Lia", "text": "No dia seguinte à festa ele disse que a cabeça doía. Não quis falar mais sobre o que aconteceu.", "section": "Pessoas", "title": "Daren"},
+  "liaPessoasNilo": {"who": "Lia", "text": "Fui até o quarto dele. Ele disse que não tinha batido na parede. Eu voltei pro meu quarto sem acender o corredor.", "section": "Pessoas", "title": "Nilo"},
+  "liaRotinaQueHorasVoceOuviuOBarulho": {"who": "Lia", "text": "Duas e dez. Anotei porque perdi a linha da leitura. É a hora em que ouvi o arranhado, só isso.", "section": "Rotina", "title": "Que horas você ouviu o barulho?"},
+  "liaRotinaPorOndeVoceAndou": {"who": "Lia", "text": "Do meu quarto pro do Nilo e de volta. Não desci a escada.", "section": "Rotina", "title": "Por onde você andou?"},
+  "liaProvasEntradas": {"who": "Lia", "text": "Não fui aos fundos naquela hora. O arranhado que ouvi foi no andar de cima.", "section": "Provas", "title": "entradas"},
+  "liaProvasJanta": {"who": "Lia", "text": "Não desci pra comer. Quando a mãe falou da vasilha, eu já estava levantando.", "section": "Provas", "title": "janta"},
+  "liaProvasHorario": {"who": "Lia", "text": "Anotei duas e dez por causa do barulho. Não vi o relógio da sala cair e não sei se foi ao mesmo tempo.", "section": "Provas", "title": "horário"},
+  "liaProvasCano": {"who": "Lia", "text": "O som vinha da parede, mas eu não conseguia ver por onde passava.", "section": "Provas", "title": "cano"},
+  "liaProvasSom": {"who": "Lia", "text": "Foi o apito da caixa que me fez olhar. Meu pai já estava no chão tapando os ouvidos.", "section": "Provas", "title": "som"},
+  "liaProvasObra": {"who": "Lia", "text": "Reconheço o nome do meu pai. Ele não falou comigo sobre o que interditaram.", "section": "Provas", "title": "obra"},
+  "liaProvasResiduo": {"who": "Lia", "text": "Naquela hora eu só ouvi o arranhado. Não vi cair nada da parede.", "section": "Provas", "title": "resíduo"},
+  "liaProvasMembranas": {"who": "Lia", "text": "Não sei se era isso que fazia barulho na parede. Naquela noite só ouvi, não vi.", "section": "Provas", "title": "membranas"},
+  "maraWork": {"who": "Mara", "text": "Antes de parar de trabalhar, ele saía pra obra da Rua do Curtume, 118. O tapume é azul."},
+  "darenWork": {"who": "Daren", "text": "Na Rua do Curtume, 118, procure o tapume azul. Foi no último turno, antes de interditarem a obra. Do que aconteceu depois, lembro em pedaços."}
 }

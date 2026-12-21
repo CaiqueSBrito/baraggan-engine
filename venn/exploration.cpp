@@ -81,6 +81,8 @@ Exploration::Exploration(const Room& scene, const View& start)
     const float support = surface(position,floor+1e-4f);
     grounded = support >= floor-stepDown;
     if (grounded) floor = support;
+    // Vincular a luminária principal a um blueprint não muda como ela começa.
+    if (scene.mainLight >= 0) states[scene.mainLight] = start.lamp;
     aim(start);
 }
 

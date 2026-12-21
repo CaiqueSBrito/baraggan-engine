@@ -1,16 +1,18 @@
 #include "case.hpp"
+#include "devices.hpp"
 #include "audio.hpp"
 #include "behavior.hpp"
+#include "dialogue.hpp"
 #include "exploration.hpp"
 #include "incident.hpp"
 #include "renderer.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <string_view>
 
 namespace venn {
 namespace dialogue {
-struct Line { Resident actor; const char* text; float seconds; };
 #include <dialogue.inc>
 }
 
@@ -26,6 +28,7 @@ constexpr float heights[]{1.62f, 1.76f, 1.63f, 1.23f, .43f};
 constexpr float actorRadius[]{.28f, .31f, .26f, .24f, .33f};
 constexpr int magazine = 4;
 constexpr glm::vec3 cabEye{1.25f,1.48f,-5.19f}, cabStep{2.95f,0,-4.15f};
+constexpr float aimCone = .92f; // Cone de mira (~23°) para TV, amplificador e gravador.
 
 float lengthSquared(glm::vec3 v) { return glm::dot(v,v); }
 glm::vec2 xz(glm::vec3 v) { return {v.x,v.z}; }
@@ -87,6 +90,7 @@ Case::Case(const Room& room)
     devices_.reserve(5);
     samples_.reserve(maximumSamples);
     feedback_ = "20h30. Contrato ativo: observe os acessos ou bata à porta dos Venn.";
+    electronics_.setFixtures({-0.3f, 1.20f, 3.28f}, amplifier_);
 }
 
 void Case::rebuild() {
@@ -154,17 +158,120 @@ int Case::nearbyResident(const View& view, float range) const {
 }
 
 bool Case::allowsInteraction(const Exploration& player) const {
-    if (inCab_) return false;
+    if (inCab_ || interview_) return false;
     const int index = player.target;
     return player.focused() || player.trigger >= 0 || player.evidence >= 0 || index < 0 ||
            index >= room_.doors || !locked_[index];
 }
 
+bool Case::pointerOpen() const {
+    return interview_ || electronics_.pointerOpen() || cameras_.monitorOpen();
+}
+
+bool Case::photoMode() const {
+    return cameras_.photoMode();
+}
+
+bool Case::monitorOpen() const {
+    return cameras_.monitorOpen();
+}
+
+void Case::captureDevices(Renderer& renderer, View& view) {
+    view.television = tv::screen(electronics_.televisionPosition(), electronics_.tvChannel(),
+                                 electronics_.tvPowered());
+    const double clock = double(startSeconds) + double(state.elapsed) * double(clockScale);
+    cameras_.capture(renderer, view, state, clock, !notebook_);
+}
+
+void Case::updateCameraPlacement(const Exploration& player, const View& view) {
+    std::vector<CameraSurveillance::Placement> installed;
+    installed.reserve(devices_.size());
+    for (const Device& device : devices_) {
+        if (device.kind == DeviceKind::Camera)
+            installed.push_back({device.position, device.forward});
+    }
+    cameras_.reconcile(installed);
+
+    const bool canPreview = !inCab_ && !notebook_ && !help_ && !finished() &&
+                            tool_ == Tool::Camera && stock_[int(DeviceKind::Camera)] > 0;
+    if (!canPreview) {
+        cameras_.setPreview(false, {});
+        return;
+    }
+    const glm::vec3 direction = normal(view.forward);
+    const RayHit hit = solidHit(player, view.eye, direction, 2.6f);
+    if (hit.distance >= 2.6f || hit.distance < .15f) {
+        cameras_.setPreview(false, {});
+        return;
+    }
+    const glm::vec3 facing = std::abs(hit.normal.y) < .5f ? hit.normal : direction;
+    const glm::vec3 horizontal = normal({facing.x, 0.f, facing.z},
+                                        normal({direction.x, 0.f, direction.z}));
+    const glm::vec3 position = view.eye + direction * hit.distance + hit.normal * .08f;
+    cameras_.setPreview(true, {position, horizontal});
+}
+
 void Case::key(SDL_Scancode key) {
+    if (interview_) {
+        const int resident = interviewResident_;
+        const int section = interviewSection_;
+        switch (key) {
+        case SDL_SCANCODE_ESCAPE:
+        case SDL_SCANCODE_I:
+            closeInterview();
+            return;
+        case SDL_SCANCODE_LEFT:
+        case SDL_SCANCODE_RIGHT: {
+            const int count = interviewSectionCount(resident);
+            if (count > 1)
+                selectInterviewSection((section + (key == SDL_SCANCODE_LEFT ? count - 1 : 1)) % count);
+            return;
+        }
+        case SDL_SCANCODE_UP:
+        case SDL_SCANCODE_DOWN: {
+            const int count = interviewTopicCount(resident, section);
+            if (count > 0) {
+                const int focus = std::clamp(interviewFocus_, 0, count - 1);
+                interviewFocus_ = (focus + (key == SDL_SCANCODE_UP ? count - 1 : 1)) % count;
+            }
+            return;
+        }
+        case SDL_SCANCODE_RETURN:
+        case SDL_SCANCODE_KP_ENTER: {
+            const int count = interviewTopicCount(resident, section);
+            if (count > 0) {
+                const int focus = std::clamp(interviewFocus_, 0, count - 1);
+                if (const auto* topic = interviewTopicAt(resident, section, focus); topic && topic->line) {
+                    interviewFocus_ = focus;
+                    sayLine(*topic->line, topic->title);
+                }
+            }
+            return;
+        }
+        case SDL_SCANCODE_1: case SDL_SCANCODE_2: case SDL_SCANCODE_3:
+        case SDL_SCANCODE_4: case SDL_SCANCODE_5: case SDL_SCANCODE_6:
+        case SDL_SCANCODE_7: case SDL_SCANCODE_8: case SDL_SCANCODE_9: {
+            const int index = int(key - SDL_SCANCODE_1);
+            if (const auto* topic = interviewTopicAt(resident, section, index); topic && topic->line) {
+                interviewFocus_ = index;
+                sayLine(*topic->line, topic->title);
+            }
+            return;
+        }
+        case SDL_SCANCODE_F5: request_ = Request::Save; return;
+        case SDL_SCANCODE_F9: request_ = Request::Load; return;
+        default:
+            return;
+        }
+    }
     switch (key) {
     case SDL_SCANCODE_TAB:
         notebook_ = !notebook_;
         inputCount_ = 0;
+        if (notebook_) {
+            electronics_.closePanel();
+            cameras_.closeMonitor();
+        }
         return;
     case SDL_SCANCODE_F2: help_ = !help_; return;
     case SDL_SCANCODE_F5: request_ = Request::Save; return;
@@ -172,19 +279,27 @@ void Case::key(SDL_Scancode key) {
     default: break;
     }
     if (!notebook_) {
+        if (cameras_.monitorOpen() && cameras_.key(int(key))) return;
+        if (electronics_.key(int(key))) return;
+        if (electronics_.windowOpen()) return;
+        if (cameras_.key(int(key))) return;
+    }
+    if (cameras_.monitorOpen()) return;
+    if (!notebook_) {
         switch (key) {
         case SDL_SCANCODE_I: case SDL_SCANCODE_J: case SDL_SCANCODE_O:
         case SDL_SCANCODE_1: case SDL_SCANCODE_2: case SDL_SCANCODE_3:
         case SDL_SCANCODE_4: case SDL_SCANCODE_5: case SDL_SCANCODE_P:
         case SDL_SCANCODE_U: case SDL_SCANCODE_Y: case SDL_SCANCODE_B:
         case SDL_SCANCODE_H: case SDL_SCANCODE_Q: case SDL_SCANCODE_K:
-        case SDL_SCANCODE_M: case SDL_SCANCODE_N: case SDL_SCANCODE_Z:
+        case SDL_SCANCODE_M: case SDL_SCANCODE_N: case SDL_SCANCODE_Z: case SDL_SCANCODE_E:
         case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: case SDL_SCANCODE_X:
         case SDL_SCANCODE_V: case SDL_SCANCODE_LEFTBRACKET: case SDL_SCANCODE_RIGHTBRACKET:
             break;
         default:
             return;
         }
+        if (key == SDL_SCANCODE_E) holdingE_ = true;
         if (inputCount_ < inputs_.size()) inputs_[inputCount_++] = key;
         return;
     }
@@ -249,6 +364,26 @@ void Case::key(SDL_Scancode key) {
     }
 }
 
+void Case::release(SDL_Scancode scancode) {
+    if (scancode == SDL_SCANCODE_E) holdingE_ = false;
+}
+
+bool Case::escape() {
+    if (inCab_) return false;
+    if (cameras_.monitorOpen()) {
+        cameras_.closeMonitor();
+        return true;
+    }
+    if (cameras_.photoMode() && cameras_.key(int(SDL_SCANCODE_ESCAPE))) return true;
+    if (tool_ != Tool::Kit) {
+        tool_ = Tool::Kit;
+        feedback_ = "Ferramenta guardada.";
+        feedbackHold_ = 6.f;
+        return true;
+    }
+    return false;
+}
+
 void Case::addEvidence(Evidence evidence) {
     const int index = int(evidence);
     if (evidence == Evidence::Count) return;
@@ -261,7 +396,195 @@ void Case::talk(const dialogue::Line& line, Evidence evidence) {
     state.actors[line.actor].talk = 1.f;
     talkRemaining_ = line.seconds;
     subtitle_ = line.text;
+    electronics_.recordEvent(Devices::CueKind::Voice, state.actors[line.actor].feet, .65f, speakers[line.actor]);
     addEvidence(evidence);
+}
+
+void Case::stopTalking() {
+    if (state.speaking >= 0 || talkRemaining_ > 0.f) stopVoice_ = true;
+    if (state.speaking >= 0 && state.speaking < ActorCount) state.actors[state.speaking].talk = 0.f;
+    state.speaking = -1;
+    talkRemaining_ = 0.f;
+    subtitle_.clear();
+}
+
+Case::Evidence Case::interviewEvidence(const dialogue::Line& line) const {
+    const dialogue::Line* line_ = &line;
+    if (line_ == &dialogue::maraReport || line_ == &dialogue::maraIntruder) return Evidence::Denial;
+    if (line_ == &dialogue::maraAppetite) return Evidence::Appetite;
+    if (line_ == &dialogue::maraFever) return Evidence::Fever;
+    if (line_ == &dialogue::niloTelevision) return Evidence::Television;
+    if (line_ == &dialogue::liaParty) return Evidence::Party;
+    if (line_ == &dialogue::darenRecovered) return Evidence::DarenRecovered;
+    if (line_ == &dialogue::maraWork || line_ == &dialogue::darenWork) return Evidence::Work;
+    return Evidence::Count;
+}
+
+bool Case::interviewAfterUnlocked() const {
+    return !state.actors[Parasite].alive && state.actors[Daren].alive;
+}
+
+bool Case::interviewHasSection(int resident, const char* section) const {
+    if (!section) return false;
+    for (const auto& topic : dialogue::topics) {
+        if (!topic.line || int(topic.line->actor) != resident) continue;
+        if (topic.section && std::string_view(topic.section) == section) return true;
+    }
+    return false;
+}
+
+int Case::interviewSectionCount(int resident) const {
+    const int base = int(Section::After); // Relato até Foto.
+    return interviewAfterUnlocked() &&
+                   interviewHasSection(resident, interviewSectionName(int(Section::After)))
+               ? int(Section::Count) : base;
+}
+
+const char* Case::interviewSectionName(int section) {
+    return section >= 0 && section < int(sectionNames.size()) ? sectionNames[std::size_t(section)] : "";
+}
+
+bool Case::interviewTermsMatch(const char* title) const {
+    if (!title) return false;
+    // Tabela tópico->termos copiada de Unity OccurrenceCastAuthoring.evidenceTopics.
+    struct Rule { const char* topic; std::array<const char*, 4> terms; int count; };
+    static constexpr Rule rules[] = {
+        {"entradas", {"fechadura", "peitoril", "sola"}, 3},
+        {"janta", {"Vasilha"}, 1},
+        {"horário", {"Relógio", "Caderno", "Despertador"}, 3},
+        {"cano", {"Cano", "tubulação", "Teto"}, 3},
+        {"som", {"TV", "Amplificador", "Bilhete", "Anotação"}, 4},
+        {"obra", {"obra", "Obra"}, 2},
+        {"resíduo", {"Rodapé", "Piso"}, 2},
+        {"membranas", {"Membranas"}, 1},
+    };
+    for (const auto& rule : rules) {
+        if (std::string_view(rule.topic) != title) continue;
+        const auto matches = [&](std::string_view text) {
+            for (int i = 0; i < rule.count; ++i)
+                if (text.find(rule.terms[std::size_t(i)]) != std::string_view::npos) return true;
+            return false;
+        };
+        for (int i = 0; i < int(Evidence::Count); ++i) {
+            if (!(evidence_ & (1u << i))) continue;
+            if (matches(evidenceTitles[i]) || matches(evidenceNotes[i])) return true;
+        }
+        const auto sampleMatches = [&](const Sample& frame) {
+            if (matches(deviceNames[int(frame.kind)])) return true;
+            if (frame.actor >= 0 && frame.actor < ActorCount && matches(speakers[frame.actor])) return true;
+            return false;
+        };
+        if (std::ranges::any_of(samples_, sampleMatches) || std::ranges::any_of(album_, sampleMatches)) return true;
+        return matches("Sem movimento identificado nesta leitura.") || matches("Movimento sem identificação");
+    }
+    return false;
+}
+
+bool Case::interviewTopicVisible(int resident, const dialogue::Topic& topic) const {
+    if (!topic.line || int(topic.line->actor) != resident) return false;
+    const std::string_view section(topic.section ? topic.section : "");
+    if (section == interviewSectionName(int(Section::Photo))) return !album_.empty();
+    if (section == interviewSectionName(int(Section::After))) return interviewAfterUnlocked();
+    if (section == interviewSectionName(int(Section::Evidence))) return interviewTermsMatch(topic.title);
+    return true;
+}
+
+int Case::interviewTopicCount(int resident, int section) const {
+    const char* name = interviewSectionName(section);
+    if (!*name) return 0;
+    int count = 0;
+    for (const auto& topic : dialogue::topics) {
+        if (!topic.section || std::string_view(topic.section) != name) continue;
+        if (interviewTopicVisible(resident, topic)) ++count;
+    }
+    return count;
+}
+
+const dialogue::Topic* Case::interviewTopicAt(int resident, int section, int index) const {
+    const char* name = interviewSectionName(section);
+    if (!*name || index < 0) return nullptr;
+    int seen = 0;
+    for (const auto& topic : dialogue::topics) {
+        if (!topic.section || std::string_view(topic.section) != name) continue;
+        if (!interviewTopicVisible(resident, topic)) continue;
+        if (seen++ == index) return &topic;
+    }
+    return nullptr;
+}
+
+void Case::sayLine(const dialogue::Line& line, const char* title) {
+    stopTalking();
+    talk(line, interviewEvidence(line));
+    interviewAnswer_ = line.text ? line.text : "";
+    const char* speaker = line.actor >= 0 && line.actor < ActorCount ? speakers[line.actor] : "";
+    feedback_ = std::string(speaker) + " · " + (title ? title : "") + "\n" + interviewAnswer_;
+    feedbackHold_ = 6.f;
+}
+
+void Case::selectInterviewSection(int section) {
+    if (section < 0 || section >= int(Section::Count)) return;
+    if (section == int(interviewSection_)) return;
+    stopTalking();
+    interviewAnswer_.clear();
+    interviewSection_ = uint8_t(section);
+    interviewFocus_ = interviewTopicCount(interviewResident_, section) > 0 ? 0 : -1;
+}
+
+void Case::closeInterview() {
+    stopTalking();
+    interview_ = false;
+    interviewResident_ = 0;
+    interviewSection_ = 0;
+    interviewFocus_ = -1;
+    interviewAnswer_.clear();
+    inputCount_ = 0;
+}
+
+bool Case::openInterview(int resident) {
+    feedbackHold_ = 6.f;
+    if (resident < 0 || resident >= Parasite) return false;
+    if (inCab_) {
+        feedback_ = "Desembarque para entrevistar os moradores. [H]";
+        return false;
+    }
+    if (!state.actors[resident].alive) {
+        feedback_ = "Sem sinais de vida.";
+        return false;
+    }
+    const auto& care = trauma_[resident];
+    if (care.buried || (care.deadline > 0.f && !care.stabilized)) {
+        feedback_ = "Esse morador precisa de socorro, não de perguntas. [M]";
+        return false;
+    }
+    if (talkRemaining_ > 0.f) {
+        feedback_ = "Aguarde a pessoa terminar de falar.";
+        return false;
+    }
+    if (resident == Daren && state.critical && !state.rescued) {
+        feedback_ = "Daren mal responde. O estado crítico não é um óbito.";
+        return false;
+    }
+    stopTalking();
+    interview_ = true;
+    interviewResident_ = uint8_t(resident);
+    if (interviews_[resident] < 255) ++interviews_[resident];
+    interviewAnswer_.clear();
+    inputCount_ = 0;
+    // Falas exclusivas nativas preservam os casos antigos na abertura.
+    const bool maraWorkPending = resident == Mara && !state.actors[Daren].alive &&
+                                 !(evidence_ & (1u << int(Evidence::Work)));
+    const bool darenRecovering = resident == Daren && state.rescued && state.elapsed < recoveredAt_;
+    const bool after = interviewAfterUnlocked() &&
+                       interviewHasSection(resident, interviewSectionName(int(Section::After)));
+    const int section = after ? int(Section::After) : int(Section::Report);
+    interviewSection_ = uint8_t(section);
+    interviewFocus_ = maraWorkPending || darenRecovering ? -1 :
+                      interviewTopicCount(resident, section) > 0 ? 0 : -1;
+    if (maraWorkPending) sayLine(dialogue::maraWork, "Obra de Daren");
+    else if (darenRecovering) sayLine(dialogue::darenWork, "O turno na obra");
+    else if (const dialogue::Topic* first = interviewTopicAt(resident, section, 0))
+        sayLine(*first->line, first->title);
+    return true;
 }
 
 void Case::advanceReception(Exploration& player, const View& view, float dt) {
@@ -290,11 +613,17 @@ void Case::updatePrompt(const Exploration& player, const View& view) {
     else if (!supplied_ && at(view,tailgate_,2.2f)) prompt_ = "[J] Retirar equipamento na caçamba";
     else if (frontDoor_ >= 0 && visit_ == DoorVisit::Waiting && player.target == frontDoor_)
         prompt_ = "[I] Bater à porta";
-    else if (at(view,amplifier_,2.f)) prompt_ = "[Q] Microfonia   [H] Levar amplificador";
+    else if (aiming(view,electronics_.televisionPosition(),2.4f,aimCone))
+        prompt_ = "[E] Televisão   [F4] Aparelhos";
+    else if (aiming(view,amplifier_,2.f,aimCone))
+        prompt_ = "[E] Amplificador   [Q] Microfonia   [H] Levar amplificador";
+    else if (electronics_.recorderPlaced() && aiming(view,electronics_.recorderPosition(),2.f,aimCone))
+        prompt_ = "[E] Gravador de fita";
     else if (at(view,breaker_,1.8f)) prompt_ = "[B] Disjuntor";
     else if (nearbyResident(view,1.8f) >= 0) prompt_ = "[I] Conversar   [M] Socorrer";
     else if (player.target == weakBody_ && weakBody_ >= 0 && !structureFailed_)
         prompt_ = "Apoio trincado entre o jantar e a lavanderia. Um impacto pode fazê-lo ceder.";
+    if (!prompt_ && electronics_.windowOpen()) prompt_ = electronics_.prompt();
 }
 
 void Case::act(Exploration& player, View& view, Audio& audio, SDL_Scancode key) {
@@ -351,57 +680,7 @@ void Case::act(Exploration& player, View& view, Audio& audio, SDL_Scancode key) 
             feedback_ = "Esse morador precisa de socorro, não de perguntas. [M]";
             break;
         }
-        auto& turn = interviews_[person];
-        switch (person) {
-        case Mara:
-            if (!state.actors[Daren].alive && !(evidence_ & (1u << int(Evidence::Work)))) {
-                talk(dialogue::maraWork,Evidence::Work);
-                break;
-            }
-            switch (turn++ % 5) {
-            case 0:
-                talk(dialogue::maraReport,Evidence::Denial);
-                break;
-            case 1:
-                talk(dialogue::maraIntruder,Evidence::Denial);
-                break;
-            case 2:
-                talk(dialogue::maraAppetite,Evidence::Appetite);
-                break;
-            case 3:
-                talk(dialogue::maraFever,Evidence::Fever);
-                break;
-            default:
-                talk(dialogue::maraParty);
-                break;
-            }
-            break;
-        case Daren:
-            if (state.critical && !state.rescued) {
-                feedback_ = "Daren mal responde. O estado crítico não é um óbito.";
-            } else if (state.rescued && state.elapsed >= recoveredAt_) {
-                talk(dialogue::darenRecovered,Evidence::DarenRecovered);
-            } else if (state.rescued) {
-                talk(dialogue::darenWork,Evidence::Work);
-            } else if (turn++ % 2 == 0) {
-                talk(dialogue::darenSocks);
-            } else {
-                talk(dialogue::darenShift);
-            }
-            break;
-        case Lia:
-            if (turn++ % 2 == 0)
-                talk(dialogue::liaParty,Evidence::Party);
-            else
-                talk(dialogue::liaNoise);
-            break;
-        case Nilo:
-            if (turn++ % 2 == 0)
-                talk(dialogue::niloTelevision,Evidence::Television);
-            else
-                talk(dialogue::niloBed);
-            break;
-        }
+        openInterview(person);
         break;
     }
     case SDL_SCANCODE_J:
@@ -531,9 +810,21 @@ void Case::act(Exploration& player, View& view, Audio& audio, SDL_Scancode key) 
             feedback_ = "Caixa recolhida. [H] apoia a caixa e o microfone onde você mirar.";
         } else feedback_ = "O amplificador da festa está no quarto de Lia, ao lado do quarto do casal.";
         break;
+    case SDL_SCANCODE_E: {
+        // O que está na mira tem prioridade; aparelho e item na mão só respondem sem alvo.
+        if (inCab_ || player.focused() || player.trigger >= 0 || player.evidence >= 0 ||
+            (player.target >= 0 && player.target < room_.doors)) break;
+        if (aiming(view,electronics_.televisionPosition(),2.4f,aimCone)) electronics_.openPanel(0);
+        else if (!amplifierCarried_ && aiming(view,amplifier_,2.15f,aimCone)) electronics_.openPanel(1);
+        else if (electronics_.recorderPlaced() && aiming(view,electronics_.recorderPosition(),2.f,aimCone)) electronics_.openPanel(2);
+        else if (electronics_.recorderCarried()) electronics_.openPanel(2);
+        else if (amplifierCarried_) electronics_.openPanel(1);
+        break;
+    }
     case SDL_SCANCODE_Q:
         if (amplifierCarried_) feedback_ = "Apoie a caixa antes de ligar. [H]";
         else if (!at(view,amplifier_,2.25f)) feedback_ = "Aproxime-se do amplificador para operar o microfone.";
+        else if (!electronics_.ampPlugged()) feedback_ = "A caixa está fora da tomada.";
         else if (!breakerOn_ && room_.zone(amplifier_)) feedback_ = "A casa está sem energia. Religue o disjuntor.";
         else {
             amplifierOn_ = !amplifierOn_;
@@ -676,7 +967,8 @@ void Case::advanceSound(const Exploration& player, const View& view, Audio& audi
     state.feedback = 0.f;
     auto& bug = state.actors[Parasite];
     auto& host = state.actors[Daren];
-    if (amplifierOn_ && !amplifierCarried_ && (breakerOn_ || !room_.zone(amplifier_))) {
+    if (amplifierOn_ && !amplifierCarried_ && electronics_.ampPoweredForCase() &&
+        (breakerOn_ || !room_.zone(amplifier_))) {
         if (bug.alive && burial_ <= 0.f) {
             const bool roaming = bug.visible || state.expelled;
             const bool inStructure = !roaming && lengthSquared(bug.feet-host.feet) > .5f*.5f;
@@ -839,6 +1131,7 @@ void Case::strike(const Exploration& player, const View& view, Audio& audio) {
             watch_ = false;
             speed_ = 0;
             audio.effect(2,point);
+            wallImpacts.push_back({point,-direction,false,false});
         }
         feedback_ = "O apoio estalou! Afaste-se da passagem entre o jantar e a lavanderia.";
     } else {
@@ -853,6 +1146,7 @@ void Case::strike(const Exploration& player, const View& view, Audio& audio) {
             });
         if (wall.body == -2 || onHouseWall) {
             impacts.push_back(contact);
+            wallImpacts.push_back({contact,-direction,true,false});
             state.damaged = true;
             feedback_ = "A carga atingiu a estrutura da casa.";
         } else feedback_ = "O disparo não atingiu a criatura.";
@@ -864,6 +1158,7 @@ void Case::advanceStructure(Exploration& player, const View& view, Audio& audio,
     collapseGrace_ = std::max(0.f,collapseGrace_-dt);
     if (collapseGrace_ > 0.f) return;
     impacts.push_back(collapsePoint_);
+    wallImpacts.push_back({collapsePoint_,glm::vec3(0.f),false,true});
     audio.effect(2,collapsePoint_);
     state.noise = 1.f;
     state.damaged = true;
@@ -1010,24 +1305,53 @@ void Case::finishOutcome() {
 void Case::advance(Exploration& player, View& view, Audio& audio, Incident& incident, float dt) {
     dt = std::clamp(dt,0.f,.1f);
     feedbackHold_ = std::max(0.f,feedbackHold_-dt);
+    electronics_.setContext(inCab_, notebook_, help_);
+    electronics_.setMains(breakerOn_);
+    amplifierOn_ = electronics_.ampOn();
+    amplifierCarried_ = electronics_.ampCarried();
     if (request_ == Request::Save) save(player,view,incident.rubble.get());
     else if (request_ == Request::Load) {
         const auto revision = loadRevision;
+        electronics_.stopAudio(audio);
         load(player,view,incident);
         if (loadRevision != revision) paymentAutoAttempted_ = false;
+        interview_ = false;
+        interviewResident_ = 0;
+        interviewSection_ = 0;
+        interviewFocus_ = -1;
+        interviewAnswer_.clear();
+        stopVoice_ = false;
         inputCount_ = 0;
         view.mains = breakerOn_;
+        electronics_.closePanel();
         audio.feedback(amplifier_,0.f);
         updatePrompt(player,view);
+        updateCameraPlacement(player,view);
         request_ = Request::None;
         return;
     }
     request_ = Request::None;
+    if (stopVoice_) {
+        audio.voice(-1, {}, nullptr, 0.f);
+        stopVoice_ = false;
+    }
     view.mains = breakerOn_;
-    if (paused()) { audio.feedback(amplifier_,0.f); return; }
+    if (paused()) {
+        audio.feedback(amplifier_,0.f);
+        updateCameraPlacement(player,view);
+        return;
+    }
     for (std::size_t i = 0; i < inputCount_; ++i) act(player,view,audio,inputs_[i]);
     inputCount_ = 0;
+    if (stopVoice_) {
+        audio.voice(-1, {}, nullptr, 0.f);
+        stopVoice_ = false;
+    }
     view.mains = breakerOn_;
+    electronics_.setAmpOn(amplifierOn_);
+    electronics_.setAmpCarried(amplifierCarried_);
+    electronics_.setMains(breakerOn_);
+    electronics_.setAmplifierPosition(amplifier_);
     if (watch_ && ((!inCab_ && !at(view,sofa,2.3f)) || alertTime_ > 0.f || aid_ >= 0)) {
         watch_ = false;
         speed_ = 0;
@@ -1090,6 +1414,16 @@ void Case::advance(Exploration& player, View& view, Audio& audio, Incident& inci
     advanceStructure(player,view,audio,dt);
     advanceHealth(view,dt);
     advanceSound(player,view,audio,dt);
+    electronics_.advance(room_, view, state, audio, dt, breakerOn_);
+    if (state.feedback > 0.f)
+        electronics_.recordEvent(Devices::CueKind::Microphone, amplifier_, state.feedback, "Microfonia");
+    electronics_.recordEvent(Devices::CueKind::Breath, view.eye, .45f + .35f * breath_, "Respiração");
+    if (bug.alive) electronics_.recordEvent(Devices::CueKind::Parasite, bug.feet, bug.visible ? .8f : .55f, "Parasita");
+    if (electronics_.tvProgramAudible())
+        electronics_.recordEvent(Devices::CueKind::Television, electronics_.televisionPosition(),
+                                 .35f + .5f * float(electronics_.tvVolume()) / 100.f, "TV");
+    amplifierOn_ = electronics_.ampOn();
+    amplifierCarried_ = electronics_.ampCarried();
     const bool visibleThreat = bug.visible && bug.alive &&
         aiming(view,center(bug,Parasite),8.f,.73f) && at(view,center(bug,Parasite),8.f);
     alertTime_ = visibleThreat ? .6f : std::max(0.f,alertTime_-dt);
@@ -1104,5 +1438,6 @@ void Case::advance(Exploration& player, View& view, Audio& audio, Incident& inci
     if (!armedTrap && trapped_ > 0.f) audio.effect(3,trapHold_);
     finishOutcome();
     updatePrompt(player,view);
+    updateCameraPlacement(player,view);
 }
 } // namespace venn

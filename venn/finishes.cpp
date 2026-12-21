@@ -11,7 +11,8 @@
 namespace venn {
 namespace {
 using Json = nlohmann::json;
-constexpr int firstLayer = 6, layerLimit = 64, decalLimit = 8;
+constexpr int firstLayer = 6, targetLimit = 64, layerLimit = 128, decalLimit = 8;
+constexpr std::string_view unityPrefix = "Unity: ";
 constexpr double positionLimit = 1000, powerLimit = 1000, minRadius = .02, maxRadius = 3, minScale = .1, maxScale = 10;
 
 const Json& field(const Json& object, std::string_view key) {
@@ -49,10 +50,29 @@ int layerCount(const Json& layers) {
     return layers.is_array() ? int(std::min(layers.size(),std::size_t(layerLimit))) : 0;
 }
 
+bool unitySource(const std::string& name) {
+    return name.starts_with(unityPrefix);
+}
+
+// Alvos editáveis: camadas nativas 6..63. Fontes Unity ficam depois delas.
+const std::string* targetName(const Json& layers, int i) {
+    if (i < firstLayer || i >= targetLimit) return nullptr;
+    const auto* name = layerName(layers,i);
+    return name && !unitySource(*name) ? name : nullptr;
+}
+
+// Fontes de substituição: nativas 6..63 sem prefixo; Unity 64..127 com prefixo.
+const std::string* sourceName(const Json& layers, int i) {
+    const auto* name = layerName(layers,i);
+    if (!name) return nullptr;
+    const bool unity = unitySource(*name);
+    return (i >= targetLimit) == unity ? name : nullptr;
+}
+
 int textureIndex(const Json& layers, const Json& texture) {
     const auto* name = texture.get_ptr<const std::string*>();
     if (name) for (int i = firstLayer, end = layerCount(layers); i < end; ++i)
-        if (const auto* candidate = layerName(layers,i); candidate && *candidate == *name) return i;
+        if (const auto* candidate = sourceName(layers,i); candidate && *candidate == *name) return i;
     return -1;
 }
 
@@ -177,15 +197,24 @@ bool editColor(const char* id, glm::vec3& value) {
     return value != old;
 }
 
-int chooseLayer(const char* id, const Json& layers, int selected, bool allowOriginal) {
-    const auto* name = layerName(layers,selected);
+int chooseLayer(const char* id, const Json& layers, int selected, bool allowOriginal, bool sources) {
+    const auto* name = sources ? sourceName(layers,selected) : targetName(layers,selected);
     constexpr auto original = "Original da camada";
     ImGui::SetNextItemWidth(-1);
     if (ImGui::BeginCombo(id,name ? name->c_str() : original,ImGuiComboFlags_HeightLarge)) {
-        if (allowOriginal && ImGui::Selectable(original,selected < 0)) selected = -1;
-        for (int i = firstLayer, end = layerCount(layers); i < end; ++i) {
-            const auto* option = layerName(layers,i);
+        if (sources && allowOriginal && ImGui::Selectable(original,selected < 0)) selected = -1;
+        bool nativeHeader = false, unityHeader = false;
+        const int end = sources ? layerCount(layers) : std::min(layerCount(layers),targetLimit);
+        for (int i = firstLayer; i < end; ++i) {
+            const auto* option = sources ? sourceName(layers,i) : targetName(layers,i);
             if (!option) continue;
+            if (sources) {
+                const bool unity = i >= targetLimit;
+                if (unity ? !unityHeader : !nativeHeader) {
+                    ImGui::SeparatorText(unity ? "Unity (PBR)" : "Nativas");
+                    (unity ? unityHeader : nativeHeader) = true;
+                }
+            }
             ImGui::PushID(i);
             if (ImGui::Selectable(option->c_str(),selected == i)) selected = i;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s",option->c_str());
@@ -201,18 +230,18 @@ void drawMaterials(DraftEdit& edit, const Json& layers) {
     auto* state = ImGui::GetStateStorage();
     const auto selectionId = ImGui::GetID("Camada editada");
     int selected = state->GetInt(selectionId,firstLayer);
-    if (!layerName(layers,selected)) {
+    if (!targetName(layers,selected)) {
         selected = firstLayer;
-        while (selected < layerCount(layers) && !layerName(layers,selected)) ++selected;
-        if (!layerName(layers,selected)) {
+        while (selected < targetLimit && !targetName(layers,selected)) ++selected;
+        if (!targetName(layers,selected)) {
             ImGui::TextDisabled("Nenhuma camada editável.");
             return;
         }
     }
     ImGui::TextUnformatted("Camada de material");
-    const int next = chooseLayer("##camada",layers,selected,false);
+    const int next = chooseLayer("##camada",layers,selected,false,false);
     if (next != selected) state->SetInt(selectionId,next);
-    const Fields material{edit,"materials",layerName(layers,next)};
+    const Fields material{edit,"materials",targetName(layers,next)};
     restoreButton(material,"Restaurar material");
     fieldLabel(material,"color","Cor linear");
     auto color = xyz(field(material.data(),"color"),0,1).value_or(glm::vec3(1));
@@ -221,10 +250,10 @@ void drawMaterials(DraftEdit& edit, const Json& layers) {
 
     ImGui::TextUnformatted("Textura");
     const int texture = textureIndex(layers,field(material.data(),"texture"));
-    const int replacement = chooseLayer("##textura",layers,texture,true);
+    const int replacement = chooseLayer("##textura",layers,texture,true,true);
     if (replacement != texture) {
         if (replacement < 0) material.reset("texture");
-        else material.set("texture",*layerName(layers,replacement));
+        else material.set("texture",*sourceName(layers,replacement));
     }
     scalar(material,"relief","Relevo",1,.01f,0,2);
     inheritedScalar(material,"roughness","Sobrescrever rugosidade",.5);
@@ -339,8 +368,8 @@ void Finishes::apply(FinishData& snapshot, Room& room, const Json& finishes, con
     snapshot = {};
     const auto& house = field(finishes,root);
     const auto& materials = field(house,"materials");
-    if (materials.is_object() && !materials.empty()) for (int i = firstLayer, end = layerCount(layers); i < end; ++i) {
-        const auto* name = layerName(layers,i);
+    if (materials.is_object() && !materials.empty()) for (int i = firstLayer; i < targetLimit; ++i) {
+        const auto* name = targetName(layers,i);
         if (!name) continue;
         const auto& material = field(materials,*name);
         if (!material.is_object() || material.empty()) continue;
@@ -351,7 +380,10 @@ void Finishes::apply(FinishData& snapshot, Room& room, const Json& finishes, con
         const auto scale = number(field(material,"scale"),minScale,maxScale);
         const int texture = textureIndex(layers,field(material,"texture"));
         if (!color && !relief && !roughness && !metallic && !scale && texture < 0) continue;
-        snapshot.materials[i] = {{color.value_or(glm::vec3(1)),float(texture+1)},
+        // W: zero preserva a fonte original; positivo aponta fonte nativa; negativo, fonte Unity.
+        const float source = texture < 0 ? 0.f :
+            texture < targetLimit ? float(texture+1) : -float(texture+1);
+        snapshot.materials[i] = {{color.value_or(glm::vec3(1)),source},
             {float(relief.value_or(1)),float(roughness.value_or(-1)),float(metallic.value_or(-1)),float(scale.value_or(1))}};
         ++snapshot.flags.x;
     }

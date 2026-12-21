@@ -1,4 +1,5 @@
 #include "case.hpp"
+#include "devices.hpp"
 #include "exploration.hpp"
 #include "incident.hpp"
 #include "renderer.hpp"
@@ -471,6 +472,9 @@ void Case::save(const Exploration& player, const View& view, const Rubble* rubbl
         explorationSnapshot(exploration, player);
         Archive<false> camera{document["camera"]};
         viewFields(camera, view);
+        document["aparelhos"] = electronics_.save();
+        if (auto surveillance = cameras_.save(); !surveillance.is_null())
+            document["cameras"] = std::move(surveillance);
         if (rubble) {
             const auto saved = rubble->snapshot();
             Archive<false>{document}.field("escombros", saved, debris);
@@ -525,6 +529,21 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         Archive<true> visual{document.at("camera")};
         viewFields(visual, camera);
         CaseSnapshot::validate(next);
+        const bool hasDevices = document.contains("aparelhos");
+        if (hasDevices) {
+            expect(document.at("aparelhos").is_object());
+            next.electronics_.load(document.at("aparelhos"));
+        } else {
+            next.electronics_.setMains(next.breakerOn_);
+            next.electronics_.setAmpOn(next.amplifierOn_);
+            next.electronics_.setAmpCarried(next.amplifierCarried_);
+            next.electronics_.setAmplifierPosition(next.amplifier_);
+        }
+        const bool hasCameras = document.contains("cameras") && !document.at("cameras").is_null();
+        if (hasCameras) {
+            expect(document.at("cameras").is_object());
+            next.cameras_.load(document.at("cameras"));
+        }
 
         expect(restored.doors.size() == player.doors.size() && restored.moving.size() == player.moving.size());
         const int clues = int(player.room.clues.size());
@@ -570,6 +589,15 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         received_ = next.received_;
         Commit occurrenceCommit{next};
         CaseSnapshot::fields(*this, occurrenceCommit);
+        electronics_ = std::move(next.electronics_);
+        if (hasDevices) {
+            amplifierOn_ = electronics_.ampOn();
+            amplifierCarried_ = electronics_.ampCarried();
+        }
+        electronics_.setMains(breakerOn_);
+        electronics_.setAmplifierPosition(amplifier_);
+        electronics_.closePanel();
+        cameras_.adopt(std::move(next.cameras_));
         Commit explorationCommit{restored};
         explorationSnapshot(explorationCommit, player);
         view = camera;

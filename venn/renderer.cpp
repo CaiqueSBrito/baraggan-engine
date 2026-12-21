@@ -1,7 +1,9 @@
 #include "renderer.hpp"
 #include "pipeline.hpp"
 #include "profile.hpp"
-#include "incident.hpp"
+#include "actors.hpp"
+#include "rubble.hpp"
+#include "bloom.hpp"
 #include <cmath>
 #include <cstring>
 #include <imgui.h>
@@ -60,6 +62,7 @@ struct Frame {
     Buffer uniforms;
     vk::DescriptorSet set;
     Image beam, depth, radiance, surfaces, pigments, lit, history;
+    Bloom bloom;
     std::unique_ptr<Buffer> wires;
     size_t wireCapacity = 0;
     bool used = false, beamReady = false;
@@ -74,6 +77,7 @@ struct Frame {
         pigments.create(gpu, extent, materialFormat, usage);
         lit.create(gpu, extent, hdrFormat, usage);
         history.create(gpu, extent, historyFormat, usage);
+        bloom.resize(gpu, extent);
     }
 
     void describe(const GPU& gpu, const Scene& scene, const Image& previous) const {
@@ -101,8 +105,9 @@ struct Frame {
         vk::DescriptorImageInfo smallColor{*scene.surfaceSampler, *scene.smallColor.view, sampled};
         vk::DescriptorImageInfo smallNormal{*scene.surfaceSampler, *scene.smallNormal.view, sampled};
         vk::DescriptorImageInfo models[] = {
-            {*scene.surfaceSampler,scene.models ? *scene.modelColor.view : *scene.smallColor.view,sampled},
-            {*scene.surfaceSampler,scene.models ? *scene.modelNormal.view : *scene.smallNormal.view,sampled}};
+            {*scene.surfaceSampler,scene.modelColor.handle ? *scene.modelColor.view : *scene.smallColor.view,sampled},
+            {*scene.surfaceSampler,scene.modelNormal.handle ? *scene.modelNormal.view : *scene.smallNormal.view,sampled}};
+        vk::DescriptorImageInfo bloomImage{*scene.linearSampler, bloom.view(), sampled};
         vk::WriteDescriptorSet writes[] = {
             {.dstSet = set, .descriptorCount = textureCount,
              .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = images},
@@ -119,7 +124,9 @@ struct Frame {
             {.dstSet = set, .dstBinding = textureCount+5, .descriptorCount = 1,
              .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &smallNormal},
             {.dstSet = set, .dstBinding = textureCount+6, .descriptorCount = 2,
-             .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = models}};
+             .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = models},
+            {.dstSet = set, .dstBinding = textureCount+8, .descriptorCount = 1,
+             .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &bloomImage}};
         gpu.device->updateDescriptorSets(writes, {});
     }
 };
@@ -128,6 +135,23 @@ struct Target {
     vk::UniqueImageView view;
     // O semáforo de apresentação só retorna ao adquirir a mesma imagem.
     vk::UniqueSemaphore rendered;
+};
+
+// Cena real renderizada fora da swapchain para a vigilância (prévia/monitor).
+struct Feed {
+    bool ready = false;
+    vk::Extent2D extent{};
+    Frame frame;
+    Image color;
+    Buffer readback;
+    vk::UniqueDescriptorPool descriptors;
+};
+
+// Textura RGBA8 reutilizável exibida pelo ImGui como ImTextureID.
+struct FeedTexture {
+    Image image;
+    vk::DescriptorSet set{};
+    vk::Extent2D extent{};
 };
 }
 
@@ -161,6 +185,12 @@ struct Renderer::State {
     std::unique_ptr<Buffer> structure;
     std::string structurePath;
     uint32_t structureVertices = 0;
+    // Recursos de vigilância criados só no primeiro uso, sem custo sem câmera.
+    std::unique_ptr<Feed> feed;
+    vk::UniqueDescriptorSetLayout uiFeedLayout;
+    vk::UniqueDescriptorPool uiFeedPool;
+    vk::UniqueSampler uiFeedSampler;
+    std::array<FeedTexture, 4> uiFeed{};
 
     State(SDL_Window* win, bool validation, bool capture, EditMesh* editor, const char* package, const Actors* cast)
         : window(win), gpu(win, validation), edit(editor), actors(cast), readback(capture) {
@@ -205,11 +235,13 @@ struct Renderer::State {
     }
     vk::Extent2D pixelSize() const;
     bool resize(vk::Extent2D size);
-    Uniforms camera(const View& view, float dt) const;
+    Uniforms camera(const View& view, float dt, vk::Extent2D area = {}) const;
     void uploadEdits(vk::CommandBuffer cmd);
     uint32_t prepareWires(Frame& frame, const View& view);
     void prepareStructure(const char* path);
-    void encode(Frame& frame, const Target& target, const View& view, bool panel, Buffer* capture);
+    void encode(Frame& frame, vk::Image target, vk::ImageView targetView, const View& view, bool panel,
+                Buffer* capture, vk::Extent2D area = {}, bool present = true, bool feedFrame = false);
+    Feed& prepareFeed(vk::Extent2D size);
 };
 
 vk::Extent2D Renderer::State::pixelSize() const {
@@ -282,8 +314,9 @@ bool Renderer::State::resize(vk::Extent2D size) {
     return true;
 }
 
-Uniforms Renderer::State::camera(const View& view, float dt) const {
+Uniforms Renderer::State::camera(const View& view, float dt, vk::Extent2D area) const {
     const auto& scene = *active;
+    const auto size = area.width ? area : extent;
     constexpr glm::vec3 up(0,1,0);
     // Halton (2,3) centrado no pixel.
     constexpr glm::vec2 jitter[] = {
@@ -291,13 +324,13 @@ Uniforms Renderer::State::camera(const View& view, float dt) const {
         {.125f,5.f/18}, {-.125f,-5.f/18}, {.375f,1.f/18}, {-.4375f,7.f/18}};
     bool temporal = view.temporal && view.debug == 0;
     uint32_t phase = temporal ? serial % std::size(jitter) : 0;
-    auto projection = glm::perspective(glm::radians(scene.header.fov), float(extent.width)/extent.height, .025f, 80.f);
+    auto projection = glm::perspective(glm::radians(scene.header.fov), float(size.width)/size.height, .025f, 80.f);
     projection[0][0] *= view.zoom;
     projection[1][1] *= view.zoom;
     projection[1][1] *= -1;
     if (temporal) {
-        projection[2][0] += 2.f * jitter[phase].x / extent.width;
-        projection[2][1] += 2.f * jitter[phase].y / extent.height;
+        projection[2][0] += 2.f * jitter[phase].x / size.width;
+        projection[2][1] += 2.f * jitter[phase].y / size.height;
     }
     auto vp = projection * glm::lookAt(view.eye, view.eye + view.forward, up);
     bool reuse = historyReady && temporal && previous.temporal && previous.debug == 0 && view.lamp == previous.lamp &&
@@ -333,7 +366,7 @@ Uniforms Renderer::State::camera(const View& view, float dt) const {
         {view.eye, view.exposure}, {scene.header.lamp + view.bulbOffset * up, float(view.lamp && room.mainLight >= 0)},
         {scene.sunDirection, float(view.shadows)}, {beam, float(view.flashlight)},
         {view.indirect, view.ao, view.reflections, view.atmosphere},
-        {extent.width, extent.height, phase, still ? 2.f : float(reuse)},
+        {size.width, size.height, phase, still ? 2.f : float(reuse)},
         {-projection[2][2], projection[3][2], -scene.lampProjection[2][2], scene.lampProjection[3][2]},
         {t, projection[0][0], -projection[1][1], wind},
         {dt, view.autoExposure, !historyReady || !previous.autoExposure || previous.debug != 0, temporal}, {center, 0.f},
@@ -341,6 +374,13 @@ Uniforms Renderer::State::camera(const View& view, float dt) const {
         {view.rain, view.wetness, float(view.time != previous.time), std::abs(view.lightning - previous.lightning)},
         view.motion, scene.sunScale, {half,0.f}, {scene.header.origin.x,0,scene.header.origin.y,0}};
     data.finish = scene.studio.finish;
+    data.dustFeet = view.dustFeet;
+    data.dustMotion = view.dustMotion;
+    data.dustBreach = view.dustBreach;
+    data.bloom = {Bloom::intensity, view.bloom ? 1.f : 0.f, Bloom::threshold, Bloom::scatter};
+    data.television = {view.television.center, view.television.powered ? 1.f : 0.f};
+    data.televisionRight = {view.television.right, 0.f};
+    data.televisionUp = {view.television.up, float(view.television.channel)};
     data.debug.x = view.debug;
     data.debug.z = view.lamp && view.mains;
     data.debug.w = scene.studio.materials;
@@ -464,8 +504,10 @@ uint32_t Renderer::State::prepareWires(Frame& frame, const View& view) {
     return uint32_t(out-start);
 }
 
-void Renderer::State::encode(Frame& frame, const Target& target, const View& view, bool panel, Buffer* capture) {
+void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targetView, const View& view,
+                             bool panel, Buffer* capture, vk::Extent2D area, bool present, bool feedFrame) {
     auto& scene = *active;
+    const auto vp = area.width ? area : extent;
     auto& overdraw = scene.pipelines.values[size_t(Pass::Overdraw)];
     auto& debugLines = scene.pipelines.values[size_t(Pass::DebugLines)];
     const bool countOverdraw = view.debug == 8;
@@ -484,7 +526,8 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
     cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, 0);
     if (edit && !edit->uploads.empty()) uploadEdits(cmd);
     if (actors || rubble) {
-        if (actors) frame.characters.upload(gpu,actors->vertices(),actors->indices(),actors->maxVertices(),actors->maxIndices());
+        if (actors) frame.characters.upload(gpu,actors->vertices(),actors->indices(),actors->maxVertices(),actors->maxIndices(),
+                                            actors->opaqueIndexCount(),actors->cutoutShadowCount(),true);
         if (rubble) frame.debris.upload(gpu,rubble->vertices(),rubble->indices(),Rubble::maxVertices,Rubble::maxIndices);
         auto dirty = [&](const WorldMesh* mesh) {
             if (!mesh || !mesh->count) return;
@@ -496,7 +539,12 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
         scene.worldMeshes[1] = rubble ? &frame.debris : nullptr;
         for (auto i : {0,1}) dirty(scene.worldMeshes[i]);
     }
-    if (!historyReady) {
+    if (feedFrame) {
+        // O histórico do feed nunca é amostrado (temporal=false), mas o descritor
+        // exige o layout de leitura em todos os quadros.
+        transition(cmd, frame.history.handle, frame.history.range, Layout::eUndefined, sampled,
+                   Stage::eNone, {}, Stage::eFragmentShader, Access::eShaderSampledRead);
+    } else if (!historyReady) {
         auto& previousImage = frames[(serial + 1) % 2].history;
         transition(cmd, previousImage.handle, previousImage.range, Layout::eUndefined, sampled,
                    Stage::eNone, {}, Stage::eFragmentShader, Access::eShaderSampledRead);
@@ -530,7 +578,7 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
     const auto now = SDL_GetTicksNS();
     float dt = std::min(.1f, float((now - lastFrame)*1e-9));
     lastFrame = now;
-    auto data = camera(view, dt);
+    auto data = camera(view, dt, vp);
     scene.camera.select(scene.batches,scene.bounds,data.viewProjection,view.eye);
     scene.stream.update(cmd,data,scene.batches,scene.bounds,scene.camera,scene.albedo,scene.normals);
     std::memcpy(frame.uniforms.mapped, &data, sizeof(data));
@@ -577,10 +625,10 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
     vk::RenderingAttachmentInfo depth{.imageView = *frame.depth.view, .imageLayout = Layout::eDepthStencilAttachmentOptimal,
         .loadOp = vk::AttachmentLoadOp::eClear, .storeOp = vk::AttachmentStoreOp::eStore,
         .clearValue = vk::ClearDepthStencilValue{1.f,0}};
-    vk::RenderingInfo info{.renderArea = {{0,0}, extent}, .layerCount = 1,
+    vk::RenderingInfo info{.renderArea = {{0,0}, vp}, .layerCount = 1,
         .colorAttachmentCount = 3, .pColorAttachments = buffers, .pDepthAttachment = &depth};
     cmd.beginRendering(info);
-    viewport(cmd, extent);
+    viewport(cmd, vp);
     if (!countOverdraw) {
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, scene.pipelines[Pass::Surfaces]);
         scene.bindGeometry(cmd);
@@ -626,9 +674,39 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
         cmd.draw(3,1,0,0);
     }
     mark(Lighting);
+    cmd.endRendering();
+    const bool televisionDrawn = view.debug == 0 && !countOverdraw;
+    if (televisionDrawn) {
+        vk::MemoryBarrier2 litReady{.srcStageMask = render, .srcAccessMask = write,
+            .dstStageMask = render, .dstAccessMask = write | Access::eColorAttachmentRead};
+        cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &litReady});
+        transition(cmd, frame.depth.handle, frame.depth.range, sampled,
+                   Layout::eDepthStencilAttachmentOptimal, Stage::eFragmentShader, Access::eShaderSampledRead,
+                   depthStages, Access::eDepthStencilAttachmentRead | Access::eDepthStencilAttachmentWrite);
+        vk::RenderingAttachmentInfo tvColor{.imageView = *frame.lit.view,
+            .imageLayout = Layout::eColorAttachmentOptimal, .loadOp = vk::AttachmentLoadOp::eLoad,
+            .storeOp = vk::AttachmentStoreOp::eStore};
+        vk::RenderingAttachmentInfo tvDepth{.imageView = *frame.depth.view,
+            .imageLayout = Layout::eDepthStencilAttachmentOptimal, .loadOp = vk::AttachmentLoadOp::eLoad,
+            .storeOp = vk::AttachmentStoreOp::eStore};
+        vk::RenderingInfo television{.renderArea = {{0,0}, vp}, .layerCount = 1,
+            .colorAttachmentCount = 1, .pColorAttachments = &tvColor, .pDepthAttachment = &tvDepth};
+        cmd.beginRendering(television);
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, scene.pipelines[Pass::Television]);
+        cmd.draw(6,1,0,0);
+        cmd.endRendering();
+        readable(cmd, frame.depth);
+    }
+    {
+        vk::MemoryBarrier2 litReady{.srcStageMask = render, .srcAccessMask = write,
+            .dstStageMask = render, .dstAccessMask = write | Access::eColorAttachmentRead};
+        cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &litReady});
+    }
+    lit.loadOp = vk::AttachmentLoadOp::eLoad;
+    cmd.beginRendering(info);
     if (view.debug == 0 && view.atmosphere) {
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, scene.pipelines[Pass::Dust]);
-        cmd.draw(6,3072,0,0);
+        cmd.draw(6,dust::breachFirst,0,0); // 3072 ambiente + 512 lanterna
     } else if (view.debug == 9 || view.debug == 11 || view.debug == 12) {
         uint32_t vertices = view.debug == 12 ? structureVertices : prepareWires(frame,view);
         if (vertices) {
@@ -639,6 +717,38 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
         }
     }
     cmd.endRendering();
+    if (view.debug == 0 && !countOverdraw && !scene.studio.instances.empty()) {
+        // O lit precisa estar visível para o blend sobre o HDR já formado.
+        vk::MemoryBarrier2 litReady{.srcStageMask = render, .srcAccessMask = write,
+            .dstStageMask = render, .dstAccessMask = write | Access::eColorAttachmentRead};
+        cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &litReady});
+        transition(cmd, frame.depth.handle, frame.depth.range, sampled,
+                   Layout::eDepthStencilAttachmentOptimal, Stage::eFragmentShader, Access::eShaderSampledRead,
+                   depthStages, Access::eDepthStencilAttachmentRead | Access::eDepthStencilAttachmentWrite);
+        vk::RenderingAttachmentInfo litLoad{.imageView = *frame.lit.view,
+            .imageLayout = Layout::eColorAttachmentOptimal, .loadOp = vk::AttachmentLoadOp::eLoad,
+            .storeOp = vk::AttachmentStoreOp::eStore};
+        vk::RenderingAttachmentInfo depthLoad{.imageView = *frame.depth.view,
+            .imageLayout = Layout::eDepthStencilAttachmentOptimal, .loadOp = vk::AttachmentLoadOp::eLoad,
+            .storeOp = vk::AttachmentStoreOp::eStore};
+        vk::RenderingInfo transparent{.renderArea = {{0,0}, vp}, .layerCount = 1,
+            .colorAttachmentCount = 1, .pColorAttachments = &litLoad, .pDepthAttachment = &depthLoad};
+        cmd.beginRendering(transparent);
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, scene.pipelines[Pass::Blend]);
+        scene.drawBlend(cmd, data.viewProjection);
+        cmd.endRendering();
+        readable(cmd, frame.depth);
+    }
+    if (view.debug == 0 && !countOverdraw && view.atmosphere) {
+        // Sem alvo de profundidade: dust.frag lê o depthMap e apaga o que está atrás.
+        vk::MemoryBarrier2 litReady{.srcStageMask = render, .srcAccessMask = write,
+            .dstStageMask = render, .dstAccessMask = write | Access::eColorAttachmentRead};
+        cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &litReady});
+        cmd.beginRendering(info);
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, scene.pipelines[Pass::DustCloud]);
+        cmd.draw(6,dust::breachInstances,0,dust::breachFirst); // 30*8 partículas
+        cmd.endRendering();
+    }
     readable(cmd, frame.lit, Stage::eFragmentShader | Stage::eComputeShader);
     mark(Dust,3);
 
@@ -657,11 +767,18 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
         cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &expose});
     }
     mark(Meter);
+    if (view.debug == 0 && view.bloom) {
+        frame.bloom.record(cmd, *frame.lit.view, vp, frame.uniforms.handle, scene.exposure.handle);
+        // O bloom tem layout e área próprios; a resolução volta aos da cena.
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *scene.layout, 0, frame.set, {});
+        viewport(cmd, vp);
+    }
+    mark(BloomPass);
 
-    transition(cmd, target.image, colorRange, Layout::eUndefined, Layout::eColorAttachmentOptimal,
+    transition(cmd, target, colorRange, Layout::eUndefined, Layout::eColorAttachmentOptimal,
                render, {}, render, write);
     vk::RenderingAttachmentInfo outputs[] = {
-        {.imageView = *target.view, .imageLayout = Layout::eColorAttachmentOptimal,
+        {.imageView = targetView, .imageLayout = Layout::eColorAttachmentOptimal,
          .loadOp = vk::AttachmentLoadOp::eDontCare, .storeOp = vk::AttachmentStoreOp::eStore},
         colorTarget(cmd, frame.history)};
     info.pColorAttachments = outputs;
@@ -674,7 +791,7 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
     previous = view;
     historyReady = true;
     if (panel) {
-        transition(cmd, target.image, colorRange, Layout::eColorAttachmentOptimal, Layout::eColorAttachmentOptimal,
+        transition(cmd, target, colorRange, Layout::eColorAttachmentOptimal, Layout::eColorAttachmentOptimal,
                    render, write, render, write | Access::eColorAttachmentRead);
         outputs[0].loadOp = vk::AttachmentLoadOp::eLoad;
         info.colorAttachmentCount = 1;
@@ -684,17 +801,17 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
     }
     mark(Resolve,4);
     if (capture) {
-        transition(cmd, target.image, colorRange, Layout::eColorAttachmentOptimal, Layout::eTransferSrcOptimal,
+        transition(cmd, target, colorRange, Layout::eColorAttachmentOptimal, Layout::eTransferSrcOptimal,
                    render, write, Stage::eTransfer, Access::eTransferRead);
-        vk::BufferImageCopy region{.imageSubresource = {Aspect::eColor,0,0,1}, .imageExtent = {extent.width,extent.height,1}};
-        cmd.copyImageToBuffer(target.image, Layout::eTransferSrcOptimal, capture->handle, region);
+        vk::BufferImageCopy region{.imageSubresource = {Aspect::eColor,0,0,1}, .imageExtent = {vp.width,vp.height,1}};
+        cmd.copyImageToBuffer(target, Layout::eTransferSrcOptimal, capture->handle, region);
         vk::MemoryBarrier2 host{.srcStageMask = Stage::eTransfer, .srcAccessMask = Access::eTransferWrite,
             .dstStageMask = Stage::eHost, .dstAccessMask = Access::eHostRead};
         cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &host});
-        transition(cmd, target.image, colorRange, Layout::eTransferSrcOptimal, Layout::ePresentSrcKHR,
+        if (present) transition(cmd, target, colorRange, Layout::eTransferSrcOptimal, Layout::ePresentSrcKHR,
                    Stage::eTransfer, Access::eTransferRead, Stage::eNone, {});
-    } else {
-        transition(cmd, target.image, colorRange, Layout::eColorAttachmentOptimal, Layout::ePresentSrcKHR,
+    } else if (present) {
+        transition(cmd, target, colorRange, Layout::eColorAttachmentOptimal, Layout::ePresentSrcKHR,
                    render, write, Stage::eNone, {});
     }
     cmd.end();
@@ -752,6 +869,143 @@ void Renderer::enableProfile() {
 
 void Renderer::resetWork() {
     std::ranges::fill(state->active->work, BatchWork{});
+}
+
+Feed& Renderer::State::prepareFeed(vk::Extent2D size) {
+    if (feed && feed->ready && feed->extent == size) return *feed;
+    if (feed) {
+        gpu.device->waitIdle();
+        feed.reset();
+    }
+    feed = std::make_unique<Feed>();
+    auto& f = *feed;
+    f.extent = size;
+    f.frame.cmd = gpu.allocate();
+    f.frame.timestamps = gpu.device->createQueryPoolUnique(
+        {.queryType = vk::QueryType::eTimestamp, .queryCount = EffectCount + 1});
+    f.frame.uniforms.create(gpu, sizeof(Uniforms), vk::BufferUsageFlagBits::eUniformBuffer,
+        VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+    vk::DescriptorPoolSize sizes[] = {
+        {vk::DescriptorType::eCombinedImageSampler, textureCount + 7},
+        {vk::DescriptorType::eUniformBuffer, 1},
+        {vk::DescriptorType::eStorageBuffer, 1}};
+    f.descriptors = gpu.device->createDescriptorPoolUnique(
+        {.maxSets = 1, .poolSizeCount = uint32_t(std::size(sizes)), .pPoolSizes = sizes});
+    f.frame.set = gpu.device->allocateDescriptorSets({.descriptorPool = *f.descriptors,
+        .descriptorSetCount = 1, .pSetLayouts = &*active->sets}).front();
+    f.frame.beam.create(gpu, {1, 1}, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled);
+    f.frame.resize(gpu, size);
+    f.color.create(gpu, size, format.format, Usage::eColorAttachment | Usage::eTransferSrc);
+    f.readback.create(gpu, size_t(size.width) * size.height * 4, vk::BufferUsageFlagBits::eTransferDst,
+        VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+    f.frame.describe(gpu, *active, f.frame.history);
+    f.ready = true;
+    return f;
+}
+
+float Renderer::baseFov() const { return state->active->header.fov; }
+std::vector<std::uint8_t> Renderer::captureFeed(const View& view, std::uint32_t width, std::uint32_t height,
+                                                float verticalFovDegrees) {
+    if (!width || !height || width > 1024 || height > 1024)
+        throw std::runtime_error("Dimensões inválidas para a captura de vigilância");
+    auto& s = *state;
+    auto& gpu = s.gpu;
+    auto& f = s.prepareFeed({width, height});
+    // Preserva o histórico temporal e o relógio do quadro principal; a captura
+    // offscreen é um passe à parte, sem tocar a swapchain nem o HUD.
+    struct Restore {
+        State& state;
+        View previous;
+        bool historyReady;
+        double probeTime;
+        std::uint64_t lastFrame;
+        std::uint32_t serial;
+        ~Restore() {
+            state.previous = previous;
+            state.historyReady = historyReady;
+            state.probeTime = probeTime;
+            state.lastFrame = lastFrame;
+            state.serial = serial;
+        }
+    } restore{s, s.previous, s.historyReady, s.probeTime, s.lastFrame, s.serial};
+    View feedView = view;
+    feedView.temporal = false;
+    feedView.autoExposure = false;
+    feedView.flashlight = false;
+    feedView.debug = 0;
+    feedView.overlay = nullptr;
+    feedView.reflections = false; // Evita re-renderizar a sonda do jogador a cada captura.
+    feedView.exposure = view.exposure;
+    feedView.zoom = std::tan(glm::radians(s.active->header.fov) * .5f) /
+                    std::tan(glm::radians(verticalFovDegrees) * .5f);
+    f.frame.describe(gpu, *s.active, f.frame.history);
+    try {
+        s.encode(f.frame, f.color.handle, *f.color.view, feedView, false, &f.readback, f.extent, false, true);
+        gpu.queue.submit(vk::SubmitInfo{.commandBufferCount = 1, .pCommandBuffers = &f.frame.cmd});
+        gpu.queue.waitIdle();
+    } catch (...) {
+        gpu.device->waitIdle();
+        throw;
+    }
+    const size_t bytes = size_t(width) * height * 4;
+    check(vmaInvalidateAllocation(f.readback.allocator, f.readback.memory, 0, VK_WHOLE_SIZE));
+    std::vector<std::uint8_t> pixels(bytes);
+    std::memcpy(pixels.data(), f.readback.mapped, bytes);
+    if (s.format.format == Format::eB8G8R8A8Unorm)
+        for (size_t i = 0; i < bytes; i += 4) std::swap(pixels[i], pixels[i + 2]);
+    return pixels;
+}
+
+std::uint64_t Renderer::uploadFeedTexture(std::uint32_t slot, std::uint32_t width, std::uint32_t height,
+                                          const std::uint8_t* pixels) {
+    if (slot >= 4 || !width || !height || !pixels || width > 2048 || height > 2048)
+        throw std::runtime_error("Textura de vigilância inválida");
+    auto& s = *state;
+    auto& gpu = s.gpu;
+    if (!s.uiFeedLayout) {
+        vk::DescriptorSetLayoutBinding binding{.binding = 0, .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+            .descriptorCount = 1, .stageFlags = vk::ShaderStageFlagBits::eFragment};
+        s.uiFeedLayout = gpu.device->createDescriptorSetLayoutUnique({.bindingCount = 1, .pBindings = &binding});
+        vk::DescriptorPoolSize poolSize{vk::DescriptorType::eCombinedImageSampler, 4};
+        s.uiFeedPool = gpu.device->createDescriptorPoolUnique({.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
+            .maxSets = 4, .poolSizeCount = 1, .pPoolSizes = &poolSize});
+        auto sets = gpu.device->allocateDescriptorSets({.descriptorPool = *s.uiFeedPool,
+            .descriptorSetCount = 4, .pSetLayouts = &*s.uiFeedLayout});
+        for (size_t i = 0; i < sets.size(); ++i) s.uiFeed[i].set = sets[i];
+        vk::SamplerCreateInfo sampler{.magFilter = vk::Filter::eLinear, .minFilter = vk::Filter::eLinear,
+            .mipmapMode = vk::SamplerMipmapMode::eNearest, .addressModeU = vk::SamplerAddressMode::eClampToEdge,
+            .addressModeV = vk::SamplerAddressMode::eClampToEdge, .addressModeW = vk::SamplerAddressMode::eClampToEdge};
+        s.uiFeedSampler = gpu.device->createSamplerUnique(sampler);
+    }
+    auto& t = s.uiFeed[slot];
+    const vk::Extent2D extent{width, height};
+    if (!t.image.handle || t.extent != extent) {
+        gpu.device->waitIdle();
+        t.image.create(gpu, extent, Format::eR8G8B8A8Unorm, Usage::eTransferDst | Usage::eSampled);
+        t.extent = extent;
+    }
+    const size_t bytes = size_t(width) * height * 4;
+    Buffer staging;
+    staging.create(gpu, bytes, vk::BufferUsageFlagBits::eTransferSrc,
+        VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+    std::memcpy(staging.mapped, pixels, bytes);
+    check(vmaFlushAllocation(staging.allocator, staging.memory, 0, bytes));
+    auto cmd = gpu.allocate();
+    cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
+    transition(cmd, t.image.handle, t.image.range, Layout::eUndefined, Layout::eTransferDstOptimal,
+               Stage::eNone, {}, Stage::eTransfer, Access::eTransferWrite);
+    vk::BufferImageCopy region{.imageSubresource = {Aspect::eColor, 0, 0, 1}, .imageExtent = {width, height, 1}};
+    cmd.copyBufferToImage(staging.handle, t.image.handle, Layout::eTransferDstOptimal, region);
+    transition(cmd, t.image.handle, t.image.range, Layout::eTransferDstOptimal, sampled,
+               Stage::eTransfer, Access::eTransferWrite, Stage::eFragmentShader, Access::eShaderSampledRead);
+    cmd.end();
+    gpu.queue.submit(vk::SubmitInfo{.commandBufferCount = 1, .pCommandBuffers = &cmd});
+    gpu.queue.waitIdle();
+    vk::DescriptorImageInfo imageInfo{*s.uiFeedSampler, *t.image.view, sampled};
+    vk::WriteDescriptorSet write{.dstSet = t.set, .dstBinding = 0, .descriptorCount = 1,
+        .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &imageInfo};
+    gpu.device->updateDescriptorSets(write, {});
+    return reinterpret_cast<std::uintptr_t>(static_cast<VkDescriptorSet>(t.set));
 }
 
 Resources Renderer::resources() const {
@@ -819,6 +1073,8 @@ void Renderer::reloadShaders() {
     s.gpu.device->waitIdle();
     auto& scene = *s.active;
     scene.compile(s.gpu,s.format.format);
+    for (auto& f : s.frames) f.bloom.reload(s.gpu);
+    if (s.feed && s.feed->ready) s.feed->frame.bloom.reload(s.gpu);
     scene.sunDirection = {};
     scene.lampTime = s.probeTime = -1;
     for (auto& f : s.frames) f.beamTime = -1;
@@ -951,6 +1207,7 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
             scene.uploadModels(gpu);
             for (size_t i = 0; i < s.frames.size(); ++i)
                 s.frames[i].describe(gpu,scene,s.frames[1-i].history);
+            if (s.feed && s.feed->ready) s.feed->frame.describe(gpu,scene,s.feed->frame.history);
         }
         scene.studio.changed = false;
         scene.sunDirection = {};
@@ -969,7 +1226,7 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
     if (capturePath) capture.create(gpu, size_t(s.extent.width) * s.extent.height * 4,
         vk::BufferUsageFlagBits::eTransferDst, VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
     const auto start = SDL_GetTicksNS();
-    s.encode(frame, target, view, panel, capturePath ? &capture : nullptr);
+    s.encode(frame, target.image, *target.view, view, panel, capturePath ? &capture : nullptr);
     metrics.visibleTriangles = s.active->camera.triangles;
     metrics.occluded = s.active->camera.hidden;
     metrics.uploads = s.active->stream.uploads;

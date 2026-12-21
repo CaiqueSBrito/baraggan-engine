@@ -10,6 +10,7 @@ import blueprint
 import construction
 import editing
 import house
+import occurrence
 import partitions
 from structure import Invalid, RESISTANCE
 import studio
@@ -169,10 +170,48 @@ def _proposal(doc, path):
     return value
 
 
+def _execute_occurrence(args):
+    action = args.occurrence_command
+    if action == 'list':
+        return occurrence.list_occurrences()
+    if action == 'show':
+        return occurrence.show(args.id)
+    if action == 'prepare':
+        return occurrence.prepare(args.id, district=args.district)
+    owner = f'occurrence/{args.id}'
+    return occurrence.create(
+        args.id,
+        casa=args.casa,
+        titulo=args.titulo,
+        contratante=args.contratante,
+        cliente=args.cliente,
+        endereco=args.endereco,
+        pedido=args.pedido,
+        valor=args.valor,
+        desconto=args.desconto,
+        relogio=occurrence.parse_clock(args.relogio, owner, 'relogio'),
+        olho=None if args.olho is None else occurrence.parse_vector(args.olho, owner, 'olho'),
+        frente=None if args.frente is None else occurrence.parse_vector(args.frente, owner, 'frente'),
+        deposito=None if args.deposito is None else occurrence.parse_vector(args.deposito, owner, 'deposito'),
+        sem_deposito=args.sem_deposito,
+        disjuntor=None if args.disjuntor is None else occurrence.parse_vector(args.disjuntor, owner, 'disjuntor'),
+        sem_disjuntor=args.sem_disjuntor,
+        vigilia=None if args.vigilia is None else [
+            occurrence.parse_vector(item, owner, f'vigilia[{i}]') for i, item in enumerate(args.vigilia)
+        ],
+        vestigios=args.vestigio,
+        aviso=args.aviso,
+        rotulo=args.rotulo,
+        district=args.district,
+    )
+
+
 def execute(args):
     command = args.command
     if command == 'catalog':
         return catalog()
+    if command == 'occurrence':
+        return _execute_occurrence(args)
     doc = editing.Document(args.district, neighborhood=True)
     if command in ('undo', 'redo'):
         return doc.publish(command)
@@ -234,6 +273,41 @@ def _parser():
         if name == 'kitchen':
             action.add_argument('--center', type=float, help='Centro X local da porta, em metros')
             action.add_argument('--width', type=float, help='Largura nominal da porta, em metros')
+    occ = sub.add_parser('occurrence', help='Gerenciar manifestos de ocorrência', allow_abbrev=False)
+    occ_sub = occ.add_subparsers(dest='occurrence_command', required=True)
+    occ_list = occ_sub.add_parser('list', help='Listar ocorrências registradas', allow_abbrev=False)
+    occ_list.add_argument('--json', action='store_true', help='Emitir JSON em uma linha')
+    occ_show = occ_sub.add_parser('show', help='Mostrar manifesto completo de uma ocorrência', allow_abbrev=False)
+    occ_show.add_argument('id', help='ID da ocorrência (ex.: vig-001)')
+    occ_show.add_argument('--json', action='store_true', help='Emitir JSON em uma linha')
+    occ_prepare = occ_sub.add_parser('prepare', help='Gerar pacote da casa para a ocorrência', allow_abbrev=False)
+    occ_prepare.add_argument('id', help='ID da ocorrência')
+    occ_prepare.add_argument('--district', type=Path, default=None, help='Arquivo do bairro (padrão: do manifesto)')
+    occ_prepare.add_argument('--json', action='store_true', help='Emitir JSON em uma linha')
+    occ_create = occ_sub.add_parser('create', help='Criar manifesto de ocorrência a partir de casa playable', allow_abbrev=False)
+    occ_create.add_argument('id', help='ID da ocorrência (a-z, 0-9, hífen; até 32 caracteres)')
+    occ_create.add_argument('--casa', required=True, help='ID da casa playable no bairro')
+    occ_create.add_argument('--titulo', required=True, help='Título exibido no HUD')
+    occ_create.add_argument('--contratante', required=True, help='Nome do contratante')
+    occ_create.add_argument('--cliente', required=True, help='Nome do cliente')
+    occ_create.add_argument('--endereco', required=True, help='Endereço da ocorrência')
+    occ_create.add_argument('--pedido', required=True, help='Descrição do pedido no contrato')
+    occ_create.add_argument('--valor', type=int, required=True, help='Valor combinado em reais (inteiro > 0)')
+    occ_create.add_argument('--desconto', type=int, default=occurrence.DEFAULT_DISCOUNT, help='Desconto percentual por dano (0..100)')
+    occ_create.add_argument('--relogio', default='20:30', help='Horário inicial HH:MM (padrão: 20:30)')
+    occ_create.add_argument('--olho', default=None, help='Posição inicial do olho x,y,z (mundo)')
+    occ_create.add_argument('--frente', default=None, help='Direção inicial da câmera x,y,z')
+    occ_create.add_argument('--deposito', default=None, help='Posição do depósito x,y,z (mundo)')
+    occ_create.add_argument('--sem-deposito', action='store_true', help='Carga já entregue no início (deposito: null)')
+    occ_create.add_argument('--disjuntor', default=None, help='Posição do disjuntor x,y,z (mundo)')
+    occ_create.add_argument('--sem-disjuntor', action='store_true', help='Sem disjuntor operável (disjuntor: null)')
+    occ_create.add_argument('--vigilia', action='append', default=None, help='Ponto de vigília x,y,z (repetível)')
+    occ_create.add_argument('--vestigio', action='append', required=True,
+                            help='Vestígio no formato id|titulo|nota|x,y,z[|alcance] (repetível)')
+    occ_create.add_argument('--aviso', default=None, help='Texto inicial de abertura.aviso')
+    occ_create.add_argument('--rotulo', default=None, help='Rótulo da ocorrência no cabeçalho')
+    occ_create.add_argument('--district', type=Path, default=DEFAULT_DISTRICT, help='Arquivo do bairro')
+    occ_create.add_argument('--json', action='store_true', help='Emitir JSON em uma linha')
     return parser
 
 

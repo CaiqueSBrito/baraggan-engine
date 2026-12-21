@@ -1,5 +1,5 @@
 struct FinishMaterial {
-    float4 tint;    // RGB linear; W é a camada substituta + 1, ou zero.
+    float4 tint;    // RGB linear; W é a camada substituta + 1 (positivo nativo, negativo Unity), ou zero.
     float4 params;  // Relevo, rugosidade, metalicidade e escala de UV.
 };
 
@@ -39,10 +39,18 @@ struct Frame {
     float4 sunScale;    // XY: UV por metro; Z: profundidade ortográfica em metros.
     float4 probeExtent;
     float4 gridOrigin;
-    int4 pages[16];  // >= 0: camada residente; < 0: -(miniatura + 1).
+    int4 pages[32];  // >= 0: camada residente; < 0: -(miniatura + 1); camadas 0..127.
     int4 debug;      // X: modo diagnóstico; Z: circuito das luzes pré-calculadas.
     float4 lights[32];  // debug.y fontes ativas, XYZ em metros e potência em W.
     FinishData finish;
+    float4 dustFeet;   // XYZ dos pés, W intensidade 0..1.
+    float4 dustMotion; // XYZ direção da deriva, W ação (velocidade*0.06).
+    float4 dustBreach[16]; // 8 eventos × (centro+início, eixo+semente/flags).
+    float4 bloom; // Intensidade, bit ligado, limiar, espalhamento.
+    // Tela da TV: centro XYZ e W = ligada/alimentada; meias-hastes em metros e canal em Up.W.
+    float4 television;
+    float4 televisionRight;
+    float4 televisionUp;
 };
 [[vk::binding(15)]] ConstantBuffer<Frame> frame;
 

@@ -5,6 +5,19 @@ float3 rainCellNoise(float2 cell) {
     return frac((p.xxy + p.yzz) * p.zyx);
 }
 
+// Ruído contínuo em [0,1] compartilhado pelo escoamento e pela ondulação.
+// Interpolação cúbica de cantos independentes, sem alterar as gotas dos vidros.
+float rainSmoothNoise(float2 p) {
+    float2 cell = floor(p);
+    float2 f = p - cell;
+    float2 w = f * f * (3. - 2. * f);
+    float a = rainCellNoise(cell).x;
+    float b = rainCellNoise(cell + float2(1.,0.)).x;
+    float c = rainCellNoise(cell + float2(0.,1.)).x;
+    float d = rainCellNoise(cell + float2(1.,1.)).x;
+    return lerp(lerp(a,b,w.x), lerp(c,d,w.x), w.y);
+}
+
 // Atenua o sinal, sem alargar o suporte nem clarear o detalhe distante.
 float rainDetailWeight(float radius, float pixelWidth) {
     return smoothstep(.40, 1.30, radius / max(pixelWidth, 1e-5));

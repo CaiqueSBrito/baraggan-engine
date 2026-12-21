@@ -4,6 +4,7 @@
 #include "exploration.hpp"
 #include "visibility.hpp"
 #include "editor.hpp"
+#include "dust.hpp"
 #include "../scene/vertex.hpp"
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -37,23 +38,34 @@ struct Uniforms {
     glm::vec4 effects, screen, projection, air, meter, probeCenter, daylight, weather;
     decltype(View::motion) motion;
     glm::vec4 sunScale, probeExtent, gridOrigin;
-    std::array<glm::ivec4,16> pages;
+    std::array<glm::ivec4,32> pages;
     glm::ivec4 debug{};
     std::array<glm::vec4,32> lights;
     FinishData finish;
+    glm::vec4 dustFeet{}, dustMotion{};
+    std::array<glm::vec4, dust::breachFloats> dustBreach{};
+    glm::vec4 bloom{};
+    glm::vec4 television{}, televisionRight{}, televisionUp{};
 };
 static_assert(std::endian::native == std::endian::little);
-static_assert(sizeof(Header) == 144 && offsetof(Uniforms,finish) == 1856 && sizeof(Uniforms) == 4336);
+static_assert(sizeof(Header) == 144 && offsetof(Uniforms,finish) == 2112 && sizeof(Uniforms) == 4944);
+static_assert(offsetof(Uniforms, dustFeet) == 4592);
+static_assert(offsetof(Uniforms, television) == 4896 &&
+              offsetof(Uniforms, televisionRight) == 4912 &&
+              offsetof(Uniforms, televisionUp) == 4928);
 static_assert(offsetof(Uniforms, eyeExposure) == 320 && offsetof(Uniforms, meter) == 448 &&
               offsetof(Uniforms, motion) == 512 && offsetof(Uniforms, pages) == 1072 &&
-              offsetof(Uniforms, debug) == 1328 && offsetof(Uniforms, lights) == 1344);
+              offsetof(Uniforms, debug) == 1584 && offsetof(Uniforms, lights) == 1600);
 static_assert(sizeof(glm::mat4) + sizeof(Studio::Transform) == 96); // Placement em wind.slang.
-enum class Pass { Shadows, Surfaces, Probe, Lighting, Dust, Glass, Meter, Resolve, Overdraw, DebugLines };
+enum class Pass { Shadows, Surfaces, Probe, Lighting, Blend, Dust, DustCloud, Glass, Meter, Resolve,
+                  Television, Overdraw, DebugLines, ShadowsCutout };
 struct DebugVertex { glm::vec3 position, color; };
 constexpr auto hdrFormat = Format::eB10G11R11UfloatPack32;
 constexpr auto materialFormat = Format::eR8G8B8A8Unorm;
 constexpr auto historyFormat = Format::eR16G16B16A16Sfloat;
 constexpr uint32_t textureCount = 15;
+constexpr uint32_t atlasLayerLimit = 128;
+constexpr uint32_t nativeLayerLimit = 64;
 constexpr vk::Extent2D probeSize{256,256};
 constexpr vk::Extent2D valleySize{4096,1536};
 constexpr glm::vec3 lotCenter{2.5f,4.f,6.5f};
@@ -117,6 +129,7 @@ struct TextureStream {
     std::array<Buffer,2> staging;
     std::array<uint32_t,capacity> slots{};
     uint32_t resident{}, pending{}, buffer{}, uploads{}, evictions{};
+    uint32_t layers{};
     std::counting_semaphore<2> wake{0};
     enum class Status { Idle, Reading, Ready, Failed };
     std::atomic<Status> status{Status::Idle};
@@ -129,8 +142,9 @@ struct TextureStream {
         }
     }
 
-    void start(const GPU& gpu, std::ifstream file, size_t offset, uint32_t first) {
+    void start(const GPU& gpu, std::ifstream file, size_t offset, uint32_t first, uint32_t count) {
         resident = first;
+        layers = std::min(count, atlasLayerLimit);
         for (auto& b : staging)
             b.create(gpu, pairBytes, vk::BufferUsageFlagBits::eTransferSrc,
                      VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
@@ -149,16 +163,27 @@ struct TextureStream {
                 const std::vector<Bounds>& bounds, const Visibility& camera,
                 const Image& color, const Image& normal) {
         auto page = [&](uint32_t i) -> int& { return data.pages[i/4][i%4]; };
-        std::array<float,64> cost;
+        const uint32_t atlas = std::min(layers, atlasLayerLimit);
+        std::array<float,atlasLayerLimit> cost;
         constexpr float absent = 1e10f;
         cost.fill(absent);
-        for (uint32_t i = 0; i < cost.size(); ++i)
-            page(i) = i < resident ? int(i) : int(resident)-int(i)-1;
+        for (uint32_t i = 0; i < atlasLayerLimit; ++i)
+            // Camadas além do atlas apontam para a residente 0, sem amostrar fora dele.
+            page(i) = i < resident ? int(i) : i < atlas ? int(resident)-int(i)-1 : 0;
         for (size_t i = 0; i < batches.size(); ++i) {
             auto layer = batches[i].layer;
-            if (camera.status[i] != Visibility::Visible || layer < resident) continue;
+            if (camera.status[i] != Visibility::Visible) continue;
+            uint32_t source = layer;
+            if (layer >= 6 && layer < nativeLayerLimit && data.finish.flags.x > 0) {
+                const auto& material = data.finish.materials[layer];
+                if (material.params.w > 0.f && material.tint.w != 0.f) {
+                    const int selected = int(std::lround(std::abs(material.tint.w))) - 1;
+                    if (selected >= 0 && selected < int(atlas)) source = uint32_t(selected);
+                }
+            }
+            if (source < resident || source >= atlas) continue;
             auto d = glm::max(glm::abs(bounds[i].center-glm::vec3(data.eyeExposure))-bounds[i].half, glm::vec3(0));
-            cost[layer] = std::min(cost[layer],glm::dot(d,d));
+            cost[source] = std::min(cost[source],glm::dot(d,d));
         }
         // Margem de troca: não alternar texturas de móveis quase equidistantes.
         uint32_t victim = 0;
@@ -193,10 +218,10 @@ struct TextureStream {
             status.store(Status::Idle,std::memory_order_relaxed);
             return;
         }
-        uint32_t best = 0;
-        for (uint32_t i = resident; i < cost.size(); ++i)
-            if (page(i) < 0 && cost[i] < cost[best]) best = i;
-        if (cost[best] < cost[old]) {
+        uint32_t best = atlas;
+        for (uint32_t i = resident; i < atlas; ++i)
+            if (page(i) < 0 && cost[i] < absent && (best == atlas || cost[i] < cost[best])) best = i;
+        if (best < atlas && cost[best] < cost[old]) {
             pending = best;
             status.store(Status::Reading,std::memory_order_relaxed);
             wake.release();
@@ -227,7 +252,7 @@ struct SunRegion {
 };
 
 struct Pipelines {
-    static constexpr size_t count = size_t(Pass::DebugLines) + 1;
+    static constexpr size_t count = size_t(Pass::ShadowsCutout) + 1;
     std::array<vk::UniquePipeline,count> values;
     std::array<std::array<fs::file_time_type,2>,count> times{};
     vk::Pipeline operator[](Pass pass) const { return values[size_t(pass)].get(); }
@@ -243,13 +268,52 @@ struct WorldMesh {
     Buffer buffer;
     size_t capacity{};
     vk::DeviceSize offset{};
-    uint32_t count{};
+    uint32_t count{}, opaqueIndexCount{}, cutoutShadowCount{};
     Bounds bounds{};
 
     void upload(const GPU& gpu, std::span<const Vertex> vertices, std::span<const uint32_t> indices,
-                size_t maxVertices, size_t maxIndices) {
+                size_t maxVertices, size_t maxIndices,
+                uint32_t explicitOpaque = 0, uint32_t explicitCutoutShadow = 0, bool hasExplicitPartition = false) {
         count = uint32_t(indices.size());
+        opaqueIndexCount = count;
+        cutoutShadowCount = 0;
         if (!count) return;
+        if (hasExplicitPartition) {
+            if (size_t(explicitOpaque) + size_t(explicitCutoutShadow) > count ||
+                explicitOpaque % 3 || explicitCutoutShadow % 3)
+                throw std::runtime_error("Partição de índices cutout inválida");
+            opaqueIndexCount = explicitOpaque;
+            cutoutShadowCount = explicitCutoutShadow;
+        } else {
+            // Índices ordenados em: opacos | cutout c/ sombra | cutout s/ sombra.
+            // Busca binária O(log N) evita varrer centenas de milhares de triângulos.
+            const size_t tris = indices.size() / 3;
+            auto lampAt = [&](size_t t) { return vertices[indices[3 * t]].lamp; };
+            if (tris > 0 && ((lampAt(tris - 1) >> 8u) & 0xFFu) > 0u) {
+                size_t lo = 0, hi = tris;
+                while (lo < hi) {
+                    const size_t mid = (lo + hi) / 2;
+                    if (((lampAt(mid) >> 8u) & 0xFFu) > 0u) hi = mid;
+                    else lo = mid + 1;
+                }
+                const size_t firstCutout = lo;
+                lo = firstCutout;
+                hi = tris;
+                while (lo < hi) {
+                    const size_t mid = (lo + hi) / 2;
+                    if (((lampAt(mid) >> 16u) & 0xFFu) == 0u) hi = mid;
+                    else lo = mid + 1;
+                }
+                opaqueIndexCount = uint32_t(firstCutout * 3);
+                cutoutShadowCount = uint32_t((lo - firstCutout) * 3);
+                // Valida fronteiras para não aceitar partição silenciosamente fora de ordem.
+                const bool badOpaque = firstCutout > 0 && ((lampAt(firstCutout - 1) >> 8u) & 0xFFu) > 0u;
+                const bool badShadow = lo > firstCutout && ((lampAt(lo - 1) >> 16u) & 0xFFu) == 0u;
+                const bool badTail = lo < tris && ((lampAt(lo) >> 16u) & 0xFFu) > 0u;
+                if (badOpaque || badShadow || badTail)
+                    throw std::runtime_error("Índices cutout fora de ordem em WorldMesh::upload");
+            }
+        }
         if (!buffer.handle) {
             capacity = maxVertices*sizeof(Vertex)+maxIndices*sizeof(uint32_t);
             buffer.create(gpu,capacity,vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eIndexBuffer,
@@ -270,10 +334,12 @@ struct WorldMesh {
         bounds = {(low+high)*.5f,(high-low)*.5f};
     }
 
-    void draw(vk::CommandBuffer cmd, uint32_t instance) const {
+    void draw(vk::CommandBuffer cmd, uint32_t instance, uint32_t indexCount = 0, uint32_t firstIndex = 0) const {
+        const uint32_t drawCount = indexCount ? indexCount : count;
+        if (!drawCount) return;
         cmd.bindVertexBuffers(0,vk::Buffer(buffer.handle),vk::DeviceSize(0));
         cmd.bindIndexBuffer(buffer.handle,offset,vk::IndexType::eUint32);
-        cmd.drawIndexed(count,1,0,0,instance);
+        cmd.drawIndexed(drawCount,1,firstIndex,0,instance);
     }
 };
 
@@ -314,7 +380,7 @@ struct Scene {
         constexpr auto type = vk::DescriptorType::eCombinedImageSampler;
         constexpr auto uniform = vk::DescriptorType::eUniformBuffer;
         constexpr auto storage = vk::DescriptorType::eStorageBuffer;
-        vk::DescriptorSetLayoutBinding bindings[textureCount + 8];
+        vk::DescriptorSetLayoutBinding bindings[textureCount + 9];
         for (uint32_t i = 0; i < textureCount; ++i)
             bindings[i] = vk::DescriptorSetLayoutBinding{i, type, 1, pixelStages};
         bindings[textureCount] = {textureCount, uniform, 1, pixelStages | vk::ShaderStageFlagBits::eVertex};
@@ -323,7 +389,7 @@ struct Scene {
         for (uint32_t i = textureCount + 3; i < std::size(bindings); ++i)
             bindings[i] = {i, type, 1, vk::ShaderStageFlagBits::eFragment};
         sets = gpu.device->createDescriptorSetLayoutUnique({.bindingCount = uint32_t(std::size(bindings)), .pBindings = bindings});
-        vk::DescriptorPoolSize sizes[] = {{type, 2 * (textureCount + 6)}, {uniform, 2}, {storage, 2}};
+        vk::DescriptorPoolSize sizes[] = {{type, 2 * (textureCount + 7)}, {uniform, 2}, {storage, 2}};
         descriptors = gpu.device->createDescriptorPoolUnique({.maxSets = 2, .poolSizeCount = 3, .pPoolSizes = sizes});
         vk::PushConstantRange constants{vk::ShaderStageFlagBits::eVertex, 0, sizeof(glm::mat4)+sizeof(Studio::Transform)};
         layout = gpu.device->createPipelineLayoutUnique({.setLayoutCount = 1, .pSetLayouts = &*sets,
@@ -369,7 +435,7 @@ struct Scene {
         modelNormal.create(gpu,tile,Format::eR8G8B8A8Unorm,usage,9,layers,false,1,true);
         auto cmd = gpu.allocate();
         cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
-        if (models) cmd.copyBuffer(staging.handle,models->handle,vk::BufferCopy{0,0,studio.meshBytes});
+        if (studio.meshBytes) cmd.copyBuffer(staging.handle,models->handle,vk::BufferCopy{0,0,studio.meshBytes});
         uploadTexture(cmd,modelColor,staging.handle,studio.meshBytes,tile);
         uploadTexture(cmd,modelNormal,staging.handle,studio.meshBytes+layers*Studio::tileBytes,tile);
         vk::MemoryBarrier2 ready{.srcStageMask = Stage::eTransfer, .srcAccessMask = Access::eTransferWrite,
@@ -438,12 +504,38 @@ struct Scene {
         for (size_t i = 0; i < worldMeshes.size(); ++i) {
             const auto* mesh = worldMeshes[i];
             if (!mesh || !mesh->count || !frustum.sees(mesh->bounds)) continue;
-            mesh->draw(cmd, i == 0 ? 3 : 4);
+            // Na sombra, desenha apenas a faixa opaca de qualquer WorldMesh; cutout vai para Pass::ShadowsCutout.
+            if (pass == Pass::Shadows) {
+                if (mesh->opaqueIndexCount) mesh->draw(cmd, i == 0 ? 3 : 4, mesh->opaqueIndexCount, 0);
+            } else {
+                mesh->draw(cmd, i == 0 ? 3 : 4);
+            }
             if (pass == Pass::Surfaces) camera.triangles += mesh->count/3;
             bound = true;
         }
         if (bound) bindGeometry(cmd);
         return wind;
+    }
+
+    // Passe transparente: apenas instâncias Studio com o mesmo buffer e constantes de drawVisible.
+    bool drawBlend(vk::CommandBuffer cmd, const glm::mat4& vp) {
+        if (studio.instances.empty() || !models) return false;
+        Frustum frustum(vp);
+        bool bound = false, drawn = false;
+        for (const auto& item : studio.instances) {
+            if (!frustum.sees(item.bounds)) continue;
+            if (!bound) {
+                cmd.bindVertexBuffers(0,vk::Buffer(models->handle),vk::DeviceSize(0));
+                cmd.bindIndexBuffer(models->handle,studio.vertexBytes,vk::IndexType::eUint32);
+                bound = true;
+            }
+            const auto& mesh = studio.models[item.model];
+            cmd.pushConstants(*layout,vk::ShaderStageFlagBits::eVertex,sizeof(glm::mat4),
+                              sizeof(item.transform),&item.transform);
+            cmd.drawIndexed(mesh.count,1,mesh.first,0,2);
+            drawn = true;
+        }
+        return drawn;
     }
 
     bool cast(vk::CommandBuffer cmd, vk::ImageView face, vk::Extent2D size, const glm::mat4& vp,
@@ -465,6 +557,17 @@ struct Scene {
         bindGeometry(cmd);
         cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
         bool wind = drawVisible(cmd, cull, Pass::Shadows);
+        bool cutoutBound = false;
+        const Frustum shadowFrustum(cull);
+        for (size_t i = 0; i < worldMeshes.size(); ++i) {
+            const auto* mesh = worldMeshes[i];
+            if (!mesh || !mesh->cutoutShadowCount || !shadowFrustum.sees(mesh->bounds)) continue;
+            if (!cutoutBound) {
+                cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelines[Pass::ShadowsCutout]);
+                cutoutBound = true;
+            }
+            mesh->draw(cmd, i == 0 ? 3 : 4, mesh->cutoutShadowCount, mesh->opaqueIndexCount);
+        }
         cmd.endRendering();
         return wind;
     }
@@ -622,7 +725,7 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
         header.doors > 30 || header.bodies < header.doors+4 || header.bodies > 1024 ||
         !header.zones || header.zones > 1024 ||
         !header.opaqueIndices || header.opaqueIndices > header.indices || header.opaqueIndices % 3 ||
-        header.resident < 7 || header.resident >= header.layers || header.layers > 64 || header.side != 1024 ||
+        header.resident < 7 || header.resident >= header.layers || header.layers > atlasLayerLimit || header.side != 1024 ||
         !(header.fov > 0 && header.fov < 180))
         throw std::runtime_error("Cabeçalho de casa.vig ausente ou inválido");
     const size_t mesh = header.vertices * sizeof(Vertex) + header.indices * sizeof(uint32_t);
@@ -664,7 +767,8 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
     uint32_t end = 0;
     for (size_t i = 0; i < batches.size(); ++i) {
         auto& b = batches[i];
-        if (b.end <= end || b.end % 3 || b.motion > header.doors+3 || b.layer >= header.layers)
+        if (b.end <= end || b.end % 3 || b.motion > header.doors+3 ||
+            b.layer >= header.layers || b.layer >= nativeLayerLimit)
             throw std::runtime_error("Lote inválido");
         end = b.end;
         bounds[i] = {b.center,b.half};
@@ -762,6 +866,6 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
     gpu.queue.submit(vk::SubmitInfo{.commandBufferCount = 1, .pCommandBuffers = &cmd});
     gpu.queue.waitIdle();
     gpu.device->freeCommandBuffers(*gpu.pool, cmd);
-    stream.start(gpu, std::move(file), pagesOffset, header.resident);
+    stream.start(gpu, std::move(file), pagesOffset, header.resident, header.layers);
 }
 }

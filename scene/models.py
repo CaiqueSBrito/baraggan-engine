@@ -20,6 +20,8 @@ class _Material:
     digest: str
     base: np.ndarray
     normal: np.ndarray
+    aux: np.ndarray | None
+    blend: bool
 
 
 @dataclass(frozen=True)
@@ -57,7 +59,9 @@ def _prepare(file, signature):
             if material is None:
                 base = bake.thumbnail(layer.base, 'base')
                 normal = bake.thumbnail(layer.normal, 'normal')
-                material = _Material(bake.digest(base, normal), base, normal)
+                aux = None if layer.aux is None else bake.thumbnail(layer.aux, 'base')
+                material = _Material(bake.digest(base, normal, aux, layer.blend),
+                                     base, normal, aux, layer.blend)
             if layer.occlusion is not None:
                 mesh.vertices[:, _OCCLUSION] = bake.sample_occlusion(layer.occlusion, uv)
             mesh.vertices[:, _SKY] = 1
@@ -76,6 +80,19 @@ def _prepare(file, signature):
     if not meshes:
         raise ValueError(f'{file}: modelo sem triângulos')
     mesh = bake.join_meshes(meshes)
+    local_aux = {}
+    for slot, material in enumerate(materials):
+        if material.aux is not None:
+            local_aux[slot] = len(materials) + len(local_aux)
+    view = mesh.vertices.view(np.uint8)
+    view[:, 58] = 0
+    view[:, 59] = 0
+    for slot, material in enumerate(materials):
+        rows = mesh.vertices[:, _LAYER] == slot
+        if material.blend:
+            view[rows, 58] = 255
+        if slot in local_aux:
+            view[rows, 59] = local_aux[slot] + 1
     positions = mesh.vertices[:, :3]
     bounds = (*positions.min(axis=0), *positions.max(axis=0))
     if tuple(library._signature(file)) != signature:
@@ -118,22 +135,48 @@ def pack(path, d, root):
         if number != len(records):
             continue
 
-        layers = []
+        local_count = len(model.materials)
+        base_slots = []
+        aux_slots_local = {}
+        aux_seen = 0
         for material in model.materials:
-            slot = slots.get(material.digest)
-            if slot is None:
-                slot = len(slots)
-                if slot == _MAX_MATERIALS:
-                    raise ValueError(f'{root}: o pacote de modelos excede o limite de {_MAX_MATERIALS} materiais distintos')
-                slots[material.digest] = slot
+            entry = slots.get(material.digest)
+            if entry is None:
+                if len(colors) >= _MAX_MATERIALS:
+                    raise ValueError(f'{root}: o pacote de modelos excede o limite de {_MAX_MATERIALS} camadas distintas')
+                base_slot = len(colors)
                 colors.append(material.base)
                 normals.append(material.normal)
-            layers.append(slot)
+                aux_slot = None
+                if material.aux is not None:
+                    if len(colors) >= _MAX_MATERIALS:
+                        raise ValueError(f'{root}: o pacote de modelos excede o limite de {_MAX_MATERIALS} camadas distintas')
+                    aux_slot = len(colors)
+                    colors.append(material.aux)
+                    normals.append(np.zeros_like(material.normal))
+                entry = base_slot, aux_slot
+                slots[material.digest] = entry
+            base_slot, aux_slot = entry
+            base_slots.append(base_slot)
+            if material.aux is not None:
+                aux_seen += 1
+                aux_slots_local[local_count + aux_seen] = aux_slot + 1
 
         points = model.mesh.vertices
-        if any(local != slot for local, slot in enumerate(layers)):
+        view = points.view(np.uint8)
+        remap = np.arange(256, dtype=np.uint8)
+        for local_code, global_code in aux_slots_local.items():
+            remap[local_code] = global_code
+        base_changed = any(bound != local for local, bound in enumerate(base_slots))
+        aux_changed = bool(aux_slots_local) and bool(np.any(remap[view[:, 59]] != view[:, 59]))
+        if base_changed or aux_changed:
             points = points.copy()
-            points[:, _LAYER] = np.asarray(layers, dtype='<f4')[points[:, _LAYER].astype(np.intp)]
+            if base_changed:
+                points[:, _LAYER] = np.asarray(base_slots, dtype='<f4')[points[:, _LAYER].astype(np.intp)]
+            if aux_changed:
+                view = points.view(np.uint8)
+                codes = view[:, 59].copy()
+                view[:, 59] = remap[codes]
         faces = model.mesh.indices
         if vertex_count:
             faces = np.empty_like(faces)
@@ -144,5 +187,5 @@ def pack(path, d, root):
         vertex_count += len(points)
         index_count += faces.size
 
-    header = _HEADER.pack(len(records), vertex_count, index_count, len(slots))
+    header = _HEADER.pack(len(records), vertex_count, index_count, len(colors))
     return names, b''.join((header, *records, *vertices, *indices, *colors, *normals))

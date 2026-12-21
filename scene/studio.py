@@ -1,14 +1,16 @@
 """Autoria da biblioteca e dos circuitos, na própria planta ou bairro."""
 from copy import deepcopy
-from math import cos, radians, sin
+from math import cos, isfinite, radians, sin
 from pathlib import Path
 
 import blueprint
 import editing
+import unity_finishes
 from structure import Invalid, bounds, key, number, vector
 
 
 SECTIONS = ('imports', 'instances', 'prefabs', 'graphs', 'bindings')
+DEVICE_KINDS = ('tv', 'amplificador', 'gravador')
 
 # Rótulos fixos das camadas 0 a 5 do atlas de casa.
 _RESERVED_LAYERS = {'vidro', 'linho', 'atlas de evidências',
@@ -75,8 +77,130 @@ def _add(result, name, item):
         result[name+'/light'] = dict(kind='light', position=_offset(item, light['offset']), power=light['power'])
 
 
+def _finite_number(value, owner, field):
+    if type(value) not in (int, float) or not isfinite(value):
+        raise ValueError(f'{owner}: {field} inválido (esperado número finito)')
+    return value
+
+
+def _is_valid_text(value, *, allow_empty=False):
+    if not isinstance(value, str) or '\x00' in value:
+        return False
+    return allow_empty or bool(value.strip())
+
+
+def _validate_line(prefix, line):
+    if not isinstance(line, dict):
+        raise ValueError(f'{prefix}: fala inválida')
+    if not _is_valid_text(line.get('text')):
+        raise ValueError(f'{prefix}: fala sem texto')
+    if 'title' in line and line['title'] is not None and not _is_valid_text(line['title'], allow_empty=True):
+        raise ValueError(f'{prefix}: título de fala inválido')
+    if 'id' in line and not _is_valid_text(line['id']):
+        raise ValueError(f'{prefix}: identificador de fala inválido')
+    if 'grants' in line and not _is_valid_text(line['grants']):
+        raise ValueError(f'{prefix}: campo grants de fala inválido')
+    if 'when' in line and not isinstance(line['when'], dict):
+        raise ValueError(f'{prefix}: campo when de fala inválido')
+    if 'legacy_order' in line:
+        order = line['legacy_order']
+        if type(order) is not int or order < 0:
+            raise ValueError(f'{prefix}: campo legacy_order de fala inválido')
+
+
+def _validate_npcs(doc, npcs):
+    if not isinstance(npcs, dict):
+        raise ValueError('Bloco de NPCs inválido')
+    result = {}
+    for npc_id, npc in npcs.items():
+        if not isinstance(npc_id, str):
+            raise ValueError('Identificador de NPC inválido')
+        root, sep, local = npc_id.partition('/npc/')
+        if (not sep or root not in doc.buildings or
+                doc.buildings[root].entities[root].components['classification'] != 'playable'):
+            raise ValueError(f'{npc_id}: NPC fora de casa jogável')
+        if not local or '/' in local or local != local.strip():
+            raise ValueError(f'{npc_id}: identificador de NPC inválido')
+        if not isinstance(npc, dict):
+            raise ValueError(f'{npc_id}: dados do NPC inválidos')
+        name = npc.get('name')
+        if not _is_valid_text(name):
+            raise ValueError(f'{npc_id}: nome de NPC inválido')
+        position = npc.get('position')
+        if not isinstance(position, (list, tuple)) or len(position) != 3:
+            raise ValueError(f'{npc_id}: posição de NPC inválida')
+        pos = [float(_finite_number(v, npc_id, 'posição')) for v in position]
+        yaw = float(_finite_number(npc.get('yaw'), npc_id, 'rotação'))
+        height = float(_finite_number(npc.get('height', 1.7), npc_id, 'altura'))
+        if height <= 0:
+            raise ValueError(f'{npc_id}: altura de NPC inválida')
+        radius = float(_finite_number(npc.get('radius', 0.25), npc_id, 'raio'))
+        if radius <= 0:
+            raise ValueError(f'{npc_id}: raio de NPC inválido')
+        if 'voice_actor' in npc:
+            voice_actor = npc['voice_actor']
+            if type(voice_actor) is not int or voice_actor < 0:
+                raise ValueError(f'{npc_id}: índice de voz inválido')
+        categories = npc.get('categories')
+        if not isinstance(categories, list):
+            raise ValueError(f'{npc_id}: lista de categorias inválida')
+        seen_categories = set()
+        for category in categories:
+            if not isinstance(category, dict):
+                raise ValueError(f'{npc_id}: categoria inválida')
+            cat_name = category.get('name')
+            if not _is_valid_text(cat_name):
+                raise ValueError(f'{npc_id}: categoria sem nome')
+            norm = cat_name.strip()
+            if norm in seen_categories:
+                raise ValueError(f"{npc_id}: categoria duplicada '{cat_name}'")
+            seen_categories.add(norm)
+            lines = category.get('lines')
+            if not isinstance(lines, list):
+                raise ValueError(f'{npc_id}/{cat_name}: lista de falas inválida')
+            for line in lines:
+                _validate_line(f'{npc_id}/{cat_name}', line)
+        if 'uncategorized' in npc:
+            uncategorized = npc['uncategorized']
+            if not isinstance(uncategorized, list):
+                raise ValueError(f'{npc_id}: lista de falas sem categoria inválida')
+            for line in uncategorized:
+                _validate_line(f'{npc_id}/sem categoria', line)
+        result[npc_id] = dict(kind='npc', name=name, position=pos, yaw=yaw, height=height, radius=radius)
+    return result
+
+
+def _validate_devices(doc, d, items):
+    if 'devices' not in d:
+        return
+    devices = d['devices']
+    if not isinstance(devices, dict):
+        raise ValueError('Bloco de aparelhos inválido (esperado um objeto)')
+    removed = d.get('removed', {})
+    for obj_id, kind in devices.items():
+        if not isinstance(obj_id, str) or not obj_id or obj_id != obj_id.strip():
+            raise ValueError(f'Identificador de aparelho inválido: {obj_id!r}')
+        root, sep, _ = obj_id.partition('/')
+        if (not sep or root not in doc.buildings or
+                doc.buildings[root].entities[root].components['classification'] != 'playable'):
+            raise ValueError(f'Aparelho fora de casa jogável: {obj_id}')
+        if obj_id in removed or obj_id not in items:
+            raise ValueError(f'Aparelho referencia objeto inexistente ou removido: {obj_id}')
+        item = items[obj_id]
+        if not isinstance(item, dict) or item.get('kind') != 'asset':
+            raise ValueError(f'Objeto não pode ser marcado como aparelho: {obj_id}')
+        if not isinstance(kind, str) or kind not in DEVICE_KINDS:
+            raise ValueError(f'Tipo de aparelho inválido para {obj_id}: {kind!r} (use tv, amplificador ou gravador)')
+
+
+def _next_instance_id(root, instances, number=1):
+    while (owner := f'{root}/instance/item-{number:03}') in instances:
+        number += 1
+    return owner, number + 1
+
+
 def entities(doc, d):
-    if (not isinstance(d, dict) or set(d) - {'removed', 'finishes'} != set(SECTIONS) or
+    if (not isinstance(d, dict) or set(d) - {'removed', 'finishes', 'npcs', 'devices'} != set(SECTIONS) or
             not all(isinstance(v, dict) for k, v in d.items() if k != 'finishes')):
         raise ValueError('Estrutura de biblioteca inválida')
     result = originals(doc)
@@ -113,6 +237,8 @@ def entities(doc, d):
             lights[root] = lights.get(root, 0) + 1
             if lights[root] > 32:
                 raise ValueError(f'{root}: máximo de 32 fontes de luz por residência')
+    if 'npcs' in d:
+        result.update(_validate_npcs(doc, d['npcs']))
     return result
 
 
@@ -137,12 +263,12 @@ def _finish_layer(name, owner, field, editable):
         raise Invalid(owner, field, f'camada não editável: {name}', 'Escolha uma camada editável do atlas da casa')
 
 
-def _finish_controls(value, owner, field, fields, *, required=False, editable=None):
+def _finish_controls(value, owner, field, fields, *, required=False, editable=None, sources=None):
     _finish_object(value, owner, field, fields, required=required)
     for name, control in value.items():
         path = f'{field}.{name}'
         if name == 'texture':
-            _finish_layer(control, owner, path, editable)
+            _finish_layer(control, owner, path, sources if sources is not None else editable)
             continue
         lo, hi = fields[name]
         fix = f'Use valores de {lo:g} a {hi:g}'
@@ -164,7 +290,8 @@ def validate_finishes(doc, d, items, *, layers=None, root=None):
         if root not in finishes:
             return
         finishes = {root: finishes[root]}
-    editable = set(layers[6:64]) if layers is not None else None
+    editable = set(unity_finishes.editable_targets(layers)) if layers is not None else None
+    sources = set(unity_finishes.texture_sources(layers)) if layers is not None else None
     for owner, item in finishes.items():
         building = doc.buildings.get(owner)
         if building is None or building.entities[owner].components['classification'] != 'playable':
@@ -176,8 +303,11 @@ def validate_finishes(doc, d, items, *, layers=None, root=None):
                 raise Invalid(owner, 'finishes.materials', 'camadas demais', 'Edite no máximo 58 camadas')
             for name, material in materials.items():
                 path = f'finishes.materials.{name}'
+                if isinstance(name, str) and name.startswith(unity_finishes.UNITY_PREFIX):
+                    raise Invalid(owner, path, f'camada não editável: {name}',
+                                  'Use uma camada nativa editável como alvo')
                 _finish_layer(name, owner, path, editable)
-                _finish_controls(material, owner, path, _MATERIAL_FIELDS, editable=editable)
+                _finish_controls(material, owner, path, _MATERIAL_FIELDS, editable=editable, sources=sources)
         if 'decals' in item:
             decals = item['decals']
             if not isinstance(decals, list) or len(decals) > 8:
@@ -198,12 +328,14 @@ def validate_finishes(doc, d, items, *, layers=None, root=None):
 
 def validate(doc, d, *, layers=None):
     items = entities(doc, d)
+    _validate_devices(doc, d, items)
     validate_finishes(doc, d, items, layers=layers)
     blueprint.validate(d, items)
     resources = {e['resource'] for e in originals(doc).values() if e['kind'] == 'asset'} | d['imports'].keys()
     for name, prefab in d['prefabs'].items():
         key(name, 'prefabs')
-        if (not isinstance(prefab, dict) or set(prefab) != {'parts', 'bindings'} or
+        if (not isinstance(prefab, dict) or
+                not ({'parts', 'bindings'} <= set(prefab) <= {'parts', 'bindings', 'devices'}) or
                 not isinstance(prefab['parts'], dict) or not prefab['parts'] or not isinstance(prefab['bindings'], dict)):
             raise ValueError(f'{name}: prefab vazio ou inválido')
         local = {}
@@ -211,6 +343,15 @@ def validate(doc, d, *, layers=None):
             key(part, name)
             _model(item, name, resources)
             _add(local, 'local/'+part, item)
+        if 'devices' in prefab:
+            pdevs = prefab['devices']
+            if not isinstance(pdevs, dict):
+                raise ValueError(f'{name}: aparelhos do prefab inválidos')
+            for part, kind in pdevs.items():
+                if part not in prefab['parts']:
+                    raise ValueError(f'{name}: aparelho referencia peça inexistente no prefab: {part}')
+                if not isinstance(kind, str) or kind not in DEVICE_KINDS:
+                    raise ValueError(f'{name}: tipo de aparelho inválido no prefab para {part}: {kind!r}')
         blueprint.validate(dict(d, bindings=prefab['bindings']), local)
     return items
 
@@ -228,6 +369,8 @@ def affected(old, new):
     graphs, models = changed('graphs'), changed('imports')
     targets = changed('bindings') | changed('instances') | changed('removed')
     targets.update(changed('finishes'))
+    targets.update(changed('npcs'))
+    targets.update(changed('devices'))
     for d in (old, new):
         targets.update(k for k, v in d['bindings'].items() if v['graph'] in graphs)
         targets.update(k for k, v in d['instances'].items() if v['resource'] in models)
@@ -273,11 +416,66 @@ def arrange(doc, d, root, action):
             for name in lights:
                 overrides.pop(name, None)
         d['bindings'].pop(owner, None)
+        if 'devices' in d and isinstance(d['devices'], dict):
+            d['devices'].pop(owner, None)
+            if not d['devices']:
+                d.pop('devices', None)
         if instance:
             del d['instances'][owner]
         else:
             d.setdefault('removed', {})[owner] = True
         return []
+    if op == 'device':
+        owner = action.get('id')
+        kind = action.get('kind')
+        items = entities(doc, d)
+        if not isinstance(owner, str) or not owner.startswith(root+'/') or items.get(owner, {}).get('kind') != 'asset':
+            raise ValueError(f'Objeto não pode ser marcado como aparelho: {owner}')
+        if kind is None or kind == '':
+            if 'devices' in d and isinstance(d['devices'], dict):
+                d['devices'].pop(owner, None)
+                if not d['devices']:
+                    d.pop('devices', None)
+        else:
+            if not isinstance(kind, str) or kind not in DEVICE_KINDS:
+                raise ValueError(f'Tipo de aparelho inválido para {owner}: {kind!r} (use tv, amplificador ou gravador)')
+            if 'devices' not in d or not isinstance(d['devices'], dict):
+                d['devices'] = {}
+            d['devices'][owner] = kind
+        return []
+    if op == 'duplicate':
+        owner = action.get('id')
+        if not isinstance(owner, str) or not owner:
+            raise ValueError('Informe o objeto a duplicar')
+        offset = action.get('offset', [0.0, 0.0, 0.0])
+        if (not isinstance(offset, (list, tuple)) or len(offset) != 3 or
+                not all(type(v) in (int, float) and isfinite(v) for v in offset)):
+            raise ValueError('Deslocamento de duplicação inválido (esperados 3 números finitos)')
+        dx, dy, dz = (float(offset[0]), float(offset[1]), float(offset[2]))
+        items = entities(doc, d)
+        if not owner.startswith(root+'/') or items.get(owner, {}).get('kind') != 'asset':
+            raise ValueError(f'Objeto inválido para duplicação: {owner}')
+        if owner in d['instances']:
+            copy = deepcopy(d['instances'][owner])
+        else:
+            source_item = items[owner]
+            copy = dict(
+                resource=source_item['resource'],
+                position=list(source_item['position']),
+                yaw=source_item['yaw'],
+                scale=source_item['scale'],
+                solid=source_item.get('solid', source_item.get('collider') == 'footprint'),
+            )
+            for target, light in items.items():
+                if light['kind'] == 'light' and light.get('mount') == owner:
+                    copy['light'] = dict(offset=list(light['offset']), power=light['power'])
+                    break
+        copy['position'] = [copy['position'][0] + dx, copy['position'][1] + dy, copy['position'][2] + dz]
+        new_id, _ = _next_instance_id(root, d['instances'])
+        d['instances'][new_id] = copy
+        if isinstance(d.get('devices'), dict) and owner in d['devices']:
+            d['devices'][new_id] = d['devices'][owner]
+        return [new_id]
     if op in ('import', 'reimport'):
         import library
         name = key(action['name'], 'imports')
@@ -298,7 +496,8 @@ def arrange(doc, d, root, action):
             raise ValueError('Escolha objetos de uma mesma casa')
         items = entities(doc, d)
         origin = items[selected[0]]['position']
-        parts, names = {}, {}
+        parts, names, prefab_devices = {}, {}, {}
+        devices = d.get('devices', {}) if isinstance(d.get('devices'), dict) else {}
         for i, owner in enumerate(selected):
             item = items[owner]
             part = str(i+1)
@@ -314,25 +513,32 @@ def arrange(doc, d, root, action):
                     model['light'] = dict(offset=light['offset'], power=light['power'])
                     names[target] = names[owner]+'/light'
             parts[part] = model
+            if owner in devices:
+                prefab_devices[part] = devices[owner]
         bindings = {names[k]: _remap(d['bindings'][k], names) for k in selected if k in d['bindings']}
-        d['prefabs'][name] = dict(parts=parts, bindings=bindings)
+        entry = dict(parts=parts, bindings=bindings)
+        if prefab_devices:
+            entry['devices'] = prefab_devices
+        d['prefabs'][name] = entry
         return []
     if op not in ('place', 'instantiate'):
         raise ValueError('Operação de biblioteca desconhecida')
     if op == 'place':
         parts = {'1': dict(resource=action['name'], position=[0, 0, 0], yaw=0, scale=1, solid=True)}
-        bindings = {}
+        bindings, prefab_devices = {}, {}
     else:
         prefab = d['prefabs'][action['name']]
         parts, bindings = prefab['parts'], prefab['bindings']
+        prefab_devices = prefab.get('devices', {})
     names, created = {}, []
     number = 1
     for part, original in parts.items():
-        while (owner := f'{root}/instance/item-{number:03}') in d['instances']:
-            number += 1
+        owner, number = _next_instance_id(root, d['instances'], number)
         item = deepcopy(original)
         item['position'] = [a+b for a, b in zip(item['position'], action['position'])]
         d['instances'][owner] = item
+        if part in prefab_devices:
+            d.setdefault('devices', {})[owner] = prefab_devices[part]
         created.append(owner)
         names['local/'+part] = owner
         names['local/'+part+'/light'] = owner+'/light'

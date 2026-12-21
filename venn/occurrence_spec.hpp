@@ -1,0 +1,59 @@
+#pragma once
+
+#include <glm/vec3.hpp>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace venn {
+
+struct OccurrenceDeposit {
+    glm::vec3 position{};
+    float reach{};
+    int shells{};
+    int medical{};
+    int cameras{};
+    int sensors{};
+    int traps{};
+    std::string notice;
+};
+
+struct OccurrenceTrace {
+    std::string id;
+    std::string title;
+    std::string note;
+    glm::vec3 position{};
+    float reach{};
+};
+
+struct OccurrenceSpec {
+    std::string id;
+    std::string label;
+    std::string title;
+    std::string contractor;
+    std::string client;
+    std::string address;
+    std::string request;
+    std::string cast;
+    std::string notice;
+    int payment{};
+    int damageDiscount{};
+    int clock{};
+    int medical{};
+    glm::vec3 eye{};
+    glm::vec3 forward{};
+    glm::vec3 step{};
+    bool cab{};
+    std::optional<OccurrenceDeposit> deposit;
+    std::optional<glm::vec3> breaker;
+    std::vector<glm::vec3> watch;
+    std::vector<OccurrenceTrace> traces;
+
+    static OccurrenceSpec load(const std::filesystem::path& path);
+    bool venn() const { return cast == "venn"; }
+    std::string upperId() const;
+    int payout(bool damaged) const { return payment * (damaged ? 100 - damageDiscount : 100) / 100; }
+};
+
+} // namespace venn

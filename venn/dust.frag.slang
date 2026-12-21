@@ -1,5 +1,7 @@
+#include "dust.hpp"
 #include "light.slang"
 #include "geometry.slang"
+
 [[vk::binding(2)]] Sampler2DShadow sunMap;
 [[vk::binding(4)]] Sampler2DShadow beamMap;
 [[vk::binding(8)]] Sampler2D<float4> depthMap;
@@ -32,5 +34,27 @@ float4 main(Geometry g) : SV_Target0 {
             light += float3(.38,.46,.54)*visibility*cone/(.8+c.w*c.w);
         }
     }
-    return float4(light * (g.weight * edge * edge * smoothstep(0.,.045,gap)),0.);
+    float soft = smoothstep(0.,.045,gap);
+    if (g.weight < 0.) {
+        // Puffs da fratura em alpha-blend (Pass::DustCloud): cor iluminada e
+        // alfa da Poeira.shader (tinta * fade * borda² * breakup).
+        float packed = -g.weight;
+        bool mineral = packed >= DUST_MINERAL_FLAG;
+        float fade = packed - (mineral ? DUST_MINERAL_FLAG : 0.);
+        float2 d = g.uv;
+        float breakup = .66 + .15*sin(d.x*10. + d.y*7.) + .12*sin(d.y*17. - d.x*9.);
+        float3 base = mineral ? float3(.47,.42,.36) : float3(.56,.43,.31);
+        float tintAlpha = mineral ? .30 : .24;
+        float alpha = tintAlpha * fade * edge * edge * breakup * soft;
+        return float4(light * base,alpha);
+    }
+    float weight = g.weight;
+    bool portable = false;
+    if (weight >= DUST_PORTABLE_FLAG) {
+        weight -= DUST_PORTABLE_FLAG;
+        portable = true;
+    }
+    float3 result = light * (weight * edge * edge * soft);
+    if (portable) result *= float3(1.,.92,.8);
+    return float4(result,0.);
 }

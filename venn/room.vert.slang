@@ -35,10 +35,16 @@ Surface main(Vertex v, uint instance : SV_VulkanInstanceID) {
     float3 bent = v.normal;
     s.world = deform(v.position,v.material.x,v.night.a,instance,bent);
     s.n = bent;
-    float offset = instance == 3 ? 64. + float(frame.debug.w) : instance == 2 ? 64. : 0.;
+    float offset = instance == 3 ? 128. + float(frame.debug.w) : instance == 2 ? 128. : 0.;
     s.tex = float3(v.uv, v.material.x + offset);
     s.diffuse = float3(v.material.yz,v.dusk.a);
     s.grainLayer = round(v.day.w * 255.);
+    s.auxLayer = round(v.bulb.a * 255.);
+    // Byte 58 só é flag BLEND nas instâncias Studio (instance 2).
+    s.blend = (instance == 2 && v.bulb.b > .5) ? 1. : 0.;
+    // Nas instâncias de atores (instance 3), bulb.r = rugosidade e bulb.g = limiar de recorte alpha.
+    s.cutout = instance == 3 ? v.bulb.g : 0.;
+    s.cutoutRoughness = instance == 3 ? v.bulb.r : 0.;
     float3 sunBounce, lampBounce;
     if (v.night.a > 0. || instance >= 2) {
         uint width, height, depth;

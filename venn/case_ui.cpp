@@ -1,4 +1,6 @@
 #include "case.hpp"
+#include "devices.hpp"
+#include "dialogue.hpp"
 #include <imgui.h>
 #include <algorithm>
 #include <cmath>
@@ -68,7 +70,101 @@ void recordedPosition(glm::vec3 origin, glm::vec3 reading) {
 } // namespace
 
 void Case::draw() {
+    electronics_.draw();
+    cameras_.draw();
+    CameraSurveillance::Export exported;
+    while (cameras_.takeExport(exported)) {
+        const Sample candidate{DeviceKind::Camera, exported.origin, exported.target,
+                               exported.elapsed, exported.actor};
+        const bool duplicate = std::ranges::any_of(album_, [&](const Sample& other) {
+            return candidate.elapsed == other.elapsed && candidate.origin == other.origin &&
+                   candidate.actor == other.actor;
+        });
+        const bool ok = !duplicate && album_.size() < maximumSamples;
+        if (ok) album_.push_back(candidate);
+        cameras_.exportResult(ok);
+    }
     const auto* viewport = ImGui::GetMainViewport();
+    if (interview_) {
+        const int resident = interviewResident_;
+        int section = interviewSection_;
+        bool closeRequested = false;
+        const ImVec2 work = viewport->WorkSize;
+        const float edge = std::clamp(work.x * .025f, 6.f, 24.f);
+        ImGui::SetNextWindowPos({viewport->WorkPos.x + edge, viewport->WorkPos.y + edge});
+        ImGui::SetNextWindowSize({std::max(1.f, std::min(work.x - 2.f * edge, 640.f)),
+                                  std::max(1.f, work.y - 2.f * edge)});
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, {.082f, .102f, .101f, .98f});
+        ImGui::PushStyleColor(ImGuiCol_Text, ink);
+        ImGui::PushStyleColor(ImGuiCol_Button, {.17f, .24f, .24f, 1.f});
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, {.25f, .34f, .33f, 1.f});
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, {.38f, .29f, .20f, 1.f});
+        ImGui::PushStyleColor(ImGuiCol_Header, {.32f, .25f, .17f, 1.f});
+        ImGui::PushStyleColor(ImGuiCol_HeaderHovered, {.25f, .34f, .33f, 1.f});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {15.f, 12.f});
+        constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
+                                           ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
+                                           ImGuiWindowFlags_NoNavInputs;
+        if (ImGui::Begin("Entrevista###venn_case_interview", nullptr, flags)) {
+            ImGui::TextColored(amber, "Entrevista   ·   %s", speakers[resident]);
+            ImGui::SameLine();
+            if (ImGui::Button("Encerrar [Esc / I]")) closeRequested = true;
+            heading("Depoimento");
+            if (interviewAnswer_.empty()) hint("Escolha uma pergunta abaixo.");
+            else ImGui::TextWrapped("%s", interviewAnswer_.c_str());
+            ImGui::Spacing();
+
+            const int sectionCount = interviewSectionCount(resident);
+            const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+            const auto& style = ImGui::GetStyle();
+            for (int i = 0; i < sectionCount; ++i) {
+                const char* name = interviewSectionName(i);
+                const float buttonWidth = ImGui::CalcTextSize(name).x + 2.f * style.FramePadding.x;
+                if (i > 0 && ImGui::GetItemRectMax().x + style.ItemSpacing.x + buttonWidth <= right)
+                    ImGui::SameLine();
+                const bool active = i == section;
+                if (active) ImGui::PushStyleColor(ImGuiCol_Button, {.37f, .28f, .19f, 1.f});
+                if (ImGui::Button(name)) {
+                    selectInterviewSection(i);
+                    section = interviewSection_;
+                }
+                if (active) ImGui::PopStyleColor();
+            }
+            hint("Esq./Dir.: trocar seção · Cima/Baixo + Enter ou 1–9: falar · Esc/I: encerrar");
+            ImGui::Separator();
+
+            ImGui::PushID(section);
+            if (ImGui::BeginChild("perguntas", {0.f, 0.f}, ImGuiChildFlags_None)) {
+                const int count = interviewTopicCount(resident, section);
+                if (count == 0) {
+                    if (section == int(Section::Evidence)) hint("Nenhum vestígio ou amostra para apresentar.");
+                    else if (section == int(Section::Photo)) hint("Nenhuma fotografia para mostrar.");
+                    else hint("Nenhuma pergunta disponível.");
+                } else {
+                    hint("Clique em uma pergunta ou use as teclas numéricas.");
+                    for (int i = 0; i < count; ++i) {
+                        const auto* topic = interviewTopicAt(resident, section, i);
+                        if (!topic || !topic->line) continue;
+                        char label[256];
+                        std::snprintf(label, sizeof label, "%d. %s", i + 1, topic->title ? topic->title : "");
+                        ImGui::PushID(i);
+                        if (ImGui::Selectable(label, interviewFocus_ == i)) {
+                            interviewFocus_ = i;
+                            sayLine(*topic->line, topic->title);
+                        }
+                        ImGui::PopID();
+                    }
+                }
+            }
+            ImGui::EndChild();
+            ImGui::PopID();
+        }
+        ImGui::End();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor(7);
+        if (closeRequested) closeInterview();
+        return;
+    }
     const auto time = clockAt(startSeconds + double(state.elapsed) * clockScale);
     const auto until = clockAt(watchTarget_);
     constexpr int rate[] = {1, 12, 60, 240};
@@ -94,7 +190,7 @@ void Case::draw() {
         else
             std::snprintf(status, sizeof status, "%02d:%02d   %s", time.hour, time.minute, toolNames[int(tool_)]);
         hudText(list, {top.x + gutter, top.y + gutter}, status, hudInk, textWidth);
-        if (help_) hudText(list, {top.x + gutter, top.y + gutter + line}, "Tab Caderno   F2 Instruções", hudInk, textWidth);
+        if (help_) hudText(list, {top.x + gutter, top.y + gutter + line}, "Tab Caderno   F2 Instruções   F3 Aparelhos", hudInk, textWidth);
 
         if (!inCab_ && !finished()) {
             const bool aimed = tool_ == Tool::Gun && braced_;
@@ -194,6 +290,7 @@ void Case::draw() {
                 if (help_) {
                     ImGui::TextWrapped("É possível investigar, preparar a casa ou observar sem seguir uma ordem. Use H para sair da cabine e I para bater à porta.");
                     ImGui::TextWrapped("%s", controls);
+                    ImGui::TextWrapped("%s", electronics_.controlsHelp());
                 }
                 break;
             case 1: {

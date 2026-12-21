@@ -5,7 +5,10 @@
 #include "replay.hpp"
 #include "profile.hpp"
 #include "incident.hpp"
+#include "occurrence_spec.hpp"
 #include "pilot.hpp"
+#include "weather.hpp"
+#include "dust.hpp"
 #include <filesystem>
 #ifdef VIGILIA_DEVELOPMENT
 #include "live.hpp"
@@ -32,12 +35,13 @@ constexpr const char* skies[] = {"Seco", "Chuva", "Tempestade"};
 constexpr float intensity[] = {0.f, .62f, 1.f};
 
 struct Options {
-    bool benchmark{}, validation{}, panel = true, flashlight{};
+    bool benchmark{}, validation{}, panel = true, flashlight{}, bloom{};
     int period = 0, sky = 1;
     int editorFd = -1, liveFd = -1, debug = 0;
     int caseFd = -1;
     const char* package = nullptr;
     const char* rescue = nullptr;
+    const char* occurrence = nullptr;
     std::string routeMode, routePath, room;
     const char* overlay = nullptr;
     const char* profile = nullptr;
@@ -53,12 +57,14 @@ Options parse(int argc, char** argv) {
         else if (arg == "--validation") opts.validation = true;
         else if (arg == "--no-hud") opts.panel = false;
         else if (arg == "--flashlight") opts.flashlight = true;
+        else if (arg == "--bloom") opts.bloom = true;
         else if (arg == "--profile" && i+1 < argc) {
             opts.profile = argv[++i];
             opts.benchmark = true;
         } else if (arg == "--camera" && i+1 < argc) opts.room = argv[++i];
         else if (arg == "--package" && i+1 < argc) opts.package = argv[++i];
         else if (arg == "--resgate" && i+1 < argc) opts.rescue = argv[++i];
+        else if (arg == "--ocorrencia" && i+1 < argc) opts.occurrence = argv[++i];
         else if (arg == "--overlay" && i+1 < argc) opts.overlay = argv[++i];
         else if ((arg == "--record" || arg == "--play" || arg == "--verify" || arg == "--scenario") && i+1 < argc) {
             if (!opts.routeMode.empty()) throw std::runtime_error("Use um percurso por execução");
@@ -101,7 +107,7 @@ Options parse(int argc, char** argv) {
         else if (arg == "--capture" && i + 1 < argc && std::string_view(argv[i+1]).ends_with(".png"))
             opts.capture = argv[++i];
         else throw std::runtime_error("Uso: ./engine/run [--validation] [--benchmark | --capture arquivo.png] "
-                                      "[--no-hud] [--flashlight] [--period day|dusk|night] "
+                                      "[--no-hud] [--flashlight] [--bloom] [--period day|dusk|night] "
                                       "[--weather dry|rain|storm] [--time segundos]");
     }
     if (int(opts.benchmark) + int(opts.capture != nullptr) + int(!opts.routeMode.empty()) +
@@ -110,6 +116,8 @@ Options parse(int argc, char** argv) {
     if ((opts.debug || !opts.room.empty() || opts.overlay) && !opts.capture)
         throw std::runtime_error("Câmera e inspeção gráfica requerem --capture");
     if (opts.rescue && opts.caseFd < 0) throw std::runtime_error("Use ./engine/run case --resgate DIRETÓRIO");
+    if ((opts.caseFd >= 0) != (opts.occurrence != nullptr))
+        throw std::runtime_error("--ocorrencia acompanha --case-fd; use ./engine/run case");
     if (opts.caseFd >= 0) {
         opts.period = 2;
         opts.panel = false;
@@ -123,17 +131,8 @@ Options parse(int argc, char** argv) {
     return opts;
 }
 
-// Um clarão isolado por célula de tempestade. A cauda azul dura mais que o ataque.
-float discharge(double seconds) {
-    constexpr double strikes[] = {3., 11.7, 24.1, 31.5};
-    double cycle = std::fmod(seconds, 43.);
-    for (double strike : strikes) {
-        float age = float(cycle - strike);
-        if (age >= 0 && age < 1.3f)
-            return glm::smoothstep(0.f,.085f,age) * std::exp(-5.8f * std::max(0.f,age - .085f));
-    }
-    return 0;
-}
+// O relâmpago e o trovão vêm do gerador de tempestade (weather.hpp), fiel ao
+// VennStorm da Unity; discharge() foi removido junto com o parâmetro strike.
 
 struct Camera {
     View view;
@@ -142,6 +141,8 @@ struct Camera {
     bool flashes = true;
     glm::vec3 origin{};
     float progress = 1;
+    Weather weather;
+    StormThunder thunder;
 
     Camera(const View& initial, const Options& opts)
         : view(initial), period(opts.period), sky(opts.sky), destination(period) {
@@ -150,11 +151,13 @@ struct Camera {
         view.rain = view.wetness = intensity[sky];
         view.time = std::max(0.,opts.time);
         view.flashlight = opts.flashlight;
+        view.bloom = opts.bloom;
         view.debug = opts.debug;
         view.overlay = opts.overlay;
     }
 
     void advance(double seconds) {
+        const double previousTime = view.time;
         view.time += seconds;
         if (destination != period) {
             destination = period;
@@ -170,22 +173,25 @@ struct Camera {
         }
         view.rain += std::clamp(intensity[sky] - view.rain,-dt*.46f,dt*.46f);
         view.wetness += std::clamp(view.rain - view.wetness,-dt*.075f,dt*.18f);
-        view.lightning = flashes && sky == 2 ? glm::smoothstep(.64f,1.f,view.rain) * discharge(view.time) : 0;
+        const auto storm = weather.evaluate(previousTime, view.time, view.rain);
+        const bool storming = flashes && sky == 2;
+        view.lightning = storming ? storm.lightning : 0;
+        thunder = storming ? storm.thunder : StormThunder{};
     }
 
-    void event(SDL_Window* window, const SDL_Event& event, bool& panel, bool focused) {
+    // No caso, relógio e clima pertencem à ocorrência: T e C são teclas do jogo.
+    void event(SDL_Window* window, const SDL_Event& event, bool& panel, bool focused, bool gui, bool inCase) {
         if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
             switch (event.key.scancode) {
             case SDL_SCANCODE_F1: panel = !panel; break;
             case SDL_SCANCODE_F: view.flashlight = !view.flashlight; break;
-            case SDL_SCANCODE_L: view.lamp = !view.lamp; break;
-            case SDL_SCANCODE_T: period = (period + 1) % 3; break;
-            case SDL_SCANCODE_C: sky = (sky + 1) % 3; break;
+            case SDL_SCANCODE_T: if (!inCase) period = (period + 1) % 3; break;
+            case SDL_SCANCODE_C: if (!inCase) sky = (sky + 1) % 3; break;
             default: break;
             }
         }
         if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_RIGHT &&
-            (!panel || !ImGui::GetIO().WantCaptureMouse)) looking = SDL_SetWindowRelativeMouseMode(window, true);
+            (!panel || !ImGui::GetIO().WantCaptureMouse) && !gui) looking = SDL_SetWindowRelativeMouseMode(window, true);
         if ((event.type == SDL_EVENT_MOUSE_BUTTON_UP && event.button.button == SDL_BUTTON_RIGHT) ||
             event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
             SDL_SetWindowRelativeMouseMode(window, false);
@@ -316,7 +322,7 @@ void panel(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor&
     ImGui::SetNextItemWidth(165);
     ImGui::Combo("Clima  [C]", &camera.sky, skies, IM_ARRAYSIZE(skies));
     if (camera.sky == 2) ImGui::Checkbox("Relâmpagos", &camera.flashes);
-    ImGui::Checkbox("Abajur  [L]", &view.lamp);
+    ImGui::Checkbox("Abajur", &view.lamp);
     ImGui::SameLine(195);
     ImGui::Checkbox("Lanterna  [F]", &view.flashlight);
     ImGui::BeginDisabled(!view.lamp);
@@ -337,6 +343,8 @@ void panel(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor&
     ImGui::Checkbox("Atmosfera", &view.atmosphere);
     ImGui::SameLine(195);
     ImGui::Checkbox("TAA", &view.temporal);
+    ImGui::SameLine(195);
+    ImGui::Checkbox("Bloom", &view.bloom);
     ImGui::Separator();
     ImGui::TextDisabled("WASD andar   Shift correr   Ctrl agachar");
     ImGui::TextDisabled("Mouse direito olhar   E usar   G mover");
@@ -453,8 +461,9 @@ void run(SDL_Window* window, const Options& opts) {
     auto start = [&]() -> const View& { return replay.active() ? replay.startingView() : renderer.initial; };
     Camera camera(start(), opts);
     if (actors) {
-        camera.view.eye = {1.25f,1.48f,-5.19f};
-        camera.view.forward = glm::normalize(glm::vec3(2.78f,-.48f,4.46f));
+        const auto spec = OccurrenceSpec::load(opts.occurrence);
+        camera.view.eye = spec.eye;
+        camera.view.forward = spec.forward;
     }
     if (!opts.room.empty()) {
         auto pose = cameraIn(renderer,opts.room);
@@ -475,6 +484,7 @@ void run(SDL_Window* window, const Options& opts) {
     std::optional<Incident> incident;
     if (actors) incident.emplace(opts.caseFd,renderer,*audio);
     Case* game = incident ? &incident->game : nullptr;
+    DustEffects dust;
     std::optional<Pilot> pilot;
     if (opts.rescue) pilot.emplace();
     Benchmark benchmark;
@@ -506,9 +516,28 @@ void run(SDL_Window* window, const Options& opts) {
 #endif
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
-            if (editor || show) ImGui_ImplSDL3_ProcessEvent(&event);
+            const bool gui = editor || show ||
+                (game && (game->pointerOpen() || game->monitorOpen() || game->photoMode()));
+            if (gui) ImGui_ImplSDL3_ProcessEvent(&event);
+            // A soltura chega sempre, mesmo com painel aberto: senão a ação segurada ficaria presa.
+            if (game && !pilot) {
+                if (event.type == SDL_EVENT_KEY_UP) game->release(event.key.scancode);
+                else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) game->release(SDL_SCANCODE_E);
+            }
             if ((editor || show) && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode != SDL_SCANCODE_F1 &&
-                ImGui::GetIO().WantCaptureKeyboard) continue;
+                ImGui::GetIO().WantCaptureKeyboard &&
+                !(game && (game->monitorOpen() || game->photoMode()) &&
+                    (event.key.scancode == SDL_SCANCODE_M || event.key.scancode == SDL_SCANCODE_C ||
+                    event.key.scancode == SDL_SCANCODE_SPACE || event.key.scancode == SDL_SCANCODE_LEFT ||
+                    event.key.scancode == SDL_SCANCODE_RIGHT || event.key.scancode == SDL_SCANCODE_UP ||
+                    event.key.scancode == SDL_SCANCODE_DOWN))) continue;
+            if (!editor && game && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE) {
+                if (game->pointerOpen()) {
+                    game->key(SDL_SCANCODE_ESCAPE);
+                    continue;
+                }
+                if (!pilot && game->escape()) continue;
+            }
             if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED ||
                 (!editor && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE)) {
                 if (opts.capture || opts.benchmark || pilot) throw std::runtime_error("Execução interrompida");
@@ -521,7 +550,7 @@ void run(SDL_Window* window, const Options& opts) {
             }
             if (editor && editor->mode != Editor::Playing) {
                 if (editor->mode == Editor::Editing && event.type != SDL_EVENT_KEY_DOWN)
-                    camera.event(window,event,show,false);
+                    camera.event(window,event,show,false,false,false);
                 continue;
             }
             if (!player || paused || profile || pilot || (replay.active() && !replay.live())) continue;
@@ -531,11 +560,11 @@ void run(SDL_Window* window, const Options& opts) {
                     game->key(event.key.scancode);
                     if (!game->paused() && event.key.scancode == SDL_SCANCODE_R) incident->clear(camera.view);
                 } else if (event.key.scancode == SDL_SCANCODE_R) controls.reset = true;
-                if (event.key.scancode == SDL_SCANCODE_E) controls.interact = true;
+                if (event.key.scancode == SDL_SCANCODE_E && !(game && game->pointerOpen()))
+                    controls.interact = true;
                 if (replay.active()) {
                     switch (event.key.scancode) {
                     case SDL_SCANCODE_F: controls.toggleFlashlight = true; break;
-                    case SDL_SCANCODE_L: controls.toggleLamp = true; break;
                     case SDL_SCANCODE_T: controls.nextPeriod = true; break;
                     case SDL_SCANCODE_C: controls.nextWeather = true; break;
                     default: break;
@@ -544,11 +573,12 @@ void run(SDL_Window* window, const Options& opts) {
                 }
             }
             if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) audio->reset();
-            camera.event(window,event,show,player->focused() || (game && game->paused()));
+            camera.event(window,event,show,player->focused() || (game && game->paused()),
+                          show || (game && (game->pointerOpen() || game->monitorOpen())), game != nullptr);
         }
         auto flags = SDL_GetWindowFlags(window);
         if (flags & SDL_WINDOW_MINIMIZED && opts.liveFd < 0) {
-            if (audio) audio->update(camera.view.eye,camera.view.forward,0,false,true);
+            if (audio) audio->update(camera.view.eye,camera.view.forward,0,true);
             SDL_WaitEventTimeout(nullptr, 100);
             previous = SDL_GetTicksNS();
             dtMs = 0;
@@ -563,11 +593,17 @@ void run(SDL_Window* window, const Options& opts) {
             controls.forward = camera.view.forward;
             controls = replay.input(controls,camera.view,*player);
         }
+        if (game && (game->pointerOpen() || game->monitorOpen()) && camera.looking) {
+            SDL_SetWindowRelativeMouseMode(window,false);
+            camera.looking = false;
+        }
+        if (game && game->pointerOpen()) controls.movement = {};
         if (controls.reset) {
             SDL_SetWindowRelativeMouseMode(window,false);
             camera = Camera(start(),opts);
             player.emplace(renderer.room(),camera.view);
             audio->reset();
+            dust.reset();
         }
         if (replay.active()) {
             camera.view.forward = controls.forward;
@@ -577,7 +613,6 @@ void run(SDL_Window* window, const Options& opts) {
             if (controls.nextWeather) camera.sky = (camera.sky+1)%3;
         }
         if (controls.interact && (!game || (!game->paused() && game->allowsInteraction(*player)))) player->interact();
-        const bool lit = camera.view.lightning > 0;
         const bool running = (!paused || single) && (!editor || editor->mode == Editor::Playing);
         const auto cameraStart = profile ? SDL_GetTicksNS() : 0;
         if (running && (!game || !game->paused())) camera.advance(dt);
@@ -586,13 +621,29 @@ void run(SDL_Window* window, const Options& opts) {
             if (!game || (!game->paused() && !game->seated()))
                 player->advance(camera.view,controls.movement,float(dt),*audio);
             if (incident) incident->advance(*player,camera.view,*audio,*actors,float(dt));
+            dust.advance(player->feet(), float(dt));
+            if (game) while (!game->wallImpacts.empty()) {
+                const auto& impact = game->wallImpacts.front();
+                dust.breach(impact.point, impact.normal, impact.mineral, impact.collapse, camera.view.time);
+                game->wallImpacts.erase(game->wallImpacts.begin());
+            }
             const auto soundStart = profile ? SDL_GetTicksNS() : 0;
             const auto& v = camera.view;
-            audio->update(v.eye,v.forward,v.rain,!lit && v.lightning > 0,muted || (game && game->paused()),&v);
+            const bool silent = muted || (game && game->paused());
+            // muted é só o foco da janela; a pausa do jogo entra por setPaused
+            // para manter a UI audível (caderno/menu).
+            audio->update(v.eye,v.forward,v.rain,muted,&v);
+            audio->setPaused(game && game->paused());
+            if (camera.thunder.due && !silent)
+                audio->thunder(std::max(0.f, float(camera.thunder.at - v.time)), camera.thunder.volume);
             if (profile && !benchmark.warmup) profile->simulation(cameraStart,physicsStart,soundStart,SDL_GetTicksNS());
             if (replay.active()) replay.frame(v,*player);
-        } else if (paused) audio->update(camera.view.eye,camera.view.forward,0,false,true);
+        } else if (paused) {
+            audio->update(camera.view.eye,camera.view.forward,0,muted);
+            audio->setPaused(game && game->paused());
+        }
         auto previousMode = editor ? editor->mode : Editor::Playing;
+        if (game) game->captureDevices(renderer,camera.view);
         bool overlay = interface(renderer,limit,camera,monitor,show,
                                  player && !opts.benchmark && (opts.panel || show || game) ? &*player : nullptr,editor,game);
         if (editor) {
@@ -604,6 +655,7 @@ void run(SDL_Window* window, const Options& opts) {
             if (editor->mode == Editor::Editing && player) {
                 player.reset();
                 audio.reset();
+                dust.reset();
                 camera = *workbench;
                 workbench.reset();
             } else if (editor->mode == Editor::Playing && !player) {
@@ -611,8 +663,10 @@ void run(SDL_Window* window, const Options& opts) {
                 camera = Camera(renderer.initial,opts);
                 player.emplace(renderer.room(),camera.view);
                 audio.emplace();
+                dust.reset();
             } else if (editor->mode == Editor::Paused) {
-                audio->update(camera.view.eye,camera.view.forward,0,false,true);
+                audio->update(camera.view.eye,camera.view.forward,0,muted);
+                audio->setPaused(game && game->paused());
             }
         }
         const char* capture = monitor.fps > 0 ? opts.capture : nullptr;
@@ -637,6 +691,7 @@ void run(SDL_Window* window, const Options& opts) {
             capture = live->capture();
         }
 #endif
+        dust.fill(camera.view,camera.view.time);
         if (!renderer.draw(*display, overlay, capture)) {
             if (!replay.active() && !single && !pilot) {
                 dtMs = 0;

@@ -6,6 +6,10 @@
 
 namespace venn {
 enum Resident { Mara, Daren, Lia, Nilo, Parasite, ActorCount };
+enum class Difficulty : uint8_t { Easy, Normal, Hard, Extreme };          // s.difficulty 0..3 do Unity
+enum class Cause : uint8_t { None, Creature, Shot, PlayerCollapse, Accident }; // P06Cause
+enum class Physical : uint8_t { Healthy, Injured, Critical, Stabilized, Dead }; // P06Physical
+struct Hit { glm::vec3 at{}; int victim = -1; Cause cause{}; bool piercing{}; }; // victim -1 = Bane
 struct Actor {
     glm::vec3 feet{};
     float yaw{}, speed{}, talk{}, blink{}, hurt{};
@@ -16,5 +20,13 @@ struct GameState {
     float elapsed{}, noise{}, feedback{};
     bool evacuated{}, expelled{}, rescued{}, critical{}, damaged{};
     int speaking = -1;
+    Difficulty difficulty = Difficulty::Normal;
+    std::array<Hit,8> hits{}; uint8_t hitCount{};
+    std::array<Physical,4> physical{};
+    std::array<int8_t,4> support{-1,-1,-1,-1};
+    int carried = -1;
+    bool baneAway{};
+    bool nodeExposed{}, creatureFled{};
+    float distrust{}, grief{};
 };
 }

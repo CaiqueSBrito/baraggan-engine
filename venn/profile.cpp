@@ -86,7 +86,7 @@ void Profile::complete(Renderer& renderer, bool flashlight, const std::vector<do
     auto r = renderer.resources();
     const size_t n = times.size();
     constexpr const char* names[] = {"sun", "streaming", "lamp", "beam", "probe", "materials", "glass",
-                                     "lighting", "dust", "meter", "resolve"};
+                                     "lighting", "dust", "meter", "bloom", "resolve"};
     static_assert(std::size(names) == EffectCount);
     json effects;
     for (int i = 0; i < EffectCount; ++i) effects[names[i]] = sums.effects[i]/n;

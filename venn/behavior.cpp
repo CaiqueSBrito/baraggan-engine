@@ -193,8 +193,14 @@ struct Behavior::State {
         float heard{}, startled{}, wait{};
         bool nextTask{}, resting{}, sofa{};
         float falling{};
+        // VennFamilyReactions.cs: alerta/urgência e luto/choque por morador.
+        float alert{}, urgency{}, shock{}, treatTimer{}, grief{}, distrust{};
+        vec3 protectionGoal{};
+        int protectionLevel{};
+        std::array<bool,4> knownDead{};
+        bool emptyGoal{};
     };
-    enum class Phase { Host, Leaving, ToPipe, DownPipe, Forage, Retreat, UpPipe, Returning, Free, Hidden };
+    enum class Phase { Host, Leaving, ToPipe, DownPipe, Forage, Retreat, UpPipe, Returning, Free, Hidden, Escape, Gone };
     const Room* room{};
     std::array<Route,ActorCount> routes;
     std::array<Memory,4> memory{};
@@ -215,6 +221,15 @@ struct Behavior::State {
     vec3 creatureCue{}, refuge{};
     bool restArmed{}, mealCompleted{}, noiseHigh{}, feedbackHigh{}, fleeing{}, externalClock{};
     Phase phase = Phase::Host;
+    // VennHunt.cs / VennP03Combat.cs (P03Damage, Threat/Lunge/Recoil, Escape).
+    bool alerted{}, grave{}, shotNotified{}, fleeThroughPipe{};
+    float bodyDamage{}, panic{}, counter{}, instinctTime{}, attackProgress{}, fleeRetry{};
+    float nodeLastY{}; int nodeStill{}; bool nodeAirborne{};
+    int attackTarget = -1, leftDamage{}, rightDamage{}, limp{};
+    vec3 attackOrigin{}, attackEnd{}, danger{}, attackPoint{};
+    enum class Instinct { Still, Threat, Lunge, Recoil };
+    Instinct instinct = Instinct::Still;
+    float savedAlert{}, savedUrgency{}, savedShock{};
 
     int column(ivec2 i) const { return i.x+i.y*dimensions.x; }
     ivec2 index(vec2 p) const { return ivec2(glm::floor((p-origin)/cell)); }
@@ -517,8 +532,15 @@ struct Behavior::State {
         bug.speed = std::abs(next-pipeProgress)/dt;
         pipeProgress = next;
         if (exit) {
-            bug.visible = true;
-            transition(down ? Phase::Forage : Phase::Returning);
+            if (!down && fleeThroughPipe) {
+                fleeThroughPipe = false;
+                bug.visible = false;
+                bug.speed = 0;
+                transition(Phase::Gone);
+            } else {
+                bug.visible = true;
+                transition(down ? Phase::Forage : Phase::Returning);
+            }
         }
     }
 
@@ -533,17 +555,29 @@ struct Behavior::State {
         return true;
     }
 
-    void reset(const GameState& game) {
+    void reset(GameState& game) {
         memory = {};
         for (auto& route : routes) route.clear();
         elapsed = observed = game.elapsed;
         huntAfter = phaseTime = alarm = creatureMemory = creatureFall = 0;
         restArmed = game.elapsed >= (24.f*60-startMinute)*60/clockRate;
         mealCompleted = noiseHigh = feedbackHigh = fleeing = externalClock = false;
-        const auto& bug = game.actors[Parasite];
+        alerted = grave = shotNotified = fleeThroughPipe = false;
+        bodyDamage = panic = counter = instinctTime = attackProgress = fleeRetry = 0;
+        attackTarget = -1; leftDamage = rightDamage = limp = 0;
+        instinct = Instinct::Still;
+        savedAlert = savedUrgency = savedShock = 0;
+        auto& bug = game.actors[Parasite];
         const auto& host = game.actors[Daren];
         creatureHurt = bug.hurt;
-        if (game.expelled) phase = Phase::Free;
+        nodeStill = 0; nodeLastY = bug.feet.y; nodeAirborne = false;
+        for (int i = Mara; i < Parasite; ++i) {
+            lastPhysical[i] = game.physical[i];
+            for (int j = Mara; j < Parasite; ++j)
+                memory[i].knownDead[j] = game.physical[j] == Physical::Dead || !game.actors[j].alive;
+        }
+        if (game.creatureFled) { phase = Phase::Gone; bug.visible = false; }
+        else if (game.expelled) phase = Phase::Free;
         else if (bug.visible) phase = Phase::Forage;
         else if (norm2(bug.feet-host.feet) < .025f) phase = Phase::Host;
         else {
@@ -553,6 +587,122 @@ struct Behavior::State {
         }
     }
 
+    static bool hardOrMore(const GameState& game) {
+        return game.difficulty == Difficulty::Hard || game.difficulty == Difficulty::Extreme;
+    }
+    static bool deadOrAway(const GameState& game, int id) {
+        return game.carried == id || game.physical[id] == Physical::Dead || !game.actors[id].alive;
+    }
+    static bool canWalk(const GameState& game, int id, float minute) {
+        const auto& a = game.actors[id];
+        if (!a.alive || a.hurt >= 1.f) return false;
+        if (game.carried == id || game.support[id] != -1 || game.physical[id] == Physical::Dead ||
+            game.physical[id] == Physical::Critical || game.physical[id] == Physical::Stabilized) return false;
+        return !(id == Daren && game.critical && !game.rescued);
+    }
+    void hit(GameState& game, vec3 at, int victim, Cause cause, bool piercing = false) {
+        if (game.hitCount >= game.hits.size()) return;
+        game.hits[game.hitCount++] = {at,victim,cause,piercing};
+    }
+    float jumpReach() const {
+        return 2.2f/(1.f+.19f*float(limp))/(1.f+.23f*float(leftDamage+rightDamage));
+    }
+    vec3 threatPoint(const GameState& game, const View& view, int target) const {
+        if (target == 4) return view.eye-vec3(0,.62f,0);
+        const auto& a = game.actors[target];
+        return a.feet+vec3(0,memory[target].resting ? .65f : .90f,0);
+    }
+    int closeThreat(GameState& game, const View& view) const {
+        if (!alerted || counter > 0 || grave || game.baneAway) return -1;
+        // Unity exige regra de ataque; no nativo a criatura só é ameaça quando livre.
+        if (phase != Phase::Forage && phase != Phase::Free) return -1;
+        const auto& bug = game.actors[Parasite];
+        const vec3 origin = bug.feet+vec3(0,.09f,0);
+        const float best = std::min(panic > 0 ? 1.45f : 2.2f,jumpReach());
+        int chosen = -1; float distance = best*best;
+        for (int id = Mara; id < Parasite; ++id) {
+            if (deadOrAway(game,id) || game.support[id] != -1) continue;
+            const vec3 p = threatPoint(game,view,id);
+            const float d = norm2(p-origin);
+            if (d >= distance || !lineOfSight(*room,view,origin,p)) continue;
+            distance = d; chosen = id;
+        }
+        if (!game.baneAway) {
+            const vec3 p = threatPoint(game,view,4);
+            const float d = norm2(p-origin);
+            if (d < distance && lineOfSight(*room,view,origin,p)) chosen = 4;
+        }
+        return chosen;
+    }
+    void startFlight(vec3 dangerPoint, float cooldown) {
+        alerted = true;
+        panic = 5.5f;
+        counter = cooldown;
+        danger = dangerPoint;
+        instinct = Instinct::Still;
+        attackTarget = -1; attackProgress = 0;
+        routes[Parasite].clear();
+    }
+    void emitAttack(GameState& game, int victim, vec3 contact, bool piercing) {
+        const auto& bug = game.actors[Parasite];
+        attackEnd = contact;
+        hit(game,contact,victim,Cause::Creature,piercing);
+        attackTarget = -1; instinct = Instinct::Recoil;
+        attackProgress = 0;
+        if (phase == Phase::Free) refuge = chooseRefuge(bug.feet,danger);
+    }
+    bool shootImpl(GameState& game, float body, int leftHits, int rightHits, bool nodule) {
+        auto& bug = game.actors[Parasite];
+        if (!bug.alive || phase == Phase::Gone || phase == Phase::Host) return false;
+        const int prevLeft = leftDamage, prevRight = rightDamage;
+        leftDamage = std::min(2,leftDamage+std::max(0,leftHits));
+        rightDamage = std::min(2,rightDamage+std::max(0,rightHits));
+        (void)prevLeft; (void)prevRight;
+        bodyDamage = std::clamp(bodyDamage+body,0.f,1.f);
+        limp = std::max(limp,int(std::floor(bodyDamage*5.f)));
+        grave = bodyDamage >= .56f;
+        if (nodule || bodyDamage >= 1.f) {
+            bug.alive = false; bug.speed = 0; bug.hurt = 0;
+            phase = Phase::Gone;
+            instinct = Instinct::Still; attackTarget = -1;
+            return true;
+        }
+        if (instinct == Instinct::Lunge) {
+            attackProgress = 0; instinct = Instinct::Recoil;
+            if (phase == Phase::Free) refuge = chooseRefuge(bug.feet,danger);
+        } else {
+            startFlight(viewDanger,grave ? 8.f : 1.15f);
+            if (phase == Phase::Free) refuge = chooseRefuge(bug.feet,viewDanger);
+        }
+        return false;
+    }
+    vec3 viewDanger{};
+    std::array<Physical,4> lastPhysical{};
+
+    bool reachable(vec3 from, vec3 goal, int id) {
+        if (norm2(from-goal) < .0064f) return true;
+        Route probe;
+        plan(probe,from,goal,id);
+        return !probe.points.empty();
+    }
+    vec3 safeGoal(const GameState& game, int id, bool crisis) {
+        const auto& a = agendas[id];
+        const std::array<vec3,4> choices = crisis
+            ? std::array<vec3,4>{sofa,a.rest,a.home,agendas[Daren].activity}
+            : std::array<vec3,4>{a.home,agendas[Daren].activity,a.rest,sofa};
+        for (const auto& p : choices)
+            if (reachable(game.actors[id].feet,p,id)) return p;
+        return a.home;
+    }
+    float injuredPace(const GameState& game, const View& view, int id, float minute) const {
+        for (int other = Mara; other < Parasite; ++other) {
+            if (other == id || !canWalk(game,other,minute) || memory[other].shock > 0) continue;
+            if (norm2(game.actors[other].feet-game.actors[id].feet) <= 1.05f*1.05f &&
+                lineOfSight(*room,view,game.actors[other].feet+vec3(0,.8f,0),
+                             game.actors[id].feet+vec3(0,.8f,0))) return .91f;
+        }
+        return .68f;
+    }
     void resident(GameState& game, const View& view, int id, float minute, float dt, bool freshNoise, bool freshFeedback) {
         auto& actor = game.actors[id];
         if (!actor.alive || !actor.visible) return;
@@ -560,8 +710,31 @@ struct Behavior::State {
         auto& m = memory[id];
         const auto& a = agendas[id];
         const auto& p = profiles[id];
+        // P06CanWalk: abrigo da F-1000, carregado, morto, crítico ou estabilizado não andam.
+        if (game.support[id] != -1 || game.carried == id || game.physical[id] == Physical::Dead ||
+            game.physical[id] == Physical::Critical || game.physical[id] == Physical::Stabilized)
+            return;
+        // Luto/descoberta de corpos: testemunhas próximas entram em choque e desconfiam.
+        for (int other = Mara; other < Parasite; ++other) {
+            if (other == id) continue;
+            const bool dead = game.physical[other] == Physical::Dead || !game.actors[other].alive;
+            if (!dead || m.knownDead[other]) continue;
+            m.knownDead[other] = true;
+            if (m.shock > 0 || m.grief > 0) continue;
+            const float d2 = norm2(actor.feet-game.actors[other].feet);
+            if (d2 > 7.f*7.f) continue;
+            if (d2 > .36f && !lineOfSight(*room,view,actor.feet+vec3(0,.9f,0),
+                                           game.actors[other].feet+vec3(0,.45f,0))) continue;
+            m.grief = 1.f; m.distrust = std::min(1.f,m.distrust+.6f);
+            m.shock = 1800.f; m.alert = 1.f; m.urgency = 1.f;
+            m.protectionLevel = 0;
+        }
         m.heard = std::max(0.f,m.heard-dt);
         m.startled = std::max(0.f,m.startled-dt);
+        m.alert = std::max(0.f,m.alert-dt*.085f);
+        m.urgency = std::max(0.f,m.urgency-dt*.11f);
+        m.shock = std::max(0.f,m.shock-dt*clockRate);
+        m.treatTimer = std::max(0.f,m.treatTimer-dt);
         const vec3 eyes = actor.feet+vec3(0,p.height-.12f,0);
         const auto& bug = game.actors[Parasite];
         const vec3 bugPoint = bug.feet+vec3(0,.05f,0);
@@ -574,6 +747,26 @@ struct Behavior::State {
         // Sem posição da caixa no estado compartilhado, esse ponto é o foco audível.
         const vec3 resonance = bug.visible ? bugPoint : game.actors[Daren].feet+vec3(0,.70f,0);
         const bool heardFeedback = freshFeedback && audible(*room,view,eyes,resonance,game.feedback) > p.hearing;
+        // VennFamilyReactions.cs: criatura a até 7 m com linha de visão gera alerta/urgência.
+        if (saw && bug.visible) {
+            const float d = std::sqrt(range);
+            if (d < 7.f && glm::dot(look,direction) > .1f*std::max(1.f,glm::length(direction))) {
+                m.alert = std::max(m.alert,.64f);
+                m.urgency = std::max(m.urgency,d < 2.5f ? .92f : .68f);
+            }
+        }
+        if ((heardFeedback || (freshNoise && game.noise >= .5f)) && audible(*room,view,eyes,
+                heardFeedback ? resonance : view.eye,heardFeedback ? game.feedback : game.noise) > p.hearing)
+            m.alert = std::max(m.alert,heardFeedback ? .55f : .40f);
+        // Tiros/ferimentos recentes de outro morador aumentam a desconfiança de quem vê.
+        for (int other = Mara; other < Parasite; ++other) {
+            if (other == id) continue;
+            const bool wounded = game.actors[other].hurt >= 1.f &&
+                lastPhysical[other] != Physical::Dead;
+            if (wounded && m.alert > 0 && norm2(actor.feet-game.actors[other].feet) < 7.f*7.f &&
+                lineOfSight(*room,view,eyes,game.actors[other].feet+vec3(0,.9f,0)))
+                m.distrust = std::min(1.f,m.distrust+.25f*dt);
+        }
         if (saw || heardFeedback || (freshNoise && audible(*room,view,eyes,view.eye,game.noise) > p.hearing)) {
             if (m.heard == 0) {
                 m.startled = id == Daren ? .65f : .32f;
@@ -599,6 +792,37 @@ struct Behavior::State {
         if (game.evacuated) {
             m.resting = false;
             move(actor,id,evacuation[id],dt,1.25f);
+            return;
+        }
+        // P06FamilyGoal: choque congela a rotina; não anda sozinho.
+        if (m.shock > 0) { m.resting = false; m.protectionLevel = 0; return; }
+        // VennFamilyDecision.cs: proteção urgente vence rotina/ordem; alerta ou crise.
+        if (m.urgency >= .18f) {
+            const int level = m.urgency >= .62f ? 2 : 1;
+            if (m.protectionLevel != level) {
+                m.protectionGoal = safeGoal(game,id,level == 2);
+                m.protectionLevel = level;
+            }
+            m.resting = false;
+            if (norm2(actor.feet-m.protectionGoal) > .04f*.04f)
+                move(actor,id,m.protectionGoal,dt,level == 2 ? 1.18f : 1.08f);
+            else turn(actor,actor.yaw,dt);
+            return;
+        } else m.protectionLevel = 0;
+        // P06FamilyGoal: ferido (needsRest) vai ao abrigo seguro e anda mais devagar.
+        const bool injuredRest = game.physical[id] == Physical::Injured;
+        if (injuredRest) {
+            const vec3 goal = safeGoal(game,id,true);
+            m.resting = false;
+            if (norm2(actor.feet-goal) > .04f*.04f)
+                move(actor,id,goal,dt,injuredPace(game,view,id,minute));
+            return;
+        }
+        // P06FamilyGoal: luto persistente procura companhia/abrigo seguro.
+        if (m.grief > 0) {
+            const vec3 goal = safeGoal(game,id,true);
+            m.resting = false;
+            if (norm2(actor.feet-goal) > .04f*.04f) move(actor,id,goal,dt,.82f);
             return;
         }
         if (m.heard > 0) {
@@ -719,6 +943,19 @@ struct Behavior::State {
         const auto& host = game.actors[Daren];
         if (!bug.alive) return;
         bug.speed = 0;
+        viewDanger = view.eye;
+        if (phase == Phase::Gone) {
+            bug.visible = false;
+            if (bug.alive && game.creatureFled) return;
+            game.creatureFled = true;
+            return;
+        }
+        if (phase != Phase::Gone && game.creatureFled) {
+            phase = Phase::Gone;
+            bug.visible = false;
+            bug.speed = 0;
+            return;
+        }
         if (phase != Phase::Free && !host.alive) { bug.visible = false; return; }
         if (bug.hurt >= 1.f) return;
         const bool insidePipe = phase == Phase::DownPipe || phase == Phase::UpPipe;
@@ -740,19 +977,145 @@ struct Behavior::State {
             glm::dot(view.forward,beam) > .87f*glm::length(beam) && lineOfSight(*room,view,view.eye,ears);
         const bool injured = bug.hurt > creatureHurt;
         creatureHurt = bug.hurt;
-        if ((alarm > 0 && !wasAlarmed) || injured || (lit && !fleeing)) {
+        // Golpe direto do Case (V = .29 de dano corporal em VennPlayer.Strike) sem chamar shoot.
+        const bool shellHurt = bug.hurt >= .8f && bug.hurt <= .95f;
+        if (bug.hurt < .5f) shotNotified = false;
+        if (shellHurt && !shotNotified) {
+            shotNotified = true;
+            shootImpl(game,.29f,0,0,false);
+        }
+        if ((alarm > 0 && !wasAlarmed) || (lit && !fleeing)) {
             fleeing = true;
             creatureMemory = 4.f;
+            startFlight(view.eye,8.f);
+            if (phase == Phase::Free) refuge = chooseRefuge(bug.feet,view.eye);
+        } else if (injured) {
+            fleeing = true;
+            creatureMemory = 4.f;
+            if (!shotNotified) startFlight(view.eye,grave ? 8.f : 1.15f);
             if (phase == Phase::Free) refuge = chooseRefuge(bug.feet,view.eye);
         } else if (freshNoise && !fleeing && audible(*room,view,ears,view.eye,game.noise) > .16f) {
             creatureCue = {view.eye.x,bug.feet.y,view.eye.z};
             creatureMemory = 3.5f;
         }
         if (creatureMemory == 0 && alarm == 0) fleeing = false;
-        const bool frightened = alarm > 0 || lit || fleeing;
+        bool frightened = alarm > 0 || lit || fleeing;
         const bool upstairs = host.feet.y > 2.75f;
         const bool lower = bug.feet.y < .4f;
         const auto& profile = profiles[Parasite];
+        // Caça (VennHunt.cs): cooldown, fuga, bote em três estados (Threat/Lunge/Recoil).
+        counter = std::max(0.f,counter-dt);
+        panic = std::max(0.f,panic-dt);
+        fleeRetry = std::max(0.f,fleeRetry-dt);
+        if (phase == Phase::Forage || phase == Phase::Free) {
+            if (instinct == Instinct::Still && attackTarget < 0) {
+                const int target = closeThreat(game,view);
+                if (target >= 0) {
+                    attackTarget = target;
+                    attackOrigin = bug.feet;
+                    attackPoint = threatPoint(game,view,target);
+                    attackEnd = attackPoint;
+                    instinct = Instinct::Threat;
+                    instinctTime = .29f;
+                }
+            }
+            if (instinct == Instinct::Threat && attackTarget >= 0) {
+                const vec3 point = threatPoint(game,view,attackTarget);
+                const vec3 delta = point-(attackOrigin+vec3(0,.09f,0));
+                const float reach = jumpReach();
+                if (norm2(delta) > reach*reach ||
+                    !lineOfSight(*room,view,attackOrigin+vec3(0,.09f,0),point)) {
+                    startFlight(point,8.f);
+                    attackTarget = -1;
+                    attackProgress = 0;
+                    instinct = Instinct::Still;
+                    fleeing = true;
+                    creatureMemory = 4.f;
+                    frightened = true;
+                } else {
+                face(bug,point,dt);
+                instinctTime -= dt;
+                if (instinctTime <= 0) {
+                    attackEnd = point;
+                    attackOrigin = bug.feet;
+                    attackProgress = 0;
+                    instinct = Instinct::Lunge;
+                }
+                return;
+                }
+            }
+            if (instinct == Instinct::Lunge) {
+                const vec3 from = bug.feet;
+                attackProgress = std::min(1.f,attackProgress+dt/.32f);
+                const float t = attackProgress;
+                bug.feet = glm::mix(attackOrigin,attackEnd,t)+vec3(0,.85f*t*(1.f-t),0);
+                bug.speed = glm::length(bug.feet-from)/dt;
+                const vec3 dir = attackEnd-attackOrigin;
+                const float dirLength = glm::length(dir);
+                const vec3 normal = dirLength > 1e-4f ? dir/dirLength : vec3(0,0,1);
+                int victim = -1; float bestT = 2.f; vec3 contact{};
+                auto test = [&](vec3 p, int id) {
+                    const vec3 segment = bug.feet-from;
+                    const float len2 = norm2(segment);
+                    const float s = len2 > 1e-8f ? std::clamp(glm::dot(p-from,segment)/len2,0.f,1.f) : 1.f;
+                    const vec3 at = from+segment*s;
+                    const float radius = id == 4 ? .37f : .34f;
+                    if (norm2(at-p) <= radius*radius && s < bestT) {
+                        bestT = s; victim = id; contact = at+(p-at)*.5f;
+                    }
+                };
+                for (int id = Mara; id < Parasite; ++id) {
+                    if (deadOrAway(game,id) || game.support[id] != -1) continue;
+                    test(threatPoint(game,view,id),id);
+                }
+                if (!game.baneAway) test(threatPoint(game,view,4),4);
+                if (victim >= 0) {
+                    const bool piercing = glm::dot(normal,glm::normalize(attackEnd-attackOrigin+vec3(1e-4f))) > .78f;
+                    emitAttack(game,victim,contact,piercing);
+                    return;
+                }
+                if (attackProgress >= 1.f) {
+                    // Fim da investida sem contato: StartFlight(danger,0,8) e recuo.
+                    startFlight(attackEnd,8.f);
+                    attackTarget = -1;
+                    instinct = Instinct::Still;
+                    attackProgress = 0;
+                    fleeing = true;
+                    creatureMemory = 4.f;
+                    frightened = true;
+                }
+                return;
+            }
+            if (instinct == Instinct::Recoil) {
+                attackProgress = std::min(1.f,attackProgress+dt/.45f);
+                if (attackProgress >= 1.f) {
+                    startFlight(attackEnd,8.f);
+                    if (phase == Phase::Free) refuge = chooseRefuge(bug.feet,attackEnd);
+                    instinct = Instinct::Still;
+                    attackTarget = -1;
+                    attackProgress = 0;
+                }
+                return;
+            }
+            // VennHunt.cs 646: fuga por escolha de saída, Difícil+, noite, alertada.
+            const bool night = minute >= 21.f*60 || minute < 6.f*60;
+            if (fleeing && hardOrMore(game) && night && alerted && !grave && fleeRetry <= 0) {
+                // ChooseExit: cano sob a cama (saída usada pela criatura no caso).
+                creatureMemory = std::max(creatureMemory,1.f);
+                const vec3 exit = pipeBottom;
+                if (norm2(xz(bug.feet-exit)) < .04f && std::abs(bug.feet.y-exit.y) < .25f &&
+                    mouthOpen(pipeBottom) && mouthOpen(pipeTop)) {
+                    bug.visible = true;
+                    bug.feet = pipeBottom;
+                    fleeThroughPipe = true;
+                    enterPipe(bug,false);
+                    return;
+                }
+                move(bug,Parasite,exit,dt,1.45f);
+                face(bug,exit,dt);
+                return;
+            }
+        }
         switch (phase) {
         case Phase::Host:
             bug.feet = host.feet;
@@ -865,9 +1228,14 @@ void Behavior::advance(GameState& game, const View& view, float dt) {
     const bool justExpelled = game.expelled && s.phase != State::Phase::Free;
     if (justExpelled) {
         // O caso aplica o impulso e pode conter a criatura neste mesmo quadro.
+        // VennP03Trap.cs: StartFlight(s.bug,0,8) ao ser expulsa.
         s.transition(State::Phase::Free);
-        s.fleeing = false;
-        s.alarm = s.creatureMemory = 0;
+        s.fleeing = true;
+        s.alarm = 0;
+        s.creatureMemory = 4.f;
+        s.alerted = true;
+        s.counter = 8.f;
+        s.panic = 5.5f;
     }
     float seconds = 0;
     if (game.elapsed > s.observed) {
@@ -887,9 +1255,37 @@ void Behavior::advance(GameState& game, const View& view, float dt) {
     for (int i = 0; i < substeps; ++i) {
         s.elapsed = std::min(deadline,start+interval*(i+1));
         const float minute = std::fmod(startMinute+s.elapsed*clockRate/60,24.f*60);
-        for (int id = Mara; id < Parasite; ++id)
+        for (int id = Mara; id < Parasite; ++id) {
             s.resident(game,view,id,minute,interval,freshNoise && i == 0,freshFeedback && i == 0);
+            s.lastPhysical[id] = game.physical[id];
+        }
         if (!justExpelled) s.parasite(game,view,minute,interval,freshNoise && i == 0);
     }
+    const auto& bug = game.actors[Parasite];
+    // Unity: exposed = p03Impact > 0 (janela após a queda), nunca em voo.
+    if (std::abs(bug.feet.y-s.nodeLastY) > .002f) s.nodeStill = 0;
+    else if (s.nodeStill < 3) ++s.nodeStill;
+    s.nodeAirborne = game.expelled && s.nodeStill < 2;
+    s.nodeLastY = bug.feet.y;
+    game.nodeExposed = s.phase != State::Phase::Gone && bug.alive && bug.visible &&
+        game.expelled && bug.hurt >= .99f && !s.nodeAirborne;
+    float distrust = 0, grief = 0;
+    for (const auto& m : s.memory) {
+        distrust = std::max(distrust,m.distrust);
+        grief = std::max(grief,m.grief);
+    }
+    game.distrust = std::max(game.distrust,distrust);
+    game.grief = std::max(game.grief,grief);
+}
+
+bool Behavior::shoot(GameState& game, float bodyDamage, int leftWingHits, int rightWingHits, bool nodule) {
+    auto& s = *state;
+    const bool killed = s.shootImpl(game,bodyDamage,leftWingHits,rightWingHits,nodule);
+    s.shotNotified = true;
+    auto& bug = game.actors[Parasite];
+    if (!killed && bug.alive) bug.hurt = std::max(bug.hurt,.88f);
+    game.nodeExposed = !killed && s.phase != State::Phase::Gone && bug.alive && bug.visible &&
+        game.expelled && bug.hurt >= .99f && !s.nodeAirborne;
+    return killed;
 }
 } // namespace venn

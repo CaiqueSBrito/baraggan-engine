@@ -4,6 +4,7 @@
 [[vk::binding(9)]] Sampler2D<float4> lighting;
 [[vk::binding(10)]] Sampler2D<float4> history;
 [[vk::binding(16)]] StructuredBuffer<float> exposure;
+[[vk::binding(23)]] Sampler2D<float4> bloom;
 
 struct Output {
     float4 displayColor : SV_Target0;
@@ -77,6 +78,8 @@ Output main(float4 position : SV_Position) {
     // Histórico linear antes de exposição e composição do diagnóstico.
     result.nextHistory = float4(x,glass ? -linearDepth(z) : linearDepth(z));
     x *= frame.eyeExposure.w * (frame.meter.y > 0. ? exp2(exposure[0]) : 1.);
+    // Difusão das altas luzes (frame.bloom.x intensidade; frame.bloom.y desliga/liga o efeito).
+    if (frame.bloom.x > 0. && frame.bloom.y > 0.) x += bloom.Sample(uv).rgb * frame.bloom.x;
     if (frame.effects.w > 0.) {
         float2 q = uv - .5;
         x *= 1. - .38 * dot(q,q);

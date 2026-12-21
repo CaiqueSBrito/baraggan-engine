@@ -18,9 +18,18 @@ struct Studio {
         Bounds bounds;
         Body place(glm::vec3 position, float yaw, float scale, const Model& mesh);
     };
+    struct Device {
+        std::string id;
+        std::string kind; // "tv", "amplificador", "gravador"
+        glm::vec3 position{};
+        float yaw = 0.f;
+        glm::vec4 rotation{0.f, 0.f, 0.f, 1.f}; // [x, y, z, w]
+        glm::vec3 scale{1.f};
+    };
     static constexpr size_t tileBytes = 256*256*4;
     std::vector<Model> models;
     std::vector<Instance> instances;
+    std::vector<Device> devices;
     std::vector<std::byte> payload;
     size_t offset{}, vertexBytes{}, meshBytes{}, baseBodies{};
     uint32_t materials{};
