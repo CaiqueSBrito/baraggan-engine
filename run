@@ -9,6 +9,9 @@ if [[ -d $sdk/usr ]]; then
     export LD_LIBRARY_PATH="$sdk/usr/lib/$(g++ -dumpmachine)${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     export VK_ADD_LAYER_PATH="$sdk/usr/share/vulkan/explicit_layer.d${VK_ADD_LAYER_PATH:+:$VK_ADD_LAYER_PATH}"
 fi
+if [[ -d $sdk/slang/bin ]]; then
+    export PATH="$sdk/slang/bin:$PATH"
+fi
 if [[ ${1:-} == blueprint ]]; then
     shift
     exec python3 "$project/scene/blueprint.py" "$@"

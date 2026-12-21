@@ -60,12 +60,16 @@ def write_json(path, data):
             temporary.unlink(missing_ok=True)
 
 
+def _shader_source(stage):
+    return ENGINE / 'venn' / (re.sub(r'^probe\.', 'room.', stage) + '.slang')
+
+
 def _manifest():
     # O scanner cobre caminhos literais do manifesto local, não interpreta CMake.
     source = MANIFEST.read_text(encoding='utf-8')
     text = re.sub(r'(?m)^\s*#.*$', '', source)
     text = text.replace('${scene}/', 'scene/').replace('${CMAKE_CURRENT_SOURCE_DIR}/', '')
-    names = re.findall(r'(?:\.\./game|scene|venn)/[\w./*-]+\.(?:cpp|hpp|py|json|glsl|vert|frag|comp|glb)\b', text)
+    names = re.findall(r'(?:\.\./game|scene|venn)/[\w./*-]+\.(?:cpp|hpp|py|json|slang|glb)\b', text)
     files, globs = set(), []
     for name in names:
         if '*' in name:
@@ -74,7 +78,7 @@ def _manifest():
             files.add((ENGINE / name).resolve())
     shader_loop = re.search(r'foreach\s*\(shader\s+IN\s+ITEMS\s+(.*?)\)', text, re.S)
     shaders = shader_loop[1].split() if shader_loop else []
-    files.update(ENGINE / 'venn' / re.sub(r'^probe\.', 'room.', shader) for shader in shaders)
+    files.update(_shader_source(shader) for shader in shaders)
     if not shaders or not files:
         raise ValueError('Manifesto sem fontes ou sem a lista de shaders do runtime')
     return source, files, sorted(set(globs)), sorted(shaders)
@@ -188,9 +192,10 @@ def _version(manifest):
 
 
 def _dependencies(source):
-    kinds = {'find_package': 'pacote CMake', 'find_path': 'cabeçalho', 'find_library': 'biblioteca'}
+    kinds = {'find_package': 'pacote CMake', 'find_path': 'cabeçalho', 'find_library': 'biblioteca',
+             'find_program': 'executável'}
     entries = []
-    for cmd, specification in re.findall(r'^\s*(find_package|find_path|find_library)\(([^\n)]+)\)', source, re.M):
+    for cmd, specification in re.findall(r'^\s*(find_package|find_path|find_library|find_program)\(([^\n)]+)\)', source, re.M):
         name, _, requirement = specification.partition(' ')
         entries.append(dict(name=name, kind=kinds[cmd], requirement=requirement))
     fetch_names = {'imgui': 'Dear ImGui', 'json': 'nlohmann/json'}
@@ -214,12 +219,12 @@ def _inspect_engine(args):
 
 def _module(args):
     _, _, _, shaders = _manifest()
-    shader_sources = [ENGINE / 'venn' / re.sub(r'^probe\.', 'room.', name) for name in shaders]
+    shader_sources = [_shader_source(name) for name in shaders]
     graph = _local_files([ENGINE / 'venn/renderer.cpp', *shader_sources])
     graph['files'] = [p for p in graph['files'] if _filter(args.filter, p)]
     graph['edges'] = {p: ds for p, ds in graph['edges'].items() if _filter(args.filter, [p, ds])}
     return dict(module='renderer', graph=graph, interfaces=['venn::Renderer', 'venn::View', 'venn::Metrics', 'venn::Scene::load'],
-                build_dependencies=['SDL3 3.4', 'Vulkan 1.3', 'GLM', 'VMA', 'Dear ImGui', 'glslangValidator'],
+                build_dependencies=['SDL3 3.4', 'Vulkan 1.3', 'GLM', 'VMA', 'Dear ImGui', 'slangc'],
                 runtime_inputs=['casa.vig (VIG8)', *[s + '.spv' for s in shaders]],
                 commands=[_command('render', 'debug', 'normals', '--output', STATE / 'normals.png'),
                           _command('--capture', STATE / 'casa.png', '--time', '3', '--no-hud'),
@@ -304,13 +309,13 @@ def _destruction(args):
 
 
 def _lighting(args):
-    roots = [SCENE / 'bake.py', SCENE / 'daylight.cpp', ENGINE / 'venn/lighting.frag', ENGINE / 'venn/renderer.cpp']
+    roots = [SCENE / 'bake.py', SCENE / 'daylight.cpp', _shader_source('lighting.frag'), ENGINE / 'venn/renderer.cpp']
     graph = _local_files(roots)
     graph['files'] = [p for p in graph['files'] if _filter(args.filter, p)]
     graph['edges'] = {p: ds for p, ds in graph['edges'].items() if _filter(args.filter, [p, ds])}
     return dict(dependency='lighting', graph=graph, inputs=['engine/scene/scene.json', 'engine/scene/plan.json',
                         'GLBs referenciados pela planta e pelo lote', 'Embree 4', 'OpenMP', 'libdaylight.so', 'casa.vig', 'SPIR-V'],
-                interfaces=['bake.prepare_light', 'Scene::load', 'Uniforms/light.glsl', 'venn::View', 'venn::Renderer::draw'],
+                interfaces=['bake.prepare_light', 'Scene::load', 'Uniforms/Frame (light.slang)', 'venn::View', 'venn::Renderer::draw'],
                 flow=['A planta resolve luzes e montagem do abajur; bake.py usa daylight.cpp/Embree/OpenMP e grava a irradiância no VIG8.',
                       'O runtime combina irradiância preparada, materiais, sombras, reflexos e luz direta em Vulkan.'],
                 constraints=['A prévia reaproveita a iluminação indireta do bake; o build não incorpora overrides do bairro.'],
@@ -380,6 +385,8 @@ def _sdk_env():
         prepend('CMAKE_PREFIX_PATH', sdk / 'usr')
         prepend('LD_LIBRARY_PATH', sdk / 'usr/lib' / multiarch)
         prepend('VK_ADD_LAYER_PATH', sdk / 'usr/share/vulkan/explicit_layer.d')
+    if (sdk / 'slang/bin').is_dir():
+        prepend('PATH', sdk / 'slang/bin')
     return sdk, configured is not None, env, multiarch
 
 
@@ -480,7 +487,7 @@ def _doctor(args):
         'ninja': _tool(env, cache.get('CMAKE_MAKE_PROGRAM') or 'ninja', ['--version']),
         'c++': _tool(env, compiler, ['--version']),
         'python3': _tool(env, python, ['--version'], minimum=(3, 10)),
-        'glslangValidator': _tool(env, cache.get('Vulkan_GLSLANG_VALIDATOR_EXECUTABLE') or 'glslangValidator', ['--version']),
+        'slangc': _tool(env, cache.get('SLANGC_EXECUTABLE') or 'slangc', ['-version']),
     }
     probe_python = sys.executable
     info = shutil.which('vulkaninfo', path=env.get('PATH'))
@@ -762,7 +769,7 @@ def _validate(args):
         declared_models.update(p for p in files if p.suffix == '.glb')
         declared_models.update(p.resolve() for pattern in patterns for p in ROOT.glob(pattern) if p.is_file())
         authored = {p for p in SCENE.glob('*.py')}
-        graph = _local_files(authored | {p for p in files if p.suffix in ('.cpp', '.glsl', '.vert', '.frag', '.comp')})
+        graph = _local_files(authored | {p for p in files if p.suffix in ('.cpp', '.slang')})
         return dict(version=_version(source), files=len(files), included_or_imported=len(graph['files']), globs=patterns, shaders=len(shaders))
 
     manifest = check('manifesto local, imports e includes', MANIFEST, source_manifest, 'Confira os caminhos CMake, includes e imports locais.')

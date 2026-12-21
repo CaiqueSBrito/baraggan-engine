@@ -1,0 +1,88 @@
+struct Frame {
+    float4x4 viewProjection;
+    float4x4 inverseVP;
+    float4x4 previousVP;
+    float4x4 sunVP;
+    float4x4 flashVP;
+    float4 eyeExposure;
+    float4 lamp;
+    float4 sun;
+    float4 beam;
+    float4 effects;     // Indireta, oclusão, reflexos, atmosfera.
+    float4 screen;      // Largura, altura, fase, histórico (0: inválido, 1: móvel, 2: imóvel).
+    float4 projection;  // Coeficientes A, B de z = A + B/distância (câmera e cubo).
+    float4 air;         // Tempo em segundos, escala da projeção em X e Y, rajada.
+    float4 meter;       // Δt, exposição automática, reinício, fase temporal ativa.
+    float4 probeCenter;
+    float4 daylight;    // Pesos de dia, entardecer, noite; pulso do relâmpago.
+    float4 weather;     // Chuva, umidade acumulada, tempo em movimento, variação do pulso.
+    float4 motion[32];  // Rotação e deslocamento XZ de portas, mesa e poltrona.
+    float4 sunScale;    // XY: UV por metro; Z: profundidade ortográfica em metros.
+    float4 probeExtent;
+    float4 gridOrigin;
+    int4 pages[16];  // >= 0: camada residente; < 0: -(miniatura + 1).
+    int4 debug;      // X: modo diagnóstico; Z: circuito das luzes pré-calculadas.
+    float4 lights[32];  // debug.y fontes ativas, XYZ em metros e potência em W.
+};
+[[vk::binding(15)]] ConstantBuffer<Frame> frame;
+
+#include "../scene/daylight.slang"
+
+// O clarão é uma fonte exterior: entra pelas mesmas aberturas que o céu
+// e a luz direcional. O abajur e a lanterna não mudam com o clima.
+float3 skyLight() {
+    float3 sky = frame.daylight.x * skyColor(0) + frame.daylight.y * skyColor(1) + frame.daylight.z * skyColor(2);
+    return sky * lerp(float3(1.),float3(.46,.56,.68),frame.weather.x)
+         + frame.daylight.w * float3(2.15,3.25,5.1);
+}
+float3 directLight() {
+    float3 sun = frame.daylight.x * sunColor(0) + frame.daylight.y * sunColor(1) + frame.daylight.z * sunColor(2);
+    return sun * (1. - .91 * frame.weather.x) + frame.daylight.w * float3(6.8,9.4,13.);
+}
+
+float luminance(float3 c) {
+    return dot(c,float3(.2126,.7152,.0722));
+}
+
+// Consulta do próprio sampler; laranja distingue a miniatura em streaming.
+float3 mipColor(float lod, bool thumbnail) {
+    float3 tint = thumbnail ? float3(1.,.46,.13) : float3(.20,.72,1.);
+    return tint * (.25 + .75 * clamp(lod / (thumbnail ? 8. : 10.),0.,1.));
+}
+
+// Normal octaédrica em RG; B fica disponível para a contribuição da lanterna.
+float2 signs(float2 v) {
+    return select(v >= 0., float2(1.), float2(-1.));
+}
+float2 encodeNormal(float3 n) {
+    n /= dot(abs(n),float3(1.));
+    return .5 + .5 * (n.z < 0. ? (1. - abs(n.yx))*signs(n.xy) : n.xy);
+}
+float3 decodeNormal(float2 rg) {
+    float2 f = rg * 2. - 1.;
+    float3 n = float3(f,1. - abs(f.x) - abs(f.y));
+    n.xy -= signs(f) * max(-n.z,0.);
+    return normalize(n);
+}
+
+float3 sunCoord(float3 p) {
+    return (mul(frame.sunVP, float4(p,1.))).xyz * float3(.5,.5,1.) + float3(.5,.5,0);
+}
+
+float linearDepth(float z) {
+    return frame.projection.y / (z - frame.projection.x);
+}
+
+float3 positionAt(float2 uv, float z) {
+    float4 p = mul(frame.inverseVP, float4(uv * 2. - 1., z, 1.));
+    return p.xyz / p.w;
+}
+
+// Mesmo passo angular para sombras e iluminação em espaço de tela.
+float2 rotateDisk(float2 axis) {
+    return mul(float2x2(-.737369, -.67549, .67549, -.737369), axis);
+}
+
+float3 toSrgb(float3 linear) {
+    return select(linear > .0031308, 1.055 * pow(linear, 1./2.4) - .055, 12.92 * linear);
+}

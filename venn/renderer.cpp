@@ -11,7 +11,7 @@
 namespace venn {
 namespace {
 using glm::vec3;
-#include "../scene/daylight.glsl"
+#include "../scene/daylight.slang"
 constexpr vk::ImageSubresourceRange colorRange{Aspect::eColor, 0, 1, 0, 1};
 constexpr auto render = Stage::eColorAttachmentOutput;
 constexpr auto write = Access::eColorAttachmentWrite;

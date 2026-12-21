@@ -19,9 +19,11 @@ SECTIONS = {
     'physics': ('physics',),
     'shaders': ('shader_stages', 'effects_ms', 'loading_ms'),
 }
-STAGES = dict(sun='shadow.vert', lamp='shadow.vert', beam='shadow.vert', probe='probe.vert + probe.frag',
-              materials='room.vert + room.frag', glass='glass.vert + glass.frag', lighting='screen.vert + lighting.frag',
-              dust='dust.vert + dust.frag', meter='meter.comp', resolve='screen.vert + resolve.frag')
+STAGES = dict(sun='shadow.vert.slang', lamp='shadow.vert.slang', beam='shadow.vert.slang',
+              probe='room.vert.slang + room.frag.slang (PROBE)', materials='room.vert.slang + room.frag.slang',
+              glass='glass.vert.slang + glass.frag.slang', lighting='screen.vert.slang + lighting.frag.slang',
+              dust='dust.vert.slang + dust.frag.slang', meter='meter.comp.slang',
+              resolve='screen.vert.slang + resolve.frag.slang')
 THRESHOLDS = dict(fps=160, low=90, gpu_ms=6.25, vram_mib=1.5e9 / 2**20, rss_mib=1e9 / 2**20)
 IDENTITY = ('adapter', 'width', 'height', 'route', 'present_mode')
 

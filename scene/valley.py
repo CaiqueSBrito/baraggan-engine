@@ -4,7 +4,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 
-_EYE = 1.54  # Altura da âncora panorâmica em venn/room.frag.
+_EYE = 1.54  # Altura da âncora panorâmica em venn/lighting.frag.slang.
 _VERTICAL = math.radians(105)
 _STRIP = 48
 _AA = 3

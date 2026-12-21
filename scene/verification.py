@@ -177,13 +177,13 @@ def _groups(path):
         return ('cli_tests',)
     if not source.is_relative_to('engine/scene') and not source.is_relative_to('engine/venn'):
         return ('unclassified',)
-    if path == 'engine/scene/daylight.glsl':
+    if path == 'engine/scene/daylight.slang':
         return ('compilation', 'shaders', 'scene_resources')
     if path == 'engine/scene/daylight.cpp':
         return ('compilation', 'scene_resources')
     if source.suffix in ('.c', '.cc', '.cpp', '.h', '.hh', '.hpp'):
         return ('compilation',)
-    if source.suffix in ('.vert', '.frag', '.comp', '.glsl'):
+    if source.suffix == '.slang':
         return ('shaders',)
     if source.suffix == '.py' and (source.stem.startswith('test_') or source.stem in (
             'dev', 'diagnostics', 'verification', 'authoring', 'editor', 'live', 'profiling', 'render', 'replay')):

@@ -11,7 +11,7 @@
 namespace {
 using glm::vec3;
 using venn::Vertex;
-#include "daylight.glsl"
+#include "daylight.slang"
 
 struct Pane {
     vec3 center, horizontal, vertical;

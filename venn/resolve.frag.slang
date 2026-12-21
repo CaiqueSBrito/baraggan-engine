@@ -1,0 +1,101 @@
+#include "light.slang"
+[[vk::binding(7)]] Sampler2D<float4> pigments;
+[[vk::binding(8)]] Sampler2D<float4> depthMap;
+[[vk::binding(9)]] Sampler2D<float4> lighting;
+[[vk::binding(10)]] Sampler2D<float4> history;
+[[vk::binding(16)]] StructuredBuffer<float> exposure;
+
+struct Output {
+    float4 displayColor : SV_Target0;
+    float4 nextHistory : SV_Target1;
+};
+
+float3 toYCoCg(float3 c) {
+    return float3(dot(c,float3(.25,.5,.25)), .5*(c.r-c.b), .5*c.g - .25*(c.r+c.b));
+}
+
+float3 resolve(int2 pixel, float2 uv, float z, float3 color, bool glass) {
+    if (frame.screen.w == 0.) return color;
+    // Não arrastar um clarão por vários quadros após a descarga.
+    float confidence = 1. / (1. + 16. * frame.weather.w);
+    // A água corre independentemente da reprojeção da câmera.
+    if (glass) confidence *= .78 - .43 * frame.weather.x;
+    if (frame.screen.w == 2.) {
+        float4 old = history.Load(int3(pixel,0));
+        // Uma dobra do linho pode revelar o vidro mesmo com a câmera fixa.
+        if ((old.a < 0.) != glass) return color;
+        return lerp(color,old.rgb,.875 * confidence);
+    }
+    if (z >= 1.) return color;
+    float4 prev = mul(frame.previousVP, float4(positionAt(uv,z),1.));
+    if (prev.w <= 0.) return color;
+    float2 oldUV = prev.xy * (.5/prev.w) + .5;
+    if (any(clamp(oldUV,0.,1.) != oldUV)) return color;
+    float4 old = history.SampleLevel(oldUV,0.);
+    // A profundidade do próprio histórico rejeita superfícies recém-reveladas.
+    if ((old.a < 0.) != glass || abs(abs(old.a) - prev.w) > max(.012, .013*prev.w)) return color;
+    float3 lo = toYCoCg(color), hi = lo;
+    for (int i=-1; i<=1; ++i) {
+        for (int j=-1; j<=1; ++j) {
+            if (i==0 && j==0) continue;
+            float3 s = toYCoCg(lighting.SampleLevel(uv + float2(i,j)/frame.screen.xy,0.).rgb);
+            lo = min(lo,s);
+            hi = max(hi,s);
+        }
+    }
+    float3 c = clamp(toYCoCg(old.rgb),lo,hi);
+    float3 clipped = float3(c.x+c.y-c.z, c.x+c.z, c.x-c.y-c.z);
+    float pixels = length((oldUV-uv)*frame.screen.xy);
+    float weight = lerp(.88,.55,smoothstep(1.5,16.,pixels));
+    return max(float3(0.),lerp(color,clipped,weight * confidence));
+}
+
+[shader("fragment")]
+Output main(float4 position : SV_Position) {
+    Output result;
+    int2 pixel = int2(position.xy);
+    float2 uv = position.xy / frame.screen.xy;
+    if (frame.debug.x != 0) {
+        float3 color = lighting.Sample(uv).rgb;
+        if (frame.debug.x == 8) {
+            // Uma camada é fria; o limite da escala é 32 fragmentos.
+            float count = color.r;
+            float heat = clamp(log2(max(1.,count)) / 5.,0.,1.);
+            color = count == 0. ? float3(0.) : lerp(float3(.08,.35,1.),float3(1.,.15,.04),heat);
+        } else if (frame.debug.x == 6 || frame.debug.x == 7) {
+            color = sqrt(color / (color + .16));
+        }
+        result.displayColor = float4(color,1.);
+        result.nextHistory = float4(0.);
+        return result;
+    }
+    float z = depthMap.Sample(uv).r;
+    // Sem pigmento difuso no vidro. Guardar o movimento no sinal da profundidade
+    // para rejeitar também o caso inverso: a cortina passa na frente do vidro.
+    bool glass = z < 1. && frame.weather.z > 0. && all(pigments.Load(int3(pixel,0)).rgb == 0.);
+    float3 x = resolve(pixel,uv,z,lighting.Sample(uv).rgb,glass);
+    // Histórico linear antes de exposição e composição do diagnóstico.
+    result.nextHistory = float4(x,glass ? -linearDepth(z) : linearDepth(z));
+    x *= frame.eyeExposure.w * (frame.meter.y > 0. ? exp2(exposure[0]) : 1.);
+    if (frame.effects.w > 0.) {
+        float2 q = uv - .5;
+        x *= 1. - .38 * dot(q,q);
+        float luma = luminance(x);
+        // Fuligem: sombras de petróleo, médios de madeira e fontes quentes.
+        // A névoa fria cresce com a chuva; o branco do clarão não vira âmbar.
+        float shadow = 1. - smoothstep(.018,.17,luma);
+        float high = smoothstep(.23,1.1,luma) * (1. - frame.daylight.w);
+        float3 balance = float3(1.) + float3(-.105,.012,.082) * shadow
+                     + float3(.055,.006,-.073) * high;
+        float saturation = .97 - .10 * frame.weather.x - .085 * shadow;
+        x = lerp(float3(luma),x,saturation) * balance;
+        // Reduzir a saturação das altas luzes sem apagar os meios-tons.
+        x = lerp(x,float3(luma),.38 * smoothstep(.85,4.,luma));
+    }
+    // Preservar a leitura da madeira na penumbra sem levantar o preto absoluto.
+    float3 mapped = clamp((x*(2.51*x+.105))/(x*(2.43*x+.665)+.14),0.,1.);
+    float3 srgb = toSrgb(mapped);
+    float grain = frac(52.982 * frac(dot(position.xy,float2(.06711056,.00583715)))) - .5;
+    result.displayColor = float4(srgb + grain * (1. + frame.effects.w) / 255.,1.);
+    return result;
+}

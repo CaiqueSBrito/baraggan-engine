@@ -29,7 +29,7 @@ struct Header {
     uint32_t resident, doors, reversed, zones;
     glm::vec2 origin;
 };
-// Disposição std140 de light.glsl; cada quadro em voo possui sua cópia.
+// Disposição std140 de Frame em light.slang; cada quadro em voo possui sua cópia.
 struct Uniforms {
     glm::mat4 viewProjection, inverseVP, previousVP, sunVP, flashVP;
     glm::vec4 eyeExposure, lamp, sun, beam;
@@ -42,6 +42,10 @@ struct Uniforms {
 };
 static_assert(std::endian::native == std::endian::little);
 static_assert(sizeof(Header) == 144 && sizeof(Uniforms) == 1856);
+static_assert(offsetof(Uniforms, eyeExposure) == 320 && offsetof(Uniforms, meter) == 448 &&
+              offsetof(Uniforms, motion) == 512 && offsetof(Uniforms, pages) == 1072 &&
+              offsetof(Uniforms, debug) == 1328 && offsetof(Uniforms, lights) == 1344);
+static_assert(sizeof(glm::mat4) + sizeof(Studio::Transform) == 96); // Placement em wind.slang.
 enum class Pass { Shadows, Surfaces, Probe, Lighting, Dust, Glass, Meter, Resolve, Overdraw, DebugLines };
 struct DebugVertex { glm::vec3 position, color; };
 constexpr auto hdrFormat = Format::eB10G11R11UfloatPack32;

@@ -773,7 +773,7 @@ def draw_batches(meshes, moving, boxes):
             points = part.vertices[:, :3]
             lo, hi = points.min(axis=0), points.max(axis=0)
             wind = slot == 0 and np.any(part.vertices[:, 8] == 1)
-            # A dobra mais solta em wind.glsl desloca até 7,3 cm.
+            # A dobra mais solta em wind.slang desloca até 7,3 cm.
             half = (hi - lo) * .5 + (.08 if wind else .0001)
             end += part.indices.size
             # Só prismas maciços podem ocultar outros lotes. Nunca usar a
