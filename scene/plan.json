@@ -2,19 +2,20 @@
   "stairs": [5.90, 7.44, 2.60, 7.80],
   "rooms": {
     "Sala": {
+      "id": "sala",
       "rect": [-2.49, -0.73, 2.49, 6.05], "panels": true,
       "assets": [
-        {"file": "Furniture/LivingRoom/sofa.glb", "position": [0.22, 0.0044, 0], "yaw": 0},
-        {"file": "Furniture/LivingRoom/kilim.glb", "position": [-0.25, 0, 1.94], "yaw": 90, "scale": 0.86, "role": "rug"},
-        {"file": "Furniture/LivingRoom/armchair.glb", "position": [-1.43, 0.0085, 1.58], "yaw": 68, "role": "chair"},
-        {"file": "Furniture/LivingRoom/coffee.glb", "position": [0.05, 0.0085, 1.31], "yaw": -4, "role": "table"},
-        {"file": "Furniture/LivingRoom/lamp.glb", "position": [-1.72, 0, 0.04], "yaw": 0},
-        {"file": "Furniture/LivingRoom/library.glb", "position": [2.17, 0, 0.38], "yaw": -90},
-        {"file": "Furniture/LivingRoom/regulator.glb", "position": [1.84, 1.87, -0.679], "yaw": 0},
-        {"file": "Furniture/LivingRoom/sideboard.glb", "position": [1.98, 0, 1.7], "yaw": -114},
-        {"file": "Furniture/LivingRoom/radiogram.glb", "position": [0.315, 0.002, 5.67], "yaw": 180, "role": "radiogram"},
-        {"file": "Furniture/LivingRoom/sewing.glb", "position": [-2.1, -0.006, 3.99], "yaw": 90},
-        {"file": "Furniture/LivingRoom/pendant.glb", "position": [0, 2.841, 3.83], "yaw": 0, "scale": 0.78, "solid": false}
+        {"id": "sofa", "file": "Furniture/LivingRoom/sofa.glb", "position": [0.22, 0.0044, 0], "yaw": 0},
+        {"id": "kilim", "file": "Furniture/LivingRoom/kilim.glb", "position": [-0.25, 0, 1.94], "yaw": 90, "scale": 0.86, "role": "rug"},
+        {"id": "armchair", "file": "Furniture/LivingRoom/armchair.glb", "position": [-1.43, 0.0085, 1.58], "yaw": 68, "role": "chair"},
+        {"id": "coffee", "file": "Furniture/LivingRoom/coffee.glb", "position": [0.05, 0.0085, 1.31], "yaw": -4, "role": "table"},
+        {"id": "lamp", "file": "Furniture/LivingRoom/lamp.glb", "position": [-1.72, 0, 0.04], "yaw": 0},
+        {"id": "library", "file": "Furniture/LivingRoom/library.glb", "position": [2.17, 0, 0.38], "yaw": -90},
+        {"id": "regulator", "file": "Furniture/LivingRoom/regulator.glb", "position": [1.84, 1.87, -0.679], "yaw": 0},
+        {"id": "sideboard", "file": "Furniture/LivingRoom/sideboard.glb", "position": [1.98, 0, 1.7], "yaw": -114},
+        {"id": "radiogram", "file": "Furniture/LivingRoom/radiogram.glb", "position": [0.315, 0.002, 5.67], "yaw": 180, "role": "radiogram"},
+        {"id": "sewing", "file": "Furniture/LivingRoom/sewing.glb", "position": [-2.1, -0.006, 3.99], "yaw": 90},
+        {"id": "pendant", "file": "Furniture/LivingRoom/pendant.glb", "position": [0, 2.841, 3.83], "yaw": 0, "scale": 0.78, "solid": false}
       ],
       "boxes": [
         {"center": [0.315, 1.82, 5.9825], "size": [1.504, 0.914, 0.037], "material": "frame_recess"},
@@ -38,11 +39,12 @@
       "south": {"door": -1.49, "width": 0.88, "reverse": true, "switch": -0.85}
     },
     "Entrada e jantar": {
+      "id": "entrada",
       "rect": [2.49, -0.73, 7.49, 8.70],
       "assets": [
-        {"file": "Furniture/LivingRoom/hallbench.glb", "position": [2.82, 0, 0.48], "yaw": 90},
-        {"file": "Furniture/LivingRoom/supper.glb", "position": [4.65, 0, 4.76], "yaw": 0, "solid": false},
-        {"file": "Furniture/LivingRoom/pendant.glb", "position": [4.65, 2.84, 4.76], "yaw": 0, "scale": 0.85, "solid": false}
+        {"id": "hallbench", "file": "Furniture/LivingRoom/hallbench.glb", "position": [2.82, 0, 0.48], "yaw": 90},
+        {"id": "supper", "file": "Furniture/LivingRoom/supper.glb", "position": [4.65, 0, 4.76], "yaw": 0, "solid": false},
+        {"id": "pendant", "file": "Furniture/LivingRoom/pendant.glb", "position": [4.65, 2.84, 4.76], "yaw": 0, "scale": 0.85, "solid": false}
       ],
       "boxes": [
         {"center": [4.65, 0.735, 4.76], "size": [1.58, 0.03, 0.85], "material": "frame_walnut", "solid": true},
@@ -55,19 +57,21 @@
       "east": {"window": 0.60}
     },
     "Corredor": {
+      "id": "corredor",
       "rect": [-2.49, 6.05, 2.49, 8.70],
       "assets": [
-        {"file": "Furniture/LivingRoom/teacart.glb", "position": [-2.165, 0, 7.48], "yaw": 90},
-        {"file": "Furniture/LivingRoom/regulator.glb", "position": [-0.43, 1.87, 8.64], "yaw": 180, "solid": false}
+        {"id": "teacart", "file": "Furniture/LivingRoom/teacart.glb", "position": [-2.165, 0, 7.48], "yaw": 90},
+        {"id": "regulator", "file": "Furniture/LivingRoom/regulator.glb", "position": [-0.43, 1.87, 8.64], "yaw": 180, "solid": false}
       ],
       "west": {"window": 7.35, "material": "limewash"}, "east": {"open": true}
     },
     "Cozinha": {
+      "id": "cozinha",
       "rect": [-2.49, 8.70, 2.49, 13.25],
       "assets": [
-        {"file": "Props/Service/fogao.glb", "position": [-2.02, 1.044, 10.22], "yaw": 0, "scale": 0.9, "solid": false},
-        {"file": "Props/Service/pantry.glb", "position": [-2.295, 1.79, 11.4], "yaw": 90, "solid": false},
-        {"file": "Furniture/LivingRoom/hutch.glb", "position": [2.145, 0, 11.53], "yaw": -90}
+        {"id": "fogao", "file": "Props/Service/fogao.glb", "position": [-2.02, 1.044, 10.22], "yaw": 0, "scale": 0.9, "solid": false},
+        {"id": "pantry", "file": "Props/Service/pantry.glb", "position": [-2.295, 1.79, 11.4], "yaw": 90, "solid": false},
+        {"id": "hutch", "file": "Furniture/LivingRoom/hutch.glb", "position": [2.145, 0, 11.53], "yaw": -90}
       ],
       "boxes": [
         {"center": [-2.025, 0.86, 10.7025], "size": [0.79, 0.08, 2.625], "material": "interior_worktop", "solid": true},
@@ -120,32 +124,35 @@
       "north": {"arch": 0.85, "width": 1.30}, "south": {"window": 0, "material": "sage"}
     },
     "Lavanderia e oficina": {
+      "id": "lavanderia",
       "rect": [2.49, 8.70, 7.49, 13.25],
       "assets": [
-        {"file": "Props/Miscellaneous/workbench.glb", "position": [7.04, 0, 9.88], "yaw": -90},
-        {"file": "Props/Service/tanque.glb", "position": [6.89, 0.429, 11.91], "yaw": 180},
-        {"file": "Props/Service/lavadora.glb", "position": [5.55, 0.5, 12.73], "yaw": 90},
-        {"file": "Props/Service/linenrack.glb", "position": [7.255, 1.81, 11.91], "yaw": -90, "solid": false},
-        {"file": "Props/Service/cesto.glb", "position": [2.93, 0.425, 11.52], "yaw": 0, "scale": 0.85}
+        {"id": "workbench", "file": "Props/Miscellaneous/workbench.glb", "position": [7.04, 0, 9.88], "yaw": -90},
+        {"id": "tanque", "file": "Props/Service/tanque.glb", "position": [6.89, 0.429, 11.91], "yaw": 180},
+        {"id": "lavadora", "file": "Props/Service/lavadora.glb", "position": [5.55, 0.5, 12.73], "yaw": 90},
+        {"id": "linenrack", "file": "Props/Service/linenrack.glb", "position": [7.255, 1.81, 11.91], "yaw": -90, "solid": false},
+        {"id": "cesto", "file": "Props/Service/cesto.glb", "position": [2.93, 0.425, 11.52], "yaw": 0, "scale": 0.85}
       ],
       "north": {"arch": 3.65, "width": 1.30, "material": "sage"},
       "south": {"door": 3.65, "width": 1.24, "material": "sage", "panels": true}
     },
     "Nilo": {
+      "id": "nilo",
       "floor": 1, "rect": [-2.49, -0.73, 1.49, 3.30],
       "assets": [
-        {"file": "Furniture/Bedroom/junior.glb", "position": [-1.35, 0, 0.02], "yaw": 90},
-        {"file": "Furniture/Bedroom/toys.glb", "position": [1.15, 0, 0.53], "yaw": -90},
-        {"file": "Furniture/Bedroom/railway.glb", "position": [0.32, 0, 1.85], "yaw": 0, "scale": 0.7, "solid": false}
+        {"id": "junior", "file": "Furniture/Bedroom/junior.glb", "position": [-1.35, 0, 0.02], "yaw": 90},
+        {"id": "toys", "file": "Furniture/Bedroom/toys.glb", "position": [1.15, 0, 0.53], "yaw": -90},
+        {"id": "railway", "file": "Furniture/Bedroom/railway.glb", "position": [0.32, 0, 1.85], "yaw": 0, "scale": 0.7, "solid": false}
       ],
       "north": {"window": -0.50, "material": "sage"}, "south": {"arch": -0.925, "material": "sage"}
     },
     "Banheiro": {
+      "id": "banheiro",
       "floor": 1, "rect": [1.49, -0.73, 5.85, 3.30],
       "assets": [
-        {"file": "Furniture/Bathroom/vanity.glb", "position": [1.93, 0, 1.03], "yaw": 90},
-        {"file": "Furniture/Bathroom/bathware.glb", "position": [5.75, 0, 1.48], "yaw": -90, "solid": false},
-        {"file": "Furniture/Bathroom/sanitary.glb", "position": [4.38, 0, 2.81], "yaw": 180}
+        {"id": "vanity", "file": "Furniture/Bathroom/vanity.glb", "position": [1.93, 0, 1.03], "yaw": 90},
+        {"id": "bathware", "file": "Furniture/Bathroom/bathware.glb", "position": [5.75, 0, 1.48], "yaw": -90, "solid": false},
+        {"id": "sanitary", "file": "Furniture/Bathroom/sanitary.glb", "position": [4.38, 0, 2.81], "yaw": 180}
       ],
       "boxes": [
         {"center": [4.659, 0.136, 1.48], "size": [0.045, 0.024, 1.38], "material": "frame_fillet", "solid": true},
@@ -154,15 +161,17 @@
       "north": {"window": 3.67}, "south": {"arch": 2.875}
     },
     "Caixa da escada": {
+      "id": "caixa-escada",
       "floor": 1, "rect": [5.85, -0.73, 7.49, 3.30], "south": {"open": true}
     },
     "Hall superior": {
+      "id": "hall",
       "floor": 1, "rect": [-2.49, 3.30, 7.49, 8.70],
       "assets": [
-        {"file": "Furniture/LivingRoom/library.glb", "position": [-2.19, 0, 4.52], "yaw": 90},
-        {"file": "Furniture/LivingRoom/armchair.glb", "position": [-1.73, 0, 5.81], "yaw": 52},
-        {"file": "Furniture/LivingRoom/lamp.glb", "position": [-1.99, 0, 6.73], "yaw": 0, "scale": 0.82},
-        {"file": "Furniture/LivingRoom/sewing.glb", "position": [-2.135, 0, 7.65], "yaw": 90}
+        {"id": "library", "file": "Furniture/LivingRoom/library.glb", "position": [-2.19, 0, 4.52], "yaw": 90},
+        {"id": "armchair", "file": "Furniture/LivingRoom/armchair.glb", "position": [-1.73, 0, 5.81], "yaw": 52},
+        {"id": "lamp", "file": "Furniture/LivingRoom/lamp.glb", "position": [-1.99, 0, 6.73], "yaw": 0, "scale": 0.82},
+        {"id": "sewing", "file": "Furniture/LivingRoom/sewing.glb", "position": [-2.135, 0, 7.65], "yaw": 90}
       ],
       "boxes": [
         {"center": [-1.56, 0.44, 7.65], "size": [0.36, 0.055, 0.37], "material": "frame_walnut", "solid": true},
@@ -174,11 +183,12 @@
       "west": {"window": 5.65, "material": "limewash"}, "east": {"window": 5.20}
     },
     "Lia": {
+      "id": "lia",
       "floor": 1, "rect": [-2.49, 8.70, 2.49, 13.25],
       "assets": [
-        {"file": "Furniture/Bedroom/single.glb", "position": [-1.74, 0, 12.04], "yaw": 180},
-        {"file": "Furniture/Bedroom/study.glb", "position": [2.07, 0, 11.57], "yaw": -90, "solid": false},
-        {"file": "Furniture/Bedroom/herbarium.glb", "position": [-2.43, 1.66, 10.11], "yaw": 90, "solid": false}
+        {"id": "single", "file": "Furniture/Bedroom/single.glb", "position": [-1.74, 0, 12.04], "yaw": 180},
+        {"id": "study", "file": "Furniture/Bedroom/study.glb", "position": [2.07, 0, 11.57], "yaw": -90, "solid": false},
+        {"id": "herbarium", "file": "Furniture/Bedroom/herbarium.glb", "position": [-2.43, 1.66, 10.11], "yaw": 90, "solid": false}
       ],
       "boxes": [
         {"center": [2.07, 0.735, 11.57], "size": [0.55, 0.028, 1.43], "material": "frame_walnut", "solid": true},
@@ -187,21 +197,22 @@
       "north": {"arch": 0.85, "width": 1.30}, "south": {"window": 0}
     },
     "Casal": {
+      "id": "casal",
       "floor": 1, "rect": [2.49, 8.70, 7.49, 13.25],
       "assets": [
-        {"file": "Furniture/Bedroom/bed.glb", "position": [5.22, 0, 12.03], "yaw": 180},
-        {"file": "Furniture/Bedroom/bedside.glb", "position": [6.39, 0, 12.57], "yaw": 180},
-        {"file": "Furniture/Bedroom/wardrobe.glb", "position": [7.075, 0, 10.12], "yaw": -90}
+        {"id": "bed", "file": "Furniture/Bedroom/bed.glb", "position": [5.22, 0, 12.03], "yaw": 180},
+        {"id": "bedside", "file": "Furniture/Bedroom/bedside.glb", "position": [6.39, 0, 12.57], "yaw": 180},
+        {"id": "wardrobe", "file": "Furniture/Bedroom/wardrobe.glb", "position": [7.075, 0, 10.12], "yaw": -90}
       ],
       "north": {"arch": 3.65, "width": 1.30, "material": "sage"}, "south": {"window": 4.99, "material": "sage"}
     }
   },
   "lights": [
-    {"position": [4.65, 2.17, 4.76], "power": 2.2, "radius": 0.42},
-    {"position": [2.03, 4.81, 0.464]},
-    {"position": [2.03, 4.81, 1.596]},
-    {"position": [-1.99, 4.35, 6.73]},
-    {"position": [1.92, 4.123, 11.77]},
-    {"position": [6.496, 4.015, 12.606]}
+    {"id": "jantar", "position": [4.65, 2.17, 4.76], "power": 2.2, "radius": 0.42},
+    {"id": "espelho-norte", "position": [2.03, 4.81, 0.464]},
+    {"id": "espelho-sul", "position": [2.03, 4.81, 1.596]},
+    {"id": "hall", "position": [-1.99, 4.35, 6.73]},
+    {"id": "lia", "position": [1.92, 4.123, 11.77]},
+    {"id": "casal", "position": [6.496, 4.015, 12.606]}
   ]
 }

@@ -619,8 +619,7 @@ def bake(scene, plan, library, output):
         return layer_by_key[key]
 
     materials = scene['materials'] | architecture.MATERIALS | grounds.MATERIALS
-    lot, outdoor_assets = grounds.build(plan.entrances)
-    for box in plan.boxes + lot:
+    for box in plan.boxes:
         material = box['material']
         spec = materials[material]
         index = layer_index(material, lambda: procedural_layer(spec))
@@ -642,7 +641,7 @@ def bake(scene, plan, library, output):
     meshes.extend(drapery.meshes(make_mesh, layer_by_key, plan.curtains))
     resident = len(layers)
     files = {}
-    for spec in plan.assets + outdoor_assets:
+    for spec in plan.assets:
         role = spec.get('role')
         name = spec['file']
         if name not in files:
@@ -662,6 +661,8 @@ def bake(scene, plan, library, output):
                 parts.append(part)
         if parts:
             bounds = footprint(parts, half_yaw * 2)
+            if spec.get('solid', True) and role != 'rug':
+                plan.building.check_footprint(spec['id'], bounds)
             if role in ('table', 'chair'):
                 slot = table if role == 'table' else table+1
                 moving[slot].extend(parts)
@@ -790,8 +791,8 @@ def main():
     parser.add_argument('--plan', type=Path, default=SCENE_DIR / 'plan.json')
     args = parser.parse_args()
     try:
-        scene = json.loads((SCENE_DIR / 'scene.json').read_text(encoding='utf-8'))
-        bake(scene, house.load(args.plan), args.library, args.output)
+        scene = house.read_json(SCENE_DIR / 'scene.json')
+        bake(scene, house.load(args.plan, scene=scene), args.library, args.output)
     except (OSError, ValueError, KeyError, struct.error, np.linalg.LinAlgError) as error:
         parser.exit(1, f'bake: {error}\n')
 

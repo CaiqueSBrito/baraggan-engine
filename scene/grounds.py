@@ -131,13 +131,19 @@ def build(entrances) -> tuple[list[_Box], list[dict]]:
     boxes: list[_Box] = []
     # Laterais encostam na mureta da frente e no muro dos fundos.
     _box(boxes, _CONCRETE, _LOT_LEFT, _LOT_RIGHT, -.04, 1.72, 19.75, _BACK)
+    boxes[-1]['part'] = 'boundary/back'
     _box(boxes, _PLASTER, _LOT_LEFT, -6.76, -.04, 1.534, -6.77, 19.75)
+    boxes[-1]['part'] = 'boundary/left'
     _box(boxes, _CONCRETE, 11.76, _LOT_RIGHT, -.04, 1.43, -6.77, 19.75)
+    boxes[-1]['part'] = 'boundary/right'
     for lo, hi in ((_LOT_LEFT, 3.10), (4.96, _LOT_RIGHT)):
         _box(boxes, _CONCRETE, lo, hi, -.04, .63, _STREET, -6.77)
+        boxes[-1]['part'] = 'boundary/front-left' if lo == _LOT_LEFT else 'boundary/front-right'
     _box(boxes, _IRON, 3.10, 4.96, -.02, .64, _STREET, -6.82)
+    boxes[-1]['part'] = 'gate/front'
     for x in (2.96, 5.10):
         _box(boxes, _CONCRETE, x - .15, x + .15, -.03, 1.40, _STREET, -6.66)
+        boxes[-1]['part'] = 'post/left' if x < 4 else 'post/right'
 
     for x0, x1, z0, z1 in _BED:
         _box(boxes, _EARTH, x0, x1, -.03, .16, z0, z1)

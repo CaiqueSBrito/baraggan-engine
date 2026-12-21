@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Venn VERSION 0.8 LANGUAGES CXX)
+project(Venn VERSION 0.9.1 LANGUAGES CXX)
 
 find_package(SDL3 3.4 CONFIG REQUIRED)
 find_package(Vulkan 1.3 REQUIRED COMPONENTS glslangValidator)
@@ -32,7 +32,7 @@ target_link_libraries(daylight PRIVATE ${EMBREE_LIBRARY} OpenMP::OpenMP_CXX)
 set(inputs "${scene}/bake.py" "${scene}/engraving.py" "${scene}/scene.json"
            "${scene}/architecture.py" "${scene}/drapery.py" "${scene}/valley.py" "${scene}/grain.py"
            "${scene}/upholstery.py" "${scene}/evidence.py" "${scene}/house.py"
-           "${scene}/grounds.py" "${scene}/plan.json")
+           "${scene}/structure.py" "${scene}/grounds.py" "${scene}/plan.json")
 file(GLOB models CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../game/Furniture/*/*.glb"
      "${CMAKE_CURRENT_SOURCE_DIR}/../game/Props/Service/*.glb")
 list(APPEND inputs ${models} "${CMAKE_CURRENT_SOURCE_DIR}/../game/Props/Miscellaneous/workbench.glb")
@@ -63,6 +63,7 @@ foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert sc
 endforeach()
 add_executable(vigilia-engine venn/main.cpp venn/exploration.cpp venn/audio.cpp venn/renderer.cpp casa.vig ${shaders})
 target_compile_features(vigilia-engine PRIVATE cxx_std_23)
-target_compile_definitions(vigilia-engine PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE VULKAN_HPP_NO_STRUCT_CONSTRUCTORS)
+target_compile_definitions(vigilia-engine PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE VULKAN_HPP_NO_STRUCT_CONSTRUCTORS
+                                                 VIGILIA_VERSION="${PROJECT_VERSION}")
 target_compile_options(vigilia-engine PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wno-missing-field-initializers>)
 target_link_libraries(vigilia-engine PRIVATE venn_support)

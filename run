@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 project=$(dirname -- "$(realpath -- "$0")")
+if [[ ${1:-} == scene ]]; then
+    shift
+    exec python3 "$project/scene/authoring.py" "$@"
+fi
 build="$project/build"
 sdk=${VIGILIA_SDK:-"$HOME/.local/share/vigilia-sdk"}
 if [[ -d $sdk/usr ]]; then

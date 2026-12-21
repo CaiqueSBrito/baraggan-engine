@@ -61,6 +61,8 @@ class _Door:
 
 
 _DOOR_HEAD = 2.14
+_JAMB = .021
+_ARCH_TRIM = .047
 _HANDLE_HEIGHT = 1.015
 
 
@@ -132,6 +134,7 @@ def _window(out, wall, center):
     u0 = center - _WINDOW_WIDTH / 2
     u1 = center + _WINDOW_WIDTH / 2
     _masonry(out, wall, u0, u1, _SILL, _WINDOW_HEAD)
+    frame = len(out)
 
     # Marco com ombreiras inteiras, verga e peitoril; os quatro campos ficam vazados.
     stile = 0.045
@@ -158,13 +161,15 @@ def _window(out, wall, center):
              -0.066, -0.008, 'frame_walnut')
     for a, b in ((u0 + stile, center - bar), (center + bar, u1 - stile)):
         wall.box(out, a, b, cross - 0.012, cross + 0.012, -0.066, -0.008, 'frame_walnut')
+    return frame
 
 
 def _door(out, door, motion):
     wall, u0, u1 = door.wall, door.u0, door.u1
     _masonry(out, wall, u0, u1, 0, _DOOR_HEAD)
+    frame = len(out)
 
-    jamb = 0.021
+    jamb = _JAMB
     for a, b in ((u0, u0 + jamb), (u1 - jamb, u1)):
         wall.box(out, a, b, 0, _DOOR_HEAD, -0.098, 0.019, 'frame_recess')
         out[-1]['solid'] = True
@@ -210,6 +215,7 @@ def _door(out, door, motion):
              _HANDLE_HEIGHT - 0.043, -0.004, -0.002, 'frame_recess')
     for box in out[start:]:
         box['motion'] = motion
+    return frame
 
 
 def leaves(doors):
