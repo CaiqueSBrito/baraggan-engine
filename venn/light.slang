@@ -1,3 +1,22 @@
+struct FinishMaterial {
+    float4 tint;    // RGB linear; W é a camada substituta + 1, ou zero.
+    float4 params;  // Relevo, rugosidade, metalicidade e escala de UV.
+};
+
+struct FinishDecal {
+    float4 position; // XYZ em metros, W é o raio.
+    float4 normal;
+    float4 color;    // RGB linear, W é a opacidade.
+};
+
+struct FinishData {
+    int4 flags; // Materiais ativos, decalques, bits do abajur, exterior ativo.
+    FinishMaterial materials[64];
+    FinishDecal decals[8];
+    float4 exterior; // Céu, sol e umidade (aplicada a weather.y na CPU).
+    float4 lamp;     // Posição efetiva e ganho relativo à potência original.
+};
+
 struct Frame {
     float4x4 viewProjection;
     float4x4 inverseVP;
@@ -23,21 +42,34 @@ struct Frame {
     int4 pages[16];  // >= 0: camada residente; < 0: -(miniatura + 1).
     int4 debug;      // X: modo diagnóstico; Z: circuito das luzes pré-calculadas.
     float4 lights[32];  // debug.y fontes ativas, XYZ em metros e potência em W.
+    FinishData finish;
 };
 [[vk::binding(15)]] ConstantBuffer<Frame> frame;
 
 #include "../scene/daylight.slang"
 
+float4 effectiveLamp() {
+    float4 lamp = frame.lamp;
+    if ((frame.finish.flags.z & 1) != 0)
+        lamp = float4(frame.finish.lamp.xyz, lamp.w * frame.finish.lamp.w);
+    return lamp;
+}
+
+float3 scaleSky(float3 sky) {
+    return frame.finish.flags.w != 0 ? sky * frame.finish.exterior.x : sky;
+}
+
 // O clarão é uma fonte exterior: entra pelas mesmas aberturas que o céu
 // e a luz direcional. O abajur e a lanterna não mudam com o clima.
 float3 skyLight() {
     float3 sky = frame.daylight.x * skyColor(0) + frame.daylight.y * skyColor(1) + frame.daylight.z * skyColor(2);
-    return sky * lerp(float3(1.),float3(.46,.56,.68),frame.weather.x)
-         + frame.daylight.w * float3(2.15,3.25,5.1);
+    return scaleSky(sky * lerp(float3(1.),float3(.46,.56,.68),frame.weather.x)
+                  + frame.daylight.w * float3(2.15,3.25,5.1));
 }
 float3 directLight() {
     float3 sun = frame.daylight.x * sunColor(0) + frame.daylight.y * sunColor(1) + frame.daylight.z * sunColor(2);
-    return sun * (1. - .91 * frame.weather.x) + frame.daylight.w * float3(6.8,9.4,13.);
+    sun = sun * (1. - .91 * frame.weather.x) + frame.daylight.w * float3(6.8,9.4,13.);
+    return frame.finish.flags.w != 0 ? sun * frame.finish.exterior.y : sun;
 }
 
 float luminance(float3 c) {

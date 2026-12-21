@@ -45,7 +45,7 @@ float3 outside(float2 uv, float film) {
         valley += panoramaMap.SampleGrad(float3(uv,2.),dx,dy).rgb * (.72 * frame.daylight.z);
     valley *= lerp(float3(1.),float3(.32,.44,.57),frame.weather.x);
     valley += day * float3(2.4,3.9,6.) * frame.daylight.w;
-    return valley;
+    return scaleSky(valley);
 }
 
 // Só a lanterna precisa de transporte difuso em tela; as fontes fixas já
@@ -160,11 +160,12 @@ float3 atmosphere(float3 p, float3 V, float noise, float3 light) {
         mist += directLight() * (phase * clear * distanceToEye / float(count));
     }
     // Integral analítica da dispersão ao longo do raio, limitada pela primeira superfície.
-    float3 d = frame.lamp.xyz - eye;
+    float4 lamp = effectiveLamp();
+    float3 d = lamp.xyz - eye;
     float along = dot(d,-V);
     float h = sqrt(max(.09,.09 + dot(d,d) - along*along));
     float haze = (atan((distanceToEye-along)/h) + atan(along/h)) / h;
-    mist += tungsten * (.0018 * frame.lamp.w * haze);
+    mist += tungsten * (.0018 * lamp.w * haze);
     if (frame.beam.w > 0.) {
         float scattering = 0.;
         int count = frame.meter.w > 0. ? 6 : 10;

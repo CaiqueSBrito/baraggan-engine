@@ -85,13 +85,14 @@ def _manifest():
 
 
 def _inputs():
-    files = {RUN, MANIFEST}
+    files = {RUN, MANIFEST, ENGINE / 'voices.cmake', ENGINE / 'physics.cmake'}
     for directory in (SCENE, ENGINE / 'venn'):
         files.update(p for p in directory.rglob('*') if p.is_file() and
                      not any(part.startswith('.') or part == '__pycache__'
                              for part in p.relative_to(directory).parts) and p.suffix != '.pyc')
     # Os padrões também servem se um arquivo de fonte ou o manifesto forem removidos.
-    globs = ['game/Furniture/*/*.glb', 'game/Props/Service/*.glb']
+    globs = ['game/Furniture/*/*.glb', 'game/Props/Service/*.glb',
+             'unity/Dublagem/fala_*.mp3', 'engine/voices/fala_*.ogg']
     if MANIFEST.is_file():
         try:
             _, declared, patterns, _ = _manifest()
@@ -674,6 +675,14 @@ def _vig(path):
     header = struct.Struct('<4s5I19f9I2f')
     zone = struct.Struct('<5f48s')
     batch = struct.Struct('<6f4I')
+    navigation = struct.Struct('<4s2I')
+    slab = struct.Struct('<6f')
+    flight = struct.Struct('<5f')
+
+    def valid_flight(rect):
+        left, right, first, last = rect
+        return all(map(math.isfinite, rect)) and right-left >= .65-1e-5 and last-first >= 3-1e-5
+
     with path.open('rb') as file:
         raw = file.read(header.size)
         if len(raw) != header.size:
@@ -696,13 +705,21 @@ def _vig(path):
         panorama = 4096 * 1536 * 3 * 4
         pages = streamed * 2 * side * side * 4
         size = os.fstat(file.fileno()).st_size
-        if size != header.size + metadata + geometry + maps + volume + panorama + pages:
+        extra = size - (header.size + metadata + geometry + maps + volume + panorama + pages)
+        if extra < 0:
             raise ValueError('Tamanho incompatível com os setores, malhas e texturas declarados no VIG8')
-        file.seek(3 * 3 * 4 + 4 * 4, os.SEEK_CUR)
+        file.seek(3 * 3 * 4, os.SEEK_CUR)
+        initial = struct.unpack('<4f', file.read(4 * 4))
+        has_initial = any(initial)
+        if has_initial and not valid_flight(initial):
+            raise ValueError('Lance inicial inválido')
+        floors = set()
         for i in range(zones):
             x0, y0, x1, y1, floor, name = zone.unpack(file.read(zone.size))
-            if name[-1] or not (x0 < x1 and y0 < y1) or not all(map(math.isfinite, (x0, y0, x1, y1, floor))):
+            if (name[-1] or not (x0 < x1 and y0 < y1) or floor not in range(0, 13, 3)
+                    or not all(map(math.isfinite, (x0, y0, x1, y1)))):
                 raise ValueError(f'Setor VIG8 inválido: {i}')
+            floors.add(int(floor) // 3)
         file.seek(bodies * 32, os.SEEK_CUR)
         end = 0
         for i in range(batches):
@@ -713,8 +730,30 @@ def _vig(path):
             end = next_end
         if end != opaque:
             raise ValueError('Lotes VIG8 não cobrem todos os índices opacos')
+        slab_count, flight_count = 0, int(has_initial)
+        if extra:
+            if extra < navigation.size:
+                raise ValueError('Cabeçalho de navegação VIG8 incompleto')
+            magic, slab_count, flight_count = navigation.unpack(file.read(navigation.size))
+            if (magic != b'NAV1' or flight_count > 4 or
+                    extra != navigation.size + slab_count * slab.size + flight_count * flight.size):
+                raise ValueError('Seção de navegação VIG8 inválida')
+            for i in range(slab_count):
+                x0, z0, x1, z1, bottom, top = fields = slab.unpack(file.read(slab.size))
+                if not (x0 < x1 and z0 < z1 and bottom < top and all(map(math.isfinite, fields))):
+                    raise ValueError(f'Caixa de laje inválida: {i}')
+            launches = set()
+            for i in range(flight_count):
+                *rect, floor = flight.unpack(file.read(flight.size))
+                if (floor not in range(0, 10, 3) or floor in launches or not valid_flight(rect)
+                        or (floor == 0 and tuple(rect) != initial)):
+                    raise ValueError(f'Lance de escada inválido: {i}')
+                launches.add(floor)
+            if has_initial != (0 in launches):
+                raise ValueError('Lance inicial inconsistente')
     return dict(format='VIG8', bytes=size, vertices=vertices, indices=indices, opaque_indices=opaque,
-                layers=layers, bodies=bodies, batches=batches, zones=zones)
+                layers=layers, bodies=bodies, batches=batches, zones=zones, floors=sorted(floors),
+                navigation=dict(format='NAV1' if extra else 'legado', slabs=slab_count, flights=flight_count))
 
 
 def _edit_index(path, package, plan):

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Venn VERSION 0.9.3 LANGUAGES CXX)
+project(Venn VERSION 1.0.0 LANGUAGES CXX)
 option(VIGILIA_DEVELOPMENT "Habilitar o canal local de controle da engine" OFF)
 
 find_package(SDL3 3.4 CONFIG REQUIRED)
@@ -38,7 +38,8 @@ target_link_libraries(daylight PRIVATE ${EMBREE_LIBRARY} OpenMP::OpenMP_CXX)
 set(inputs "${scene}/bake.py" "${scene}/engraving.py" "${scene}/scene.json"
            "${scene}/architecture.py" "${scene}/drapery.py" "${scene}/valley.py" "${scene}/grain.py"
            "${scene}/upholstery.py" "${scene}/evidence.py" "${scene}/house.py"
-           "${scene}/structure.py" "${scene}/grounds.py" "${scene}/plan.json")
+           "${scene}/partitions.py" "${scene}/damage.py"
+           "${scene}/structure.py" "${scene}/grounds.py" "${scene}/case_pickup.py" "${scene}/plan.json")
 file(GLOB models CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../game/Furniture/*/*.glb"
      "${CMAKE_CURRENT_SOURCE_DIR}/../game/Props/Service/*.glb")
 list(APPEND inputs ${models} "${CMAKE_CURRENT_SOURCE_DIR}/../game/Props/Miscellaneous/workbench.glb")
@@ -85,9 +86,18 @@ foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert sc
 endforeach()
 add_custom_target(shaders DEPENDS ${shaders})
 add_custom_target(residence DEPENDS casa.vig casa.edit.json casa.studio)
+set(characters "${CMAKE_CURRENT_SOURCE_DIR}/../game/Characters")
+add_custom_command(OUTPUT elenco.vig
+    COMMAND Python3::Interpreter "${scene}/actors.py" "${CMAKE_CURRENT_BINARY_DIR}/elenco.vig"
+    DEPENDS "${scene}/actors.py" "${scene}/bake.py" "${characters}/Vig001/parasite.glb"
+            "${characters}/Venn/Mara.glb" "${characters}/Venn/Daren.glb"
+            "${characters}/Venn/Lia.glb" "${characters}/Venn/Nilo.glb" VERBATIM)
 add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/exploration.cpp venn/audio.cpp venn/renderer.cpp
                               venn/camera.cpp venn/replay.cpp venn/profile.cpp venn/studio.cpp
-                              venn/library_panel.cpp venn/graph_editor.cpp casa.studio casa.vig casa.edit.json ${shaders})
+                              venn/library_panel.cpp venn/graph_editor.cpp venn/floorplan.cpp
+                              venn/actors.cpp venn/behavior.cpp venn/case.cpp venn/case_ui.cpp venn/case_save.cpp
+                              venn/incident.cpp venn/pilot.cpp venn/finishes.cpp elenco.vig
+                              casa.studio casa.vig casa.edit.json ${shaders})
 if(VIGILIA_DEVELOPMENT)
     target_compile_definitions(vigilia-engine PRIVATE VIGILIA_DEVELOPMENT)
     target_sources(vigilia-engine PRIVATE venn/live.cpp)
@@ -99,3 +109,5 @@ target_compile_definitions(vigilia-engine PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE VU
                                                  VIGILIA_VERSION="${PROJECT_VERSION}")
 target_compile_options(vigilia-engine PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wno-missing-field-initializers>)
 target_link_libraries(vigilia-engine PRIVATE venn_support nlohmann_json::nlohmann_json)
+include(physics.cmake)
+include(voices.cmake)

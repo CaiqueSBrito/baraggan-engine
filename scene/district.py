@@ -15,7 +15,7 @@ def _instance(identifier, spec, directory):
     classification = spec.get('classification')
     allowed = {'id', 'position', 'classification', 'plan', 'size'}
     if classification == 'playable':
-        allowed.add('overrides')
+        allowed.update(('overrides', 'construction'))
     unknown = spec.keys() - allowed
     if unknown:
         raise Invalid(identifier, min(unknown), 'campo de construção desconhecido',
@@ -28,7 +28,12 @@ def _instance(identifier, spec, directory):
         overrides = spec.get('overrides', {})
         if not isinstance(overrides, dict):
             raise Invalid(identifier, 'overrides', 'mapa inválido', 'Use caminhos locais de modelos')
-        building = house.load(directory / plan, identifier, position, overrides=overrides).building
+        data = None
+        if 'construction' in spec:
+            import construction
+            data = house.read_json(directory / plan)
+            construction.replace(data, spec['construction'])
+        building = house.load(directory / plan, identifier, position, data=data, overrides=overrides).building
         building.entities[identifier].components['resource'] = plan
         return building
     if classification != 'scenery':

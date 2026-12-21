@@ -24,11 +24,13 @@ import PIL
 from PIL import Image, ImageFont
 
 import architecture
+import case_pickup
 import drapery
 import evidence
 import grounds
 import house
 import upholstery
+from structure import bounds as box_bounds
 from valley import valley
 from engraving import engraving
 from grain import grain
@@ -722,12 +724,14 @@ def solve_light(library, mesh, static_indices, panes, lighting, lamps, reflectan
 
 
 def light_grid(plan):
-    rects = np.array([zone[1:] for zone in plan.zones])
-    limits = np.array([*rects[:, :2].min(axis=0) - .04, *rects[:, 2:4].max(axis=0) + .04,
-                       rects[:, 4].max()+2.93], dtype='<f4')
+    limits = np.asarray(plan.light_limits(), dtype='<f4')
     grid = np.ceil(4 * np.array([limits[2]-limits[0], limits[4], limits[3]-limits[1]])).astype('<u4')
-    if np.any(grid > 64):
-        raise ValueError('grade de luz excede o volume de 16 m por eixo')
+    maximum = getattr(plan, 'light_grid_max', None)
+    if maximum is None:
+        if np.any(grid > 64):
+            raise ValueError('grade de luz excede o volume de 16 m por eixo')
+    elif np.any(grid > maximum):
+        raise ValueError(f'grade de luz excede {maximum} células de 25 cm (XYZ)')
     return grid, limits
 
 
@@ -764,7 +768,7 @@ def prepare_light(cache, library, mesh, static_indices, panes, lighting, lamp, l
     return field
 
 
-def draw_batches(meshes, moving, boxes):
+def draw_batches(meshes, moving, boxes, extra_flags=None):
     # Ordem idêntica a join_meshes: os índices de cada peça são contíguos.
     batches = bytearray()
     end = 0
@@ -780,9 +784,28 @@ def draw_batches(meshes, moving, boxes):
             # caixa envolvente de um móvel vazado como se fosse uma parede.
             occluder = slot == 0 and i < boxes and np.count_nonzero(half > .38) >= 2
             layer = int(part.vertices[:, 8].max())
+            flags = int(occluder) | (extra_flags.get(id(part), 0) if extra_flags else 0)
             batches.extend(struct.pack('<6f4I', *((lo + hi) * .5), *half, end,
-                                       len(moving)+1 if wind else slot, layer, int(occluder)))
+                                       len(moving)+1 if wind else slot, layer, flags))
     return batches
+
+
+def navigation(plan):
+    # As peças das lajes já foram cortadas pelo dano. Setores continuam servindo
+    # para nomes e iluminação, não como superfícies transitáveis.
+    slabs, flights = [], []
+    for entity in plan.building.entities.values():
+        if entity.kind in ('floor', 'ceiling'):
+            for box in entity.boxes:
+                (x0, x1), (bottom, top), (z0, z1) = box_bounds(box)
+                slabs.append((x0, z0, x1, z1, bottom, top))
+        elif entity.kind == 'stairs':
+            fields = entity.components
+            flights.append((*fields['rect'], fields.get('feet', 3 * fields['floor'])))
+    data = bytearray(struct.pack('<4s2I', b'NAV1', len(slabs), len(flights)))
+    data.extend(np.asarray(slabs, dtype='<f4').tobytes())
+    data.extend(np.asarray(flights, dtype='<f4').tobytes())
+    return data
 
 
 def footprint(parts, yaw):
@@ -983,9 +1006,12 @@ def write_package(out, prefix, solid, windows, layers, layer_names, resident, fi
         out.write(layer.normal)
 
 
-def bake(scene, plan, library, output, room=None, removed=()):
+def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REPORT):
     cache = Cache()
-    rooms = room_names(plan)
+    neighborhood = plan if hasattr(plan, 'compose') else None
+    if neighborhood is not None and room is not None:
+        raise ValueError('prepare o bairro completo, sem restringir a iluminação a um ambiente')
+    rooms = room_names(plan) if neighborhood is None else None
     zone = find_zone(plan, rooms, room) if room is not None else None
     index_path = output.with_suffix('.edit.json')
     base_index = require_base(output, index_path) if zone is not None else None
@@ -1006,12 +1032,6 @@ def bake(scene, plan, library, output, room=None, removed=()):
     layer_by_key = {'linen': 1}
     meshes = []
     removed_meshes = []
-    # Folhas na ordem da planta, depois os quatro objetos interativos.
-    bodies = list(architecture.leaves(plan.doors))
-    table = len(bodies)
-    moving = [[] for _ in range(table + 2)]
-    bodies.extend([None] * 4)
-    clues = np.empty((3, 3), dtype='<f4')
 
     def layer_index(key, label, create):
         if key not in layer_by_key:
@@ -1022,7 +1042,37 @@ def bake(scene, plan, library, output, room=None, removed=()):
             layer_names.append(label)
         return layer_by_key[key]
 
-    materials = scene['materials'] | architecture.MATERIALS | grounds.MATERIALS
+    materials = scene['materials'] | architecture.MATERIALS | grounds.MATERIALS | case_pickup.MATERIALS
+
+    def procedural_index(material):
+        def create():
+            spec = materials[material]
+            code = [source(procedural_layer, empty_layer, unorm8, srgb_to_linear, linear_to_srgb)]
+            pattern = spec.get('pattern')
+            if pattern in ('wood', 'parquet', 'plaster'):
+                generator = plaster_surface if pattern == 'plaster' else wood_surface
+                code.append(source(generator, periodic_field, smoothstep, height_slopes, unit_vectors))
+            elif pattern == 'engraving':
+                code.append(source(inspect.getmodule(engraving)))
+            return cached_layer(cache, 'procedural', ('material', material), (spec, code),
+                                lambda: procedural_layer(spec), label=material)
+
+        return layer_index(material, f'procedural: {material}', create)
+
+    if neighborhood is not None:
+        plan = neighborhood.compose(layer_names, procedural_index)
+        rooms = {zone[0]: zone[0] for zone in plan.zones}
+        primary = neighborhood.positions[plan.building.id]
+    else:
+        primary = (0., 0., 0.)
+    # Folhas na ordem das plantas, depois os quatro objetos interativos de A.
+    bodies = list(architecture.leaves(plan.doors))
+    table = len(bodies)
+    moving = [[] for _ in range(table + 2)]
+    bodies.extend([None] * 4)
+    clues = np.empty((3, 3), dtype='<f4')
+    extra_flags = {}
+
     entities = plan.building.entities
     box_resources = {}
     excluded_boxes = set()
@@ -1041,20 +1091,6 @@ def bake(scene, plan, library, output, room=None, removed=()):
     slabs = set()
     prism_source = source(box_mesh, make_mesh, join_meshes)
 
-    def procedural_index(material):
-        def create():
-            spec = materials[material]
-            code = [source(procedural_layer, empty_layer, unorm8, srgb_to_linear, linear_to_srgb)]
-            pattern = spec.get('pattern')
-            if pattern in ('wood', 'parquet', 'plaster'):
-                generator = plaster_surface if pattern == 'plaster' else wood_surface
-                code.append(source(generator, periodic_field, smoothstep, height_slopes, unit_vectors))
-            elif pattern == 'engraving':
-                code.append(source(inspect.getmodule(engraving)))
-            return cached_layer(cache, 'procedural', ('material', material), (spec, code),
-                                lambda: procedural_layer(spec), label=material)
-
-        return layer_index(material, f'procedural: {material}', create)
 
     def prism(identity, box, index, *, transform_box=None):
         pattern = materials[box['material']].get('pattern')
@@ -1085,22 +1121,40 @@ def bake(scene, plan, library, output, room=None, removed=()):
             w, h, d = box['size']
             bodies.append((x, z, w/2, d/2, 1, 0, y-h/2, y+h/2))
     box_count = len(meshes)
-    for material in grounds.MATERIALS:
-        procedural_index(material)
-    ground_layers = {key: layer_by_key[key] for key in (
+    ground_layers = {key: procedural_index(key) for key in (
         *grounds.MATERIALS, grounds._WOOD, grounds._PLASTER, grounds._BARK, grounds._IVORY)}
-    outside = cached_meshes(cache, 'grounds', (source(grounds, make_mesh), ground_layers, plan.entrances),
-                            lambda: grounds.meshes(make_mesh, ground_layers, plan.entrances), label='terreno')
-    meshes.extend(outside)
-    skipped.update(map(id, outside))
-    del outside
+    lots = (((0., 0., 0.), plan.entrances, max(zone[-1] for zone in plan.zones)-3),) \
+        if neighborhood is None else neighborhood.lots()
+    for position, entrances, roof_offset in lots:
+        key = 'grounds' if neighborhood is None else ('lote', tuple(map(tuple, entrances)), roof_offset)
+        outside = cached_meshes(cache, key, (source(grounds, make_mesh), ground_layers, entrances, roof_offset),
+                                lambda: grounds.meshes(make_mesh, ground_layers, entrances, roof_offset), label='terreno')
+        if neighborhood is not None:
+            neighborhood.place_lot(outside, position, ground_layers[grounds._IRON])
+        meshes.extend(outside)
+        skipped.update(map(id, outside))
+    if neighborhood is not None:
+        for part, flags in neighborhood.terrain(make_mesh, procedural_index):
+            meshes.append(part)
+            if flags:
+                extra_flags[id(part)] = flags
+    pickup_layers = {key: procedural_index(key) for key in case_pickup.LAYERS}
+    pickup = cached_meshes(cache, 'pickup', (source(case_pickup, grounds, make_mesh), pickup_layers),
+                           lambda: case_pickup.meshes(make_mesh, pickup_layers), label='picape')
+    if any(primary):
+        for part in pickup:
+            part.vertices[:, :3] += primary
+    meshes.extend(pickup)
+    skipped.update(map(id, pickup))
+    px, py, pz = primary
+    bodies.append((px+1.18, pz-5.575, 2.58, .94, 1, 0, py+.04, py+1.90))
     for i, (group, door) in enumerate(zip(moving, plan.doors)):
         brass = layer_by_key['brass']
         group.extend(cached_meshes(cache, ('door', i), (source(architecture, make_mesh), asdict(door), brass),
                                    lambda: architecture.meshes(make_mesh, {'brass': brass}, (door,)),
                                    label='ferragens das portas'))
     curtain_layers = {key: layer_by_key[key] for key in (
-        'linen', 'frame_walnut', 'brass', 'frame_fillet', 'frame_recess')}
+        'linen', 'frame_walnut', 'brass', 'frame_fillet', 'frame_recess')} if plan.curtains else {}
     curtain_code = digest(
         source(drapery.meshes, drapery._emit, drapery._curtain, drapery._panel,
                drapery._silhouette, drapery._ease, drapery._turned, drapery._sweep,
@@ -1121,7 +1175,9 @@ def bake(scene, plan, library, output, room=None, removed=()):
     files = {}
     records = {}
     for spec in plan.assets:
-        role = spec.get('role')
+        authored_role = spec.get('role')
+        secondary = neighborhood is not None and not spec['id'].startswith(plan.building.id + '/')
+        role = None if secondary else authored_role
         name = spec['file']
         if name not in files:
             files[name] = Glb(name, cache)
@@ -1176,10 +1232,12 @@ def bake(scene, plan, library, output, room=None, removed=()):
                 parts.append(part)
         if parts:
             solids = spec.get('solid', True)
+            if secondary and authored_role in ('table', 'chair', 'rug', 'radiogram'):
+                solids = authored_role != 'rug'
             slot = {'table': table, 'chair': table+1, 'rug': table+2, 'radiogram': table+3}.get(role)
             if solids or slot is not None:
                 bounds = footprint(parts, half_yaw * 2)
-                if solids and role != 'rug':
+                if solids and authored_role != 'rug':
                     plan.building.check_footprint(spec['id'], bounds)
             if slot is not None:
                 bodies[slot] = bounds
@@ -1206,7 +1264,8 @@ def bake(scene, plan, library, output, room=None, removed=()):
                 meshes.extend(parts)
             if zone is not None and not entities[spec['id']].rooms:
                 skipped.update(map(id, parts))
-            records[id(parts[0])] = dict(path=spec['id'].split('/', 1)[1], body=slot if slot is not None else 0,
+            path = spec['id'] if neighborhood is not None else spec['id'].split('/', 1)[1]
+            records[id(parts[0])] = dict(path=path, body=slot if slot is not None else 0,
                                          bodies=body_count, lamp=lamp.get('mount') == spec['id'],
                                          pose=[*spec['position'], spec.get('yaw', 0), spec.get('scale', 1)],
                                          count=len(parts), vertices=sum(len(p.vertices) for p in parts))
@@ -1221,13 +1280,15 @@ def bake(scene, plan, library, output, room=None, removed=()):
     del files
     if None in bodies:
         raise ValueError('a ocorrência requer table, chair, rug e radiogram')
+    if len(bodies) > 1024 or len(plan.zones) > 1024:
+        raise ValueError('A casa excede o limite de 1024 colisores ou ambientes do pacote')
 
     panes = np.asarray(plan.panes, dtype='<f4')
     # Conservar as malhas para desfazer e alternar casas, sem projetar
     # sombra permanente de objetos retirados na iluminação pré-calculada.
     static_indices = sum(part.indices.size for part in meshes)
     meshes.extend(removed_meshes)
-    batches = draw_batches(meshes, moving, box_count)
+    batches = draw_batches(meshes, moving, box_count, extra_flags)
     start = sum(len(part.vertices) for part in meshes)
     for group in moving:
         meshes.extend(group)
@@ -1277,8 +1338,15 @@ def bake(scene, plan, library, output, room=None, removed=()):
         half = np.abs(horizontal) + np.abs(vertical)
         inside = np.all(np.abs(delta) <= half + .101, axis=1)
         damp[frames[inside]] = 255
-    windows, = cached_meshes(cache, 'glazing', digest(panes, source(glazing, make_mesh, unit_vectors, join_meshes)),
-                             lambda: (join_meshes(list(glazing(panes))),), label='vidraças')
+    if len(panes):
+        windows, = cached_meshes(cache, 'glazing', digest(panes, source(glazing, make_mesh, unit_vectors, join_meshes)),
+                                 lambda: (join_meshes(list(glazing(panes))),), label='vidraças')
+    else:
+        windows = Mesh(np.empty((0, solid.vertices.shape[1]), dtype='<f4'), np.empty(0, dtype='<u4'))
+    pickup_windows = case_pickup.glazing(make_mesh)
+    if any(primary):
+        pickup_windows.vertices[:, :3] += primary
+    windows = join_meshes([windows, pickup_windows])
     windows.indices += len(solid.vertices)
     vertex_count = len(solid.vertices) + len(windows.vertices)
     index_count = solid.indices.size + windows.indices.size
@@ -1291,7 +1359,7 @@ def bake(scene, plan, library, output, room=None, removed=()):
                                    resident, table, sum(1 << i for i, door in enumerate(plan.doors)
                                                         if door.latch_side < 0), len(plan.zones), *origin))
     prefix.extend(clues.tobytes())
-    prefix.extend(np.asarray(plan.stairs, dtype='<f4').tobytes())
+    prefix.extend(struct.pack('<4f', *(plan.stairs if plan.stairs is not None else (0., 0., 0., 0.))))
     for name, *bounds in plan.zones:
         label = name.encode()
         if len(label) >= 48:
@@ -1299,6 +1367,7 @@ def bake(scene, plan, library, output, room=None, removed=()):
         prefix.extend(struct.pack('<5f48s', *bounds, label))
     prefix.extend(np.asarray(bodies, dtype='<f4').tobytes())
     prefix.extend(batches)
+    prefix.extend(navigation(plan))
 
     streamed = len(layers) - resident
     volume_offset = len(prefix) + vertex_count * VERTEX_SIZE + index_count * 4
@@ -1330,18 +1399,19 @@ def bake(scene, plan, library, output, room=None, removed=()):
             index = dict(objects=objects, bytes=size)
             affected = dict(vertices=len(solid.vertices), cells=cells,
                             sections=['geometria', 'materiais', 'luz dos vértices', 'grade de luz', 'panorama'])
-        index.update(layout=house.layout(plan.building), layers=layer_names, rooms=rooms)
+        layout = house.layout(plan.building) if neighborhood is None else digest(neighborhood.layouts)
+        index.update(layout=layout, layers=layer_names, rooms=rooms)
         if out.tell() != size:
             raise ValueError('tamanho inesperado ao gravar o pacote VIG8')
         report = dict(mode='room' if zone is not None else 'full', room=zone[0] if zone is not None else None,
-                      output=str(output), index=str(index_path), report=str(REPORT), bytes=size,
+                      output=str(output), index=str(index_path), report=str(report_path), bytes=size,
                       affected=affected, cache=cache.report(),
                       lighting='cached' if cache.stats.get('lighting', {}).get('hits') else 'computed')
         index_file = stack.enter_context(staged(index_path))
         index_file.write(encode(index))
-        report_file = stack.enter_context(staged(REPORT))
+        report_file = stack.enter_context(staged(report_path))
         report_file.write(encode(report) + b'\n')
-        files = ((out, output), (index_file, index_path), (report_file, REPORT))
+        files = ((out, output), (index_file, index_path), (report_file, report_path))
         # Um erro de escrita dos temporários não deve publicar só o pacote.
         for file, _ in files:
             file.close()

@@ -9,8 +9,8 @@ namespace venn {
 // VIG8: intervalos contíguos de índices, em coordenadas de repouso.
 struct Batch {
     glm::vec3 center, half;
-    // O pacote grava apenas Occludes. A edição preserva os índices para desfazer.
-    enum : uint32_t { Occludes = 1, Removed = 2 };
+    // Removed é transitório; Detail só afeta a representação de fachadas distantes.
+    enum : uint32_t { Occludes = 1, Removed = 2, Detail = 4 };
     uint32_t end, motion, layer, flags;
     bool removed() const { return flags & Removed; }
 };
@@ -77,7 +77,9 @@ struct Visibility {
         status.resize(batches.size());
         for (size_t i = 0; i < batches.size(); ++i) {
             const auto& b = bounds[i];
-            status[i] = !batches[i].removed() && frustum.sees(b) ? Visible : Outside;
+            const auto delta = glm::max(glm::abs(b.center-eye)-b.half,glm::vec3(0));
+            const bool distant = (batches[i].flags & Batch::Detail) && glm::dot(delta,delta) > 36.f*36.f;
+            status[i] = !batches[i].removed() && !distant && frustum.sees(b) ? Visible : Outside;
             if (status[i] != Visible || !(batches[i].flags & Batch::Occludes)) continue;
             auto d = b.center-eye;
             int a = b.half.x < b.half.y ? 0 : 1;

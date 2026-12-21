@@ -545,7 +545,8 @@ Json LibraryPanel::drawTab(bool prefab, const Json& entries, const Json& catalog
     if (isImport) {
         ImGui::SameLine();
         if (ImGui::Button("Reimportar") && action.is_null()) action = {{"op","reimport"},{"name",tab.selected}};
-        ImGui::SetItemTooltip("Ler novamente o arquivo de origem deste modelo.");
+        ImGui::SetItemTooltip("Ler o export original (.glb/.gltf) e suas dependências. "
+                              "Mantém o ID do modelo, inclusive nos prefabs. Ctrl+S publica a revisão.");
         updateMaterials(item);
     }
     if (changed) ImGui::SetNextWindowScroll({-1,0});

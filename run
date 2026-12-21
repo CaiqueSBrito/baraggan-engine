@@ -12,6 +12,10 @@ fi
 if [[ -d $sdk/slang/bin ]]; then
     export PATH="$sdk/slang/bin:$PATH"
 fi
+if [[ ${1:-} == works ]]; then
+    shift
+    exec python3 "$project/scene/works.py" "$@"
+fi
 if [[ ${1:-} == blueprint ]]; then
     shift
     exec python3 "$project/scene/blueprint.py" "$@"
@@ -21,7 +25,7 @@ if [[ ${1:-} == scene ]]; then
     exec python3 "$project/scene/authoring.py" "$@"
 fi
 case "${1:-}" in
-    ''|--validation|--benchmark|--capture|--period|--weather|--time|--flashlight|--no-hud|editor|\
+    ''|--validation|--benchmark|--capture|--period|--weather|--time|--flashlight|--no-hud|editor|case|--package|\
     --scenario|--record|--play|--verify|--profile|--debug|--camera|--overlay) ;;
     *) exec python3 "$project/scene/dev.py" "$@" ;;
 esac
@@ -31,5 +35,9 @@ fi
 if [[ ${1:-} == editor ]]; then
     shift
     exec python3 "$project/scene/editor.py" "$@"
+fi
+if [[ ${1:-} == case ]]; then
+    shift
+    exec python3 "$project/scene/incident.py" "$@"
 fi
 exec "$build/vigilia-engine" "$@"

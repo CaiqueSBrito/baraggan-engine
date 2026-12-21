@@ -1,0 +1,173 @@
+"""Lança a ocorrência VIG-001 e converte contatos em deltas do pacote da casa."""
+import argparse
+from collections import defaultdict
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+import socket
+import struct
+import subprocess
+import sys
+
+import architecture
+import bake
+import damage
+import fracture
+import house
+from structure import bounds
+
+SCENE = Path(__file__).resolve().parent
+BUILD = SCENE.parent / 'build'
+WORD = struct.Struct('<I')
+POINT = struct.Struct('<3f')
+
+
+def impact(plan, point):
+    # O contato está alguns milímetros dentro do colisor. Use o núcleo,
+    # não a moldura, para decidir se existe parede atrás do acabamento.
+    x, y, z = point
+    for entity in plan.building.entities.values():
+        if entity.kind not in ('floor', 'wall'):
+            continue
+        c = entity.components
+        height = y - 3*c['floor']
+        if entity.kind == 'floor':
+            if not -c['thickness'] <= height <= 0:
+                continue
+            normal, height, side = 1, 0, 1
+        else:
+            normal = 2 if c['a'][1] == c['b'][1] else 0
+            side = 1 if point[normal] >= c['a'][normal//2] else -1
+        for box in entity.boxes:
+            if entity.kind == 'wall' and not box.get('wallCore'):
+                continue
+            if all(lo-1e-6 <= a <= hi+1e-6 for (lo, hi), a in zip(bounds(box), point)):
+                return dict(id=entity.id, x=x, z=z, height=height, side=side, pd=5, radius=.46)
+    return None
+
+
+def key(box):
+    return tuple(box['center']), tuple(box['size']), box['material'], bool(box.get('solid'))
+
+
+class Structure:
+    def __init__(self):
+        self.base = house.load(SCENE / 'plan.json')
+        self.index = house.read_json(BUILD / 'casa.edit.json')
+        if house.layout(self.base.building) != self.index['layout']:
+            raise ValueError('A planta mudou. Atualize o pacote com ./engine/run build --affected')
+        self.layers = fracture._layers(self.index)
+        self.materials = house.read_json(SCENE / 'scene.json')['materials'] | architecture.MATERIALS
+        # Mesma ordem de bake: folhas e quatro objetos interativos precedem os sólidos;
+        # apenas as caixas sem movimento ocupam o início da tabela de lotes.
+        self.static = defaultdict(list)
+        batch, body = 0, len(self.base.doors) + 4
+        for box in self.base.boxes:
+            solid = box.get('solid')
+            if 'motion' not in box:
+                self.static[key(box)].append((batch, body if solid else None))
+                batch += 1
+            if solid:
+                body += 1
+        self.previous = self.base
+        self.points = ()
+
+    def rebuild(self, points, applied):
+        # Uma fratura por impacto, inclusive no F9: os índices persistidos identificam
+        # a ordem de criação, não a diferença entre a planta inteira e o último rombo.
+        points = tuple(points)
+        prefix = applied if applied and self.points == points[:applied] else 0
+        after = self.previous if prefix else self.base
+        hits = []
+        event = dict(fragments=[])
+        for i, point in enumerate(points):
+            hit = impact(self.base, point)
+            if hit is None:
+                continue
+            hits.append(hit)
+            if i < prefix:
+                continue
+            before, after = after, deepcopy(self.base)
+            damage.apply(after, hits)
+            pieces = fracture.fracture(before, after, self.index)
+            if i >= applied:
+                event['fragments'].extend(pieces['fragments'])
+        remaining = {k: list(v) for k, v in self.static.items()}
+        parts, bodies = [], []
+        for box in after.boxes:
+            if 'motion' in box:
+                continue
+            original = remaining.get(key(box))
+            if original:
+                original.pop()
+                continue
+            material = box['material']
+            pattern = self.materials[material].get('pattern')
+            mesh = bake.box_mesh(box, self.layers[material], pattern)
+            mesh.vertices.view('u1')[:, 47] = {'wood': 3, 'parquet': 3, 'plaster': 4}.get(pattern, 0)
+            parts.append(mesh)
+            if box.get('solid'):
+                bodies.append([*box['center'], *box['size']])
+        lost = [pair for group in remaining.values() for pair in group]
+        event.update(hidden=[b for b, _ in lost], removed=[i for _, i in lost if i is not None], bodies=bodies)
+        nav = memoryview(bake.navigation(after))
+        slab_end = 12 + 24 * WORD.unpack_from(nav, 4)[0]
+        vertices = indices = b''
+        if parts:
+            mesh = bake.join_meshes(parts)
+            vertices, indices = memoryview(mesh.vertices).cast('B'), memoryview(mesh.indices).cast('B')
+        self.previous = after
+        self.points = points
+        return json.dumps(event, allow_nan=False).encode(), nav[12:slab_end], nav[slab_end:], vertices, indices
+
+
+def serve(channel, structure):
+    with channel.makefile('rb') as stream:
+        while header := stream.read(8):
+            count, applied = struct.unpack('<2I', header)
+            if not 0 < count <= 12 or applied > count:
+                raise ValueError('Histórico de impactos inválido')
+            points = POINT.iter_unpack(stream.read(count * POINT.size))
+            try:
+                blocks = structure.rebuild(points, applied)
+            except (KeyError, ValueError) as exc:
+                blocks = (json.dumps(dict(error=str(exc))).encode(),)
+            for data in blocks:
+                channel.sendall(WORD.pack(len(data)))
+                channel.sendall(data)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog='./engine/run case', description=__doc__, allow_abbrev=False)
+    parser.add_argument('--validation', action='store_true')
+    parser.add_argument('--weather', choices=('dry', 'rain', 'storm'), default='rain')
+    parser.add_argument('--resgate', type=Path, help='Executar resgate automático em diretório novo, com save isolado')
+    args = parser.parse_args()
+    try:
+        structure = Structure()
+        parent, child = socket.socketpair()
+        with parent, child:
+            fd = child.fileno()
+            command = [BUILD / 'vigilia-engine', '--case-fd', str(fd), '--weather', args.weather]
+            env = os.environ.copy()
+            if args.validation:
+                command.append('--validation')
+            if args.resgate:
+                directory = args.resgate.resolve()
+                directory.mkdir(parents=True)
+                env['XDG_DATA_HOME'] = str(directory / 'dados')
+                command.extend(('--resgate', directory))
+            with subprocess.Popen(command, env=env, pass_fds=(fd,)) as window:
+                child.close()
+                try:
+                    serve(parent, structure)
+                finally:
+                    parent.close()
+                return window.wait()
+    except (OSError, ValueError, struct.error) as error:
+        sys.exit(f'Ocorrência: {error}')
+
+
+if __name__ == '__main__':
+    sys.exit(main())

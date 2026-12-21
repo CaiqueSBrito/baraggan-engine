@@ -5,10 +5,20 @@ from pathlib import Path
 
 import blueprint
 import editing
-from structure import bounds, key, number, vector
+from structure import Invalid, bounds, key, number, vector
 
 
 SECTIONS = ('imports', 'instances', 'prefabs', 'graphs', 'bindings')
+
+# Rótulos fixos das camadas 0 a 5 do atlas de casa.
+_RESERVED_LAYERS = {'vidro', 'linho', 'atlas de evidências',
+                    'microdetalhe de madeira', 'microdetalhe de cal', 'microdetalhe de tecido'}
+_MATERIAL_FIELDS = {'color': (0, 1), 'texture': None, 'relief': (0, 2),
+                    'roughness': (0, 1), 'metallic': (0, 1), 'scale': (.1, 10)}
+_DECAL_FIELDS = {'position': (-1000, 1000), 'normal': (-1, 1), 'radius': (.02, 3),
+                 'color': (0, 1), 'opacity': (0, 1)}
+_LIGHT_FIELDS = {'position': (-1000, 1000), 'power': (0, 1000)}
+_EXTERIOR_FIELDS = {'sky': (0, 2), 'sun': (0, 2), 'wetness': (0, 2)}
 
 
 def contents(source):
@@ -66,7 +76,8 @@ def _add(result, name, item):
 
 
 def entities(doc, d):
-    if not isinstance(d, dict) or set(d) - {'removed'} != set(SECTIONS) or not all(isinstance(v, dict) for v in d.values()):
+    if (not isinstance(d, dict) or set(d) - {'removed', 'finishes'} != set(SECTIONS) or
+            not all(isinstance(v, dict) for k, v in d.items() if k != 'finishes')):
         raise ValueError('Estrutura de biblioteca inválida')
     result = originals(doc)
     resources = {e['resource'] for e in result.values() if e['kind'] == 'asset'}
@@ -105,8 +116,89 @@ def entities(doc, d):
     return result
 
 
-def validate(doc, d):
+def _finish_object(value, owner, field, fields=None, *, required=False):
+    if not isinstance(value, dict):
+        raise Invalid(owner, field, 'objeto inválido', 'Informe um mapa de campos')
+    if fields is not None:
+        for name in value:
+            if name not in fields:
+                raise Invalid(owner, f'{field}.{name}', 'campo desconhecido', 'Remova este campo')
+        if required:
+            for name in fields:
+                if name not in value:
+                    raise Invalid(owner, f'{field}.{name}', 'campo ausente', 'Informe este campo')
+    return value
+
+
+def _finish_layer(name, owner, field, editable):
+    if not isinstance(name, str) or not name.strip() or name != name.strip():
+        raise Invalid(owner, field, 'nome de camada inválido', 'Use o nome exato da camada, sem espaços nas pontas')
+    if name in _RESERVED_LAYERS or (editable is not None and name not in editable):
+        raise Invalid(owner, field, f'camada não editável: {name}', 'Escolha uma camada editável do atlas da casa')
+
+
+def _finish_controls(value, owner, field, fields, *, required=False, editable=None):
+    _finish_object(value, owner, field, fields, required=required)
+    for name, control in value.items():
+        path = f'{field}.{name}'
+        if name == 'texture':
+            _finish_layer(control, owner, path, editable)
+            continue
+        lo, hi = fields[name]
+        fix = f'Use valores de {lo:g} a {hi:g}'
+        try:
+            values = (vector(control, owner, path) if name in ('color', 'position', 'normal')
+                      else (number(control, owner, path),))
+        except OverflowError:
+            raise Invalid(owner, path, 'medida fora do intervalo', fix) from None
+        if any(not lo <= v <= hi for v in values):
+            raise Invalid(owner, path, 'medida fora do intervalo', fix)
+        if name == 'normal' and sum(v*v for v in values) <= 1e-8:
+            raise Invalid(owner, path, 'normal nula ou quase nula', 'Informe a direção da superfície')
+
+
+def validate_finishes(doc, d, items, *, layers=None, root=None):
+    """Valida acabamentos usando o mapa de entidades da cena e, se disponível, o atlas da casa."""
+    finishes = _finish_object(d.get('finishes', {}), 'studio', 'finishes')
+    if root is not None:
+        if root not in finishes:
+            return
+        finishes = {root: finishes[root]}
+    editable = set(layers[6:64]) if layers is not None else None
+    for owner, item in finishes.items():
+        building = doc.buildings.get(owner)
+        if building is None or building.entities[owner].components['classification'] != 'playable':
+            raise Invalid(owner, 'finishes', 'casa jogável não encontrada', 'Escolha o ID de uma casa jogável')
+        _finish_object(item, owner, 'finishes', ('materials', 'decals', 'lights', 'exterior'))
+        if 'materials' in item:
+            materials = _finish_object(item['materials'], owner, 'finishes.materials')
+            if len(materials) > 58:
+                raise Invalid(owner, 'finishes.materials', 'camadas demais', 'Edite no máximo 58 camadas')
+            for name, material in materials.items():
+                path = f'finishes.materials.{name}'
+                _finish_layer(name, owner, path, editable)
+                _finish_controls(material, owner, path, _MATERIAL_FIELDS, editable=editable)
+        if 'decals' in item:
+            decals = item['decals']
+            if not isinstance(decals, list) or len(decals) > 8:
+                raise Invalid(owner, 'finishes.decals', 'lista inválida', 'Informe uma lista de até 8 decalques')
+            for i, decal in enumerate(decals):
+                _finish_controls(decal, owner, f'finishes.decals[{i}]', _DECAL_FIELDS, required=True)
+        if 'lights' in item:
+            lights = _finish_object(item['lights'], owner, 'finishes.lights')
+            for name, light in lights.items():
+                path = f'finishes.lights.{name}'
+                if (not isinstance(name, str) or not name.startswith(owner+'/') or
+                        items.get(name, {}).get('kind') != 'light'):
+                    raise Invalid(owner, path, 'luz não encontrada nesta casa', 'Use o ID completo de uma luz desta casa')
+                _finish_controls(light, owner, path, _LIGHT_FIELDS)
+        if 'exterior' in item:
+            _finish_controls(item['exterior'], owner, 'finishes.exterior', _EXTERIOR_FIELDS)
+
+
+def validate(doc, d, *, layers=None):
     items = entities(doc, d)
+    validate_finishes(doc, d, items, layers=layers)
     blueprint.validate(d, items)
     resources = {e['resource'] for e in originals(doc).values() if e['kind'] == 'asset'} | d['imports'].keys()
     for name, prefab in d['prefabs'].items():
@@ -135,6 +227,7 @@ def affected(old, new):
         return {k for k in a.keys() | b.keys() if a.get(k) != b.get(k)}
     graphs, models = changed('graphs'), changed('imports')
     targets = changed('bindings') | changed('instances') | changed('removed')
+    targets.update(changed('finishes'))
     for d in (old, new):
         targets.update(k for k, v in d['bindings'].items() if v['graph'] in graphs)
         targets.update(k for k, v in d['instances'].items() if v['resource'] in models)
@@ -166,13 +259,21 @@ def arrange(doc, d, root, action):
         items = entities(doc, d)
         if not owner.startswith(root+'/') or items.get(owner, {}).get('kind') != 'asset':
             raise ValueError(f'{owner}: escolha um modelo da casa atual')
-        lights = {name for name, item in items.items() if item.get('mount') == owner}
-        lights.add(owner+'/light')
+        instance = owner in d['instances']
+        if instance:
+            lights = {owner+'/light'} if 'light' in items[owner] else set()
+        else:
+            lights = {name for name, item in items.items() if item['kind'] == 'light' and item.get('mount') == owner}
         for trigger, binding in d['bindings'].items():
             if trigger != owner and not lights.isdisjoint(binding['refs'].values()):
                 raise ValueError(f'Troque a luz ou remova o vínculo de {trigger} antes de apagar este modelo.')
+        if lights:
+            validate_finishes(doc, d, items, root=root)
+            overrides = d.get('finishes', {}).get(root, {}).get('lights', {})
+            for name in lights:
+                overrides.pop(name, None)
         d['bindings'].pop(owner, None)
-        if owner in d['instances']:
+        if instance:
             del d['instances'][owner]
         else:
             d.setdefault('removed', {})[owner] = True

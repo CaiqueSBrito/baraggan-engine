@@ -87,8 +87,11 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         vec3 p = xyz(item.at("position"));
         if (item.at("kind") == "light") {
             if (room.lights.size() >= 32) throw std::runtime_error("Limite de luzes excedido");
-            if (id.ends_with("/light/abajur")) room.mainLight = int(room.lights.size());
-            if (id.find("/instance/") == std::string::npos) room.fixedLights |= 1u << room.lights.size();
+            const auto& root = data.at("root").get_ref<const std::string&>();
+            if (id.starts_with(root) && std::string_view(id).substr(root.size()) == "/light/abajur")
+                room.mainLight = int(room.lights.size());
+            if (id.starts_with(root + "/") && id.find("/instance/") == std::string::npos)
+                room.fixedLights |= 1u << room.lights.size();
             room.lightIds.push_back(id);
             room.lights.emplace_back(p,item.at("power").get<float>());
             continue;
@@ -118,6 +121,9 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         }
     }
     room.removed.resize(room.bodies.size());
+    if (auto it = d.find("finishes"); it != d.end())
+        Finishes::apply(finish,room,*it,data.at("layers"),data.at("root").get_ref<const std::string&>());
+    else finish = {};
     if (triggers.empty()) return;
     for (const auto& id : triggers) for (const auto& target : bindings.at(id).at("refs")) {
         auto found = std::ranges::find(room.lightIds,target.get_ref<const std::string&>());

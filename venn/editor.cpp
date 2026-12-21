@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <stdexcept>
 #include <string_view>
@@ -97,7 +98,8 @@ std::string Editor::text() {
     return s;
 }
 
-void Editor::open() {
+void Editor::open(Renderer& target) {
+    renderer = &target;
     source = text();
     houses.resize(integer());
     for (auto& h : houses) h = text();
@@ -161,6 +163,34 @@ void Editor::snapshot() {
 
 void Editor::resources(bool reset) {
     auto data = Json::parse(text());
+    if (data.contains("package")) {
+        renderer->loadPackage(data.at("package").get_ref<const std::string&>().c_str());
+        clues = mesh.room->clues;
+        bakedBodies = mesh.room->bodies;
+        bakedLamp = mesh.lamp;
+        owners.assign(mesh.batches.size(),-1);
+        const auto& ranges = data.at("ranges");
+        for (size_t i = 0; i < bakedCount; ++i) {
+            auto& o = objects[i];
+            const auto& item = ranges.at(i);
+            o.body = item.at("body");
+            o.bodies = item.at("bodies");
+            o.range = {item.at("vertex"),item.at("vertices"),item.at("batch"),item.at("count")};
+            if (item.at("path") != o.path || !o.range.count ||
+                size_t(o.range.batch)+o.range.count > owners.size() ||
+                size_t(o.range.vertex)+o.range.vertices > mesh.vertices.size() ||
+                size_t(o.body)+o.bodies > bakedBodies.size())
+                throw std::runtime_error("Intervalo de modelo inválido na nova planta");
+            std::fill_n(owners.begin()+o.range.batch,o.range.count,int(i));
+            o.original.clear();
+            const auto pose = o.pose;
+            o.pose = o.baked = item.at("pose").get<Pose>();
+            transform(o,pose);
+        }
+    }
+    pending = data.at("pending");
+    sheet = std::move(data.at("sheet"));
+    layers = data.at("layers");
     auto& studio = *mesh.studio;
     studio.payload.resize(integer());
     if (!studio.payload.empty()) read(studio.payload.data(),studio.payload.size());
@@ -218,8 +248,8 @@ void Editor::resources(bool reset) {
     }
 }
 
-void Editor::recordStudio() {
-    if (draft == checkpoint) return;
+bool Editor::recordStudio() {
+    if (draft == checkpoint) return false;
     edits.resize(cursor);
     edits.push_back({-1,{},{},std::move(checkpoint)});
     ++cursor;
@@ -227,15 +257,23 @@ void Editor::recordStudio() {
     studioDirty = draft != saved;
     error = false;
     message.clear();
+    return true;
 }
 
 void Editor::arrange(Json action, vec3 p) {
-    if (action.at("op") == "place" || action.at("op") == "instantiate")
+    const auto& op = action.at("op").get_ref<const std::string&>();
+    if (op == "place" || op == "instantiate")
         action["position"] = {p.x,p.y,p.z};
     if (request("arrange",house,action)) {
-        recordStudio();
-        message = action.at("op") == "remove" ? "Modelo apagado do mapa. Ctrl+Z para desfazer." :
-                  "Biblioteca atualizada. Salve para publicar na cena.";
+        const bool changed = recordStudio();
+        if (op == "reimport") {
+            const auto& name = action.at("name").get_ref<const std::string&>();
+            message = name + (changed ? ": reimportado. Ctrl+Z desfaz; Ctrl+S publica." :
+                                        ": a origem não mudou.");
+        } else {
+            message = op == "remove" ? "Modelo apagado do mapa. Ctrl+Z para desfazer." :
+                                       "Biblioteca atualizada. Salve para publicar na cena.";
+        }
     }
 }
 
@@ -247,10 +285,12 @@ bool Editor::dirty() const {
 bool Editor::request(const char* command, uint32_t active, const Json& operation) {
     std::string_view action(command);
     auto out = output.get();
-    const auto count = std::ranges::count_if(std::span(objects).first(bakedCount),
+    std::ptrdiff_t count = 0;
+    bool send = action == "preview" || action == "apply" || action == "arrange" || action == "restore" ||
+                action == "construct" || action == "show";
+    if (send) count = 1+std::ranges::count_if(std::span(objects).first(bakedCount),
         [&](const Object& o) { return o.pose != o.saved && !mesh.batches[o.range.batch].removed(); });
-    bool send = action == "preview" || action == "apply" || action == "arrange" || action == "restore";
-    std::fprintf(out,"%s %u %td\n",command,active,send ? count+1 : 0);
+    std::fprintf(out,"%s %u %td\n",command,active,count);
     if (send) for (size_t i = 0; i < bakedCount; ++i) {
         const auto& o = objects[i];
         if (o.pose == o.saved || mesh.batches[o.range.batch].removed()) continue;
@@ -277,18 +317,47 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
         std::fputs("}\n",out);
     }
     std::fflush(out);
-    message = text();
-    error = !message.empty();
-    if (error) {
-        for (size_t i = 0; i < objects.size(); ++i)
-            if (entities.contains(objects[i].id) && message.find(objects[i].path) != std::string::npos) {
-                select(int(i));
-                break;
-            }
+    if (auto status = text(); !status.empty()) {
+        error = true;
+        message = std::move(status);
+        if (action != "shaders" && action != "ready" && action != "show" &&
+            !(action == "arrange" && operation.at("op") == "reimport")) {
+            for (size_t i = 0; i < objects.size(); ++i)
+                if (entities.contains(objects[i].id) && message.find(objects[i].path) != std::string::npos) {
+                    select(int(i));
+                    break;
+                }
+        }
         return false;
     }
-    if (action == "preview" || action == "arrange" || action == "restore") resources(false);
+    if (action == "ready") return integer() != 0;
+#ifdef VIGILIA_DEVELOPMENT
+    if (action == "shaders") {
+        try {
+            renderer->reloadShaders();
+        } catch (const std::exception& failure) {
+            error = true;
+            message = std::string("Vulkan: não foi possível recarregar os shaders. Versão anterior mantida.\n") +
+                      failure.what();
+            return false;
+        }
+        error = false;
+        message = "Shaders recompilados e recarregados.";
+        return true;
+    }
+#endif
+    if (send && action != "apply") resources(false);
     else snapshot();
+    if (action == "show") {
+        // O poll de luz não deve apagar o diagnóstico do autor.
+        if (message.empty() && !pending) message = "Cena 3D atualizada.";
+        return true;
+    }
+    error = false;
+    if (action == "construct") {
+        message = pending ? "" : "Cena 3D atualizada.";
+        return true;
+    }
     message = action == "preview" ? "Prévia válida. Nada foi gravado." : action == "apply" ? "Alterações salvas." :
               action == "undo" ? "Gravação desfeita." : action == "redo" ? "Gravação refeita." : "Cena recarregada.";
     return true;
@@ -584,6 +653,19 @@ void Editor::draw(View& view) {
         return !io.WantCaptureKeyboard && !dragging && ImGui::IsKeyPressed(key,false);
     };
     const bool escape = pressed(ImGuiKey_Escape);
+    if (pending && ImGui::GetTime() >= nextCheck && !dragging && !ImGui::IsAnyItemActive()) {
+        nextCheck = ImGui::GetTime()+.25;
+        if (request("ready",house)) {
+            pending = false;
+            request("show",house);
+        }
+    }
+#ifdef VIGILIA_DEVELOPMENT
+    if (mode == Editing && pressed(ImGuiKey_F8)) request("shaders",house);
+    constexpr auto shaderHint = "F8 recarregar shaders    ";
+#else
+    constexpr auto shaderHint = "";
+#endif
     const bool modified = dirty();
     bool reload = false;
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{9,6});
@@ -599,9 +681,10 @@ void Editor::draw(View& view) {
     ImGui::SetNextWindowSize({size.x,52});
     ImGui::Begin("##toolbar",nullptr,fixed);
     ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(amber,"VIGÍLIA  /  %s",mode == Editing ? "EDITOR 3D" : mode == Paused ? "PAUSA" : "EM JOGO");
+    if (size.x >= 1130 || mode != Editing)
+        ImGui::TextColored(amber,"VIGÍLIA  /  %s",mode == Editing ? "EDITOR 3D" : mode == Paused ? "PAUSA" : "EM JOGO");
     if (mode == Editing) {
-        ImGui::SameLine(234);
+        if (size.x >= 1130) ImGui::SameLine(208);
         ImGui::BeginDisabled(dragging);
         bool undo = cursor || (!modified && undos);
         bool redo = cursor < edits.size() || (!modified && redos);
@@ -615,9 +698,13 @@ void Editor::draw(View& view) {
         ImGui::SameLine();
         if (ImGui::Button("Reabrir")) reload = true;
         ImGui::SameLine();
-        if (ImGui::Button(panel == SceneList ? "Biblioteca" : "Voltar à cena"))
-            panel = panel == SceneList ? Library : SceneList;
-        ImGui::SameLine(size.x-390);
+        if (ImGui::Button(panel == Library || panel == Blueprints ? "Cena 3D" : "Biblioteca"))
+            panel = panel == Library || panel == Blueprints ? SceneList : Library;
+        ImGui::SameLine();
+        if (ImGui::Button(panel == Plan ? "Cena 3D" : "Planta")) panel = panel == Plan ? SceneList : Plan;
+        ImGui::SameLine();
+        if (ImGui::Button(panel == Surface ? "Cena 3D" : "Materiais")) panel = panel == Surface ? SceneList : Surface;
+        ImGui::SameLine(size.x-345);
         ImGui::BeginDisabled(!modified);
         if (ImGui::Button("Validar")) request("preview",house);
         ImGui::SameLine();
@@ -631,7 +718,8 @@ void Editor::draw(View& view) {
             request("preview",house)) mode = Playing;
         ImGui::PopStyleColor(3);
         ImGui::EndDisabled();
-        if (escape && !(panel == Blueprints && graph.cancelConnection())) {
+        if (escape && !(panel == Blueprints && graph.cancelConnection()) &&
+            !(panel == Plan && plan.cancelInteraction())) {
             if (panel != SceneList) panel = SceneList;
             else closing = true;
         }
@@ -642,16 +730,25 @@ void Editor::draw(View& view) {
         if (ImGui::Button(mode == Paused ? "Retomar  F6" : "Pausar  F6",{150,0}) || pressed(ImGuiKey_F6))
             mode = mode == Paused ? Playing : Paused;
         ImGui::SameLine();
-        if (ImGui::Button("Parar  Esc",{-1,0}) || escape || closing) mode = Editing;
+        if (ImGui::Button("Parar  Esc",{-1,0}) || escape || closing) {
+            mode = Editing;
+            if (!sheet.at("damage").at("hits").empty())
+                request("construct",house,{{"op","resetDamage"}});
+        }
     }
     ImGui::End();
 
     if (mode == Editing) {
         ImGui::SetNextWindowPos({12,64});
-        float width = panel == SceneList ? 248.f : panel == Library ? 360.f : size.x-24;
+        float width = panel == SceneList ? 248.f : panel == Library ? 360.f : panel == Surface ? 400.f : size.x-24;
         ImGui::SetNextWindowSize({width,size.y-142});
         ImGui::Begin("##hierarchy",nullptr,fixed);
-        if (panel != SceneList) {
+        if (panel == Plan) {
+            auto action = plan.draw(sheet,view);
+            if (!action.is_null() && request("construct",house,action)) recordStudio();
+        } else if (panel == Surface) {
+            if (Finishes::draw(draft,entities,layers,houses[house])) request("show",house);
+        } else if (panel != SceneList) {
             ImGui::TextColored(amber,"BIBLIOTECA");
             ImGui::SameLine();
             if (ImGui::Button(panel == Blueprints ? "Recursos" : "Blueprints"))
@@ -720,7 +817,7 @@ void Editor::draw(View& view) {
         ImGui::EndChild();
         }
         ImGui::End();
-        if (panel != Blueprints) {
+        if (panel == SceneList || panel == Library) {
             viewport(view);
             if (selected >= 0) inspector(view);
         }
@@ -733,14 +830,20 @@ void Editor::draw(View& view) {
         ImGui::SameLine(132);
         if (error) {
             ImGui::PushStyleColor(ImGuiCol_Text,warning);
-            ImGui::TextWrapped("%s",message.c_str());
+            if (ImGui::BeginChild("##diagnostico")) ImGui::TextWrapped("%s",message.c_str());
+            ImGui::EndChild();
             ImGui::PopStyleColor();
         } else {
             if (!message.empty()) ImGui::TextUnformatted(message.c_str());
+            else if (pending) ImGui::TextUnformatted("Preparando geometria e luz indireta. A vista 3D ainda mostra a versão anterior.");
+            else if (panel == Plan) ImGui::TextUnformatted("Planta em metros. O teste de dano não é salvo.");
+            else if (panel == Surface) ImGui::TextUnformatted("O acabamento não altera a resistência estrutural.");
             else if (selected < 0) ImGui::TextUnformatted("Selecione um modelo na lista ou na cena.");
             else ImGui::TextUnformatted("Arraste o modelo na cena ou ajuste as medidas no inspetor.");
-            if (panel == Blueprints) ImGui::TextDisabled("Ctrl+Z/Y histórico    Esc cancelar ligação ou voltar à cena");
-            else ImGui::TextDisabled("WASD voar    Q/E altura    Mouse direito olhar    F focar    Ctrl+Z/Y histórico    Esc voltar ou sair");
+            if (pending && !message.empty()) ImGui::TextDisabled("Preparando geometria e luz indireta…");
+            else if (panel == Blueprints) ImGui::TextDisabled("%sCtrl+Z/Y histórico    Esc cancelar ligação ou voltar à cena",shaderHint);
+            else if (panel == Plan) ImGui::TextDisabled("%sRoda: zoom    Botão central: deslocar    Ctrl+Z/Y: histórico    Esc: cancelar ou voltar",shaderHint);
+            else ImGui::TextDisabled("%sWASD voar    Q/E altura    Mouse direito olhar    F focar    Esc voltar ou sair",shaderHint);
         }
         ImGui::End();
     }

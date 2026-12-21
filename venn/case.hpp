@@ -1,0 +1,157 @@
+#pragma once
+
+#include "occurrence.hpp"
+#include <SDL3/SDL_scancode.h>
+#include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace venn {
+class Audio;
+class Exploration;
+class Incident;
+class Rubble;
+struct Room;
+struct View;
+namespace dialogue { struct Line; }
+
+class Case {
+public:
+    explicit Case(const Room& room);
+    GameState state;
+    std::vector<glm::vec3> impacts;
+    uint64_t loadRevision{};
+    void key(SDL_Scancode scancode);
+    void advance(Exploration&, View&, Audio&, Incident&, float dt);
+    void draw();
+    bool paused() const { return notebook_; }
+    bool finished() const { return outcome_ != Outcome::Open; }
+    const char* speech() const { return state.speaking >= 0 ? subtitle_.c_str() : nullptr; }
+    float speechRemaining() const { return talkRemaining_; }
+    bool allowsInteraction(const Exploration&) const;
+    bool seated() const { return inCab_; }
+    void rebuild();
+
+private:
+    friend struct Pilot;
+    friend struct CaseSnapshot;
+    template<class Archive, class Player>
+    static void explorationSnapshot(Archive&, Player&);
+    enum class Outcome : uint8_t { Open, Success, Partial, Failure };
+    enum class Tool : uint8_t { Kit, Gun, Camera, Sensor, Trap };
+    enum class DeviceKind : uint8_t { Camera, Sensor, Trap };
+    enum class Evidence : uint8_t { Denial, Appetite, Fever, Television, Party, Clock, Laundry, Bed,
+                                   Seal, Trail, Work, DarenRecovered, Body, Count };
+    enum class DoorVisit : uint8_t { Waiting, Knocked, Open, Received };
+    enum class Request : uint8_t { None, Save, Load };
+    struct Device {
+        DeviceKind kind{};
+        glm::vec3 position{}, forward{};
+        float nextSample{};
+        bool spent{};
+    };
+    struct Sample {
+        DeviceKind kind{};
+        glm::vec3 origin{}, position{};
+        float elapsed{};
+        int actor = -1;
+    };
+    struct Link { Evidence first{}, second{}; };
+    struct Trauma { float deadline{}, treatment{}; bool buried{}, stabilized{}; };
+
+    static constexpr float startSeconds = 20.5f * 3600;
+    static constexpr float clockScale = 12.f;
+    static constexpr float criticalSeconds = 24.f * 3600 / clockScale;
+    static constexpr int agreedPayment = 750;
+    static constexpr std::size_t maximumSamples = 512;
+    static constexpr std::array speakers{"Mara", "Daren", "Lia", "Nilo", "Parasita"};
+    static constexpr std::array toolNames{"Kit de coleta", "Espingarda", "Câmera", "Sensor", "Armadilha"};
+    static constexpr std::array deviceNames{"Câmera", "Sensor", "Armadilha"};
+    static constexpr std::array evidenceTitles{"A denúncia", "Apetite e perda de peso", "Febre no sofá",
+        "A televisão", "A festa", "Relógio caído", "Manchas na lavanderia", "Rastro junto à cama",
+        "Fechadura e fresta", "Rastro recente", "Registro da obra", "Depois da queda", "Corpo do VIG-001"};
+    static constexpr std::array evidenceNotes{
+        "A família ouve passos de madrugada, apesar das portas fechadas. Desapareceu comida.",
+        "Daren passou a repetir a janta, perdeu peso e ficou sem força para subir a escada.",
+        "Na noite de febre, Daren dormiu no sofá. As primeiras marcas apareceram junto ao sofá.",
+        "Daren deixou de assistir à televisão com Nilo; o motivo não é conhecido.",
+        "O apito derrubou Daren. Sua gola se ergueu de dentro para fora e baixou quando o som cessou.",
+        "A caixa do relógio da sala está intacta. O estado do objeto, por si só, não explica a queda.",
+        "O teto da lavanderia, sob o quarto do casal, tem manchas junto à passagem de tubulação.",
+        "Há vestígios junto à cama do casal, na direção da parede sobre a lavanderia.",
+        "Sem dano na fechadura. A abertura sob a porta é estreita demais para uma pessoa.",
+        "Vestígios recentes acompanham o percurso observado. Não identificam por si sós o hospedeiro.",
+        "O registro de Daren aponta a obra na Rua do Curtume, 118, de tapume azul.",
+        "Daren sentiu algo tocar sua nuca ao retirar um revestimento úmido na obra da Rua do Curtume, 118.",
+        "O VIG-001 está sem reação. Seu corpo continua no local onde morreu, separado do hospedeiro."};
+    static constexpr const char* controls =
+        "TAB Caderno · F2 Ajuda · F5 Salvar · F9 Carregar\n"
+        "I Bater / conversar / receber · O Coletar vestígio · J Retirar kit na caçamba\n"
+        "1 Kit · 2 Espingarda · 3 Câmera · 4 Sensor · 5 Armadilha · P Instalar / recolher\n"
+        "U Trancar porta fechada · Y Vedar fresta · B Disjuntor · Q Microfonia\n"
+        "K Pedir evacuação · M Socorrer · R Retirar escombro em repouso\n"
+        "N Recarregar · Z Firmar mira · Enter Disparar\n"
+        "X Vigília até o horário escolhido · V Velocidade · [ / ] Ajustar horário\n"
+        "H Desembarcar / reembarcar / mover amplificador · E Interagir · F Lanterna · segure G para arrastar\n"
+        "Caderno: PgUp/PgDn Páginas · Cima/Baixo Cartões · Esq./Dir. Registros · Enter Ligar · Backspace Desfazer · H Arquivar";
+
+    struct RayHit { float distance; glm::vec3 normal{}; int body = -1; };
+    RayHit solidHit(const Exploration&, glm::vec3 origin, glm::vec3 direction, float limit) const;
+    bool at(const View&, glm::vec3 point, float reach) const;
+    int nearbyResident(const View&, float reach) const;
+    void updatePrompt(const Exploration&, const View&);
+    void act(Exploration&, View&, Audio&, SDL_Scancode);
+
+    void save(const Exploration&, const View&, const Rubble*);
+    void load(Exploration&, View&, Incident&);
+    static std::string newOccurrenceId();
+    bool recordPayment(int) const;
+    void collectPayment(bool transfer);
+    void talk(const dialogue::Line&, Evidence = Evidence::Count);
+    void addEvidence(Evidence);
+    void sample(const View&);
+    void advanceSound(const Exploration&, const View&, Audio&, float);
+    void advanceHealth(const View&, float);
+    void advanceReception(Exploration&, const View&, float);
+    void strike(const Exploration&, const View&, Audio&);
+    void advanceStructure(Exploration&, const View&, Audio&, float);
+    void finishOutcome();
+
+    const Room& room_;
+    std::string occurrenceId_;
+    glm::vec3 tailgate_{}, breaker_{}, amplifier_{}, bed_{}, pipe_{}, weakWall_{};
+    glm::vec3 collapsePoint_{}, trapHold_{};
+    int frontDoor_ = -1;
+    int backDoor_ = -1;
+    int weakBody_ = -1;
+    std::vector<uint8_t> locked_, sealed_;
+    std::vector<Device> devices_;
+    std::vector<Sample> samples_;
+    std::vector<Link> links_;
+    std::vector<Sample> album_;
+    std::array<Trauma, Parasite> trauma_{};
+    std::array<uint8_t, Parasite> interviews_{};
+    std::array<int, 3> stock_{};
+    uint32_t evidence_{};
+    Outcome outcome_{};
+    Tool tool_{};
+    DoorVisit visit_{};
+    Request request_{};
+    int loaded_{}, reserve_{}, medical_ = 1, parasiteHits_{}, payout_{}, received_{}, speed_{}, aid_ = -1;
+    int watchTarget_ = 2 * 3600, sampleCursor_{}, selectedEvidence_ = -1;
+    int focusedEvidence_ = -1;
+    uint8_t notebookPage_{};
+    float talkRemaining_{}, doorWait_{}, vulnerable_{}, breath_ = 1.f;
+    float reloading_{}, recoveredAt_{}, collapseGrace_{}, burial_{}, alertTime_{}, soundBeat_{}, trapped_{};
+    float feedbackHold_ = 6.f;
+    bool notebook_{}, help_ = true, supplied_{}, watch_{}, braced_{}, amplifierOn_{};
+    bool breakerOn_ = true, playerFatal_{}, weakWarned_{}, structureFailed_{}, amplifierCarried_{};
+    bool inCab_ = true;
+    bool paymentAutoAttempted_{}; // Uma nova tentativa após falha só parte de I ou de F9.
+    std::string subtitle_, feedback_;
+    const char* prompt_ = nullptr; // Texto estático recalculado pela simulação.
+    std::array<SDL_Scancode, 32> inputs_{};
+    std::size_t inputCount_{};
+};
+} // namespace venn

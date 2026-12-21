@@ -2,6 +2,7 @@
 
 #include "exploration.hpp"
 #include "visibility.hpp"
+#include "finishes.hpp"
 #include <nlohmann/json_fwd.hpp>
 #include <filesystem>
 #include <span>
@@ -23,6 +24,7 @@ struct Studio {
     std::vector<std::byte> payload;
     size_t offset{}, vertexBytes{}, meshBytes{}, baseBodies{};
     uint32_t materials{};
+    FinishData finish;
     bool changed = false;
     void load(Room& room, std::span<Batch> batches, const std::filesystem::path& path);
     void update(Room& room, std::span<Batch> batches, const nlohmann::json& data);

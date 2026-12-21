@@ -13,9 +13,23 @@ using glm::vec3;
 constexpr float radius = .25f;
 constexpr float reach = 1.85f;
 constexpr float pi = std::numbers::pi_v<float>;
+constexpr float stepUp = .17f, stepDown = .07f;
 
 vec2 across(vec2 x) { return {-x.y,x.x}; }
 vec2 xz(vec3 v) { return {v.x,v.z}; }
+bool contains(vec2 p, vec2 low, vec2 high) {
+    return glm::all(glm::greaterThanEqual(p,low)) && glm::all(glm::lessThanEqual(p,high));
+}
+vec2 low(const StairFlight& flight) { return {flight.rect.x,flight.rect.z}; }
+vec2 high(const StairFlight& flight) { return {flight.rect.y,flight.rect.w}; }
+bool onFlight(const StairFlight& flight, vec2 p) { return contains(p,low(flight),high(flight)); }
+float ramp(const StairFlight& flight, vec2 p) {
+    return flight.floor + 3.f * (p.y-flight.rect.z)/(flight.rect.w-flight.rect.z);
+}
+bool touches(vec2 p, vec2 low, vec2 high, float width) {
+    vec2 d = p-glm::clamp(p,low,high);
+    return dot(d,d) < width*width;
+}
 vec2 local(const Body& box, vec2 v) { return {dot(v,box.axis),dot(v,across(box.axis))}; }
 vec2 separation(const Body& box, vec2 p) {
     vec2 d = local(box,p-box.center);
@@ -62,6 +76,11 @@ const Zone* Room::zone(vec3 eye) const {
 Exploration::Exploration(const Room& scene, const View& start)
     : room(scene), moving(scene.bodies.begin(),scene.bodies.begin()+scene.rug()),
       position(xz(start.eye)), standing(start.eye.y), doors(scene.doors) {
+    if (const auto* zone = scene.zone(start.eye)) floor = zone->floor;
+    standing -= floor;
+    const float support = surface(position,floor+1e-4f);
+    grounded = support >= floor-stepDown;
+    if (grounded) floor = support;
     aim(start);
 }
 
@@ -99,12 +118,55 @@ void Exploration::swing(View& view, int index, float dt) {
     }
 }
 
+float Exploration::surface(vec2 point, float maximum) const {
+    float level = -.12f;
+    bool rampNearby = false;
+    for (const auto& flight : room.flights) {
+        if (!onFlight(flight,point)) continue;
+        const float y = ramp(flight,point);
+        if (y > maximum) continue;
+        level = std::max(level,y);
+        rampNearby |= maximum-y <= stepUp+radius;
+    }
+    if (room.hasNavigation) {
+        for (const auto& slab : room.slabs) {
+            if (slab.top <= level || slab.top > maximum) continue;
+            // Fora dos lances, o pé ainda apoia na borda de um vão estreito.
+            // No lance, a laje ao lado não toma o lugar do degrau.
+            if (rampNearby ? contains(point,slab.low,slab.high) : touches(point,slab.low,slab.high,radius))
+                level = slab.top;
+        }
+    } else {
+        // Pacotes antigos descrevem apenas setores e o lance inicial.
+        for (const auto& zone : room.zones) {
+            if (zone.floor <= level || zone.floor > maximum || !contains(point,zone.low,zone.high)) continue;
+            bool gap = std::ranges::any_of(room.flights, [&](const auto& flight) {
+                return zone.floor == flight.floor+3.f && onFlight(flight,point);
+            });
+            if (!gap) level = zone.floor;
+        }
+    }
+    // O terreno do lote é plano; dentro da casa fica sob a laje térrea.
+    if (level < 0 && maximum >= 0 && !room.zone({point.x,0.f,point.y})) return 0.f;
+    return level;
+}
+
+void Exploration::fall(float dt) {
+    if (grounded) return;
+    const float landing = surface(position,floor+1e-4f);
+    held = -1;
+    constexpr float gravity = 9.81f;
+    const float next = floor - dt*(fallSpeed+.5f*gravity*dt);
+    grounded = next <= landing;
+    floor = grounded ? landing : next;
+    fallSpeed = grounded ? 0.f : fallSpeed+gravity*dt;
+}
+
 void Exploration::walk(View& view, vec2 delta) {
     int steps = int(std::ceil(length(delta)/.025f));
     if (!steps) return;
     delta /= float(steps);
-    const float left = room.stairs.x, right = room.stairs.y;
-    const float first = room.stairs.z, last = room.stairs.w;
+    const float height = standing - .70f*glm::smoothstep(0.f,1.f,lowered) + .12f;
     for (int step = 0; step < steps; ++step) {
         vec2 next = position + delta;
         // Projetar para fora na normal de contato, conservando a componente tangente.
@@ -113,40 +175,46 @@ void Exploration::walk(View& view, vec2 delta) {
             for (int i = 0; i < int(room.bodies.size()); ++i) {
                 if (i == held || !room.collides(i)) continue;
                 const auto& obstacle = body(i);
-                // A parede sob o patamar termina dentro do último degrau.
-                // O raio dos pés alcança sua face antes de atingir o topo.
-                if (floor > 2.7f && obstacle.top < 3.f && next.x >= left && next.x <= right &&
-                    next.y >= first && next.y <= last) continue;
-                if (obstacle.top <= floor + .025f || obstacle.bottom >= floor + standing + .12f) continue;
-                vec2 d = separation(body(i),next);
+                if (obstacle.top <= floor + .025f || obstacle.bottom >= floor + height) continue;
+                vec2 d = separation(obstacle,next);
                 float d2 = dot(d,d);
                 if (d2 >= radius*radius - 1e-6f) continue;
+                // O raio toca a parede do patamar antes de o pé chegar ao
+                // último degrau. Meça a altura à frente no lance deste piso.
+                if (std::ranges::any_of(room.flights, [&](const auto& flight) {
+                    const float end = flight.floor+3.f;
+                    if (floor < flight.floor || floor > end || obstacle.top >= end || !onFlight(flight,next))
+                        return false;
+                    const float front = std::min(next.y+radius,flight.rect.w);
+                    return front >= flight.rect.w-.1f &&
+                           ramp(flight,{next.x,front})+.025f >= obstacle.top;
+                })) continue;
                 if (d2 == 0 || pass == 3) return;
                 next += d*(radius/std::sqrt(d2)-1.f);
                 free = false;
             }
             if (free) break;
         }
-        // Os degraus são uma rampa contínua para a câmera. A guarda lateral
-        // separa o lance do corredor; só é possível mudar de piso pelos extremos.
-        float level = floor;
-        if (next.x >= left && next.x <= right && next.y >= first && next.y <= last) {
-            level = 3.f * (next.y-first)/(last-first);
-            if (held >= 0) return;
-        } else level = floor > 1.5f ? 3.f : 0.f;
-        if (std::abs(level-floor) > .03f) return;
+        const float support = surface(next,floor+(grounded ? stepUp : 1e-4f));
+        const bool canStep = grounded && support >= floor-stepDown;
+        const float level = canStep ? support : floor;
+        if (std::ranges::any_of(room.slabs, [&](const auto& slab) {
+            return slab.top > level+1e-4f && slab.bottom < level+height && contains(next,slab.low,slab.high);
+        })) return;
         if (held >= 0) {
             Body candidate = moving[held];
             candidate.center += next-position;
-            if (candidate.center.x + length(candidate.half) > left &&
-                candidate.center.y + length(candidate.half) > first &&
-                candidate.center.y - length(candidate.half) < last) return;
+            if (!canStep || std::ranges::any_of(room.flights, [&](const auto& flight) {
+                return floor >= flight.floor-stepDown && floor <= flight.floor+3.f+stepUp &&
+                       (onFlight(flight,next) || touches(candidate.center,low(flight),high(flight),length(candidate.half)));
+            })) return;
             if (!clear(held,candidate,next)) return;
             moving[held] = candidate;
             view.motion[held] = {1,0,candidate.center-room.bodies[held].center};
         }
         position = next;
         floor = level;
+        grounded = canStep;
     }
 }
 
@@ -236,6 +304,7 @@ void Exploration::advance(View& view, Movement input, float dt, Audio& audio) {
             walk(view,normalize(dir)*(dt*speed));
         }
     }
+    fall(dt);
     float moved = distance(before,position);
     float speed = dt > 0 ? moved/dt : 0;
     float strength = std::min(1.f,speed*.44f)*(1.f-.45f*lowered);
@@ -246,7 +315,7 @@ void Exploration::advance(View& view, Movement input, float dt, Audio& audio) {
         if (gait >= 2) gait -= 2;
         vec2 foot = position + right*(gait < 1 ? -.105f : .105f);
         bool carpet = floor == 0 && !room.removed[room.rug()] && separation(body(room.rug()),foot) == vec2(0);
-        audio.step({foot.x,floor,foot.y},carpet,strength);
+        if (grounded) audio.step({foot.x,floor,foot.y},carpet,strength);
     }
     vec2 head = position + right*(.024f*effort*std::sin(pi*gait));
     float y = floor + standing - .70f*glm::smoothstep(0.f,1.f,lowered) + .004f*std::sin(1.64f*float(view.time))

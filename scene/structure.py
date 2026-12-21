@@ -43,6 +43,7 @@ RESISTANCE = {'wood': (1, 2, 3), 'concrete': (2, 4, 5), 'metal': (3, 4, 5)}
 STRUCTURAL = {
     'floor': 'slab', 'ceiling': 'slab', 'stairs': 'ramp', 'rail': 'fixed',
     'wall': 'fixed', 'door': 'hinged', 'window': 'frame',
+    'pillar': 'fixed', 'beam': 'fixed',
     'boundary': 'fixed', 'post': 'fixed', 'gate': 'fixed',
 }
 
@@ -97,6 +98,7 @@ class Building:
         if base not in self.entities or self.entities[base].kind != 'foundation':
             raise Invalid(self.id, 'foundation', 'fundação ausente', 'Defina a raiz da estrutura jogável')
         children = defaultdict(list)
+        degree = {}
         for part in self.entities.values():
             if part.kind not in STRUCTURAL:
                 continue
@@ -109,6 +111,7 @@ class Building:
                 raise Invalid(part.id, 'damage.hits', 'estado de dano inválido', 'Inicialize a lista de impactos da peça')
             if not part.boxes or c.get('collider') != STRUCTURAL[part.kind]:
                 raise Invalid(part.id, 'collider', 'trecho incompleto', 'Gere malha e colisor juntos')
+            degree[part.id] = 0
             for parent in c.get('supports', ()):
                 target = self.entities.get(parent)
                 if not target or (parent != base and target.kind not in STRUCTURAL):
@@ -116,6 +119,7 @@ class Building:
                 if target.kind == 'wall' and not target.components['bearing'] and part.kind not in ('door', 'window'):
                     raise Invalid(part.id, 'supports', f'divisória não portante: {parent}', 'Escolha uma peça portante')
                 children[parent].append(part.id)
+                degree[part.id] += 1
         # Uma ligação local (inclusive um ciclo) não basta: é preciso chegar à fundação.
         reached = {base}
         queue = deque([base])
@@ -127,6 +131,16 @@ class Building:
         for part in self.entities.values():
             if part.kind in STRUCTURAL and part.id not in reached:
                 raise Invalid(part.id, 'supports', 'sem caminho até a fundação', 'Verifique os apoios e o pavimento inferior')
+        # Um apoio alternativo até a raiz não torna válido um ciclo de dependências.
+        queue = deque([base])
+        while queue:
+            for child in children[queue.popleft()]:
+                degree[child] -= 1
+                if not degree[child]:
+                    queue.append(child)
+        for part, remaining in degree.items():
+            if remaining:
+                raise Invalid(part, 'supports', 'ciclo entre apoios', 'Desfaça a dependência circular')
         self._check_openings()
 
     def _openings(self):

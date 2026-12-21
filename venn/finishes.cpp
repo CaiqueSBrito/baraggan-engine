@@ -1,0 +1,403 @@
+#include "finishes.hpp"
+#include "exploration.hpp"
+#include <imgui.h>
+#include <nlohmann/json.hpp>
+#include <algorithm>
+#include <cmath>
+#include <optional>
+#include <string_view>
+#include <utility>
+
+namespace venn {
+namespace {
+using Json = nlohmann::json;
+constexpr int firstLayer = 6, layerLimit = 64, decalLimit = 8;
+constexpr double positionLimit = 1000, powerLimit = 1000, minRadius = .02, maxRadius = 3, minScale = .1, maxScale = 10;
+
+const Json& field(const Json& object, std::string_view key) {
+    static const Json absent;
+    if (object.is_object()) {
+        const auto it = object.find(key);
+        if (it != object.end()) return *it;
+    }
+    return absent;
+}
+
+std::optional<double> number(const Json& value, double low, double high) {
+    if (!value.is_number()) return {};
+    const double n = value.get<double>();
+    if (!(n >= low && n <= high)) return {};
+    return n;
+}
+
+template<class Vec = glm::vec3>
+std::optional<Vec> xyz(const Json& value, double low, double high) {
+    if (!value.is_array() || value.size() != 3) return {};
+    const auto x = number(value[0],low,high), y = number(value[1],low,high), z = number(value[2],low,high);
+    if (!x || !y || !z) return {};
+    return Vec(*x,*y,*z);
+}
+
+Json array(glm::vec3 v) { return Json::array({v.x,v.y,v.z}); }
+
+const std::string* layerName(const Json& layers, int i) {
+    if (!layers.is_array() || i < firstLayer || i >= layerLimit || std::size_t(i) >= layers.size()) return nullptr;
+    return layers[i].get_ptr<const std::string*>();
+}
+
+int layerCount(const Json& layers) {
+    return layers.is_array() ? int(std::min(layers.size(),std::size_t(layerLimit))) : 0;
+}
+
+int textureIndex(const Json& layers, const Json& texture) {
+    const auto* name = texture.get_ptr<const std::string*>();
+    if (name) for (int i = firstLayer, end = layerCount(layers); i < end; ++i)
+        if (const auto* candidate = layerName(layers,i); candidate && *candidate == *name) return i;
+    return -1;
+}
+
+bool localId(std::string_view id, std::string_view root) {
+    return id.size() > root.size() && id.starts_with(root) && id[root.size()] == '/';
+}
+
+struct DraftEdit {
+    Json& draft;
+    const std::string& root;
+    bool changed = false;
+
+    const Json& read(const char* section) const {
+        return field(field(field(draft,"finishes"),root),section);
+    }
+    Json& write(const char* section) {
+        changed = true;
+        return draft["finishes"][root][section];
+    }
+    void prune(const char* section) {
+        auto& homes = draft.at("finishes");
+        auto& home = homes.at(root);
+        if (home.at(section).empty()) home.erase(section);
+        if (home.empty()) homes.erase(root);
+    }
+};
+
+struct Fields {
+    DraftEdit& edit;
+    const char* section;
+    const std::string* id = nullptr;
+
+    const Json& data() const {
+        const auto& group = edit.read(section);
+        return id ? field(group,*id) : group;
+    }
+    template<class T>
+    void set(const char* key, T&& value) const {
+        auto& group = edit.write(section);
+        (id ? group[*id] : group)[key] = std::forward<T>(value);
+    }
+    void reset(const char* key) const {
+        if (!data().contains(key)) return;
+        auto& group = edit.write(section);
+        auto& item = id ? group.at(*id) : group;
+        item.erase(key);
+        if (id && item.empty()) group.erase(*id);
+        edit.prune(section);
+    }
+    void restore() const {
+        if (data().is_null()) return;
+        auto& group = edit.write(section);
+        if (id) group.erase(*id);
+        else group.clear();
+        edit.prune(section);
+    }
+};
+
+void restoreButton(const Fields& fields, const char* label) {
+    ImGui::BeginDisabled(fields.data().is_null());
+    if (ImGui::Button(label)) fields.restore();
+    ImGui::EndDisabled();
+}
+
+void fieldLabel(const Fields& fields, const char* key, const char* label) {
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(label);
+    if (fields.data().contains(key)) {
+        ImGui::SameLine();
+        ImGui::PushID(key);
+        if (ImGui::SmallButton("Restaurar")) fields.reset(key);
+        ImGui::PopID();
+    }
+}
+
+std::optional<double> drag(const char* id, double old, float step, double low, double high) {
+    float value = float(old);
+    ImGui::SetNextItemWidth(-1);
+    if (!ImGui::DragFloat(id,&value,step,float(low),float(high),"%.3f",ImGuiSliderFlags_AlwaysClamp) ||
+        !std::isfinite(value) || value == float(old)) return {};
+    // Os limites no JSON são decimais, mesmo quando o controle os arredonda em float.
+    return value <= float(low) ? low : value >= float(high) ? high : double(value);
+}
+
+void scalar(const Fields& fields, const char* key, const char* label, double original,
+            float step, double low, double high) {
+    fieldLabel(fields,key,label);
+    const double old = number(field(fields.data(),key),low,high).value_or(original);
+    ImGui::PushID(key);
+    if (const auto value = drag("##valor",old,step,low,high)) fields.set(key,*value);
+    ImGui::PopID();
+}
+
+void inheritedScalar(const Fields& fields, const char* key, const char* label, double start) {
+    const auto current = number(field(fields.data(),key),0,1);
+    bool enabled = current.has_value();
+    ImGui::PushID(key);
+    if (ImGui::Checkbox(label,&enabled)) {
+        if (enabled) fields.set(key,start);
+        else fields.reset(key);
+    }
+    if (enabled) if (const auto value = drag("##valor",current.value_or(start),.01f,0,1)) fields.set(key,*value);
+    ImGui::PopID();
+}
+
+bool dragVector(const char* id, glm::vec3& value, float step, float low, float high) {
+    const glm::vec3 old = value;
+    ImGui::SetNextItemWidth(-1);
+    if (!ImGui::DragFloat3(id,&value.x,step,low,high,"%.3f",ImGuiSliderFlags_AlwaysClamp) ||
+        !std::isfinite(value.x) || !std::isfinite(value.y) || !std::isfinite(value.z)) return false;
+    value = glm::clamp(value,glm::vec3(low),glm::vec3(high));
+    return value != old;
+}
+
+bool editColor(const char* id, glm::vec3& value) {
+    const glm::vec3 old = value;
+    ImGui::SetNextItemWidth(-1);
+    if (!ImGui::ColorEdit3(id,&value.x,ImGuiColorEditFlags_Float | ImGuiColorEditFlags_DisplayRGB |
+                          ImGuiColorEditFlags_InputRGB | ImGuiColorEditFlags_NoOptions) ||
+        !std::isfinite(value.x) || !std::isfinite(value.y) || !std::isfinite(value.z)) return false;
+    value = glm::clamp(value,glm::vec3(0),glm::vec3(1));
+    return value != old;
+}
+
+int chooseLayer(const char* id, const Json& layers, int selected, bool allowOriginal) {
+    const auto* name = layerName(layers,selected);
+    constexpr auto original = "Original da camada";
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::BeginCombo(id,name ? name->c_str() : original,ImGuiComboFlags_HeightLarge)) {
+        if (allowOriginal && ImGui::Selectable(original,selected < 0)) selected = -1;
+        for (int i = firstLayer, end = layerCount(layers); i < end; ++i) {
+            const auto* option = layerName(layers,i);
+            if (!option) continue;
+            ImGui::PushID(i);
+            if (ImGui::Selectable(option->c_str(),selected == i)) selected = i;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s",option->c_str());
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    if (name && ImGui::IsItemHovered()) ImGui::SetTooltip("%s",name->c_str());
+    return selected;
+}
+
+void drawMaterials(DraftEdit& edit, const Json& layers) {
+    auto* state = ImGui::GetStateStorage();
+    const auto selectionId = ImGui::GetID("Camada editada");
+    int selected = state->GetInt(selectionId,firstLayer);
+    if (!layerName(layers,selected)) {
+        selected = firstLayer;
+        while (selected < layerCount(layers) && !layerName(layers,selected)) ++selected;
+        if (!layerName(layers,selected)) {
+            ImGui::TextDisabled("Nenhuma camada editável.");
+            return;
+        }
+    }
+    ImGui::TextUnformatted("Camada de material");
+    const int next = chooseLayer("##camada",layers,selected,false);
+    if (next != selected) state->SetInt(selectionId,next);
+    const Fields material{edit,"materials",layerName(layers,next)};
+    restoreButton(material,"Restaurar material");
+    fieldLabel(material,"color","Cor linear");
+    auto color = xyz(field(material.data(),"color"),0,1).value_or(glm::vec3(1));
+    if (editColor("##cor",color)) material.set("color",array(color));
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Branco preserva a cor original.");
+
+    ImGui::TextUnformatted("Textura");
+    const int texture = textureIndex(layers,field(material.data(),"texture"));
+    const int replacement = chooseLayer("##textura",layers,texture,true);
+    if (replacement != texture) {
+        if (replacement < 0) material.reset("texture");
+        else material.set("texture",*layerName(layers,replacement));
+    }
+    scalar(material,"relief","Relevo",1,.01f,0,2);
+    inheritedScalar(material,"roughness","Sobrescrever rugosidade",.5);
+    inheritedScalar(material,"metallic","Sobrescrever metalicidade",0);
+    scalar(material,"scale","Escala UV",1,.01f,minScale,maxScale);
+}
+
+void drawLights(DraftEdit& edit, const Json& entities) {
+    ImGui::TextWrapped("A luz indireta original permanece pré-calculada. Os ajustes afetam a iluminação direta.");
+    bool any = false;
+    if (entities.is_object()) for (auto it = entities.begin(); it != entities.end(); ++it) {
+        const auto& id = it.key();
+        if (!localId(id,edit.root) || field(*it,"kind") != "light") continue;
+        any = true;
+        ImGui::PushID(id.c_str());
+        const bool open = ImGui::TreeNode("##luz","%s",id.c_str()+edit.root.size()+1);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s",id.c_str());
+        if (open) {
+            const Fields light{edit,"lights",&id};
+            restoreButton(light,"Restaurar luz");
+            fieldLabel(light,"position","Posição (m)");
+            const auto& base = it->at("position");
+            const glm::vec3 original{base[0].get<float>(),base[1].get<float>(),base[2].get<float>()};
+            auto position = xyz(field(light.data(),"position"),-positionLimit,positionLimit).value_or(original);
+            if (dragVector("##posicao",position,.01f,-positionLimit,positionLimit)) light.set("position",array(position));
+            scalar(light,"power","Potência (W)",it->at("power").get<double>(),.01f,0,powerLimit);
+            ImGui::TreePop();
+        }
+        ImGui::PopID();
+    }
+    if (!any) ImGui::TextDisabled("Nenhuma luz nesta casa.");
+}
+
+void drawDecals(DraftEdit& edit) {
+    constexpr glm::vec3 defaultPosition(0), defaultNormal(0,1,0), defaultColor(.12f,.09f,.07f);
+    constexpr double defaultRadius = .25, defaultOpacity = .65;
+    const auto& original = edit.read("decals");
+    const auto count = original.is_array() ? original.size() : 0;
+    ImGui::BeginDisabled(count >= decalLimit);
+    const bool add = ImGui::Button("Adicionar decalque");
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::TextDisabled("%zu / %d",count,decalLimit);
+    if (add) edit.write("decals").push_back({{"position",array(defaultPosition)},{"normal",array(defaultNormal)},
+                                             {"radius",defaultRadius},{"color",array(defaultColor)},{"opacity",defaultOpacity}});
+
+    const auto& decals = edit.read("decals");
+    for (int i = 0; decals.is_array() && std::size_t(i) < decals.size() && i < decalLimit; ++i) {
+        ImGui::PushID(i);
+        bool remove = false;
+        if (ImGui::TreeNode("##decalque","Decalque %d",i+1)) {
+            const auto& decal = decals[i];
+            ImGui::TextUnformatted("Posição (m)");
+            auto pos = xyz(field(decal,"position"),-positionLimit,positionLimit).value_or(defaultPosition);
+            if (dragVector("##posicao",pos,.01f,-positionLimit,positionLimit)) edit.write("decals")[i]["position"] = array(pos);
+            ImGui::TextUnformatted("Normal de projeção");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Escolha uma direção diferente de (0, 0, 0).");
+            auto normal = xyz(field(decal,"normal"),-1,1).value_or(defaultNormal);
+            if (dragVector("##normal",normal,.01f,-1,1) && normal != glm::vec3(0)) edit.write("decals")[i]["normal"] = array(normal);
+            ImGui::TextUnformatted("Raio (m)");
+            if (const auto r = drag("##raio",number(field(decal,"radius"),minRadius,maxRadius).value_or(defaultRadius),
+                                    .01f,minRadius,maxRadius)) edit.write("decals")[i]["radius"] = *r;
+            ImGui::TextUnformatted("Cor linear");
+            auto color = xyz(field(decal,"color"),0,1).value_or(defaultColor);
+            if (editColor("##cor",color)) edit.write("decals")[i]["color"] = array(color);
+            ImGui::TextUnformatted("Opacidade");
+            if (const auto opacity = drag("##opacidade",number(field(decal,"opacity"),0,1).value_or(defaultOpacity),
+                                          .01f,0,1)) edit.write("decals")[i]["opacity"] = *opacity;
+            remove = ImGui::Button("Remover decalque");
+            ImGui::TreePop();
+        }
+        ImGui::PopID();
+        if (remove) {
+            edit.write("decals").erase(std::size_t(i));
+            edit.prune("decals");
+            break;
+        }
+    }
+}
+} // namespace
+
+bool Finishes::draw(Json& draft, const Json& entities, const Json& layers, const std::string& root) {
+    DraftEdit edit{draft,root};
+    ImGui::PushID("Acabamentos");
+    ImGui::PushID(root.c_str());
+    if (ImGui::TreeNode("Materiais")) {
+        drawMaterials(edit,layers);
+        ImGui::TreePop();
+    }
+    if (ImGui::TreeNode("Decalques")) {
+        drawDecals(edit);
+        ImGui::TreePop();
+    }
+    if (ImGui::TreeNode("Iluminação direta")) {
+        drawLights(edit,entities);
+        ImGui::TreePop();
+    }
+    if (ImGui::TreeNode("Exterior")) {
+        const Fields exterior{edit,"exterior"};
+        restoreButton(exterior,"Restaurar exterior");
+        scalar(exterior,"sky","Céu",1,.01f,0,2);
+        scalar(exterior,"sun","Sol",1,.01f,0,2);
+        scalar(exterior,"wetness","Umidade",1,.01f,0,2);
+        ImGui::TreePop();
+    }
+    ImGui::PopID();
+    ImGui::PopID();
+    return edit.changed;
+}
+
+void Finishes::apply(FinishData& snapshot, Room& room, const Json& finishes, const Json& layers, const std::string& root) {
+    snapshot = {};
+    const auto& house = field(finishes,root);
+    const auto& materials = field(house,"materials");
+    if (materials.is_object() && !materials.empty()) for (int i = firstLayer, end = layerCount(layers); i < end; ++i) {
+        const auto* name = layerName(layers,i);
+        if (!name) continue;
+        const auto& material = field(materials,*name);
+        if (!material.is_object() || material.empty()) continue;
+        const auto color = xyz(field(material,"color"),0,1);
+        const auto relief = number(field(material,"relief"),0,2);
+        const auto roughness = number(field(material,"roughness"),0,1);
+        const auto metallic = number(field(material,"metallic"),0,1);
+        const auto scale = number(field(material,"scale"),minScale,maxScale);
+        const int texture = textureIndex(layers,field(material,"texture"));
+        if (!color && !relief && !roughness && !metallic && !scale && texture < 0) continue;
+        snapshot.materials[i] = {{color.value_or(glm::vec3(1)),float(texture+1)},
+            {float(relief.value_or(1)),float(roughness.value_or(-1)),float(metallic.value_or(-1)),float(scale.value_or(1))}};
+        ++snapshot.flags.x;
+    }
+
+    const auto& decals = field(house,"decals");
+    if (decals.is_array()) for (const auto& decal : decals) {
+        if (snapshot.flags.y == decalLimit) break;
+        const auto position = xyz(field(decal,"position"),-positionLimit,positionLimit);
+        auto normal = xyz<glm::dvec3>(field(decal,"normal"),-1,1);
+        const auto radius = number(field(decal,"radius"),minRadius,maxRadius);
+        const auto color = xyz(field(decal,"color"),0,1);
+        const auto opacity = number(field(decal,"opacity"),0,1);
+        if (!position || !normal || !radius || !color || !opacity) continue;
+        const double magnitude = std::max({std::abs(normal->x),std::abs(normal->y),std::abs(normal->z)});
+        if (magnitude == 0) continue;
+        *normal /= magnitude;
+        snapshot.decals[snapshot.flags.y++] = {{*position,float(*radius)},
+            {glm::vec3(glm::normalize(*normal)),0.f},{*color,float(*opacity)}};
+    }
+
+    const auto& lights = field(house,"lights");
+    if (lights.is_object() && !lights.empty()) for (std::size_t i = 0, end = std::min(room.lights.size(),room.lightIds.size()); i < end; ++i) {
+        const auto& id = room.lightIds[i];
+        if (!localId(id,root)) continue;
+        const auto& light = field(lights,id);
+        if (!light.is_object() || light.empty()) continue;
+        const auto position = xyz(field(light,"position"),-positionLimit,positionLimit);
+        const auto power = number(field(light,"power"),0,powerLimit);
+        if (!position && !power) continue;
+        auto& source = room.lights[i];
+        const auto p = position.value_or(glm::vec3(source));
+        const auto watts = float(power.value_or(source.w));
+        if (int(i) == room.mainLight) {
+            snapshot.flags.z = position ? 3 : 1;
+            const float factor = power && source.w > 0 ? watts/source.w : 1.f;
+            snapshot.lamp = {p,factor};
+        }
+        source = {p,watts};
+    }
+
+    const auto& exterior = field(house,"exterior");
+    const auto sky = number(field(exterior,"sky"),0,2), sun = number(field(exterior,"sun"),0,2);
+    const auto wetness = number(field(exterior,"wetness"),0,2);
+    if (sky || sun || wetness) {
+        snapshot.flags.w = 1;
+        snapshot.exterior = {float(sky.value_or(1)),float(sun.value_or(1)),float(wetness.value_or(1)),0.f};
+    }
+}
+} // namespace venn

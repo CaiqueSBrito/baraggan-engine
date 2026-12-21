@@ -216,9 +216,12 @@ class Document:
                       source=str(self.path), neighborhood=self.neighborhood)
         return report, data, inverse
 
-    def _transaction(self, edits, studio, token, *, restore=False, require_revision=False):
+    def _transaction(self, edits, studio, token, *, layout=None, restore=False, require_revision=False):
         if studio is None:
+            if layout is not None:
+                raise ValueError('Planta sem revisão de autoria')
             return self._stage(edits, restore=restore, require_revision=require_revision)
+        import construction
         import studio as library
         if token != library.revision(self):
             raise Invalid('studio', 'revision', 'revisão mudou', 'Reabra a cena e gere outra prévia')
@@ -226,10 +229,16 @@ class Document:
         if edits:
             report, data, inverse = self._stage(edits, restore=restore, require_revision=require_revision)
         else:
-            if studio == before:
+            if studio == before and layout is None:
                 raise ValueError('Nenhuma alteração de autoria')
             report = dict(changes=[], source=str(self.path), neighborhood=self.neighborhood, regenerate=['studio'])
-            data, inverse = self.data.copy(), []
+            data, inverse = deepcopy(self.data) if layout is not None else self.data.copy(), []
+        previous = None
+        if layout is not None:
+            root = layout['house']
+            previous = dict(house=root, design=construction.design(construction.source(self, root)[0]))
+            construction.stage(self, data, root, layout['design'])
+            report.update(construction=layout, regenerate=['geometry', 'colliders', 'lighting', 'studio'])
         if studio == library.contents({}):
             data.pop('studio', None)
         else:
@@ -237,7 +246,12 @@ class Document:
         candidate = self._candidate(data)
         library.validate(candidate, studio)
         report.update(data=studio, revision=token, affected=library.affected(before, studio))
-        return report, data, dict(changes=inverse, data=before, revision=library.revision(candidate))
+        undo = dict(changes=inverse, data=before, revision=library.revision(candidate))
+        if previous is not None:
+            undo['construction'] = previous
+            for change in inverse:
+                change['revision'] = revision(*candidate.asset(change['id']))
+        return report, data, undo
 
     def _candidate(self, data):
         from copy import copy
@@ -246,8 +260,8 @@ class Document:
         candidate.buildings = self._build(data)
         return candidate
 
-    def preview(self, edits, *, studio=None, token=None):
-        return self._transaction(edits, studio, token)[0]
+    def preview(self, edits, *, studio=None, token=None, layout=None):
+        return self._transaction(edits, studio, token, layout=layout)[0]
 
     @cached_property
     def stacks(self):
@@ -282,6 +296,7 @@ class Document:
             if isinstance(entry, list):
                 entry = dict(changes=entry)
             report, data, inverse = current._transaction(entry['changes'], entry.get('data'), entry.get('revision'),
+                                                        layout=entry.get('construction'),
                                                         restore=command != 'apply', require_revision=True)
             new['redo' if command == 'undo' else 'undo'].append(inverse)
             text = _encode(self.path, data)

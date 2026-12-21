@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 
 import grounds
+import partitions
 from architecture import (_Wall, _Door, _door, _window, _wall_finish, _electrical, _WALL_DEPTH,
                           _HEIGHT, _WINDOW_WIDTH, _SILL, _WINDOW_HEAD, _DOOR_HEAD, _JAMB, _ARCH_TRIM)
 from structure import Building, Invalid, bounds, intersects, key, number, vector
@@ -16,7 +17,7 @@ from structure import Building, Invalid, bounds, intersects, key, number, vector
 @dataclass
 class Plan:
     building: Building
-    stairs: list
+    stairs: list | tuple | None = None
     lights: list = field(default_factory=list)
     zones: list = field(default_factory=list)
     attachments: dict = field(default_factory=dict)
@@ -26,94 +27,148 @@ class Plan:
     panes: list = field(default_factory=list)
     curtains: list = field(default_factory=list)
     entrances: list = field(default_factory=list)
+    damage: dict = field(default_factory=lambda: dict(hits=[], unsupported=[]))
+
+    def light_limits(self):
+        _, x0, z0, x1, z1, top = zip(*self.zones)
+        return min(x0)-.04, min(z0)-.04, max(x1)+.04, max(z1)+.04, max(top)+2.93
 
 
-def _wall(plan, path, rooms, side, line, lo, hi, level, settings):
+def _wall(plan, segment, floors, ceilings, thin_crossings):
     building = plan.building
-    owner = f'{building.id}/{path}'
-    exterior = len(rooms) == 1
+    owner = f'{building.id}/{segment.path}'
+    settings = segment.settings
+    level = 3 * segment.floor
+    ux, uz = {'north': (1, 0), 'east': (0, 1), 'south': (-1, 0), 'west': (0, -1)}[segment.side]
+    axis, sign = (0, ux) if ux else (1, uz)
+    line = segment.a[1-axis]
+    lo, hi = segment.a[axis], segment.b[axis]
+    start, end = (lo, hi) if sign > 0 else (-hi, -lo)
+    thickness, height = partitions.dimensions(settings, owner)
+    exterior = not segment.detached and not segment.stair and len(segment.rooms) == 1
     bearing = settings.get('bearing', exterior)
     if settings.get('destructible', True) is not True:
         raise Invalid(owner, 'destructible', 'parede imune a dano', 'Remova a exceção; até divisórias recebem dano')
     if type(bearing) is not bool:
         raise Invalid(owner, 'bearing', 'regra estrutural inválida', 'Use true ou false para indicar sustentação')
-    ux, uz = {'north': (1, 0), 'east': (0, 1), 'south': (-1, 0), 'west': (0, -1)}[side]
-    sign = ux or uz
-    start, end = (lo, hi) if sign > 0 else (-hi, -lo)
-    # Os perfis terminam nas faces internas. A alvenaria em X fecha os cantos.
-    wall = _Wall(line - uz*.05 if uz else 0, line + ux*.05 if ux else 0, ux, uz,
-                 start+.05, end-.05, settings.get('material', 'limewash' if ux else 'sage'), level)
-    out = plan.boxes
-    start_box = len(out)
-    frame = None
-    door = center = None
+    core = partitions.wall_core(settings, owner, bearing)
+    # Em paredes geradas, os perfis em Z terminam antes dos encontros com as paredes em X.
+    corner = not (segment.detached or segment.stair)
+    inset = min(.05, (hi-lo)/4) if corner else 0
+    joins = None
+    if uz and corner and thin_crossings:
+        def offset(z):
+            return min((d/2 for x0, x1, line_z, d in thin_crossings
+                        if abs(line_z-z) <= partitions.EPS and x0-partitions.EPS <= line <= x1+partitions.EPS),
+                       default=inset)
+
+        joins = (start+min(inset, offset(sign*start)), end-min(inset, offset(sign*end)))
+    wall = _Wall(line - uz*thickness/2 if uz else 0, line + ux*thickness/2 if ux else 0, ux, uz,
+                 start+inset, end-inset, settings.get('material', 'limewash' if ux else 'sage'), level,
+                 thickness, height, 2*inset if ux else 0, corner, segment.edited, joins)
     openings = settings.keys() & {'window', 'door', 'arch'}
     if len(openings) > 1:
         raise Invalid(owner, 'opening', 'mais de um vão no trecho', 'Escolha door, arch ou window')
+    reverse = settings.get('reverse', False)
+    if type(reverse) is not bool:
+        raise Invalid(owner, 'reverse', 'sentido inválido', 'Use true ou false')
+    kind = next(iter(openings), 'none')
+    clearance = None
+    if 'entrySwitchClearance' in settings:
+        clearance = number(settings['entrySwitchClearance'], owner, 'entrySwitchClearance')
+        if not (kind == 'door' and exterior and ux and not level and clearance >= .032):
+            raise Invalid(owner, 'entrySwitchClearance', 'circuito de entrada incompatível',
+                          'Use uma porta exterior no eixo X, no térreo, com interruptor fora do vão')
+    center = (lo+hi)/2
+    width = 0.
+    rooms = segment.rooms
 
     def gap(u, width, bottom, top):
         return {'center': wall.point(u, (bottom+top)/2, -_WALL_DEPTH/2),
-                'size': [width, top-bottom, _WALL_DEPTH] if ux else [_WALL_DEPTH, top-bottom, width]}
+                'size': [width, top-bottom, thickness] if ux else [thickness, top-bottom, width]}
 
     if settings.get('open'):
-        if openings or settings.get('bearing'):
+        if openings or (settings.get('bearing') and not segment.edited):
             raise Invalid(owner, 'open', 'vão total com folha ou apoio', 'Remova o apoio ou defina um vão parcial')
-        building.add(path, 'passage', rooms, opening=gap((start+end)/2, end-start-.10, 0, _HEIGHT))
+        clear = min(.05, (hi-lo)/4)
+        opening = gap(sign*center, hi-lo-2*clear if segment.edited else end-start-.10, 0, height)
+        if segment.detached or segment.stair:
+            rooms = tuple(s.rooms[0] for s in partitions.contacts(
+                floors, [gap(sign*center, hi-lo, 0, height)], level, 0))
+        building.add(segment.path, 'passage', rooms, opening=opening, supports=[],
+                     damage=dict(core=core, hits=[]),
+                     **partitions.wall_components(segment, bearing=False, thickness=thickness, height=height,
+                                                  gap_kind='open', center=center, width=hi-lo,
+                                                  reverse=reverse, exterior=exterior))
         return
+
+    out = plan.boxes
+    start_box = len(out)
+    frame = None
+    door = window_center = None
     if openings:
-        kind = next(iter(openings))
-        u = sign * settings[kind]
-        width = _WINDOW_WIDTH if kind == 'window' else number(settings.get('width', 1.15), owner, 'width')
+        center = number(settings[kind], owner, 'center')
+        u = sign * center
+        width = number(settings.get('width', _WINDOW_WIDTH if kind == 'window' else 1.15), owner, 'width')
         a, b = u - width/2, u + width/2
-        if width < .65 or a < wall.start+.08 or b > wall.end-.08:
+        head = {'window': _WINDOW_HEAD+.042, 'door': _DOOR_HEAD+.069, 'arch': 2.28}[kind]
+        if width < partitions.minimum_gap_width(kind) or a < wall.start+.08 or b > wall.end-.08:
             raise Invalid(owner, 'width', f'vão de {width} m não cabe entre {lo} e {hi}', 'Ajuste centro ou largura')
+        if height < head:
+            raise Invalid(owner, 'height', 'parede baixa para o vão', 'Aumente a altura ou feche o vão')
         if kind == 'window':
-            center = u
-            frame = _window(out, wall, u)
+            window_center = u
+            frame = _window(out, wall, u, width)
             opening = gap(u, width, _SILL, _WINDOW_HEAD)
             plan.panes.append((wall.point(u, (_SILL+_WINDOW_HEAD)/2, -.035),
                                (ux*width/2, 0, uz*width/2), (0, (_WINDOW_HEAD-_SILL)/2, 0)))
-            if settings.get('curtains'):
+            if settings.get('curtains') and height >= 2.66:
                 plan.curtains.append((wall, u))
         elif kind == 'door':
-            door = _Door(wall, a, b, -1 if settings.get('reverse') else 1)
+            door = _Door(wall, a, b, -1 if reverse else 1)
             plan.doors.append(door)
             frame = _door(out, door, len(plan.doors))
             opening = gap(u, width-2*_JAMB, 0, _DOOR_HEAD-_JAMB)
             if exterior and ux and not level:
-                plan.entrances.append((settings[kind], line - ux*.05, -ux))
+                plan.entrances.append((center, line - ux*thickness/2, -ux))
         else:
-            extension = .10 if ux else 0
             opening = gap(u, width-2*_ARCH_TRIM, .007, 2.2)
-            for left, right in ((wall.start-extension, a), (b, wall.end+extension)):
-                wall.box(out, left, right, 0, _HEIGHT, -.10, 0, wall.plaster)
-                out[-1]['solid'] = True
+            first_edge, last_edge = wall.core_ends()
+            for left, right in ((first_edge, a), (b, last_edge)):
+                wall.core(out, left, right, 0, height)
                 wall.box(out, left, right, 0, .14, -.118, .018, 'skirting')
-            wall.box(out, a, b, 2.2, _HEIGHT, -.10, 0, wall.plaster)
+            wall.core(out, a, b, 2.2, height)
             for edge in (a, b):
-                wall.box(out, edge-_ARCH_TRIM, edge+_ARCH_TRIM, 0, 2.2, -.126, .026, 'frame_walnut')
-                out[-1]['solid'] = True
+                wall.box(out, edge-_ARCH_TRIM, edge+_ARCH_TRIM, 0, 2.2, -.126, .026, 'frame_walnut')['solid'] = True
             wall.box(out, a-_ARCH_TRIM, b+_ARCH_TRIM, 2.2, 2.28, -.126, .026, 'frame_walnut')
             wall.box(out, a+_ARCH_TRIM, b-_ARCH_TRIM, 0, .007, -.14, .04, 'bead')
     else:
-        overhang = .10 if ux else 0
-        wall.box(out, wall.start-overhang, wall.end+overhang, 0, _HEIGHT, -.1, 0, wall.plaster)
-        out[-1]['solid'] = True
-        wall.box(out, wall.start, wall.end, 0, .14, -.10, .02, 'skirting')
+        wall.core(out, *wall.core_ends(), 0, height)
+        wall.box(out, wall.start, wall.end, 0, min(height, .14), -.10, .02, 'skirting')
     end_frame = len(out)
-    if settings.get('panels') and 'arch' not in openings:
-        _wall_finish(out, wall, door, center)
-    masonry = out[start_box:frame] if frame is not None else out[start_box:]
-    if frame is not None:
-        masonry.extend(out[end_frame:])
-    wall_id = building.part(path, 'wall', rooms, masonry, [r+'/floor' for r in rooms],
-                            settings.get('core', 'concrete' if bearing else 'wood'),
-                            bearing=bearing, exterior=exterior, thickness=_WALL_DEPTH)
+    if settings.get('panels') and kind != 'arch':
+        _wall_finish(out, wall, door, window_center, width)
+    masonry = out[start_box:frame] + out[end_frame:] if frame is not None else out[start_box:]
+    if segment.edited:
+        supports = [p.id for p in partitions.contacts(floors, (b for b in masonry if b.get('wallCore')), level, 0)]
+        if segment.detached or segment.stair:
+            rooms = tuple(building.entities[s].rooms[0] for s in supports)
+        if not supports and segment.floor == 0:
+            supports = [f'{building.id}/foundation']
+    else:
+        supports = [r+'/floor' for r in rooms]
+    wall_id = building.part(segment.path, 'wall', rooms, masonry, supports, core,
+                            **partitions.wall_components(segment, bearing=bearing, thickness=thickness,
+                                                         height=height, gap_kind=kind, center=center,
+                                                         width=width, reverse=reverse, exterior=exterior))
     if bearing:
-        for room in rooms:
-            building.entities[room+'/ceiling'].components['supports'].append(wall_id)
+        if segment.edited:
+            partitions.ceiling_support(building.entities[wall_id], ceilings, level)
+        else:
+            for room in rooms:
+                building.entities[room+'/ceiling'].components['supports'].append(wall_id)
     if openings:
-        child = f'{path}/{kind}'
+        child = f'{segment.path}/{kind}'
         if kind == 'arch':
             building.add(child, kind, rooms, opening=opening, mount=wall_id)
         else:
@@ -121,47 +176,72 @@ def _wall(plan, path, rooms, side, line, lo, hi, level, settings):
             building.part(child, kind, rooms, out[frame:end_frame], [wall_id], 'wood',
                           opening=opening, parts=parts,
                           **dict(latch_side=door.latch_side, interaction='swing') if door else {})
+    if clearance is not None:
+        settings = dict(settings, switch=center + sign * door.latch_side * (width/2 + clearance))
+        # A arandela vem do lote; a fonte é dinâmica e não entra no bake das luzes fixas.
+        building.add(f'{segment.path}/light', 'light', rooms, mount=wall_id,
+                     position=wall.point(sign*center, 2.30, -.28), power=3., radius=.36)
     for key, y, depth in [('switch', 1.335, 0), ('outlet', .325, .012)]:
         if key in settings:
+            u = sign * number(settings[key], owner, key)
+            if segment.edited:
+                in_gap = (openings and a-.032 < u < b+.032 and
+                          (kind != 'window' or y+.047 > _SILL-_SILL_APRON and y-.047 < _WINDOW_HEAD))
+                if not wall.start+.032 <= u <= wall.end-.032 or y+.047 > height or in_gap:
+                    raise Invalid(owner, key, 'acessório fora da alvenaria', 'Mantenha o interruptor ou a tomada fora do vão')
             first = len(out)
-            _electrical(out, wall, sign*number(settings[key], owner, key), y, depth, key == 'switch')
-            building.add(f'{path}/{key}', key, rooms, boxes=out[first:], mount=wall_id)
+            _electrical(out, wall, u, y, depth, key == 'switch')
+            building.add(f'{segment.path}/{key}', key, rooms, boxes=out[first:], mount=wall_id)
 
 
-def _partitions(plan, edges):
-    # Dividir em junções T. Uma única face autora basta para recortar os dois lados.
-    for (level, horizontal, line), spans in edges.items():
-        cuts = sorted({x for lo, hi, *_ in spans for x in (lo, hi)})
-        for lo, hi in zip(cuts, cuts[1:]):
-            adjacent = [s for s in spans if s[0] <= lo and hi <= s[1]]
-            if not adjacent:
-                continue
-            authors = []
-            for _, _, name, side, room in adjacent:
-                cfg = room.get(side, {})
-                if room.get('panels'):
-                    cfg = {'panels': True, **cfg}
-                keys = cfg.keys() & {'window', 'door', 'arch'}
-                if keys and not any(lo <= cfg[k] < hi for k in keys):
-                    continue
-                if cfg:
-                    authors.append((name, side, cfg))
-            if len(authors) > 1:
-                raise Invalid(plan.building.id, 'rooms', f'parede compartilhada declarada duas vezes: {authors}',
-                              'Declare o trecho em apenas um dos cômodos')
-            _, _, name, side, _ = adjacent[0]
-            name, side, cfg = authors[0] if authors else (name, side, {})
-            # A face canônica não muda com a ordem dos cômodos nem com a autoria do vão.
-            faces = sorted((s[3], s[4]['id']) for s in adjacent)
-            canonical, room_id = faces[0]
-            path = f'wall/{room_id}/{canonical}'
-            if len(faces) == 2:
-                path += '/' + faces[1][1]
-            elif lo != adjacent[0][0]:
-                neighbor = next(s[4]['id'] for s in spans if s[1] == lo)
-                path += f'/after-{neighbor}'
-            rooms = tuple(f'{plan.building.id}/room/{r}' for _, r in faces)
-            _wall(plan, path, rooms, side, line, lo, hi, level, cfg)
+def _partitions(plan, edges, data):
+    building = plan.building
+    floors = [p for p in building.entities.values() if p.kind == 'floor']
+    ceilings = [p for p in building.entities.values() if p.kind == 'ceiling']
+    highest = max((p.components['floor'] for p in building.entities.values() if p.kind == 'room'), default=0)
+    segments = list(partitions.walls(data, building, edges, plan.stairs))
+    thin_crossings = defaultdict(list)
+    for segment in segments:
+        if segment.edited and segment.a[1] == segment.b[1] and not segment.settings.get('open'):
+            depth, _ = partitions.dimensions(segment.settings, f'{building.id}/{segment.path}')
+            if depth < _WALL_DEPTH:
+                thin_crossings[segment.floor].append((segment.a[0], segment.b[0], segment.a[1], depth))
+    for segment in segments:
+        if segment.floor > highest:
+            raise Invalid(f'{building.id}/{segment.path}', 'floor', 'pavimento ausente', 'Crie o pavimento primeiro')
+        if not segment.stair or segment.edited:
+            _wall(plan, segment, floors, ceilings, thin_crossings.get(segment.floor, ()))
+            continue
+        # Conservar o armário da escada sem mudar a posição, os perfis ou os IDs existentes.
+        left, right, first, last = plan.stairs
+        level = segment.floor * 3
+        side = segment.path == 'stairs/side'
+        x0, x1 = (left-.1, left) if side else (left, right)
+        z0, z1 = ((first, last) if side else (first-.1, first) if level else (last-.1, last))
+        core = dict(center=[(x0+x1)/2, (level+(level+_HEIGHT))/2, (z0+z1)/2],
+                    size=[x1-x0, (level+_HEIGHT)-level, z1-z0], material='sage', solid=True, wallCore=True)
+        parts = [core]
+        if side:
+            parts.append(dict(center=[((left-.12)+left)/2, .07, (first+last)/2],
+                              size=[left-(left-.12), .14, last-first], material='skirting', solid=False))
+        supports = partitions.contacts(floors, [core], level, 0)
+        plan.boxes.extend(parts)
+        building.part(segment.path, 'wall', [s.rooms[0] for s in supports], parts, [s.id for s in supports], 'wood',
+                      **partitions.wall_components(segment, bearing=False, thickness=.1, height=_HEIGHT,
+                                                   center=sum(p[1 if side else 0] for p in (segment.a, segment.b))/2))
+    partitions.members(data, plan, floors, ceilings)
+    for segment in segments:
+        if 'entrySwitchClearance' not in segment.settings:
+            continue
+        path = f'{building.id}/{segment.path}'
+        opening = building.entities[path+'/door'].components['opening']
+        x, _, z = opening['center']
+        cut = bounds(dict(center=(x, _DOOR_HEAD/2, z),
+                          size=(building.entities[path].components['gapWidth'], _DOOR_HEAD, opening['size'][2])))
+        for pillar in building.entities.values():
+            if pillar.kind == 'pillar' and any(intersects(cut, bounds(box)) for box in pillar.boxes):
+                raise Invalid(path, 'opening', f'vão corta o pilar {pillar.id}',
+                              'Desloque ou reduza o vão, mantendo o apoio')
 
 
 def _mounted(building, owner, mount, point):
@@ -182,11 +262,28 @@ def build(data, identifier='A', position=(0, 0, 0), lamp=None):
     if data.get('destructible', True) is not True:
         raise Invalid(identifier, 'destructible', 'planta jogável imune a dano', 'Remova a exceção da planta')
     base = building.add('foundation', 'foundation')
-    plan = Plan(building, vector(data['stairs'], identifier, 'stairs', 4))
+    initial = data.get('stairs')
+    plan = Plan(building, vector(initial, identifier, 'stairs', 4) if initial is not None else None)
     boxes = plan.boxes
-    left, right, first, last = plan.stairs
-    if right-left < .65 or last-first < 3:
-        raise Invalid(identifier, 'stairs', 'escada pequena', 'Use largura mínima de 0,65 m e comprimento de 3 m')
+    flights = {} if plan.stairs is None else {0: plan.stairs}
+    extra = data.get('extraStairs', [])
+    if not isinstance(extra, list):
+        raise Invalid(identifier, 'extraStairs', 'lista de lances inválida', 'Use uma lista de lances por pavimento')
+    for entry in extra:
+        floor = entry.get('floor') if isinstance(entry, dict) else None
+        if type(floor) is not int or not 1 <= floor <= 3 or floor in flights:
+            raise Invalid(identifier, 'extraStairs.floor', 'pavimento inválido ou repetido',
+                          'Use no máximo um lance por pavimento inferior entre 1 e 3')
+        left, first, right, last = vector(entry.get('rect'), f'{identifier}/stairs/{floor}', 'rect', 4)
+        flights[floor] = [left, right, first, last]
+
+    def stair_path(floor):
+        return 'stairs' if not floor else f'stairs/{floor}'
+
+    for floor, (left, right, first, last) in flights.items():
+        if right-left < .65 or last-first < 3:
+            raise Invalid(f'{identifier}/{stair_path(floor)}', 'rect', 'escada pequena',
+                          'Use largura mínima de 0,65 m e comprimento de 3 m')
 
     def box(x0, x1, y0, y1, z0, z1, material, solid=False):
         boxes.append({'center': [(x0+x1)/2, (y0+y1)/2, (z0+z1)/2],
@@ -194,8 +291,9 @@ def build(data, identifier='A', position=(0, 0, 0), lamp=None):
 
     edges = defaultdict(list)
     slabs = defaultdict(list)
-    stair_rooms = [[], []]
-    coverage = [0., 0.]
+    stair_rooms = defaultdict(list)
+    coverage = defaultdict(float)
+    floors = set()
     rooms = data['rooms']
     for name, room in rooms.items():
         local = key(room.get('id'), identifier, 'rooms.id')
@@ -205,14 +303,27 @@ def build(data, identifier='A', position=(0, 0, 0), lamp=None):
             raise Invalid(owner, 'destructible', 'cômodo imune a dano', 'Remova a exceção do cômodo')
         x0, z0, x1, z1 = vector(room['rect'], owner, 'rect', 4)
         floor = room.get('floor', 0)
-        if type(floor) is not int or floor not in (0, 1) or x1-x0 < .65 or z1-z0 < .65:
-            raise Invalid(owner, 'rect', 'pavimento ou retângulo inválido', 'Use piso 0 ou 1 e lados de pelo menos 0,65 m')
-        rid = building.add(path, 'room', name=name, rect=room['rect'], floor=floor)
-        dx = min(x1, right) - max(x0, left)
-        dz = min(z1, last) - max(z0, first)
-        if dx > 0 and dz > 0:
-            coverage[floor] += dx*dz
-            stair_rooms[floor].append(rid)
+        if type(floor) is not int or not 0 <= floor <= 4 or x1-x0 < .65 or z1-z0 < .65:
+            raise Invalid(owner, 'rect', 'pavimento ou retângulo inválido',
+                          'Use pavimento de 0 a 4 e lados de pelo menos 0,65 m')
+        floors.add(floor)
+        floor_core, ceiling_core = room.get('floorCore', 'concrete'), room.get('ceilingCore', 'concrete')
+        for field, core in (('floorCore', floor_core), ('ceilingCore', ceiling_core)):
+            if core not in ('wood', 'concrete', 'metal'):
+                raise Invalid(owner, field, 'núcleo inválido', 'Use wood, concrete ou metal')
+        flooring = key(room.get('flooring', 'parquet'), owner, 'flooring')
+        ceiling_finish = key(room.get('ceiling', 'limewash'), owner, 'ceiling')
+        rid = building.add(path, 'room', name=name, rect=room['rect'], floor=floor,
+                           floorCore=floor_core, ceilingCore=ceiling_core, flooring=flooring, ceiling=ceiling_finish)
+        for lower in (floor-1, floor):
+            if lower not in flights:
+                continue
+            left, right, first, last = flights[lower]
+            dx = min(x1, right) - max(x0, left)
+            dz = min(z1, last) - max(z0, first)
+            if dx > 0 and dz > 0:
+                coverage[lower, floor] += dx*dz
+                stair_rooms[lower, floor].append(rid)
         y = floor * 3
         for other, a, b, c, d, h in plan.zones:
             if h == y and max(a, x0) < min(c, x1) and max(b, z0) < min(d, z1):
@@ -271,8 +382,11 @@ def build(data, identifier='A', position=(0, 0, 0), lamp=None):
         for ceiling in (False, True):
             begin = len(boxes)
             low, high = (y+_HEIGHT, y+2.94) if ceiling else (y-(.06 if floor else .12), y)
-            material = 'limewash' if ceiling else room.get('flooring', 'parquet')
-            if ceiling == bool(floor) or x1 <= left or right <= x0 or z1 <= first or last <= z0:
+            material = ceiling_finish if ceiling else flooring
+            opening = flights.get(floor if ceiling else floor-1)
+            if opening is not None:
+                left, right, first, last = opening
+            if opening is None or x1 <= left or right <= x0 or z1 <= first or last <= z0:
                 box(x0, x1, low, high, z0, z1, material)
             else:
                 a, b = max(x0, left), min(x1, right)
@@ -283,51 +397,74 @@ def build(data, identifier='A', position=(0, 0, 0), lamp=None):
             kind = 'ceiling' if ceiling else 'floor'
             supports = [base] if not floor and not ceiling else []
             slab = building.part(path+'/'+kind, kind, [rid], boxes[begin:], supports,
-                                 'concrete', thickness=high-low)
+                                 ceiling_core if ceiling else floor_core, thickness=high-low, floor=floor)
             slabs[floor, kind].append(building.entities[slab])
 
-    for upper in slabs[1, 'floor']:
-        for lower in slabs[0, 'ceiling']:
-            if any(intersects(bounds(a), bounds(b), (0, 2)) for a in upper.boxes for b in lower.boxes):
-                upper.components['supports'].append(lower.id)
-    if not all(isclose(area, (right-left)*(last-first)) for area in coverage):
-        raise Invalid(identifier, 'stairs', 'escada fora da planta', 'Cubra o vão nos dois pavimentos')
-    _partitions(plan, edges)
+    if not floors or floors != set(range(max(floors)+1)):
+        raise Invalid(identifier, 'rooms.floor', 'sequência de pavimentos incompleta', 'Comece no térreo e não pule pavimentos')
+    x0, z0, x1, z1, top = plan.light_limits()
+    if max(x1-x0, z1-z0, top) > 16:
+        raise Invalid(identifier, 'rooms.rect', 'grade de luz excede 16 m por eixo',
+                      'Use retângulos cuja projeção total caiba em 15,92 m por eixo horizontal')
+    for floor, (left, right, first, last) in flights.items():
+        if not all(isclose(coverage[floor, level], (right-left)*(last-first)) for level in (floor, floor+1)):
+            raise Invalid(f'{identifier}/{stair_path(floor)}', 'rect', 'escada fora da planta',
+                          'Cubra o vão nos dois pavimentos')
+    _partitions(plan, edges, data)
+
+    # A laje de cima encosta no teto inferior e pode também pousar diretamente
+    # sobre membros cuja altura alcança sua face inferior. Não conte divisórias.
+    framing = defaultdict(list)
+    for entity in building.entities.values():
+        if entity.kind in ('pillar', 'beam') or (entity.kind == 'wall' and entity.components['bearing']):
+            for piece in entity.boxes:
+                if entity.kind == 'wall' and not piece.get('wallCore'):
+                    continue
+                framing[entity.components['floor']].append((entity.id, bounds(piece)))
+    for floor in sorted(floors - {0}):
+        underneath = [(entity.id, bounds(piece)) for entity in slabs[floor-1, 'ceiling'] for piece in entity.boxes]
+        underneath.extend(framing[floor-1])
+        for upper in slabs[floor, 'floor']:
+            pieces = [bounds(piece) for piece in upper.boxes]
+            support = upper.components['supports']
+            for parent, aabb in underneath:
+                if parent not in support and any(
+                    aabb[1][0] < piece[1][0] <= aabb[1][1] + 1e-6 and intersects(aabb, piece, (0, 2))
+                    for piece in pieces
+                ):
+                    support.append(parent)
     if len(plan.doors) > 30:
         raise ValueError('mais de 30 portas articuladas')
-    # Armário sobre o início da escada, fechado pelo lado do vão.
-    begin = len(boxes)
-    box(left, right, 3, 5.84, first-.1, first, 'sage', True)
-    box(left, right, 0, 2.84, last-.1, last, 'sage', True)
-    box(left-.1, left, 0, 2.84, first, last, 'sage', True)
-    box(left-.12, left, 0, .14, first, last, 'skirting')
-    for label, parts, level in [('top', boxes[begin:begin+1], 1), ('back', boxes[begin+1:begin+2], 0),
-                                ('side', boxes[begin+2:], 0)]:
-        adjacent = [s for s in slabs[level, 'floor'] if any(
-            intersects(bounds(parts[0]), bounds(b), (0, 2)) for b in s.boxes)]
-        building.part('stairs/'+label, 'wall', [s.rooms[0] for s in adjacent], parts,
-                      [s.id for s in adjacent], 'wood', bearing=False, exterior=False, thickness=.1)
-    begin = len(boxes)
-    box(left-.085, left, 3, 3.10, first, last, 'frame_walnut', True)
-    box(left-.095, left+.005, 3.95, 4.025, first, last, 'frame_walnut')
-    for i in range(33):
-        z = first + .04 + i*(last-first-.08)/32
-        w = .038 if i % 8 == 0 else .016
-        box(left-.042-w, left-.042+w, 3.10, 3.95, z-w, z+w, 'bead')
-    building.part('stairs/rail', 'rail', stair_rooms[1], boxes[begin:],
-                  [r+'/floor' for r in stair_rooms[1]], 'wood')
-    begin = len(boxes)
-    # Dezoito espelhos; o patamar superior fica livre para virar à esquerda.
-    for i in range(18):
-        a, b = first+(last-first)*i/18, first+(last-first)*(i+1)/18
-        top = 3*(i+1)/18
-        box(left, right, 0, top-.04, a, b, 'skirting')
-        box(left, right, top-.04, top, a-.018, b, 'frame_walnut')
-        box(left+.035, right-.035, top-.033, top-.024, a-.020, a-.018, 'brass')
-    building.part('stairs', 'stairs', stair_rooms[0]+stair_rooms[1], boxes[begin:],
-                  [r+'/floor' for r in stair_rooms[0]], 'wood', rect=plan.stairs,
-                  opening=dict(center=[(left+right)/2, (_HEIGHT+3)/2, (first+last)/2],
-                               size=[right-left, 3-_HEIGHT, last-first]))
+    if plan.stairs is not None:
+        left, right, first, last = plan.stairs
+        begin = len(boxes)
+        box(left-.085, left, 3, 3.10, first, last, 'frame_walnut', True)
+        box(left-.095, left+.005, 3.95, 4.025, first, last, 'frame_walnut')
+        for i in range(33):
+            z = first + .04 + i*(last-first-.08)/32
+            w = .038 if i % 8 == 0 else .016
+            box(left-.042-w, left-.042+w, 3.10, 3.95, z-w, z+w, 'bead')
+        owners = stair_rooms[0, 1]
+        building.part('stairs/rail', 'rail', owners, boxes[begin:], [r+'/floor' for r in owners], 'wood')
+    for floor, rect in sorted(flights.items()):
+        left, right, first, last = rect
+        y = floor * 3
+        begin = len(boxes)
+        # Dezoito espelhos em +Z; o último degrau encontra a laje superior.
+        for i in range(18):
+            a, b = first+(last-first)*i/18, first+(last-first)*(i+1)/18
+            top = y+3*(i+1)/18
+            box(left, right, y, top-.04, a, b, 'skirting')
+            box(left, right, top-.04, top, a-.018, b, 'frame_walnut')
+            box(left+.035, right-.035, top-.033, top-.024, a-.020, a-.018, 'brass')
+        lower, upper = stair_rooms[floor, floor], stair_rooms[floor, floor+1]
+        footprint = ((left, right), (y, y+3), (first, last))
+        supports = [r+'/floor' for r in lower if any(intersects(bounds(piece), footprint, (0, 2))
+                    for piece in building.entities[r+'/floor'].boxes)]
+        building.part(stair_path(floor), 'stairs', lower+upper, boxes[begin:], supports, 'wood',
+                      rect=rect, floor=floor,
+                      opening=dict(center=[(left+right)/2, y+(_HEIGHT+3)/2, (first+last)/2],
+                                   size=[right-left, 3-_HEIGHT, last-first]))
     lot, outdoor_assets = grounds.build(plan.entrances)
     plan.assets.extend(outdoor_assets)
     boxes.extend(lot)
@@ -361,6 +498,9 @@ def build(data, identifier='A', position=(0, 0, 0), lamp=None):
         if light['id'] != 'abajur' or lamp is None:
             plan.lights.append(building.entities[owner].components)
     building.validate()
+    if data.get('impacts'):
+        import damage
+        damage.apply(plan, data['impacts'])
     return plan
 
 

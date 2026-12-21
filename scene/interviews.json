@@ -1,0 +1,58 @@
+{
+  "maraWork": {
+    "who": "Mara",
+    "text": "Antes de parar de trabalhar, ele saía pra obra da Rua do Curtume, 118. O tapume é azul."
+  },
+  "maraReport": {
+    "who": "Mara",
+    "text": "Seu Bane, acho que alguém entra aqui de madrugada. Cheguei da lavanderia à meia-noite e quarenta, guardei a janta e tranquei as portas. Ouvi passos de madrugada. De manhã, tudo trancado, a comida sumiu da geladeira e o relógio da sala estava no chão. E agora tem essas manchas no teto da lavanderia."
+  },
+  "maraIntruder": {
+    "who": "Mara",
+    "text": "Chamei o senhor pra descobrir por onde alguém entra. Eu ouvi passos, mas não vi ninguém passar."
+  },
+  "maraAppetite": {
+    "who": "Mara",
+    "text": "Ele começou a repetir a janta quase toda noite. Mesmo assim, tive que fazer outro furo no cinto dele. E às vezes ele mal tinha força pra subir a escada."
+  },
+  "maraFever": {
+    "who": "Mara",
+    "text": "Naquela noite de febre ele não subiu: dormiu aqui na sala, no sofá. De manhã, antes de varrer, juntei uns grãos pretos que estavam junto ao sofá. Na parede do quarto só apareceu o resto, dias depois."
+  },
+  "maraParty": {
+    "who": "Mara",
+    "text": "Eu estava na cozinha quando o microfone apitou. Quem estava perto do Daren era a Lia. Pode perguntar a ela."
+  },
+  "darenRecovered": {
+    "who": "Daren",
+    "text": "Na obra, tirei um revestimento úmido e senti alguma coisa encostar na minha nuca. Depois disso, só lembro em pedaços. É na Rua do Curtume, 118. Dá pra reconhecer pelo tapume azul."
+  },
+  "darenWork": {
+    "who": "Daren",
+    "text": "Na Rua do Curtume, 118, procure o tapume azul. Foi no último turno, antes de interditarem a obra. Do que aconteceu depois, lembro em pedaços."
+  },
+  "darenSocks": {
+    "who": "Daren",
+    "text": "Lembro de vestir um par seco antes de deitar. Acordei com os pés frios. Se levantei no meio da noite, não lembro."
+  },
+  "darenShift": {
+    "who": "Daren",
+    "text": "A gente estava tirando revestimento. No fim do turno, o encarregado mandou todo mundo recolher as ferramentas e sair."
+  },
+  "liaParty": {
+    "who": "Lia",
+    "text": "Quando o microfone apitou, meu pai caiu com as mãos nos ouvidos. Eu fui segurar ele. A gola da camisa levantou contra a minha mão, como se alguma coisa empurrasse por dentro. Quando desligaram o microfone, aquilo recuou. Eu não vi nada cair no chão."
+  },
+  "liaNoise": {
+    "who": "Lia",
+    "text": "Parecia vir de dentro, não do lado de fora. Parava uns segundos e voltava mais embaixo."
+  },
+  "niloTelevision": {
+    "who": "Nilo",
+    "text": "A gente via junto. Agora, mesmo baixinho, ele põe a mão na orelha e pede pra desligar."
+  },
+  "niloBed": {
+    "who": "Nilo",
+    "text": "Não vi. Eu puxei o pé e fiquei quieto. Não senti mais nada depois."
+  }
+}

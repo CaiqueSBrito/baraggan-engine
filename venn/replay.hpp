@@ -24,6 +24,7 @@ public:
     ReplayInput input(const ReplayInput& live, const View& view, const Exploration& player);
     void frame(const View& view, const Exploration& player);
     const char* capture() const;
+    void captureView(View& view) const;
     void presented();
     void finish();
 

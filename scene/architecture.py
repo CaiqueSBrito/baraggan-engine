@@ -29,23 +29,51 @@ class _Wall:
     end: float
     plaster: str
     floor: float
+    thickness: float = _WALL_DEPTH
+    height: float = _HEIGHT
+    overhang: float = 0
+    corner_trim: bool = True
+    authored: bool = False
+    joins: tuple[float, float] | None = None
+
+    def depth(self, d):
+        if self.thickness == _WALL_DEPTH or d >= 0:
+            return d
+        if d <= -_WALL_DEPTH:
+            return d - (self.thickness - _WALL_DEPTH)
+        return d * (self.thickness / _WALL_DEPTH)
+
+    def _point(self, u, v, d):
+        return (self.x + self.ux * u - self.uz * d, self.floor + v, self.z + self.uz * u + self.ux * d)
 
     def point(self, u, v, d):
-        return (self.x + self.ux * u - self.uz * d, self.floor + v, self.z + self.uz * u + self.ux * d)
+        return self._point(u, v, self.depth(d))
 
     def ends(self, depth):
         # As paredes em X atravessam os cantos; os perfis em Z encostam nelas.
-        if self.uz:
+        if self.uz and self.corner_trim:
             return self.start + depth, self.end - depth
         return self.start, self.end
 
+    def core_ends(self):
+        return self.joins or (self.start - self.overhang, self.end + self.overhang)
+
     def box(self, out, u0, u1, v0, v1, d0, d1, material):
+        d0, d1 = self.depth(d0), self.depth(d1)
         width, height, depth = u1 - u0, v1 - v0, d1 - d0
-        out.append({
-            'center': list(self.point((u0 + u1) / 2, (v0 + v1) / 2, (d0 + d1) / 2)),
+        box = {
+            'center': list(self._point((u0 + u1) / 2, (v0 + v1) / 2, (d0 + d1) / 2)),
             'size': [width, height, depth] if self.ux else [depth, height, width],
             'material': material,
-        })
+        }
+        out.append(box)
+        return box
+
+    def core(self, out, u0, u1, v0, v1):
+        box = self.box(out, u0, u1, v0, v1, -_WALL_DEPTH, 0, self.plaster)
+        box['wallCore'] = True
+        box['solid'] = True
+        return box
 
 
 @dataclass(frozen=True)
@@ -68,13 +96,10 @@ _HANDLE_HEIGHT = 1.015
 
 def _masonry(out, wall, u0, u1, bottom, head):
     # Cada faixa é maciça; em particular, nenhum AABB atravessa o vão.
-    overhang = 0 if wall.uz else _WALL_DEPTH
-    start, end = wall.start - overhang, wall.end + overhang
+    start, end = wall.core_ends()
 
     def span(a, b, low, high):
-        wall.box(out, a, b, low, high, -_WALL_DEPTH, 0, wall.plaster)
-        if low == 0:
-            out[-1]['solid'] = True
+        wall.core(out, a, b, low, high)
 
     if bottom:
         # O peitoril ocupa o rasgo do topo, sem faces coplanares com o reboco.
@@ -84,23 +109,25 @@ def _masonry(out, wall, u0, u1, bottom, head):
         span(u1 + _SILL_OVERHANG, end, seat, bottom)
     span(start, u0, bottom, head)
     span(u1, end, bottom, head)
-    span(start, end, head, _HEIGHT)
+    span(start, end, head, wall.height)
 
 
 def _trim_ranges(wall, depth, gap):
     start, end = wall.ends(depth)
-    if gap is None:
-        return ((start, end),)
-    return ((start, gap[0]), (gap[1], end))
+    runs = ((start, end),) if gap is None else ((start, min(end, gap[0])), (max(start, gap[1]), end))
+    return ((a, b) for a, b in runs if a < b)
 
 
-def _wall_finish(out, wall, door=None, window_center=None):
+def _wall_finish(out, wall, door=None, window_center=None, window_width=_WINDOW_WIDTH):
     door_gap = None if door is None else (door.u0 - _CASING, door.u1 + _CASING)
     sill_gap = None
     if window_center is not None:
-        half = _WINDOW_WIDTH / 2 + _SILL_OVERHANG
+        half = window_width / 2 + _SILL_OVERHANG
         sill_gap = (window_center - half, window_center + half)
     seat = _SILL - _SILL_APRON
+    lift = wall.height - _HEIGHT
+    crown = max(_WINDOW_HEAD+.042 if window_center is not None else _DOOR_HEAD+_CASING if door else _SILL,
+                2.750 + lift)
     profiles = (
         # Baixo, alto, embutimento, projeção e acabamento.
         (0.009, 1.180, -0.002, 0.012, 'wainscot_petrol'),
@@ -111,10 +138,15 @@ def _wall_finish(out, wall, door=None, window_center=None):
         (1.180, seat, -0.002, 0.022, 'skirting'),
         (seat, 1.226, -0.002, 0.022, 'skirting'),
         (1.226, _SILL, -0.002, 0.024, 'bead'),
-        (2.750, 2.821, -0.003, 0.020, 'skirting'),
-        (2.821, _HEIGHT, -0.003, 0.025, 'bead'),
+        (crown, 2.821 + lift, -0.003, 0.020, 'skirting'),
+        (max(crown, 2.821 + lift), wall.height, -0.003, 0.025, 'bead'),
     )
     for low, high, base, face, material in profiles:
+        if wall.authored:
+            # Limita o lambril nas divisórias baixas.
+            high = min(high, wall.height)
+        if low >= high:
+            continue
         gap = sill_gap if seat <= low < _SILL and sill_gap is not None else door_gap
         # A cimalha passa por cima das portas.
         for start, end in _trim_ranges(wall, face, gap if low < _DOOR_HEAD else None):
@@ -124,15 +156,17 @@ def _wall_finish(out, wall, door=None, window_center=None):
     for start, end in _trim_ranges(wall, 0.021, door_gap):
         panels = max(1, round((end - start) / 0.65))
         pitch = (end - start) / panels
+        if wall.height <= .204:
+            continue
         for i in range(panels + 1):
             u = start + i * pitch
             wall.box(out, max(start, u - 0.027), min(end, u + 0.027),
-                     0.204, 1.085, 0.011, 0.021, 'wainscot_petrol')
+                     0.204, min(1.085, wall.height), 0.011, 0.021, 'wainscot_petrol')
 
 
-def _window(out, wall, center):
-    u0 = center - _WINDOW_WIDTH / 2
-    u1 = center + _WINDOW_WIDTH / 2
+def _window(out, wall, center, width=_WINDOW_WIDTH):
+    u0 = center - width / 2
+    u1 = center + width / 2
     _masonry(out, wall, u0, u1, _SILL, _WINDOW_HEAD)
     frame = len(out)
 
@@ -223,7 +257,7 @@ def leaves(doors):
     for door in doors:
         wall = door.wall
         x, y, z = wall.point((door.u0 + door.u1) * .5, 0, -.029)
-        yield (x, z, (door.u1 - door.u0) * .5 - .025, .023, wall.ux * door.latch_side,
+        yield (x, z, (door.u1 - door.u0) * .5 - .025, .023 * (wall.thickness / _WALL_DEPTH), wall.ux * door.latch_side,
                wall.uz * door.latch_side, y + .015, y + _DOOR_HEAD - .025)
 
 

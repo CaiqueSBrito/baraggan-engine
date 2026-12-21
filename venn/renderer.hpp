@@ -10,6 +10,8 @@
 struct SDL_Window;
 
 namespace venn {
+class Actors;
+class Rubble;
 struct Room;
 struct EditMesh;
 struct Resources;
@@ -17,6 +19,7 @@ struct View {
     glm::vec3 eye, forward;
     float exposure = 1.0f;
     bool lamp = true, flashlight = false, shadows = true;
+    bool mains = true;
     bool indirect = true, ao = true, reflections = true, temporal = true, atmosphere = true;
     float bulbOffset = 0;
     glm::vec3 daylight{1,0,0}; // Pesos lineares: dia, entardecer, noite.
@@ -47,11 +50,16 @@ struct Metrics {
 
 class Renderer {
 public:
-    Renderer(SDL_Window* window, bool validation, bool capture, EditMesh* edit = nullptr);
+    Renderer(SDL_Window* window, bool validation, bool capture, EditMesh* edit = nullptr,
+             const char* package = nullptr, const Actors* actors = nullptr);
     ~Renderer();
     View initial;
     Metrics metrics;
     const Room& room() const;
+    Room& world();
+    void dynamics(const Rubble* rubble);
+    void fracture(const struct Breach& breach);
+    bool loadPackage(const char* path);
     bool vsync() const;
     void setVSync(bool enabled);
     const char* unlockedMode() const; // Nulo se a superfície exigir FIFO.

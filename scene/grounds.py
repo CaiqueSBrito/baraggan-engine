@@ -666,12 +666,20 @@ def _yard(s: _Surfaces) -> None:
                     cloth.quad(a, a + 1, q, q - 1) if sign < 0 else cloth.quad(a, q - 1, q, a + 1)
 
 
-def meshes(make_mesh: _Baker[_Mesh], layers: Mapping[str, int], entrances) -> list[_Mesh]:
+def meshes(make_mesh: _Baker[_Mesh], layers: Mapping[str, int], entrances, roof_offset: float = 0.) -> list[_Mesh]:
     """Entrega uma malha estática por material no contrato do empacotador."""
     surfaces = {name: _Surface() for name in (*MATERIALS, _WOOD, _PLASTER, _BARK, _IVORY)}
     _paving(surfaces)
     _fencing(surfaces)
-    _roof(surfaces)
+    if roof_offset:
+        start = {name: len(s.positions) for name, s in surfaces.items()}
+        _roof(surfaces)
+        for name, s in surfaces.items():
+            for i in range(start[name], len(s.positions)):
+                x, y, z = s.positions[i]
+                s.positions[i] = (x, y + roof_offset, z)
+    else:
+        _roof(surfaces)
     _facade(surfaces, entrances)
     _plants(surfaces)
     _yard(surfaces)

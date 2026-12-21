@@ -10,6 +10,7 @@ float2 rotateXZ(float2 v, float2 axis) {
 }
 
 float3 deform(float3 p, float layer, float motion, uint instance, inout float3 normal) {
+    if (instance >= 3) return p;
     if (instance == 2) {
         float2 axis = placement.rotation.xy;
         normal.xz = rotateXZ(normal.xz,axis);

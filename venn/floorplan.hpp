@@ -1,0 +1,101 @@
+#pragma once
+
+#include <glm/vec2.hpp>
+#include <nlohmann/json_fwd.hpp>
+#include <array>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace venn {
+struct View;
+
+class FloorPlan {
+public:
+    using Json = nlohmann::json;
+    Json draw(const Json& sheet, View& view);
+    bool cancelInteraction();
+
+private:
+    using Point = glm::dvec2;
+    enum class Kind { Room, Wall, Pillar, Beam, Stairs };
+    enum class Tool { Select, Room, Wall, Pillar, Beam, Stairs, Hit, Move, Opening };
+    enum class Gesture { None, Draw, Pan };
+
+    struct Element {
+        const Json* row;
+        std::string_view id;
+        Point a, b;
+        int floor;
+        Kind kind;
+        double thickness = 0.;
+    };
+    struct WallProperties {
+        int core = 0;
+        bool bearing = false;
+        double thickness = .10, height = 2.84;
+        bool operator==(const WallProperties&) const = default;
+    };
+    struct Position {
+        int axis = 0;
+        double start = 0., end = 0., line = 0.;
+        bool operator==(const Position&) const = default;
+    };
+    struct Opening {
+        int kind = 0;
+        double center = 0., width = .90;
+        bool reverse = false;
+        bool operator==(const Opening&) const = default;
+    };
+    struct Slab {
+        int floorCore, ceilingCore, flooring, ceiling;
+        bool operator==(const Slab&) const = default;
+    };
+    template<class T> struct Draft {
+        T source{}, value{};
+        void sync(T current, bool reset) {
+            if (reset || !(source == current)) value = source = current;
+        }
+        bool changed() const { return !(value == source); }
+    };
+    struct Hit {
+        std::string target;
+        Point point{};
+        double height = 1.25, radius = .35;
+        int pd = 2, side = 1;
+    };
+    struct Canvas;
+
+    // Apenas referências ao sheet do quadro; nunca gravam dados de autoria.
+    std::vector<Element> elements;
+    std::string house, selection, inspected;
+    int floor = 0, highest = 0, frame = -1;
+    Tool tool = Tool::Select;
+    Gesture gesture = Gesture::None;
+    Point center{}, anchor{}, panStart{}, moveA{}, moveB{};
+    double scale = 48.;
+    bool fit = true, snapping = true, showSupports = true;
+    WallProperties newWall;
+    int memberCore = 0;
+    std::array<char, 96> roomName{};
+    Draft<WallProperties> wall;
+    Draft<Position> position;
+    Draft<Opening> opening;
+    Draft<Slab> slab;
+    Hit hit;
+
+    void describe(const Json& sheet);
+    void select(std::string_view id);
+    void chooseFloor(int level);
+    void toolbar();
+    void syncInspector(const Element* chosen);
+    void canvas(const Canvas& map, const Json& damage, const Element* chosen, Json& action);
+    void inspector(const Json& damage, const Element* chosen, Json& action);
+    void diagnose(const Json& damage, const Element* chosen);
+    const Element* find(std::string_view id) const;
+    const Element* target(std::string_view id) const;
+    const Element* pick(Point point, bool impact, const Element* ignored = nullptr) const;
+    Point snap(Point point, bool guides, const Element* ignored = nullptr) const;
+    Json drawShape(Point a, Point b) const;
+};
+} // namespace venn

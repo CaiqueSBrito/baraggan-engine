@@ -2,6 +2,7 @@
 #include "renderer.hpp"
 #include <SDL3/SDL.h>
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -9,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <numbers>
 #include <optional>
 #include <stdexcept>
@@ -24,9 +26,17 @@ constexpr unsigned routeVersion = 1;
 constexpr float fullSwing = std::numbers::pi_v<float> / 2;
 constexpr int disc = 2;
 constexpr float minimumDrag = .30f;
+constexpr std::string_view kitchenLight = "B/wall/cozinha/south/light";
+constexpr unsigned kitchenWalkFrame = 50;
+constexpr float streetZ = -10.f, gateZ = -7.f, waypointTolerance = .05f;
+constexpr glm::vec3 fractureEye{-1.73f, 1.58f, -2.85f};
+constexpr glm::vec3 overviewEye{36.f, 55.f, -40.f}, overviewTarget{36.f, 0.f, -7.f};
+
+enum class NeighborhoodLeg { Start, UseA, OpenA, LeaveA, GateA, StreetA, BetweenLots,
+                             StreetB, GateB, AimB, OpenB, EnterB };
 
 // Os nomes e as durações se referem a quadros de simulação, não de apresentação.
-enum class Scenario { None, Entry, Stairs, Clue, Chair, Door };
+enum class Scenario { None, Entry, Stairs, Clue, Chair, Door, Kitchen, Neighborhood };
 struct Script {
     Scenario kind;
     std::string_view name;
@@ -38,6 +48,8 @@ constexpr Script scripts[] = {
     {Scenario::Clue, "examinar_pista", 28},
     {Scenario::Chair, "mover_poltrona", 66},
     {Scenario::Door, "abrir_porta", 56},
+    {Scenario::Kitchen, "cozinha_quintal", 150},
+    {Scenario::Neighborhood, "bairro", 60 * 22},
 };
 
 enum class Mode { Scenario, Record, Play, Verify };
@@ -130,6 +142,14 @@ struct Replay::State {
     const Script* script = nullptr;
     int frontDoor = -1;
     const Zone* entrance = nullptr;
+    int yardDoor = -1;
+    const Zone* kitchen = nullptr;
+    glm::vec3 evidenceEye{}, evidenceForward{};
+    unsigned yardLight = 0, initialCircuits = 0;
+    bool crossedYardDoor = false;
+    int neighborDoor = -1;
+    const Zone* neighborEntrance = nullptr;
+    NeighborhoodLeg leg = NeighborhoodLeg::Start;
     fs::path output, route, partial;
     std::ifstream recordingIn;
     std::ofstream recordingOut;
@@ -175,6 +195,19 @@ struct Replay::State {
                   {"marcos", Json::array()}};
         if (script) report["cenario"] = script->name;
         else report["rota"] = route.string();
+        if (script && script->kind == Scenario::Kitchen) {
+            report["camera_jogador_inicial"] = {{"olho", vec(initial.eye)}, {"olhar", vec(initial.forward)}};
+            report["camera_evidencia"] = {{"olho", vec(evidenceEye)}, {"olhar", vec(evidenceForward)}, {"tempo_s", 0}};
+        }
+        if (script && script->kind == Scenario::Neighborhood) {
+            report["portas_entrada"] = {{"A", frontDoor}, {"B", neighborDoor}};
+            report["camera_jogador_inicial"] = {{"olho", vec(initial.eye)}, {"olhar", vec(initial.forward)}};
+            report["camera_ruptura"] = {{"olho", vec(fractureEye)}, {"olhar", vec(glm::vec3(0,0,1))},
+                                       {"tempo_s", 0}, {"exposicao", 1}, {"exposicao_automatica", false},
+                                       {"periodo", "day"}, {"clima", "dry"}};
+            report["camera_bairro"] = {{"olho", vec(overviewEye)},
+                                      {"olhar", vec(glm::normalize(overviewTarget - overviewEye))}};
+        }
 
         if (mode == Mode::Record) {
             makeDirectory(route.parent_path());
@@ -222,6 +255,74 @@ struct Replay::State {
         std::unreachable();
     }
 
+    void stageKitchen(float eyeHeight) {
+        const auto light = std::ranges::find_if(room.lightIds, [](std::string_view id) { return id == kitchenLight; });
+        if (light == room.lightIds.end()) throw std::runtime_error("Use o pacote da casa B com a arandela do quintal");
+        const auto lightIndex = light - room.lightIds.begin();
+        yardLight = 1u << lightIndex;
+        if (!(room.controlled & yardLight)) throw std::runtime_error("A arandela da casa B não está vinculada");
+        const auto lamp = glm::vec3(room.lights[lightIndex]);
+        for (int i = 0; i < room.doors; ++i) {
+            const auto& door = room.bodies[i];
+            if (std::abs(door.axis.x) < .99f || std::abs(door.center.x - lamp.x) > .03f ||
+                !(door.center.y < lamp.z && lamp.z - door.center.y < .5f)) continue;
+            const auto* inside = room.zone({door.center.x, eyeHeight, door.center.y - .35f});
+            if (!inside || inside->floor != 0 || std::string_view(inside->name) != "Cozinha" ||
+                room.zone({door.center.x, eyeHeight, door.center.y + .35f})) continue;
+            kitchen = inside;
+            yardDoor = i;
+            break;
+        }
+        if (yardDoor < 0) throw std::runtime_error("Porta sul da cozinha não encontrada no pacote da casa B");
+
+        const auto& door = room.bodies[yardDoor];
+        initial.eye = {door.center.x, eyeHeight, door.center.y - 1.46f};
+        const Room::Trigger* wallSwitch = nullptr;
+        float distance = std::numeric_limits<float>::infinity();
+        for (const auto& candidate : room.triggers) {
+            const auto& box = candidate.volume;
+            const float latchOffset = (box.center.x - door.center.x) * door.axis.x - door.half.x;
+            if (candidate.body >= 0 || latchOffset < 0 || std::abs(box.center.y - door.center.y) > .15f ||
+                std::abs((box.bottom + box.top) * .5f - 1.335f) > .025f || latchOffset >= distance) continue;
+            wallSwitch = &candidate;
+            distance = latchOffset;
+        }
+        if (!wallSwitch) throw std::runtime_error("Interruptor ao lado da porta sul não encontrado");
+        const auto& plate = wallSwitch->volume;
+        const glm::vec3 target{plate.center.x, (plate.bottom + plate.top) * .5f, plate.center.y};
+        initial.forward = glm::normalize(target - initial.eye);
+        evidenceEye = {lamp.x + .95f, 1.83f, lamp.z + 3.0f};
+        evidenceForward = glm::normalize(glm::vec3(lamp.x, 1.38f, lamp.z) - evidenceEye);
+    }
+
+    int findNeighborhoodDoor(std::string_view zone, float eyeHeight, const Zone*& entranceZone) const {
+        int found = -1;
+        for (int i = 0; i < room.doors; ++i) {
+            const auto& door = room.bodies[i];
+            if (std::abs(door.axis.x) < .99f || room.zone({door.center.x, eyeHeight, door.center.y - .35f}))
+                continue;
+            const auto* inside = room.zone({door.center.x, eyeHeight, door.center.y + .35f});
+            if (!inside || inside->floor != 0 || zone != inside->name) continue;
+            if (found >= 0) throw std::runtime_error("Vários acessos frontais para " + std::string(zone));
+            entranceZone = inside;
+            found = i;
+        }
+        if (found < 0) throw std::runtime_error("Acesso frontal ausente para " + std::string(zone));
+        return found;
+    }
+
+    void stageNeighborhood(float eyeHeight) {
+        frontDoor = findNeighborhoodDoor("A/entrada", eyeHeight, entrance);
+        neighborDoor = findNeighborhoodDoor("B/entrada", eyeHeight, neighborEntrance);
+        const auto a = room.bodies[frontDoor].center, b = room.bodies[neighborDoor].center;
+        if (frontDoor == neighborDoor || std::abs(a.x - 4.03f) > .05f ||
+            std::abs(b.x - a.x - 24.f) > .05f || std::abs(a.y + .73f) > .15f ||
+            std::abs(b.y - a.y) > .05f)
+            throw std::runtime_error("O percurso de bairro requer as entradas alinhadas dos lotes oficiais A e B");
+        initial.eye = {a.x, eyeHeight, a.y + 1.60f};
+        initial.forward = {0, 0, -1};
+    }
+
     void stageScenario() {
         auto look = [&](glm::vec3 eye, glm::vec3 at) {
             initial.eye = eye;
@@ -263,11 +364,57 @@ struct Replay::State {
             look({p.x, eyeHeight, p.y + 1.18f}, {p.x, (chair.bottom + chair.top) * .5f, p.y});
             break;
         }
+        case Scenario::Kitchen: stageKitchen(eyeHeight); break;
+        case Scenario::Neighborhood: stageNeighborhood(eyeHeight); break;
         case Scenario::None: break;
         }
     }
 
-    ReplayInput scriptInput() const {
+    glm::vec2 neighborhoodTarget() const {
+        const auto a = room.bodies[frontDoor].center, b = room.bodies[neighborDoor].center;
+        switch (leg) {
+        case NeighborhoodLeg::LeaveA: return {a.x, a.y - .72f};
+        case NeighborhoodLeg::GateA: return {a.x, gateZ - .45f};
+        case NeighborhoodLeg::StreetA: return {a.x, streetZ};
+        case NeighborhoodLeg::BetweenLots: return {a.x + 10.47f, streetZ}; // X=14,5: entre as divisas X=12 e X=17.
+        case NeighborhoodLeg::StreetB: return {b.x, streetZ};
+        case NeighborhoodLeg::GateB: return {b.x, gateZ + .45f};
+        case NeighborhoodLeg::AimB: return {b.x, b.y - 1.50f};
+        case NeighborhoodLeg::EnterB: return {b.x, b.y + .82f};
+        default: std::unreachable();
+        }
+    }
+
+    ReplayInput neighborhoodInput(const Exploration& player) const {
+        ReplayInput input{.forward = initial.forward};
+        switch (leg) {
+        case NeighborhoodLeg::Start:
+        case NeighborhoodLeg::OpenA: break;
+        case NeighborhoodLeg::UseA:
+            input.interact = player.target == frontDoor && player.trigger < 0;
+            break;
+        case NeighborhoodLeg::OpenB:
+            input.forward = {0, 0, 1};
+            break;
+        default: {
+            const auto delta = neighborhoodTarget() - player.position;
+            if (glm::length(delta) <= waypointTolerance) {
+                if (leg == NeighborhoodLeg::AimB) {
+                    input.forward = {0, 0, 1};
+                    input.interact = player.target == neighborDoor && player.trigger < 0;
+                }
+            } else {
+                input.forward = glm::normalize(glm::vec3(delta.x, 0, delta.y));
+                input.movement.direction.y = 1;
+                input.movement.sprint = leg != NeighborhoodLeg::LeaveA && leg != NeighborhoodLeg::EnterB;
+            }
+            break;
+        }
+        }
+        return input;
+    }
+
+    ReplayInput scriptInput(const Exploration& player) const {
         ReplayInput input{.forward = initial.forward};
         switch (script->kind) {
         case Scenario::Entry:
@@ -285,6 +432,13 @@ struct Replay::State {
             input.movement.grab = number > 0 && number < 65;
             input.movement.direction.y = input.movement.grab ? -1.f : 0.f;
             break;
+        case Scenario::Kitchen:
+            // A mira estabiliza por um quadro antes de cada ação E.
+            if (number >= 2) input.forward = {0.f, 0.f, 1.f};
+            input.interact = number == 1 || number == 3;
+            input.movement.direction.y = number >= kitchenWalkFrame ? 1.f : 0.f;
+            break;
+        case Scenario::Neighborhood: return neighborhoodInput(player);
         case Scenario::None: break;
         }
         return input;
@@ -333,9 +487,9 @@ struct Replay::State {
         }
     }
 
-    ReplayInput input(const ReplayInput& live) {
+    ReplayInput input(const ReplayInput& live, const Exploration& player) {
         switch (mode) {
-        case Mode::Scenario: chosen = scriptInput(); break;
+        case Mode::Scenario: chosen = scriptInput(player); break;
         case Mode::Record:
             chosen = live;
             if (chosen.reset) chosen.forward = initial.forward;
@@ -391,7 +545,8 @@ struct Replay::State {
         Json events;
         if (observed.zone != previous.zone) events.push_back({{"tipo", "mudança de zona"}, {"de", zoneName(previous.zone)}, {"para", zoneName(observed.zone)}});
         if (observed.level != previous.level) events.push_back({{"tipo", "mudança de piso"}, {"para", levelName(observed.level)}});
-        if (observed.gait != before.gait) events.push_back({{"tipo", "passo"}});
+        if ((!script || script->kind != Scenario::Neighborhood) && observed.gait != before.gait)
+            events.push_back({{"tipo", "passo"}});
         if (observed.held != previous.held) {
             if (previous.held >= 0) events.push_back({{"tipo", "móvel solto"}, {"objeto", previous.held}});
             if (observed.held >= 0) events.push_back({{"tipo", "móvel agarrado"}, {"objeto", observed.held}});
@@ -410,6 +565,155 @@ struct Replay::State {
         }
         if (chosen.reset) events.push_back({{"tipo", "restauração"}});
         return events;
+    }
+
+    std::string_view proveKitchen(const View& view, const Exploration& player, const Observed& observed) {
+        auto prove = [&](const char* proof, bool ok, Json details) -> std::string_view {
+            details["ok"] = ok;
+            details["quadro"] = number;
+            report["provas"][proof] = details;
+            if (ok) return {};
+            terminal = true;
+            failure = "Quadro " + std::to_string(number) + ": prova não satisfeita: " + proof;
+            report["divergencia"] = {{"quadro", number}, {"passo", proof}, {"observado", std::move(details)}};
+            return "primeira divergência";
+        };
+        const auto& door = room.bodies[yardDoor];
+        const unsigned doorBit = 1u << yardDoor;
+        if (number == 1) {
+            initialCircuits = view.circuits;
+            const bool ok = observed.zone == kitchen && !(view.circuits & yardLight) && (observed.closed & doorBit) &&
+                            view.daylight.z == 1.f && view.rain == 0.f && view.wetness == 0.f &&
+                            std::abs(view.time - Replay::step) < 1e-8;
+            auto failed = prove("início na cozinha, à noite e sem chuva", ok,
+                                {{"zona", zoneName(observed.zone)}, {"luz_ligada", bool(view.circuits & yardLight)},
+                                 {"porta_fechada", bool(observed.closed & doorBit)}, {"periodos", vec(view.daylight)},
+                                 {"chuva", view.rain}, {"tempo_s", view.time}});
+            return failed.empty() ? "antes" : failed;
+        }
+        if (number == 2) {
+            auto failed = prove("interruptor acionado por E",
+                                chosen.interact && (observed.closed & doorBit) && view.circuits == (initialCircuits | yardLight),
+                                {{"luz", std::string(kitchenLight)}, {"máscara_inicial", initialCircuits},
+                                 {"máscara_esperada", initialCircuits | yardLight}, {"máscara_observada", view.circuits},
+                                 {"porta_fechada", bool(observed.closed & doorBit)}});
+            return failed.empty() ? "arandela ligada, porta fechada" : failed;
+        }
+        if (number == 4)
+            return prove("porta acionada por E", chosen.interact && observed.opening == doorBit,
+                         {{"porta", yardDoor}, {"máscara_em_abertura", observed.opening}});
+        if (observed.blocked & doorBit || number == kitchenWalkFrame) {
+            const auto& leaf = player.doors[yardDoor];
+            if (auto failed = prove("folha abriu sem bloqueio", bool(observed.open & doorBit) && !leaf.blocked,
+                                    {{"porta", yardDoor}, {"ângulo_rad", leaf.angle}, {"bloqueada", leaf.blocked}});
+                !failed.empty()) return failed;
+        }
+        crossedYardDoor |= previous.zone == kitchen && !observed.zone &&
+                           std::abs(player.position.x - door.center.x) < door.half.x &&
+                           player.position.y > door.center.y;
+        if (!terminal) return {};
+        const bool outside = crossedYardDoor && !observed.zone && player.position.y > door.center.y + .3f;
+        auto failed = prove("atravessou da cozinha ao quintal",
+                            outside && (observed.open & doorBit) && view.circuits == (initialCircuits | yardLight),
+                            {{"cruzou_vão", crossedYardDoor}, {"posição_xz", vec(player.position)},
+                             {"zona", zoneName(observed.zone)}, {"soleira_z", door.center.y},
+                             {"luz_ligada", bool(view.circuits & yardLight)}, {"porta_aberta", bool(observed.open & doorBit)}});
+        return failed.empty() ? "depois" : failed;
+    }
+
+    std::string_view proveNeighborhood(const View& view, const Exploration& player, const Observed& observed) {
+        const auto p = player.position;
+        const auto* zone = room.zone({p.x, view.eye.y, p.y});
+        const auto a = room.bodies[frontDoor].center, b = room.bodies[neighborDoor].center;
+        const unsigned bitA = 1u << frontDoor, bitB = 1u << neighborDoor;
+        const unsigned all = initialState.closed;
+        const auto nearTarget = [&] { return glm::distance(p, neighborhoodTarget()) <= waypointTolerance; };
+        const auto inStreet = [&] { return !zone && p.y >= -12.6f && p.y <= -8.2f; };
+        const auto result = [&](std::string_view proof, bool ok, NeighborhoodLeg next,
+                                std::string_view marker = {}) -> std::string_view {
+            Json details = {{"ok", ok}, {"quadro", number}, {"posicao_xz", vec(p)}, {"zona", zoneName(zone)},
+                            {"piso_m", player.floor}, {"entrada_E", chosen.interact}, {"alvo", player.target},
+                            {"mascara_solicitada", observed.opening}, {"mascara_anterior", previous.opening},
+                            {"mascara_aberta", observed.open}, {"mascara_fechada", observed.closed},
+                            {"mascara_bloqueada", observed.blocked}, {"etapa", unsigned(leg)}};
+            report["provas"][std::string(proof)] = details;
+            if (!ok) {
+                terminal = true;
+                failure = "Quadro " + std::to_string(number) + ": prova não satisfeita: " + std::string(proof);
+                report["divergencia"] = {{"quadro", number}, {"passo", proof}, {"observado", std::move(details)}};
+                return "primeira divergência";
+            }
+            leg = next;
+            return marker.empty() ? proof : marker;
+        };
+        if (number == script->frames) return result("prazo da travessia", false, leg);
+        if (observed.blocked) return result("folha sem obstrução", false, leg);
+        if (!chosen.interact && observed.opening != previous.opening)
+            return result("nenhuma folha muda sem E", false, leg);
+        switch (leg) {
+        case NeighborhoodLeg::Start:
+            return result("início em A", zone == entrance && !observed.opening && observed.closed == all,
+                          NeighborhoodLeg::UseA, "ruptura");
+        case NeighborhoodLeg::UseA:
+            if (chosen.interact)
+                return result("porta A acionada", zone == entrance && previous.opening == 0 &&
+                              observed.opening == bitA && (observed.closed & ~bitA) == (all & ~bitA),
+                              NeighborhoodLeg::OpenA);
+            break;
+        case NeighborhoodLeg::OpenA:
+            if (observed.open & bitA)
+                return result("porta A aberta", observed.open == bitA && observed.closed == (all & ~bitA),
+                              NeighborhoodLeg::LeaveA);
+            break;
+        case NeighborhoodLeg::LeaveA:
+            if (nearTarget())
+                return result("saída de A", !zone && p.y < a.y && std::abs(p.x - a.x) < .2f &&
+                              observed.closed == (all & ~bitA), NeighborhoodLeg::GateA);
+            break;
+        case NeighborhoodLeg::GateA:
+            if (nearTarget())
+                return result("portão A cruzado", !zone && p.y < gateZ && std::abs(p.x - a.x) < .2f,
+                              NeighborhoodLeg::StreetA);
+            break;
+        case NeighborhoodLeg::StreetA:
+            if (nearTarget()) return result("entrada na rua", inStreet(), NeighborhoodLeg::BetweenLots);
+            break;
+        case NeighborhoodLeg::BetweenLots:
+        case NeighborhoodLeg::StreetB:
+            if (!inStreet()) return result("permaneceu na faixa viária", false, leg);
+            if (nearTarget()) {
+                if (leg == NeighborhoodLeg::BetweenLots)
+                    return result("rua entre os lotes", p.x > 12.f && p.x < 17.f, NeighborhoodLeg::StreetB);
+                return result("rua atravessada", p.x > 17.f && observed.closed == (all & ~bitA),
+                              NeighborhoodLeg::GateB);
+            }
+            break;
+        case NeighborhoodLeg::GateB:
+            if (nearTarget())
+                return result("portão B cruzado", !zone && p.y > gateZ && std::abs(p.x - b.x) < .2f,
+                              NeighborhoodLeg::AimB);
+            break;
+        case NeighborhoodLeg::AimB:
+            if (chosen.interact)
+                return result("porta B acionada", !zone && nearTarget() && previous.opening == bitA &&
+                              (previous.closed & bitB) && observed.opening == (bitA | bitB) &&
+                              observed.open == bitA && (observed.closed & ~(bitA | bitB)) == (all & ~(bitA | bitB)),
+                              NeighborhoodLeg::OpenB);
+            break;
+        case NeighborhoodLeg::OpenB:
+            if (observed.open & bitB)
+                return result("porta B aberta", observed.open == (bitA | bitB) &&
+                              observed.closed == (all & ~(bitA | bitB)), NeighborhoodLeg::EnterB);
+            break;
+        case NeighborhoodLeg::EnterB:
+            if (nearTarget()) {
+                terminal = true;
+                return result("destino em B", zone == neighborEntrance && p.y > b.y &&
+                              observed.open == (bitA | bitB) && observed.closed == (all & ~(bitA | bitB)), leg);
+            }
+            break;
+        }
+        return {};
     }
 
     std::string_view prove(const View& view, const Exploration& player, const Observed& observed) {
@@ -455,6 +759,8 @@ struct Replay::State {
             }
             break;
         }
+        case Scenario::Kitchen: return proveKitchen(view, player, observed);
+        case Scenario::Neighborhood: return proveNeighborhood(view, player, observed);
         case Scenario::None: break;
         }
         if (number == 1) return "antes";
@@ -498,6 +804,8 @@ struct Replay::State {
                     {{"agarrou", heldChair}, {"soltou", releasedChair}, {"deslocamento_minimo_m", minimumDrag}, {"deslocamento_m", moved}});
             break;
         }
+        case Scenario::Kitchen: // As etapas da cozinha já são verificadas no quadro correspondente.
+        case Scenario::Neighborhood: // Os marcos incluem posição, zona e as máscaras reais das folhas.
         case Scenario::None: break;
         }
     }
@@ -616,9 +924,43 @@ bool Replay::active() const { return bool(state); }
 bool Replay::live() const { return state && state->mode == Mode::Record; }
 bool Replay::done() const { return state && state->terminal && state->pendingPath.empty(); }
 const View& Replay::startingView() const { return state->initial; }
-ReplayInput Replay::input(const ReplayInput& live, const View&, const Exploration&) { return state ? state->input(live) : live; }
+ReplayInput Replay::input(const ReplayInput& live, const View&, const Exploration& player) {
+    return state ? state->input(live, player) : live;
+}
 void Replay::frame(const View& view, const Exploration& player) { if (state) state->frame(view, player); }
 const char* Replay::capture() const { return state && !state->pendingPath.empty() ? state->pendingPath.c_str() : nullptr; }
+void Replay::captureView(View& view) const {
+    if (!state || !state->script || state->pendingPath.empty()) return;
+    if (state->script->kind == Scenario::Neighborhood) {
+        const auto& proof = state->pending["marco"].get_ref<const std::string&>();
+        if (proof == "ruptura") {
+            view.eye = fractureEye;
+            view.forward = {0, 0, 1};
+        } else if (proof == "rua entre os lotes") {
+            view.eye = overviewEye;
+            view.forward = glm::normalize(overviewTarget - overviewEye);
+        } else if (proof == "portão A cruzado" || proof == "portão B cruzado") {
+            const int door = proof == "portão A cruzado" ? state->frontDoor : state->neighborDoor;
+            const float x = state->room.bodies[door].center.x;
+            view.eye = {x + .70f, 1.90f, gateZ - 2.6f};
+            view.forward = glm::normalize(glm::vec3(x, .85f, gateZ) - view.eye);
+        }
+        view.time = 0;
+        view.daylight = {1, 0, 0};
+        view.rain = view.wetness = view.lightning = 0;
+        view.exposure = 1;
+        view.autoExposure = false;
+        view.temporal = false;
+        return;
+    }
+    if (state->script->kind != Scenario::Kitchen || (state->number > 2 && state->number != state->script->frames)) return;
+    // Só a apresentação muda de câmera; circuitos e folhas vêm da simulação.
+    view.eye = state->evidenceEye;
+    view.forward = state->evidenceForward;
+    view.time = 0;
+    view.autoExposure = false;
+    view.temporal = false;
+}
 void Replay::presented() { if (state) state->presented(); }
 void Replay::finish() { if (state) state->finish(); }
 } // namespace venn

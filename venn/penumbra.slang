@@ -46,7 +46,7 @@ float lampVisibility(float3 d, float2 pixel) {
     float z = frame.projection.z + frame.projection.w / max(major - .004,.001);
     if (frame.sun.w == 0. || z <= 0.) return 1.;
 #ifdef PROBE
-    return lampMap.SampleCmp(d,z);
+    return lampMap.SampleCmpLevelZero(d,z);
 #else
     // É a componente dominante, não a distância euclidiana, que o cubo armazena.
     float3 u = normalize(cross(abs(d.y) < .95 * length(d) ? float3(0,1,0) : float3(1,0,0),d));
@@ -59,14 +59,14 @@ float lampVisibility(float3 d, float2 pixel) {
         if (depth < z) blockers += float2(frame.projection.w / (depth - frame.projection.z),1.);
         axis = rotateDisk(axis);
     }
-    if (blockers.y == 0.) return lampMap.SampleCmp(d,z);
+    if (blockers.y == 0.) return lampMap.SampleCmpLevelZero(d,z);
     float radius = min(.045 * major,.038 * (major * blockers.y / blockers.x - 1.));
-    if (radius < .0015 * major) return lampMap.SampleCmp(d,z);
+    if (radius < .0015 * major) return lampMap.SampleCmpLevelZero(d,z);
     float sum = 0.;
     int count = frame.meter.w > 0. ? 6 : 12;
     for (int i=0; i<count; ++i) {
         float3 offset = (u*axis.x + v*axis.y) * (radius * sqrt((float(i)+.5)/float(count)));
-        sum += lampMap.SampleCmp(d + offset,z);
+        sum += lampMap.SampleCmpLevelZero(d + offset,z);
         axis = rotateDisk(axis);
     }
     return sum / float(count);

@@ -5,6 +5,7 @@
 #include "studio.hpp"
 #include "graph_editor.hpp"
 #include "library_panel.hpp"
+#include "floorplan.hpp"
 #include <nlohmann/json.hpp>
 #include "../scene/vertex.hpp"
 #include <array>
@@ -15,6 +16,7 @@
 #include <vector>
 
 namespace venn {
+class Renderer;
 // Espelho de CPU só na janela de autoria. Os intervalos alterados são enviados
 // na próxima gravação de comandos, nunca no meio de um quadro em voo.
 struct EditMesh {
@@ -35,13 +37,18 @@ public:
     EditMesh mesh;
     bool closing = false, quit = false;
     explicit Editor(int fd);
-    void open();
+    void open(Renderer& renderer);
     void draw(View& view);
 
 private:
     using Pose = std::array<float,5>; // XYZ, graus Y, escala uniforme
     using Json = nlohmann::json;
-    enum Panel { SceneList, Library, Blueprints } panel = SceneList;
+    enum Panel { SceneList, Library, Blueprints, Plan, Surface } panel = SceneList;
+    Renderer* renderer{};
+    FloorPlan plan;
+    bool pending = false;
+    double nextCheck = 0;
+    Json sheet, layers;
     struct Object {
         std::string path, room, resource, id;
         int instance = -1;
@@ -97,7 +104,7 @@ private:
     std::string text();
     void snapshot();
     void resources(bool reset);
-    void recordStudio();
+    bool recordStudio();
     void arrange(Json action, glm::vec3 position);
     bool request(const char* command, uint32_t active, const Json& action = {});
     bool dirty() const;

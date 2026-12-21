@@ -9,6 +9,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <atomic>
@@ -39,9 +40,10 @@ struct Uniforms {
     std::array<glm::ivec4,16> pages;
     glm::ivec4 debug{};
     std::array<glm::vec4,32> lights;
+    FinishData finish;
 };
 static_assert(std::endian::native == std::endian::little);
-static_assert(sizeof(Header) == 144 && sizeof(Uniforms) == 1856);
+static_assert(sizeof(Header) == 144 && offsetof(Uniforms,finish) == 1856 && sizeof(Uniforms) == 4336);
 static_assert(offsetof(Uniforms, eyeExposure) == 320 && offsetof(Uniforms, meter) == 448 &&
               offsetof(Uniforms, motion) == 512 && offsetof(Uniforms, pages) == 1072 &&
               offsetof(Uniforms, debug) == 1328 && offsetof(Uniforms, lights) == 1344);
@@ -235,6 +237,46 @@ struct BatchWork {
     uint32_t visible{}, shadows{}, probes{};
 };
 
+// Um buffer por quadro em voo para malhas animadas. Os remanescentes de
+// uma fratura são enviados apenas na troca da geometria estática.
+struct WorldMesh {
+    Buffer buffer;
+    size_t capacity{};
+    vk::DeviceSize offset{};
+    uint32_t count{};
+    Bounds bounds{};
+
+    void upload(const GPU& gpu, std::span<const Vertex> vertices, std::span<const uint32_t> indices,
+                size_t maxVertices, size_t maxIndices) {
+        count = uint32_t(indices.size());
+        if (!count) return;
+        if (!buffer.handle) {
+            capacity = maxVertices*sizeof(Vertex)+maxIndices*sizeof(uint32_t);
+            buffer.create(gpu,capacity,vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eIndexBuffer,
+                          VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+        }
+        offset = vertices.size_bytes();
+        const auto bytes = offset+indices.size_bytes();
+        if (bytes > capacity || vertices.empty()) throw std::runtime_error("Malha dinâmica incompatível");
+        auto* dest = static_cast<std::byte*>(buffer.mapped);
+        std::memcpy(dest,vertices.data(),offset);
+        std::memcpy(dest+offset,indices.data(),indices.size_bytes());
+        check(vmaFlushAllocation(buffer.allocator,buffer.memory,0,bytes));
+        auto low = vertices.front().position, high = low;
+        for (const auto& v : vertices) {
+            low = glm::min(low,v.position);
+            high = glm::max(high,v.position);
+        }
+        bounds = {(low+high)*.5f,(high-low)*.5f};
+    }
+
+    void draw(vk::CommandBuffer cmd, uint32_t instance) const {
+        cmd.bindVertexBuffers(0,vk::Buffer(buffer.handle),vk::DeviceSize(0));
+        cmd.bindIndexBuffer(buffer.handle,offset,vk::IndexType::eUint32);
+        cmd.drawIndexed(count,1,0,0,instance);
+    }
+};
+
 struct Scene {
     TextureStream stream;
     Header header{};
@@ -252,6 +294,8 @@ struct Scene {
     Studio studio;
     std::unique_ptr<Buffer> models;
     Image modelColor, modelNormal;
+    std::array<const WorldMesh*,3> worldMeshes{};
+    std::unique_ptr<WorldMesh> remnants;
     std::array<vk::UniqueImageView, 6> lampFaces, probeFaces;
     glm::mat4 sunVP{}, lampProjection;
     glm::vec3 sunDirection{};
@@ -291,31 +335,43 @@ struct Scene {
         cmd.bindIndexBuffer(geometry.handle, header.vertices * sizeof(Vertex), vk::IndexType::eUint32);
     }
 
-    void uploadModels(const GPU& gpu) {
+    void uploadModels(const GPU& gpu, std::span<const std::byte> actors = {}) {
         gpu.queue.waitIdle();
         models.reset();
         modelColor.reset();
         modelNormal.reset();
         auto payload = std::move(studio.payload);
-        if (studio.models.empty()) return;
-        auto size = payload.size()-studio.offset;
+        if (studio.models.empty() && actors.empty()) return;
+        const size_t colors = studio.materials*Studio::tileBytes;
+        const auto layers = uint32_t(studio.materials + actors.size()/(2*Studio::tileBytes));
+        const size_t size = studio.meshBytes + 2*colors + actors.size();
         Buffer staging;
         staging.create(gpu,size,vk::BufferUsageFlagBits::eTransferSrc,
             VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
-        std::memcpy(staging.mapped,payload.data()+studio.offset,size);
+        auto* dst = static_cast<std::byte*>(staging.mapped);
+        if (studio.meshBytes) std::memcpy(dst,payload.data()+studio.offset,studio.meshBytes);
+        dst += studio.meshBytes;
+        for (size_t i = 0; i < 2; ++i) {
+            if (colors) std::memcpy(dst,payload.data()+studio.offset+studio.meshBytes+i*colors,colors);
+            dst += colors;
+            if (!actors.empty()) std::memcpy(dst,actors.data()+i*(actors.size()/2),actors.size()/2);
+            dst += actors.size()/2;
+        }
         check(vmaFlushAllocation(staging.allocator,staging.memory,0,size));
-        models = std::make_unique<Buffer>();
-        models->create(gpu,studio.meshBytes,vk::BufferUsageFlagBits::eTransferDst |
-                       vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eIndexBuffer);
+        if (studio.meshBytes) {
+            models = std::make_unique<Buffer>();
+            models->create(gpu,studio.meshBytes,vk::BufferUsageFlagBits::eTransferDst |
+                           vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eIndexBuffer);
+        }
         constexpr auto usage = Usage::eSampled | Usage::eTransferDst | Usage::eTransferSrc;
         constexpr vk::Extent2D tile{256,256};
-        modelColor.create(gpu,tile,Format::eR8G8B8A8Srgb,usage,9,studio.materials,false,1,true);
-        modelNormal.create(gpu,tile,Format::eR8G8B8A8Unorm,usage,9,studio.materials,false,1,true);
+        modelColor.create(gpu,tile,Format::eR8G8B8A8Srgb,usage,9,layers,false,1,true);
+        modelNormal.create(gpu,tile,Format::eR8G8B8A8Unorm,usage,9,layers,false,1,true);
         auto cmd = gpu.allocate();
         cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
-        cmd.copyBuffer(staging.handle,models->handle,vk::BufferCopy{0,0,studio.meshBytes});
+        if (models) cmd.copyBuffer(staging.handle,models->handle,vk::BufferCopy{0,0,studio.meshBytes});
         uploadTexture(cmd,modelColor,staging.handle,studio.meshBytes,tile);
-        uploadTexture(cmd,modelNormal,staging.handle,studio.meshBytes+studio.materials*Studio::tileBytes,tile);
+        uploadTexture(cmd,modelNormal,staging.handle,studio.meshBytes+layers*Studio::tileBytes,tile);
         vk::MemoryBarrier2 ready{.srcStageMask = Stage::eTransfer, .srcAccessMask = Access::eTransferWrite,
             .dstStageMask = Stage::eVertexInput, .dstAccessMask = Access::eIndexRead | Access::eVertexAttributeRead};
         cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &ready});
@@ -378,6 +434,13 @@ struct Scene {
             cmd.pushConstants(*layout,vk::ShaderStageFlagBits::eVertex,sizeof(glm::mat4),
                               sizeof(item.transform),&item.transform);
             cmd.drawIndexed(mesh.count,1,mesh.first,0,2);
+        }
+        for (size_t i = 0; i < worldMeshes.size(); ++i) {
+            const auto* mesh = worldMeshes[i];
+            if (!mesh || !mesh->count || !frustum.sees(mesh->bounds)) continue;
+            mesh->draw(cmd, i == 0 ? 3 : 4);
+            if (pass == Pass::Surfaces) camera.triangles += mesh->count/3;
+            bound = true;
         }
         if (bound) bindGeometry(cmd);
         return wind;
@@ -491,20 +554,71 @@ struct Scene {
         }
         mipmaps(cmd, probe, probeSize, probe.range, true);
     }
-    void load(const GPU& gpu, Room& room, EditMesh* edit);
+    void load(const GPU& gpu, Room& room, EditMesh* edit, const char* path,
+              std::span<const std::byte> actors);
     void compile(const GPU& gpu, Format output);
     vk::UniquePipeline createPipeline(const GPU& gpu, Pass pass, Format output = Format::eUndefined) const;
 };
 
-inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit) {
+inline void readNavigation(std::istream& file, Room& room, std::streamoff bytes) {
+    auto finite = [](glm::vec2 point) { return std::isfinite(point.x) && std::isfinite(point.y); };
+    auto validFlight = [&](glm::vec4 rect) {
+        return finite({rect.x,rect.z}) && finite({rect.y,rect.w}) &&
+               rect.y-rect.x >= .65f-1e-5f && rect.w-rect.z >= 3.f-1e-5f;
+    };
+    const bool initial = room.stairs != glm::vec4(0.f);
+    if (initial && !validFlight(room.stairs)) throw std::runtime_error("Lance inicial inválido");
+    room.hasNavigation = bytes != 0;
+    room.slabs.clear();
+    room.flights.clear();
+    if (!room.hasNavigation) {
+        if (initial) room.flights.push_back({room.stairs,0.f});
+        return;
+    }
+    struct {
+        char magic[4];
+        uint32_t slabs, flights;
+    } nav{};
+    static_assert(sizeof(nav) == 12);
+    if (bytes < std::streamoff(sizeof(nav)) || !file.read(reinterpret_cast<char*>(&nav), sizeof(nav)) ||
+        std::string_view(nav.magic,4) != "NAV1" || nav.flights > 4 ||
+        bytes != std::streamoff(sizeof(nav) + size_t(nav.slabs)*sizeof(NavSlab) + size_t(nav.flights)*sizeof(StairFlight)))
+        throw std::runtime_error("Seção de navegação de casa.vig inválida");
+    room.slabs.resize(nav.slabs);
+    room.flights.resize(nav.flights);
+    if ((nav.slabs && !file.read(reinterpret_cast<char*>(room.slabs.data()), size_t(nav.slabs)*sizeof(NavSlab))) ||
+        (nav.flights && !file.read(reinterpret_cast<char*>(room.flights.data()), size_t(nav.flights)*sizeof(StairFlight))))
+        throw std::runtime_error("Falha lendo lajes e lances da casa");
+    for (const auto& slab : room.slabs)
+        if (!finite(slab.low) || !finite(slab.high) || !std::isfinite(slab.bottom) || !std::isfinite(slab.top) ||
+            slab.low.x >= slab.high.x || slab.low.y >= slab.high.y || slab.bottom >= slab.top)
+            throw std::runtime_error("Caixa de laje inválida");
+    bool found = false;
+    for (const auto& flight : room.flights) {
+        if (!validFlight(flight.rect) || !(flight.floor >= 0 && flight.floor <= 9) || std::fmod(flight.floor,3.f) != 0.f)
+            throw std::runtime_error("Lance de escada inválido");
+        for (const auto& other : room.flights) {
+            if (&other == &flight) break;
+            const auto a = other.rect, b = flight.rect;
+            if (flight.floor == other.floor && a.x < b.y && b.x < a.y && a.z < b.w && b.z < a.w)
+                throw std::runtime_error("Lances sobrepostos no mesmo pavimento");
+        }
+        if (flight.floor == 0 && flight.rect == room.stairs) found = true;
+    }
+    if (initial && !found) throw std::runtime_error("Lance inicial inconsistente");
+}
+
+inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* path,
+                        std::span<const std::byte> actors) {
     base = SDL_GetBasePath();
-    std::ifstream file(base / "casa.vig", std::ios::binary | std::ios::ate);
+    fs::path package = path ? fs::path(path) : base / "casa.vig";
+    std::ifstream file(package, std::ios::binary | std::ios::ate);
     auto bytes = file.tellg();
     file.seekg(0);
     if (!file.read(reinterpret_cast<char*>(&header), sizeof(header)) ||
         std::string_view(header.magic, 4) != "VIG8" || !header.vertices || !header.indices || header.indices % 3 ||
         !header.batches || header.batches > header.opaqueIndices/3 ||
-        glm::any(glm::lessThan(header.grid, glm::uvec3(2))) || glm::any(glm::greaterThan(header.grid, glm::uvec3(64))) ||
+        glm::any(glm::lessThan(header.grid, glm::uvec3(2))) || glm::any(glm::greaterThan(header.grid, glm::uvec3(256,64,64))) ||
         header.doors > 30 || header.bodies < header.doors+4 || header.bodies > 1024 ||
         !header.zones || header.zones > 1024 ||
         !header.opaqueIndices || header.opaqueIndices > header.indices || header.opaqueIndices % 3 ||
@@ -521,9 +635,11 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit) {
     const size_t total = panorama + valleySize.width * valleySize.height * 3 * 4;
     const size_t collision = sizeof(room.clues) + sizeof(room.stairs) + header.zones * sizeof(Zone) +
                              header.bodies * sizeof(Body) + header.batches * sizeof(Batch);
-    const size_t pagesOffset = sizeof(header) + collision + total;
-    if (bytes != std::streamoff(pagesOffset + streamed*TextureStream::pairBytes))
-        throw std::runtime_error("Tamanho inválido de casa.vig");
+    const size_t pagesWithoutNavigation = sizeof(header) + collision + total;
+    const auto navigationBytes = std::streamoff(bytes) -
+                                 std::streamoff(pagesWithoutNavigation + streamed*TextureStream::pairBytes);
+    if (navigationBytes < 0) throw std::runtime_error("Tamanho inválido de casa.vig");
+    const size_t pagesOffset = pagesWithoutNavigation + size_t(navigationBytes);
     room.doors = int(header.doors);
     room.reversed = header.reversed;
     room.zones.resize(header.zones);
@@ -537,8 +653,12 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit) {
         !file.read(reinterpret_cast<char*>(batches.data()), header.batches * sizeof(Batch)))
         throw std::runtime_error("Falha lendo setores e colisores da casa");
     for (const auto& zone : room.zones)
-        if (zone.name[47] || zone.high.x <= zone.low.x || zone.high.y <= zone.low.y)
+        if (zone.name[47] || !(zone.high.x > zone.low.x && zone.high.y > zone.low.y) ||
+            !std::isfinite(zone.low.x) || !std::isfinite(zone.low.y) ||
+            !std::isfinite(zone.high.x) || !std::isfinite(zone.high.y) ||
+            !(zone.floor >= 0 && zone.floor <= 12) || std::fmod(zone.floor,3.f) != 0.f)
             throw std::runtime_error("Setor inválido");
+    readNavigation(file,room,navigationBytes);
     camera.status.resize(header.batches);
     camera.walls.reserve(std::ranges::count_if(batches, [](const Batch& b) { return b.flags & Batch::Occludes; }));
     uint32_t end = 0;
@@ -567,8 +687,8 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit) {
         edit->studio = &studio;
         studio.baseBodies = room.bodies.size();
     } else {
-        studio.load(room,batches,base / "casa.studio");
-        uploadModels(gpu);
+        studio.load(room,batches,package.replace_extension(".studio"));
+        uploadModels(gpu,actors);
     }
     check(vmaFlushAllocation(staging.allocator, staging.memory, 0, total));
     geometry.create(gpu, mesh, vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eVertexBuffer |

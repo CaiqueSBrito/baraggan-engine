@@ -80,6 +80,8 @@ def _glb_chunks(raw):
     document, binary = None, None
     offset = _HEADER.size
     while offset < len(raw):
+        if len(raw) - offset < _CHUNK.size:
+            raise ValueError('cabeçalho de bloco GLB truncado')
         size, kind = _CHUNK.unpack_from(raw, offset)
         start = offset + _CHUNK.size
         if size % 4 or start + size > len(raw):
@@ -413,13 +415,15 @@ def _sha256(path):
 def import_model(path: Path, source: Path, category: str) -> dict:
     """Converte e valida o export; o chamador publica a metadata sob o ID desejado."""
     source = source.absolute()
-    if source.suffix.lower() not in ('.glb', '.gltf') or not source.is_file():
-        raise ValueError('selecione um arquivo .glb ou .gltf')
+    if source.suffix.lower() not in ('.glb', '.gltf'):
+        raise ValueError(f'{source}: a origem precisa ser um arquivo .glb ou .gltf')
     if not isinstance(category, str) or not category.strip():
         raise ValueError('informe a categoria do modelo')
-    root = path.resolve().parent
-    destination = _inside(root, 'imports')
     try:
+        if not source.is_file():
+            raise OSError('arquivo de origem ausente ou não regular')
+        root = path.resolve().parent
+        destination = _inside(root, 'imports')
         chunks = _pack(source)
         key = hashlib.sha256()
         for chunk in chunks:
@@ -434,7 +438,9 @@ def import_model(path: Path, source: Path, category: str) -> dict:
             inspection = _inspect(bake.Glb(Path(file.name)))
             if cache.is_symlink() or not cache.is_file() or _sha256(cache) != digest:
                 bake.replace(file, cache)
-    except (KeyError, IndexError, TypeError, AttributeError, OverflowError, RecursionError,
+    except OSError as error:
+        raise ValueError(f'{source}: não foi possível acessar a origem, uma dependência glTF ou o cache: {error}') from error
+    except (KeyError, IndexError, TypeError, AttributeError, OverflowError, RuntimeError,
             ValueError, struct.error, np.linalg.LinAlgError, Image.DecompressionBombError) as error:
         raise ValueError(f'{source.name}: GLB/glTF inválido: {error}') from error
     return dict(file=cache.relative_to(root).as_posix(), source=str(source), category=category.strip(),

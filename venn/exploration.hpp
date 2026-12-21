@@ -24,6 +24,18 @@ struct Zone {
     char name[48];
 };
 static_assert(sizeof(Zone) == 68);
+// NAV1: caixas de laje remanescentes e lances no formato legado X,X,Z,Z.
+struct NavSlab {
+    glm::vec2 low, high;
+    float bottom, top;
+    bool operator==(const NavSlab&) const = default;
+};
+struct StairFlight {
+    glm::vec4 rect;
+    float floor;
+    bool operator==(const StairFlight&) const = default;
+};
+static_assert(sizeof(NavSlab) == 24 && sizeof(StairFlight) == 20);
 struct Room {
     int doors{};
     uint32_t reversed{};
@@ -35,7 +47,10 @@ struct Room {
     const Zone* zone(glm::vec3 eye) const;
     std::array<glm::vec3,3> clues;
     // X inicial/final e Z do primeiro/último espelho da escada.
-    glm::vec4 stairs;
+    glm::vec4 stairs{};
+    bool hasNavigation{};
+    std::vector<NavSlab> slabs;
+    std::vector<StairFlight> flights;
     std::vector<Body> bodies;
     std::vector<uint8_t> removed;
     bool collides(int i) const { return i != rug() && !removed[i]; }
@@ -65,9 +80,11 @@ public:
     unsigned examined = 0;
 
 private:
+    friend struct Pilot;
     friend class Replay;
     friend class Profile;
     friend class Live;
+    friend class Case;
 
     const Room& room;
     std::vector<Body> moving;
@@ -75,12 +92,16 @@ private:
     bool clear(int index, const Body& candidate, glm::vec2 player) const;
     void swing(View& view, int index, float dt);
     void walk(View& view, glm::vec2 delta);
+    float surface(glm::vec2 point, float maximum) const;
+    void fall(float dt);
     void aim(const View& view);
     glm::vec3 clue(int index) const;
 
     glm::vec2 position;
     glm::vec3 oldDirection{};
     float standing, floor = 0, lowered = 0, gait = 0, effort = 0, focus = 0;
+    float fallSpeed = 0;
+    bool grounded = true;
     struct Door { float angle = 0; bool open = false, blocked = false; };
     std::vector<Door> doors;
     int target = -1, evidence = -1, held = -1, inspection = -1;

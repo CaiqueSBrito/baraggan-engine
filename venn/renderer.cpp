@@ -1,6 +1,7 @@
 #include "renderer.hpp"
 #include "pipeline.hpp"
 #include "profile.hpp"
+#include "incident.hpp"
 #include <cmath>
 #include <cstring>
 #include <imgui.h>
@@ -54,6 +55,7 @@ struct Frame {
     vk::CommandBuffer cmd;
     vk::UniqueSemaphore acquired;
     vk::UniqueFence submitted;
+    WorldMesh characters, debris;
     vk::UniqueQueryPool timestamps;
     Buffer uniforms;
     vk::DescriptorSet set;
@@ -140,6 +142,9 @@ struct Renderer::State {
     fs::file_time_type packageTime;
 #endif
     EditMesh* edit;
+    const Actors* actors;
+    const Rubble* rubble{};
+    std::vector<uint32_t> fractured;
     std::array<Frame, 2> frames;
     vk::UniqueSwapchainKHR chain;
     std::vector<Target> targets;
@@ -157,8 +162,8 @@ struct Renderer::State {
     std::string structurePath;
     uint32_t structureVertices = 0;
 
-    State(SDL_Window* win, bool validation, bool capture, EditMesh* editor)
-        : window(win), gpu(win, validation), edit(editor), readback(capture) {
+    State(SDL_Window* win, bool validation, bool capture, EditMesh* editor, const char* package, const Actors* cast)
+        : window(win), gpu(win, validation), edit(editor), actors(cast), readback(capture) {
         auto formats = gpu.physical.getSurfaceFormatsKHR(*gpu.surface);
         auto found = std::ranges::find_if(formats, [](auto f) {
             return (f.format == Format::eB8G8R8A8Unorm || f.format == Format::eR8G8B8A8Unorm) &&
@@ -172,14 +177,14 @@ struct Renderer::State {
         }
         auto& scene = *active;
         auto start = SDL_GetTicksNS();
-        scene.load(gpu, room, edit);
+        scene.load(gpu,room,edit,package,actors ? actors->textures() : std::span<const std::byte>{});
         auto loaded = SDL_GetTicksNS();
         scene.createBindings(gpu);
         scene.compile(gpu,format.format);
         packageMs = (loaded-start)*1e-6;
         pipelinesMs = (SDL_GetTicksNS()-loaded)*1e-6;
 #ifdef VIGILIA_DEVELOPMENT
-        packageTime = fs::last_write_time(scene.base / "casa.vig");
+        packageTime = fs::last_write_time(package ? fs::path(package) : scene.base / "casa.vig");
 #endif
         for (auto& f : frames) {
             f.cmd = gpu.allocate();
@@ -335,12 +340,15 @@ Uniforms Renderer::State::camera(const View& view, float dt) const {
         {view.daylight, view.lightning},
         {view.rain, view.wetness, float(view.time != previous.time), std::abs(view.lightning - previous.lightning)},
         view.motion, scene.sunScale, {half,0.f}, {scene.header.origin.x,0,scene.header.origin.y,0}};
+    data.finish = scene.studio.finish;
     data.debug.x = view.debug;
-    data.debug.z = view.lamp; // O circuito pré-calculado inclui também as outras luminárias fixas.
+    data.debug.z = view.lamp && view.mains;
+    data.debug.w = scene.studio.materials;
+    if (!view.mains) data.lamp.w = 0;
     // As fontes da planta não vinculadas conservam a iluminação original.
     // Uma luminária nova, sem interruptor, começa acesa.
     uint32_t enabled = view.circuits | ~(room.fixedLights | room.controlled);
-    for (int i = 0; i < int(room.lights.size()); ++i)
+    for (int i = 0; view.mains && i < int(room.lights.size()); ++i)
         if (i != room.mainLight && (enabled & (1u << i))) data.lights[data.debug.y++] = room.lights[i];
     return data;
 }
@@ -475,6 +483,19 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
     };
     cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, 0);
     if (edit && !edit->uploads.empty()) uploadEdits(cmd);
+    if (actors || rubble) {
+        if (actors) frame.characters.upload(gpu,actors->vertices(),actors->indices(),actors->maxVertices(),actors->maxIndices());
+        if (rubble) frame.debris.upload(gpu,rubble->vertices(),rubble->indices(),Rubble::maxVertices,Rubble::maxIndices);
+        auto dirty = [&](const WorldMesh* mesh) {
+            if (!mesh || !mesh->count) return;
+            scene.sunDirty.include(mesh->bounds,scene.sunVP);
+            scene.lampDirty.fill(true);
+        };
+        for (auto i : {0,1}) dirty(scene.worldMeshes[i]);
+        scene.worldMeshes[0] = actors ? &frame.characters : nullptr;
+        scene.worldMeshes[1] = rubble ? &frame.debris : nullptr;
+        for (auto i : {0,1}) dirty(scene.worldMeshes[i]);
+    }
     if (!historyReady) {
         auto& previousImage = frames[(serial + 1) % 2].history;
         transition(cmd, previousImage.handle, previousImage.range, Layout::eUndefined, sampled,
@@ -492,6 +513,13 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
     if (moving) {
         scene.place(view.motion,previous.motion);
         for (auto& f : frames) f.beamTime = -1;
+    }
+    if (scene.studio.finish.flags.z & 2) {
+        const vec3 lamp(scene.studio.finish.lamp);
+        if (scene.header.lamp != lamp) {
+            scene.header.lamp = lamp;
+            scene.lampTime = -1;
+        }
     }
     auto weights = view.daylight;
     auto direction = glm::normalize(weights.x*scene.header.sun[0] + weights.y*scene.header.sun[1] +
@@ -672,8 +700,9 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
     cmd.end();
 }
 
-Renderer::Renderer(SDL_Window* window, bool validation, bool capture, EditMesh* edit)
-    : state(std::make_unique<State>(window, validation, capture, edit)) {
+Renderer::Renderer(SDL_Window* window, bool validation, bool capture, EditMesh* edit,
+                   const char* package, const Actors* actors)
+    : state(std::make_unique<State>(window,validation,capture,edit,package,actors)) {
     auto& data = state->active->header;
     initial = {data.eye, glm::normalize(data.target - data.eye)};
     initial.motion.fill({1,0,0,0});
@@ -687,6 +716,35 @@ Renderer::~Renderer() = default;
 
 const Room& Renderer::room() const { return state->room; }
 
+Room& Renderer::world() { return state->room; }
+
+void Renderer::dynamics(const Rubble* rubble) {
+    state->rubble = rubble;
+    if (!rubble) state->active->worldMeshes[1] = nullptr;
+}
+
+void Renderer::fracture(const Breach& breach) {
+    auto& s = *state;
+    auto& scene = *s.active;
+    for (auto i : s.fractured) scene.batches[i].flags &= ~Batch::Removed;
+    s.fractured.clear();
+    for (auto i : breach.hidden) {
+        auto& batch = scene.batches.at(i);
+        if (!batch.removed()) s.fractured.push_back(i);
+        batch.flags |= Batch::Removed;
+    }
+    if (scene.remnants) s.gpu.queue.waitIdle();
+    scene.remnants.reset();
+    if (!breach.indices.empty()) {
+        scene.remnants = std::make_unique<WorldMesh>();
+        scene.remnants->upload(s.gpu,breach.vertices,breach.indices,breach.vertices.size(),breach.indices.size());
+    }
+    scene.worldMeshes[2] = scene.remnants.get();
+    scene.sunDirection = {};
+    scene.lampTime = s.probeTime = -1;
+    for (auto& f : s.frames) f.beamTime = -1;
+    s.historyReady = false;
+}
 void Renderer::enableProfile() {
     state->profiling = true;
     state->active->work.resize(state->active->batches.size());
@@ -771,11 +829,20 @@ bool Renderer::reloadScene() {
     auto& s = *state;
     auto time = fs::last_write_time(s.active->base / "casa.vig");
     if (time == s.packageTime) return false;
+    const bool reset = loadPackage(nullptr);
+    s.packageTime = time;
+    return reset;
+}
+#endif
+
+bool Renderer::loadPackage(const char* path) {
+    auto& s = *state;
     Room room;
     auto next = std::make_unique<Scene>();
-    next->load(s.gpu,room,nullptr);
+    next->load(s.gpu,room,s.edit,path,{});
     const auto& old = s.room;
     bool reset = room.doors != old.doors || room.reversed != old.reversed ||
+        room.bodies.size() != old.bodies.size() || room.slabs != old.slabs || room.flights != old.flights ||
         room.stairs != old.stairs || room.clues != old.clues || room.removed != old.removed ||
         std::memcmp(room.bodies.data(),old.bodies.data(),room.bodies.size()*sizeof(Body)) != 0;
     // load drenou a fila. Sem maintenance4, o layout original deve sobreviver
@@ -786,7 +853,8 @@ bool Renderer::reloadScene() {
     next->pipelines = std::move(s.active->pipelines);
     s.active.swap(next);
     s.room = std::move(room);
-    s.packageTime = time;
+    if (s.edit) s.edit->room = &s.room;
+    s.fractured.clear();
     for (size_t i = 0; i < s.frames.size(); ++i) {
         auto& f = s.frames[i];
         f.describe(s.gpu,*s.active,s.frames[1-i].history);
@@ -802,7 +870,6 @@ bool Renderer::reloadScene() {
     s.structurePath.clear();
     return reset;
 }
-#endif
 
 bool Renderer::vsync() const { return state->mode == vk::PresentModeKHR::eFifo; }
 
