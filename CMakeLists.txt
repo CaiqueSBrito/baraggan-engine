@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
-project(Venn VERSION 0.9.2 LANGUAGES CXX)
+project(Venn VERSION 0.9.2.7 LANGUAGES CXX)
+option(VIGILIA_DEVELOPMENT "Habilitar o canal local de controle da engine" OFF)
 
 find_package(SDL3 3.4 CONFIG REQUIRED)
 find_package(Vulkan 1.3 REQUIRED COMPONENTS glslangValidator)
@@ -15,6 +16,10 @@ FetchContent_Declare(imgui
     URL https://codeload.github.com/ocornut/imgui/tar.gz/refs/tags/v1.91.9b
     URL_HASH SHA256=8e1bbc76c71d74fef2fb85db7e7ca8eba13d6a86623c54992b60162db554ffdb)
 FetchContent_MakeAvailable(imgui)
+FetchContent_Declare(json
+    URL https://codeload.github.com/nlohmann/json/tar.gz/refs/tags/v3.12.0
+    URL_HASH SHA256=4b92eb0c06d10683f7447ce9406cb97cd4b453be18d7279320f7b2f025c10187)
+FetchContent_MakeAvailable(json)
 add_library(venn_support STATIC
     venn/allocator.cpp
     ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp
@@ -36,8 +41,11 @@ set(inputs "${scene}/bake.py" "${scene}/engraving.py" "${scene}/scene.json"
 file(GLOB models CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../game/Furniture/*/*.glb"
      "${CMAKE_CURRENT_SOURCE_DIR}/../game/Props/Service/*.glb")
 list(APPEND inputs ${models} "${CMAKE_CURRENT_SOURCE_DIR}/../game/Props/Miscellaneous/workbench.glb")
-add_custom_command(OUTPUT casa.vig casa.edit.json
+# A luz de um cômodo também grava o pacote e o índice, mas não consome
+# alterações de outros ambientes. Só o preparo integral atualiza esta data.
+add_custom_command(OUTPUT casa.full.stamp casa.vig casa.edit.json
     COMMAND Python3::Interpreter "${scene}/bake.py" $<TARGET_FILE:daylight> "${CMAKE_CURRENT_BINARY_DIR}/casa.vig"
+    COMMAND ${CMAKE_COMMAND} -E touch casa.full.stamp
     DEPENDS daylight ${inputs} VERBATIM)
 foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert screen.vert lighting.frag
                         glass.vert glass.frag dust.vert dust.frag meter.comp resolve.frag)
@@ -52,19 +60,28 @@ foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert sc
         set(extra venn/grain.glsl venn/penumbra.glsl)
     elseif(source STREQUAL "glass.frag")
         set(extra venn/rain.glsl)
-    elseif(source STREQUAL "room.vert" OR source STREQUAL "shadow.vert")
+    elseif(source STREQUAL "room.vert" OR source STREQUAL "shadow.vert" OR source STREQUAL "glass.vert")
         set(extra venn/wind.glsl)
     endif()
     list(APPEND shaders "${shader}.spv")
     add_custom_command(OUTPUT ${shader}.spv
         COMMAND Vulkan::glslangValidator -V --target-env vulkan1.3 --target-env spirv1.5
-                ${defines} -o ${shader}.spv "${CMAKE_CURRENT_SOURCE_DIR}/venn/${source}"
+                ${defines} -o ${shader}.spv.tmp "${CMAKE_CURRENT_SOURCE_DIR}/venn/${source}"
+        COMMAND ${CMAKE_COMMAND} -E rename ${shader}.spv.tmp ${shader}.spv
         DEPENDS venn/${source} venn/light.glsl scene/daylight.glsl ${extra} VERBATIM)
 endforeach()
+add_custom_target(shaders DEPENDS ${shaders})
+add_custom_target(residence DEPENDS casa.vig casa.edit.json)
 add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/exploration.cpp venn/audio.cpp venn/renderer.cpp
-                              casa.vig casa.edit.json ${shaders})
+                              venn/camera.cpp venn/replay.cpp venn/profile.cpp casa.vig casa.edit.json ${shaders})
+if(VIGILIA_DEVELOPMENT)
+    target_compile_definitions(vigilia-engine PRIVATE VIGILIA_DEVELOPMENT)
+    target_sources(vigilia-engine PRIVATE venn/live.cpp)
+    # Contar apenas as chamadas de new do próprio executável no perfil Linux.
+    target_link_options(vigilia-engine PRIVATE -Wl,--wrap=_Znwm,--wrap=_Znam)
+endif()
 target_compile_features(vigilia-engine PRIVATE cxx_std_23)
 target_compile_definitions(vigilia-engine PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE VULKAN_HPP_NO_STRUCT_CONSTRUCTORS
                                                  VIGILIA_VERSION="${PROJECT_VERSION}")
 target_compile_options(vigilia-engine PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wno-missing-field-initializers>)
-target_link_libraries(vigilia-engine PRIVATE venn_support)
+target_link_libraries(vigilia-engine PRIVATE venn_support nlohmann_json::nlohmann_json)

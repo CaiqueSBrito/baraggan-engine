@@ -1,0 +1,212 @@
+#include "live.hpp"
+#include "exploration.hpp"
+#include <SDL3/SDL.h>
+#include <charconv>
+#include <filesystem>
+#include <fstream>
+#include <sys/socket.h>
+#include <unistd.h>
+
+namespace venn {
+using json = nlohmann::json;
+namespace {
+json xyz(glm::vec3 v) { return {v.x,v.y,v.z}; }
+json readIndex() {
+    std::ifstream file(std::filesystem::path(SDL_GetBasePath()) / "casa.edit.json");
+    return json::parse(file).at("objects");
+}
+}
+
+Live::Live(int socket) : listener(socket), index(readIndex()) {}
+Live::~Live() {
+    if (client >= 0) close(client);
+    close(listener);
+}
+
+void Live::event(std::string_view name) {
+    if (events.size() == 64) events.erase(events.begin());
+    events.push_back({{"tick",ticks},{"event",name}});
+}
+
+void Live::send(const json& data) {
+    auto packet = data.dump();
+    ::send(client,packet.data(),packet.size(),MSG_NOSIGNAL | MSG_DONTWAIT);
+    close(client);
+    client = -1;
+    pending = false;
+    path.clear();
+}
+
+void Live::failed(const char* message) {
+    std::fprintf(stderr,"Controle: %s\n",message);
+    event(message);
+    send({{"ok",false},{"error",message}});
+}
+
+void Live::inspect(const View& view, const Room& room, std::string_view id) {
+    if (id == "player") return;
+    if (id.starts_with("A/")) id.remove_prefix(2);
+    uint32_t first{}, count = 1;
+    auto [ptr,ec] = std::from_chars(id.data(),id.data()+id.size(),first);
+    if (ec != std::errc{} || ptr != id.data()+id.size()) {
+        auto it = std::ranges::find_if(index, [id](const auto& o) { return o.at("path") == id; });
+        if (it == index.end()) throw std::runtime_error("Objeto ausente na Casa dos Venn");
+        result["object"] = *it;
+        first = it->at("body");
+        count = it->at("bodies");
+    }
+    if (first > room.bodies.size() || count > room.bodies.size()-first)
+        throw std::runtime_error("Colisor inexistente");
+    for (uint32_t i = first; i < first+count; ++i) {
+        const auto& b = room.bodies[i];
+        auto m = i < uint32_t(room.rug()) ? view.motion[i] : glm::vec4(1,0,0,0);
+        auto center = glm::mat2(m.x,m.y,-m.y,m.x)*b.center + glm::vec2(m.z,m.w);
+        result["bodies"].push_back({{"index",i},{"xz",{center.x,center.y}},{"half",{b.half.x,b.half.y}},
+                                    {"bottom",b.bottom},{"top",b.top},{"motion",{m.x,m.y,m.z,m.w}}});
+    }
+}
+
+void Live::poll(Renderer& renderer, View& v, int& period, int& sky) {
+    if (pending) return;
+    if (client < 0) {
+        client = accept4(listener,nullptr,nullptr,SOCK_NONBLOCK | SOCK_CLOEXEC);
+        if (client < 0) return;
+        ucred peer{};
+        socklen_t size = sizeof(peer);
+        if (getsockopt(client,SOL_SOCKET,SO_PEERCRED,&peer,&size) != 0 || peer.uid != getuid()) {
+            close(client);
+            client = -1;
+            return;
+        }
+    }
+    char packet[8192];
+    auto bytes = recv(client,packet,sizeof(packet),MSG_DONTWAIT | MSG_TRUNC);
+    if (bytes < 0 && (errno == EAGAIN || errno == EINTR)) return;
+    if (bytes <= 0 || size_t(bytes) > sizeof(packet)) { failed("Pacote local inválido"); return; }
+    try {
+        const auto args = json::parse(packet,packet+bytes);
+        command = args.at("command").get<std::string>();
+        result = {{"ok",true},{"command",command}};
+        if (command == "pause") paused = true;
+        else if (command == "resume") paused = false;
+        else if (command == "step") paused = step = true;
+        else if (command == "stop") stop = true;
+        else if (command == "reset") {
+            reset = true;
+            ticks = 0;
+            examined = openDoors = 0;
+            held = -1;
+            events.clear();
+            observer.reset();
+        } else if (command == "camera") {
+            auto room = args.at("room").get<std::string>();
+            if (room == "player") observer.reset();
+            else observer = cameraIn(renderer,room);
+        } else if (command == "lamp") v.lamp = args.at("enabled");
+        else if (command == "flashlight") v.flashlight = args.at("enabled");
+        else if (command == "time") {
+            const auto& time = args.at("value").get_ref<const std::string&>();
+            const std::string_view text(time);
+            if (text.size()!=5 || text[2]!=':' || text.substr(0,2).find_first_not_of("0123456789")!=text.npos ||
+                text.substr(3).find_first_not_of("0123456789")!=text.npos)
+                throw std::runtime_error("Horário inválido. Use HH:MM");
+            const int h = (text[0]-'0')*10 + text[1]-'0', m = (text[3]-'0')*10 + text[4]-'0';
+            if (h>=24 || m>=60)
+                throw std::runtime_error("Horário inválido. Use HH:MM");
+            v.time = h*3600+m*60;
+            clockSet = true;
+            period = h < 6 || h >= 19 ? 2 : h < 17 ? 0 : 1;
+            v.daylight = glm::vec3(0);
+            v.daylight[period] = 1;
+            v.lightning = 0;
+        } else if (command == "weather") {
+            const auto& value = args.at("value");
+            if (value != "dry" && value != "rain" && value != "storm") throw std::runtime_error("Clima inválido");
+            sky = value == "dry" ? 0 : value == "rain" ? 1 : 2;
+            v.rain = v.wetness = sky == 0 ? 0.f : sky == 1 ? .62f : 1.f;
+            v.lightning = 0;
+        } else if (command == "graphics") {
+            auto& key = args.at("setting");
+            bool enabled = args.at("enabled");
+            if (key == "shadows") v.shadows = enabled;
+            else if (key == "indirect") v.indirect = enabled;
+            else if (key == "reflections") v.reflections = enabled;
+            else if (key == "ao") v.ao = enabled;
+            else if (key == "atmosphere") v.atmosphere = enabled;
+            else if (key == "temporal") v.temporal = enabled;
+            else if (key == "autoExposure") v.autoExposure = enabled;
+            else throw std::runtime_error("Opção gráfica inválida");
+        } else if (command == "debug") {
+            int mode = args.at("mode");
+            if (mode < 0 || mode > 12) throw std::runtime_error("Modo de inspeção inválido");
+            overlay = mode == 12 ? args.at("overlay").get<std::string>() : "";
+            v.overlay = overlay.empty() ? nullptr : overlay.c_str();
+            v.debug = mode;
+        } else if (command == "capture") {
+            auto target = args.at("path").get<std::string>();
+            if (!target.ends_with(".png")) throw std::runtime_error("Informe uma saída .png");
+            path = std::move(target);
+            result["path"] = path;
+        } else if (command == "inspect") inspect(v,renderer.room(),args.at("value").get<std::string>());
+        else if (command == "events") result["events"] = events;
+        else if (command == "reload") {
+            const auto& resource = args.at("resource");
+            if (resource == "shaders") renderer.reloadShaders();
+            else {
+                auto updated = readIndex();
+                reset = renderer.reloadScene();
+                index.swap(updated);
+                result["reset"] = reset;
+                if (reset) observer.reset();
+            }
+            result["resource"] = resource;
+        } else if (command != "status") throw std::runtime_error("Comando local desconhecido");
+        if (command != "status" && command != "events" && command != "inspect") event(command);
+        pending = true;
+    } catch (const std::exception& error) { failed(error.what()); }
+}
+
+const View& Live::display(const View& player) {
+    if (!observer) return player;
+    detached = player;
+    detached.eye = observer->eye;
+    detached.forward = observer->forward;
+    detached.zoom = 1;
+    return detached;
+}
+
+void Live::presented(const Renderer& renderer, const View& view, const Exploration& player) {
+    if (!paused || step) ++ticks;
+    step = reset = false;
+    if (examined != player.examined) {
+        examined = player.examined;
+        event("examined");
+        events.back()["mask"] = examined;
+    }
+    if (held != player.held) {
+        event(player.held < 0 ? "released" : "grabbed");
+        events.back()["body"] = player.held < 0 ? held : player.held;
+        held = player.held;
+    }
+    for (size_t i = 0; i < player.doors.size(); ++i) {
+        const auto mask = uint32_t(1) << i;
+        if (bool(openDoors & mask) == player.doors[i].open) continue;
+        openDoors ^= mask;
+        event(player.doors[i].open ? "opening" : "closing");
+        events.back()["door"] = i;
+    }
+    if (!pending) return;
+    const auto& camera = observer ? detached : view;
+    const auto* zone = renderer.room().zone(camera.eye);
+    const auto& m = renderer.metrics;
+    result.update({{"pid",getpid()},{"tick",ticks},{"paused",paused},{"seconds",view.time},
+        {"camera",xyz(camera.eye)},{"room",zone ? zone->name : "Exterior"},{"player",xyz(view.eye)},
+        {"forward",xyz(camera.forward)},{"player_forward",xyz(view.forward)},{"examined",examined},
+        {"held",held},{"open_doors",openDoors},{"action",player.action() ? player.action() : ""},
+        {"daylight",xyz(view.daylight)},{"rain",view.rain},{"lamp",view.lamp},{"flashlight",view.flashlight},
+        {"graphics",{{"ao",view.ao},{"shadows",view.shadows},{"reflections",view.reflections},
+        {"temporal",view.temporal},{"indirect",view.indirect},{"atmosphere",view.atmosphere},
+        {"autoExposure",view.autoExposure}}},{"debug",view.debug},{"gpu_ms",m.gpuMs},{"visible",m.visibleTriangles}});
+    send(result);
+}
+}

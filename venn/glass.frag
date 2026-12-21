@@ -24,4 +24,6 @@ void main() {
     float film = clamp(wet * detail.a + .14 * frame.weather.x - .48 * water.z,0.,1.);
     normalRough = vec4(encodeNormal(n),0.,.055 + .46 * film);
     baseMetal = vec4(0.,0.,0.,water.w);
+    if (frame.debug.x == 10)
+        normalRough.rgb = mipColor(textureQueryLod(normalMap,pane).x,false);
 }

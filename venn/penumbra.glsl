@@ -74,14 +74,18 @@ float lampVisibility(vec3 d) {
 #endif
 }
 
-float flashlight(vec3 p) {
+float flashlight(vec3 p, out float clear) {
+    clear = 0.;
     vec4 clip = frame.flashVP * vec4(p,1.);
     if (clip.z <= 0.) return 0.;
     vec3 c = clip.xyz / clip.w;
     float r = dot(c.xy,c.xy);
     if (r >= 1.) return 0.;
     float cone = (1. - smoothstep(.19,1.,r)) * (.56 + .44 * exp(-7. * r));
-    if (frame.sun.w == 0.) return cone;
+    if (frame.sun.w == 0.) {
+        clear = 1.;
+        return cone;
+    }
     vec3 coord = vec3(c.xy * .5 + .5,c.z - .000025);
     vec2 axis = diskAxis();
     vec2 blockers = vec2(0.);
@@ -93,6 +97,7 @@ float flashlight(vec3 p) {
     // Em perspectiva, Δz é proporcional à diferença dos inversos das
     // distâncias (lente de 1 cm e plano próximo de 4 cm).
     float radius = min(.009,.21 * (coord.z - blockers.x / max(1.,blockers.y)));
-    if (blockers.y == 0. || radius < .0004) return cone * textureLod(beamMap,coord,0.);
-    return cone * filterDisk(beamMap,coord,vec2(radius),axis);
+    clear = blockers.y == 0. || radius < .0004 ? textureLod(beamMap,coord,0.) :
+            filterDisk(beamMap,coord,vec2(radius),axis);
+    return cone * clear;
 }

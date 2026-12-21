@@ -1,5 +1,6 @@
 #include "renderer.hpp"
 #include "pipeline.hpp"
+#include "profile.hpp"
 #include <cmath>
 #include <cstring>
 #include <imgui.h>
@@ -33,6 +34,22 @@ vk::RenderingAttachmentInfo colorTarget(vk::CommandBuffer cmd, const Image& imag
             .storeOp = vk::AttachmentStoreOp::eStore};
 }
 
+DebugVertex* segment(DebugVertex* out, vec3 a, vec3 b, vec3 color) {
+    *out++ = {a,color};
+    *out++ = {b,color};
+    return out;
+}
+
+DebugVertex* wireBox(DebugVertex* out, vec3 center, vec3 x, vec3 y, vec3 z, vec3 color) {
+    vec3 corners[8];
+    for (unsigned i = 0; i < 8; ++i)
+        corners[i] = center + (i & 1 ? x : -x) + (i & 2 ? y : -y) + (i & 4 ? z : -z);
+    for (unsigned i = 0; i < 8; ++i)
+        for (unsigned axis : {1u,2u,4u})
+            if (!(i & axis)) out = segment(out,corners[i],corners[i|axis],color);
+    return out;
+}
+
 struct Frame {
     vk::CommandBuffer cmd;
     vk::UniqueSemaphore acquired;
@@ -41,6 +58,8 @@ struct Frame {
     Buffer uniforms;
     vk::DescriptorSet set;
     Image beam, depth, radiance, surfaces, pigments, lit, history;
+    std::unique_ptr<Buffer> wires;
+    size_t wireCapacity = 0;
     bool used = false, beamReady = false;
     glm::mat4 cachedBeam{0.f};
     double beamTime = -1;
@@ -108,7 +127,13 @@ struct Target {
 struct Renderer::State {
     SDL_Window* window;
     GPU gpu;
-    Scene scene;
+    // A referência de Exploration continua válida quando só o pacote gráfico muda.
+    Room room;
+    std::unique_ptr<Scene> active = std::make_unique<Scene>();
+    bool profiling = false;
+#ifdef VIGILIA_DEVELOPMENT
+    fs::file_time_type packageTime;
+#endif
     EditMesh* edit;
     std::array<Frame, 2> frames;
     vk::UniqueSwapchainKHR chain;
@@ -122,6 +147,10 @@ struct Renderer::State {
     uint64_t lastFrame = 0;
     View previous{};
     double probeTime = -1;
+    double packageMs{}, pipelinesMs{};
+    std::unique_ptr<Buffer> structure;
+    std::string structurePath;
+    uint32_t structureVertices = 0;
 
     State(SDL_Window* win, bool validation, bool capture, EditMesh* editor)
         : window(win), gpu(win, validation), edit(editor), readback(capture) {
@@ -136,12 +165,22 @@ struct Renderer::State {
         for (auto m : {vk::PresentModeKHR::eImmediate, vk::PresentModeKHR::eMailbox}) {
             if (std::ranges::find(modes, m) != modes.end()) { mode = unlocked = m; break; }
         }
-        scene.load(gpu, format.format, edit);
+        auto& scene = *active;
+        auto start = SDL_GetTicksNS();
+        scene.load(gpu, room, edit);
+        auto loaded = SDL_GetTicksNS();
+        scene.createBindings(gpu);
+        scene.compile(gpu,format.format);
+        packageMs = (loaded-start)*1e-6;
+        pipelinesMs = (SDL_GetTicksNS()-loaded)*1e-6;
+#ifdef VIGILIA_DEVELOPMENT
+        packageTime = fs::last_write_time(scene.base / "casa.vig");
+#endif
         for (auto& f : frames) {
             f.cmd = gpu.allocate();
             f.acquired = gpu.device->createSemaphoreUnique({});
             f.submitted = gpu.device->createFenceUnique({});
-            f.timestamps = gpu.device->createQueryPoolUnique({.queryType = vk::QueryType::eTimestamp, .queryCount = stamps});
+            f.timestamps = gpu.device->createQueryPoolUnique({.queryType = vk::QueryType::eTimestamp, .queryCount = EffectCount+1});
             f.uniforms.create(gpu, sizeof(Uniforms), vk::BufferUsageFlagBits::eUniformBuffer,
                 VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
             f.set = gpu.device->allocateDescriptorSets({.descriptorPool = *scene.descriptors,
@@ -158,6 +197,8 @@ struct Renderer::State {
     bool resize(vk::Extent2D size);
     Uniforms camera(const View& view, float dt) const;
     void uploadEdits(vk::CommandBuffer cmd);
+    uint32_t prepareWires(Frame& frame, const View& view);
+    void prepareStructure(const char* path);
     void encode(Frame& frame, const Target& target, const View& view, bool panel, Buffer* capture);
 };
 
@@ -202,8 +243,8 @@ bool Renderer::State::resize(vk::Extent2D size) {
     // Mudar só a apresentação preserva os alvos da cena e o histórico do TAA.
     if (extent != oldExtent) {
         for (auto& frame : frames) frame.resize(gpu, extent);
-        frames[0].describe(gpu, scene, frames[1].history);
-        frames[1].describe(gpu, scene, frames[0].history);
+        frames[0].describe(gpu, *active, frames[1].history);
+        frames[1].describe(gpu, *active, frames[0].history);
         historyReady = false;
     }
     if (gui && targets.size() == oldCount) return true;
@@ -232,22 +273,24 @@ bool Renderer::State::resize(vk::Extent2D size) {
 }
 
 Uniforms Renderer::State::camera(const View& view, float dt) const {
+    const auto& scene = *active;
     constexpr glm::vec3 up(0,1,0);
     // Halton (2,3) centrado no pixel.
     constexpr glm::vec2 jitter[] = {
         {0,-1.f/6}, {-.25f,1.f/6}, {.25f,-7.f/18}, {-.375f,-1.f/18},
         {.125f,5.f/18}, {-.125f,-5.f/18}, {.375f,1.f/18}, {-.4375f,7.f/18}};
-    uint32_t phase = view.temporal ? serial % std::size(jitter) : 0;
+    bool temporal = view.temporal && view.debug == 0;
+    uint32_t phase = temporal ? serial % std::size(jitter) : 0;
     auto projection = glm::perspective(glm::radians(scene.header.fov), float(extent.width)/extent.height, .025f, 80.f);
     projection[0][0] *= view.zoom;
     projection[1][1] *= view.zoom;
     projection[1][1] *= -1;
-    if (view.temporal) {
+    if (temporal) {
         projection[2][0] += 2.f * jitter[phase].x / extent.width;
         projection[2][1] += 2.f * jitter[phase].y / extent.height;
     }
     auto vp = projection * glm::lookAt(view.eye, view.eye + view.forward, up);
-    bool reuse = historyReady && view.temporal && previous.temporal && view.lamp == previous.lamp &&
+    bool reuse = historyReady && temporal && previous.temporal && previous.debug == 0 && view.lamp == previous.lamp &&
         view.flashlight == previous.flashlight && view.shadows == previous.shadows &&
         view.bulbOffset == previous.bulbOffset && view.indirect == previous.indirect && view.ao == previous.ao &&
         view.reflections == previous.reflections && view.atmosphere == previous.atmosphere &&
@@ -269,27 +312,30 @@ Uniforms Renderer::State::camera(const View& view, float dt) const {
     float t = float(view.time);
     float wind = (.16f + .84f*view.rain) * (.55f*std::sin(1.61f*t) +
         .29f*std::sin(2.73f*t + .7f) + .16f*std::sin(.59f*t - .42f));
-    const auto* zone = scene.room.zone(view.eye);
+    const auto* zone = room.zone(view.eye);
     glm::vec3 center = view.eye, half(0);
     if (zone) {
         auto middle = (zone->low+zone->high)*.5f, size = (zone->high-zone->low)*.5f;
         center = {middle.x,zone->floor+1.42f,middle.y};
         half = {size.x,1.42f,size.y};
     }
-    return {vp, glm::inverse(vp), previousVP, scene.sunVP, flashVP,
+    Uniforms data{vp, glm::inverse(vp), previousVP, scene.sunVP, flashVP,
         {view.eye, view.exposure}, {scene.header.lamp + view.bulbOffset * up, float(view.lamp)},
         {scene.sunDirection, float(view.shadows)}, {beam, float(view.flashlight)},
         {view.indirect, view.ao, view.reflections, view.atmosphere},
         {extent.width, extent.height, phase, still ? 2.f : float(reuse)},
         {-projection[2][2], projection[3][2], -scene.lampProjection[2][2], scene.lampProjection[3][2]},
         {t, projection[0][0], -projection[1][1], wind},
-        {dt, view.autoExposure, !historyReady || !previous.autoExposure, view.temporal}, {center, 0.f},
+        {dt, view.autoExposure, !historyReady || !previous.autoExposure || previous.debug != 0, temporal}, {center, 0.f},
         {view.daylight, view.lightning},
         {view.rain, view.wetness, float(view.time != previous.time), std::abs(view.lightning - previous.lightning)},
         view.motion, scene.sunScale, {half,0.f}, {scene.header.origin.x,0,scene.header.origin.y,0}};
+    data.debug.x = view.debug;
+    return data;
 }
 
 void Renderer::State::uploadEdits(vk::CommandBuffer cmd) {
+    auto& scene = *active;
     vk::MemoryBarrier2 wait{.srcStageMask = Stage::eVertexInput, .srcAccessMask = Access::eVertexAttributeRead,
         .dstStageMask = Stage::eTransfer, .dstAccessMask = Access::eTransferWrite};
     cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &wait});
@@ -316,11 +362,106 @@ void Renderer::State::uploadEdits(vk::CommandBuffer cmd) {
     previous.temporal = false;
 }
 
+void Renderer::State::prepareStructure(const char* path) {
+    if (!path || !*path) throw std::runtime_error("O modo structure requer --overlay da planta vinculada");
+    if (structurePath == path) return;
+    std::ifstream file(path);
+    std::string magic;
+    uint32_t count = 0;
+    if (!(file >> magic >> count) || magic != "VIGILIA-LINES-1" || !count || count % 2 || count > 1000000)
+        throw std::runtime_error("Overlay estrutural ausente ou inválido");
+    auto buffer = std::make_unique<Buffer>();
+    size_t size = count * sizeof(DebugVertex);
+    buffer->create(gpu, size, vk::BufferUsageFlagBits::eVertexBuffer,
+                   VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+    auto* vertices = static_cast<DebugVertex*>(buffer->mapped);
+    for (uint32_t i = 0; i < count; ++i) {
+        DebugVertex vertex;
+        auto& p = vertex.position;
+        auto& c = vertex.color;
+        if (!(file >> p.x >> p.y >> p.z >> c.r >> c.g >> c.b) ||
+            !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) ||
+            glm::any(glm::lessThan(c,vec3(0))) || glm::any(glm::greaterThan(c,vec3(1))) ||
+            !std::isfinite(c.r) || !std::isfinite(c.g) || !std::isfinite(c.b))
+            throw std::runtime_error("Vértice inválido no overlay estrutural");
+        vertices[i] = vertex;
+    }
+    if ((file >> std::ws).peek() != std::char_traits<char>::eof())
+        throw std::runtime_error("Dados excedentes no overlay estrutural");
+    check(vmaFlushAllocation(buffer->allocator,buffer->memory,0,size));
+    if (structure) gpu.device->waitIdle();
+    structure = std::move(buffer);
+    structurePath = path;
+    structureVertices = count;
+}
+
+uint32_t Renderer::State::prepareWires(Frame& frame, const View& view) {
+    const auto& scene = *active;
+    const size_t needed = view.debug == 9 ? 24 * size_t(scene.camera.hidden) :
+                          24 * (room.bodies.size()-1) + 12;
+    if (!needed) return 0;
+    if (needed > frame.wireCapacity) {
+        frame.wires = std::make_unique<Buffer>();
+        frame.wireCapacity = std::max(needed,2 * frame.wireCapacity);
+        frame.wires->create(gpu, frame.wireCapacity * sizeof(DebugVertex), vk::BufferUsageFlagBits::eVertexBuffer,
+                            VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+    }
+    auto* start = static_cast<DebugVertex*>(frame.wires->mapped);
+    auto* out = start;
+    if (view.debug == 9) {
+        for (size_t i = 0; i < scene.bounds.size(); ++i) {
+            if (scene.camera.status[i] != Visibility::Occluded) continue;
+            const auto& b = scene.bounds[i];
+            out = wireBox(out,b.center,{b.half.x,0,0},{0,b.half.y,0},{0,0,b.half.z},{1,.25,.09});
+        }
+    } else {
+        for (int i = 0; i < int(room.bodies.size()); ++i) {
+            if (i == room.rug()) continue; // O tapete não participa da colisão.
+            const auto& body = room.bodies[i];
+            auto center = body.center, axis = body.axis;
+            bool moving = i < room.rug();
+            if (moving) {
+                const auto& pose = view.motion[i];
+                glm::mat2 rotation(glm::vec2(pose.x,pose.y),glm::vec2(-pose.y,pose.x));
+                center = rotation * center + glm::vec2(pose.z,pose.w);
+                axis = rotation * axis;
+            }
+            out = wireBox(out,{center.x,(body.bottom+body.top)*.5f,center.y},
+                          {axis.x*body.half.x,0,axis.y*body.half.x},
+                          {0,(body.top-body.bottom)*.5f,0},{-axis.y*body.half.y,0,axis.x*body.half.y},
+                          moving ? vec3(1,.52,.10) : vec3(.12,.82,1));
+        }
+        // A exploração sobe uma rampa de 0 a 3 m, não os degraus da malha.
+        const auto [left,right,first,last] = std::array{room.stairs.x,room.stairs.y,room.stairs.z,room.stairs.w};
+        constexpr vec3 ramp(.65,1,.22);
+        out = segment(out,{left,0,first},{left,3,last},ramp);
+        out = segment(out,{right,0,first},{right,3,last},ramp);
+        for (int i = 0; i < 4; ++i) {
+            float t = float(i)/3.f, z = std::lerp(first,last,t);
+            out = segment(out,{left,3*t,z},{right,3*t,z},ramp);
+        }
+    }
+    check(vmaFlushAllocation(frame.wires->allocator,frame.wires->memory,0,size_t(out-start)*sizeof(DebugVertex)));
+    return uint32_t(out-start);
+}
+
 void Renderer::State::encode(Frame& frame, const Target& target, const View& view, bool panel, Buffer* capture) {
+    auto& scene = *active;
+    auto& overdraw = scene.pipelines.values[size_t(Pass::Overdraw)];
+    auto& debugLines = scene.pipelines.values[size_t(Pass::DebugLines)];
+    const bool countOverdraw = view.debug == 8;
+    if (countOverdraw && !overdraw) overdraw = scene.createPipeline(gpu,Pass::Overdraw);
+    if ((view.debug == 9 || view.debug == 11 || view.debug == 12) && !debugLines)
+        debugLines = scene.createPipeline(gpu,Pass::DebugLines);
+    if (view.debug == 12) prepareStructure(view.overlay);
     auto cmd = frame.cmd;
     cmd.reset();
     cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
-    cmd.resetQueryPool(*frame.timestamps, 0, stamps);
+    cmd.resetQueryPool(*frame.timestamps, 0, profiling ? EffectCount+1 : stamps);
+    auto mark = [&](Effect effect, uint32_t group = 0) {
+        if (profiling || group)
+            cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, profiling ? uint32_t(effect)+1 : group);
+    };
     cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, 0);
     if (edit && !edit->uploads.empty()) uploadEdits(cmd);
     if (!historyReady) {
@@ -342,6 +483,7 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
                                     weights.z*scene.header.sun[2]);
     if (direction != scene.sunDirection || (view.shadows && (moving || !previous.shadows || stale(scene.sunTime,60))))
         scene.castSun(cmd, direction, view.time);
+    mark(Sun);
     const auto now = SDL_GetTicksNS();
     float dt = std::min(.1f, float((now - lastFrame)*1e-9));
     lastFrame = now;
@@ -350,9 +492,11 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
     scene.stream.update(cmd,data,scene.batches,scene.bounds,scene.camera,scene.albedo,scene.normals);
     std::memcpy(frame.uniforms.mapped, &data, sizeof(data));
     check(vmaFlushAllocation(frame.uniforms.allocator, frame.uniforms.memory, 0, sizeof(data)));
+    mark(Streaming);
     if (scene.lampTime < 0 || (view.lamp && view.shadows &&
         (moving || view.bulbOffset != scene.cachedBulb || stale(scene.lampTime,30))))
         scene.castLamp(cmd, view.bulbOffset, view.time);
+    mark(Lamp);
     if (view.flashlight && view.shadows && (frame.cachedBeam != data.flashVP || stale(frame.beamTime,60))) {
         frame.cachedBeam = data.flashVP;
         frame.beamTime = view.time;
@@ -365,6 +509,7 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
                    Stage::eNone, {}, Stage::eFragmentShader, Access::eShaderSampledRead);
     }
     frame.beamReady = true;
+    mark(Beam);
     // A sonda não inclui a lanterna. Amostrar vento e transições a 8 Hz,
     // sem atrasar as trocas de efeitos nem o ataque de um relâmpago.
     bool flash = view.lightning != previous.lightning;
@@ -380,7 +525,7 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
         scene.reflectRoom(cmd,sky * glm::mix(vec3(1),vec3(.46,.56,.68),view.rain)
                           + view.lightning * vec3(2.15,3.25,5.1));
     }
-    cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, 1);
+    mark(Probe,1);
 
     transition(cmd, frame.depth.handle, frame.depth.range, Layout::eUndefined, Layout::eDepthStencilAttachmentOptimal,
                Stage::eNone, {}, depthStages, Access::eDepthStencilAttachmentWrite);
@@ -393,12 +538,15 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
         .colorAttachmentCount = 3, .pColorAttachments = buffers, .pDepthAttachment = &depth};
     cmd.beginRendering(info);
     viewport(cmd, extent);
-    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *scene.surfaces);
-    scene.bindGeometry(cmd);
-    scene.drawVisible(cmd, data.viewProjection, true);
+    if (!countOverdraw) {
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, scene.pipelines[Pass::Surfaces]);
+        scene.bindGeometry(cmd);
+        scene.drawVisible(cmd, data.viewProjection, Pass::Surfaces);
+    }
     cmd.endRendering();
+    mark(Materials);
     // O vidro altera a profundidade e o material, preservando a radiância do fundo.
-    if (scene.header.indices > scene.header.opaqueIndices) {
+    if (!countOverdraw && scene.header.indices > scene.header.opaqueIndices) {
         vk::MemoryBarrier2 keep{.srcStageMask = depthStages | render,
             .srcAccessMask = Access::eDepthStencilAttachmentWrite | write,
             .dstStageMask = depthStages | render,
@@ -409,7 +557,7 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
         info.colorAttachmentCount = 2;
         info.pColorAttachments = buffers+1;
         cmd.beginRendering(info);
-        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *scene.glass);
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, scene.pipelines[Pass::Glass]);
         cmd.drawIndexed(scene.header.indices-scene.header.opaqueIndices,1,scene.header.opaqueIndices,0,0);
         cmd.endRendering();
     }
@@ -417,37 +565,55 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
     readable(cmd, frame.radiance);
     readable(cmd, frame.surfaces);
     readable(cmd, frame.pigments);
-    cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, 2);
+    mark(Glass,2);
 
-    auto lit = colorTarget(cmd, frame.lit);
+    auto lit = colorTarget(cmd, frame.lit, countOverdraw);
     info.pDepthAttachment = nullptr;
     info.colorAttachmentCount = 1;
     info.pColorAttachments = &lit;
     cmd.beginRendering(info);
-    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *scene.lighting);
-    cmd.draw(3,1,0,0);
-    if (view.atmosphere) {
-        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *scene.dust);
+    if (countOverdraw) {
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *overdraw);
+        scene.bindGeometry(cmd);
+        scene.drawVisible(cmd, data.viewProjection, Pass::Surfaces);
+        if (scene.header.indices > scene.header.opaqueIndices)
+            cmd.drawIndexed(scene.header.indices-scene.header.opaqueIndices,1,scene.header.opaqueIndices,0,1);
+    } else {
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, scene.pipelines[Pass::Lighting]);
+        cmd.draw(3,1,0,0);
+    }
+    mark(Lighting);
+    if (view.debug == 0 && view.atmosphere) {
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, scene.pipelines[Pass::Dust]);
         cmd.draw(6,3072,0,0);
+    } else if (view.debug == 9 || view.debug == 11 || view.debug == 12) {
+        uint32_t vertices = view.debug == 12 ? structureVertices : prepareWires(frame,view);
+        if (vertices) {
+            const auto& buffer = view.debug == 12 ? *structure : *frame.wires;
+            cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *debugLines);
+            cmd.bindVertexBuffers(0,vk::Buffer(buffer.handle),vk::DeviceSize(0));
+            cmd.draw(vertices,1,0,0);
+        }
     }
     cmd.endRendering();
     readable(cmd, frame.lit, Stage::eFragmentShader | Stage::eComputeShader);
-    cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, 3);
+    mark(Dust,3);
 
-    if (view.autoExposure) {
+    if (view.debug == 0 && view.autoExposure) {
         // O estado de adaptação é único para os dois quadros em voo.
         vk::MemoryBarrier2 adapt{.srcStageMask = Stage::eFragmentShader | Stage::eComputeShader,
             .srcAccessMask = Access::eShaderStorageRead | Access::eShaderStorageWrite,
             .dstStageMask = Stage::eComputeShader,
             .dstAccessMask = Access::eShaderStorageRead | Access::eShaderStorageWrite};
         cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &adapt});
-        cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *scene.meter);
+        cmd.bindPipeline(vk::PipelineBindPoint::eCompute, scene.pipelines[Pass::Meter]);
         cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *scene.layout, 0, frame.set, {});
         cmd.dispatch(1,1,1);
         vk::MemoryBarrier2 expose{.srcStageMask = Stage::eComputeShader, .srcAccessMask = Access::eShaderStorageWrite,
             .dstStageMask = Stage::eFragmentShader, .dstAccessMask = Access::eShaderStorageRead};
         cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &expose});
     }
+    mark(Meter);
 
     transition(cmd, target.image, colorRange, Layout::eUndefined, Layout::eColorAttachmentOptimal,
                render, {}, render, write);
@@ -458,7 +624,7 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
     info.pColorAttachments = outputs;
     info.colorAttachmentCount = 2;
     cmd.beginRendering(info);
-    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *scene.resolve);
+    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, scene.pipelines[Pass::Resolve]);
     cmd.draw(3,1,0,0);
     cmd.endRendering();
     readable(cmd, frame.history);
@@ -473,7 +639,7 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
         ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
         cmd.endRendering();
     }
-    cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, 4);
+    mark(Resolve,4);
     if (capture) {
         transition(cmd, target.image, colorRange, Layout::eColorAttachmentOptimal, Layout::eTransferSrcOptimal,
                    render, write, Stage::eTransfer, Access::eTransferRead);
@@ -493,7 +659,7 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
 
 Renderer::Renderer(SDL_Window* window, bool validation, bool capture, EditMesh* edit)
     : state(std::make_unique<State>(window, validation, capture, edit)) {
-    auto& data = state->scene.header;
+    auto& data = state->active->header;
     initial = {data.eye, glm::normalize(data.target - data.eye)};
     initial.motion.fill({1,0,0,0});
     metrics.adapter = state->gpu.properties.deviceName.data();
@@ -504,7 +670,124 @@ Renderer::Renderer(SDL_Window* window, bool validation, bool capture, EditMesh* 
 }
 Renderer::~Renderer() = default;
 
-const Room& Renderer::room() const { return state->scene.room; }
+const Room& Renderer::room() const { return state->room; }
+
+void Renderer::enableProfile() {
+    state->profiling = true;
+    state->active->work.resize(state->active->batches.size());
+}
+
+void Renderer::resetWork() {
+    std::ranges::fill(state->active->work, BatchWork{});
+}
+
+Resources Renderer::resources() const {
+    const auto& s = *state;
+    const auto& scene = *s.active;
+    auto bytes = [](const auto& resource) {
+        VmaAllocationInfo allocation;
+        vmaGetAllocationInfo(resource.allocator,resource.memory,&allocation);
+        return allocation.size;
+    };
+    Resources r;
+    r.resident = scene.header.resident;
+    r.capacity = TextureStream::capacity;
+    r.vertexBytes = sizeof(Vertex);
+    r.packageMs = s.packageMs;
+    r.pipelinesMs = s.pipelinesMs;
+    r.geometry = bytes(scene.geometry);
+    r.textures = bytes(scene.albedo) + bytes(scene.normals);
+    r.thumbnails = bytes(scene.smallColor) + bytes(scene.smallNormal);
+    r.panorama = bytes(scene.valley);
+    r.indirect = bytes(scene.irradiance);
+    r.shadows = bytes(scene.shadow) + bytes(scene.lampShadow);
+    r.probes = bytes(scene.probe) + bytes(scene.probeDepth);
+    for (const auto& f : s.frames) {
+        r.frames += bytes(f.depth) + bytes(f.radiance) + bytes(f.surfaces) + bytes(f.pigments)
+                  + bytes(f.lit) + bytes(f.history);
+        r.shadows += bytes(f.beam);
+    }
+    for (const auto& b : scene.stream.staging) r.stagingBytes += bytes(b);
+    auto storage = [](const auto& v) { return v.capacity()*sizeof(v[0]); };
+    r.worldBytes = sizeof(Room) + storage(s.room.bodies) + storage(s.room.zones);
+    r.rendererBytes = sizeof(State) - sizeof(Room) + sizeof(Scene) + storage(scene.batches) +
+        storage(scene.bounds) + storage(scene.camera.walls) + storage(scene.camera.status) +
+        storage(scene.work) + storage(s.targets);
+    for (auto page : scene.stream.slots) if (page) r.pages.push_back(page);
+    r.batches.reserve(scene.batches.size());
+    const auto vp = s.camera(s.previous,0.f).viewProjection;
+    uint32_t first = 0;
+    for (size_t i = 0; i < scene.batches.size(); ++i) {
+        const auto& b = scene.batches[i];
+        const auto& w = scene.work[i];
+        float pixels = 0;
+        if (w.visible) {
+            const auto& bounds = scene.bounds[i];
+            glm::vec2 lo(1), hi(-1);
+            for (int j = 0; j < 8; ++j) {
+                glm::vec3 sign(j&1 ? 1 : -1,j&2 ? 1 : -1,j&4 ? 1 : -1);
+                auto clip = vp * glm::vec4(bounds.center + bounds.half*sign,1);
+                if (clip.w <= 0) { lo = glm::vec2(-1); hi = glm::vec2(1); break; }
+                glm::vec2 point = glm::clamp(glm::vec2(clip)/clip.w,-1.f,1.f);
+                lo = glm::min(lo,point);
+                hi = glm::max(hi,point);
+            }
+            pixels = .5f * std::max((hi.x-lo.x)*s.extent.width,(hi.y-lo.y)*s.extent.height);
+        }
+        r.batches.push_back({b.layer,(b.end-first)/3,w.visible,w.shadows,w.probes,pixels});
+        first = b.end;
+    }
+    return r;
+}
+
+#ifdef VIGILIA_DEVELOPMENT
+void Renderer::reloadShaders() {
+    auto& s = *state;
+    s.gpu.device->waitIdle();
+    auto& scene = *s.active;
+    scene.compile(s.gpu,s.format.format);
+    scene.sunDirection = {};
+    scene.lampTime = s.probeTime = -1;
+    for (auto& f : s.frames) f.beamTime = -1;
+    s.historyReady = false;
+}
+
+bool Renderer::reloadScene() {
+    auto& s = *state;
+    auto time = fs::last_write_time(s.active->base / "casa.vig");
+    if (time == s.packageTime) return false;
+    Room room;
+    auto next = std::make_unique<Scene>();
+    next->load(s.gpu,room,nullptr);
+    const auto& old = s.room;
+    bool reset = room.doors != old.doors || room.reversed != old.reversed ||
+        room.stairs != old.stairs || room.clues != old.clues || room.bodies.size() != old.bodies.size() ||
+        std::memcmp(room.bodies.data(),old.bodies.data(),room.bodies.size()*sizeof(Body)) != 0;
+    // load drenou a fila. Sem maintenance4, o layout original deve sobreviver
+    // a todos os pipelines que o usam. Os dois conjuntos podem ser reescritos.
+    next->sets = std::move(s.active->sets);
+    next->descriptors = std::move(s.active->descriptors);
+    next->layout = std::move(s.active->layout);
+    next->pipelines = std::move(s.active->pipelines);
+    s.active.swap(next);
+    s.room = std::move(room);
+    s.packageTime = time;
+    for (size_t i = 0; i < s.frames.size(); ++i) {
+        auto& f = s.frames[i];
+        f.describe(s.gpu,*s.active,s.frames[1-i].history);
+        f.beamTime = -1;
+    }
+    const auto& h = s.active->header;
+    initial.eye = h.eye;
+    initial.forward = glm::normalize(h.target-h.eye);
+    metrics.triangles = h.indices/3;
+    s.historyReady = false;
+    s.previous = {};
+    s.probeTime = -1;
+    s.structurePath.clear();
+    return reset;
+}
+#endif
 
 bool Renderer::vsync() const { return state->mode == vk::PresentModeKHR::eFifo; }
 
@@ -558,16 +841,26 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
     auto beforeWait = SDL_GetTicksNS();
     if (frame.used) {
         wait();
-        uint64_t ticks[stamps];
-        check(vkGetQueryPoolResults(*gpu.device, *frame.timestamps, 0, stamps, sizeof(ticks), ticks, sizeof(uint64_t),
+        uint64_t ticks[EffectCount+1];
+        const uint32_t count = s.profiling ? EffectCount+1 : stamps;
+        check(vkGetQueryPoolResults(*gpu.device, *frame.timestamps, 0, count, sizeof(ticks), ticks, sizeof(uint64_t),
                                     VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
         auto mask = UINT64_MAX >> (64 - gpu.timestampBits);
         const double ms = gpu.properties.limits.timestampPeriod * 1e-6;
-        metrics.shadowsMs = double((ticks[1] - ticks[0]) & mask) * ms;
-        metrics.surfacesMs = double((ticks[2] - ticks[1]) & mask) * ms;
-        metrics.lightingMs = double((ticks[3] - ticks[2]) & mask) * ms;
-        metrics.resolveMs = double((ticks[4] - ticks[3]) & mask) * ms;
-        metrics.gpuMs = double((ticks[4] - ticks[0]) & mask) * ms;
+        auto span = [&](int a,int b) { return double((ticks[b]-ticks[a]) & mask)*ms; };
+        if (s.profiling) {
+            for (int i = 0; i < EffectCount; ++i) metrics.effects[i] = span(i,i+1);
+            metrics.shadowsMs = span(0,Probe+1);
+            metrics.surfacesMs = span(Probe+1,Glass+1);
+            metrics.lightingMs = span(Glass+1,Dust+1);
+            metrics.resolveMs = span(Dust+1,Resolve+1);
+        } else {
+            metrics.shadowsMs = span(0,1);
+            metrics.surfacesMs = span(1,2);
+            metrics.lightingMs = span(2,3);
+            metrics.resolveMs = span(3,4);
+        }
+        metrics.gpuMs = span(0,count-1);
     }
     auto beforeAcquire = SDL_GetTicksNS();
     metrics.fenceMs = (beforeAcquire-beforeWait)*1e-6;
@@ -582,10 +875,10 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
         vk::BufferUsageFlagBits::eTransferDst, VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
     const auto start = SDL_GetTicksNS();
     s.encode(frame, target, view, panel, capturePath ? &capture : nullptr);
-    metrics.visibleTriangles = s.scene.camera.triangles;
-    metrics.occluded = s.scene.camera.hidden;
-    metrics.uploads = s.scene.stream.uploads;
-    metrics.evictions = s.scene.stream.evictions;
+    metrics.visibleTriangles = s.active->camera.triangles;
+    metrics.occluded = s.active->camera.hidden;
+    metrics.uploads = s.active->stream.uploads;
+    metrics.evictions = s.active->stream.evictions;
     gpu.device->resetFences(*frame.submitted);
     vk::PipelineStageFlags waitStage = vk::PipelineStageFlagBits::eColorAttachmentOutput;
     gpu.queue.submit(vk::SubmitInfo{.waitSemaphoreCount = 1, .pWaitSemaphores = &*frame.acquired,

@@ -37,10 +37,12 @@ struct Uniforms {
     decltype(View::motion) motion;
     glm::vec4 sunScale, probeExtent, gridOrigin;
     std::array<glm::ivec4,16> pages;
+    glm::ivec4 debug{};
 };
 static_assert(std::endian::native == std::endian::little);
-static_assert(sizeof(Header) == 144 && sizeof(Uniforms) == 1328);
-enum class Pass { Shadows, Surfaces, Probe, Lighting, Dust, Glass, Meter, Resolve };
+static_assert(sizeof(Header) == 144 && sizeof(Uniforms) == 1344);
+enum class Pass { Shadows, Surfaces, Probe, Lighting, Dust, Glass, Meter, Resolve, Overdraw, DebugLines };
+struct DebugVertex { glm::vec3 position, color; };
 constexpr auto hdrFormat = Format::eB10G11R11UfloatPack32;
 constexpr auto materialFormat = Format::eR8G8B8A8Unorm;
 constexpr auto historyFormat = Format::eR16G16B16A16Sfloat;
@@ -147,7 +149,7 @@ struct TextureStream {
             page(i) = i < resident ? int(i) : int(resident)-int(i)-1;
         for (size_t i = 0; i < batches.size(); ++i) {
             auto layer = batches[i].layer;
-            if (!camera.visible[i] || layer < resident) continue;
+            if (camera.status[i] != Visibility::Visible || layer < resident) continue;
             auto d = glm::max(glm::abs(bounds[i].center-glm::vec3(data.eyeExposure))-bounds[i].half, glm::vec3(0));
             cost[layer] = std::min(cost[layer],glm::dot(d,d));
         }
@@ -217,10 +219,21 @@ struct SunRegion {
     }
 };
 
+struct Pipelines {
+    static constexpr size_t count = size_t(Pass::DebugLines) + 1;
+    std::array<vk::UniquePipeline,count> values;
+    std::array<std::array<fs::file_time_type,2>,count> times{};
+    vk::Pipeline operator[](Pass pass) const { return values[size_t(pass)].get(); }
+};
+
+struct BatchWork {
+    uint32_t visible{}, shadows{}, probes{};
+};
+
 struct Scene {
     TextureStream stream;
     Header header{};
-    Room room;
+    std::vector<BatchWork> work;
     std::vector<Batch> batches;
     std::vector<Bounds> bounds;
     Visibility camera;
@@ -242,8 +255,28 @@ struct Scene {
     vk::UniqueDescriptorSetLayout sets;
     vk::UniqueDescriptorPool descriptors;
     vk::UniquePipelineLayout layout;
-    vk::UniquePipeline shadows, surfaces, captureProbe, lighting, dust, glass, meter, resolve;
+    Pipelines pipelines;
     fs::path base;
+
+    void createBindings(const GPU& gpu) {
+        constexpr auto type = vk::DescriptorType::eCombinedImageSampler;
+        constexpr auto uniform = vk::DescriptorType::eUniformBuffer;
+        constexpr auto storage = vk::DescriptorType::eStorageBuffer;
+        vk::DescriptorSetLayoutBinding bindings[textureCount + 6];
+        for (uint32_t i = 0; i < textureCount; ++i)
+            bindings[i] = vk::DescriptorSetLayoutBinding{i, type, 1, pixelStages};
+        bindings[textureCount] = {textureCount, uniform, 1, pixelStages | vk::ShaderStageFlagBits::eVertex};
+        bindings[textureCount + 1] = {textureCount + 1, storage, 1, pixelStages};
+        bindings[textureCount + 2] = {textureCount + 2, type, 1, vk::ShaderStageFlagBits::eVertex};
+        for (uint32_t i = textureCount + 3; i < std::size(bindings); ++i)
+            bindings[i] = {i, type, 1, vk::ShaderStageFlagBits::eFragment};
+        sets = gpu.device->createDescriptorSetLayoutUnique({.bindingCount = uint32_t(std::size(bindings)), .pBindings = bindings});
+        vk::DescriptorPoolSize sizes[] = {{type, 2 * (textureCount + 4)}, {uniform, 2}, {storage, 2}};
+        descriptors = gpu.device->createDescriptorPoolUnique({.maxSets = 2, .poolSizeCount = 3, .pPoolSizes = sizes});
+        vk::PushConstantRange constants{vk::ShaderStageFlagBits::eVertex, 0, sizeof(glm::mat4)};
+        layout = gpu.device->createPipelineLayoutUnique({.setLayoutCount = 1, .pSetLayouts = &*sets,
+            .pushConstantRangeCount = 1, .pPushConstantRanges = &constants});
+    }
 
     void bindGeometry(vk::CommandBuffer cmd) const {
         cmd.bindVertexBuffers(0, vk::Buffer(geometry.handle), vk::DeviceSize(0));
@@ -270,15 +303,23 @@ struct Scene {
 
     // Unir vizinhos visíveis sem criar uma lista de comandos por câmera.
     // A câmera principal também descarta os lotes cobertos pelas paredes.
-    bool drawVisible(vk::CommandBuffer cmd, const glm::mat4& vp, bool mainView = false) const {
+    bool drawVisible(vk::CommandBuffer cmd, const glm::mat4& vp, Pass pass) {
         Frustum frustum(vp);
         uint32_t start = 0, end = 0;
         bool wind = false;
         for (size_t i = 0; i < batches.size(); ++i) {
-            if (mainView ? !camera.visible[i] : !frustum.sees(bounds[i])) {
+            if (pass == Pass::Surfaces ? camera.status[i] != Visibility::Visible : !frustum.sees(bounds[i])) {
                 if (end > start) cmd.drawIndexed(end-start, 1, start, 0, 0);
                 start = batches[i].end;
-            } else if (batches[i].motion == header.doors+3) wind = true;
+            } else {
+                if (batches[i].motion == header.doors+3) wind = true;
+                if (!work.empty()) {
+                    auto& item = work[i];
+                    if (pass == Pass::Shadows) ++item.shadows;
+                    else if (pass == Pass::Probe) ++item.probes;
+                    else ++item.visible;
+                }
+            }
             end = batches[i].end;
         }
         if (end > start) cmd.drawIndexed(end-start, 1, start, 0, 0);
@@ -286,7 +327,7 @@ struct Scene {
     }
 
     bool cast(vk::CommandBuffer cmd, vk::ImageView face, vk::Extent2D size, const glm::mat4& vp,
-              vk::Rect2D area = {}) const {
+              vk::Rect2D area = {}) {
         auto cull = vp;
         if (area.extent.width) {
             // O recorte só muda o teste dos lotes, não a projeção usada no desenho.
@@ -300,10 +341,10 @@ struct Scene {
             .clearValue = vk::ClearDepthStencilValue{1.f, 0}};
         cmd.beginRendering({.renderArea = area, .layerCount = 1, .pDepthAttachment = &depth});
         viewport(cmd, size, area);
-        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *shadows);
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelines[Pass::Shadows]);
         bindGeometry(cmd);
         cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
-        bool wind = drawVisible(cmd, cull);
+        bool wind = drawVisible(cmd, cull, Pass::Shadows);
         cmd.endRendering();
         return wind;
     }
@@ -363,7 +404,7 @@ struct Scene {
         }
     }
 
-    void reflectRoom(vk::CommandBuffer cmd, glm::vec3 sky) const {
+    void reflectRoom(vk::CommandBuffer cmd, glm::vec3 sky) {
         vk::ImageSubresourceRange faces{Aspect::eColor,0,1,0,6};
         vk::ImageSubresourceRange levels{Aspect::eColor,1,probe.range.levelCount-1,0,6};
         transition(cmd, probe.handle, faces, Layout::eUndefined, Layout::eColorAttachmentOptimal,
@@ -376,7 +417,7 @@ struct Scene {
             .clearValue = vk::ClearDepthStencilValue{1.f,0}};
         const auto projection = glm::perspective(glm::radians(90.f), 1.f, .025f, 36.f);
         viewport(cmd, probeSize);
-        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *captureProbe);
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelines[Pass::Probe]);
         bindGeometry(cmd);
         for (size_t i = 0; i < probeFaces.size(); ++i) {
             transition(cmd, probeDepth.handle, probeDepth.range, Layout::eUndefined, Layout::eDepthStencilAttachmentOptimal,
@@ -388,16 +429,17 @@ struct Scene {
                                 .pColorAttachments = &color, .pDepthAttachment = &depth});
             auto vp = projection * glm::lookAt(probeCenter, probeCenter + cubeDirections[i], cubeUp[i]);
             cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
-            drawVisible(cmd, vp);
+            drawVisible(cmd, vp, Pass::Probe);
             cmd.endRendering();
         }
         mipmaps(cmd, probe, probeSize, probe.range, true);
     }
-    void load(const GPU& gpu, Format output, EditMesh* edit);
+    void load(const GPU& gpu, Room& room, EditMesh* edit);
+    void compile(const GPU& gpu, Format output);
     vk::UniquePipeline createPipeline(const GPU& gpu, Pass pass, Format output = Format::eUndefined) const;
 };
 
-inline void Scene::load(const GPU& gpu, Format output, EditMesh* edit) {
+inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit) {
     base = SDL_GetBasePath();
     std::ifstream file(base / "casa.vig", std::ios::binary | std::ios::ate);
     auto bytes = file.tellg();
@@ -440,7 +482,7 @@ inline void Scene::load(const GPU& gpu, Format output, EditMesh* edit) {
     for (const auto& zone : room.zones)
         if (zone.name[47] || zone.high.x <= zone.low.x || zone.high.y <= zone.low.y)
             throw std::runtime_error("Setor inválido");
-    camera.visible.resize(header.batches);
+    camera.status.resize(header.batches);
     camera.walls.reserve(std::ranges::count_if(batches, [](const Batch& b) { return b.occluder != 0; }));
     uint32_t end = 0;
     for (size_t i = 0; i < batches.size(); ++i) {
@@ -508,31 +550,6 @@ inline void Scene::load(const GPU& gpu, Format output, EditMesh* edit) {
     probeSampler = gpu.device->createSamplerUnique({.magFilter = vk::Filter::eLinear, .minFilter = vk::Filter::eLinear,
         .mipmapMode = vk::SamplerMipmapMode::eLinear, .addressModeU = edge, .addressModeV = edge, .addressModeW = edge,
         .maxLod = float(probe.range.levelCount - 1)});
-    constexpr auto type = vk::DescriptorType::eCombinedImageSampler;
-    constexpr auto uniform = vk::DescriptorType::eUniformBuffer;
-    constexpr auto storage = vk::DescriptorType::eStorageBuffer;
-    vk::DescriptorSetLayoutBinding bindings[textureCount + 6];
-    for (uint32_t i = 0; i < textureCount; ++i)
-        bindings[i] = vk::DescriptorSetLayoutBinding{i, type, 1, pixelStages};
-    bindings[textureCount] = {textureCount, uniform, 1, pixelStages | vk::ShaderStageFlagBits::eVertex};
-    bindings[textureCount + 1] = {textureCount + 1, storage, 1, pixelStages};
-    bindings[textureCount + 2] = {textureCount + 2, type, 1, vk::ShaderStageFlagBits::eVertex};
-    for (uint32_t i = textureCount + 3; i < std::size(bindings); ++i)
-        bindings[i] = {i, type, 1, vk::ShaderStageFlagBits::eFragment};
-    sets = gpu.device->createDescriptorSetLayoutUnique({.bindingCount = uint32_t(std::size(bindings)), .pBindings = bindings});
-    vk::DescriptorPoolSize sizes[] = {{type, 2 * (textureCount + 4)}, {uniform, 2}, {storage, 2}};
-    descriptors = gpu.device->createDescriptorPoolUnique({.maxSets = 2, .poolSizeCount = 3, .pPoolSizes = sizes});
-    vk::PushConstantRange constants{vk::ShaderStageFlagBits::eVertex, 0, sizeof(glm::mat4)};
-    layout = gpu.device->createPipelineLayoutUnique({.setLayoutCount = 1, .pSetLayouts = &*sets,
-        .pushConstantRangeCount = 1, .pPushConstantRanges = &constants});
-    shadows = createPipeline(gpu, Pass::Shadows);
-    surfaces = createPipeline(gpu, Pass::Surfaces);
-    captureProbe = createPipeline(gpu, Pass::Probe);
-    meter = createPipeline(gpu, Pass::Meter);
-    lighting = createPipeline(gpu, Pass::Lighting);
-    dust = createPipeline(gpu, Pass::Dust);
-    glass = createPipeline(gpu, Pass::Glass);
-    resolve = createPipeline(gpu, Pass::Resolve, output);
 
     auto cmd = gpu.allocate();
     cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});

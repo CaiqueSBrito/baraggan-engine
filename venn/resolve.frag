@@ -53,6 +53,20 @@ layout(std430, binding = 16) readonly buffer Exposure { float ev; } exposure;
 
 void main() {
     vec2 uv = gl_FragCoord.xy / frame.screen.xy;
+    if (frame.debug.x != 0) {
+        vec3 color = texture(lighting,uv).rgb;
+        if (frame.debug.x == 8) {
+            // Uma camada é fria; o limite da escala é 32 fragmentos.
+            float count = color.r;
+            float heat = clamp(log2(max(1.,count)) / 5.,0.,1.);
+            color = count == 0. ? vec3(0.) : mix(vec3(.08,.35,1.),vec3(1.,.15,.04),heat);
+        } else if (frame.debug.x == 6 || frame.debug.x == 7) {
+            color = sqrt(color / (color + .16));
+        }
+        displayColor = vec4(color,1.);
+        nextHistory = vec4(0.);
+        return;
+    }
     float z = texture(depthMap,uv).r;
     // Sem pigmento difuso no vidro. Guardar o movimento no sinal da profundidade
     // para rejeitar também o caso inverso: a cortina passa na frente do vidro.

@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "light.glsl"
+layout(constant_id = 0) const int geometryDebug = 0;
 layout(binding = 2) uniform sampler2DShadow sunMap;
 layout(binding = 4) uniform sampler2DShadow beamMap;
 layout(binding = 8) uniform sampler2D depthMap;
@@ -10,7 +11,16 @@ layout(location = 2) flat in float strength;
 layout(location = 0) out vec4 scatter;
 
 void main() {
+    if (geometryDebug == 1) {
+        scatter = vec4(1.,0.,0.,0.); // Uma unidade por fragmento rasterizado.
+        return;
+    }
     float z = texelFetch(depthMap,ivec2(gl_FragCoord.xy),0).r;
+    if (geometryDebug == 2) {
+        // Manter os volumes ocultos legíveis sem confundi-los com a face visível.
+        scatter = vec4(world * (gl_FragCoord.z <= z + .0002 ? 1. : .38),1.);
+        return;
+    }
     float gap = linearDepth(z) - 1./gl_FragCoord.w;
     float edge = max(0.,1.-dot(corner,corner));
     vec3 lamp = frame.lamp.xyz - world;

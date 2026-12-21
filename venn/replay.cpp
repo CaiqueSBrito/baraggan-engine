@@ -1,0 +1,624 @@
+#include "replay.hpp"
+#include "renderer.hpp"
+#include <SDL3/SDL.h>
+#include <nlohmann/json.hpp>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <numbers>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+namespace venn {
+namespace {
+using Json = nlohmann::json;
+namespace fs = std::filesystem;
+constexpr unsigned audioSeed = 0x589d34e1u; // Semente inicial do sintetizador de audio.cpp.
+constexpr unsigned routeVersion = 1;
+constexpr float fullSwing = std::numbers::pi_v<float> / 2;
+constexpr int disc = 2;
+constexpr float minimumDrag = .30f;
+
+// Os nomes e as durações se referem a quadros de simulação, não de apresentação.
+enum class Scenario { None, Entry, Stairs, Clue, Chair, Door };
+struct Script {
+    Scenario kind;
+    std::string_view name;
+    unsigned frames;
+};
+constexpr Script scripts[] = {
+    {Scenario::Entry, "entrar_casa", 147},
+    {Scenario::Stairs, "subir_escada", 231},
+    {Scenario::Clue, "examinar_pista", 28},
+    {Scenario::Chair, "mover_poltrona", 66},
+    {Scenario::Door, "abrir_porta", 56},
+};
+
+enum class Mode { Scenario, Record, Play, Verify };
+
+Json vec(glm::vec2 v) { return {v.x, v.y}; }
+Json vec(glm::vec3 v) { return {v.x, v.y, v.z}; }
+Json vec(glm::vec4 v) { return {v.x, v.y, v.z, v.w}; }
+
+glm::vec3 direction(const Json& values) {
+    if (!values.is_array() || values.size() != 3) throw std::runtime_error("Direção da câmera inválida");
+    glm::vec3 v{values[0].get<float>(), values[1].get<float>(), values[2].get<float>()};
+    if (!(std::abs(glm::dot(v, v) - 1.f) <= .001f && v.x*v.x + v.z*v.z > 1e-6f))
+        throw std::runtime_error("Direção da câmera inválida");
+    return v;
+}
+
+Json pack(const ReplayInput& input) {
+    const auto& m = input.movement;
+    return {{"movimento", vec(m.direction)}, {"correr", m.sprint}, {"agachar", m.crouch},
+            {"agarrar", m.grab}, {"olhar", vec(input.forward)}, {"interagir", input.interact},
+            {"restaurar", input.reset}, {"lanterna", input.toggleFlashlight},
+            {"abajur", input.toggleLamp}, {"periodo", input.nextPeriod}, {"clima", input.nextWeather}};
+}
+
+ReplayInput unpack(const Json& row) {
+    const auto& movement = row.at("movimento");
+    if (!movement.is_array() || movement.size() != 2) throw std::runtime_error("Movimento inválido");
+    glm::vec2 axes{movement[0].get<float>(), movement[1].get<float>()};
+    if (!(std::abs(axes.x) <= 1 && std::abs(axes.y) <= 1)) throw std::runtime_error("Movimento inválido");
+    auto pressed = [&](const char* key) { return row.at(key).get<bool>(); };
+    return {{axes, pressed("correr"), pressed("agachar"), pressed("agarrar")}, direction(row.at("olhar")),
+            pressed("interagir"), pressed("restaurar"), pressed("lanterna"), pressed("abajur"),
+            pressed("periodo"), pressed("clima")};
+}
+
+struct Difference {
+    std::string field;
+    Json expected, actual;
+};
+
+// A comparação é exata: os floats da simulação têm representação decimal reversível na rota.
+std::optional<Difference> difference(const Json& expected, const Json& actual) {
+    if (expected.is_object() && actual.is_object()) {
+        for (auto it = actual.begin(); it != actual.end(); ++it) {
+            auto saved = expected.find(it.key());
+            if (saved == expected.end()) return Difference{it.key(), "<ausente>", *it};
+            if (auto changed = difference(*saved, *it)) {
+                if (!changed->field.empty() && changed->field.front() != '[') changed->field.insert(0, 1, '.');
+                changed->field.insert(0, it.key());
+                return changed;
+            }
+        }
+        for (auto it = expected.begin(); it != expected.end(); ++it)
+            if (!actual.contains(it.key())) return Difference{it.key(), *it, "<ausente>"};
+    } else if (expected.is_array() && actual.is_array() && expected.size() == actual.size()) {
+        for (size_t i = 0; i < actual.size(); ++i) {
+            if (auto changed = difference(expected[i], actual[i])) {
+                changed->field.insert(0, '[' + std::to_string(i) + ']');
+                return changed;
+            }
+        }
+    } else if (expected != actual) return Difference{"", expected, actual};
+    return std::nullopt;
+}
+
+const char* zoneName(const Zone* zone) { return zone ? zone->name : "Exterior"; }
+int level(float floor) { return floor >= 2.999f ? 2 : floor > .001f ? 1 : 0; }
+const char* levelName(int level) {
+    constexpr const char* names[] = {"Térreo", "Escada", "Piso superior"};
+    return names[level];
+}
+
+std::string stamp() { return std::to_string(std::chrono::system_clock::now().time_since_epoch().count()); }
+
+[[noreturn]] void fileError(std::string_view message, const fs::path& path) {
+    throw std::runtime_error(std::string(message) + ": " + path.string());
+}
+
+void makeDirectory(const fs::path& path) {
+    std::error_code error;
+    fs::create_directories(path, error);
+    if (error) fileError("Não foi possível criar o diretório", path);
+}
+} // namespace
+
+struct Replay::State {
+    const Room& room;
+    View initial;
+    Mode mode;
+    const Script* script = nullptr;
+    int frontDoor = -1;
+    const Zone* entrance = nullptr;
+    fs::path output, route, partial;
+    std::ifstream recordingIn;
+    std::ofstream recordingOut;
+    std::string line;
+    Json saved;
+    ReplayInput chosen;
+    unsigned number = 0, eventsCount = 0;
+    bool terminal = false, finished = false;
+    std::string pendingPath, failure;
+    Json pending, report;
+
+    struct Observed {
+        const Zone* zone = nullptr;
+        int level = 0, held = -1, inspection = -1, gait = 0;
+        unsigned examined = 0, opening = 0, open = 0, closed = 0, blocked = 0;
+    } previous, initialState;
+    bool doorUsed = false, entered = false, climbedRamp = false, upstairs = false;
+    bool examinedDisc = false, heldChair = false, draggedChair = false, releasedChair = false;
+
+    State(std::string_view action, std::string_view value, const Room& scene, const View& start)
+        : room(scene), initial(start), mode(parseMode(action)) {
+        if (mode == Mode::Scenario) {
+            for (const auto& item : scripts) if (item.name == value) script = &item;
+            if (!script) throw std::runtime_error("Cenário desconhecido: " + std::string(value));
+            stageScenario();
+        } else {
+            if (value.empty()) throw std::runtime_error("Informe o caminho da rota");
+            std::error_code error;
+            route = fs::absolute(fs::path(value), error).lexically_normal();
+            if (error || route.filename().empty()) fileError("Caminho de rota inválido", fs::path(value));
+        }
+        if (const auto* location = std::getenv("VIGILIA_REPLAY_OUTPUT"); location && *location) {
+            std::error_code error;
+            output = fs::absolute(location, error).lexically_normal();
+            if (error) fileError("Diretório de reprodução inválido", location);
+        } else {
+            const auto* base = SDL_GetBasePath();
+            if (!base) throw std::runtime_error("Não foi possível localizar o diretório do executável");
+            output = fs::path(base) / "dev" / "replay" / "execucoes" / (std::string(action) + '-' + stamp());
+        }
+        makeDirectory(output);
+        report = {{"modo", modeName()}, {"semente_audio", audioSeed}, {"frequencia_hz", 60},
+                  {"marcos", Json::array()}};
+        if (script) report["cenario"] = script->name;
+        else report["rota"] = route.string();
+
+        if (mode == Mode::Record) {
+            makeDirectory(route.parent_path());
+            partial = route;
+            partial += ".parcial-" + stamp();
+            recordingOut.open(partial, std::ios::binary);
+            if (!recordingOut) fileError("Não foi possível iniciar a gravação da rota", partial);
+            // O primeiro quadro abre o arquivo útil. Uma sessão sem quadros não substitui a rota anterior.
+        } else if (mode == Mode::Play || mode == Mode::Verify) {
+            recordingIn.open(route, std::ios::binary);
+            if (!recordingIn) fileError("Não foi possível abrir a rota", route);
+            readHeader();
+            readNext();
+            if (terminal) fileError("A rota não tem quadros", route);
+        }
+        initialState.zone = room.zone(initial.eye);
+        initialState.closed = (1u << room.doors) - 1;
+        previous = initialState;
+        report["zona_inicial"] = zoneName(initialState.zone);
+    }
+
+    ~State() {
+        if (!partial.empty()) {
+            recordingOut.close();
+            std::error_code ignored;
+            fs::remove(partial, ignored);
+        }
+    }
+
+    static Mode parseMode(std::string_view action) {
+        if (action == "scenario") return Mode::Scenario;
+        if (action == "record") return Mode::Record;
+        if (action == "play") return Mode::Play;
+        if (action == "verify") return Mode::Verify;
+        throw std::runtime_error("Modo de reprodução desconhecido: " + std::string(action));
+    }
+
+    const char* modeName() const {
+        switch (mode) {
+        case Mode::Scenario: return "cenário";
+        case Mode::Record: return "gravação";
+        case Mode::Play: return "reprodução";
+        case Mode::Verify: return "verificação";
+        }
+        std::unreachable();
+    }
+
+    void stageScenario() {
+        auto look = [&](glm::vec3 eye, glm::vec3 at) {
+            initial.eye = eye;
+            initial.forward = glm::normalize(at - eye);
+        };
+        const float eyeHeight = initial.eye.y;
+        switch (script->kind) {
+        case Scenario::Entry:
+        case Scenario::Door: {
+            // A face norte de Entrada e jantar (planta) tem folha horizontal e acesso pelo exterior.
+            for (int i = 0; i < room.doors; ++i) {
+                const auto& door = room.bodies[i];
+                const auto* inside = room.zone({door.center.x, eyeHeight, door.center.y + .35f});
+                if (std::abs(door.axis.x) < .99f || !inside || inside->floor != 0 ||
+                    room.zone({door.center.x, eyeHeight, door.center.y - 1.20f})) continue;
+                if (frontDoor >= 0 && door.center.y >= room.bodies[frontDoor].center.y) continue;
+                frontDoor = i;
+                entrance = inside;
+            }
+            if (frontDoor < 0) throw std::runtime_error("A casa preparada não tem a porta de entrada norte");
+            const auto p = room.bodies[frontDoor].center;
+            look({p.x, eyeHeight, p.y - 1.20f}, {p.x, eyeHeight, p.y});
+            break;
+        }
+        case Scenario::Stairs: {
+            const auto& s = room.stairs;
+            const float x = (s.x + s.y) * .5f;
+            look({x, eyeHeight, s.z - .40f}, {x, eyeHeight + .65f, s.w});
+            break;
+        }
+        case Scenario::Clue: {
+            const glm::vec3 at = room.clues[disc];
+            look({at.x, eyeHeight, at.z - 1.12f}, at);
+            break;
+        }
+        case Scenario::Chair: {
+            const auto& chair = room.bodies[room.chair()];
+            const auto p = chair.center;
+            look({p.x, eyeHeight, p.y + 1.18f}, {p.x, (chair.bottom + chair.top) * .5f, p.y});
+            break;
+        }
+        case Scenario::None: break;
+        }
+    }
+
+    ReplayInput scriptInput() const {
+        ReplayInput input{.forward = initial.forward};
+        switch (script->kind) {
+        case Scenario::Entry:
+            input.movement.direction.y = number >= 56 ? 1.f : 0.f;
+            [[fallthrough]];
+        case Scenario::Door:
+        case Scenario::Clue:
+            // E consome a mira calculada pela exploração no quadro anterior.
+            input.interact = number == 1;
+            break;
+        case Scenario::Stairs:
+            input.movement.direction.y = number > 0 ? 1.f : 0.f;
+            break;
+        case Scenario::Chair:
+            input.movement.grab = number > 0 && number < 65;
+            input.movement.direction.y = input.movement.grab ? -1.f : 0.f;
+            break;
+        case Scenario::None: break;
+        }
+        return input;
+    }
+
+    Json readLine(unsigned lineNumber) {
+        if (!std::getline(recordingIn, line)) fileError("Rota incompleta ou ilegível", route);
+        auto row = Json::parse(line, nullptr, false);
+        if (!row.is_object())
+            throw std::runtime_error("JSON inválido na rota, linha " + std::to_string(lineNumber));
+        return row;
+    }
+
+    void readHeader() {
+        auto header = readLine(1);
+        try {
+            if (header.at("versao") != routeVersion || header.at("frequencia_hz") != 60 ||
+                header.at("semente_audio") != audioSeed)
+                throw std::runtime_error("Versão, frequência ou semente de áudio incompatível com esta engine");
+            const auto& camera = header.at("camera_inicial");
+            const auto& eye = camera.at("olho");
+            if (!eye.is_array() || eye.size() != 3) throw std::runtime_error("Posição inicial da câmera inválida");
+            auto origin = glm::vec3(eye[0].get<float>(), eye[1].get<float>(), eye[2].get<float>());
+            if (origin != initial.eye) throw std::runtime_error("A posição inicial da rota não corresponde à câmera preparada");
+            initial.forward = direction(camera.at("olhar"));
+        } catch (const Json::exception&) {
+            fileError("Cabeçalho inválido na rota", route);
+        }
+    }
+
+    void readNext() {
+        saved = readLine(number + 2);
+        try {
+            if (saved.contains("fim")) {
+                if (saved.at("fim") != number || recordingIn.peek() != std::char_traits<char>::eof())
+                    fileError("Encerramento inválido na rota", route);
+                terminal = true;
+            } else if (saved.at("quadro") != number + 1 || !saved.at("entrada").is_object() ||
+                       !saved.at("estado").is_object() ||
+                       (saved.contains("marco") && !saved.at("marco").is_string()) ||
+                       (saved.contains("eventos") && !saved.at("eventos").is_array())) {
+                throw std::runtime_error("Quadro " + std::to_string(number + 1) + " inválido na rota: " + route.string());
+            }
+        } catch (const Json::exception&) {
+            throw std::runtime_error("Quadro " + std::to_string(number + 1) + " inválido na rota: " + route.string());
+        }
+    }
+
+    ReplayInput input(const ReplayInput& live) {
+        switch (mode) {
+        case Mode::Scenario: chosen = scriptInput(); break;
+        case Mode::Record:
+            chosen = live;
+            if (chosen.reset) chosen.forward = initial.forward;
+            break;
+        case Mode::Play:
+        case Mode::Verify:
+            try { chosen = unpack(saved.at("entrada")); }
+            catch (const Json::exception&) {
+                throw std::runtime_error("Entrada inválida na rota, quadro " + std::to_string(number + 1));
+            }
+            break;
+        }
+        return chosen;
+    }
+
+    Observed observe(const View& view, const Exploration& player) const {
+        Observed observed{room.zone(view.eye), level(player.floor), player.held, player.inspection,
+                          int(player.gait), player.examined};
+        for (int i = 0; i < room.doors; ++i) {
+            const auto& door = player.doors[i];
+            const unsigned bit = 1u << i;
+            if (door.open) observed.opening |= bit;
+            if (door.angle >= fullSwing) observed.open |= bit;
+            if (door.angle == 0) observed.closed |= bit;
+            if (door.blocked) observed.blocked |= bit;
+        }
+        return observed;
+    }
+
+    Json snapshot(const View& view, const Exploration& player, const Observed& observed) const {
+        auto doors = Json::array();
+        for (int i = 0; i < room.doors; ++i) {
+            const auto& door = player.doors[i];
+            const auto& leaf = player.moving[i];
+            doors.push_back({{"angulo_rad", door.angle}, {"abrindo", door.open}, {"bloqueada", door.blocked},
+                             {"centro_xz", vec(leaf.center)}, {"eixo_xz", vec(leaf.axis)}, {"transformacao", vec(view.motion[i])}});
+        }
+        return {
+            {"camera", {{"olho", vec(view.eye)}, {"olhar", vec(view.forward)}, {"zoom", view.zoom}, {"tempo_s", view.time},
+                        {"periodos", vec(view.daylight)}, {"chuva", view.rain}, {"umidade", view.wetness}, {"relampago", view.lightning},
+                        {"lanterna", view.flashlight}, {"abajur", view.lamp}}},
+            {"jogador", {{"posicao_xz", vec(player.position)}, {"zona", zoneName(observed.zone)}, {"altura_piso_m", player.floor},
+                         {"agachamento", player.lowered}, {"passada", player.gait}, {"esforco", player.effort}, {"foco", player.focus},
+                         {"olhar_mira", vec(player.oldDirection)}, {"alvo", player.target}, {"pista_na_mira", player.evidence},
+                         {"inspecao", player.inspection}, {"pistas_examinadas", player.examined}, {"movel_seguro", player.held}}},
+            {"mesa", {{"centro_xz", vec(player.moving[room.table()].center)}, {"transformacao", vec(view.motion[room.table()])}}},
+            {"poltrona", {{"centro_xz", vec(player.moving[room.chair()].center)}, {"transformacao", vec(view.motion[room.chair()])}}},
+            {"portas", std::move(doors)},
+        };
+    }
+
+    Json changes(const Observed& observed, const Observed& before) const {
+        Json events;
+        if (observed.zone != previous.zone) events.push_back({{"tipo", "mudança de zona"}, {"de", zoneName(previous.zone)}, {"para", zoneName(observed.zone)}});
+        if (observed.level != previous.level) events.push_back({{"tipo", "mudança de piso"}, {"para", levelName(observed.level)}});
+        if (observed.gait != before.gait) events.push_back({{"tipo", "passo"}});
+        if (observed.held != previous.held) {
+            if (previous.held >= 0) events.push_back({{"tipo", "móvel solto"}, {"objeto", previous.held}});
+            if (observed.held >= 0) events.push_back({{"tipo", "móvel agarrado"}, {"objeto", observed.held}});
+        }
+        if (observed.inspection != previous.inspection) {
+            if (previous.inspection >= 0) events.push_back({{"tipo", "exame encerrado"}, {"pista", previous.inspection}});
+            if (observed.inspection >= 0) events.push_back({{"tipo", "pista examinada"}, {"pista", observed.inspection}});
+        }
+        for (int i = 0; i < room.doors; ++i) {
+            const unsigned bit = 1u << i;
+            auto doorEvent = [&](const char* type) { events.push_back({{"tipo", type}, {"porta", i}}); };
+            if ((observed.opening ^ before.opening) & bit) doorEvent(observed.opening & bit ? "abertura acionada" : "fechamento acionado");
+            if (observed.open & ~before.open & bit) doorEvent("porta aberta");
+            if (observed.closed & ~before.closed & bit) doorEvent("porta fechada");
+            if (observed.blocked & ~before.blocked & bit) doorEvent("porta bloqueada");
+        }
+        if (chosen.reset) events.push_back({{"tipo", "restauração"}});
+        return events;
+    }
+
+    std::string_view prove(const View& view, const Exploration& player, const Observed& observed) {
+        terminal = number == script->frames;
+        switch (script->kind) {
+        case Scenario::Entry:
+        case Scenario::Door: {
+            const unsigned bit = 1u << frontDoor;
+            doorUsed |= chosen.interact && (observed.opening & ~previous.opening & bit);
+            if (script->kind == Scenario::Entry && !initialState.zone && !previous.zone && observed.zone == entrance) {
+                entered = true;
+                return "entrada cruzada";
+            }
+            if (observed.open & ~previous.open & bit) return "porta totalmente aberta";
+            break;
+        }
+        case Scenario::Stairs:
+            if (!climbedRamp && player.floor >= 1.5f && player.floor < 3.f) {
+                climbedRamp = true;
+                return "meio da escada";
+            }
+            if (!upstairs && climbedRamp && player.floor >= 2.999f && player.position.y > room.stairs.w &&
+                observed.zone && observed.zone->floor >= 3.f) {
+                upstairs = true;
+                return "patamar superior alcançado";
+            }
+            break;
+        case Scenario::Clue:
+            examinedDisc |= chosen.interact && observed.inspection == disc &&
+                            (observed.examined & ~previous.examined & (1u << disc));
+            break;
+        case Scenario::Chair: {
+            const int chair = room.chair();
+            heldChair |= observed.held == chair;
+            const float moved = glm::distance(player.moving[chair].center, room.bodies[chair].center);
+            if (!draggedChair && observed.held == chair && moved >= minimumDrag) {
+                draggedChair = true;
+                return "poltrona deslocada";
+            }
+            if (draggedChair && previous.held == chair && observed.held < 0 && !chosen.movement.grab && moved >= minimumDrag) {
+                releasedChair = true;
+                return "poltrona solta";
+            }
+            break;
+        }
+        case Scenario::None: break;
+        }
+        if (number == 1) return "antes";
+        if (terminal && script->kind == Scenario::Clue && examinedDisc && view.zoom >= 2.84f) return "pista em exame";
+        return terminal ? "depois" : "";
+    }
+
+    void scenarioResult(const View& view, const Exploration& player, const Observed& observed) {
+        auto& proofs = report["provas"];
+        auto require = [&](const char* proof, bool ok, Json details) {
+            details["ok"] = ok;
+            proofs[proof] = std::move(details);
+            if (!ok && failure.empty()) failure = std::string("Prova não satisfeita: ") + proof;
+        };
+        switch (script->kind) {
+        case Scenario::Entry:
+            require("entrada cruzada", entered && observed.zone == entrance,
+                    {{"origem", zoneName(initialState.zone)}, {"destino_esperado", zoneName(entrance)}, {"destino", zoneName(observed.zone)}});
+            [[fallthrough]];
+        case Scenario::Door: {
+            const auto& door = player.doors[frontDoor];
+            require("porta aberta por E", doorUsed && door.open && !door.blocked && door.angle >= fullSwing,
+                    {{"porta", frontDoor}, {"acionada_por_E", doorUsed}, {"bloqueada", door.blocked},
+                     {"angulo_esperado_rad", fullSwing}, {"angulo_rad", door.angle}});
+            break;
+        }
+        case Scenario::Stairs:
+            require("subida até o patamar", climbedRamp && upstairs && player.floor >= 2.999f &&
+                    player.position.y > room.stairs.w && observed.zone && observed.zone->floor >= 3.f,
+                    {{"passou_pela_escada", climbedRamp}, {"altura_esperada_m", 3}, {"altura_piso_m", player.floor},
+                     {"fim_da_escada_z", room.stairs.w}, {"posicao_z", player.position.y}, {"zona", zoneName(observed.zone)}});
+            break;
+        case Scenario::Clue:
+            require("pista examinada por E", examinedDisc && observed.inspection == disc && view.zoom >= 2.84f,
+                    {{"pista_esperada", disc}, {"pista_em_inspecao", observed.inspection}, {"pistas_examinadas", observed.examined}, {"zoom", view.zoom}});
+            break;
+        case Scenario::Chair: {
+            const int chair = room.chair();
+            const float moved = glm::distance(player.moving[chair].center, room.bodies[chair].center);
+            require("poltrona agarrada, deslocada e solta", heldChair && releasedChair && observed.held < 0 && moved >= minimumDrag,
+                    {{"agarrou", heldChair}, {"soltou", releasedChair}, {"deslocamento_minimo_m", minimumDrag}, {"deslocamento_m", moved}});
+            break;
+        }
+        case Scenario::None: break;
+        }
+    }
+
+    void writeRoute(const Json& row) {
+        if (!(recordingOut << row << '\n')) fileError("Falha gravando a rota", partial);
+    }
+
+    void frame(const View& view, const Exploration& player) {
+        ++number;
+        const auto observed = observe(view, player);
+        auto events = changes(observed, chosen.reset ? initialState : previous);
+        eventsCount += unsigned(events.size());
+        std::string_view marker;
+        switch (mode) {
+        case Mode::Scenario:
+            marker = prove(view, player, observed);
+            if (terminal) scenarioResult(view, player, observed);
+            if (!events.is_null()) report["eventos"].push_back({{"quadro", number}, {"eventos", std::move(events)}});
+            break;
+        case Mode::Record: {
+            if (number == 1) {
+                writeRoute({{"versao", routeVersion}, {"frequencia_hz", 60}, {"semente_audio", audioSeed},
+                            {"camera_inicial", {{"olho", vec(initial.eye)}, {"olhar", vec(initial.forward)}}}});
+                marker = "início";
+            } else if (chosen.reset || observed.zone != previous.zone || observed.level != previous.level ||
+                       observed.held != previous.held || observed.inspection != previous.inspection ||
+                       observed.open != previous.open || observed.closed != previous.closed)
+                marker = "mudança na exploração";
+            else if (chosen.toggleFlashlight || chosen.toggleLamp || chosen.nextPeriod || chosen.nextWeather)
+                marker = "mudança de iluminação ou clima";
+            Json row{{"quadro", number}, {"entrada", pack(chosen)}, {"estado", snapshot(view, player, observed)}};
+            if (!marker.empty()) row["marco"] = marker;
+            if (!events.is_null()) row["eventos"] = std::move(events);
+            writeRoute(row);
+            break;
+        }
+        case Mode::Verify: {
+            auto changed = difference(saved.at("estado"), snapshot(view, player, observed));
+            const char* group = "estado";
+            if (!changed) {
+                const auto expectedEvents = saved.find("eventos");
+                static const Json noEvents;
+                changed = difference(expectedEvents == saved.end() ? noEvents : *expectedEvents, events);
+                group = "eventos";
+            }
+            if (changed) {
+                auto field = std::string(group) + (changed->field.empty() || changed->field.front() == '[' ? "" : ".") + changed->field;
+                failure = "Quadro " + std::to_string(number) + ": " + field + ", esperado " + changed->expected.dump() +
+                          ", obtido " + changed->actual.dump();
+                report["divergencia"] = {{"quadro", number}, {"campo", std::move(field)},
+                                        {"esperado", std::move(changed->expected)}, {"obtido", std::move(changed->actual)}};
+                terminal = true;
+                marker = "primeira divergência";
+                break;
+            }
+            [[fallthrough]];
+        }
+        case Mode::Play:
+            if (auto it = saved.find("marco"); it != saved.end())
+                checkpoint(it->get_ref<const std::string&>(), observed);
+            readNext();
+            if (pendingPath.empty() && terminal) marker = "fim";
+            break;
+        }
+        if (!marker.empty()) checkpoint(marker, observed);
+        previous = observed;
+    }
+
+    void checkpoint(std::string_view marker, const Observed& observed) {
+        pendingPath = (output / ("quadro-" + std::to_string(number) + ".png")).string();
+        pending = {{"quadro", number}, {"marco", marker}, {"png", pendingPath}, {"zona", zoneName(observed.zone)}};
+    }
+
+    void presented() {
+        if (pendingPath.empty()) return;
+        report["marcos"].push_back(std::move(pending));
+        pendingPath.clear();
+    }
+
+    void finish() {
+        if (finished) return;
+        finished = true;
+        if (mode == Mode::Record) {
+            if (number == 0) failure = "Gravação encerrada sem quadros";
+            else {
+                writeRoute({{"fim", number}});
+                recordingOut.close();
+                if (!recordingOut) fileError("Falha encerrando a gravação", partial);
+                std::error_code error;
+                fs::rename(partial, route, error);
+                if (error) fileError("Não foi possível publicar a rota gravada", route);
+                partial.clear();
+            }
+        } else if ((!terminal || !pendingPath.empty()) && failure.empty()) failure = "Execução interrompida";
+        const auto reportPath = output / "relatorio.json";
+        report["ok"] = failure.empty();
+        report["quadros"] = number;
+        report["total_eventos"] = eventsCount;
+        report["zona_final"] = zoneName(previous.zone);
+        if (!failure.empty()) report["erro"] = failure;
+        std::ofstream file(reportPath);
+        file << std::setw(2) << report << '\n';
+        file.close();
+        if (!file) fileError("Não foi possível salvar o relatório", reportPath);
+        std::printf("Relatório: %s\n", reportPath.c_str());
+        if (!failure.empty()) throw std::runtime_error(failure);
+    }
+};
+
+Replay::Replay(std::string_view mode, std::string_view value, const Room& room, const View& initial) {
+    if (!mode.empty()) state = std::make_unique<State>(mode, value, room, initial);
+}
+Replay::~Replay() = default;
+bool Replay::active() const { return bool(state); }
+bool Replay::live() const { return state && state->mode == Mode::Record; }
+bool Replay::done() const { return state && state->terminal && state->pendingPath.empty(); }
+const View& Replay::startingView() const { return state->initial; }
+ReplayInput Replay::input(const ReplayInput& live, const View&, const Exploration&) { return state ? state->input(live) : live; }
+void Replay::frame(const View& view, const Exploration& player) { if (state) state->frame(view, player); }
+const char* Replay::capture() const { return state && !state->pendingPath.empty() ? state->pendingPath.c_str() : nullptr; }
+void Replay::presented() { if (state) state->presented(); }
+void Replay::finish() { if (state) state->finish(); }
+} // namespace venn

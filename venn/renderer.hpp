@@ -5,12 +5,14 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 
 struct SDL_Window;
 
 namespace venn {
 struct Room;
 struct EditMesh;
+struct Resources;
 struct View {
     glm::vec3 eye, forward;
     float exposure = 1.0f;
@@ -22,9 +24,13 @@ struct View {
     float rain = 0, wetness = 0, lightning = 0;
     bool autoExposure = true;
     float zoom = 1;
+    int debug = 0;
+    const char* overlay = nullptr; // Caminho emprestado, válido durante o uso da vista.
     // Cosseno, seno, translação XZ por objeto, na ordem do bake.
     std::array<glm::vec4,32> motion{};
 };
+
+enum Effect { Sun, Streaming, Lamp, Beam, Probe, Materials, Glass, Lighting, Dust, Meter, Resolve, EffectCount };
 
 struct Metrics {
     std::string adapter;
@@ -33,6 +39,7 @@ struct Metrics {
     double fenceMs{}, acquireMs{}, presentMs{};
     double cpuMs{}, gpuMs{};
     double shadowsMs{}, surfacesMs{}, lightingMs{}, resolveMs{};
+    std::array<double,EffectCount> effects{};
     uint64_t allocated{}, localUsage{}, localBudget{};
     bool driverBudget{};
 };
@@ -50,8 +57,18 @@ public:
     // Não medir quadros descartados ao recriar a swapchain.
     bool draw(const View& view, bool panel, const char* capturePath);
     void refreshMemory();
+    void enableProfile();
+    void resetWork();
+    Resources resources() const;
+#ifdef VIGILIA_DEVELOPMENT
+    void reloadShaders();
+    bool reloadScene();
+#endif
 private:
     struct State;
     std::unique_ptr<State> state;
 };
+
+struct Pose { glm::vec3 eye, forward; };
+Pose cameraIn(const Renderer&, std::string_view room);
 }

@@ -21,6 +21,7 @@ layout(std140, binding = 15) uniform Frame {
     vec4 probeExtent;
     vec4 gridOrigin;
     ivec4 pages[16];  // >= 0: camada residente; < 0: -(miniatura + 1).
+    ivec4 debug;      // X: modo diagnóstico; zero preserva a composição normal.
 } frame;
 
 #include "../scene/daylight.glsl"
@@ -39,6 +40,12 @@ vec3 directLight() {
 
 float luminance(vec3 c) {
     return dot(c,vec3(.2126,.7152,.0722));
+}
+
+// Consulta do próprio sampler; laranja distingue a miniatura em streaming.
+vec3 mipColor(float lod, bool thumbnail) {
+    vec3 tint = thumbnail ? vec3(1.,.46,.13) : vec3(.20,.72,1.);
+    return tint * (.25 + .75 * clamp(lod / (thumbnail ? 8. : 10.),0.,1.));
 }
 
 // Normal octaédrica em RG; B fica disponível para a contribuição da lanterna.

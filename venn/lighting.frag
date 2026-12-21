@@ -187,20 +187,54 @@ vec3 atmosphere(vec3 p, vec3 V, float noise, vec3 light) {
 void main() {
     vec2 uv = gl_FragCoord.xy / frame.screen.xy;
     float z = texture(depthMap,uv).r;
+    int mode = frame.debug.x;
     if (z >= 1.) {
+        if (mode != 0) {
+            lit = vec4(0.,0.,0.,1.);
+            return;
+        }
         vec3 eye = frame.eyeExposure.xyz;
         lit = vec4(outside(valleyUV(normalize(positionAt(uv,z)-eye),eye),0.),1.);
         return;
     }
-    vec3 p = positionAt(uv,z);
+    if (mode == 4) { lit = vec4(vec3(1. / (1. + .30 * linearDepth(z))),1.); return; }
     vec4 surface = texture(surfaces,uv);
-    vec3 n = decodeNormal(surface.xy);
+    if (mode == 3) { lit = vec4(vec3(surface.a),1.); return; }
+    if (mode == 1) { lit = vec4(.5 + .5*decodeNormal(surface.xy),1.); return; }
     vec4 pigment = texture(pigments,uv);
+    bool glass = pigment.rgb == vec3(0.);
+    if (mode == 5 || mode == 10 || (mode == 6 && glass)) {
+        vec3 value = glass ? (mode == 10 ? surface.rgb : vec3(0.)) : texture(radiance,uv).rgb;
+        lit = vec4(value,1.);
+        return;
+    }
+    if (mode == 11 || mode == 12) {
+        lit = vec4(vec3(.10 + .21 * luminance(pigment.rgb)),1.);
+        return;
+    }
     vec3 base = pigment.rgb * pigment.rgb;
+    if (mode == 2) {
+        vec3 srgb = mix(12.92 * base,1.055 * pow(base,vec3(1./2.4)) - .055,
+                        greaterThan(base,vec3(.0031308)));
+        lit = vec4(srgb,1.);
+        return;
+    }
+    vec3 p = positionAt(uv,z);
+    vec3 n = decodeNormal(surface.xy);
     vec3 V = normalize(frame.eyeExposure.xyz - p);
-    vec3 light = texture(radiance,uv).rgb;
+    if (mode == 9) {
+        vec3 tint = glass ? vec3(.13,.57,.95) : vec3(.10,.82,.29);
+        lit = vec4(tint * (.28 + .72 * abs(dot(n,V))),1.);
+        return;
+    }
+    vec3 light = mode == 7 ? vec3(0.) : texture(radiance,uv).rgb;
     float seed = fract(52.982 * fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))) + frame.screen.z*.618034);
-    if (pigment.rgb == vec3(0.)) {
+    if (glass) {
+        if (mode == 7) {
+            vec3 reflected = frame.effects.z > 0. ? reflection(p,n,V,vec3(.04),surface.a,vec2(0.)) : vec3(0.);
+            lit = vec4(reflected,1.);
+            return;
+        }
         // A radiância opaca permanece atrás do vidro. Distorcer a vista
         // renderizada do terreno; o panorama só preenche o fundo sem geometria.
         float film = clamp((surface.a - .055) / .46,0.,1.);
@@ -223,14 +257,17 @@ void main() {
         return;
     }
     vec4 gather = vec4(0.);
-    if (frame.effects.y > 0. || frame.effects.x * frame.beam.w > 0.)
+    if (frame.effects.y > 0. || (mode != 7 && frame.effects.x * frame.beam.w > 0.))
         gather = gatherLight(uv,p,n,linearDepth(z),seed);
     light += base * (1. - pigment.a) * vec3(.87,.935,1.) * (1.7 * gather.rgb);
-    if (frame.effects.z > 0.) {
+    vec3 reflected = vec3(0.);
+    if (frame.effects.z > 0. && mode != 6) {
         vec2 jitter = vec2(seed,fract(seed*19.33)) * 2. - 1.;
-        light += reflection(p,n,V,mix(vec3(.04),base,pigment.a),surface.a,jitter);
+        reflected = reflection(p,n,V,mix(vec3(.04),base,pigment.a),surface.a,jitter);
+        light += reflected;
     }
+    if (mode == 7) light = reflected;
     if (frame.effects.y > 0.) light *= max(.46,1. - 1.42 * gather.a);
-    if (frame.effects.w > 0.) light = atmosphere(p,V,seed,light);
+    if (mode == 0 && frame.effects.w > 0.) light = atmosphere(p,V,seed,light);
     lit = vec4(light,1.);
 }

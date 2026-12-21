@@ -13,10 +13,13 @@ if [[ ${1:-} == scene ]]; then
     shift
     exec python3 "$project/scene/authoring.py" "$@"
 fi
-if [[ ${1:-} == build || ! -x $build/vigilia-engine || ( ${1:-} == editor && ! -f $build/casa.edit.json ) ]]; then
-    cmake -S "$project" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release
-    cmake --build "$build" --parallel 4
-    if [[ ${1:-} == build ]]; then exit 0; fi
+case "${1:-}" in
+    ''|--validation|--benchmark|--capture|--period|--weather|--time|--flashlight|--no-hud|editor|\
+    --scenario|--record|--play|--verify|--profile|--debug|--camera|--overlay) ;;
+    *) exec python3 "$project/scene/dev.py" "$@" ;;
+esac
+if [[ ! -x $build/vigilia-engine || ( ${1:-} == editor && ! -f $build/casa.edit.json ) ]]; then
+    python3 "$project/scene/dev.py" build
 fi
 if [[ ${1:-} == editor ]]; then
     shift

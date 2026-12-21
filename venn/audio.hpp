@@ -1,6 +1,7 @@
 #pragma once
 
 #include <glm/vec3.hpp>
+#include <cstddef>
 
 namespace venn {
 
@@ -15,6 +16,7 @@ public:
     void update(glm::vec3 eye, glm::vec3 forward, float rain, bool strike, bool muted);
     void step(glm::vec3 foot, bool rug, float strength);
     void reset();
+    std::size_t ownedBytes() const;
 
 private:
     struct State;

@@ -7,6 +7,9 @@ vec3 skyColor(int period) {
     return vec3(2.25f, 2.91f, 3.48f);
 }
 
+#ifdef __cplusplus
+inline
+#endif
 vec3 sunColor(int period) {
     if (period == 1) return vec3(3.45f, 1.20f, .39f);
     if (period == 2) return vec3(.065f, .120f, .23f);

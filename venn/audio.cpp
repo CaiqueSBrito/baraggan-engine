@@ -313,6 +313,10 @@ void Audio::update(glm::vec3 eye, glm::vec3 forward, float rain, bool strike, bo
     }
 }
 
+std::size_t Audio::ownedBytes() const {
+    return sizeof(*this) + (state_ ? sizeof(State) : 0);
+}
+
 void Audio::step(glm::vec3 foot, bool rug, float strength)
 {
     if (!state_ || strength <= 0.f) return;

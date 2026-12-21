@@ -77,8 +77,11 @@ void main() {
     float contact = frame.effects.y > 0. ? diffuse.x : 1.;
     vec3 ambient = sky * (.006 + .002*N.y + diffuse.y) + frame.effects.x * indirect;
     vec3 light = albedo.rgb * (1. - detail.a) * ambient * contact;
-    if (dot(N,frame.sun.xyz) > 0.)
-        light += shade(N,V,frame.sun.xyz,albedo.rgb,albedo.a,detail.a) * directLight() * visibility();
+    vec3 clear = vec3(0.);
+    if (dot(N,frame.sun.xyz) > 0.) {
+        clear.r = visibility();
+        light += shade(N,V,frame.sun.xyz,albedo.rgb,albedo.a,detail.a) * directLight() * clear.r;
+    }
     if (tex.z < 1.5) {
         // O linho recebe também luz pelo avesso, com a trama ainda visível.
         light += albedo.rgb * sky * (.036 + .62*diffuse.y) * contact;
@@ -88,9 +91,11 @@ void main() {
         float r2 = dot(delta,delta);
         vec3 L = normalize(delta);
         float transmission = .32 + .68 * smoothstep(.32,.78,abs(L.y));
-        if (dot(N,L) > 0.)
+        if (dot(N,L) > 0.) {
+            clear.g = lampVisibility(bias - delta);
             light += shade(N,V,L,albedo.rgb,albedo.a,detail.a) * tungsten *
-                     (1.21 * transmission * lampVisibility(bias - delta) / (.07 + r2));
+                     (1.21 * transmission * clear.g / (.07 + r2));
+        }
         // O tecido da cúpula difunde a luz por dentro, sem acender a haste de metal.
         float cloth = smoothstep(.12,.22,length(delta.xz)) * (1. - smoothstep(.375,.40,length(delta.xz)));
         light += tungsten * cloth * (1. - detail.a) * exp(-9. * delta.y * delta.y) * (.64 + 1.45 * albedo.rgb);
@@ -101,13 +106,20 @@ void main() {
         vec3 delta = frame.beam.xyz - world;
         vec3 L = normalize(delta);
         if (dot(N,L) > 0.) {
-            float intensity = 14. * flashlight(world + bias) / (.24 + dot(delta,delta));
+            float intensity = 14. * flashlight(world + bias,clear.b) / (.24 + dot(delta,delta));
             light += shade(N,V,L,albedo.rgb,albedo.a,detail.a) * vec3(.87,.935,1.) * intensity;
             beamLight = dot(N,L) * intensity * (1. - detail.a);
         }
     }
     normalRough = vec4(encodeNormal(N),sqrt(min(1.,beamLight * .25)),albedo.a);
     baseMetal = vec4(sqrt(albedo.rgb), detail.a);
+    if (frame.debug.x == 5) light = clear;
+    if (frame.debug.x == 6)
+        light = albedo.rgb * (1. - detail.a) * (frame.effects.x * indirect) * contact;
+    if (frame.debug.x == 10) {
+        float mip = page < 0 ? textureQueryLod(smallColor,tex.xy).x : textureQueryLod(colorMap,tex.xy).x;
+        light = mipColor(mip,page < 0);
+    }
 #endif
     outColor = vec4(light,1.);
 }

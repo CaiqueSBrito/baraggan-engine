@@ -3,7 +3,35 @@
 #include "scene.hpp"
 
 namespace venn {
+struct Sources { const char *first, *fragment; };
+constexpr Sources sources[] = {
+    {"shadow.vert.spv", nullptr}, {"room.vert.spv","room.frag.spv"},
+    {"probe.vert.spv","probe.frag.spv"}, {"screen.vert.spv","lighting.frag.spv"},
+    {"dust.vert.spv","dust.frag.spv"}, {"glass.vert.spv","glass.frag.spv"},
+    {"meter.comp.spv",nullptr}, {"screen.vert.spv","resolve.frag.spv"},
+    {"glass.vert.spv","dust.frag.spv"}, {"glass.vert.spv","dust.frag.spv"}
+};
+static_assert(std::size(sources) == Pipelines::count);
+
+inline void Scene::compile(const GPU& gpu, Format output) {
+    // Publicação conjunta; os modos de diagnóstico são criados sob demanda.
+    Pipelines next;
+    for (size_t i = 0; i < Pipelines::count; ++i) {
+        auto [first,fragment] = sources[i];
+        auto& times = next.times[i];
+        times[0] = fs::last_write_time(base / first);
+        if (fragment) times[1] = fs::last_write_time(base / fragment);
+        if (pipelines.values[i] && times == pipelines.times[i]) continue;
+        if (i < size_t(Pass::Overdraw) || pipelines.values[i])
+            next.values[i] = createPipeline(gpu,Pass(i),output);
+    }
+    for (size_t i = 0; i < Pipelines::count; ++i)
+        if (!next.values[i]) next.values[i] = std::move(pipelines.values[i]);
+    pipelines = std::move(next);
+}
+
 inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Format output) const {
+    const auto& source = sources[size_t(pass)];
     auto shader = [&](const char* path) {
         std::ifstream file(base / path, std::ios::binary | std::ios::ate);
         const std::streamoff bytes = file.tellg();
@@ -14,24 +42,27 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Forma
         return gpu.device->createShaderModuleUnique({.codeSize = size_t(bytes), .pCode = code.get()});
     };
     if (pass == Pass::Meter) {
-        auto compute = shader("meter.comp.spv");
+        auto compute = shader(source.first);
         vk::ComputePipelineCreateInfo info{.stage = {.stage = vk::ShaderStageFlagBits::eCompute,
             .module = *compute, .pName = "main"}, .layout = *layout};
         return gpu.device->createComputePipelineUnique({}, info).value;
     }
     const bool surface = pass == Pass::Surfaces, shadow = pass == Pass::Shadows, cube = pass == Pass::Probe;
     const bool pane = pass == Pass::Glass;
+    const bool countOverdraw = pass == Pass::Overdraw, lines = pass == Pass::DebugLines;
+    const bool geometryDebug = countOverdraw || lines;
     const bool geometryPass = shadow || surface || cube || pane;
     const bool dustPass = pass == Pass::Dust;
-    auto vs = shader(cube ? "probe.vert.spv" : shadow ? "shadow.vert.spv" : surface ? "room.vert.spv" :
-                     pane ? "glass.vert.spv" : dustPass ? "dust.vert.spv" : "screen.vert.spv");
+    auto vs = shader(source.first);
     vk::UniqueShaderModule fs;
-    if (!shadow) fs = shader(cube ? "probe.frag.spv" : surface ? "room.frag.spv" :
-                             pane ? "glass.frag.spv" : pass == Pass::Lighting ? "lighting.frag.spv" :
-                             dustPass ? "dust.frag.spv" : "resolve.frag.spv");
+    if (source.fragment) fs = shader(source.fragment);
     vk::PipelineShaderStageCreateInfo shaders[] = {
         {.stage = vk::ShaderStageFlagBits::eVertex, .module = *vs, .pName = "main"},
         {.stage = vk::ShaderStageFlagBits::eFragment, .module = fs.get(), .pName = "main"}};
+    const int mode = lines ? 2 : 1;
+    vk::SpecializationMapEntry modeEntry{0, 0, sizeof(mode)};
+    vk::SpecializationInfo variant{1, &modeEntry, sizeof(mode), &mode};
+    if (geometryDebug) shaders[0].pSpecializationInfo = shaders[1].pSpecializationInfo = &variant;
     vk::VertexInputBindingDescription binding{0, sizeof(Vertex), vk::VertexInputRate::eVertex};
     vk::VertexInputAttributeDescription attributes[] = {
         {0, 0, Format::eR32G32B32Sfloat, offsetof(Vertex, position)},
@@ -42,12 +73,23 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Forma
         {4, 0, Format::eR8G8B8A8Unorm, offsetof(Vertex, day)},
         {5, 0, Format::eR8G8B8A8Unorm, offsetof(Vertex, dusk)},
         {7, 0, Format::eR8G8B8A8Unorm, offsetof(Vertex, lamp)}};
-    const vk::VertexInputAttributeDescription glassAttributes[] = {attributes[0],attributes[3],attributes[4]};
-    vk::PipelineVertexInputStateCreateInfo vertex{.vertexBindingDescriptionCount = geometryPass ? 1u : 0u,
+    const vk::VertexInputAttributeDescription glassAttributes[] = {
+        attributes[0],attributes[3],attributes[4],attributes[1],attributes[2]};
+    const vk::VertexInputAttributeDescription lineAttributes[] = {
+        {0, 0, Format::eR32G32B32Sfloat, offsetof(DebugVertex, position)},
+        {1, 0, Format::eR32G32B32Sfloat, offsetof(DebugVertex, color)},
+        {2, 0, Format::eR32G32Sfloat, 0},
+        {3, 0, Format::eR32G32B32Sfloat, 0},
+        {6, 0, Format::eR8G8B8A8Unorm, 0}};
+    if (lines) binding.stride = sizeof(DebugVertex);
+    vk::PipelineVertexInputStateCreateInfo vertex{
+        .vertexBindingDescriptionCount = geometryPass || geometryDebug ? 1u : 0u,
         .pVertexBindingDescriptions = &binding,
-        .vertexAttributeDescriptionCount = surface || cube ? uint32_t(std::size(attributes)) : shadow || pane ? 3u : 0u,
-        .pVertexAttributeDescriptions = pane ? glassAttributes : attributes};
-    vk::PipelineInputAssemblyStateCreateInfo assembly{.topology = vk::PrimitiveTopology::eTriangleList};
+        .vertexAttributeDescriptionCount = surface || cube ? uint32_t(std::size(attributes)) :
+                                           pane || geometryDebug ? 5u : shadow ? 3u : 0u,
+        .pVertexAttributeDescriptions = lines ? lineAttributes : pane || countOverdraw ? glassAttributes : attributes};
+    vk::PipelineInputAssemblyStateCreateInfo assembly{
+        .topology = lines ? vk::PrimitiveTopology::eLineList : vk::PrimitiveTopology::eTriangleList};
     vk::PipelineViewportStateCreateInfo window{.viewportCount = 1, .scissorCount = 1};
     vk::PipelineRasterizationStateCreateInfo raster{.polygonMode = vk::PolygonMode::eFill,
         .cullMode = vk::CullModeFlagBits::eNone, .depthBiasEnable = shadow,
@@ -58,7 +100,7 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Forma
     using C = vk::ColorComponentFlagBits;
     vk::PipelineColorBlendAttachmentState rgba{.colorWriteMask = C::eR | C::eG | C::eB | C::eA};
     vk::PipelineColorBlendAttachmentState attachments[] = {rgba, rgba, rgba};
-    if (dustPass) {
+    if (dustPass || countOverdraw) {
         attachments[0].blendEnable = true;
         attachments[0].srcColorBlendFactor = vk::BlendFactor::eOne;
         attachments[0].dstColorBlendFactor = vk::BlendFactor::eOne;

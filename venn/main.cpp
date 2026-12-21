@@ -2,6 +2,11 @@
 #include "audio.hpp"
 #include "exploration.hpp"
 #include "editor.hpp"
+#include "replay.hpp"
+#include "profile.hpp"
+#ifdef VIGILIA_DEVELOPMENT
+#include "live.hpp"
+#endif
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <imgui.h>
@@ -26,7 +31,10 @@ constexpr float intensity[] = {0.f, .62f, 1.f};
 struct Options {
     bool benchmark{}, validation{}, panel = true, flashlight{};
     int period = 0, sky = 1;
-    int editorFd = -1;
+    int editorFd = -1, liveFd = -1, debug = 0;
+    std::string routeMode, routePath, room;
+    const char* overlay = nullptr;
+    const char* profile = nullptr;
     double time = -1;
     const char* capture = nullptr;
 };
@@ -39,12 +47,26 @@ Options parse(int argc, char** argv) {
         else if (arg == "--validation") opts.validation = true;
         else if (arg == "--no-hud") opts.panel = false;
         else if (arg == "--flashlight") opts.flashlight = true;
-        else if (arg == "--editor-fd" && i+1 < argc) {
-            std::string_view fd = argv[++i];
-            auto end = fd.data()+fd.size();
-            auto [ptr, ec] = std::from_chars(fd.data(),end,opts.editorFd);
-            if (ec != std::errc{} || ptr != end || opts.editorFd < 0)
-                throw std::runtime_error("Canal de edição inválido");
+        else if (arg == "--profile" && i+1 < argc) {
+            opts.profile = argv[++i];
+            opts.benchmark = true;
+        } else if (arg == "--camera" && i+1 < argc) opts.room = argv[++i];
+        else if (arg == "--overlay" && i+1 < argc) opts.overlay = argv[++i];
+        else if ((arg == "--record" || arg == "--play" || arg == "--verify" || arg == "--scenario") && i+1 < argc) {
+            if (!opts.routeMode.empty()) throw std::runtime_error("Use um percurso por execução");
+            opts.routeMode = arg.substr(2);
+            opts.routePath = argv[++i];
+        } else if ((arg == "--editor-fd" || arg == "--debug"
+#ifdef VIGILIA_DEVELOPMENT
+                    || arg == "--live-fd"
+#endif
+                    ) && i+1 < argc) {
+            auto& value = arg == "--editor-fd" ? opts.editorFd : arg == "--debug" ? opts.debug : opts.liveFd;
+            std::string_view text = argv[++i];
+            auto end = text.data()+text.size();
+            auto [ptr, ec] = std::from_chars(text.data(),end,value);
+            if (ec != std::errc{} || ptr != end || value < 0 || (arg == "--debug" && value > 12))
+                throw std::runtime_error("Valor inválido para " + std::string(arg));
         }
         else if (arg == "--period" && i + 1 < argc) {
             std::string_view period = argv[++i];
@@ -73,6 +95,13 @@ Options parse(int argc, char** argv) {
                                       "[--no-hud] [--flashlight] [--period day|dusk|night] "
                                       "[--weather dry|rain|storm] [--time segundos]");
     }
+    if (int(opts.benchmark) + int(opts.capture != nullptr) + int(!opts.routeMode.empty()) +
+        int(opts.liveFd >= 0) + int(opts.editorFd >= 0) > 1)
+        throw std::runtime_error("Modos de execução incompatíveis");
+    if ((opts.debug || !opts.room.empty() || opts.overlay) && !opts.capture)
+        throw std::runtime_error("Câmera e inspeção gráfica requerem --capture");
+    if (!opts.routeMode.empty() && (opts.period != 0 || opts.sky != 1 || opts.flashlight))
+        throw std::runtime_error("Percursos partem do estado padrão");
     if (opts.benchmark && (opts.capture || opts.flashlight))
         throw std::runtime_error("--benchmark já percorre os dois estados da lanterna e não grava PNG");
     if (opts.time >= 0 && !opts.capture) throw std::runtime_error("--time requer --capture");
@@ -106,6 +135,8 @@ struct Camera {
         view.rain = view.wetness = intensity[sky];
         view.time = std::max(0.,opts.time);
         view.flashlight = opts.flashlight;
+        view.debug = opts.debug;
+        view.overlay = opts.overlay;
     }
 
     void advance(double seconds) {
@@ -338,10 +369,11 @@ struct Benchmark {
     double shadows = 0, surfaces = 0, lighting = 0, resolve = 0;
     double worstFrame = 0, fence = 0, acquire = 0, present = 0;
     uint32_t late = 0;
-    bool sample(double ms, const Metrics& m, bool& flashlight) {
+    bool sample(double ms, const Metrics& m, bool& flashlight, Profile* profile, Renderer& renderer) {
         if (m.width != 1920 || m.height != 1080) throw std::runtime_error("Benchmark requer 1920x1080 reais");
         if (warmup) { --warmup; return false; }
         times.push_back(ms);
+        if (profile) profile->sample(ms, m);
         if (ms > 1000./60.) ++late;
         if (ms > worstFrame) {
             worstFrame = ms;
@@ -359,16 +391,18 @@ struct Benchmark {
         if (elapsed < 10000.) return false;
         std::ranges::sort(times);
         const size_t n = times.size();
+        const double low = onePercentLow(times), rss = residentMiB();
         std::printf("Casa 1920x1080 | lanterna %s | %zu quadros em %.3f s | %.1f FPS | 1%% low %.1f FPS | "
                     "p50 %.2f ms | p95 %.2f ms | p99 %.2f ms | máximo %.2f ms | CPU envio médio %.2f ms | "
                     "GPU média %.2f ms (sombras %.3f, materiais %.3f, luz %.3f, saída %.3f) | VMA local %.1f MiB",
-                    flashlight ? "on" : "off", n, elapsed / 1000., n * 1000. / elapsed, onePercentLow(times),
+                    flashlight ? "on" : "off", n, elapsed / 1000., n * 1000. / elapsed, low,
                     times[(n-1)/2], times[(95*n-1)/100], times[(99*n-1)/100], times.back(),
                     cpu/n, gpu/n, shadows/n, surfaces/n, lighting/n, resolve/n, m.allocated / 1048576.);
         std::printf(" | acima de 16,67 ms: %u | no pior quadro: cerca %.2f, aquisição %.2f, apresentação %.2f ms",
                     late, fence, acquire, present);
-        if (auto rss = residentMiB(); rss > 0) std::printf(" | RAM RSS %.1f MiB", rss);
+        if (rss > 0) std::printf(" | RAM RSS %.1f MiB", rss);
         std::putchar('\n');
+        if (profile) profile->complete(renderer, flashlight, times, elapsed, low, rss);
         if (flashlight) return true;
         flashlight = true;
         warmup = 120;
@@ -386,28 +420,59 @@ void run(SDL_Window* window, const Options& opts) {
     std::optional<Editor> session;
     if (opts.editorFd >= 0) session.emplace(opts.editorFd);
     Editor* editor = session ? &*session : nullptr;
-    Renderer renderer(window, opts.validation, opts.capture != nullptr, editor ? &editor->mesh : nullptr);
+    const bool readback = opts.capture || !opts.routeMode.empty() || opts.liveFd >= 0;
+    Renderer renderer(window, opts.validation, readback, editor ? &editor->mesh : nullptr);
+    std::optional<Profile> profile;
+    if (opts.profile) profile.emplace(renderer, opts.profile, (SDL_GetTicksNS()-load)*1e-6);
+#ifdef VIGILIA_DEVELOPMENT
+    std::optional<Live> live;
+    if (opts.liveFd >= 0) live.emplace(opts.liveFd);
+#endif
     if (editor) editor->open();
-    Camera camera(renderer.initial, opts);
+    Replay replay(opts.routeMode,opts.routePath,renderer.room(),renderer.initial);
+    auto start = [&]() -> const View& { return replay.active() ? replay.startingView() : renderer.initial; };
+    Camera camera(start(), opts);
+    if (!opts.room.empty()) {
+        auto pose = cameraIn(renderer,opts.room);
+        camera.view.eye = pose.eye;
+        camera.view.forward = pose.forward;
+    }
     std::optional<Camera> workbench;
     const auto& m = renderer.metrics;
     std::printf("%s | %u triângulos | %s | %s | início Vulkan + cena %.0f ms\n", m.adapter.c_str(), m.triangles,
                 periods[opts.period], skies[opts.sky], (SDL_GetTicksNS() - load)*1e-6);
-    bool show = opts.panel && !opts.benchmark;
+    bool show = opts.panel && !opts.benchmark && !replay.active();
     std::optional<Exploration> player;
     std::optional<Audio> audio;
-    if (!editor && !opts.benchmark && !opts.capture) {
+    if (!editor && (!opts.benchmark || profile) && !opts.capture) {
         player.emplace(renderer.room(),camera.view);
         audio.emplace();
     }
     Benchmark benchmark;
     Monitor monitor;
     FrameLimit limit;
+    if (replay.live()) limit.interval = SDL_NS_PER_SECOND / 60;
     if (opts.benchmark) benchmark.times.reserve(16384);
     else monitor.times.reserve(512);
     uint64_t previous = SDL_GetTicksNS();
     double dtMs = 0;
     for (;;) {
+        ReplayInput controls{};
+        bool paused = false, single = false;
+        if (profile && !benchmark.warmup && benchmark.times.empty()) profile->begin(renderer,*player,*audio);
+#ifdef VIGILIA_DEVELOPMENT
+        if (live) {
+            live->poll(renderer,camera.view,camera.period,camera.sky);
+            paused = live->paused;
+            single = live->step;
+            controls.reset = live->reset;
+            if (live->clockSet) {
+                camera.destination = camera.period;
+                camera.progress = 1;
+                live->clockSet = false;
+            }
+        }
+#endif
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             if (editor || show) ImGui_ImplSDL3_ProcessEvent(&event);
@@ -416,6 +481,7 @@ void run(SDL_Window* window, const Options& opts) {
             if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED ||
                 (!editor && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE)) {
                 if (opts.capture || opts.benchmark) throw std::runtime_error("Execução interrompida");
+                if (replay.active()) replay.finish();
                 if (editor) {
                     editor->closing = true;
                     continue;
@@ -427,42 +493,71 @@ void run(SDL_Window* window, const Options& opts) {
                     camera.event(window,event,show,false);
                 continue;
             }
-            if (!player) continue;
+            if (!player || paused || profile || (replay.active() && !replay.live())) continue;
             if (editor && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F1) continue;
             if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
-                if (event.key.scancode == SDL_SCANCODE_R) {
-                    SDL_SetWindowRelativeMouseMode(window,false);
-                    camera = Camera(renderer.initial,opts);
-                    player.emplace(renderer.room(),camera.view);
-                    audio->reset();
+                if (event.key.scancode == SDL_SCANCODE_R) controls.reset = true;
+                if (event.key.scancode == SDL_SCANCODE_E) controls.interact = true;
+                if (replay.active()) {
+                    switch (event.key.scancode) {
+                    case SDL_SCANCODE_F: controls.toggleFlashlight = true; break;
+                    case SDL_SCANCODE_L: controls.toggleLamp = true; break;
+                    case SDL_SCANCODE_T: controls.nextPeriod = true; break;
+                    case SDL_SCANCODE_C: controls.nextWeather = true; break;
+                    default: break;
+                    }
+                    continue;
                 }
-                if (event.key.scancode == SDL_SCANCODE_E) player->interact();
             }
             if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) audio->reset();
             camera.event(window,event,show,player->focused());
         }
         auto flags = SDL_GetWindowFlags(window);
-        if (flags & SDL_WINDOW_MINIMIZED) {
+        if (flags & SDL_WINDOW_MINIMIZED && opts.liveFd < 0) {
             if (audio) audio->update(camera.view.eye,camera.view.forward,0,false,true);
             SDL_WaitEventTimeout(nullptr, 100);
             previous = SDL_GetTicksNS();
             dtMs = 0;
             continue;
         }
-        const double dt = opts.capture ? 0. : std::min(.1,dtMs * .001);
+        const double dt = single || replay.active() ? Replay::step : opts.capture ? 0. : std::min(.1,dtMs * .001);
+        bool muted = !(flags & SDL_WINDOW_INPUT_FOCUS) || profile.has_value();
+        if (player && !muted && (!show || !ImGui::GetIO().WantCaptureKeyboard))
+            controls.movement = movement();
+        if (replay.active()) {
+            controls.forward = camera.view.forward;
+            controls = replay.input(controls,camera.view,*player);
+        }
+        if (controls.reset) {
+            SDL_SetWindowRelativeMouseMode(window,false);
+            camera = Camera(start(),opts);
+            player.emplace(renderer.room(),camera.view);
+            audio->reset();
+        }
+        if (replay.active()) {
+            camera.view.forward = controls.forward;
+            if (controls.toggleFlashlight) camera.view.flashlight = !camera.view.flashlight;
+            if (controls.toggleLamp) camera.view.lamp = !camera.view.lamp;
+            if (controls.nextPeriod) camera.period = (camera.period+1)%3;
+            if (controls.nextWeather) camera.sky = (camera.sky+1)%3;
+        }
+        if (controls.interact) player->interact();
         const bool lit = camera.view.lightning > 0;
-        const bool running = !editor || editor->mode == Editor::Playing;
+        const bool running = (!paused || single) && (!editor || editor->mode == Editor::Playing);
+        const auto cameraStart = profile ? SDL_GetTicksNS() : 0;
         if (running) camera.advance(dt);
         if (player && running) {
-            bool muted = !(flags & SDL_WINDOW_INPUT_FOCUS);
-            bool control = !muted && (!show || !ImGui::GetIO().WantCaptureKeyboard);
-            player->advance(camera.view,control ? movement() : Movement{},float(dt),*audio);
+            const auto physicsStart = profile ? SDL_GetTicksNS() : 0;
+            player->advance(camera.view,controls.movement,float(dt),*audio);
+            const auto soundStart = profile ? SDL_GetTicksNS() : 0;
             const auto& v = camera.view;
             audio->update(v.eye,v.forward,v.rain,!lit && v.lightning > 0,muted);
-        }
+            if (profile && !benchmark.warmup) profile->simulation(cameraStart,physicsStart,soundStart,SDL_GetTicksNS());
+            if (replay.active()) replay.frame(v,*player);
+        } else if (paused) audio->update(camera.view.eye,camera.view.forward,0,false,true);
         auto previousMode = editor ? editor->mode : Editor::Playing;
         bool overlay = interface(renderer,limit,camera,monitor,show,
-                                 player && (opts.panel || show) ? &*player : nullptr,editor);
+                                 player && !opts.benchmark && (opts.panel || show) ? &*player : nullptr,editor);
         if (editor) {
             if (editor->quit) return;
             if (previousMode != editor->mode && camera.looking) {
@@ -484,11 +579,41 @@ void run(SDL_Window* window, const Options& opts) {
             }
         }
         const char* capture = monitor.fps > 0 ? opts.capture : nullptr;
-        if (!renderer.draw(camera.view, overlay, capture)) {
-            dtMs = 0;
-            continue;
+        const View* display = &camera.view;
+        if (replay.active()) capture = replay.capture();
+#ifdef VIGILIA_DEVELOPMENT
+        if (live) {
+            display = &live->display(camera.view);
+            capture = live->capture();
         }
-        if (capture) {
+#endif
+        if (!renderer.draw(*display, overlay, capture)) {
+            if (!replay.active() && !single) {
+                dtMs = 0;
+                continue;
+            }
+            // Perder a superfície, recriá-la e apresentar são chamadas distintas.
+            // Não consumir outra entrada nem repetir a simulação durante a troca.
+            const auto deadline = SDL_GetTicks() + 5000;
+            while (!renderer.draw(*display,overlay,capture)) {
+                SDL_PumpEvents();
+                if (SDL_GetTicks() >= deadline || SDL_HasEvent(SDL_EVENT_QUIT) ||
+                    SDL_HasEvent(SDL_EVENT_WINDOW_CLOSE_REQUESTED))
+                    throw std::runtime_error("Apresentação interrompida durante passo fixo");
+                SDL_Delay(1);
+            }
+        }
+#ifdef VIGILIA_DEVELOPMENT
+        if (live) {
+            live->presented(renderer,camera.view,*player);
+            if (live->stop) return;
+        }
+#endif
+        if (replay.active()) {
+            replay.presented();
+            if (replay.done()) { replay.finish(); return; }
+        }
+        if (capture && opts.capture) {
             std::printf("Captura: %s | CPU envio %.2f ms | GPU %.2f ms\n", capture, m.cpuMs, m.gpuMs);
             return;
         }
@@ -496,7 +621,7 @@ void run(SDL_Window* window, const Options& opts) {
         dtMs = (now - previous) * 1e-6;
         previous = now;
         if (opts.benchmark) {
-            if (benchmark.sample(dtMs, m, camera.view.flashlight)) return;
+            if (benchmark.sample(dtMs, m, camera.view.flashlight, profile ? &*profile : nullptr, renderer)) return;
         } else if ((!editor && show) || opts.capture) monitor.sample(dtMs, renderer);
     }
 }

@@ -62,19 +62,20 @@ struct Occluder {
 };
 
 struct Visibility {
+    enum Status : uint8_t { Outside, Visible, Occluded };
     std::vector<Occluder> walls;
-    std::vector<uint8_t> visible;
+    std::vector<Status> status;
     uint32_t triangles = 0, hidden = 0;
 
     void select(const std::vector<Batch>& batches, const std::vector<Bounds>& bounds,
                 const glm::mat4& vp, glm::vec3 eye) {
         Frustum frustum(vp);
         walls.clear();
-        visible.resize(batches.size());
+        status.resize(batches.size());
         for (size_t i = 0; i < batches.size(); ++i) {
             const auto& b = bounds[i];
-            visible[i] = frustum.sees(b);
-            if (!visible[i] || !batches[i].occluder) continue;
+            status[i] = frustum.sees(b) ? Visible : Outside;
+            if (status[i] != Visible || !batches[i].occluder) continue;
             auto d = b.center-eye;
             int a = b.half.x < b.half.y ? 0 : 1;
             if (b.half.z < b.half[a]) a = 2;
@@ -86,15 +87,15 @@ struct Visibility {
         }
         triangles = hidden = 0;
         for (size_t i = 0; i < batches.size(); ++i) {
-            if (!visible[i]) continue;
+            if (status[i] != Visible) continue;
             for (const auto& wall : walls) {
                 if (wall.hides(bounds[i].center-eye,bounds[i].half)) {
-                    visible[i] = 0;
+                    status[i] = Occluded;
                     ++hidden;
                     break;
                 }
             }
-            if (visible[i]) triangles += (batches[i].end - (i ? batches[i-1].end : 0))/3;
+            if (status[i] == Visible) triangles += (batches[i].end - (i ? batches[i-1].end : 0))/3;
         }
     }
 };

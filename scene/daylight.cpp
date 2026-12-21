@@ -72,7 +72,7 @@ uint32_t pack(vec3 light) {
 // O alfa no plano do dia guarda o céu visível.
 using Light = glm::mat4x3;
 void volume(RTCScene scene, const uint32_t* indices, const Light* source, const Pane* windows,
-            uint32_t panes, glm::uvec3 grid, uint32_t* data, const float* limits) {
+            uint32_t panes, glm::uvec3 grid, uint32_t* data, const float* limits, const uint8_t* cellMask) {
     constexpr int rays = 256;
     std::array<vec3,rays> sphere;
     for (int j = 0; j < rays; ++j) {
@@ -82,6 +82,7 @@ void volume(RTCScene scene, const uint32_t* indices, const Light* source, const 
     uint32_t cells = grid.x*grid.y*grid.z;
     #pragma omp parallel for schedule(static)
     for (uint32_t i = 0; i < cells; ++i) {
+        if (cellMask && !cellMask[i]) continue;
         vec3 p = vec3(limits[0],0.f,limits[1]) + .125f + .25f*vec3(i%grid.x,i/grid.x%grid.y,i/(grid.x*grid.y));
         Light sum[6];
         for (auto& s : sum) s = Light(0.f);
@@ -114,7 +115,8 @@ void volume(RTCScene scene, const uint32_t* indices, const Light* source, const 
 extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* indices, uint32_t triangles,
                              const Pane* windows, uint32_t panes, const vec3* towardSun,
                              const Lamp* lamp, uint32_t lamps, const vec3* reflectance,
-                             const glm::uvec3* grid, uint32_t* field, const float* limits) {
+                             const glm::uvec3* grid, uint32_t* field, const float* limits,
+                             const uint8_t* vertexMask, const uint8_t* cellMask) {
     auto device = rtcNewDevice(nullptr);
     if (!device) return -1;
     auto scene = rtcNewScene(device);
@@ -229,6 +231,8 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* i
         const auto* source = pass == 1 ? direct.get() : outgoing.get();
         #pragma omp parallel for schedule(static)
         for (uint32_t i = 0; i < count; ++i) {
+            // A luz pode vir de outros cômodos. Só a última recepção é local.
+            if (pass == bounces && vertexMask && !vertexMask[i]) continue;
             Light incoming(0.f);
             const auto* row = links.get() + i*samples;
             for (size_t j = 0; j < samples; ++j) {
@@ -252,7 +256,7 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* i
         }
         if (pass != bounces) outgoing.swap(next);
     }
-    volume(scene,indices,outgoing.get(),windows,panes,*grid,field,limits);
+    volume(scene,indices,outgoing.get(),windows,panes,*grid,field,limits,cellMask);
     rtcReleaseScene(scene);
     rtcReleaseDevice(device);
     return 0;

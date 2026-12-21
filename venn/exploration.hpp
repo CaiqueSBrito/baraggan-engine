@@ -53,6 +53,10 @@ public:
     unsigned examined = 0;
 
 private:
+    friend class Replay;
+    friend class Profile;
+    friend class Live;
+
     const Room& room;
     std::vector<Body> moving;
     const Body& body(int i) const { return i < room.rug() ? moving[i] : room.bodies[i]; }
