@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import diagnostics
+import import_unity
 import live
 import profiling
 import render
@@ -84,7 +85,7 @@ def main():
     rebuild.add_argument('resource', choices=('lighting',))
     rebuild.add_argument('--room', required=True)
     rebuild.set_defaults(handler=compile_resources)
-    for module in (diagnostics, live, replay, render, profiling, verification):
+    for module in (diagnostics, live, replay, render, profiling, verification, import_unity):
         module.register(commands)
     args = parser.parse_args([arg for arg in sys.argv[1:] if arg != '--json'])
     args.json = '--json' in sys.argv[1:]
