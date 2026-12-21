@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Venn VERSION 0.9.2.7 LANGUAGES CXX)
+project(Venn VERSION 0.9.3 LANGUAGES CXX)
 option(VIGILIA_DEVELOPMENT "Habilitar o canal local de controle da engine" OFF)
 
 find_package(SDL3 3.4 CONFIG REQUIRED)
@@ -47,6 +47,10 @@ add_custom_command(OUTPUT casa.full.stamp casa.vig casa.edit.json
     COMMAND Python3::Interpreter "${scene}/bake.py" $<TARGET_FILE:daylight> "${CMAKE_CURRENT_BINARY_DIR}/casa.vig"
     COMMAND ${CMAKE_COMMAND} -E touch casa.full.stamp
     DEPENDS daylight ${inputs} VERBATIM)
+add_custom_command(OUTPUT casa.studio
+    COMMAND Python3::Interpreter "${scene}/stage.py" "${scene}/plan.json" "${CMAKE_CURRENT_BINARY_DIR}/casa.studio"
+    DEPENDS ${inputs} "${scene}/stage.py" "${scene}/studio.py" "${scene}/models.py" "${scene}/editing.py" "${scene}/library.py"
+            "${scene}/blueprint.py" venn/blueprint.inc VERBATIM)
 foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert screen.vert lighting.frag
                         glass.vert glass.frag dust.vert dust.frag meter.comp resolve.frag)
     set(source ${shader})
@@ -71,9 +75,10 @@ foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert sc
         DEPENDS venn/${source} venn/light.glsl scene/daylight.glsl ${extra} VERBATIM)
 endforeach()
 add_custom_target(shaders DEPENDS ${shaders})
-add_custom_target(residence DEPENDS casa.vig casa.edit.json)
+add_custom_target(residence DEPENDS casa.vig casa.edit.json casa.studio)
 add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/exploration.cpp venn/audio.cpp venn/renderer.cpp
-                              venn/camera.cpp venn/replay.cpp venn/profile.cpp casa.vig casa.edit.json ${shaders})
+                              venn/camera.cpp venn/replay.cpp venn/profile.cpp venn/studio.cpp
+                              venn/library_panel.cpp venn/graph_editor.cpp casa.studio casa.vig casa.edit.json ${shaders})
 if(VIGILIA_DEVELOPMENT)
     target_compile_definitions(vigilia-engine PRIVATE VIGILIA_DEVELOPMENT)
     target_sources(vigilia-engine PRIVATE venn/live.cpp)

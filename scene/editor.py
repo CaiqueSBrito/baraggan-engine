@@ -1,5 +1,6 @@
 """Sessão local do editor Vulkan. A cena e o histórico pertencem a Document, não à janela."""
 import argparse
+import json
 from pathlib import Path
 import socket
 import struct
@@ -7,9 +8,13 @@ import subprocess
 import sys
 
 import authoring
+import blueprint
 import district
 import editing
 import house
+import library
+import stage
+import studio
 
 
 BUILD = Path(__file__).resolve().parents[1] / 'build'
@@ -28,6 +33,7 @@ class Session:
     def __init__(self, path, neighborhood, active, index):
         self.path, self.neighborhood = path, neighborhood
         self.index = index
+        self.models = self.catalog = None
         self.reload()
         self.houses = list(self.objects)
         if not self.houses or active and active not in self.houses:
@@ -46,6 +52,7 @@ class Session:
             raise ValueError('A composição das casas mudou. Reabra o editor.')
         # Fixar o histórico que a janela exibe para não desfazer uma publicação concorrente.
         document.stacks
+        studio.validate(document, studio.contents(document.data))
         self.document, self.objects = document, objects
 
     def header(self):
@@ -69,13 +76,25 @@ class Session:
             data.extend(text(item['path']) + text(f"{level} / {room['name']}") + text(entity.components['resource']))
             data.extend(struct.pack('<7I5f', item['body'], item['bodies'], item['lamp'],
                                     item['batch'], item['count'], item['vertex'], item['vertices'], *item['pose']))
+        data.extend(stage.block(blueprint.catalog()))
         return data
+
+    def resources(self, doc, d, created=(), playable=True):
+        items = studio.entities(doc, d)
+        data, payload, model_key = stage.prepare(doc, d, self.houses[self.active], items, self.models)
+        data.update(studio=d, created=created, playable=playable)
+        if self.catalog != d['imports']:
+            data['catalog'] = library.catalog(doc.path, d, items)
+        header = stage.block(data)
+        self.models, self.catalog = model_key, d['imports']
+        return header + struct.pack('<I', len(payload)) + payload
 
     def snapshot(self):
         stacks = self.document.stacks
         data = bytearray(struct.pack('<3I', self.active, len(stacks['undo']), len(stacks['redo'])))
         for item in self.objects[self.houses[self.active]]:
             data.extend(struct.pack('<5f', *pose(item['components'])))
+        data.extend(self.resources(self.document, studio.contents(self.document.data)))
         return data
 
     def request(self, command, active, rows):
@@ -85,10 +104,13 @@ class Session:
         elif command in ('undo', 'redo'):
             report = self.document.publish(command)
             self.reload()
-            key = report['changes'][0]['id'].partition('/')[0]
-            if key in self.houses:
-                self.active = self.houses.index(key)
-        elif command in ('preview', 'apply'):
+            if report['changes']:
+                key = report['changes'][0]['id'].partition('/')[0]
+                if key in self.houses:
+                    self.active = self.houses.index(key)
+        elif command in ('preview', 'apply', 'arrange', 'restore'):
+            body = json.loads(rows.pop())
+            d = body['studio']
             changes = []
             current = self.objects[self.houses[self.active]]
             for row in rows:
@@ -101,9 +123,20 @@ class Session:
                         fields[i] = float(value)
                 changes.append(dict(id=item['id'], revision=item['revision'],
                                     after=dict(position=fields[:3], yaw=fields[3], scale=fields[4])))
-            proposal = self.document.preview(changes)
+            if command in ('arrange', 'restore'):
+                doc = self.document
+                if changes and body.get('action', {}).get('op') == 'prefab':
+                    doc = doc._candidate(doc._stage(changes)[1])
+                created = studio.arrange(doc, d, self.houses[active], body['action']) if command == 'arrange' else []
+                return self.resources(doc, d, created, playable=False)
+            authoring_changed = d != studio.contents(self.document.data)
+            if command == 'preview' and not changes and not authoring_changed:
+                return self.resources(self.document, d)
+            options = dict(studio=d, token=studio.revision(self.document)) if authoring_changed else {}
+            proposal = self.document.preview(changes, **options)
             if command == 'preview':
-                return b''
+                doc = self.document._candidate(self.document._stage(changes)[1]) if changes else self.document
+                return self.resources(doc, d)
             self.document.publish('apply', proposal)
             self.reload()
         else:
@@ -119,7 +152,7 @@ class Session:
                 rows = [stream.readline() for _ in range(int(count))]
                 try:
                     response = self.request(command, int(active), rows)
-                except (OSError, ValueError, OverflowError) as error:
+                except (OSError, ValueError, OverflowError, KeyError, IndexError) as error:
                     channel.sendall(text(str(error)))
                 else:
                     channel.sendall(text('') + response)

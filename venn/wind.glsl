@@ -1,4 +1,17 @@
+layout(push_constant) uniform Placement {
+    mat4 vp;
+    vec4 positionScale;
+    vec4 rotation;
+} placement;
+
 vec3 deform(vec3 p, float layer, float motion, inout vec3 normal) {
+    if (gl_InstanceIndex == 2) {
+        vec2 axis = placement.rotation.xy;
+        mat2 rotation = mat2(axis, -axis.y, axis.x);
+        normal.xz = rotation * normal.xz;
+        p.xz = rotation * p.xz;
+        return placement.positionScale.xyz + p * placement.positionScale.w;
+    }
     if (motion > 0.) {
         vec4 pose = frame.motion[int(round(motion * 255.)) - 1];
         mat2 rotation = mat2(pose.xy, -pose.y, pose.x);

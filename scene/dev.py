@@ -71,7 +71,7 @@ def compile_locked(args):
 
 def main():
     parser = argparse.ArgumentParser(prog='./engine/run', description='VIGÍLIA Engine · desenvolvimento',
-        epilog='Também: ./engine/run [opções do jogo] | editor | scene. Use --json em qualquer posição.')
+        epilog='Também: ./engine/run [opções do jogo] | editor | scene | blueprint. Use --json após o subcomando.')
     parser.add_argument('--json', action='store_true', help='Saída compacta para automação')
     commands = parser.add_subparsers(dest='command', required=True)
     build = commands.add_parser('build', help='Configurar e compilar o executável de desenvolvimento')

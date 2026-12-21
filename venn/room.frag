@@ -8,6 +8,8 @@ layout(binding = 3) uniform samplerCubeShadow lampMap;
 layout(binding = 4) uniform sampler2DShadow beamMap;
 layout(binding = 19) uniform sampler2DArray smallColor;
 layout(binding = 20) uniform sampler2DArray smallNormal;
+layout(binding = 21) uniform sampler2DArray modelColor;
+layout(binding = 22) uniform sampler2DArray modelNormal;
 layout(location = 0) in vec3 world;
 layout(location = 1) in vec3 n;
 layout(location = 2) in vec3 tex;
@@ -55,11 +57,14 @@ void main() {
 #endif
     vec3 V = normalize(eye - world);
     int layer = int(round(tex.z));
-    int page = frame.pages[layer/4][layer%4];
+    bool model = layer >= 64;
+    int page = model ? layer-64 : frame.pages[layer/4][layer%4];
     vec3 address = vec3(tex.xy, page < 0 ? -page-1 : page);
     vec2 dx = dFdx(tex.xy), dy = dFdy(tex.xy);
-    vec4 detail = page < 0 ? textureGrad(smallNormal,address,dx,dy) : textureGrad(normalMap,address,dx,dy);
-    vec4 albedo = page < 0 ? textureGrad(smallColor,address,dx,dy) : textureGrad(colorMap,address,dx,dy);
+    vec4 detail = model ? textureGrad(modelNormal,address,dx,dy) :
+                  page < 0 ? textureGrad(smallNormal,address,dx,dy) : textureGrad(normalMap,address,dx,dy);
+    vec4 albedo = model ? textureGrad(modelColor,address,dx,dy) :
+                  page < 0 ? textureGrad(smallColor,address,dx,dy) : textureGrad(colorMap,address,dx,dy);
 #ifndef PROBE
     refine(albedo,detail,tex.xy,grainLayer,distance(eye,world));
 #endif
@@ -100,6 +105,14 @@ void main() {
         float cloth = smoothstep(.12,.22,length(delta.xz)) * (1. - smoothstep(.375,.40,length(delta.xz)));
         light += tungsten * cloth * (1. - detail.a) * exp(-9. * delta.y * delta.y) * (.64 + 1.45 * albedo.rgb);
     }
+    for (int i = 0; i < frame.debug.y; ++i) {
+        vec3 delta = frame.lights[i].xyz - world;
+        float r2 = dot(delta,delta);
+        if (r2 < 16. && dot(N,delta) > 0.) {
+            float power = frame.lights[i].w * (1. - smoothstep(4.,16.,r2)) / (.08 + r2);
+            light += shade(N,V,normalize(delta),albedo.rgb,albedo.a,detail.a) * tungsten * power;
+        }
+    }
 #ifndef PROBE
     float beamLight = 0.;
     if (frame.beam.w > 0.) {
@@ -117,7 +130,8 @@ void main() {
     if (frame.debug.x == 6)
         light = albedo.rgb * (1. - detail.a) * (frame.effects.x * indirect) * contact;
     if (frame.debug.x == 10) {
-        float mip = page < 0 ? textureQueryLod(smallColor,tex.xy).x : textureQueryLod(colorMap,tex.xy).x;
+        float mip = model ? textureQueryLod(modelColor,tex.xy).x :
+                    page < 0 ? textureQueryLod(smallColor,tex.xy).x : textureQueryLod(colorMap,tex.xy).x;
         light = mipColor(mip,page < 0);
     }
 #endif

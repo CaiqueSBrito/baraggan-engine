@@ -15,7 +15,7 @@ layout(location = 2) flat out float side;
 void main() {
     if (geometryDebug != 0) {
         vec3 p = position;
-        if (geometryDebug == 1 && gl_InstanceIndex == 0) {
+        if (geometryDebug == 1 && gl_InstanceIndex != 1) {
             vec3 unused = vec3(0.);
             p = deform(p,material.x,night.a,unused);
         }

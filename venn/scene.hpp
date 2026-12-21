@@ -38,9 +38,10 @@ struct Uniforms {
     glm::vec4 sunScale, probeExtent, gridOrigin;
     std::array<glm::ivec4,16> pages;
     glm::ivec4 debug{};
+    std::array<glm::vec4,32> lights;
 };
 static_assert(std::endian::native == std::endian::little);
-static_assert(sizeof(Header) == 144 && sizeof(Uniforms) == 1344);
+static_assert(sizeof(Header) == 144 && sizeof(Uniforms) == 1856);
 enum class Pass { Shadows, Surfaces, Probe, Lighting, Dust, Glass, Meter, Resolve, Overdraw, DebugLines };
 struct DebugVertex { glm::vec3 position, color; };
 constexpr auto hdrFormat = Format::eB10G11R11UfloatPack32;
@@ -244,6 +245,9 @@ struct Scene {
     Buffer exposure;
     Image albedo, normals, shadow, lampShadow, probe, probeDepth, irradiance, valley;
     Image smallColor, smallNormal;
+    Studio studio;
+    std::unique_ptr<Buffer> models;
+    Image modelColor, modelNormal;
     std::array<vk::UniqueImageView, 6> lampFaces, probeFaces;
     glm::mat4 sunVP{}, lampProjection;
     glm::vec3 sunDirection{};
@@ -262,7 +266,7 @@ struct Scene {
         constexpr auto type = vk::DescriptorType::eCombinedImageSampler;
         constexpr auto uniform = vk::DescriptorType::eUniformBuffer;
         constexpr auto storage = vk::DescriptorType::eStorageBuffer;
-        vk::DescriptorSetLayoutBinding bindings[textureCount + 6];
+        vk::DescriptorSetLayoutBinding bindings[textureCount + 8];
         for (uint32_t i = 0; i < textureCount; ++i)
             bindings[i] = vk::DescriptorSetLayoutBinding{i, type, 1, pixelStages};
         bindings[textureCount] = {textureCount, uniform, 1, pixelStages | vk::ShaderStageFlagBits::eVertex};
@@ -271,9 +275,9 @@ struct Scene {
         for (uint32_t i = textureCount + 3; i < std::size(bindings); ++i)
             bindings[i] = {i, type, 1, vk::ShaderStageFlagBits::eFragment};
         sets = gpu.device->createDescriptorSetLayoutUnique({.bindingCount = uint32_t(std::size(bindings)), .pBindings = bindings});
-        vk::DescriptorPoolSize sizes[] = {{type, 2 * (textureCount + 4)}, {uniform, 2}, {storage, 2}};
+        vk::DescriptorPoolSize sizes[] = {{type, 2 * (textureCount + 6)}, {uniform, 2}, {storage, 2}};
         descriptors = gpu.device->createDescriptorPoolUnique({.maxSets = 2, .poolSizeCount = 3, .pPoolSizes = sizes});
-        vk::PushConstantRange constants{vk::ShaderStageFlagBits::eVertex, 0, sizeof(glm::mat4)};
+        vk::PushConstantRange constants{vk::ShaderStageFlagBits::eVertex, 0, sizeof(glm::mat4)+sizeof(Studio::Transform)};
         layout = gpu.device->createPipelineLayoutUnique({.setLayoutCount = 1, .pSetLayouts = &*sets,
             .pushConstantRangeCount = 1, .pPushConstantRanges = &constants});
     }
@@ -281,6 +285,40 @@ struct Scene {
     void bindGeometry(vk::CommandBuffer cmd) const {
         cmd.bindVertexBuffers(0, vk::Buffer(geometry.handle), vk::DeviceSize(0));
         cmd.bindIndexBuffer(geometry.handle, header.vertices * sizeof(Vertex), vk::IndexType::eUint32);
+    }
+
+    void uploadModels(const GPU& gpu) {
+        gpu.queue.waitIdle();
+        models.reset();
+        modelColor.reset();
+        modelNormal.reset();
+        auto payload = std::move(studio.payload);
+        if (studio.models.empty()) return;
+        auto size = payload.size()-studio.offset;
+        Buffer staging;
+        staging.create(gpu,size,vk::BufferUsageFlagBits::eTransferSrc,
+            VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+        std::memcpy(staging.mapped,payload.data()+studio.offset,size);
+        check(vmaFlushAllocation(staging.allocator,staging.memory,0,size));
+        models = std::make_unique<Buffer>();
+        models->create(gpu,studio.meshBytes,vk::BufferUsageFlagBits::eTransferDst |
+                       vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eIndexBuffer);
+        constexpr auto usage = Usage::eSampled | Usage::eTransferDst | Usage::eTransferSrc;
+        constexpr vk::Extent2D tile{256,256};
+        modelColor.create(gpu,tile,Format::eR8G8B8A8Srgb,usage,9,studio.materials,false,1,true);
+        modelNormal.create(gpu,tile,Format::eR8G8B8A8Unorm,usage,9,studio.materials,false,1,true);
+        auto cmd = gpu.allocate();
+        cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
+        cmd.copyBuffer(staging.handle,models->handle,vk::BufferCopy{0,0,studio.meshBytes});
+        uploadTexture(cmd,modelColor,staging.handle,studio.meshBytes,tile);
+        uploadTexture(cmd,modelNormal,staging.handle,studio.meshBytes+studio.materials*Studio::tileBytes,tile);
+        vk::MemoryBarrier2 ready{.srcStageMask = Stage::eTransfer, .srcAccessMask = Access::eTransferWrite,
+            .dstStageMask = Stage::eVertexInput, .dstAccessMask = Access::eIndexRead | Access::eVertexAttributeRead};
+        cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &ready});
+        cmd.end();
+        gpu.queue.submit(vk::SubmitInfo{.commandBufferCount = 1, .pCommandBuffers = &cmd});
+        gpu.queue.waitIdle();
+        gpu.device->freeCommandBuffers(*gpu.pool,cmd);
     }
 
     void place(const decltype(View::motion)& motion, const decltype(View::motion)& previous) {
@@ -323,6 +361,20 @@ struct Scene {
             end = batches[i].end;
         }
         if (end > start) cmd.drawIndexed(end-start, 1, start, 0, 0);
+        bool bound = false;
+        for (const auto& item : studio.instances) {
+            if (!frustum.sees(item.bounds)) continue;
+            if (!bound) {
+                cmd.bindVertexBuffers(0,vk::Buffer(models->handle),vk::DeviceSize(0));
+                cmd.bindIndexBuffer(models->handle,studio.vertexBytes,vk::IndexType::eUint32);
+                bound = true;
+            }
+            const auto& mesh = studio.models[item.model];
+            cmd.pushConstants(*layout,vk::ShaderStageFlagBits::eVertex,sizeof(glm::mat4),
+                              sizeof(item.transform),&item.transform);
+            cmd.drawIndexed(mesh.count,1,mesh.first,0,2);
+        }
+        if (bound) bindGeometry(cmd);
         return wind;
     }
 
@@ -507,6 +559,11 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit) {
         edit->lamp = header.lamp;
         edit->batches = batches;
         edit->fov = header.fov;
+        edit->studio = &studio;
+        studio.baseBodies = room.bodies.size();
+    } else {
+        studio.load(room,base / "casa.studio");
+        uploadModels(gpu);
     }
     check(vmaFlushAllocation(staging.allocator, staging.memory, 0, total));
     geometry.create(gpu, mesh, vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eVertexBuffer |

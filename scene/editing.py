@@ -216,8 +216,38 @@ class Document:
                       source=str(self.path), neighborhood=self.neighborhood)
         return report, data, inverse
 
-    def preview(self, edits):
-        return self._stage(edits)[0]
+    def _transaction(self, edits, studio, token, *, restore=False, require_revision=False):
+        if studio is None:
+            return self._stage(edits, restore=restore, require_revision=require_revision)
+        import studio as library
+        if token != library.revision(self):
+            raise Invalid('studio', 'revision', 'revisão mudou', 'Reabra a cena e gere outra prévia')
+        before = library.contents(self.data)
+        if edits:
+            report, data, inverse = self._stage(edits, restore=restore, require_revision=require_revision)
+        else:
+            if studio == before:
+                raise ValueError('Nenhuma alteração de autoria')
+            report = dict(changes=[], source=str(self.path), neighborhood=self.neighborhood, regenerate=['studio'])
+            data, inverse = self.data.copy(), []
+        if studio == library.contents({}):
+            data.pop('studio', None)
+        else:
+            data['studio'] = studio
+        candidate = self._candidate(data)
+        library.validate(candidate, studio)
+        report.update(data=studio, revision=token, affected=library.affected(before, studio))
+        return report, data, dict(changes=inverse, data=before, revision=library.revision(candidate))
+
+    def _candidate(self, data):
+        from copy import copy
+        candidate = copy(self)
+        candidate.data = data
+        candidate.buildings = self._build(data)
+        return candidate
+
+    def preview(self, edits, *, studio=None, token=None):
+        return self._transaction(edits, studio, token)[0]
 
     @cached_property
     def stacks(self):
@@ -240,15 +270,19 @@ class Document:
                 if (not isinstance(proposal, dict) or proposal.get('source') != str(self.path) or
                         proposal.get('neighborhood') != self.neighborhood or not isinstance(proposal.get('changes'), list)):
                     raise Invalid('scene', 'proposal', 'proposta de outra fonte ou inválida', 'Gere preview --json para esta cena')
-                edits = proposal['changes']
+                entry = proposal
                 new['redo'].clear()
             else:
                 if not new[command]:
                     raise Invalid('scene', command, 'histórico vazio', 'Consulte a cena atual')
-                edits = new[command].pop()
+                entry = new[command].pop()
                 if self.stacks[command] != old[command]:
                     raise Invalid('scene', 'revision', 'histórico mudou', 'Reabra a cena antes de alterar o histórico')
-            report, data, inverse = current._stage(edits, restore=command != 'apply', require_revision=True)
+            # As entradas anteriores à biblioteca são listas de transformações.
+            if isinstance(entry, list):
+                entry = dict(changes=entry)
+            report, data, inverse = current._transaction(entry['changes'], entry.get('data'), entry.get('revision'),
+                                                        restore=command != 'apply', require_revision=True)
             new['redo' if command == 'undo' else 'undo'].append(inverse)
             text = _encode(self.path, data)
             journal = dict(before=digest(current.data), old=old, new=new)

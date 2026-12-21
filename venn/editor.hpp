@@ -2,6 +2,10 @@
 
 #include "exploration.hpp"
 #include "visibility.hpp"
+#include "studio.hpp"
+#include "graph_editor.hpp"
+#include "library_panel.hpp"
+#include <nlohmann/json.hpp>
 #include "../scene/vertex.hpp"
 #include <array>
 #include <cstdio>
@@ -20,6 +24,7 @@ struct EditMesh {
     std::vector<Range> uploads;
     std::span<Batch> batches;
     Room* room{};
+    Studio* studio{};
     glm::vec3 lamp{};
     float fov{};
 };
@@ -35,8 +40,13 @@ public:
 
 private:
     using Pose = std::array<float,5>; // XYZ, graus Y, escala uniforme
+    using Json = nlohmann::json;
+    enum Panel { SceneList, Library, Blueprints } panel = SceneList;
     struct Object {
-        std::string path, room, resource;
+        std::string path, room, resource, id;
+        int instance = -1;
+        bool isSwitch = false;
+        Bounds switchBox{};
         const char* name() const { return path.c_str()+path.rfind('/')+1; }
         uint32_t body, bodies;
         bool lamp;
@@ -50,7 +60,11 @@ private:
         uint32_t offset, count;
         float low, high;
     };
-    struct Change { int index; Pose before, after; };
+    struct Change {
+        int index;
+        Pose before{}, after{};
+        Json alternate;
+    };
     struct CloseFile {
         void operator()(FILE* file) const noexcept { std::fclose(file); }
     };
@@ -61,6 +75,12 @@ private:
     std::vector<Field> fields;
     std::vector<Object> objects;
     std::vector<int> owners;
+    size_t bakedCount{};
+    std::vector<std::string> selection;
+    LibraryPanel library;
+    GraphEditor graph;
+    Json catalog, types, entities, draft, saved, checkpoint;
+    bool studioDirty = false;
     std::vector<Change> edits;
     size_t cursor = 0;
     uint32_t house{}, undos{}, redos{};
@@ -76,13 +96,16 @@ private:
     uint32_t integer();
     std::string text();
     void snapshot();
-    bool request(const char* command, uint32_t active);
+    void resources(bool reset);
+    void recordStudio();
+    void arrange(Json action, glm::vec3 position);
+    bool request(const char* command, uint32_t active, const Json& action = {});
     bool dirty() const;
     void transform(Object& object, const Pose& pose);
     void finishEdit();
     Bounds extent(const Object& object) const;
     void history(bool redo);
-    void select(int index);
+    void select(int index, bool extend = false);
     void viewport(View& view);
     void focus(View& view) const;
     void inspector(View& view);

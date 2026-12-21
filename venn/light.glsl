@@ -22,6 +22,7 @@ layout(std140, binding = 15) uniform Frame {
     vec4 gridOrigin;
     ivec4 pages[16];  // >= 0: camada residente; < 0: -(miniatura + 1).
     ivec4 debug;      // X: modo diagnóstico; zero preserva a composição normal.
+    vec4 lights[32];  // debug.y fontes ativas, XYZ em metros e potência em W.
 } frame;
 
 #include "../scene/daylight.glsl"

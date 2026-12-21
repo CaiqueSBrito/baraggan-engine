@@ -145,7 +145,8 @@ struct Image {
         handle = nullptr;
     }
     void create(const GPU& gpu, vk::Extent2D size, Format format, vk::ImageUsageFlags usage,
-                uint32_t levels = 1, uint32_t layers = 1, bool cube = false, uint32_t depth = 1) {
+                uint32_t levels = 1, uint32_t layers = 1, bool cube = false, uint32_t depth = 1,
+                bool arrayView = false) {
         reset();
         allocator = gpu.allocator.get();
         vk::ImageCreateInfo info{.flags = cube ? vk::ImageCreateFlagBits::eCubeCompatible : vk::ImageCreateFlags{},
@@ -157,7 +158,7 @@ struct Image {
         range = vk::ImageSubresourceRange{format == depthFormat ? Aspect::eDepth : Aspect::eColor, 0, levels, 0, layers};
         view = gpu.device->createImageViewUnique({.image = handle,
             .viewType = depth > 1 ? vk::ImageViewType::e3D : cube ? vk::ImageViewType::eCube :
-                        layers > 1 ? vk::ImageViewType::e2DArray : vk::ImageViewType::e2D,
+                        layers > 1 || arrayView ? vk::ImageViewType::e2DArray : vk::ImageViewType::e2D,
             .format = format, .subresourceRange = range});
     }
 };

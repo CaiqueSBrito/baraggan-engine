@@ -98,6 +98,9 @@ struct Frame {
         vk::DescriptorImageInfo valley{*scene.surfaceSampler, *scene.valley.view, sampled};
         vk::DescriptorImageInfo smallColor{*scene.surfaceSampler, *scene.smallColor.view, sampled};
         vk::DescriptorImageInfo smallNormal{*scene.surfaceSampler, *scene.smallNormal.view, sampled};
+        vk::DescriptorImageInfo models[] = {
+            {*scene.surfaceSampler,scene.models ? *scene.modelColor.view : *scene.smallColor.view,sampled},
+            {*scene.surfaceSampler,scene.models ? *scene.modelNormal.view : *scene.smallNormal.view,sampled}};
         vk::WriteDescriptorSet writes[] = {
             {.dstSet = set, .descriptorCount = textureCount,
              .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = images},
@@ -112,7 +115,9 @@ struct Frame {
             {.dstSet = set, .dstBinding = textureCount+4, .descriptorCount = 1,
              .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &smallColor},
             {.dstSet = set, .dstBinding = textureCount+5, .descriptorCount = 1,
-             .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &smallNormal}};
+             .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &smallNormal},
+            {.dstSet = set, .dstBinding = textureCount+6, .descriptorCount = 2,
+             .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = models}};
         gpu.device->updateDescriptorSets(writes, {});
     }
 };
@@ -291,7 +296,7 @@ Uniforms Renderer::State::camera(const View& view, float dt) const {
     }
     auto vp = projection * glm::lookAt(view.eye, view.eye + view.forward, up);
     bool reuse = historyReady && temporal && previous.temporal && previous.debug == 0 && view.lamp == previous.lamp &&
-        view.flashlight == previous.flashlight && view.shadows == previous.shadows &&
+        view.circuits == previous.circuits && view.flashlight == previous.flashlight && view.shadows == previous.shadows &&
         view.bulbOffset == previous.bulbOffset && view.indirect == previous.indirect && view.ao == previous.ao &&
         view.reflections == previous.reflections && view.atmosphere == previous.atmosphere &&
         view.zoom == previous.zoom && view.motion == previous.motion &&
@@ -331,6 +336,11 @@ Uniforms Renderer::State::camera(const View& view, float dt) const {
         {view.rain, view.wetness, float(view.time != previous.time), std::abs(view.lightning - previous.lightning)},
         view.motion, scene.sunScale, {half,0.f}, {scene.header.origin.x,0,scene.header.origin.y,0}};
     data.debug.x = view.debug;
+    // As fontes da planta não vinculadas conservam a iluminação original.
+    // Uma luminária nova, sem interruptor, começa acesa.
+    uint32_t enabled = view.circuits | ~(room.fixedLights | room.controlled);
+    for (int i = 0; i < int(room.lights.size()); ++i)
+        if (i != room.mainLight && (enabled & (1u << i))) data.lights[data.debug.y++] = room.lights[i];
     return data;
 }
 
@@ -470,6 +480,10 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
                    Stage::eNone, {}, Stage::eFragmentShader, Access::eShaderSampledRead);
     }
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *scene.layout, 0, frame.set, {});
+    // Até os lotes da casa usam o shader de instâncias. Inicializar o bloco
+    // também nos quadros que reaproveitam todas as sombras e reflexões.
+    static constexpr std::array<float,24> placement{};
+    cmd.pushConstants(*scene.layout,vk::ShaderStageFlagBits::eVertex,0,sizeof(placement),placement.data());
     // A direção da fonte acompanha o período a cada quadro. Para o movimento
     // pequeno do linho, limitar o custo dos mapas, em especial das seis faces.
     auto stale = [&](double time, double hz) { return view.time < time || view.time - time >= 1. / hz; };
@@ -516,7 +530,7 @@ void Renderer::State::encode(Frame& frame, const Target& target, const View& vie
     bool changedRoom = glm::vec3(data.probeExtent) != glm::vec3(0) ?
         glm::vec3(data.probeCenter) != scene.probeCenter : glm::distance(view.eye,scene.probeCenter) > 1.f;
     if (probeTime < 0 || (view.reflections && (changedRoom || !previous.reflections || view.lamp != previous.lamp ||
-        view.shadows != previous.shadows || view.indirect != previous.indirect || view.ao != previous.ao ||
+        view.circuits != previous.circuits || view.shadows != previous.shadows || view.indirect != previous.indirect || view.ao != previous.ao ||
         (view.lamp && view.bulbOffset != previous.bulbOffset) || stale(probeTime,moving ? 16 : 8) ||
         (flash && (view.lightning == 0 || stale(probeTime,30)))))) {
         probeTime = view.time;
@@ -863,6 +877,19 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
         metrics.gpuMs = span(0,count-1);
     }
     auto beforeAcquire = SDL_GetTicksNS();
+    auto& scene = *s.active;
+    if (s.edit && scene.studio.changed) {
+        if (!scene.studio.payload.empty()) {
+            scene.uploadModels(gpu);
+            for (size_t i = 0; i < s.frames.size(); ++i)
+                s.frames[i].describe(gpu,scene,s.frames[1-i].history);
+        }
+        scene.studio.changed = false;
+        scene.sunDirection = {};
+        scene.lampTime = s.probeTime = -1;
+        for (auto& f : s.frames) f.beamTime = -1;
+        s.historyReady = false;
+    }
     metrics.fenceMs = (beforeAcquire-beforeWait)*1e-6;
     uint32_t index;
     auto acquired = vkAcquireNextImageKHR(*gpu.device, *s.chain, UINT64_MAX, *frame.acquired, nullptr, &index);

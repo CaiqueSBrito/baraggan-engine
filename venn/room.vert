@@ -11,9 +11,6 @@ layout(location = 5) in vec4 dusk;
 layout(location = 6) in vec4 night;
 layout(location = 7) in vec4 bulb;
 layout(binding = 17) uniform sampler3D irradiance;
-#ifdef PROBE
-layout(push_constant) uniform Probe { mat4 vp; } probe;
-#endif
 layout(location = 0) out vec3 world;
 layout(location = 1) out vec3 n;
 layout(location = 2) out vec3 tex;
@@ -41,11 +38,11 @@ void main() {
     vec3 bent = normal;
     world = deform(position,material.x,night.a,bent);
     n = bent;
-    tex = vec3(uv, material.x);
+    tex = vec3(uv, material.x + (gl_InstanceIndex == 2 ? 64. : 0.));
     diffuse = vec3(material.yz,dusk.a);
     grainLayer = round(day.w * 255.);
     vec3 sunBounce, lampBounce;
-    if (night.a > 0.) {
+    if (night.a > 0. || gl_InstanceIndex == 2) {
         vec3 size = vec3(textureSize(irradiance,0)) / vec3(1,1,24);
         vec3 cell = (world - frame.gridOrigin.xyz) * 4.;
         vec3 p = clamp(cell,vec3(.5),size-.5) / size;
@@ -67,7 +64,7 @@ void main() {
              + frame.lamp.w * lampBounce;
     shadow = sunCoord(world + .004 * bent);
 #ifdef PROBE
-    gl_Position = probe.vp * vec4(world, 1);
+    gl_Position = placement.vp * vec4(world, 1);
 #else
     gl_Position = frame.viewProjection * vec4(world, 1);
 #endif

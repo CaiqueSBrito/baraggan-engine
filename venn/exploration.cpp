@@ -1,4 +1,5 @@
 #include "exploration.hpp"
+#include "blueprint.hpp"
 #include "audio.hpp"
 #include "renderer.hpp"
 #include <algorithm>
@@ -170,6 +171,16 @@ void Exploration::aim(const View& view) {
             target = i;
         }
     }
+    trigger = -1;
+    for (int i = 0; i < int(room.triggers.size()); ++i) {
+        const auto& t = room.triggers[i];
+        const float distance = hit(t.body < 0 ? t.volume : body(t.body),view);
+        if (distance < reach && distance <= nearest + .001f) {
+            trigger = i;
+            nearest = distance;
+        }
+    }
+    if (trigger >= 0) return;
     if (target != room.table() && target != room.radiogram()) return;
     constexpr float sizes[] = {.15f,.095f,.17f};
     for (int i = 0; i < int(room.clues.size()); ++i) {
@@ -187,7 +198,8 @@ void Exploration::aim(const View& view) {
 void Exploration::interact() {
     if (inspecting()) inspection = -1;
     else if (!focused() && held < 0) {
-        if (evidence >= 0) {
+        if (trigger >= 0) room.circuit->fire(trigger,states);
+        else if (evidence >= 0) {
             inspection = evidence;
             examined |= 1u << evidence;
         } else if (target >= 0 && target < room.doors) {
@@ -199,6 +211,13 @@ void Exploration::interact() {
 }
 
 void Exploration::advance(View& view, Movement input, float dt, Audio& audio) {
+    if (room.controlled) {
+        view.circuits = 0;
+        for (size_t i = 0; i < room.lights.size(); ++i)
+            view.circuits |= uint32_t(states[i]) << i;
+        if (room.mainLight >= 0 && (room.controlled & (1u << room.mainLight)))
+            view.lamp = states[room.mainLight];
+    }
     for (int i = 0; i < room.doors; ++i) swing(view,i,dt);
     vec2 forward = normalize(xz(view.forward)), right = across(forward);
     const vec2 before = position;
@@ -245,6 +264,7 @@ const char* Exploration::action() const {
     if (inspecting()) return "[E] Voltar";
     if (focused()) return nullptr;
     if (held >= 0) return "[WASD] Arrastar   Solte G para largar";
+    if (trigger >= 0) return "[E] Acionar";
     if (target >= 0 && target < room.doors) {
         const auto& door = doors[target];
         if (door.blocked) return "Passagem obstruída   [E] Inverter";

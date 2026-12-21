@@ -3,11 +3,14 @@
 #include <glm/glm.hpp>
 #include <array>
 #include <cstdint>
+#include <memory>
+#include <string>
 #include <vector>
 
 namespace venn {
 class Audio;
 struct View;
+struct Circuit;
 
 // VIG8: eixo local X e sua perpendicular no plano do piso, em metros.
 struct Body {
@@ -34,6 +37,13 @@ struct Room {
     // X inicial/final e Z do primeiro/último espelho da escada.
     glm::vec4 stairs;
     std::vector<Body> bodies;
+    struct Trigger { Body volume; int body; };
+    std::vector<Trigger> triggers;
+    std::shared_ptr<const Circuit> circuit;
+    std::vector<glm::vec4> lights;
+    std::vector<std::string> lightIds;
+    uint32_t controlled = 0, fixedLights = 0;
+    int mainLight = -1;
 };
 
 struct Movement {
@@ -72,5 +82,7 @@ private:
     struct Door { float angle = 0; bool open = false, blocked = false; };
     std::vector<Door> doors;
     int target = -1, evidence = -1, held = -1, inspection = -1;
+    int trigger = -1;
+    std::array<uint8_t,32> states{};
 };
 } // namespace venn

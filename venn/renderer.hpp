@@ -25,6 +25,7 @@ struct View {
     bool autoExposure = true;
     float zoom = 1;
     int debug = 0;
+    uint32_t circuits = 0;
     const char* overlay = nullptr; // Caminho emprestado, válido durante o uso da vista.
     // Cosseno, seno, translação XZ por objeto, na ordem do bake.
     std::array<glm::vec4,32> motion{};

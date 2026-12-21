@@ -1,0 +1,119 @@
+#include "studio.hpp"
+#include "blueprint.hpp"
+#include "../scene/vertex.hpp"
+#include <cstring>
+#include <fstream>
+
+namespace venn {
+namespace {
+using Json = nlohmann::json;
+using glm::vec3;
+vec3 xyz(const Json& v) { return {v.at(0).get<float>(),v.at(1).get<float>(),v.at(2).get<float>()}; }
+Body volume(vec3 p, vec3 half, glm::vec2 axis = {1,0}) {
+    return {{p.x,p.z},{half.x,half.z},axis,p.y-half.y,p.y+half.y};
+}
+}
+
+Body Studio::Instance::place(vec3 p, float yaw, float scale, const Model& mesh) {
+    float a = glm::radians(yaw), c = std::cos(a), s = std::sin(a);
+    transform = {{p,scale},{c,-s,0,0}};
+    auto local = (mesh.low+mesh.high)*(.5f*scale), half = (mesh.high-mesh.low)*(.5f*scale);
+    auto center = p+vec3(c*local.x+s*local.z,local.y,c*local.z-s*local.x);
+    bounds = {center,glm::abs(vec3(c,1,c))*half+glm::abs(vec3(s*half.z,0,s*half.x))};
+    return volume(center,half,{c,-s});
+}
+
+void Studio::load(Room& room, const std::filesystem::path& path) {
+    std::ifstream file(path,std::ios::binary | std::ios::ate);
+    auto bytes = file.tellg();
+    file.seekg(0);
+    auto block = [&](auto& dest) {
+        uint32_t size;
+        if (!file.read(reinterpret_cast<char*>(&size),4) || file.tellg()+std::streamoff(size) > bytes)
+            throw std::runtime_error("Pacote casa.studio inválido. Execute ./engine/run build");
+        dest.resize(size);
+        if (!file.read(reinterpret_cast<char*>(dest.data()),size)) throw std::runtime_error("Falha lendo casa.studio");
+    };
+    std::string metadata;
+    block(metadata);
+    block(payload);
+    baseBodies = room.bodies.size();
+    update(room,Json::parse(metadata));
+}
+
+void Studio::update(Room& room, const Json& data) {
+    static_assert(sizeof(Model) == 32 && sizeof(Transform) == 32);
+    if (!payload.empty()) {
+        uint32_t header[4];
+        if (payload.size() < sizeof(header)) throw std::runtime_error("Pacote de modelos truncado");
+        std::memcpy(header,payload.data(),sizeof(header));
+        auto [count,vertices,indices,layers] = header;
+        offset = sizeof(header)+count*sizeof(Model);
+        vertexBytes = vertices*sizeof(Vertex);
+        meshBytes = vertexBytes+indices*sizeof(uint32_t);
+        materials = layers;
+        if (layers > 128 || payload.size() != offset+meshBytes+2*layers*tileBytes ||
+            (count && (!vertices || !indices || !layers))) throw std::runtime_error("Pacote de modelos incompatível");
+        models.resize(count);
+        if (count) std::memcpy(models.data(),payload.data()+sizeof(header),count*sizeof(Model));
+        for (auto& m : models)
+            if (m.first > indices || m.count > indices-m.first) throw std::runtime_error("Índices de modelo inválidos");
+    }
+    changed = true;
+    instances.clear();
+    room.bodies.resize(baseBodies);
+    room.triggers.clear();
+    room.lights.clear();
+    room.lightIds.clear();
+    room.mainLight = -1;
+    room.controlled = room.fixedLights = 0;
+    room.circuit.reset();
+    const auto& d = data.at("studio");
+    const auto& bindings = d.at("bindings");
+    bool playable = data.value("playable",true);
+    std::vector<std::string> triggers;
+    for (const auto& [id,item] : data.at("entities").items()) {
+        vec3 p = xyz(item.at("position"));
+        if (item.at("kind") == "light") {
+            if (room.lights.size() >= 32) throw std::runtime_error("Limite de luzes excedido");
+            if (id.ends_with("/light/abajur")) room.mainLight = int(room.lights.size());
+            if (id.find("/instance/") == std::string::npos) room.fixedLights |= 1u << room.lights.size();
+            room.lightIds.push_back(id);
+            room.lights.emplace_back(p,item.at("power").get<float>());
+            continue;
+        }
+        bool bound = playable && bindings.contains(id);
+        Body box{};
+        int body = -1;
+        if (d.at("instances").contains(id)) {
+            auto model = data.at("names").at(item.at("resource").get_ref<const std::string&>()).get<uint32_t>();
+            auto& instance = instances.emplace_back(id,model);
+            box = instance.place(p,item.at("yaw"),item.at("scale"),models.at(model));
+            if (item.at("solid")) room.bodies.push_back(box);
+        } else if (bound) {
+            if (item.at("kind") == "switch") {
+                box = volume(p,glm::max(xyz(item.at("half")),vec3(.065f)));
+            } else {
+                vec3 center = xyz(item.at("center")), half = xyz(item.at("half"));
+                Instance local{};
+                box = local.place(p,item.at("yaw"),item.at("scale"),{0,0,center-half,center+half});
+                if (item.at("role") == "table") body = room.table();
+                if (item.at("role") == "chair") body = room.chair();
+            }
+        }
+        if (bound) {
+            triggers.push_back(id);
+            room.triggers.push_back({box,body});
+        }
+    }
+    if (triggers.empty()) return;
+    for (const auto& id : triggers) for (const auto& target : bindings.at(id).at("refs")) {
+        auto found = std::ranges::find(room.lightIds,target.get_ref<const std::string&>());
+        if (found == room.lightIds.end()) throw std::runtime_error("Luz de blueprint ausente");
+        room.controlled |= 1u << (found-room.lightIds.begin());
+    }
+    auto circuit = std::make_shared<Circuit>();
+    circuit->compile(d,triggers,room.lightIds);
+    room.circuit = std::move(circuit);
+}
+}
