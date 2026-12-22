@@ -761,7 +761,7 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
         }
     }
     cmd.endRendering();
-    if (view.debug == 0 && !countOverdraw && !scene.studio.instances.empty()) {
+    if (view.debug == 0 && !countOverdraw && (!scene.studio.instances.empty() || scene.glassVisible())) {
         // O lit precisa estar visível para o blend sobre o HDR já formado.
         vk::MemoryBarrier2 litReady{.srcStageMask = render, .srcAccessMask = write,
             .dstStageMask = render, .dstAccessMask = write | Access::eColorAttachmentRead};

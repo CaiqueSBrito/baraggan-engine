@@ -471,6 +471,14 @@ class Glb:
         for root in scene.get('nodes', ()):
             yield from visit(root, instance)
 
+    def node_primitives(self, name):
+        """Primitivas das malhas dos nós chamados `name`."""
+        found = [primitive for node in self.data['nodes'] if node.get('name') == name and 'mesh' in node
+                 for primitive in self.data['meshes'][node['mesh']]['primitives']]
+        if not found:
+            raise ValueError(f'{self.filename}: nenhum nó com malha chamado {name}')
+        return found
+
     def mesh(self, primitive, world, uv_set):
         attributes = primitive['attributes']
         positions = self.accessor(attributes['POSITION'])
@@ -629,14 +637,43 @@ def plaster_surface():
     return variation, roughness, height
 
 
+def tile_surface(material):
+    """Ladrilho esmaltado com rejunte; `accents` desenha uma trama de losangos."""
+    count = material['tiles']
+    rng = np.random.default_rng(313 + count)
+    t = (np.arange(LAYER_SIZE, dtype=np.float32) + .5) / LAYER_SIZE * count
+    cell = np.floor(t).astype(np.intp)
+    inner = t - cell - .5
+    row, column = cell[:, None], cell[None, :]
+    edge = (.5 - np.maximum(np.abs(inner)[:, None], np.abs(inner)[None, :])) / count
+    face = smoothstep(.0006, .0024, edge)
+    glaze = periodic_field(rng, 9, 11)
+    grime = smoothstep(.3, 1.8, periodic_field(rng, 4, 5) + .3 * glaze)
+    colors = [srgb_to_linear(np.asarray(c, dtype=np.float32) / 255)
+              for c in (material['color'], material['grout'], *material.get('accents', ()))]
+    enamel = np.broadcast_to(colors[0], (count, count, 3)).copy()
+    i, j = np.indices((count, count))
+    for lattice, color in zip((i + j, i - j), (colors[2:] * 2)[:2]):
+        enamel[lattice % material.get('lattice', 5) == 0] = color
+    enamel *= 1 + rng.uniform(-.10, .10, (count, count, 1)).astype(np.float32)
+    shade = 1 + .035 * glaze - .16 * grime
+    color = shade[..., None] * (colors[1] + face[..., None] * (enamel[row, column] - colors[1]))
+    roughness = .55 * (1 - face) + face * (.022 * glaze + .17 * grime)
+    # Cada peça assenta com uma inclinação própria e quebra o reflexo contínuo.
+    tilt = rng.uniform(-.011, .011, (2, count, count)).astype(np.float32)[:, row, column] / count
+    height = face * (.0011 + tilt[0] * inner[None, :] + tilt[1] * inner[:, None]) + .00005 * glaze
+    return color, roughness, height
+
+
 def procedural_layer(material):
     layer = empty_layer()
     color = srgb_to_linear(np.asarray(material['color'], dtype=np.float32) / 255)
     pattern = material.get('pattern')
     variation = 1.0
     roughness = material['roughness']
-    if pattern in ('parquet', 'wood', 'plaster'):
+    if pattern in ('parquet', 'wood', 'plaster', 'tile'):
         variation, rough_delta, height = (plaster_surface() if pattern == 'plaster'
+                                          else tile_surface(material) if pattern == 'tile'
                                           else wood_surface(pattern == 'parquet'))
         roughness += rough_delta
         slopes = height_slopes(height, 1 / LAYER_SIZE)
@@ -648,10 +685,16 @@ def procedural_layer(material):
         raise ValueError(f'padrão procedural desconhecido: {pattern}')
     if pattern == 'engraving':
         layer.base[..., :3] = engraving(LAYER_SIZE)
+    elif pattern == 'tile':
+        layer.base[..., :3] = unorm8(linear_to_srgb(variation))
     else:
         layer.base[..., :3] = unorm8(linear_to_srgb(np.asarray(variation)[..., None] * color))
     layer.base[..., 3] = unorm8(roughness)
     layer.normal[..., 3] = unorm8(material['metalness'])
+    if 'alpha' in material:
+        layer.aux = np.zeros_like(layer.base)
+        layer.aux[..., 3] = unorm8(material['alpha'])
+        layer.blend = True
     return layer
 
 
@@ -665,6 +708,13 @@ def box_grid(nu, nv):
     for values in grid:
         values.flags.writeable = False
     return grid
+
+
+def grain_family(material):
+    """Microdetalhe do shader: 3 madeira, 4 cal, 5 tecido, 6 cal com tinta descascada."""
+    if material.get('peeling'):
+        return 6
+    return {'wood': 3, 'parquet': 3, 'plaster': 4, 'linen': 5}.get(material.get('pattern'), 0)
 
 
 def box_mesh(spec, layer, pattern):
@@ -1135,8 +1185,8 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
             spec = materials[material]
             code = [source(procedural_layer, empty_layer, unorm8, srgb_to_linear, linear_to_srgb)]
             pattern = spec.get('pattern')
-            if pattern in ('wood', 'parquet', 'plaster'):
-                generator = plaster_surface if pattern == 'plaster' else wood_surface
+            if pattern in ('wood', 'parquet', 'plaster', 'tile'):
+                generator = {'plaster': plaster_surface, 'tile': tile_surface}.get(pattern, wood_surface)
                 code.append(source(generator, periodic_field, smoothstep, height_slopes, unit_vectors))
             elif pattern == 'engraving':
                 code.append(source(inspect.getmodule(engraving)))
@@ -1273,6 +1323,9 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
         instance = transform(spec['position'], np.array((0, math.sin(half_yaw), 0, math.cos(half_yaw))),
                              spec.get('scale', 1.0))
         parts = []
+        # Peças do modelo que trocam o próprio material por um da cena (vidro, por exemplo).
+        replaced = {id(primitive): key for node, key in scene.get('model_materials', {}).get(name, {}).items()
+                    for primitive in glb.node_primitives(node)}
         for i, (primitive, world) in enumerate(glb.primitives(instance)):
             material = primitive.get('material')
             definition = {} if material is None else glb.data['materials'][material]
@@ -1293,7 +1346,8 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
                 return cached_layer(cache, 'materials', (name, material), dependencies,
                                     lambda: glb.material(material), label=label)
 
-            index = layer_index(('glb', name, material), label, imported_layer)
+            index = (procedural_index(replaced[id(primitive)]) if id(primitive) in replaced
+                     else layer_index(('glb', name, material), label, imported_layer))
             layer = layers[index]
             mesh_key = digest(glb.mesh_key(primitive, world, layer.uv_set),
                               source(Glb.mesh, Glb.accessor, Glb.read_elements, make_mesh,
@@ -1438,13 +1492,11 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
         motion[start:end] = slot
         start = end
     del moving
-    # Famílias de microdetalhe: 3 madeira, 4 cal, 5 tecido. Os atlas mistos
-    # recebem tecido apenas nas células reservadas à tapeçaria.
+    # Os atlas mistos recebem tecido apenas nas células reservadas à tapeçaria.
     family = np.zeros(len(layers), dtype=np.uint8)
     for key, index in layer_by_key.items():
         if isinstance(key, str):
-            pattern = materials[key].get('pattern') if key != 'linen' else 'linen'
-            family[index] = {'wood': 3, 'parquet': 3, 'plaster': 4, 'linen': 5}.get(pattern, 0)
+            family[index] = grain_family(materials[key] if key != 'linen' else {'pattern': 'linen'})
         elif Path(key[1]).stem not in ('pendant', 'kilim', 'lamp'):
             family[index] = 3
     vertices = solid.vertices

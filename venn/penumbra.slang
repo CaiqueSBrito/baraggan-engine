@@ -80,7 +80,8 @@ float flashlight(float3 p, float2 pixel, out float clear) {
     float3 c = clip.xyz / clip.w;
     float r = dot(c.xy,c.xy);
     if (r >= 1.) return 0.;
-    float cone = (1. - smoothstep(.19,1.,r)) * (.56 + .44 * exp(-7. * r));
+    // Centro forte e queda contínua, sem disco de borda uniforme.
+    float cone = (1. - smoothstep(.05,1.,r)) * (.22 + .78 * exp(-4.5 * r));
     if (frame.sun.w == 0.) {
         clear = 1.;
         return cone;

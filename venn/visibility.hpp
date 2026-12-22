@@ -10,9 +10,10 @@ namespace venn {
 struct Batch {
     glm::vec3 center, half;
     // Removed é transitório; Detail só afeta a representação de fachadas distantes.
-    enum : uint32_t { Occludes = 1, Removed = 2, Detail = 4 };
+    enum : uint32_t { Occludes = 1, Removed = 2, Detail = 4, Glass = 8 };
     uint32_t end, motion, layer, flags;
     bool removed() const { return flags & Removed; }
+    bool glass() const { return flags & Glass; }
 };
 static_assert(sizeof(Batch) == 40);
 

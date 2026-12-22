@@ -2,7 +2,7 @@
 #ifdef __cplusplus
 using float3 = glm::vec3;
 #endif
-static const float3 tungsten = float3(1.f, .455f, .155f);
+static const float3 tungsten = float3(1.f,.58f,.28f);
 
 float3 skyColor(int period) {
     if (period == 1) return float3(.89f, .82f, .94f);

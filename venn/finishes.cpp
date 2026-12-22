@@ -11,7 +11,7 @@
 namespace venn {
 namespace {
 using Json = nlohmann::json;
-constexpr int firstLayer = 6, targetLimit = 64, layerLimit = 128, decalLimit = 8;
+constexpr int firstLayer = 6, targetLimit = 80, layerLimit = 128, decalLimit = 8;
 constexpr std::string_view unityPrefix = "Unity: ";
 constexpr double positionLimit = 1000, powerLimit = 1000, minRadius = .02, maxRadius = 3, minScale = .1, maxScale = 10;
 
@@ -54,14 +54,14 @@ bool unitySource(const std::string& name) {
     return name.starts_with(unityPrefix);
 }
 
-// Alvos editáveis: camadas nativas 6..63. Fontes Unity ficam depois delas.
+// Alvos editáveis: camadas nativas 6..79. Fontes Unity ficam depois delas.
 const std::string* targetName(const Json& layers, int i) {
     if (i < firstLayer || i >= targetLimit) return nullptr;
     const auto* name = layerName(layers,i);
     return name && !unitySource(*name) ? name : nullptr;
 }
 
-// Fontes de substituição: nativas 6..63 sem prefixo; Unity 64..127 com prefixo.
+// Fontes de substituição: nativas 6..79 sem prefixo; Unity 80..127 com prefixo.
 const std::string* sourceName(const Json& layers, int i) {
     const auto* name = layerName(layers,i);
     if (!name) return nullptr;

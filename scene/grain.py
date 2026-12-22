@@ -14,7 +14,7 @@ def _field(rng, size, u_cycles, v_cycles):
     spectrum = np.fft.rfft2(rng.standard_normal((size, size), dtype=np.float32))
     spectrum *= radius2 * np.exp(-radius2)
     field = np.fft.irfft2(spectrum, s=(size, size), axes=(-2, -1)).astype(np.float32)
-    field /= max(float(field.std()), .04)
+    field /= field.std()
     return field
 
 

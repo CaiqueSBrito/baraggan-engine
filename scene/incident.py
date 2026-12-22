@@ -134,9 +134,9 @@ class Structure:
                 original.pop()
                 continue
             material = box['material']
-            pattern = self.materials[material].get('pattern')
-            mesh = bake.box_mesh(box, self.layers[material], pattern)
-            mesh.vertices.view('u1')[:, 47] = {'wood': 3, 'parquet': 3, 'plaster': 4}.get(pattern, 0)
+            finish = self.materials[material]
+            mesh = bake.box_mesh(box, self.layers[material], finish.get('pattern'))
+            mesh.vertices.view('u1')[:, 47] = bake.grain_family(finish)
             parts.append(mesh)
             if box.get('solid'):
                 bodies.append([*box['center'], *box['size']])

@@ -120,7 +120,7 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
     float3 V = normalize(eye - world);
     int layer = int(round(tex.z));
     bool model = layer >= 128;
-    bool editable = layer >= 6 && layer < 64;
+    bool editable = layer >= 6 && layer < 80;
     int sourceLayer = layer;
     float4 params = float4(0.,-1.,-1.,0.);
     float3 tint = float3(1.);
@@ -265,7 +265,7 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
         float3 L = normalize(delta);
         if (dot(N,L) > 0.) {
             float intensity = 14. * flashlight(world + bias,pixel,clear.b) / (.24 + dot(delta,delta));
-            light += shade(N,V,L,albedo.rgb,albedo.a,detail.a,unityOcclusion) * float3(.87,.935,1.) * intensity;
+            light += shade(N,V,L,albedo.rgb,albedo.a,detail.a,unityOcclusion) * torch * intensity;
             beamLight = dot(N,L) * intensity * (1. - detail.a);
         }
     }

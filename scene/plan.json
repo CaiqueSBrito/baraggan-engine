@@ -342,6 +342,7 @@
     },
     "Entrada e jantar": {
       "id": "entrada",
+      "trim": {"dado": "wainscot_petrol"},
       "rect": [
         2.49,
         -0.73,
@@ -358,6 +359,29 @@
             0.48
           ],
           "yaw": 90
+        },
+        {
+          "id": "blind",
+          "file": "Architecture/Windows/blind.glb",
+          "position": [
+            7.385,
+            1.9,
+            0.6
+          ],
+          "yaw": -90,
+          "solid": false
+        },
+        {
+          "id": "rug",
+          "file": "Furniture/LivingRoom/kilim.glb",
+          "position": [
+            4.65,
+            0.002,
+            4.76
+          ],
+          "yaw": 90,
+          "scale": 0.62,
+          "solid": false
         },
         {
           "id": "supper",
@@ -471,6 +495,7 @@
     },
     "Corredor": {
       "id": "corredor",
+      "trim": {"dado": "wainscot_petrol"},
       "rect": [
         -2.49,
         6.05,
@@ -478,6 +503,31 @@
         8.7
       ],
       "assets": [
+        {
+          "id": "pendant",
+          "file": "Furniture/LivingRoom/pendant.glb",
+          "position": [-0.6, 2.84, 7.35],
+          "yaw": 0,
+          "scale": 0.7,
+          "solid": false
+        },
+        {
+          "id": "blind",
+          "file": "Architecture/Windows/blind.glb",
+          "position": [
+            -2.385,
+            1.9,
+            7.35
+          ],
+          "yaw": 90,
+          "solid": false
+        },
+        {
+          "id": "rack",
+          "file": "Furniture/LivingRoom/rack.glb",
+          "position": [0.95, 0, 6.42],
+          "yaw": 0
+        },
         {
           "id": "teacart",
           "file": "Furniture/LivingRoom/teacart.glb",
@@ -510,6 +560,7 @@
     },
     "Cozinha": {
       "id": "cozinha",
+      "trim": {"dado": "paint_moss"},
       "rect": [
         -2.49,
         8.7,
@@ -527,6 +578,25 @@
           ],
           "yaw": 0,
           "scale": 0.9,
+          "solid": false
+        },
+        {
+          "id": "pendant",
+          "file": "Furniture/LivingRoom/pendant.glb",
+          "position": [0, 2.84, 10.97],
+          "yaw": 0,
+          "scale": 0.8,
+          "solid": false
+        },
+        {
+          "id": "blind",
+          "file": "Architecture/Windows/blind.glb",
+          "position": [
+            0,
+            1.9,
+            13.145
+          ],
+          "yaw": 180,
           "solid": false
         },
         {
@@ -1163,7 +1233,8 @@
       ],
       "north": {
         "arch": 0.85,
-        "width": 1.3
+        "width": 1.3,
+        "material": "sage"
       },
       "south": {
         "window": 0,
@@ -1172,6 +1243,7 @@
     },
     "Lavanderia e oficina": {
       "id": "lavanderia",
+      "trim": {"dado": "paint_moss"},
       "rect": [
         2.49,
         8.7,
@@ -1210,6 +1282,22 @@
           "yaw": 90
         },
         {
+          "id": "pendant",
+          "file": "Furniture/LivingRoom/pendant.glb",
+          "position": [4.9, 2.84, 10.9],
+          "yaw": 0,
+          "scale": 0.7,
+          "solid": false
+        },
+        {
+          "id": "washline",
+          "file": "Props/Miscellaneous/washline.glb",
+          "position": [2.86, 0, 10.95],
+          "yaw": 90,
+          "scale": 0.9,
+          "solid": false
+        },
+        {
           "id": "linenrack",
           "file": "Props/Service/linenrack.glb",
           "position": [
@@ -1246,6 +1334,7 @@
     },
     "Nilo": {
       "id": "nilo",
+      "trim": {"dado": "paint_slate"},
       "floor": 1,
       "rect": [
         -2.49,
@@ -1263,6 +1352,28 @@
             0.02
           ],
           "yaw": 90
+        },
+        {
+          "id": "pendant",
+          "file": "Furniture/LivingRoom/pendant.glb",
+          "position": [-0.3, 2.84, 1.5],
+          "yaw": 0,
+          "scale": 0.7,
+          "solid": false
+        },
+        {
+          "id": "mobile",
+          "file": "Furniture/Bedroom/mobile.glb",
+          "position": [-1.6, 2.84, 0.7],
+          "yaw": 20,
+          "scale": 0.85,
+          "solid": false
+        },
+        {
+          "id": "dresser",
+          "file": "Furniture/Bedroom/dresser.glb",
+          "position": [0.75, 0, 2.9],
+          "yaw": 180
         },
         {
           "id": "toys",
@@ -1289,6 +1400,7 @@
       ],
       "north": {
         "window": -0.5,
+        "curtains": true,
         "material": "sage"
       },
       "south": {
@@ -1298,6 +1410,8 @@
     },
     "Banheiro": {
       "id": "banheiro",
+      "flooring": "tile_mosaic",
+      "trim": {"dado": "tile_petrol", "band": "tile_band"},
       "floor": 1,
       "rect": [
         1.49,
@@ -1379,6 +1493,7 @@
     },
     "Caixa da escada": {
       "id": "caixa-escada",
+      "trim": {"dado": "wainscot_petrol"},
       "floor": 1,
       "rect": [
         5.85,
@@ -1393,6 +1508,7 @@
     "Hall superior": {
       "id": "hall",
       "floor": 1,
+      "trim": {"dado": "wainscot_petrol"},
       "rect": [
         -2.49,
         3.3,
@@ -1430,6 +1546,52 @@
           ],
           "yaw": 0,
           "scale": 0.82
+        },
+        {
+          "id": "blind",
+          "file": "Architecture/Windows/blind.glb",
+          "position": [
+            -2.385,
+            1.9,
+            5.65
+          ],
+          "yaw": 90,
+          "solid": false
+        },
+        {
+          "id": "pendant",
+          "file": "Furniture/LivingRoom/pendant.glb",
+          "position": [
+            1.6,
+            2.84,
+            6
+          ],
+          "yaw": 0,
+          "scale": 0.8,
+          "solid": false
+        },
+        {
+          "id": "rug",
+          "file": "Furniture/LivingRoom/kilim.glb",
+          "position": [
+            0.6,
+            0.002,
+            6
+          ],
+          "yaw": 90,
+          "scale": 0.7,
+          "solid": false
+        },
+        {
+          "id": "garden",
+          "file": "Props/Miscellaneous/garden.glb",
+          "position": [
+            0.95,
+            0,
+            3.9
+          ],
+          "yaw": 0,
+          "scale": 0.8
         },
         {
           "id": "sewing",
@@ -1521,6 +1683,7 @@
     "Lia": {
       "id": "lia",
       "floor": 1,
+      "trim": {"dado": "paint_slate"},
       "rect": [
         -2.49,
         8.7,
@@ -1547,6 +1710,41 @@
             11.57
           ],
           "yaw": -90,
+          "solid": false
+        },
+        {
+          "id": "blind",
+          "file": "Architecture/Windows/blind.glb",
+          "position": [
+            0,
+            1.9,
+            13.145
+          ],
+          "yaw": 180,
+          "solid": false
+        },
+        {
+          "id": "pendant",
+          "file": "Furniture/LivingRoom/pendant.glb",
+          "position": [
+            0,
+            2.84,
+            11
+          ],
+          "yaw": 0,
+          "scale": 0.7,
+          "solid": false
+        },
+        {
+          "id": "rug",
+          "file": "Furniture/LivingRoom/kilim.glb",
+          "position": [
+            0.2,
+            0.002,
+            11.2
+          ],
+          "yaw": 0,
+          "scale": 0.5,
           "solid": false
         },
         {
@@ -1595,7 +1793,8 @@
       ],
       "north": {
         "arch": 0.85,
-        "width": 1.3
+        "width": 1.3,
+        "material": "sage"
       },
       "south": {
         "window": 0
@@ -1604,6 +1803,7 @@
     "Casal": {
       "id": "casal",
       "floor": 1,
+      "trim": {"dado": "wainscot_petrol"},
       "rect": [
         2.49,
         8.7,
@@ -1622,6 +1822,12 @@
           "yaw": 180
         },
         {
+          "id": "trunk",
+          "file": "Furniture/Bedroom/trunk.glb",
+          "position": [5.22, 0, 10.62],
+          "yaw": 180
+        },
+        {
           "id": "bedside",
           "file": "Furniture/Bedroom/bedside.glb",
           "position": [
@@ -1630,6 +1836,40 @@
             12.57
           ],
           "yaw": 180
+        },
+        {
+          "id": "bedside-2",
+          "file": "Furniture/Bedroom/bedside.glb",
+          "position": [
+            4.05,
+            0,
+            12.57
+          ],
+          "yaw": 180
+        },
+        {
+          "id": "pendant",
+          "file": "Furniture/LivingRoom/pendant.glb",
+          "position": [
+            4.2,
+            2.84,
+            10.6
+          ],
+          "yaw": 0,
+          "scale": 0.8,
+          "solid": false
+        },
+        {
+          "id": "rug",
+          "file": "Furniture/LivingRoom/kilim.glb",
+          "position": [
+            4.9,
+            0.002,
+            10.9
+          ],
+          "yaw": 90,
+          "scale": 0.75,
+          "solid": false
         },
         {
           "id": "wardrobe",
@@ -1649,6 +1889,7 @@
       },
       "south": {
         "window": 4.99,
+        "curtains": true,
         "material": "sage"
       }
     }
@@ -1664,6 +1905,76 @@
       ],
       "power": 2.2,
       "radius": 0.42
+    },
+    {
+      "id": "corredor",
+      "mount": "room/corredor/asset/pendant",
+      "offset": [0, -0.649, 0],
+      "power": 0.9,
+      "radius": 0.34
+    },
+    {
+      "id": "cozinha",
+      "mount": "room/cozinha/asset/pendant",
+      "offset": [0, -0.742, 0],
+      "power": 1.7,
+      "radius": 0.39
+    },
+    {
+      "id": "lavanderia",
+      "mount": "room/lavanderia/asset/pendant",
+      "offset": [0, -0.649, 0],
+      "power": 1.2,
+      "radius": 0.34
+    },
+    {
+      "id": "nilo",
+      "mount": "room/nilo/asset/pendant",
+      "offset": [0, -0.649, 0],
+      "power": 1.0,
+      "radius": 0.34
+    },
+    {
+      "id": "hall-teto",
+      "mount": "room/hall/asset/pendant",
+      "offset": [
+        0,
+        -0.649,
+        0
+      ],
+      "power": 1.0,
+      "radius": 0.34
+    },
+    {
+      "id": "lia-teto",
+      "mount": "room/lia/asset/pendant",
+      "offset": [
+        0,
+        -0.649,
+        0
+      ],
+      "power": 0.7,
+      "radius": 0.34
+    },
+    {
+      "id": "casal-teto",
+      "mount": "room/casal/asset/pendant",
+      "offset": [
+        0,
+        -0.649,
+        0
+      ],
+      "power": 0.7,
+      "radius": 0.34
+    },
+    {
+      "id": "casal-2",
+      "mount": "room/casal/asset/bedside-2",
+      "offset": [
+        -0.106,
+        1.015,
+        -0.036
+      ]
     },
     {
       "id": "espelho-norte",

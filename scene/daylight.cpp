@@ -2,11 +2,13 @@
 #include <embree4/rtcore.h>
 #include <glm/glm.hpp>
 #include <glm/packing.hpp>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <memory>
 #include <numbers>
+#include <vector>
 
 namespace {
 using glm::vec3;
@@ -66,6 +68,52 @@ struct Link {
 
 uint32_t pack(vec3 light) {
     return glm::packUnorm4x8(glm::vec4(glm::sqrt(light),0.f));
+}
+
+// Onde uma peça atravessa outra, os vértices enterrados recebem a luz do outro lado,
+// e a interpolação a traz para a face visível. Eles passam a repetir os vizinhos da mesma face.
+void unbury(Vertex* vertices, uint32_t count, const uint32_t* indices, uint32_t triangles,
+            uint8_t* buried, const uint8_t* mask) {
+    struct Sum {
+        glm::vec4 light[4]{};
+        float occlusion = 0, sky = 0, weight = 0;
+    };
+    std::vector<uint32_t> slot(count,~0u), list;
+    for (uint32_t i = 0; i < count; ++i)
+        if (buried[i] && (!mask || mask[i])) {
+            slot[i] = uint32_t(list.size());
+            list.push_back(i);
+        }
+    std::vector<Sum> sums(list.size());
+    constexpr int rings = 3;
+    for (int ring = 0; ring < rings; ++ring) {
+        std::ranges::fill(sums,Sum{});
+        for (uint32_t t = 0; t < 3*triangles; ++t) {
+            const uint32_t to = indices[t];
+            if (slot[to] == ~0u || !buried[to]) continue;
+            for (uint32_t j = 1; j < 3; ++j) {
+                const uint32_t from = indices[t - t%3 + (t+j)%3];
+                if (buried[from] || (mask && !mask[from])) continue;
+                auto& sum = sums[slot[to]];
+                const auto& v = vertices[from];
+                const uint32_t packed[] {v.day,v.dusk,v.night,v.lamp};
+                for (int k = 0; k < 4; ++k) sum.light[k] += glm::unpackUnorm4x8(packed[k]);
+                sum.occlusion += v.occlusion;
+                sum.sky += v.sky;
+                ++sum.weight;
+            }
+        }
+        for (size_t i = 0; i < list.size(); ++i) {
+            const auto& sum = sums[i];
+            if (sum.weight == 0) continue;
+            auto& v = vertices[list[i]];
+            uint32_t* const packed[] {&v.day,&v.dusk,&v.night,&v.lamp};
+            for (int k = 0; k < 4; ++k) *packed[k] = glm::packUnorm4x8(sum.light[k]/sum.weight);
+            v.occlusion = sum.occlusion/sum.weight;
+            v.sky = sum.sky/sum.weight;
+            buried[list[i]] = 0;
+        }
+    }
 }
 
 // Cubo ambiente em cada célula de 25 cm no térreo, onde há objetos móveis.
@@ -146,6 +194,7 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* i
     auto next = std::make_unique_for_overwrite<Light[]>(count);
     auto local = std::make_unique_for_overwrite<vec3[]>(count);
     auto links = std::make_unique_for_overwrite<Link[]>(size_t(count)*samples);
+    auto buried = std::make_unique_for_overwrite<uint8_t[]>(count);
     #pragma omp parallel for schedule(dynamic,256)
     for (uint32_t i = 0; i < count; ++i) {
         auto& v = vertices[i];
@@ -201,6 +250,7 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* i
         vec3 w = glm::cross(n,u);
         auto link = links.get() + i*samples;
         float blocked = 0;
+        int inner = 0;
         for (vec3 h : hemisphere) {
             RTCRayHit hit{};
             hit.ray = ray(p, u*h.x + w*h.y + n*h.z, 32.f);
@@ -216,7 +266,10 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* i
             }
             float near = std::max(0.f,1.f - hit.ray.tfar/.46f);
             blocked += near*near;
+            const auto& seen = vertices[indices[3*hit.hit.primID]].normal;
+            inner += glm::dot(seen,vec3(hit.ray.dir_x,hit.ray.dir_y,hit.ray.dir_z)) > 0;
         }
+        buried[i] = inner*4 >= int(samples);
         v.sky = light;
         if (outside)
             for (int k = 0; k < 3; ++k) direct[i][k] += reflectance[i] * (light * skyColor(k));
@@ -256,6 +309,7 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* i
         }
         if (pass != bounces) outgoing.swap(next);
     }
+    unbury(vertices,count,indices,triangles,buried.get(),vertexMask);
     volume(scene,indices,outgoing.get(),windows,panes,*grid,field,limits,cellMask);
     rtcReleaseScene(scene);
     rtcReleaseDevice(device);

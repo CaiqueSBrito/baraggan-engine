@@ -38,7 +38,8 @@ target_link_libraries(daylight PRIVATE ${EMBREE_LIBRARY} OpenMP::OpenMP_CXX)
 set(inputs "${scene}/bake.py" "${scene}/engraving.py" "${scene}/scene.json"
            "${scene}/architecture.py" "${scene}/drapery.py" "${scene}/valley.py" "${scene}/grain.py"
            "${scene}/upholstery.py" "${scene}/evidence.py" "${scene}/house.py"
-           "${scene}/damage.py" "${scene}/unity_finishes.py")
+           "${scene}/partitions.py" "${scene}/damage.py" "${scene}/unity_finishes.py"
+           "${scene}/structure.py" "${scene}/grounds.py" "${scene}/case_pickup.py" "${scene}/plan.json")
 file(GLOB unity_finishes CONFIGURE_DEPENDS
      "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Assets/Source/paredes_*.png"
      "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Assets/Source/reboco_*.png"
@@ -54,8 +55,9 @@ file(GLOB unity_finishes CONFIGURE_DEPENDS
 list(FILTER unity_finishes EXCLUDE REGEX "_height\\.png$")
 list(APPEND inputs ${unity_finishes})
 file(GLOB models CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../game/Furniture/*/*.glb"
-     "${CMAKE_CURRENT_SOURCE_DIR}/../game/Props/Service/*.glb")
-list(APPEND inputs ${models} "${CMAKE_CURRENT_SOURCE_DIR}/../game/Props/Miscellaneous/workbench.glb")
+     "${CMAKE_CURRENT_SOURCE_DIR}/../game/Props/*/*.glb"
+     "${CMAKE_CURRENT_SOURCE_DIR}/../game/Architecture/*/*.glb")
+list(APPEND inputs ${models})
 # A luz de um cômodo também grava o pacote e o índice, mas não consome
 # alterações de outros ambientes. Só o preparo integral atualiza esta data.
 add_custom_command(OUTPUT casa.full.stamp casa.vig casa.edit.json
@@ -64,7 +66,7 @@ add_custom_command(OUTPUT casa.full.stamp casa.vig casa.edit.json
     DEPENDS daylight ${inputs} VERBATIM)
 add_custom_command(OUTPUT casa.studio
     COMMAND Python3::Interpreter "${scene}/stage.py" "${scene}/plan.json" "${CMAKE_CURRENT_BINARY_DIR}/casa.studio"
-    DEPENDS "${scene}/plan.json" casa.edit.json ${inputs} "${scene}/stage.py" "${scene}/studio.py" "${scene}/models.py" "${scene}/editing.py" "${scene}/library.py"
+    DEPENDS casa.edit.json ${inputs} "${scene}/stage.py" "${scene}/studio.py" "${scene}/models.py" "${scene}/editing.py" "${scene}/library.py"
             "${scene}/blueprint.py" venn/blueprint.inc VERBATIM)
 foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert shadow_cutout.vert shadow_cutout.frag
                         screen.vert lighting.frag blend.frag glass.vert glass.frag dust.vert dust.frag meter.comp

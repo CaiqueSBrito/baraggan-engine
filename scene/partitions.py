@@ -178,6 +178,25 @@ def _transfer(value, old_a, old_b, a, b):
     return a[axis] + t * (b[axis] - a[axis])
 
 
+def _turn(edges, key, room, point, step):
+    """O que o acabamento do cômodo encontra na ponta de um trecho: canto (0), parede reta (1) ou quina (2)."""
+    level, horizontal, line = key
+    x0, z0, x1, z1 = room['rect']
+    inward = .01 if (z0+z1 if horizontal else x0+x1) > 2*line else -.01
+
+    def spans(horizontal, line, at):
+        return [s for s in edges.get((level, horizontal, line), ()) if s[0] < at < s[1]]
+
+    def is_open(found):
+        return any(s[4].get(s[3], {}).get('open') for s in found)
+
+    lo, hi = (x0, x1) if horizontal else (z0, z1)
+    if not lo < point+step < hi and not is_open(spans(not horizontal, point, line+inward)):
+        return 0
+    ahead = spans(horizontal, line, point+step)
+    return 1 if ahead and not is_open(ahead) else 2
+
+
 def generated(edges, owner):
     # Só a face canônica dá identidade ao trecho: a autoria do vão pode vir da oposta.
     for (level, horizontal, line), spans in edges.items():
@@ -200,6 +219,12 @@ def generated(edges, owner):
                 raise Invalid(owner, 'rooms', f'parede compartilhada declarada duas vezes: {authors}',
                               'Declare o trecho em apenas um dos cômodos')
             side, cfg = authors[0][1:] if authors else (adjacent[0][3], {})
+            if any('trim' in s[4] for s in adjacent):
+                # Lado interno e lado oposto; cada cômodo leva o próprio acabamento.
+                key = level, horizontal, line
+                faced = {s[3] == side: (s[4]['trim'], (_turn(edges, key, s[4], lo, -.01), _turn(edges, key, s[4], hi, .01)))
+                         for s in adjacent if 'trim' in s[4]}
+                cfg = {**cfg, 'trims': (faced.get(True), faced.get(False))}
             faces = sorted((s[3], s[4]['id']) for s in adjacent)
             canonical, room = faces[0]
             path = f'wall/{room}/{canonical}'

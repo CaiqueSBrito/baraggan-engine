@@ -3,7 +3,7 @@ from math import cos, hypot, sin, tau
 
 
 MATERIALS = {
-    'wainscot_petrol': {'color': [48, 76, 79], 'roughness': 0.78, 'metalness': 0, 'pattern': 'wood'},
+    'wainscot_petrol': {'color': [52, 70, 64], 'roughness': 0.78, 'metalness': 0, 'pattern': 'wood'},
     'brass': {'color': [142, 107, 62], 'roughness': 0.43, 'metalness': 1},
     'electrical_ivory': {'color': [159, 146, 117], 'roughness': 0.59, 'metalness': 0},
 }
@@ -35,6 +35,8 @@ class _Wall:
     corner_trim: bool = True
     authored: bool = False
     joins: tuple[float, float] | None = None
+    # Pontas em Z sem parede cruzando: nada cobre o canto, então núcleo e perfis vão até o fim.
+    loose: tuple[bool, bool] = (False, False)
 
     def depth(self, d):
         if self.thickness == _WALL_DEPTH or d >= 0:
@@ -52,7 +54,8 @@ class _Wall:
     def ends(self, depth):
         # As paredes em X atravessam os cantos; os perfis em Z encostam nelas.
         if self.uz and self.corner_trim:
-            return self.start + depth, self.end - depth
+            return (self.start + (0 if self.loose[0] else depth),
+                    self.end - (0 if self.loose[1] else depth))
         return self.start, self.end
 
     def core_ends(self):
@@ -164,6 +167,46 @@ def _wall_finish(out, wall, door=None, window_center=None, window_width=_WINDOW_
                      0.204, min(1.085, wall.height), 0.011, 0.021, 'wainscot_petrol')
 
 
+def _room_trim(out, wall, gap, trims, inset, kind):
+    """Cimalha, barra e rodameio de cada lado da parede, conforme o acabamento do cômodo.
+
+    Cada lado traz o acabamento e o que há em cada ponta: 0 é canto interno, 1 é parede
+    que segue reta e 2 é quina externa, que os perfis precisam dobrar.
+    """
+    for inside, trim in zip((True, False), trims):
+        if trim is None:
+            continue
+        finish, through = trim
+        dado, band = finish.get('dado'), finish.get('band')
+        profiles = []
+        if wall.height >= _HEIGHT:
+            crown = wall.height - .075
+            profiles += [(crown, wall.height - .022, .024, 'skirting'),
+                         (wall.height - .022, wall.height, .038, 'bead')]
+        if kind != 'arch' and not (inside and kind == 'none'):
+            profiles.append((0, .14, .020, 'skirting'))
+        if dado:
+            profiles += [(.14, 1.0 if band else 1.1, .008, dado),
+                         (1.1, 1.138, .020, 'skirting'), (1.138, 1.152, .028, 'bead')]
+        if band:
+            profiles.append((1.0, 1.1, .010, band))
+        for low, high, face, material in profiles:
+            high = min(high, wall.height)
+            if low >= high:
+                continue
+            start, end = wall.ends(face)
+            # Onde o cômodo continua além do encontro, o perfil não para no canto.
+            if through[0] and not wall.loose[0]:
+                start = wall.start - inset*through[0] - (face if through[0] == 2 else 0)
+            if through[1] and not wall.loose[1]:
+                end = wall.end + inset*through[1] + (face if through[1] == 2 else 0)
+            depths = (-.002, face) if inside else (-_WALL_DEPTH - face, -_WALL_DEPTH + .002)
+            runs = [(start, end)] if gap is None or low >= _DOOR_HEAD else [(start, gap[0]), (gap[1], end)]
+            for a, b in runs:
+                if a < b:
+                    wall.box(out, a, b, low, high, *depths, material)
+
+
 def _window(out, wall, center, width=_WINDOW_WIDTH):
     u0 = center - width / 2
     u1 = center + width / 2
@@ -215,6 +258,11 @@ def _door(out, door, motion):
         wall.box(out, a, b, 0.154, _DOOR_HEAD + _CASING, -0.001, 0.030, 'frame_walnut')
     wall.box(out, u0 + 0.016, u1 - 0.016, _DOOR_HEAD - 0.016, _DOOR_HEAD + _CASING,
              -0.001, 0.030, 'frame_walnut')
+    # Guarnição do outro lado da parede.
+    for a, b in ((u0 - _CASING, u0 + 0.016), (u1 - 0.016, u1 + _CASING)):
+        wall.box(out, a, b, 0, _DOOR_HEAD + _CASING, -0.130, -0.099, 'frame_walnut')
+    wall.box(out, u0 + 0.016, u1 - 0.016, _DOOR_HEAD - 0.016, _DOOR_HEAD + _CASING,
+             -0.130, -0.099, 'frame_walnut')
 
     # O ressalto de encosto fica atrás da folha; aparecem 4 mm de folga no batente.
     for a, b in ((u0 + jamb, u0 + jamb + 0.014), (u1 - jamb - 0.014, u1 - jamb)):

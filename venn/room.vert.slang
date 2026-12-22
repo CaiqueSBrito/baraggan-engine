@@ -40,8 +40,8 @@ Surface main(Vertex v, uint instance : SV_VulkanInstanceID) {
     s.diffuse = float3(v.material.yz,v.dusk.a);
     s.grainLayer = round(v.day.w * 255.);
     s.auxLayer = round(v.bulb.a * 255.);
-    // Byte 58 só é flag BLEND nas instâncias Studio (instance 2).
-    s.blend = (instance == 2 && v.bulb.b > .5) ? 1. : 0.;
+    // A instância 1 é o vidro da própria casa; o byte 58 só é flag BLEND nas instâncias Studio (2).
+    s.blend = instance == 1 || (instance == 2 && v.bulb.b > .5) ? 1. : 0.;
     // Nas instâncias de atores (instance 3), bulb.r = rugosidade e bulb.g = limiar de recorte alpha.
     s.cutout = instance == 3 ? v.bulb.g : 0.;
     s.cutoutRoughness = instance == 3 ? v.bulb.r : 0.;

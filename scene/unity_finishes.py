@@ -1,7 +1,7 @@
 """Fontes Unity anexadas ao atlas do VIG9, depois das camadas nativas.
 
 Contrato do runtime (engine/venn/finishes.cpp): camadas nativas editáveis ficam
-em 6..63 e as fontes Unity começam sempre em 64, com o prefixo exato "Unity: ".
+em 6..79 e as fontes Unity começam sempre em 80, com o prefixo exato "Unity: ".
 Cada Layer resultante usa o layout nativo:
 
 * base RGBA: RGB = albedo sRGB; A = roughness (255 - smoothness);
@@ -19,8 +19,8 @@ from pathlib import Path
 
 SOURCE_DIR = Path(__file__).resolve().parents[2] / 'unity' / 'Assets' / 'Source'
 
-# Geometria e edição nativas ocupam 6..63; fontes Unity ocupam 64..127.
-NATIVE_LAYER_LIMIT = 64
+# Geometria e edição nativas ocupam 6..79; fontes Unity ocupam 80..127.
+NATIVE_LAYER_LIMIT = 80
 ATLAS_LAYER_LIMIT = 128
 LAYER_SIZE = 1024
 UNITY_PREFIX = 'Unity: '
@@ -101,7 +101,7 @@ def catalog_names() -> tuple[str, ...]:
 
 
 def editable_targets(layers) -> dict[str, int]:
-    """Mapa nome -> índice dos alvos editáveis nativos (6..63), como no runtime."""
+    """Mapa nome -> índice dos alvos editáveis nativos (6..79), como no runtime."""
     return {
         name: index
         for index, name in enumerate(layers[:NATIVE_LAYER_LIMIT])
@@ -266,8 +266,8 @@ def append_layers(layers, layer_names, factory) -> int:
     """Anexa as fontes Unity ao atlas nativo e devolve quantas foram anexadas.
 
     `factory` é o construtor Layer de bake.py (evita import circular). As
-    camadas nativas ficam em 0..63; se houver lacunas em 6..63, entram camadas
-    neutras de reserva para que a primeira fonte Unity continue em 64.
+    camadas nativas ficam em 0..79; se houver lacunas em 6..79, entram camadas
+    neutras de reserva para que a primeira fonte Unity continue em 80.
     """
     import numpy as np
     if len(layers) != len(layer_names):

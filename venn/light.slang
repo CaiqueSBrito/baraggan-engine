@@ -1,3 +1,6 @@
+// Lâmpada incandescente da lanterna, com luminância próxima de 0,9.
+static const float3 torch = float3(1.,.86,.66);
+
 struct FinishMaterial {
     float4 tint;    // RGB linear; W é a camada substituta + 1 (positivo nativo, negativo Unity), ou zero.
     float4 params;  // Relevo, rugosidade, metalicidade e escala de UV.
@@ -11,7 +14,7 @@ struct FinishDecal {
 
 struct FinishData {
     int4 flags; // Materiais ativos, decalques, bits do abajur, exterior ativo.
-    FinishMaterial materials[64];
+    FinishMaterial materials[80];
     FinishDecal decals[8];
     float4 exterior; // Céu, sol e umidade (aplicada a weather.y na CPU).
     float4 lamp;     // Posição efetiva e ganho relativo à potência original.

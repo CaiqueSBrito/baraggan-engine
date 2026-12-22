@@ -24,7 +24,7 @@ struct alignas(16) FinishData {
     // Contagens de materiais e decalques; ajustes do abajur; ajuste exterior.
     // No abajur, bit 0 usa a escala de potência e bit 1 indica posição explícita.
     glm::ivec4 flags{0};
-    FinishMaterial materials[64]{};
+    FinishMaterial materials[80]{};
     FinishDecal decals[8]{};
     glm::vec4 exterior{0.f};
     glm::vec4 lamp{0.f};
@@ -34,10 +34,10 @@ static_assert(sizeof(FinishMaterial) == 32 && offsetof(FinishMaterial,tint) == 0
               offsetof(FinishMaterial,params) == 16);
 static_assert(sizeof(FinishDecal) == 48 && offsetof(FinishDecal,position) == 0 &&
               offsetof(FinishDecal,normal) == 16 && offsetof(FinishDecal,color) == 32);
-static_assert(alignof(FinishData) == 16 && sizeof(FinishData) == 2480);
+static_assert(alignof(FinishData) == 16 && sizeof(FinishData) == 2992);
 static_assert(offsetof(FinishData,flags) == 0 && offsetof(FinishData,materials) == 16 &&
-              offsetof(FinishData,decals) == 2064 && offsetof(FinishData,exterior) == 2448 &&
-              offsetof(FinishData,lamp) == 2464);
+              offsetof(FinishData,decals) == 2576 && offsetof(FinishData,exterior) == 2960 &&
+              offsetof(FinishData,lamp) == 2976);
 
 class Finishes {
 public:

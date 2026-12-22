@@ -48,8 +48,8 @@ struct Uniforms {
     glm::vec4 bloom{};
 };
 static_assert(std::endian::native == std::endian::little);
-static_assert(sizeof(Header) == 144 && offsetof(Uniforms,finish) == 2112 && sizeof(Uniforms) == 4896);
-static_assert(offsetof(Uniforms, dustFeet) == 4592);
+static_assert(sizeof(Header) == 144 && offsetof(Uniforms,finish) == 2112 && sizeof(Uniforms) == 5408);
+static_assert(offsetof(Uniforms, dustFeet) == 5104);
 static_assert(offsetof(Uniforms, eyeExposure) == 320 && offsetof(Uniforms, meter) == 448 &&
               offsetof(Uniforms, motion) == 512 && offsetof(Uniforms, pages) == 1072 &&
               offsetof(Uniforms, debug) == 1584 && offsetof(Uniforms, lights) == 1600);
@@ -62,7 +62,7 @@ constexpr auto materialFormat = Format::eR8G8B8A8Unorm;
 constexpr auto historyFormat = Format::eR16G16B16A16Sfloat;
 constexpr uint32_t textureCount = 15;
 constexpr uint32_t atlasLayerLimit = 128;
-constexpr uint32_t nativeLayerLimit = 64;
+constexpr uint32_t nativeLayerLimit = std::extent_v<decltype(FinishData::materials)>;
 constexpr vk::Extent2D probeSize{256,256};
 constexpr vk::Extent2D valleySize{4096,1536};
 constexpr glm::vec3 lotCenter{2.5f,4.f,6.5f};
@@ -524,8 +524,8 @@ struct Scene {
         uint32_t start = 0, end = 0;
         bool wind = false;
         for (size_t i = 0; i < batches.size(); ++i) {
-            if (pass == Pass::Surfaces ? camera.status[i] != Visibility::Visible :
-                batches[i].removed() || !frustum.sees(bounds[i]) || (from && from->covers(bounds[i]))) {
+            if (batches[i].glass() || (pass == Pass::Surfaces ? camera.status[i] != Visibility::Visible :
+                batches[i].removed() || !frustum.sees(bounds[i]) || (from && from->covers(bounds[i])))) {
                 if (end > start) cmd.drawIndexed(end-start, 1, start, 0, 0);
                 start = batches[i].end;
             } else {
@@ -579,7 +579,7 @@ struct Scene {
         cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
         uint32_t start = 0, end = 0;
         for (size_t i = 0; i < batches.size(); ++i) {
-            if (camera.status[i] != Visibility::Visible) {
+            if (camera.status[i] != Visibility::Visible || batches[i].glass()) {
                 if (end > start) cmd.drawIndexed(end-start, 1, start, 0, 0);
                 start = batches[i].end;
             }
@@ -588,8 +588,21 @@ struct Scene {
         if (end > start) cmd.drawIndexed(end-start, 1, start, 0, 0);
     }
 
-    // Passe transparente: apenas instâncias Studio com o mesmo buffer e constantes de drawVisible.
+    // Há vidro da casa à vista? Evita abrir o passe transparente à toa.
+    bool glassVisible() const {
+        for (size_t i = 0; i < batches.size(); ++i)
+            if (batches[i].glass() && camera.status[i] == Visibility::Visible) return true;
+        return false;
+    }
+
+    // Passe transparente: vidros da casa (instância 1) e instâncias Studio.
     bool drawBlend(vk::CommandBuffer cmd, const glm::mat4& vp) {
+        bindGeometry(cmd);
+        for (size_t i = 0; i < batches.size(); ++i) {
+            if (!batches[i].glass() || camera.status[i] != Visibility::Visible) continue;
+            const uint32_t first = i ? batches[i-1].end : 0;
+            cmd.drawIndexed(batches[i].end-first, 1, first, 0, 1);
+        }
         if (studio.instances.empty() || !models) return false;
         Frustum frustum(vp);
         bool bound = false, drawn = false;

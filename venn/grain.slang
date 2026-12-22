@@ -1,13 +1,17 @@
 // Chamar para todos os fragmentos antes de qualquer ramo/retorno por material.
-// layer é a camada de microssuperfície (3/4/5), não a camada original do atlas.
+// layer é a camada de microssuperfície (3/4/5; 6: reboco com tinta descascada),
+// não a camada original do atlas.
 void refine(inout float4 albedo, inout float4 detail, Surface s, float distanceToEye) {
     float2 uv = s.tex.xy;
     float layer = s.grainLayer;
     float3 world = s.world;
     float2 dx = ddx(uv), dy = ddy(uv);
     float3 worldDx = ddx(world), worldDy = ddy(world);
-    if (s.tex.z < .5 || layer < 3. || layer > 5.)
+    if (s.tex.z < .5 || layer < 3. || layer > 6.)
         return;
+    bool peeling = layer == 6.;
+    if (peeling)
+        layer = 4.;
 
     // Alguns atlas misturam madeira e ferragens; o A original continua intacto.
     float dielectric = 1. - smoothstep(.02, .15, detail.a);
@@ -35,7 +39,30 @@ void refine(inout float4 albedo, inout float4 detail, Surface s, float distanceT
         weight = dielectric * (1. - smoothstep(.55, 1.65, distanceToEye))
                             * (1. - smoothstep(.003, .010, footprint));
     }
-    if (weight <= 0. && wear <= 0.)
+    float peeled = 0., rim = 0.;
+    if (peeling) {
+        // Ilhas nítidas no plano da face, em metros do mundo: não repetem com o
+        // ladrilho do atlas nem esticam como as projeções oblíquas.
+        float3 facing = abs(normalize(s.n));
+        bool level = facing.y > .7;
+        float side = facing.x > facing.z ? 1. : 0.;
+        float2 q = level ? world.xz : float2(lerp(world.x,world.z,side) + 1.7 * side,world.y);
+        float2 qx = level ? worldDx.xz : float2(lerp(worldDx.x,worldDx.z,side),worldDx.y);
+        float2 qy = level ? worldDy.xz : float2(lerp(worldDy.x,worldDy.z,side),worldDy.y);
+        const float2x2 islands = float2x2(.31, 0., 0., .31);
+        const float2x2 tears = float2x2(.516, -.650, .650, .516);
+        const float2x2 chips = float2x2(-1.565, -2.676, 2.676, -1.565);
+        float field = .55 * normalMap.SampleGrad(float3(mul(islands,q) + .2, 4.), mul(islands,qx), mul(islands,qy)).a
+                    + .30 * normalMap.SampleGrad(float3(mul(tears,q) + .4, 4.), mul(tears,qx), mul(tears,qy)).a
+                    + .15 * normalMap.SampleGrad(float3(mul(chips,q) + .7, 4.), mul(chips,qx), mul(chips,qy)).a;
+        // O campo largo agrupa as falhas e deixa trechos inteiros conservados;
+        // o teto sofre menos atrito que as paredes.
+        field += .45 * (patches - .5) - (level ? .60 : .53);
+        float edge = .012 + 1.4 * max(length(qx),length(qy));
+        peeled = dielectric * smoothstep(-edge,edge,field);
+        rim = dielectric * smoothstep(-.055,0.,field) * (1. - peeled);
+    }
+    if (weight <= 0. && wear <= 0. && peeled <= 0. && rim <= 0.)
         return;
 
     float3 atlas = 2. * detail.rgb - 1.;
@@ -71,6 +98,10 @@ void refine(inout float4 albedo, inout float4 detail, Surface s, float distanceT
         albedo.a += wear * roughness;
         atlas.xy *= 1. + wear * relief;
     }
+    // Sob a tinta fica a massa escura; a borda solta apanha pó e clareia.
+    float grey = dot(albedo.rgb,float3(.2126,.7152,.0722));
+    albedo.rgb = lerp(albedo.rgb * (1. + .10 * rim),lerp(float3(grey),albedo.rgb,.55) * float3(.64,.60,.55) * (.86 + .28 * flecks),peeled);
+    albedo.a += .05 * peeled;
     if (weight > 0.) {
         float3 coord = float3(uv * tiling, layer);
         // Sem fract: o sampler repete e os gradientes não saltam na borda.

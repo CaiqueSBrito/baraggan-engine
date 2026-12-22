@@ -181,7 +181,7 @@ float3 atmosphere(float3 p, float3 V, float noise, float3 light) {
             float visibility = frame.sun.w == 0. ? 1. : beamMap.SampleCmpLevelZero(q.xy*.5+.5,q.z);
             scattering += visibility * cone / (1. + c.w*c.w);
         }
-        mist += float3(.011,.016,.021) * scattering * stepLength;
+        mist += .0175 * torch * scattering * stepLength;
     }
     return mist;
 }
@@ -252,7 +252,7 @@ float4 main(float4 position : SV_Position) : SV_Target0 {
     float4 gather = float4(0.);
     if (frame.effects.y > 0. || (mode != 7 && frame.effects.x * frame.beam.w > 0.))
         gather = gatherLight(uv,p,n,linearDepth(z),seed);
-    light += base * (1. - pigment.a) * float3(.87,.935,1.) * (1.7 * gather.rgb);
+    light += base * (1. - pigment.a) * torch * (1.7 * gather.rgb);
     float3 reflected = float3(0.);
     if (frame.effects.z > 0. && mode != 6) {
         float2 jitter = float2(seed,frac(seed*19.33)) * 2. - 1.;

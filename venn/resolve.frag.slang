@@ -88,7 +88,7 @@ Output main(float4 position : SV_Position) {
         // A névoa fria cresce com a chuva; o branco do clarão não vira âmbar.
         float shadow = 1. - smoothstep(.018,.17,luma);
         float high = smoothstep(.23,1.1,luma) * (1. - frame.daylight.w);
-        float3 balance = float3(1.) + float3(-.105,.012,.082) * shadow
+        float3 balance = float3(1.) + float3(-.050,.008,.035) * shadow
                      + float3(.055,.006,-.073) * high;
         float saturation = .97 - .10 * frame.weather.x - .085 * shadow;
         x = lerp(float3(luma),x,saturation) * balance;

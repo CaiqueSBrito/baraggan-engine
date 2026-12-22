@@ -9,8 +9,8 @@ import sys
 
 import grounds
 import partitions
-from architecture import (_Wall, _Door, _door, _window, _wall_finish, _electrical, _WALL_DEPTH,
-                          _HEIGHT, _WINDOW_WIDTH, _SILL, _WINDOW_HEAD, _DOOR_HEAD, _JAMB, _ARCH_TRIM)
+from architecture import (_Wall, _Door, _door, _window, _wall_finish, _room_trim, _electrical, _WALL_DEPTH,
+                          _HEIGHT, _WINDOW_WIDTH, _SILL, _WINDOW_HEAD, _DOOR_HEAD, _CASING, _JAMB, _ARCH_TRIM)
 from structure import Building, Invalid, bounds, intersects, key, number, vector
 
 
@@ -34,7 +34,7 @@ class Plan:
         return min(x0)-.04, min(z0)-.04, max(x1)+.04, max(z1)+.04, max(top)+2.93
 
 
-def _wall(plan, segment, floors, ceilings, thin_crossings):
+def _wall(plan, segment, floors, ceilings, crossings):
     building = plan.building
     owner = f'{building.id}/{segment.path}'
     settings = segment.settings
@@ -56,16 +56,21 @@ def _wall(plan, segment, floors, ceilings, thin_crossings):
     corner = not (segment.detached or segment.stair)
     inset = min(.05, (hi-lo)/4) if corner else 0
     joins = None
-    if uz and corner and thin_crossings:
+    loose = False, False
+    trimmed = start+inset, end-inset
+    if uz and corner:
         def offset(z):
-            return min((d/2 for x0, x1, line_z, d in thin_crossings
+            return min((min(inset, d/2) for x0, x1, line_z, d in crossings
                         if abs(line_z-z) <= partitions.EPS and x0-partitions.EPS <= line <= x1+partitions.EPS),
-                       default=inset)
+                       default=0)
 
-        joins = (start+min(inset, offset(sign*start)), end-min(inset, offset(sign*end)))
+        first, last = offset(sign*start), offset(sign*end)
+        joins = start+first, end-last
+        loose = not first, not last
+        trimmed = start + (inset if first else 0), end - (inset if last else 0)
     wall = _Wall(line - uz*thickness/2 if uz else 0, line + ux*thickness/2 if ux else 0, ux, uz,
-                 start+inset, end-inset, settings.get('material', 'limewash' if ux else 'sage'), level,
-                 thickness, height, 2*inset if ux else 0, corner, segment.edited, joins)
+                 *trimmed, settings.get('material', 'limewash' if ux else 'sage'), level,
+                 thickness, height, 2*inset if ux else 0, corner, segment.edited, joins, loose)
     openings = settings.keys() & {'window', 'door', 'arch'}
     if len(openings) > 1:
         raise Invalid(owner, 'opening', 'mais de um vão no trecho', 'Escolha door, arch ou window')
@@ -148,6 +153,13 @@ def _wall(plan, segment, floors, ceilings, thin_crossings):
     end_frame = len(out)
     if settings.get('panels') and kind != 'arch':
         _wall_finish(out, wall, door, window_center, width)
+    if 'trims' in settings:
+        inside, outside = settings['trims']
+        # O lambril completo já traz a própria cimalha.
+        trims = (None if settings.get('panels') and kind != 'arch' else inside, outside)
+        gap_edge = {'door': _CASING, 'arch': _ARCH_TRIM}.get(kind)
+        _room_trim(out, wall, None if gap_edge is None else (a - gap_edge, b + gap_edge),
+                   trims if sign > 0 else [t and (t[0], t[1][::-1]) for t in trims], inset, kind)
     masonry = out[start_box:frame] + out[end_frame:] if frame is not None else out[start_box:]
     if segment.edited:
         supports = [p.id for p in partitions.contacts(floors, (b for b in masonry if b.get('wallCore')), level, 0)]
@@ -200,17 +212,16 @@ def _partitions(plan, edges, data):
     ceilings = [p for p in building.entities.values() if p.kind == 'ceiling']
     highest = max((p.components['floor'] for p in building.entities.values() if p.kind == 'room'), default=0)
     segments = list(partitions.walls(data, building, edges, plan.stairs))
-    thin_crossings = defaultdict(list)
+    crossings = defaultdict(list)
     for segment in segments:
-        if segment.edited and segment.a[1] == segment.b[1] and not segment.settings.get('open'):
+        if segment.a[1] == segment.b[1] and not segment.settings.get('open'):
             depth, _ = partitions.dimensions(segment.settings, f'{building.id}/{segment.path}')
-            if depth < _WALL_DEPTH:
-                thin_crossings[segment.floor].append((segment.a[0], segment.b[0], segment.a[1], depth))
+            crossings[segment.floor].append((segment.a[0], segment.b[0], segment.a[1], depth))
     for segment in segments:
         if segment.floor > highest:
             raise Invalid(f'{building.id}/{segment.path}', 'floor', 'pavimento ausente', 'Crie o pavimento primeiro')
         if not segment.stair or segment.edited:
-            _wall(plan, segment, floors, ceilings, thin_crossings.get(segment.floor, ()))
+            _wall(plan, segment, floors, ceilings, crossings.get(segment.floor, ()))
             continue
         # Conservar o armário da escada sem mudar a posição, os perfis ou os IDs existentes.
         left, right, first, last = plan.stairs
@@ -224,6 +235,22 @@ def _partitions(plan, edges, data):
         if side:
             parts.append(dict(center=[((left-.12)+left)/2, .07, (first+last)/2],
                               size=[left-(left-.12), .14, last-first], material='skirting', solid=False))
+        x, z = (x0+x1)/2, (z0+z1)/2
+        finish = next((room['trim'] for room in data['rooms'].values() if room.get('floor', 0) == segment.floor
+                       and 'trim' in room and room['rect'][0] < x < room['rect'][2]
+                       and room['rect'][1] < z < room['rect'][3]), None)
+        if finish:
+            # Só a face do cômodo leva o acabamento; a outra fica atrás dos degraus.
+            upper = level > 0
+            wall = (_Wall(x0, 0, 0, 1, z0, z1, 'sage', level, corner_trim=False) if side else
+                    _Wall(0, z1, 1, 0, x0 if upper else x0-.12, x1, 'sage', level))
+            _room_trim(parts, wall, None, (None, (finish, (0, 0))) if upper else ((finish, (0, 0)), None), 0,
+                       'none' if side else 'wall')
+            if side:
+                # Montante na ponta livre, ao pé da escada.
+                wall.box(parts, z0-.02, z0+.05, 0, _HEIGHT, -.126, .026, 'frame_walnut')
+            for part in parts:
+                part.setdefault('solid', False)
         supports = partitions.contacts(floors, [core], level, 0)
         plan.boxes.extend(parts)
         building.part(segment.path, 'wall', [s.rooms[0] for s in supports], parts, [s.id for s in supports], 'wood',
@@ -313,6 +340,10 @@ def build(data, identifier='A', position=(0, 0, 0), lamp=None):
                 raise Invalid(owner, field, 'núcleo inválido', 'Use wood, concrete ou metal')
         flooring = key(room.get('flooring', 'parquet'), owner, 'flooring')
         ceiling_finish = key(room.get('ceiling', 'limewash'), owner, 'ceiling')
+        for field, material in room.get('trim', {}).items():
+            if field not in ('dado', 'band'):
+                raise Invalid(owner, 'trim', f'acabamento desconhecido: {field}', 'Use dado ou band')
+            key(material, owner, 'trim.'+field)
         rid = building.add(path, 'room', name=name, rect=room['rect'], floor=floor,
                            floorCore=floor_core, ceilingCore=ceiling_core, flooring=flooring, ceiling=ceiling_finish)
         for lower in (floor-1, floor):
