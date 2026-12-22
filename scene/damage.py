@@ -3,6 +3,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass
 from functools import cache
 from math import inf, sqrt
+from random import Random
 
 from structure import Invalid, RESISTANCE, bounds, intersects, number
 
@@ -90,14 +91,17 @@ def _surface(entities, hit):
 
 
 def _disk(normal, point, radius):
-    # Cinco faixas inscritas no círculo: AABBs de render e colisão concordam no contorno.
+    # Faixas inscritas no círculo: AABBs de render e colisão concordam no contorno. O recuo irregular
+    # imita a alvenaria partida e depende só do tiro, para o mesmo impacto repetir o mesmo rombo.
     a, b = (i for i in range(3) if i != normal)
-    edges = (-.95, -.75, -.5, .5, .75, .95)
+    rng = Random(f'{normal} {point[a]:.4f} {point[b]:.4f} {radius:.4f}')
+    count = min(11, max(5, round(1.9*radius/.06)))
+    edges = [.95*(2*i/count-1) for i in range(count+1)]
     for start, end in zip(edges, edges[1:]):
         half = radius * sqrt(1-max(start*start, end*end))
         volume = [(-inf, inf)] * 3
         volume[a] = (point[a]+radius*start, point[a]+radius*end)
-        volume[b] = (point[b]-half, point[b]+half)
+        volume[b] = (point[b]-half*rng.uniform(.86, 1), point[b]+half*rng.uniform(.86, 1))
         yield tuple(volume)
 
 
