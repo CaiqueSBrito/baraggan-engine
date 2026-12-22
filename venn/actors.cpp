@@ -11,10 +11,12 @@
 #include <fstream>
 #include <limits>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <unordered_map>
 #include <vector>
 
 namespace venn {
@@ -27,8 +29,11 @@ using glm::vec4;
 constexpr uint32_t MaxBones = 255;
 constexpr uint32_t MaxLayers = 128;
 constexpr size_t MaxClips = 19;
-constexpr size_t ModelCount = 6;
+constexpr uint8_t KindCharacter = 0;
+constexpr uint8_t KindCreature = 1;
+constexpr uint8_t KindPlayer = 2;
 constexpr uint32_t TileBytes = 256 * 256 * 4;
+constexpr size_t MaxPackageBytes = 512u * 1024u * 1024u;
 constexpr float Tau = 2 * std::numbers::pi_v<float>;
 constexpr float HalfPi = std::numbers::pi_v<float> * .5f;
 constexpr vec3 Up{0, 1, 0}, Forward{0, 0, 1}, Right{1, 0, 0};
@@ -41,7 +46,7 @@ enum BaneClip : uint32_t {
     BIdle, BWalk, BRun, BQuiet, BRetreat, BLeft, BRight, BRaise, BRecoil, BPump, BReload1, BReload2, BReload3,
     BReload4, BStrike, BCarry, BaneClipCount
 };
-static_assert(ResidentClipCount == 19 && BaneClipCount == 16 && 4 * ResidentClipCount + BaneClipCount == 92);
+static_assert(ResidentClipCount == 19 && BaneClipCount == 16);
 static_assert(uint32_t(ResidentMotion::Wake) == ResidentClipCount &&
               uint32_t(BaneMotion::Carry) == BaneClipCount);
 
@@ -88,6 +93,9 @@ struct Clip {
     bool loops() const { return (flags & 1u) != 0; }
 };
 struct Model {
+    uint8_t kind = KindCharacter;
+    std::string id, name;
+    float height = 1.7f, radius = 0.25f;
     std::array<Lod, 2> lods;
     float floor{};
     uint32_t joints{}, hips{}, spine{}, chest{}, head{};
@@ -114,7 +122,7 @@ class Reader {
 public:
     explicit Reader(const std::filesystem::path& path) : path(path), stream(path, std::ios::binary | std::ios::ate) {
         const std::streamoff end = static_cast<std::streamoff>(stream.tellg());
-        require(end >= 0 && end <= 128 * 1024 * 1024, "tamanho inválido ou arquivo ausente");
+        require(end >= 0 && static_cast<size_t>(end) <= MaxPackageBytes, "tamanho inválido ou arquivo ausente");
         left = static_cast<size_t>(end);
         stream.seekg(0);
     }
@@ -252,7 +260,7 @@ void readClip(Reader& input, Clip& clip, uint32_t joints, bool residentWalk) {
         for (float weight : contact) input.require(weight >= 0.f && weight <= 1.f, "peso de apoio inválido");
 }
 
-void readRig(Reader& input, Model& model, uint32_t kind) {
+void readRig(Reader& input, Model& model) {
     const uint32_t n = model.joints;
     model.hips = input.get<uint32_t>();
     model.spine = input.get<uint32_t>();
@@ -276,7 +284,7 @@ void readRig(Reader& input, Model& model, uint32_t kind) {
         bone.parent = input.get<int32_t>();
         for (int c = 0; c < 3; ++c) bone.bind.basis[c] = input.get<vec3>();
         bone.bind.origin = input.get<vec3>();
-        input.require((bone.parent == -1 || bone.parent >= 0 && bone.parent < int32_t(n)) &&
+        input.require((bone.parent == -1 || (bone.parent >= 0 && bone.parent < int32_t(n))) &&
                       bone.parent != int32_t(j) && finite(bone.bind.origin), "hierarquia ou bind inválidos");
         for (int a = 0; a < 3; ++a) {
             input.require(finite(bone.bind.basis[a]), "inverse bind não finito");
@@ -301,7 +309,7 @@ void readRig(Reader& input, Model& model, uint32_t kind) {
     for (uint32_t j = 0; j < n; ++j)
         for (int32_t p = int32_t(j); p >= 0; p = model.bones[p].parent)
             if (p == int32_t(model.spine)) { model.spineMask[j] = 1; break; }
-    if (kind == 5) {
+    if (model.kind == KindPlayer) {
         // Caminho Unity Chest/ClavicleR/ShoulderR; no GLB nativo o lado direito
         // fica em +X (o glTFast espelha X) e os bindings são rígidos.
         auto bindX = [&](uint32_t j) {
@@ -350,12 +358,12 @@ void readRig(Reader& input, Model& model, uint32_t kind) {
                 for (int32_t p = model.bones[j].parent; p >= 0; p = model.bones[p].parent)
                     if (p == int32_t(leg.foot)) { leg.footDescendants.push_back(j); break; }
     }
-    const uint32_t expected = kind == 5 ? BaneClipCount : ResidentClipCount;
+    const uint32_t expected = model.kind == KindPlayer ? uint32_t(BaneClipCount) : uint32_t(ResidentClipCount);
     const uint32_t count = input.get<uint32_t>();
     input.require(count == expected, "quantidade de clipes incompatível");
     model.clips.resize(count);
     for (uint32_t c = 0; c < count; ++c)
-        readClip(input, model.clips[c], n, kind < 4 && c == RWalk);
+        readClip(input, model.clips[c], n, model.kind == KindCharacter && c == RWalk);
 }
 
 struct Cursor { uint32_t frame; float amount; };
@@ -776,34 +784,58 @@ void drawBane(const Model& model, const BanePose& bane, const Lod& mesh, std::sp
 }
 
 struct Actors::Data {
-    std::array<Model, ModelCount> models;
+    std::vector<Model> models;
+    std::vector<CharacterInfo> characterInfos;
+    std::vector<size_t> characterModels;
+    std::unordered_map<std::string, size_t> byId;
+    std::unordered_map<std::string, size_t> charInfoById;
+    std::optional<size_t> creatureModel;
+    std::optional<size_t> playerModel;
     std::vector<LayerInfo> layerInfo;
     std::vector<Vertex> vertices;
     std::vector<uint32_t> indices;
     std::vector<uint32_t> opaqueIndices, cutoutShadowIndices, cutoutNoShadowIndices;
     std::vector<std::byte> tiles;
     uint32_t vertexCount{}, indexCount{}, opaqueCount{}, cutoutShadowCount{};
+    size_t capacityBytes{};
+    float idleTime{};
 };
 
 Actors::Actors(const std::filesystem::path& package) : data(std::make_unique<Data>()) {
     Reader input(package);
     const auto magic = input.get<std::array<char, 4>>();
     const auto [version, count, layers] = input.get<std::array<uint32_t, 3>>();
-    input.require(magic == std::array{'V', 'A', 'C', 'T'} && version == 3 && count == ModelCount &&
-                  layers > 0 && layers <= MaxLayers, "cabeçalho ou versão incompatível");
+    input.require(magic == std::array{'V', 'A', 'C', 'T'} && version == 4 && count >= 1 &&
+                  layers > 0 && layers <= MaxLayers, "cabeçalho ou versão incompatível (esperado VACT v4)");
     input.block(data->layerInfo, layers);
-    size_t maxV = 0, maxI = 0, totalClips = 0;
+    data->models.resize(count);
+    size_t maxV = 0, maxI = 0;
+    size_t charOffset = 0;
+    auto readString = [&](std::string& out) {
+        const uint16_t len = input.get<uint16_t>();
+        out.resize(len);
+        if (len) input.read(std::span{reinterpret_cast<std::byte*>(out.data()), len});
+    };
     for (size_t i = 0; i < data->models.size(); ++i) {
         auto& model = data->models[i];
+        model.kind = input.get<uint8_t>();
+        input.require(model.kind <= KindPlayer, "tipo de modelo inválido");
+        readString(model.id);
+        readString(model.name);
+        model.height = input.get<float>();
+        model.radius = input.get<float>();
+        input.require(!model.id.empty() && !model.name.empty() &&
+                      std::isfinite(model.height) && model.height > 0.f &&
+                      std::isfinite(model.radius) && model.radius > 0.f,
+                      "metadados do modelo inválidos");
+        input.require(data->byId.emplace(model.id, i).second, "identificador de modelo duplicado");
         model.joints = input.get<uint32_t>();
         model.floor = input.get<float>();
         input.require(std::isfinite(model.floor) &&
-                      (i == Parasite ? model.joints == 0 : model.joints > 0 && model.joints <= MaxBones),
+                      (model.kind == KindCreature ? model.joints == 0
+                                                  : model.joints > 0 && model.joints <= MaxBones),
                       "rig do modelo incompatível");
-        if (model.joints) {
-            readRig(input, model, uint32_t(i));
-            totalClips += model.clips.size();
-        }
+        if (model.joints) readRig(input, model);
         for (auto& lod : model.lods) readLod(input, lod, model.joints, layers);
         const auto& near = model.lods[0];
         const auto& far = model.lods[1];
@@ -812,17 +844,28 @@ Actors::Actors(const std::filesystem::path& package) : data(std::make_unique<Dat
         maxV += near.vertices.size();
         maxI += near.indices.size();
         if (model.joints) cacheLegs(model);
-        if (i < 4 && !model.clips.empty())
-            model.clipTime[RIdle] = .17f * float(i) * model.clips[RIdle].duration;
-        model.voicePhase = .23f * float(i);
-        model.blinkClock = .75f * float(i);
+        if (model.kind == KindCharacter) {
+            data->charInfoById.emplace(model.id, data->characterInfos.size());
+            data->characterInfos.push_back({model.id, model.name, model.height, model.radius});
+            data->characterModels.push_back(i);
+            if (!model.clips.empty())
+                model.clipTime[RIdle] = .17f * float(charOffset) * model.clips[RIdle].duration;
+            model.voicePhase = .23f * float(charOffset);
+            model.blinkClock = .75f * float(charOffset);
+            ++charOffset;
+        } else if (model.kind == KindCreature) {
+            data->creatureModel = i;
+        } else if (model.kind == KindPlayer) {
+            data->playerModel = i;
+            model.blinkClock = .75f * float(i);
+        }
     }
-    input.require(totalClips == 92, "total de clipes incompatível");
     const size_t textureBytes = size_t(2) * layers * TileBytes;
     input.require(input.remaining() == textureBytes, "bloco de texturas incompatível");
     input.block(data->tiles, textureBytes);
     data->vertices.resize(maxV);
     data->indices.resize(maxI);
+    data->capacityBytes = maxV * sizeof(Vertex) + maxI * sizeof(uint32_t);
     data->opaqueIndices.reserve(maxI);
     data->cutoutShadowIndices.reserve(maxI / 2);
     data->cutoutNoShadowIndices.reserve(4096);
@@ -835,44 +878,59 @@ void Actors::animate(const GameState& state, vec3 viewer, float dt, const BanePo
     dt = std::isfinite(dt) ? std::max(0.f, dt) : 0.f;
     bool layoutChanged = false;
     uint32_t nv = 0;
+    auto slotOf = [&](size_t modelIndex) -> std::pair<bool, size_t> {
+        const auto& model = data->models[modelIndex];
+        if (model.kind == KindPlayer) return {true, 0};
+        if (model.kind == KindCreature) return {false, size_t(Parasite)};
+        // Só os quatro residentes ocupam slot de estado; extras do catálogo ficam sem slot e não são animados.
+        for (size_t k = 0; k < std::min(data->characterModels.size(), size_t(Parasite)); ++k)
+            if (data->characterModels[k] == modelIndex) return {false, k};
+        return {false, size_t(-1)};
+    };
     for (size_t i = 0; i < data->models.size(); ++i) {
         auto& model = data->models[i];
-        const bool isBane = i == ModelCount - 1;
-        const bool visible = isBane ? bane.visible : state.actors[i].visible;
-        const vec3 feet = isBane ? (finite(bane.feet) ? bane.feet : vec3{0.f})
-                                 : (finite(state.actors[i].feet) ? state.actors[i].feet : vec3{0.f});
+        const auto [isPlayer, slot] = slotOf(i);
+        const bool isCreature = model.kind == KindCreature;
+        if (!isPlayer && !isCreature && slot >= size_t(Parasite)) {
+            layoutChanged |= model.lod >= 0;
+            model.lod = -1;
+            continue;
+        }
+        const bool visible = isPlayer ? bane.visible : state.actors[slot].visible;
+        const vec3 feet = isPlayer ? (finite(bane.feet) ? bane.feet : vec3{0.f})
+                                   : (finite(state.actors[slot].feet) ? state.actors[slot].feet : vec3{0.f});
         if (!visible) {
             layoutChanged |= model.lod >= 0;
             model.lod = -1;
             continue;
         }
         const float distance = lengthSquared(feet - viewer);
-        const float split = i == Parasite ? 4.6f : 6.5f;
+        const float split = isCreature ? 4.6f : 6.5f;
         const float threshold = split + (model.lod == 1 ? -.4f : .4f);
         const int lod = distance > threshold * threshold ? 1 : 0;
         layoutChanged |= model.lod != lod;
         const bool snap = model.lod < 0;
         const auto& geometry = model.lods[lod];
         auto out = std::span{data->vertices}.subspan(nv, geometry.vertices.size());
-        if (isBane) {
+        if (isPlayer) {
             advanceBaneAuto(model, bane, dt, snap);
             model.lod = lod;
             const uint32_t action = uint32_t(bane.action);
             const bool explicitAction = action > 0 && action <= uint32_t(BaneMotion::Carry);
             drawBane(model, bane, geometry, out, action, explicitAction, data->layerInfo);
-        } else if (i == Parasite) {
-            const auto& actor = state.actors[i];
+        } else if (isCreature) {
+            const auto& actor = state.actors[slot];
             advanceParasite(model, actor, dt, snap);
             model.lod = lod;
             drawParasite(model, actor, geometry, out, data->layerInfo);
         } else {
-            const auto& actor = state.actors[i];
-            advanceResidentAuto(model, actor, uint32_t(i), i == Daren && state.critical, dt, snap);
+            const auto& actor = state.actors[slot];
+            advanceResidentAuto(model, actor, uint32_t(slot), slot == Daren && state.critical, dt, snap);
             model.lod = lod;
-            const uint32_t motion = i < residents.size() ? uint32_t(residents[i].motion) : 0;
+            const uint32_t motion = slot < residents.size() ? uint32_t(residents[slot].motion) : 0;
             const bool explicitPose = motion > 0 && motion <= uint32_t(ResidentMotion::Wake);
             drawResident(model, actor, geometry, out, motion,
-                         explicitPose && i < residents.size() ? seconds(residents[i].seconds) : 0.f,
+                         explicitPose && slot < residents.size() ? seconds(residents[slot].seconds) : 0.f,
                          explicitPose, data->layerInfo);
         }
         nv += uint32_t(geometry.vertices.size());
@@ -908,6 +966,116 @@ void Actors::animate(const GameState& state, vec3 viewer, float dt, const BanePo
         data->cutoutShadowCount = uint32_t(data->cutoutShadowIndices.size());
         data->indexCount = next;
     }
+}
+
+void Actors::poseEditor(std::span<const EditorPose> poses, vec3 viewer, float dt) {
+    dt = std::isfinite(dt) ? std::max(0.f, dt) : 0.f;
+    data->idleTime = std::fmod(data->idleTime + dt, 3600.f);
+    for (auto& model : data->models) model.lod = -1;
+
+    struct Candidate {
+        size_t modelIndex;
+        vec3 feet;
+        float yaw;
+        float dist2;
+        int lod; // -1 = fora do orçamento
+    };
+    std::vector<Candidate> list;
+    list.reserve(poses.size());
+    for (const auto& pose : poses) {
+        auto it = data->byId.find(pose.modelId);
+        if (it == data->byId.end()) continue;
+        const vec3 feet = finite(pose.feet) ? pose.feet : vec3{0.f};
+        list.push_back({it->second, feet, std::isfinite(pose.yaw) ? pose.yaw : 0.f,
+                        lengthSquared(feet - viewer), -1});
+    }
+    if (list.empty()) {
+        data->vertexCount = 0;
+        data->indexCount = 0;
+        data->opaqueCount = 0;
+        data->cutoutShadowCount = 0;
+        return;
+    }
+    std::ranges::sort(list, [](const Candidate& a, const Candidate& b) { return a.dist2 < b.dist2; });
+
+    const size_t maxV = data->vertices.size();
+    const size_t maxI = data->indices.size();
+    const size_t maxBytes = data->capacityBytes;
+    size_t usedV = 0, usedI = 0;
+    auto fits = [&](size_t v, size_t idx) {
+        return v <= maxV && idx <= maxI && v * sizeof(Vertex) + idx * sizeof(uint32_t) <= maxBytes;
+    };
+    // Passada 1: garante o máximo de instâncias próximas em LOD1 dentro do buffer GPU fixo.
+    for (auto& c : list) {
+        const auto& far = data->models[c.modelIndex].lods[1];
+        if (fits(usedV + far.vertices.size(), usedI + far.indices.size())) {
+            c.lod = 1;
+            usedV += far.vertices.size();
+            usedI += far.indices.size();
+        }
+    }
+    // Passada 2: promove para LOD0 da mais próxima à mais distante enquanto houver folga.
+    constexpr float lod0Dist2 = 6.5f * 6.5f;
+    for (auto& c : list) {
+        if (c.lod != 1 || c.dist2 > lod0Dist2) continue;
+        const auto& model = data->models[c.modelIndex];
+        const size_t dv = model.lods[0].vertices.size() - model.lods[1].vertices.size();
+        const size_t di = model.lods[0].indices.size() - model.lods[1].indices.size();
+        if (fits(usedV + dv, usedI + di)) {
+            c.lod = 0;
+            usedV += dv;
+            usedI += di;
+        }
+    }
+
+    data->opaqueIndices.clear();
+    data->cutoutShadowIndices.clear();
+    data->cutoutNoShadowIndices.clear();
+    uint32_t nv = 0;
+    for (const auto& c : list) {
+        if (c.lod < 0) continue;
+        const auto& model = data->models[c.modelIndex];
+        const auto& mesh = model.lods[c.lod];
+        auto out = std::span{data->vertices}.subspan(nv, mesh.vertices.size());
+        if (model.joints && !model.clips.empty()) {
+            Actor actor{};
+            actor.feet = c.feet;
+            actor.yaw = c.yaw;
+            actor.visible = true;
+            actor.alive = true;
+            drawResident(model, actor, mesh, out, RIdle + 1, data->idleTime, true, data->layerInfo);
+        } else {
+            const mat3 yaw = glm::mat3_cast(glm::angleAxis(c.yaw, Up));
+            vec3 origin = c.feet;
+            origin.y -= model.floor;
+            deformMesh(mesh, out, {0.f, 0.f, 0.f}, origin, {}, yaw, 1.f, data->layerInfo);
+        }
+        for (size_t k = 0; k < mesh.indices.size(); k += 3) {
+            const uint32_t i0 = mesh.indices[k], i1 = mesh.indices[k + 1], i2 = mesh.indices[k + 2];
+            const auto& li = data->layerInfo[mesh.vertices[i0].layer];
+            auto& dest = li.cutoff == 0 ? data->opaqueIndices :
+                         li.shadowCutoff > 0 ? data->cutoutShadowIndices : data->cutoutNoShadowIndices;
+            dest.push_back(nv + i0);
+            dest.push_back(nv + i1);
+            dest.push_back(nv + i2);
+        }
+        nv += uint32_t(mesh.vertices.size());
+    }
+    uint32_t next = 0;
+    for (const auto* bucket : {&data->opaqueIndices, &data->cutoutShadowIndices, &data->cutoutNoShadowIndices}) {
+        std::copy(bucket->begin(), bucket->end(), data->indices.begin() + next);
+        next += uint32_t(bucket->size());
+    }
+    data->vertexCount = nv;
+    data->opaqueCount = uint32_t(data->opaqueIndices.size());
+    data->cutoutShadowCount = uint32_t(data->cutoutShadowIndices.size());
+    data->indexCount = next;
+}
+
+std::span<const CharacterInfo> Actors::characters() const { return data->characterInfos; }
+const CharacterInfo* Actors::findCharacter(std::string_view id) const {
+    auto it = data->charInfoById.find(std::string(id));
+    return it == data->charInfoById.end() ? nullptr : &data->characterInfos[it->second];
 }
 
 std::span<const Vertex> Actors::vertices() const { return std::span{data->vertices}.first(data->vertexCount); }

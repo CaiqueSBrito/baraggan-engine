@@ -1204,7 +1204,7 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
     auto& scene = *s.active;
     if (s.edit && scene.studio.changed) {
         if (!scene.studio.payload.empty()) {
-            scene.uploadModels(gpu);
+            scene.uploadModels(gpu, s.actors ? s.actors->textures() : std::span<const std::byte>{});
             for (size_t i = 0; i < s.frames.size(); ++i)
                 s.frames[i].describe(gpu,scene,s.frames[1-i].history);
             if (s.feed && s.feed->ready) s.feed->frame.describe(gpu,scene,s.feed->frame.history);

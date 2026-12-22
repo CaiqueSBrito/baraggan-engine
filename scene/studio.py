@@ -108,6 +108,34 @@ def _validate_line(prefix, line):
             raise ValueError(f'{prefix}: campo legacy_order de fala inválido')
 
 
+def _validate_objects(doc, objects):
+    if not isinstance(objects, dict):
+        raise ValueError('Bloco de objetos vazios inválido')
+    result = {}
+    for obj_id, obj in objects.items():
+        if not isinstance(obj_id, str):
+            raise ValueError('Identificador de objeto inválido')
+        root, sep, local = obj_id.partition('/object/')
+        if (not sep or root not in doc.buildings or
+                doc.buildings[root].entities[root].components['classification'] != 'playable'):
+            raise ValueError(f'{obj_id}: objeto fora de casa jogável')
+        if not local or '/' in local or local != local.strip():
+            raise ValueError(f'{obj_id}: identificador de objeto inválido')
+        if not isinstance(obj, dict):
+            raise ValueError(f'{obj_id}: dados do objeto inválidos')
+        name = obj.get('name')
+        if not _is_valid_text(name):
+            raise ValueError(f'{obj_id}: nome de objeto inválido')
+        position = obj.get('position')
+        if not isinstance(position, (list, tuple)) or len(position) != 3:
+            raise ValueError(f'{obj_id}: posição de objeto inválida')
+        pos = [float(_finite_number(v, obj_id, 'posição')) for v in position]
+        yaw = float(_finite_number(obj.get('yaw', 0.0), obj_id, 'rotação'))
+        result[obj_id] = dict(kind='object', name=name, position=pos, yaw=yaw,
+                              rotation=[0.0, 0.0, 0.0], scale=1.0)
+    return result
+
+
 def _validate_npcs(doc, npcs):
     if not isinstance(npcs, dict):
         raise ValueError('Bloco de NPCs inválido')
@@ -141,6 +169,11 @@ def _validate_npcs(doc, npcs):
             voice_actor = npc['voice_actor']
             if type(voice_actor) is not int or voice_actor < 0:
                 raise ValueError(f'{npc_id}: índice de voz inválido')
+        if 'model' in npc:
+            model = npc['model']
+            if (not isinstance(model, str) or '\x00' in model or '/' in model or
+                    '\n' in model or '\r' in model or model != model.strip()):
+                raise ValueError(f'{npc_id}: modelo de NPC inválido')
         categories = npc.get('categories')
         if not isinstance(categories, list):
             raise ValueError(f'{npc_id}: lista de categorias inválida')
@@ -187,7 +220,7 @@ def _validate_devices(doc, d, items):
         if obj_id in removed or obj_id not in items:
             raise ValueError(f'Aparelho referencia objeto inexistente ou removido: {obj_id}')
         item = items[obj_id]
-        if not isinstance(item, dict) or item.get('kind') != 'asset':
+        if not isinstance(item, dict) or item.get('kind') not in ('asset', 'object'):
             raise ValueError(f'Objeto não pode ser marcado como aparelho: {obj_id}')
         if not isinstance(kind, str) or kind not in DEVICE_KINDS:
             raise ValueError(f'Tipo de aparelho inválido para {obj_id}: {kind!r} (use tv, amplificador ou gravador)')
@@ -199,8 +232,40 @@ def _next_instance_id(root, instances, number=1):
     return owner, number + 1
 
 
+def _next_scoped_id(root, container, scope, stem, number=1):
+    while (owner := f'{root}/{scope}/{stem}-{number:03}') in container:
+        number += 1
+    return owner, number
+
+
+def _remove_device(d, owner):
+    if 'devices' in d and isinstance(d['devices'], dict):
+        d['devices'].pop(owner, None)
+        if not d['devices']:
+            d.pop('devices', None)
+
+
+def _copy_lines(lines):
+    copied = []
+    for line in lines:
+        item = deepcopy(line)
+        item.pop('legacy_order', None)
+        item.pop('id', None)
+        copied.append(item)
+    return copied
+
+
+def _validate_position_yaw(action, owner):
+    position = action.get('position', [0.0, 0.0, 0.0])
+    if not isinstance(position, (list, tuple)) or len(position) != 3:
+        raise ValueError(f'{owner}: posição inválida (esperados 3 números finitos)')
+    pos = [float(_finite_number(v, owner, 'posição')) for v in position]
+    yaw = float(_finite_number(action.get('yaw', 0.0), owner, 'rotação'))
+    return pos, yaw
+
+
 def entities(doc, d):
-    if (not isinstance(d, dict) or set(d) - {'removed', 'finishes', 'npcs', 'devices'} != set(SECTIONS) or
+    if (not isinstance(d, dict) or set(d) - {'removed', 'finishes', 'npcs', 'devices', 'objects'} != set(SECTIONS) or
             not all(isinstance(v, dict) for k, v in d.items() if k != 'finishes')):
         raise ValueError('Estrutura de biblioteca inválida')
     result = originals(doc)
@@ -239,6 +304,8 @@ def entities(doc, d):
                 raise ValueError(f'{root}: máximo de 32 fontes de luz por residência')
     if 'npcs' in d:
         result.update(_validate_npcs(doc, d['npcs']))
+    if 'objects' in d:
+        result.update(_validate_objects(doc, d['objects']))
     return result
 
 
@@ -371,6 +438,7 @@ def affected(old, new):
     targets.update(changed('finishes'))
     targets.update(changed('npcs'))
     targets.update(changed('devices'))
+    targets.update(changed('objects'))
     for d in (old, new):
         targets.update(k for k, v in d['bindings'].items() if v['graph'] in graphs)
         targets.update(k for k, v in d['instances'].items() if v['resource'] in models)
@@ -397,8 +465,92 @@ def _remap(binding, names):
 
 def arrange(doc, d, root, action):
     op = action['op']
+    if op == 'create_object':
+        pos, yaw = _validate_position_yaw(action, f'{root}/object')
+        objects = d.setdefault('objects', {})
+        new_id, number = _next_scoped_id(root, objects, 'object', 'objeto')
+        name = action.get('name')
+        if not _is_valid_text(name):
+            name = f'Objeto {number}'
+        objects[new_id] = dict(name=name.strip(), position=pos, yaw=yaw)
+        return [new_id]
+    if op == 'category':
+        owner = action.get('id')
+        target = action.get('category', '')
+        if not isinstance(owner, str) or not owner.startswith(root + '/'):
+            raise ValueError(f'Objeto inválido para troca de categoria: {owner}')
+        if not isinstance(target, str) or target not in ('', 'npc', *DEVICE_KINDS):
+            raise ValueError(f'Categoria inválida para {owner}: {target!r}')
+        objects = d.get('objects') if isinstance(d.get('objects'), dict) else None
+        npcs = d.get('npcs') if isinstance(d.get('npcs'), dict) else None
+        if objects is not None and owner in objects:
+            if target == '':
+                _remove_device(d, owner)
+                return []
+            if target in DEVICE_KINDS:
+                d.setdefault('devices', {})[owner] = target
+                return []
+            src = objects.pop(owner)
+            if not objects:
+                d.pop('objects', None)
+            _remove_device(d, owner)
+            npc_map = d.setdefault('npcs', {})
+            new_id, _ = _next_scoped_id(root, npc_map, 'npc', 'npc')
+            npc_map[new_id] = dict(
+                name=src['name'],
+                position=list(src['position']),
+                yaw=float(src.get('yaw', 0.0)),
+                model='',
+                height=1.7,
+                radius=0.25,
+                categories=[],
+            )
+            return [new_id]
+        if npcs is not None and owner in npcs:
+            if target == 'npc':
+                return []
+            src = npcs.pop(owner)
+            if not npcs:
+                d.pop('npcs', None)
+            _remove_device(d, owner)
+            obj_map = d.setdefault('objects', {})
+            new_id, _ = _next_scoped_id(root, obj_map, 'object', 'objeto')
+            obj_map[new_id] = dict(
+                name=src['name'],
+                position=list(src['position']),
+                yaw=float(src.get('yaw', 0.0)),
+            )
+            if target in DEVICE_KINDS:
+                d.setdefault('devices', {})[new_id] = target
+            return [new_id]
+        items = entities(doc, d)
+        if items.get(owner, {}).get('kind') != 'asset':
+            raise ValueError(f'Objeto inexistente para troca de categoria: {owner}')
+        if target == 'npc':
+            raise ValueError("Objetos com malha de cenário não podem receber a categoria NPC. Use 'Criar objeto'.")
+        if target == '':
+            _remove_device(d, owner)
+        else:
+            d.setdefault('devices', {})[owner] = target
+        return []
     if op == 'remove':
         owner = action['id']
+        if isinstance(d.get('objects'), dict) and owner in d['objects']:
+            if not owner.startswith(root + '/'):
+                raise ValueError(f'{owner}: escolha um objeto da casa atual')
+            del d['objects'][owner]
+            if not d['objects']:
+                d.pop('objects', None)
+            _remove_device(d, owner)
+            return []
+        if isinstance(d.get('npcs'), dict) and owner in d['npcs']:
+            if not owner.startswith(root + '/'):
+                raise ValueError(f'{owner}: escolha um NPC da casa atual')
+            del d['npcs'][owner]
+            if not d['npcs']:
+                d.pop('npcs', None)
+            _remove_device(d, owner)
+            return []
         items = entities(doc, d)
         if not owner.startswith(root+'/') or items.get(owner, {}).get('kind') != 'asset':
             raise ValueError(f'{owner}: escolha um modelo da casa atual')
@@ -416,10 +568,7 @@ def arrange(doc, d, root, action):
             for name in lights:
                 overrides.pop(name, None)
         d['bindings'].pop(owner, None)
-        if 'devices' in d and isinstance(d['devices'], dict):
-            d['devices'].pop(owner, None)
-            if not d['devices']:
-                d.pop('devices', None)
+        _remove_device(d, owner)
         if instance:
             del d['instances'][owner]
         else:
@@ -429,13 +578,11 @@ def arrange(doc, d, root, action):
         owner = action.get('id')
         kind = action.get('kind')
         items = entities(doc, d)
-        if not isinstance(owner, str) or not owner.startswith(root+'/') or items.get(owner, {}).get('kind') != 'asset':
+        if (not isinstance(owner, str) or not owner.startswith(root+'/') or
+                items.get(owner, {}).get('kind') not in ('asset', 'object')):
             raise ValueError(f'Objeto não pode ser marcado como aparelho: {owner}')
         if kind is None or kind == '':
-            if 'devices' in d and isinstance(d['devices'], dict):
-                d['devices'].pop(owner, None)
-                if not d['devices']:
-                    d.pop('devices', None)
+            _remove_device(d, owner)
         else:
             if not isinstance(kind, str) or kind not in DEVICE_KINDS:
                 raise ValueError(f'Tipo de aparelho inválido para {owner}: {kind!r} (use tv, amplificador ou gravador)')
@@ -452,8 +599,41 @@ def arrange(doc, d, root, action):
                 not all(type(v) in (int, float) and isfinite(v) for v in offset)):
             raise ValueError('Deslocamento de duplicação inválido (esperados 3 números finitos)')
         dx, dy, dz = (float(offset[0]), float(offset[1]), float(offset[2]))
+        if not owner.startswith(root + '/'):
+            raise ValueError(f'Objeto inválido para duplicação: {owner}')
+        if isinstance(d.get('objects'), dict) and owner in d['objects']:
+            src = d['objects'][owner]
+            new_id, _ = _next_scoped_id(root, d['objects'], 'object', 'objeto')
+            d['objects'][new_id] = dict(
+                name=src['name'] + ' (cópia)',
+                position=[src['position'][0] + dx, src['position'][1] + dy, src['position'][2] + dz],
+                yaw=float(src.get('yaw', 0.0)),
+            )
+            if isinstance(d.get('devices'), dict) and owner in d['devices']:
+                d['devices'][new_id] = d['devices'][owner]
+            return [new_id]
+        if isinstance(d.get('npcs'), dict) and owner in d['npcs']:
+            src = d['npcs'][owner]
+            new_id, _ = _next_scoped_id(root, d['npcs'], 'npc', 'npc')
+            copied = dict(
+                name=src['name'] + ' (cópia)',
+                position=[src['position'][0] + dx, src['position'][1] + dy, src['position'][2] + dz],
+                yaw=float(src.get('yaw', 0.0)),
+                height=float(src.get('height', 1.7)),
+                radius=float(src.get('radius', 0.25)),
+                categories=[
+                    dict(name=cat['name'], lines=_copy_lines(cat.get('lines', [])))
+                    for cat in src.get('categories', [])
+                ],
+            )
+            if 'model' in src:
+                copied['model'] = src['model']
+            if 'uncategorized' in src:
+                copied['uncategorized'] = _copy_lines(src['uncategorized'])
+            d['npcs'][new_id] = copied
+            return [new_id]
         items = entities(doc, d)
-        if not owner.startswith(root+'/') or items.get(owner, {}).get('kind') != 'asset':
+        if items.get(owner, {}).get('kind') != 'asset':
             raise ValueError(f'Objeto inválido para duplicação: {owner}')
         if owner in d['instances']:
             copy = deepcopy(d['instances'][owner])

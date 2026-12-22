@@ -17,6 +17,7 @@
 #include <vector>
 
 namespace venn {
+class Actors;
 class Renderer;
 // Espelho de CPU só na janela de autoria. Os intervalos alterados são enviados
 // na próxima gravação de comandos, nunca no meio de um quadro em voo.
@@ -39,6 +40,8 @@ public:
     bool closing = false, quit = false;
     explicit Editor(int fd);
     void open(Renderer& renderer);
+    void setActors(Actors* target);
+    void poseActors(glm::vec3 viewer, float dt);
     void draw(View& view);
 
 private:
@@ -46,6 +49,7 @@ private:
     using Json = nlohmann::json;
     enum Panel { SceneList, Library, Blueprints, Plan, Surface } panel = SceneList;
     Renderer* renderer{};
+    Actors* actors{};
     FloorPlan plan;
     bool pending = false;
     double nextCheck = 0;
@@ -55,6 +59,8 @@ private:
         int instance = -1;
         bool isSwitch = false;
         bool isNpc = false;
+        bool isEmpty = false;
+        std::string npcModel;
         float npcHeight = 1.7f, npcRadius = .25f;
         Bounds switchBox{};
         const char* name() const { return path.c_str()+path.rfind('/')+1; }
@@ -101,6 +107,10 @@ private:
     int selected = -1;
     char filter[96]{};
     bool error = false, reveal = false, dragging = false, snap = false;
+    bool openCategoryConfirm = false;
+    std::string pendingCatId, pendingCatTarget;
+    std::string renameTargetId, renameSyncedName;
+    char renameBuf[128]{};
     glm::vec3 anchor{};
     Pose start{};
     void read(void* data, size_t size);
@@ -119,6 +129,7 @@ private:
     void select(int index, bool extend = false);
     void viewport(View& view);
     void focus(View& view) const;
+    bool spawnPoint(const View& view, glm::vec3& out) const;
     void inspector(View& view);
 };
 } // namespace venn

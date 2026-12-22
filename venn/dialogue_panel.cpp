@@ -59,6 +59,18 @@ bool categoryExists(const Json& categories, const std::string& name, int ignoreI
 }
 } // namespace
 
+bool DialoguePanel::hasDialogues(const Json& draft, const std::string& npcId) {
+    auto npcsIt = draft.find("npcs");
+    if (npcsIt == draft.end() || !npcsIt->is_object()) return false;
+    auto npcIt = npcsIt->find(npcId);
+    if (npcIt == npcsIt->end() || !npcIt->is_object()) return false;
+    if (auto cats = npcIt->find("categories"); cats != npcIt->end() && cats->is_array() && !cats->empty())
+        return true;
+    if (auto unc = npcIt->find("uncategorized"); unc != npcIt->end() && unc->is_array() && !unc->empty())
+        return true;
+    return false;
+}
+
 bool DialoguePanel::draw(Json& draft, const std::string& npcId) {
     if (!draft.contains("npcs") || !draft.at("npcs").is_object()) return false;
     auto npcIt = draft.at("npcs").find(npcId);

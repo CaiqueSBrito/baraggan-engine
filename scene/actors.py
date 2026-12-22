@@ -1,17 +1,20 @@
-"""Empacota o elenco da Casa dos Venn em VACT v3: python actors.py OUTPUT ...
+"""Empacota o elenco da Casa dos Venn em VACT v4: python actors.py OUTPUT ...
 
-Ordem fixa dos 6 modelos (engine/venn/actors.cpp):
-    0=Mara, 1=Daren, 2=Lia, 3=Nilo, 4=VIG-001 (parasita), 5=Bane (Duster+Shotgun).
+Os personagens vêm do catálogo data-driven (characters.json por padrão, ou
+--catalog): uma lista de personagens selecionáveis (kind=0) seguida dos
+modelos extras da ocorrência (kind=1 criatura, kind=2 jogador).
 
-Os GLBs são lidos de <generated-dir>/../Source (mesmos arquivos listados em
-CMakeLists.txt), as texturas externas seguem os mapas HDRP -> (sRGB+roughness/alpha,
-normal+metallic) em 256x256 e as animações vêm de actor_motion.py (92 clipes:
-4x19 residentes + 16 Bane).
+Os GLBs são lidos do caminho indicado no catálogo, as texturas externas seguem
+os mapas HDRP -> (sRGB+roughness/alpha, normal+metallic) em 256x256 (com
+fallback para texturas PBR embutidas no GLB) e as animações vêm de
+actor_motion.py.
 
-Formato VACT v3 little-endian:
-    Header: 'VACT', version=3, model_count=6, layer_count.
+Formato VACT v4 little-endian:
+    Header: 'VACT', version=4, model_count, layer_count.
     LayerInfo[layer_count]: cutoff (u8), shadow_cutoff (u8), roughness (u8), flags (u8).
-    Por modelo: joints (u32), floor (f32), rig+clipes (se joints > 0), LOD0, LOD1.
+    Por modelo: kind (u8), id_len (u16), id_utf8, name_len (u16), name_utf8,
+                default_height (f32), default_radius (f32),
+                joints (u32), floor (f32), rig+clipes (se joints > 0), LOD0, LOD1.
     Cada clipe: frames (u32), flags (u32, bit 0 = loop), duration (f32), stride (f32),
                 samples[frames*joints] (7*f32), contact[frames] (2*f32 se stride > 0).
     Fim do arquivo: todas as camadas RGBA8 256x256 de cor, seguidas das normais.
@@ -24,6 +27,7 @@ com alpha linear em color.a e rugosidade constante em LayerInfo. Camadas transpa
 import argparse
 from dataclasses import dataclass
 import hashlib
+import io
 import json
 import math
 import mmap
@@ -39,13 +43,20 @@ import actor_motion
 import bake
 
 
-RESIDENTS = ('Mara', 'Daren', 'Lia', 'Nilo')
+DEFAULT_CATALOG = Path(__file__).resolve().parent / 'characters.json'
+REPO_ROOT = Path(__file__).resolve().parents[2]
+KIND_CHARACTER = 0
+KIND_CREATURE = 1
+KIND_PLAYER = 2
+EXTRA_KINDS = {'creature': KIND_CREATURE, 'player': KIND_PLAYER}
+REQUIRED_BONES = ('Hips', 'Spine', 'Chest', 'Head',
+                  'Thigh.L', 'Shin.L', 'Foot.L', 'Thigh.R', 'Shin.R', 'Foot.R')
 PARTS = ('Mantle', 'LeftMembrane', 'RightMembrane', 'Filaments', 'Nodule')
 TILE = 256
 MAX_LAYERS = 128
 MAX_LOD_VERTS = 260000
 MAX_LOD_INDICES = 1500000
-MAX_PACKAGE_BYTES = 128 * 1024 * 1024
+MAX_PACKAGE_BYTES = 512 * 1024 * 1024
 
 VERTEX = np.dtype([
     ('position', '<f4', 3), ('normal', '<f4', 3), ('uv', '<f4', 2),
@@ -798,6 +809,94 @@ class MaterialBank:
         layer = self._store_tile(color_tile, normal_tile, (0, 0, rough_u8, 0), name, key=key)
         return layer, None
 
+    def register_embedded_gltf(self, glb, mat_idx, name=''):
+        """Fallback PBR a partir de materiais e texturas embutidas no próprio GLB."""
+        materials = glb.data.get('materials') or ()
+        mat = materials[mat_idx] if mat_idx is not None and 0 <= mat_idx < len(materials) else {}
+        pbr = mat.get('pbrMetallicRoughness') or {}
+        base_color = tuple(float(c) for c in pbr.get('baseColorFactor', (1.0, 1.0, 1.0, 1.0)))
+        metallic = float(pbr.get('metallicFactor', 1.0))
+        roughness = float(pbr.get('roughnessFactor', 1.0))
+        alpha_mode = mat.get('alphaMode', 'OPAQUE')
+        cutoff = float(mat.get('alphaCutoff', 0.5)) if alpha_mode == 'MASK' else 0.0
+        shadow_cutoff = cutoff if cutoff > 0.0 else 0.0
+        normal_scale = float((mat.get('normalTexture') or {}).get('scale', 1.0))
+        key = ('gltf_embedded', str(glb.path), mat_idx)
+        if key in self.by_key:
+            return self.by_key[key], None
+
+        def read_image(tex_info, mode='RGB'):
+            if not tex_info:
+                return None
+            tex_idx = tex_info.get('index')
+            textures = glb.data.get('textures') or ()
+            if tex_idx is None or not (0 <= tex_idx < len(textures)):
+                return None
+            img_idx = textures[tex_idx].get('source')
+            images = glb.data.get('images') or ()
+            if img_idx is None or not (0 <= img_idx < len(images)):
+                return None
+            img_spec = images[img_idx]
+            if 'bufferView' not in img_spec:
+                return None
+            raw = bytes(glb.buffer_view(img_spec['bufferView']))
+            with Image.open(io.BytesIO(raw)) as img:
+                return np.asarray(img.convert(mode), dtype=np.float32) / 255.0
+
+        tint = np.asarray(base_color[:3], dtype=np.float32)
+        color_tile = np.empty((TILE, TILE, 4), dtype=np.uint8)
+        normal_tile = np.empty((TILE, TILE, 4), dtype=np.uint8)
+        is_cutout = cutoff > 0.0
+
+        mr_img = read_image(pbr.get('metallicRoughnessTexture'), 'RGB')
+        if mr_img is not None:
+            mr_small = _resize_rgb_f32(mr_img, (TILE, TILE))
+            rough_map = np.clip(mr_small[..., 1] * roughness, 0.0, 1.0)
+            metal_map = np.clip(mr_small[..., 2] * metallic, 0.0, 1.0)
+            rough_const = float(rough_map.mean())
+        else:
+            rough_const = float(np.clip(roughness, 0.0, 1.0))
+            rough_map = np.full((TILE, TILE), rough_const, dtype=np.float32)
+            metal_map = np.full((TILE, TILE), np.clip(metallic, 0.0, 1.0), dtype=np.float32)
+
+        base_img = read_image(pbr.get('baseColorTexture'), 'RGBA' if is_cutout else 'RGB')
+        if base_img is not None:
+            if is_cutout:
+                alpha_raw = base_img[..., 3] * float(base_color[3])
+                rgb_dilated, _ = _dilate_masked_rgb(base_img[..., :3], alpha_raw > 0.1, iterations=6)
+                srgb = _resize_rgb_f32(rgb_dilated, (TILE, TILE))
+                alpha_small = _preserve_alpha_coverage(alpha_raw, _resize_channel_box(alpha_raw, (TILE, TILE)), cutoff)
+                lin = bake.srgb_to_linear(srgb) * bake.srgb_to_linear(tint)
+                color_tile[..., :3] = bake.unorm8(bake.linear_to_srgb(lin))
+                color_tile[..., 3] = bake.unorm8(alpha_small)
+            else:
+                srgb = _resize_rgb_f32(base_img, (TILE, TILE))
+                lin = bake.srgb_to_linear(srgb) * bake.srgb_to_linear(tint)
+                color_tile[..., :3] = bake.unorm8(bake.linear_to_srgb(lin))
+                color_tile[..., 3] = bake.unorm8(rough_map)
+        else:
+            color_tile[..., :3] = bake.unorm8(tint)
+            color_tile[..., 3] = bake.unorm8(np.float32(base_color[3] if is_cutout else rough_const))
+
+        nrm_img = read_image(mat.get('normalTexture'), 'RGB')
+        if nrm_img is not None:
+            n_rgb = _resize_rgb_f32(sanitize_tangent_normal(nrm_img), (TILE, TILE))
+            vec = n_rgb * 2.0 - 1.0
+            vec[..., :2] *= normal_scale
+            vec[..., 2] = np.maximum(vec[..., 2], 1e-4)
+            vec = bake.unit_vectors(vec, (0.0, 0.0, 1.0))
+            normal_tile[..., :3] = bake.unorm8(vec * 0.5 + 0.5)
+        else:
+            normal_tile[..., :3] = (128, 128, 255)
+        normal_tile[..., 3] = bake.unorm8(metal_map)
+
+        cutoff_u8 = max(1, int(round(np.clip(cutoff, 0.0, 1.0) * 255.0))) if is_cutout else 0
+        shadow_u8 = max(1, int(round(np.clip(shadow_cutoff, 0.0, 1.0) * 255.0))) if shadow_cutoff > 0.0 else 0
+        rough_u8 = int(round(np.clip(rough_const, 0.0, 1.0) * 255.0))
+        layer = self._store_tile(color_tile, normal_tile, (cutoff_u8, shadow_u8, rough_u8, 0),
+                                 name or mat.get('name', 'gltf_mat'), key=key)
+        return layer, None
+
     def register_raw(self, color_tile, normal_tile, key, name='raw'):
         if key in self.by_key:
             return self.by_key[key]
@@ -889,11 +988,37 @@ def parse_mat_file(mat_path, guid_map, deps):
     }
 
 
-def resolve_resident_material(resident_name, source_dir, unity_assets, guid_map, mat_name, bank, deps):
-    """Resolve material dos residentes seguindo VennRoom.cs:397-423, retornando (layer, ao, part_kind)."""
-    part = mat_name.split('_', 1)[1] if '_' in mat_name else mat_name
+def _find_char_dir(chars_dir, hint):
+    if not hint or not chars_dir.is_dir():
+        return None
+    direct = chars_dir / hint
+    if direct.is_dir():
+        return direct
+    low = hint.lower()
+    for child in sorted(chars_dir.iterdir()):
+        if child.is_dir() and child.name.lower() == low:
+            return child
+    return None
+
+
+def _find_shared_mat(chars_dir, filename):
+    if not chars_dir.is_dir():
+        return None
+    matches = sorted(chars_dir.rglob(filename))
+    return matches[0] if matches else None
+
+
+def resolve_character_material(char_id, glb, mat_idx, mat_name, source_dir, unity_assets, guid_map,
+                               bank, deps, *, materials_hint='', file_stem=''):
+    """Resolve material de um personagem sem nomes fixos, com fallback PBR embutido no GLB."""
+    prefix, sep, part = mat_name.partition('_')
+    if not sep:
+        prefix, part = '', mat_name
     chars_dir = unity_assets / 'Characters'
-    res_dir = chars_dir / resident_name
+    res_dir = (_find_char_dir(chars_dir, materials_hint)
+               or _find_char_dir(chars_dir, file_stem)
+               or _find_char_dir(chars_dir, char_id)
+               or _find_char_dir(chars_dir, prefix))
 
     def from_mat(mat_file, part_kind, albedo_override='', metallic_override=None):
         spec = parse_mat_file(mat_file, guid_map, deps)
@@ -916,19 +1041,25 @@ def resolve_resident_material(resident_name, source_dir, unity_assets, guid_map,
         )
         return layer, ao, part_kind
 
-    if part.startswith('Iris'):
-        return from_mat(res_dir / 'Eyes.mat', 'protected')
-    if part == 'Lashes':
-        return from_mat(res_dir / 'Eyelashes.mat', 'cutout_lashes')
-    if part.startswith('Strands') or part == 'Mara_Hair':
-        return from_mat(chars_dir / 'Mara' / 'LowBun' / 'Bun.mat', 'cutout_hair')
-    if part.endswith('_Hair'):
-        return from_mat(res_dir / 'Hair.mat', 'cutout_hair')
-    if part.endswith('_Face'):
-        base = source_dir / f'{mat_name}_base.png'
-        if not base.is_file():
-            raise ValueError(f'textura ausente para rosto {mat_name}: {base}')
-        return from_mat(res_dir / 'Skin.mat', 'protected', albedo_override=base, metallic_override=0.0)
+    if res_dir is not None:
+        if part.startswith('Iris') and (res_dir / 'Eyes.mat').is_file():
+            return from_mat(res_dir / 'Eyes.mat', 'protected')
+        if part == 'Lashes' and (res_dir / 'Eyelashes.mat').is_file():
+            return from_mat(res_dir / 'Eyelashes.mat', 'cutout_lashes')
+        if part.startswith('Strands'):
+            bun_mat = _find_shared_mat(res_dir, 'Bun.mat') or _find_shared_mat(chars_dir, 'Bun.mat')
+            if bun_mat is not None:
+                return from_mat(bun_mat, 'cutout_hair')
+        if part.endswith('_Hair'):
+            own_bun = _find_shared_mat(res_dir, 'Bun.mat')
+            if own_bun is not None:
+                return from_mat(own_bun, 'cutout_hair')
+            if (res_dir / 'Hair.mat').is_file():
+                return from_mat(res_dir / 'Hair.mat', 'cutout_hair')
+        if part.endswith('_Face'):
+            base = source_dir / f'{mat_name}_base.png'
+            if base.is_file() and (res_dir / 'Skin.mat').is_file():
+                return from_mat(res_dir / 'Skin.mat', 'protected', albedo_override=base, metallic_override=0.0)
     if part in SOLID_FINISHES:
         rgb, rough, metal = SOLID_FINISHES[part]
         layer, ao = bank.register_solid(rgb, rough, metal, name=mat_name)
@@ -937,19 +1068,22 @@ def resolve_resident_material(resident_name, source_dir, unity_assets, guid_map,
     base = source_dir / f'{mat_name}_base.png'
     normal = source_dir / f'{mat_name}_normal.png'
     mask = source_dir / f'{mat_name}_mask.png'
-    if not base.is_file():
-        raise ValueError(f'textura ausente para material {mat_name}: {base}')
-    # Máscaras de roupas customizadas têm R=1.0 espúrio; manter AO/smoothness e zerar metálico.
-    metallic_override = 0.0 if part in NON_METALLIC_GARMENTS else None
-    layer, ao = bank.register_textures(
-        albedo_path=base,
-        normal_path=normal if normal.is_file() else '',
-        mask_path=mask if mask.is_file() else '',
-        metallic_override=metallic_override,
-        smoothness=0.28,
-        name=mat_name,
-    )
-    return layer, ao, 'opaque_body'
+    if base.is_file():
+        metallic_override = 0.0 if part in NON_METALLIC_GARMENTS else None
+        layer, ao = bank.register_textures(
+            albedo_path=base,
+            normal_path=normal if normal.is_file() else '',
+            mask_path=mask if mask.is_file() else '',
+            metallic_override=metallic_override,
+            smoothness=0.28,
+            name=mat_name,
+        )
+        return layer, ao, 'opaque_body'
+
+    layer, ao = bank.register_embedded_gltf(glb, mat_idx, name=mat_name)
+    mat_spec = (glb.data.get('materials') or ())[mat_idx] if mat_idx is not None else {}
+    kind = 'cutout_hair' if mat_spec.get('alphaMode') == 'MASK' else 'opaque_body'
+    return layer, ao, kind
 
 
 def compute_soles(vertices, legs, bind):
@@ -973,14 +1107,40 @@ def compute_soles(vertices, legs, bind):
     return floor, soles
 
 
-def sample_resident_clips(name, generated_dir, motion_bin, joint_names, parents, rest_unscaled,
-                          legs, rig_scale, rig_trans, deps):
-    """Amostra clipes do residente e converte traduções para o espaço rígido em metros."""
-    directory = Path(generated_dir).resolve()
-    deps.update((directory / f'{name}_{clip}.anim').resolve() for clip in actor_motion.RESIDENT_CLIPS)
+def _has_all_resident_clips(directory, prefix):
+    return bool(prefix) and all((directory / f'{prefix}_{clip}.anim').is_file()
+                                for clip in actor_motion.RESIDENT_CLIPS)
 
-    if 0.2 < rig_scale < 5.0:
-        raw_clips = actor_motion.clips(name, directory, motion_bin, joint_names, parents, rest_unscaled, legs)
+
+def discover_animation_prefix(directory, candidates):
+    """Descobre um prefixo .anim com o conjunto completo de clipes de personagem."""
+    for prefix in candidates:
+        if _has_all_resident_clips(directory, prefix):
+            return prefix
+    first_clip = actor_motion.RESIDENT_CLIPS[0]
+    suffix = f'_{first_clip}.anim'
+    if directory.is_dir():
+        for path in sorted(directory.glob(f'*{suffix}')):
+            prefix = path.name[:-len(suffix)]
+            if _has_all_resident_clips(directory, prefix):
+                return prefix
+    return ''
+
+
+def sample_resident_clips(char_id, glb_path, anim_prefix, generated_dir, motion_bin,
+                          joint_names, parents, rest_unscaled, legs, rig_scale, rig_trans,
+                          rescale_clips, deps):
+    """Amostra clipes do personagem e converte traduções para o espaço rígido em metros."""
+    directory = Path(generated_dir).resolve()
+    if not anim_prefix or not _has_all_resident_clips(directory, anim_prefix):
+        raise ValueError(
+            f"Modelo incompatível para '{char_id}' ({glb_path}): não foram encontrados "
+            f"todos os clipes de animação obrigatórios em {directory}."
+        )
+    deps.update((directory / f'{anim_prefix}_{clip}.anim').resolve() for clip in actor_motion.RESIDENT_CLIPS)
+
+    if rescale_clips and 0.2 < rig_scale < 5.0:
+        raw_clips = actor_motion.clips(anim_prefix, directory, motion_bin, joint_names, parents, rest_unscaled, legs)
         out = []
         for idx, (duration, stride, frames, contact, loop) in enumerate(raw_clips):
             scaled = frames.copy()
@@ -990,15 +1150,15 @@ def sample_resident_clips(name, generated_dir, motion_bin, joint_names, parents,
                     scaled[:, j, :3] += rig_trans
             if idx == 1:
                 stride, contact = actor_motion._contact_and_stride(
-                    scaled, parents, legs, duration, f'{name}_walk.anim')
+                    scaled, parents, legs, duration, f'{anim_prefix}_walk.anim')
             out.append((duration, stride, np.ascontiguousarray(scaled, dtype='<f4'), contact, loop))
         return out
 
-    # Mara/Daren têm .anim em centímetros; escala antes de medir stride em metros.
+    # Personagens em centímetros ou fora da lista interna de actor_motion.clips.
     names, parent_list, rest_array, joint_index = actor_motion._prepare_rig(joint_names, parents, rest_unscaled)
     out = []
     for clip_name in actor_motion.RESIDENT_CLIPS:
-        anim_path = directory / f'{name}_{clip_name}.anim'
+        anim_path = directory / f'{anim_prefix}_{clip_name}.anim'
         animation = actor_motion._parse_animation(anim_path, names, parent_list, joint_index)
         duration = animation.duration
         rate = max(actor_motion._OUTPUT_RATE, animation.rate)
@@ -1090,32 +1250,189 @@ def build_character_lods(parts_by_kind, joint_count, lod0_body_target=130000, lo
     return near, far
 
 
-def resident(name, source_dir, unity_assets, guid_map, generated_dir, motion_bin, bank, deps):
-    glb_path = source_dir / f'{name}.glb'
+def compute_default_dimensions(vertices, floor):
+    pos = vertices['position']
+    height = float(max(0.2, float(pos[:, 1].max()) - float(floor)))
+    radii = np.hypot(pos[:, 0], pos[:, 2])
+    radius = float(np.clip(np.percentile(radii, 95) if len(radii) else 0.25, 0.10, 1.50))
+    return height, radius
+
+
+def _resolve_model_path(raw_file, source_dir, catalog_dir):
+    path = Path(raw_file)
+    if path.is_absolute():
+        return path.resolve()
+    if '/' not in raw_file and '\\' not in raw_file:
+        return (source_dir / raw_file).resolve()
+    for base in (REPO_ROOT, catalog_dir, source_dir):
+        candidate = (base / path).resolve()
+        if candidate.is_file():
+            return candidate
+    return (REPO_ROOT / path).resolve()
+
+
+def _validate_catalog_entry(entry, where, source_dir, catalog_dir, seen_ids, *, require_kind=False):
+    if not isinstance(entry, dict):
+        raise ValueError(f'{where}: entrada inválida no catálogo de personagens (esperado objeto JSON).')
+    char_id = entry.get('id')
+    if (not isinstance(char_id, str) or not char_id.strip() or '/' in char_id or
+            any(ch.isspace() for ch in char_id)):
+        raise ValueError(f"{where}: identificador de personagem inválido: {char_id!r} "
+                         f"(não pode ser vazio nem conter '/' ou espaços).")
+    if char_id in seen_ids:
+        raise ValueError(f"{where}: identificador de personagem duplicado: '{char_id}'.")
+    seen_ids.add(char_id)
+    name = entry.get('name')
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f"Personagem '{char_id}': nome inválido no catálogo.")
+    raw_file = entry.get('file')
+    if not isinstance(raw_file, str) or not raw_file.strip():
+        raise ValueError(f"Personagem '{char_id}': caminho de arquivo ausente no catálogo.")
+    glb_path = _resolve_model_path(raw_file, source_dir, catalog_dir)
+    if not glb_path.is_file():
+        raise ValueError(f"Personagem '{char_id}': arquivo de modelo não encontrado: {glb_path}")
+    kind = KIND_CHARACTER
+    if require_kind:
+        raw_kind = entry.get('kind')
+        if raw_kind not in EXTRA_KINDS:
+            raise ValueError(f"Modelo extra '{char_id}': campo 'kind' inválido ({raw_kind!r}; "
+                             f"use 'creature' ou 'player').")
+        kind = EXTRA_KINDS[raw_kind]
+    height = entry.get('height')
+    if height is not None and (type(height) not in (int, float) or not math.isfinite(height) or height <= 0):
+        raise ValueError(f"Personagem '{char_id}': altura padrão inválida ({height!r}).")
+    radius = entry.get('radius')
+    if radius is not None and (type(radius) not in (int, float) or not math.isfinite(radius) or radius <= 0):
+        raise ValueError(f"Personagem '{char_id}': raio padrão inválido ({radius!r}).")
+    materials_hint = entry.get('materials', '')
+    if not isinstance(materials_hint, str):
+        raise ValueError(f"Personagem '{char_id}': campo opcional 'materials' deve ser texto.")
+    animations_hint = entry.get('animations', '')
+    if not isinstance(animations_hint, str):
+        raise ValueError(f"Personagem '{char_id}': campo opcional 'animations' deve ser texto.")
+    core_material = entry.get('core_material', '')
+    if not isinstance(core_material, str):
+        raise ValueError(f"Personagem '{char_id}': campo opcional 'core_material' deve ser texto.")
+    rescale_clips = entry.get('rescale_clips', False)
+    if not isinstance(rescale_clips, bool):
+        raise ValueError(f"Personagem '{char_id}': campo opcional 'rescale_clips' deve ser booleano.")
+    return {
+        'id': char_id,
+        'name': name.strip(),
+        'file': glb_path,
+        'kind': kind,
+        'materials': materials_hint.strip(),
+        'animations': animations_hint.strip(),
+        'core_material': core_material.strip(),
+        'rescale_clips': rescale_clips,
+        'height': float(height) if height is not None else None,
+        'radius': float(radius) if radius is not None else None,
+    }
+
+
+def load_catalog(catalog_path, source_dir):
+    catalog_path = Path(catalog_path).resolve()
+    if not catalog_path.is_file():
+        raise ValueError(f'Catálogo de personagens não encontrado: {catalog_path}')
+    try:
+        data = json.loads(catalog_path.read_text(encoding='utf-8'))
+    except json.JSONDecodeError as error:
+        raise ValueError(f'Catálogo de personagens inválido ({catalog_path}): {error}') from error
+    if not isinstance(data, dict):
+        raise ValueError(f'Catálogo de personagens inválido ({catalog_path}): esperado objeto JSON.')
+    raw_chars = data.get('characters')
+    if not isinstance(raw_chars, list) or not raw_chars:
+        raise ValueError(f'Catálogo de personagens ({catalog_path}): lista "characters" ausente ou vazia.')
+    raw_extras = data.get('extras', [])
+    if not isinstance(raw_extras, list):
+        raise ValueError(f'Catálogo de personagens ({catalog_path}): campo "extras" deve ser uma lista.')
+    seen_ids = set()
+    characters = [
+        _validate_catalog_entry(item, f'characters[{i}]', source_dir, catalog_path.parent, seen_ids)
+        for i, item in enumerate(raw_chars)
+    ]
+    extras = [
+        _validate_catalog_entry(item, f'extras[{i}]', source_dir, catalog_path.parent, seen_ids, require_kind=True)
+        for i, item in enumerate(raw_extras)
+    ]
+    return catalog_path, characters, extras
+
+
+def resident(entry, source_dir, unity_assets, guid_map, generated_dir, motion_bin, bank, deps):
+    char_id = entry['id']
+    char_name = entry['name']
+    glb_path = entry['file']
     deps.add(glb_path.resolve())
     glb = SourceGlb(glb_path)
-    nodes, tree = glb.data['nodes'], hierarchy(glb)
+    nodes, tree = glb.data.get('nodes', ()), hierarchy(glb)
+    skins = glb.data.get('skins') or ()
     skin_nodes = [idx for idx in tree if 'skin' in nodes[idx]]
-    skin = glb.data['skins'][nodes[skin_nodes[0]]['skin']]
-    source = skin['joints']
+    if not skins or not skin_nodes:
+        raise ValueError(
+            f"Modelo incompatível para '{char_id}' ({glb_path}): o modelo não possui esqueleto (skin)."
+        )
+    skin_idx = nodes[skin_nodes[0]]['skin']
+    if not isinstance(skin_idx, int) or not (0 <= skin_idx < len(skins)):
+        raise ValueError(
+            f"Modelo incompatível para '{char_id}' ({glb_path}): referência de esqueleto (skin) inválida."
+        )
+    skin = skins[skin_idx]
+    source = skin.get('joints') or []
+    if not source:
+        raise ValueError(
+            f"Modelo incompatível para '{char_id}' ({glb_path}): o esqueleto (skin) não lista ossos."
+        )
+    if 'inverseBindMatrices' not in skin:
+        raise ValueError(
+            f"Modelo incompatível para '{char_id}' ({glb_path}): matrizes de vinculação inversa "
+            f"(inverseBindMatrices) ausentes ou incompatíveis com o número de ossos."
+        )
     binds_raw = glb.inverse_binds(skin).astype(np.float64)
+    if len(binds_raw) != len(source):
+        raise ValueError(
+            f"Modelo incompatível para '{char_id}' ({glb_path}): matrizes de vinculação inversa "
+            f"(inverseBindMatrices) ausentes ou incompatíveis com o número de ossos "
+            f"({len(binds_raw)} matrizes para {len(source)} ossos)."
+        )
     joints = [idx for idx in tree if idx in source]
     remap = {nid: i for i, nid in enumerate(joints)}
-    by_name = {nodes[nid]['name']: i for nid, i in remap.items()}
+    by_name = {nodes[nid].get('name', ''): i for nid, i in remap.items()}
+    missing_bones = [bone for bone in REQUIRED_BONES if bone not in by_name]
+    if missing_bones:
+        raise ValueError(
+            f"Modelo incompatível para '{char_id}' ({glb_path}): esqueleto humanoide incompleto; "
+            f"faltam os ossos obrigatórios: {', '.join(missing_bones)}."
+        )
     roles = [by_name[k] for k in ('Hips', 'Spine', 'Chest', 'Head')]
     legs = [[by_name[f'{j}.{side}'] for j in ('Thigh', 'Shin', 'Foot')] for side in ('L', 'R')]
 
-    # Extrai escala uniforme e translação do nó raiz do rig (ex.: Mara_Rig ~0.01).
+    # Valida atributos JOINTS_0 / WEIGHTS_0 antes de processar geometria.
+    for node_id in skin_nodes:
+        mesh_spec = glb.data['meshes'][nodes[node_id]['mesh']]
+        for prim in mesh_spec['primitives']:
+            attrs = prim.get('attributes', {})
+            if 'JOINTS_0' not in attrs or 'WEIGHTS_0' not in attrs:
+                raise ValueError(
+                    f"Modelo incompatível para '{char_id}' ({glb_path}): a malha não possui "
+                    f"pesos de esqueleto (JOINTS_0/WEIGHTS_0)."
+                )
+
+    # Extrai escala uniforme e translação do nó raiz do rig (ex.: escala ~0.01 em cm).
     root_joint_node = next(nid for nid in joints if tree[nid][0] not in remap)
     rig_parent = tree[root_joint_node][0]
     rig_world = tree[rig_parent][1] if rig_parent != -1 else np.eye(4, dtype=np.float64)
     rig_scales = np.linalg.norm(rig_world[:3, :3], axis=0)
     if not np.allclose(rig_scales, rig_scales[0], rtol=1e-3, atol=1e-4):
-        raise ValueError(f'{glb.filename}: escala não uniforme no nó raiz do rig: {rig_scales}')
+        raise ValueError(
+            f"Modelo incompatível para '{char_id}' ({glb_path}): escala não uniforme no nó raiz "
+            f"do rig: [{rig_scales[0]:.5g}, {rig_scales[1]:.5g}, {rig_scales[2]:.5g}]."
+        )
     rig_scale = float(rig_scales[0])
     rig_trans = rig_world[:3, 3].copy()
-    if not np.allclose(rig_world[:3, :3] / rig_scale, np.eye(3), atol=1e-3):
-        raise ValueError(f'{glb.filename}: rotação inesperada no nó raiz do rig')
+    if rig_scale <= 1e-6 or not np.allclose(rig_world[:3, :3] / rig_scale, np.eye(3), atol=1e-3):
+        raise ValueError(
+            f"Modelo incompatível para '{char_id}' ({glb_path}): rotação ou escala inválida no nó raiz do rig."
+        )
 
     parents = []
     bind = np.empty((len(joints), 4, 4), dtype=np.float64)
@@ -1127,25 +1444,32 @@ def resident(name, source_dir, unity_assets, guid_map, generated_dir, motion_bin
         rest_unscaled[i, :3] = node.get('translation', (0.0, 0.0, 0.0))
         q = np.asarray(node.get('rotation', (0.0, 0.0, 0.0, 1.0)), dtype=np.float64)
         rest_unscaled[i, 3:7] = q / np.linalg.norm(q)
-        # Normaliza o mundo do osso para escala 1.0 preservando a posição exata em metros.
         w_norm = np.eye(4, dtype=np.float64)
         w_norm[:3, :3] = world[:3, :3] / rig_scale
         w_norm[:3, 3] = world[:3, 3]
         bind[i] = np.linalg.inv(w_norm)
-        # Confirma compatibilidade com inverseBindMatrices do GLB.
         raw_inv = binds_raw[source.index(nid)]
         err = np.max(np.abs(world @ raw_inv - np.eye(4)))
         if err > 2e-3:
-            raise ValueError(f'{glb.filename}: bind incompatível em {node["name"]} (erro={err:.5f})')
+            raise ValueError(
+                f"Modelo incompatível para '{char_id}' ({glb_path}): matriz de vinculação inversa "
+                f"incompatível no osso '{node.get('name', i)}' (erro={err:.5f})."
+            )
 
     parts_by_kind = []
+    mat_prefixes = []
     for node_id in skin_nodes:
         mesh_spec = glb.data['meshes'][nodes[node_id]['mesh']]
         for prim in mesh_spec['primitives']:
             mat_idx = prim.get('material')
             mat_name = glb.data['materials'][mat_idx].get('name', '') if mat_idx is not None else ''
-            layer, ao_img, part_kind = resolve_resident_material(
-                name, source_dir, unity_assets, guid_map, mat_name, bank, deps)
+            if '_' in mat_name:
+                pref = mat_name.split('_', 1)[0]
+                if pref and pref not in mat_prefixes:
+                    mat_prefixes.append(pref)
+            layer, ao_img, part_kind = resolve_character_material(
+                char_id, glb, mat_idx, mat_name, source_dir, unity_assets, guid_map, bank, deps,
+                materials_hint=entry['materials'], file_stem=glb_path.stem)
             pos = glb.accessor(prim['attributes']['POSITION']).astype(np.float32)
             faces = primitive_faces(glb, prim)
             attrs = prim['attributes']
@@ -1159,9 +1483,9 @@ def resident(name, source_dir, unity_assets, guid_map, generated_dir, motion_bin
             v['joint'], v['weight'] = quantize_weights_batch(remapped, glb.accessor(attrs['WEIGHTS_0']), len(joints))
             deltas = extract_gltf_morphs(glb, mesh_spec, prim, len(v))
             mesh_part = compact(Mesh(v, faces, deltas), faces)
-            parts_by_kind.append((f'{name}:{mesh_spec.get("name", "")}:{mat_name}', part_kind, mesh_part))
+            parts_by_kind.append((f'{char_id}:{mesh_spec.get("name", "")}:{mat_name}', part_kind, mesh_part))
 
-    print(f'=== {name}: {len(parts_by_kind)} submalhas carregadas (incluindo cabelo/cílios/morphs) ===')
+    print(f'=== {char_name} ({char_id}): {len(parts_by_kind)} submalhas carregadas ===')
     near, far = build_character_lods(
         parts_by_kind, len(joints),
         lod0_body_target=130000,
@@ -1170,20 +1494,26 @@ def resident(name, source_dir, unity_assets, guid_map, generated_dir, motion_bin
     )
 
     floor, soles = compute_soles(near.vertices, legs, bind)
+    auto_height, auto_radius = compute_default_dimensions(near.vertices, floor)
+    default_height = entry['height'] if entry['height'] is not None else auto_height
+    default_radius = entry['radius'] if entry['radius'] is not None else auto_radius
     joint_names = [nodes[nid]['name'] for nid in joints]
+    anim_candidates = [entry['animations'], glb_path.stem, *mat_prefixes]
+    anim_prefix = discover_animation_prefix(Path(generated_dir).resolve(), anim_candidates)
     clips = sample_resident_clips(
-        name, generated_dir, motion_bin, joint_names, parents, rest_unscaled,
-        legs, rig_scale, rig_trans, deps)
-    return floor, (roles, legs, soles, parents, bind, clips), (near, far)
+        char_id, glb_path, anim_prefix, generated_dir, motion_bin,
+        joint_names, parents, rest_unscaled, legs, rig_scale, rig_trans, entry['rescale_clips'], deps)
+    return (KIND_CHARACTER, char_id, char_name, default_height, default_radius,
+            floor, (roles, legs, soles, parents, bind, clips), (near, far))
 
 
-def palette(glb, material, colors):
+def palette(glb, material, colors, core_marker):
     mat = glb.data['materials'][material]
     spec = mat.get('pbrMetallicRoughness')
     if spec is None:
         # unity/Assets/Source/parasite.glb omite pbrMetallicRoughness;
         # seguir VennRoom.cs:484-487 para não cair no padrão metálico 1.0 do glTF.
-        core = 'Nódulo' in mat.get('name', '')
+        core = bool(core_marker) and core_marker in mat.get('name', '')
         spec = {'roughnessFactor': 0.34 if core else 0.76, 'metallicFactor': 0.0}
     rgb = colors * np.asarray(spec.get('baseColorFactor', (1, 1, 1, 1)))[:3]
     center = rgb.mean(axis=0)
@@ -1206,8 +1536,8 @@ def palette(glb, material, colors):
     return uv, (base, normal)
 
 
-def parasite(source_dir, bank, deps):
-    glb_path = source_dir / 'parasite.glb'
+def parasite(entry, bank, deps):
+    glb_path = entry['file']
     deps.add(glb_path.resolve())
     glb = SourceGlb(glb_path)
     tree = hierarchy(glb)
@@ -1238,7 +1568,7 @@ def parasite(source_dir, bank, deps):
         raw.append((material, Mesh(v, primitive_faces(glb, p), deltas)))
     slots, data = {}, {}
     for material, colors in color_sets.items():
-        uv, tiles = palette(glb, material, np.concatenate(colors))
+        uv, tiles = palette(glb, material, np.concatenate(colors), entry['core_material'])
         slots[material] = bank.register_raw(tiles[0], tiles[1], ('parasite', material))
         data[material] = iter(np.split(uv, np.cumsum([len(c) for c in colors[:-1]])))
     near, far = [], []
@@ -1249,18 +1579,23 @@ def parasite(source_dir, bank, deps):
         near.append(part)
         far.append(reduce_mesh(part, .48, np.zeros(len(part.vertices), dtype=bool), False))
     original, reduced = join_meshes(near), join_meshes(far)
-    return float(original.vertices['position'][:, 1].min()), None, (original, reduced)
+    floor = float(original.vertices['position'][:, 1].min())
+    auto_height, auto_radius = compute_default_dimensions(original.vertices, floor)
+    default_height = entry['height'] if entry['height'] is not None else auto_height
+    default_radius = entry['radius'] if entry['radius'] is not None else auto_radius
+    return (KIND_CREATURE, entry['id'], entry['name'], default_height, default_radius,
+            floor, None, (original, reduced))
 
 
-def bane_duster(duster_npz, source_dir, generated_dir, motion_bin, bank, deps):
-    """Monta o Bane vestido (duster.npz) + Shotgun (Bane.glb) + junta PumpSlide (Caso 1B)."""
+def bane_duster(entry, duster_npz, source_dir, generated_dir, motion_bin, bank, deps):
+    """Monta o personagem jogador vestido (duster.npz) + arma (GLB) + junta PumpSlide."""
     duster_path = Path(duster_npz).resolve()
-    glb_path = source_dir / 'Bane.glb'
+    glb_path = entry['file']
     deps.add(duster_path)
     deps.add(glb_path.resolve())
     deps.add(Path(motion_bin).resolve())
     for clip in actor_motion.BANE_CLIPS:
-        fname = 'Bane_Carry.anim' if clip == 'Bane_Carry' else f'{clip}.anim'
+        fname = f'{clip}.anim'
         deps.add((Path(generated_dir) / fname).resolve())
 
     glb = SourceGlb(glb_path)
@@ -1461,8 +1796,12 @@ def bane_duster(duster_npz, source_dir, generated_dir, motion_bin, bank, deps):
     )
 
     floor, soles = compute_soles(duster_floor_verts, legs, bind)
-    clips = actor_motion.clips('Bane', generated_dir, motion_bin, joint_names, parents, rest, legs)
-    return floor, (roles, legs, soles, parents, bind, clips), (near, far)
+    auto_height, auto_radius = compute_default_dimensions(near.vertices, floor)
+    default_height = entry['height'] if entry['height'] is not None else auto_height
+    default_radius = entry['radius'] if entry['radius'] is not None else auto_radius
+    clips = actor_motion.clips(entry['animations'], generated_dir, motion_bin, joint_names, parents, rest, legs)
+    return (KIND_PLAYER, entry['id'], entry['name'], default_height, default_radius,
+            floor, (roles, legs, soles, parents, bind, clips), (near, far))
 
 
 def write_package(output, models, tiles, layer_info):
@@ -1471,12 +1810,30 @@ def write_package(output, models, tiles, layer_info):
         def put(fmt, *values):
             file.write(struct.pack('<' + fmt, *values))
 
-        put('4s3I', b'VACT', 3, len(models), len(tiles))
+        put('4s3I', b'VACT', 4, len(models), len(tiles))
         for info in layer_info:
             put('4B', *info)
-        total_clips = 0
-        for model_idx, (floor, rig, (near, far)) in enumerate(models):
+        for model_idx, (kind, char_id, char_name, default_height, default_radius,
+                        floor, rig, (near, far)) in enumerate(models):
+            id_bytes = char_id.encode('utf-8')
+            name_bytes = char_name.encode('utf-8')
+            if len(id_bytes) > 0xFFFF or len(name_bytes) > 0xFFFF:
+                raise ValueError(f"Identificador ou nome longo demais para '{char_id}'.")
+            put('BH', kind, len(id_bytes))
+            file.write(id_bytes)
+            put('H', len(name_bytes))
+            file.write(name_bytes)
+            put('2f', float(default_height), float(default_radius))
             put('If', len(rig[3]) if rig else 0, floor)
+            if kind == KIND_CREATURE and rig is not None:
+                raise ValueError(f"Criatura '{char_id}' não deve possuir rig.")
+            if kind == KIND_CHARACTER:
+                if rig is None or len(rig[5]) != len(actor_motion.RESIDENT_CLIPS):
+                    raise ValueError(f"Personagem '{char_id}' sem os {len(actor_motion.RESIDENT_CLIPS)} clipes esperados.")
+                if rig[5][1][1] <= 0.0:
+                    raise ValueError(f"Personagem '{char_id}' sem passada válida no clipe de caminhada.")
+            if kind == KIND_PLAYER and (rig is None or len(rig[5]) != len(actor_motion.BANE_CLIPS)):
+                raise ValueError(f"Jogador '{char_id}' sem os {len(actor_motion.BANE_CLIPS)} clipes esperados.")
             if rig:
                 roles, legs, soles, parents, bind, clips = rig
                 put('4I', *roles)
@@ -1485,7 +1842,6 @@ def write_package(output, models, tiles, layer_info):
                 for parent, matrix in zip(parents, bind, strict=True):
                     put('i12f', parent, *matrix[:3].T.ravel())
                 put('I', len(clips))
-                total_clips += len(clips)
                 for duration, stride, frames, contact, loop in clips:
                     flags = 1 if loop else 0
                     put('2I2f', len(frames), flags, duration, stride)
@@ -1502,14 +1858,12 @@ def write_package(output, models, tiles, layer_info):
                 file.write(np.ascontiguousarray(mesh.vertices, dtype=VERTEX))
                 file.write(np.ascontiguousarray(mesh.faces, dtype='<u4'))
                 file.write(morph)
-        if total_clips != 92:
-            raise ValueError(f'total de clipes inesperado: {total_clips} (esperado 92)')
         for attribute in (0, 1):
             for pair in tiles:
                 file.write(pair[attribute])
         size = file.tell()
         if size > MAX_PACKAGE_BYTES:
-            raise ValueError(f'pacote excede 128 MiB: {size} bytes')
+            raise ValueError(f'Pacote excede {MAX_PACKAGE_BYTES // (1024 * 1024)} MiB: {size} bytes')
         bake.replace(file, output)
     return size
 
@@ -1525,33 +1879,45 @@ def write_depfile(depfile_path, output_path, deps):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Empacota os 4 Venn, VIG-001 e Bane (Duster) em VACT v2.')
-    parser.add_argument('output', type=Path)
+    parser = argparse.ArgumentParser(description='Empacota o elenco do catálogo em VACT v4.')
+    parser.add_argument('output_pos', nargs='?', type=Path)
+    parser.add_argument('--output', dest='output_opt', type=Path)
+    parser.add_argument('--catalog', type=Path, default=DEFAULT_CATALOG)
     parser.add_argument('--duster', type=Path, required=True)
     parser.add_argument('--generated-dir', type=Path, required=True)
     parser.add_argument('--motion-bin', type=Path, required=True)
     parser.add_argument('--depfile', type=Path)
     args = parser.parse_args()
 
+    output = args.output_opt or args.output_pos
+    if output is None:
+        parser.error('Informe o caminho de saída (posicional ou --output).')
+
     try:
         generated_dir = args.generated_dir.resolve()
         unity_assets = generated_dir.parent
         source_dir = unity_assets / 'Source'
         deps = set()
+        catalog_path, characters, extras = load_catalog(args.catalog, source_dir)
+        deps.add(catalog_path)
         bank = MaterialBank(deps)
         guid_map = build_character_guid_map(unity_assets)
 
         models = [
-            resident(name, source_dir, unity_assets, guid_map, generated_dir, args.motion_bin, bank, deps)
-            for name in RESIDENTS
+            resident(entry, source_dir, unity_assets, guid_map, generated_dir, args.motion_bin, bank, deps)
+            for entry in characters
         ]
-        models.append(parasite(source_dir, bank, deps))
-        models.append(bane_duster(args.duster, source_dir, generated_dir, args.motion_bin, bank, deps))
+        for entry in extras:
+            if entry['kind'] == KIND_CREATURE:
+                models.append(parasite(entry, bank, deps))
+            elif entry['kind'] == KIND_PLAYER:
+                models.append(bane_duster(entry, args.duster, source_dir, generated_dir,
+                                          args.motion_bin, bank, deps))
 
-        size = write_package(args.output, models, bank.tiles, bank.layer_info)
+        size = write_package(output, models, bank.tiles, bank.layer_info)
         if args.depfile:
-            write_depfile(args.depfile, args.output, deps)
-        print(f'Gravado {args.output}: {size} bytes, {len(models)} modelos, {len(bank.tiles)} camadas')
+            write_depfile(args.depfile, output, deps)
+        print(f'Gravado {output}: {size} bytes, {len(models)} modelos, {len(bank.tiles)} camadas')
         print('=== Camadas (LayerInfo) ===')
         for idx, (lname, info, pair) in enumerate(zip(bank.layer_names, bank.layer_info, bank.tiles)):
             c_tile, n_tile = pair

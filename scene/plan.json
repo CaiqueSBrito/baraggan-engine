@@ -2805,27 +2805,103 @@
         ],
         "triangles": 20000,
         "warnings": []
+      },
+      "unity-amplificador": {
+        "file": "imports/4b11a0c97c477c33876efc3be62a9bfbdd98d7fbc368fce4c468bcdca2246a84.glb",
+        "source": "/home/caique-brito/orca/projects/Jogo 1/engine/scene/props/amplificador.glb",
+        "category": "Unity",
+        "name": "amplificador",
+        "digest": "4b11a0c97c477c33876efc3be62a9bfbdd98d7fbc368fce4c468bcdca2246a84",
+        "units": "m",
+        "up": "Y",
+        "bounds": [
+          [
+            -0.20000004768371582,
+            0.0,
+            -0.15000009536743164
+          ],
+          [
+            0.2027568817138672,
+            0.5399999618530273,
+            1.559999942779541
+          ]
+        ],
+        "triangles": 6072,
+        "warnings": []
+      },
+      "gravador": {
+        "file": "imports/f741d6f5c1f2392397b7702ea063a1d4ea98e2f0a2c7d41435cd4af9908feffc.glb",
+        "source": "/home/caique-brito/orca/projects/Jogo 1/engine/scene/props/gravador.glb",
+        "category": "Projeto",
+        "name": "gravador",
+        "digest": "f741d6f5c1f2392397b7702ea063a1d4ea98e2f0a2c7d41435cd4af9908feffc",
+        "units": "m",
+        "up": "Y",
+        "bounds": [
+          [
+            -0.13279999792575836,
+            0.0,
+            -0.07980000227689743
+          ],
+          [
+            0.13330000638961792,
+            0.06080000102519989,
+            0.07129999995231628
+          ]
+        ],
+        "triangles": 16931,
+        "warnings": []
       }
     },
     "instances": {},
     "prefabs": {},
     "graphs": {
-      "alternar-luz": {
+      "ligar": {
         "nodes": [
           {
-            "id": "acionar",
+            "id": "apertar",
+            "type": "interruptor.acionado"
+          },
+          {
+            "id": "ligar",
+            "type": "objeto.ligar",
+            "parameter": "objeto"
+          }
+        ],
+        "edges": [
+          [
+            "apertar",
+            "ligar"
+          ]
+        ],
+        "parameters": {
+          "objeto": "asset"
+        }
+      },
+      "acender": {
+        "nodes": [
+          {
+            "id": "ligado",
+            "type": "objeto.ligado"
+          },
+          {
+            "id": "tecla-e",
             "type": "objeto.acionado"
           },
           {
-            "id": "alternar",
+            "id": "luz",
             "type": "luz.alternar",
             "parameter": "luz"
           }
         ],
         "edges": [
           [
-            "acionar",
-            "alternar"
+            "ligado",
+            "luz"
+          ],
+          [
+            "tecla-e",
+            "luz"
           ]
         ],
         "parameters": {
@@ -2835,7 +2911,7 @@
     },
     "bindings": {
       "A/room/sala/asset/lamp": {
-        "graph": "alternar-luz",
+        "graph": "acender",
         "refs": {
           "luz": "A/light/abajur"
         }
@@ -3041,7 +3117,8 @@
               }
             ]
           }
-        ]
+        ],
+        "model": "nilo"
       },
       "A/npc/mara": {
         "name": "Mara",
@@ -3284,7 +3361,8 @@
             },
             "legacy_order": 72
           }
-        ]
+        ],
+        "model": "mara"
       },
       "A/npc/daren": {
         "name": "Daren",
@@ -3512,7 +3590,8 @@
             },
             "legacy_order": 73
           }
-        ]
+        ],
+        "model": "daren"
       },
       "A/npc/lia": {
         "name": "Lia",
@@ -3713,7 +3792,8 @@
               }
             ]
           }
-        ]
+        ],
+        "model": "lia"
       }
     }
   }

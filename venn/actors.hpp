@@ -7,6 +7,8 @@
 #include <filesystem>
 #include <memory>
 #include <span>
+#include <string>
+#include <string_view>
 
 namespace venn {
 struct GameState;
@@ -44,6 +46,16 @@ struct BanePose {
     bool carrying{};
 };
 
+struct CharacterInfo {
+    std::string id, name;
+    float height = 1.7f, radius = 0.25f;
+};
+struct EditorPose {
+    std::string modelId;
+    glm::vec3 feet{};
+    float yaw = 0.f; // radianos; 0 aponta para +Z.
+};
+
 class Actors {
 public:
     explicit Actors(const std::filesystem::path& package);
@@ -51,6 +63,10 @@ public:
 
     void animate(const GameState&, glm::vec3 viewer, float dt, const BanePose& bane = {},
                  std::span<const ResidentPose> residents = {});
+    void poseEditor(std::span<const EditorPose> poses, glm::vec3 viewer, float dt);
+
+    [[nodiscard]] std::span<const CharacterInfo> characters() const;
+    [[nodiscard]] const CharacterInfo* findCharacter(std::string_view id) const;
 
     [[nodiscard]] std::span<const Vertex> vertices() const;
     [[nodiscard]] std::span<const uint32_t> indices() const;

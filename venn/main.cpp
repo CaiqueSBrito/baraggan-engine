@@ -446,7 +446,7 @@ void run(SDL_Window* window, const Options& opts) {
     if (opts.editorFd >= 0) session.emplace(opts.editorFd);
     Editor* editor = session ? &*session : nullptr;
     std::optional<Actors> actors;
-    if (opts.caseFd >= 0) actors.emplace(std::filesystem::path(SDL_GetBasePath()) / "elenco.vig");
+    if (opts.caseFd >= 0 || opts.editorFd >= 0) actors.emplace(std::filesystem::path(SDL_GetBasePath()) / "elenco.vig");
     const bool readback = opts.capture || !opts.routeMode.empty() || opts.liveFd >= 0 || opts.rescue;
     Renderer renderer(window, opts.validation, readback, editor ? &editor->mesh : nullptr,
                       opts.package, actors ? &*actors : nullptr);
@@ -456,11 +456,14 @@ void run(SDL_Window* window, const Options& opts) {
     std::optional<Live> live;
     if (opts.liveFd >= 0) live.emplace(opts.liveFd);
 #endif
-    if (editor) editor->open(renderer);
+    if (editor) {
+        editor->open(renderer);
+        if (actors) editor->setActors(&*actors);
+    }
     Replay replay(opts.routeMode,opts.routePath,renderer.room(),renderer.initial);
     auto start = [&]() -> const View& { return replay.active() ? replay.startingView() : renderer.initial; };
     Camera camera(start(), opts);
-    if (actors) {
+    if (opts.caseFd >= 0) {
         const auto spec = OccurrenceSpec::load(opts.occurrence);
         camera.view.eye = spec.eye;
         camera.view.forward = spec.forward;
@@ -482,7 +485,7 @@ void run(SDL_Window* window, const Options& opts) {
         audio.emplace();
     }
     std::optional<Incident> incident;
-    if (actors) incident.emplace(opts.caseFd,renderer,*audio);
+    if (opts.caseFd >= 0) incident.emplace(opts.caseFd,renderer,*audio);
     Case* game = incident ? &incident->game : nullptr;
     DustEffects dust;
     std::optional<Pilot> pilot;
@@ -692,6 +695,7 @@ void run(SDL_Window* window, const Options& opts) {
         }
 #endif
         dust.fill(camera.view,camera.view.time);
+        if (editor && actors && !incident) editor->poseActors(camera.view.eye, float(dt));
         if (!renderer.draw(*display, overlay, capture)) {
             if (!replay.active() && !single && !pilot) {
                 dtMs = 0;

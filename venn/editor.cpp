@@ -1,4 +1,5 @@
 #include "editor.hpp"
+#include "actors.hpp"
 #include "renderer.hpp"
 #include <imgui.h>
 #include <algorithm>
@@ -96,6 +97,18 @@ std::string Editor::text() {
     std::string s(integer(),'\0');
     read(s.data(),s.size());
     return s;
+}
+
+void Editor::setActors(Actors* target) { actors = target; }
+
+void Editor::poseActors(vec3 viewer, float dt) {
+    if (!actors) return;
+    std::vector<EditorPose> poses;
+    for (const auto& o : objects) {
+        if (!o.isNpc || o.npcModel.empty()) continue;
+        poses.push_back({o.npcModel, {o.pose[0], o.pose[1], o.pose[2]}, glm::radians(o.pose[3])});
+    }
+    actors->poseEditor(poses, viewer, dt);
 }
 
 void Editor::open(Renderer& target) {
@@ -203,6 +216,11 @@ void Editor::resources(bool reset) {
         studioDirty = false;
     }
     std::string current = selected < 0 ? "" : objects[selected].id;
+    // Troca de categoria entre objeto e NPC muda o id: a seleção segue o objeto de mesmo nome e posição.
+    const bool wasNpc = selected >= 0 && objects[selected].isNpc;
+    const bool wasEmpty = selected >= 0 && objects[selected].isEmpty;
+    const std::string currentName = selected < 0 ? std::string{} : objects[selected].resource;
+    const vec3 currentPos = selected < 0 ? vec3(0.f) : vec3(objects[selected].pose[0],objects[selected].pose[1],objects[selected].pose[2]);
     objects.resize(bakedCount);
     const auto prefix = houses[house].size()+1;
     auto xyz = [](const Json& p) { return vec3(p.at(0).get<float>(),p.at(1).get<float>(),p.at(2).get<float>()); };
@@ -250,20 +268,54 @@ void Editor::resources(bool reset) {
             o.resource = item.value("name",o.path);
             o.npcHeight = item.value("height",1.7f);
             o.npcRadius = item.value("radius",.25f);
+            o.npcModel = item.value("model",std::string{});
             o.pose = npcPose(item);
             o.saved = hasSavedNpcs && saved.at("npcs").contains(id) ? npcPose(saved.at("npcs").at(id)) : o.pose;
         }
     }
+    if (draft.contains("objects") && draft.at("objects").is_object()) {
+        const std::string objPrefix = houses[house] + "/object/";
+        const bool hasSavedObjects = saved.contains("objects") && saved.at("objects").is_object();
+        auto objPose = [&](const Json& item) {
+            auto p = xyz(item.at("position"));
+            return Pose{p.x,p.y,p.z,item.value("yaw",0.f),1.f};
+        };
+        for (const auto& [id,item] : draft.at("objects").items()) {
+            if (!id.starts_with(objPrefix) || !item.is_object()) continue;
+            auto& o = objects.emplace_back();
+            o.id = id;
+            o.isEmpty = true;
+            o.path = id.substr(prefix);
+            o.room = "Objetos";
+            o.resource = item.value("name",o.path);
+            o.pose = objPose(item);
+            o.saved = hasSavedObjects && saved.at("objects").contains(id) ? objPose(saved.at("objects").at(id)) : o.pose;
+        }
+    }
     auto find = [&](const std::string& id) {
-        if (!entities.contains(id)) return -1;
         auto it = std::ranges::find(objects,id,&Object::id);
         return it == objects.end() ? -1 : int(it-objects.begin());
     };
     selected = find(current);
-    std::erase_if(selection,[&](const auto& id) { return find(id) < 0; });
+    if (selected < 0 && (wasNpc || wasEmpty)) {
+        for (size_t i = 0; i < objects.size(); ++i) {
+            const auto& o = objects[i];
+            const vec3 p(o.pose[0],o.pose[1],o.pose[2]);
+            if ((wasNpc ? o.isEmpty : o.isNpc) && o.resource == currentName && glm::distance(p,currentPos) < 1e-3f) {
+                selected = int(i);
+                break;
+            }
+        }
+    }
+    auto nonGroupable = [&](const std::string& id) {
+        const int idx = find(id);
+        return idx < 0 || objects[idx].isSwitch || objects[idx].isNpc || objects[idx].isEmpty;
+    };
+    std::erase_if(selection,nonGroupable);
     if (!data.at("created").empty()) {
         selection = data.at("created").get<std::vector<std::string>>();
         selected = find(selection.front());
+        std::erase_if(selection,nonGroupable);
         reveal = true;
         filter[0] = 0;
     }
@@ -292,9 +344,13 @@ void Editor::arrange(Json action, vec3 p) {
             message = name + (changed ? ": reimportado. Ctrl+Z desfaz; Ctrl+S publica." :
                                         ": a origem não mudou.");
         } else if (op == "duplicate") {
-            message = "Modelo duplicado. Ctrl+Z para desfazer; Ctrl+S publica.";
+            message = "Objeto duplicado. Ctrl+Z para desfazer; Ctrl+S publica.";
+        } else if (op == "create_object") {
+            message = "Objeto vazio criado. Escolha uma categoria no inspetor.";
+        } else if (op == "category") {
+            message = "Categoria atualizada. Ctrl+Z para desfazer; Ctrl+S publica.";
         } else {
-            message = op == "remove" ? "Modelo apagado do mapa. Ctrl+Z para desfazer." :
+            message = op == "remove" ? "Objeto apagado do mapa. Ctrl+Z para desfazer." :
                                        "Biblioteca atualizada. Salve para publicar na cena.";
         }
     }
@@ -392,6 +448,23 @@ void Editor::transform(Object& o, const Pose& pose) {
         o.pose = pose;
         return;
     }
+    if (o.isEmpty) {
+        o.pose = pose;
+        o.pose[4] = 1.f;
+        if (mesh.studio) {
+            for (auto& dev : mesh.studio->devices) {
+                if (dev.id == o.id) {
+                    const float half = glm::radians(o.pose[3]) * .5f;
+                    dev.position = {o.pose[0],o.pose[1],o.pose[2]};
+                    dev.yaw = o.pose[3];
+                    dev.rotation = {0.f,std::sin(half),0.f,std::cos(half)};
+                    dev.scale = glm::vec3{1.f};
+                    break;
+                }
+            }
+        }
+        return;
+    }
     if (o.instance >= 0) {
         auto& studio = *mesh.studio;
         auto& instance = studio.instances[o.instance];
@@ -482,6 +555,13 @@ void Editor::finishEdit() {
         recordStudio();
         return;
     }
+    if (o.isEmpty) {
+        auto& item = draft.at("objects").at(o.id);
+        item["position"] = {o.pose[0],o.pose[1],o.pose[2]};
+        item["yaw"] = o.pose[3];
+        recordStudio();
+        return;
+    }
     if (o.instance >= 0) {
         auto& item = draft.at("instances").at(o.id);
         item["position"] = {o.pose[0],o.pose[1],o.pose[2]};
@@ -521,7 +601,7 @@ void Editor::history(bool redo) {
 
 void Editor::select(int index, bool extend) {
     if (!extend) selection.clear();
-    if (index >= 0 && !objects[index].isSwitch && !objects[index].isNpc) {
+    if (index >= 0 && !objects[index].isSwitch && !objects[index].isNpc && !objects[index].isEmpty) {
         const auto& id = objects[index].id;
         auto it = std::ranges::find(selection,id);
         if (it == selection.end()) selection.push_back(id);
@@ -533,6 +613,7 @@ void Editor::select(int index, bool extend) {
 }
 
 Bounds Editor::extent(const Object& o) const {
+    if (o.isEmpty) return {{o.pose[0],o.pose[1]+.35f,o.pose[2]},{.25f,.35f,.25f}};
     if (o.isNpc) return {{o.pose[0],o.pose[1]+o.npcHeight*.5f,o.pose[2]},{o.npcRadius,o.npcHeight*.5f,o.npcRadius}};
     if (o.instance >= 0) return mesh.studio->instances[o.instance].bounds;
     if (o.isSwitch) return o.switchBox;
@@ -547,6 +628,44 @@ Bounds Editor::extent(const Object& o) const {
 void Editor::focus(View& view) const {
     auto box = extent(objects[selected]);
     view.eye = box.center-view.forward*std::max(.6f,glm::length(box.half)*2.3f);
+}
+
+// Ponto de criação: o raio central da câmera cruza o piso do cômodo; se a câmera olha para o
+// horizonte, testa distâncias horizontais de 2,2 a 6 m. Aceita o primeiro ponto que está num
+// cômodo e cai na faixa visível da tela, com a mesma projeção de `project`.
+bool Editor::spawnPoint(const View& view, vec3& out) const {
+    const auto& io = ImGui::GetIO();
+    const vec3 right = normalize(cross(view.forward,vec3(0,1,0))), up = cross(right,view.forward);
+    const float focal = io.DisplaySize.y*.5f/std::tan(glm::radians(mesh.fov)*.5f);
+    auto onScreen = [&](const vec3& p) {
+        const vec3 q = p-view.eye;
+        const float z = dot(q,view.forward);
+        if (z < .5f) return false;
+        const float x = io.DisplaySize.x*.5f+dot(q,right)*focal/z;
+        const float y = io.DisplaySize.y*.5f-dot(q,up)*focal/z;
+        // Área livre da cena: fora da lista à esquerda, do inspetor à direita e da barra de status embaixo.
+        return x >= .25f*io.DisplaySize.x && x <= .75f*io.DisplaySize.x &&
+               y >= .2f*io.DisplaySize.y && y <= .8f*io.DisplaySize.y;
+    };
+    auto tryPoint = [&](vec3 p) {
+        const auto* zone = mesh.room->zone(vec3(p.x,view.eye.y,p.z));
+        if (!zone) return false;
+        p.y = zone->floor;
+        if (!onScreen(p)) return false;
+        out = p;
+        return true;
+    };
+    const vec3 fwd = normalize(view.forward);
+    if (fwd.y < -.05f) {
+        if (const auto* eyeZone = mesh.room->zone(view.eye))
+            if (tryPoint(view.eye+fwd*((view.eye.y-eyeZone->floor)/-fwd.y))) return true;
+    }
+    vec3 horiz(fwd.x,0.f,fwd.z);
+    const float len = glm::length(horiz);
+    horiz = len > 1e-4f ? horiz/len : vec3(0.f,0.f,1.f);
+    for (float t = 2.2f; t <= 6.f; t += .4f)
+        if (tryPoint(view.eye+horiz*t)) return true;
+    return false;
 }
 
 void Editor::viewport(View& view) {
@@ -602,24 +721,66 @@ void Editor::viewport(View& view) {
         }
     };
     for (size_t i = bakedCount; i < objects.size(); ++i) {
-        const auto& npc = objects[i];
-        if (!npc.isNpc) continue;
+        const auto& obj = objects[i];
+        if (!obj.isNpc && !obj.isEmpty) continue;
         const bool isSelected = int(i) == selected;
-        const ImU32 color = isSelected ? ImGui::GetColorU32(error ? warning : amber) : IM_COL32(115,212,218,220);
-        drawWireBox(extent(npc),color,isSelected ? 1.8f : 1.2f);
-        const float angle = glm::radians(npc.pose[3]);
+        const float angle = glm::radians(obj.pose[3]);
         const vec3 facing(std::sin(angle),0.f,std::cos(angle));
         const vec3 side(std::cos(angle),0.f,-std::sin(angle));
-        const vec3 origin(npc.pose[0],npc.pose[1]+npc.npcHeight*.65f,npc.pose[2]);
-        const vec3 tip = origin+facing*(npc.npcRadius+.45f);
-        const vec3 leftWing = tip-facing*.16f+side*.1f;
-        const vec3 rightWing = tip-facing*.16f-side*.1f;
-        ImVec2 a,b,c,d;
-        if (project(origin,a) && project(tip,b)) {
-            draw->AddLine(a,b,IM_COL32(8,16,23,155),3.2f);
-            draw->AddLine(a,b,color,1.8f);
-            if (project(leftWing,c)) draw->AddLine(b,c,color,1.6f);
-            if (project(rightWing,d)) draw->AddLine(b,d,color,1.6f);
+        auto drawArrow = [&](vec3 origin, float length, ImU32 color) {
+            const vec3 tip = origin+facing*length;
+            const vec3 leftWing = tip-facing*.16f+side*.1f;
+            const vec3 rightWing = tip-facing*.16f-side*.1f;
+            ImVec2 a,b,c,d;
+            if (project(origin,a) && project(tip,b)) {
+                draw->AddLine(a,b,IM_COL32(8,16,23,155),3.2f);
+                draw->AddLine(a,b,color,1.8f);
+                if (project(leftWing,c)) draw->AddLine(b,c,color,1.6f);
+                if (project(rightWing,d)) draw->AddLine(b,d,color,1.6f);
+            }
+        };
+        if (obj.isEmpty) {
+            const ImU32 color = isSelected ? ImGui::GetColorU32(error ? warning : amber) : IM_COL32(150,210,165,220);
+            const vec3 p(obj.pose[0],obj.pose[1],obj.pose[2]);
+            const vec3 center(p.x,p.y+.35f,p.z);
+            const vec3 axes[3] = {{.22f,0,0},{0,.22f,0},{0,0,.22f}};
+            for (const auto& ax : axes) {
+                ImVec2 a,b;
+                if (project(center-ax,a) && project(center+ax,b)) {
+                    draw->AddLine(a,b,IM_COL32(8,16,23,150),3.2f);
+                    draw->AddLine(a,b,color,isSelected ? 2.0f : 1.5f);
+                }
+            }
+            const vec3 base[4] = {p+vec3(-.22f,.02f,-.22f),p+vec3(.22f,.02f,-.22f),
+                                  p+vec3(.22f,.02f,.22f),p+vec3(-.22f,.02f,.22f)};
+            for (int k = 0; k < 4; ++k) {
+                ImVec2 a,b;
+                if (project(base[k],a) && project(base[(k+1)%4],b))
+                    draw->AddLine(a,b,color,isSelected ? 1.8f : 1.2f);
+            }
+            drawArrow(p+vec3(0,.02f,0),.55f,color);
+            continue;
+        }
+        const bool hasModel = actors && !obj.npcModel.empty() && actors->findCharacter(obj.npcModel) != nullptr;
+        const ImU32 color = isSelected ? ImGui::GetColorU32(error ? warning : amber) : IM_COL32(115,212,218,220);
+        if (!hasModel) {
+            drawWireBox(extent(obj),color,isSelected ? 1.8f : 1.2f);
+            drawArrow({obj.pose[0],obj.pose[1]+obj.npcHeight*.65f,obj.pose[2]},obj.npcRadius+.45f,color);
+        } else if (isSelected) {
+            constexpr int segments = 20;
+            const vec3 base(obj.pose[0],obj.pose[1]+.02f,obj.pose[2]);
+            const float r = obj.npcRadius+.08f;
+            for (int k = 0; k < segments; ++k) {
+                const float a0 = 6.2831853f*float(k)/float(segments);
+                const float a1 = 6.2831853f*float(k+1)/float(segments);
+                ImVec2 p0,p1;
+                if (project(base+vec3(std::cos(a0)*r,0.f,std::sin(a0)*r),p0) &&
+                    project(base+vec3(std::cos(a1)*r,0.f,std::sin(a1)*r),p1)) {
+                    draw->AddLine(p0,p1,IM_COL32(8,16,23,150),3.f);
+                    draw->AddLine(p0,p1,color,1.8f);
+                }
+            }
+            drawArrow(base,r+.40f,color);
         }
     }
     if (selected < 0) return;
@@ -643,7 +804,7 @@ void Editor::viewport(View& view) {
             }
         }
     }
-    if (!o.isNpc) drawWireBox(extent(o),ImGui::GetColorU32(error ? warning : amber),1.4f);
+    if (!o.isNpc && !o.isEmpty) drawWireBox(extent(o),ImGui::GetColorU32(error ? warning : amber),1.4f);
 }
 
 void Editor::inspector(View& view) {
@@ -653,7 +814,7 @@ void Editor::inspector(View& view) {
     ImGui::SetNextWindowSizeConstraints({284,0},{284,size.y-142});
     ImGui::Begin("##inspector",nullptr,(fixed & ~ImGuiWindowFlags_NoScrollbar) | ImGuiWindowFlags_AlwaysAutoResize);
     auto& o = objects[selected];
-    ImGui::TextColored(amber,"INSPETOR   /   %s",o.isSwitch ? "Interruptor" : o.isNpc ? o.resource.c_str() : o.name());
+    ImGui::TextColored(amber,"INSPETOR   /   %s",o.isSwitch ? "Interruptor" : (o.isNpc || o.isEmpty) ? o.resource.c_str() : o.name());
     ImGui::TextWrapped("%s",o.id.c_str());
     ImGui::TextDisabled("%s",o.room.c_str());
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s",o.resource.c_str());
@@ -661,9 +822,44 @@ void Editor::inspector(View& view) {
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
+    if (o.isNpc || o.isEmpty) {
+        if (renameTargetId != o.id || renameSyncedName != o.resource) {
+            renameTargetId = o.id;
+            renameSyncedName = o.resource;
+            std::strncpy(renameBuf,o.resource.c_str(),sizeof(renameBuf)-1);
+            renameBuf[sizeof(renameBuf)-1] = '\0';
+        }
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Nome");
+        ImGui::SameLine(96);
+        ImGui::SetNextItemWidth(-1);
+        const bool enterRename = ImGui::InputText("##nome_objeto",renameBuf,sizeof(renameBuf),
+                                                  ImGuiInputTextFlags_EnterReturnsTrue);
+        if (ImGui::IsItemDeactivatedAfterEdit() || enterRename) {
+            std::string trimmed = renameBuf;
+            auto first = trimmed.find_first_not_of(" \t\r\n");
+            auto last = trimmed.find_last_not_of(" \t\r\n");
+            if (first == std::string::npos) {
+                error = true;
+                message = "O nome do objeto não pode ficar vazio.";
+                std::strncpy(renameBuf,o.resource.c_str(),sizeof(renameBuf)-1);
+                renameBuf[sizeof(renameBuf)-1] = '\0';
+            } else {
+                trimmed = trimmed.substr(first,last-first+1);
+                if (trimmed != o.resource) {
+                    const char* section = o.isNpc ? "npcs" : "objects";
+                    draft.at(section).at(o.id)["name"] = trimmed;
+                    o.resource = trimmed;
+                    renameSyncedName = trimmed;
+                    recordStudio();
+                }
+            }
+        }
+        ImGui::Spacing();
+    }
     ImGui::PushID(selected);
     for (const auto& f : fields) {
-        if (o.isNpc && f.unit != "deg" && f.count != 3) continue;
+        if ((o.isNpc || o.isEmpty) && f.unit != "deg" && f.count != 3) continue;
         ImGui::PushID(f.name.c_str());
         bool angle = f.unit == "deg";
         if (f.count == 3) ImGui::TextUnformatted("Posição na casa");
@@ -702,65 +898,114 @@ void Editor::inspector(View& view) {
         finishEdit();
     }
     ImGui::EndDisabled();
-    if (!o.isNpc) {
-        if (ImGui::Button("Duplicar",{-1,28})) {
-            arrange({{"op","duplicate"},{"id",o.id},{"offset",{0.35,0.0,0.0}}},{});
-            ImGui::End();
-            return;
-        }
-        ImGui::PushStyleColor(ImGuiCol_Button,{.36f,.17f,.14f,1});
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,{.50f,.21f,.16f,1});
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive,{.29f,.12f,.10f,1});
-        bool remove = ImGui::Button("Apagar do mapa",{-1,28});
-        ImGui::PopStyleColor(3);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove só este modelo da cena. A biblioteca mantém o recurso.");
-        if (remove) {
-            arrange({{"op","remove"},{"id",o.id}},{});
-            ImGui::End();
-            return;
-        }
-        ImGui::Spacing();
-        ImGui::Separator();
-        constexpr struct { const char* key; const char* label; } deviceOptions[] = {
-            {"", "Nenhum"},
-            {"tv", "TV"},
-            {"amplificador", "Amplificador"},
-            {"gravador", "Gravador"},
-        };
-        std::string currentKind;
-        if (auto devs = draft.find("devices"); devs != draft.end() && devs->is_object()) {
-            if (auto it = devs->find(o.id); it != devs->end() && it->is_string())
-                currentKind = it->get<std::string>();
-        }
-        const char* currentLabel = "Nenhum";
-        for (const auto& opt : deviceOptions) {
-            if (currentKind == opt.key) { currentLabel = opt.label; break; }
-        }
-        ImGui::SetNextItemWidth(-1);
-        if (ImGui::BeginCombo("Aparelho",currentLabel)) {
-            for (const auto& opt : deviceOptions) {
-                const bool chosen = currentKind == opt.key;
-                if (ImGui::Selectable(opt.label,chosen) && !chosen) {
-                    if (opt.key[0] == '\0') {
-                        if (auto devs = draft.find("devices"); devs != draft.end() && devs->is_object()) {
-                            devs->erase(o.id);
-                            if (devs->empty()) draft.erase("devices");
-                        }
-                    } else {
-                        if (!draft.contains("devices") || !draft.at("devices").is_object())
-                            draft["devices"] = Json::object();
-                        draft["devices"][o.id] = opt.key;
-                    }
-                    recordStudio();
+    if (ImGui::Button("Duplicar",{-1,28})) {
+        arrange({{"op","duplicate"},{"id",o.id},{"offset",{0.35,0.0,0.0}}},{});
+        ImGui::End();
+        return;
+    }
+    ImGui::PushStyleColor(ImGuiCol_Button,{.36f,.17f,.14f,1});
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,{.50f,.21f,.16f,1});
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive,{.29f,.12f,.10f,1});
+    const char* removeLabel = (o.isNpc || o.isEmpty) ? "Apagar" : "Apagar do mapa";
+    bool remove = ImGui::Button(removeLabel,{-1,28});
+    ImGui::PopStyleColor(3);
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s",(o.isNpc || o.isEmpty) ? "Remove este objeto da cena."
+                                                      : "Remove só este modelo da cena. A biblioteca mantém o recurso.");
+    }
+    if (remove) {
+        arrange({{"op","remove"},{"id",o.id}},{});
+        ImGui::End();
+        return;
+    }
+    ImGui::Spacing();
+    ImGui::Separator();
+    constexpr struct { const char* key; const char* label; } categoryOptions[] = {
+        {"", "Nenhuma"},
+        {"npc", "NPC"},
+        {"tv", "TV"},
+        {"amplificador", "Amplificador"},
+        {"gravador", "Gravador"},
+    };
+    std::string currentCategory;
+    if (o.isNpc) {
+        currentCategory = "npc";
+    } else if (auto devs = draft.find("devices"); devs != draft.end() && devs->is_object()) {
+        if (auto it = devs->find(o.id); it != devs->end() && it->is_string())
+            currentCategory = it->get<std::string>();
+    }
+    const char* currentLabel = "Nenhuma";
+    for (const auto& opt : categoryOptions) {
+        if (currentCategory == opt.key) { currentLabel = opt.label; break; }
+    }
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Categoria");
+    ImGui::SameLine(96);
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::BeginCombo("##categoria",currentLabel)) {
+        for (const auto& opt : categoryOptions) {
+            const bool chosen = currentCategory == opt.key;
+            if (ImGui::Selectable(opt.label,chosen) && !chosen) {
+                const std::string target = opt.key;
+                if (currentCategory == "npc" && DialoguePanel::hasDialogues(draft,o.id)) {
+                    pendingCatId = o.id;
+                    pendingCatTarget = target;
+                    openCategoryConfirm = true;
+                } else if (!o.isNpc && !o.isEmpty && target == "npc") {
+                    error = true;
+                    message = "Objetos com malha de cenário não podem receber a categoria NPC. Use 'Criar objeto'.";
+                } else {
+                    arrange({{"op","category"},{"id",o.id},{"category",target}},{});
+                    ImGui::EndCombo();
+                    ImGui::End();
+                    return;
                 }
             }
-            ImGui::EndCombo();
         }
+        ImGui::EndCombo();
     }
     }
     if (o.isNpc) {
         ImGui::Spacing();
+        const char* modelLabel = "Nenhum";
+        if (actors && !o.npcModel.empty()) {
+            if (const auto* info = actors->findCharacter(o.npcModel)) modelLabel = info->name.c_str();
+            else modelLabel = o.npcModel.c_str();
+        }
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Modelo 3D");
+        ImGui::SameLine(96);
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::BeginCombo("##modelo_3d",modelLabel)) {
+            const bool noneSelected = o.npcModel.empty();
+            if (ImGui::Selectable("Nenhum",noneSelected) && !noneSelected) {
+                o.npcModel.clear();
+                draft.at("npcs").at(o.id)["model"] = "";
+                recordStudio();
+            }
+            if (actors) {
+                for (const auto& info : actors->characters()) {
+                    const bool chosen = o.npcModel == info.id;
+                    if (ImGui::Selectable(info.name.c_str(),chosen) && !chosen) {
+                        o.npcModel = info.id;
+                        o.npcHeight = info.height;
+                        o.npcRadius = info.radius;
+                        auto& npc = draft.at("npcs").at(o.id);
+                        npc["model"] = info.id;
+                        npc["height"] = info.height;
+                        npc["radius"] = info.radius;
+                        recordStudio();
+                    }
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::Spacing();
         if (dialoguePanel.draw(draft,o.id)) recordStudio();
+        ImGui::End();
+        return;
+    }
+    if (o.isEmpty) {
         ImGui::End();
         return;
     }
@@ -820,7 +1065,7 @@ void Editor::draw(View& view) {
     if (size.x >= 1130 || mode != Editing)
         ImGui::TextColored(amber,"UmbraCore  /  %s",mode == Editing ? "EDITOR 3D" : mode == Paused ? "PAUSA" : "EM JOGO");
     if (mode == Editing) {
-        if (size.x >= 1130) ImGui::SameLine(208);
+        if (size.x >= 1130) ImGui::SameLine(232);
         ImGui::BeginDisabled(dragging);
         bool undo = cursor || (!modified && undos);
         bool redo = cursor < edits.size() || (!modified && redos);
@@ -840,6 +1085,18 @@ void Editor::draw(View& view) {
         if (ImGui::Button(panel == Plan ? "Cena 3D" : "Planta")) panel = panel == Plan ? SceneList : Plan;
         ImGui::SameLine();
         if (ImGui::Button(panel == Surface ? "Cena 3D" : "Materiais")) panel = panel == Surface ? SceneList : Surface;
+        ImGui::SameLine();
+        if (ImGui::Button("Criar objeto")) {
+            vec3 p;
+            if (spawnPoint(view,p)) {
+                vec3 dir(view.forward.x,0.f,view.forward.z);
+                const float len = glm::length(dir);
+                dir = len > 1e-4f ? dir/len : vec3(0.f,0.f,1.f);
+                const float yaw = glm::degrees(std::atan2(-dir.x,-dir.z));
+                arrange({{"op","create_object"},{"position",{p.x,p.y,p.z}},{"yaw",yaw}},p);
+                panel = SceneList;
+            } else message = "Nenhum piso visível dentro de um cômodo à frente da câmera; gire ou aproxime a câmera.";
+        }
         ImGui::SameLine(size.x-345);
         ImGui::BeginDisabled(!modified);
         if (ImGui::Button("Validar")) request("preview",house);
@@ -914,8 +1171,12 @@ void Editor::draw(View& view) {
         ImGui::EndDisabled();
         if (modified && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("Salve ou descarte as alterações antes de trocar de casa.");
+        // Dica curta: a versão longa só entra se couber na largura disponível do campo.
+        constexpr const char* longHint = "Objeto, modelo ou NPC";
+        const float fieldWidth = ImGui::GetContentRegionAvail().x-2*ImGui::GetStyle().FramePadding.x;
+        const char* hint = ImGui::CalcTextSize(longHint).x <= fieldWidth ? longHint : "Buscar";
         ImGui::SetNextItemWidth(-1);
-        ImGui::InputTextWithHint("##buscar","Modelo, interruptor ou NPC",filter,sizeof(filter));
+        ImGui::InputTextWithHint("##buscar",hint,filter,sizeof(filter));
         ImGui::TextDisabled("Ctrl + clique: agrupar (%zu)",selection.size());
         ImGui::Spacing();
         ImGui::BeginChild("##objects");
@@ -934,8 +1195,8 @@ void Editor::draw(View& view) {
                 ImGui::Separator();
             }
             ImGui::PushID(int(i));
-            bool chosen = (o.isSwitch || o.isNpc) ? int(i) == selected : std::ranges::find(selection,o.id) != selection.end();
-            const char* label = o.isSwitch ? o.path.c_str() : o.isNpc ? o.resource.c_str() : o.name();
+            bool chosen = (o.isSwitch || o.isNpc || o.isEmpty) ? int(i) == selected : std::ranges::find(selection,o.id) != selection.end();
+            const char* label = o.isSwitch ? o.path.c_str() : (o.isNpc || o.isEmpty) ? o.resource.c_str() : o.name();
             if (ImGui::Selectable(label,chosen,ImGuiSelectableFlags_AllowDoubleClick)) {
                 select(int(i),io.KeyCtrl);
                 reveal = false;
@@ -985,6 +1246,34 @@ void Editor::draw(View& view) {
     }
     constexpr const char* leave = "Sair do editor?";
     constexpr const char* discard = "Reabrir a cena?";
+    constexpr const char* confirmCategory = "Confirmar troca de categoria";
+    if (openCategoryConfirm) {
+        ImGui::OpenPopup(confirmCategory);
+        openCategoryConfirm = false;
+    }
+    ImGui::SetNextWindowPos({size.x*.5f,size.y*.5f},ImGuiCond_Appearing,{.5f,.5f});
+    if (ImGui::BeginPopupModal(confirmCategory,nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted("Este NPC possui falas cadastradas.");
+        ImGui::TextUnformatted("Trocar de categoria vai apagar as falas deste objeto.");
+        ImGui::Spacing();
+        if (ImGui::Button("Cancelar")) {
+            pendingCatId.clear();
+            pendingCatTarget.clear();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button,{.45f,.18f,.14f,1});
+        if (ImGui::Button("Trocar e apagar falas")) {
+            const std::string id = std::move(pendingCatId);
+            const std::string target = std::move(pendingCatTarget);
+            pendingCatId.clear();
+            pendingCatTarget.clear();
+            arrange({{"op","category"},{"id",id},{"category",target}},{});
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::PopStyleColor();
+        ImGui::EndPopup();
+    }
     if (closing || reload) {
         if (dirty()) ImGui::OpenPopup(closing ? leave : discard);
         else if (closing) quit = true;
