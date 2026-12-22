@@ -1,5 +1,6 @@
 #include "actors.hpp"
 #include "occurrence.hpp"
+#include "parallel.hpp"
 
 #include <glm/geometric.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -633,44 +634,47 @@ Transform skinTransform(const Pose& world, const Transform& inverseBind, const m
 void deformMesh(const Lod& mesh, std::span<Vertex> output, const std::array<float, 3>& expression,
                 vec3 origin, std::span<const Transform> skin, const mat3& yaw, float collapse,
                 std::span<const LayerInfo> layerInfo) {
-    size_t next = 0;
     const bool morphing = expression[0] != 0.f || expression[1] != 0.f || expression[2] != 0.f;
-    for (size_t i = 0; i < mesh.vertices.size(); ++i) {
-        const auto& v = mesh.vertices[i];
-        auto p = v.position, n = v.normal;
-        if (morphing && next < mesh.morphs.size() && mesh.morphs[next].index == i) {
-            const auto& morph = mesh.morphs[next++];
-            for (size_t j = 0; j < expression.size(); ++j) {
-                p += morph.delta[j].position * expression[j];
-                n += morph.delta[j].normal * expression[j];
+    frameWorkers().run(mesh.vertices.size(), 4096, [&](size_t begin, size_t end) {
+        size_t next = morphing ? size_t(std::ranges::lower_bound(mesh.morphs, begin, {}, &Morph::index) -
+                                        mesh.morphs.begin()) : 0;
+        for (size_t i = begin; i < end; ++i) {
+            const auto& v = mesh.vertices[i];
+            auto p = v.position, n = v.normal;
+            if (morphing && next < mesh.morphs.size() && mesh.morphs[next].index == i) {
+                const auto& morph = mesh.morphs[next++];
+                for (size_t j = 0; j < expression.size(); ++j) {
+                    p += morph.delta[j].position * expression[j];
+                    n += morph.delta[j].normal * expression[j];
+                }
             }
-        }
-        if (skin.empty()) {
-            p.y *= collapse;
-            n.y /= collapse;
-            p = yaw * p;
-            n = yaw * n;
-        } else if (v.weight[0] == 255) {
-            const auto& bone = skin[v.joint[0]];
-            p = bone.basis * p + bone.origin;
-            n = bone.basis * n;
-        } else {
-            vec3 point{0.f}, normal{0.f};
-            for (size_t k = 0; k < 4 && v.weight[k]; ++k) {
-                const auto& bone = skin[v.joint[k]];
-                const float w = float(v.weight[k]);
-                point += (bone.basis * p + bone.origin) * w;
-                normal += (bone.basis * n) * w;
+            if (skin.empty()) {
+                p.y *= collapse;
+                n.y /= collapse;
+                p = yaw * p;
+                n = yaw * n;
+            } else if (v.weight[0] == 255) {
+                const auto& bone = skin[v.joint[0]];
+                p = bone.basis * p + bone.origin;
+                n = bone.basis * n;
+            } else {
+                vec3 point{0.f}, normal{0.f};
+                for (size_t k = 0; k < 4 && v.weight[k]; ++k) {
+                    const auto& bone = skin[v.joint[k]];
+                    const float w = float(v.weight[k]);
+                    point += (bone.basis * p + bone.origin) * w;
+                    normal += (bone.basis * n) * w;
+                }
+                p = point * (1.f / 255.f);
+                n = normal; // O fator comum cancela na normalização.
             }
-            p = point * (1.f / 255.f);
-            n = normal; // O fator comum cancela na normalização.
+            const auto& li = layerInfo[v.layer];
+            // bulb.r = rugosidade, bulb.g = cutoff superfície, bulb.b = cutoff sombra, bulb.a = 0.
+            const uint32_t lamp = uint32_t(li.roughness) | (uint32_t(li.cutoff) << 8u) |
+                                  (uint32_t(li.shadowCutoff) << 16u);
+            output[i] = {origin + p, unit(n, Up), v.uv, float(v.layer), v.occlusion, 1.f, 0, 0, 0, lamp};
         }
-        const auto& li = layerInfo[v.layer];
-        // bulb.r = rugosidade, bulb.g = cutoff superfície, bulb.b = cutoff sombra, bulb.a = 0.
-        const uint32_t lamp = uint32_t(li.roughness) | (uint32_t(li.cutoff) << 8u) |
-                              (uint32_t(li.shadowCutoff) << 16u);
-        output[i] = {origin + p, unit(n, Up), v.uv, float(v.layer), v.occlusion, 1.f, 0, 0, 0, lamp};
-    }
+    });
 }
 
 void drawParasite(const Model& model, const Actor& actor, const Lod& mesh, std::span<Vertex> out,

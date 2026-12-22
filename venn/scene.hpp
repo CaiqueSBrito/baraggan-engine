@@ -5,6 +5,7 @@
 #include "visibility.hpp"
 #include "editor.hpp"
 #include "dust.hpp"
+#include "parallel.hpp"
 #include "../scene/vertex.hpp"
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -319,14 +320,24 @@ struct WorldMesh {
         const auto bytes = offset+indices.size_bytes();
         if (bytes > capacity || vertices.empty()) throw std::runtime_error("Malha dinâmica incompatível");
         auto* dest = static_cast<std::byte*>(buffer.mapped);
-        std::memcpy(dest,vertices.data(),offset);
-        std::memcpy(dest+offset,indices.data(),indices.size_bytes());
-        check(vmaFlushAllocation(buffer.allocator,buffer.memory,0,bytes));
         auto low = vertices.front().position, high = low;
-        for (const auto& v : vertices) {
-            low = glm::min(low,v.position);
-            high = glm::max(high,v.position);
-        }
+        std::mutex merging;
+        frameWorkers().run(vertices.size(),8192,[&](size_t begin, size_t end) {
+            const auto part = vertices.subspan(begin,end-begin);
+            std::memcpy(dest+begin*sizeof(Vertex),part.data(),part.size_bytes());
+            auto partLow = part.front().position, partHigh = partLow;
+            for (const auto& v : part) {
+                partLow = glm::min(partLow,v.position);
+                partHigh = glm::max(partHigh,v.position);
+            }
+            std::scoped_lock lock(merging);
+            low = glm::min(low,partLow);
+            high = glm::max(high,partHigh);
+        });
+        frameWorkers().run(indices.size(),131072,[&](size_t begin, size_t end) {
+            std::memcpy(dest+offset+begin*sizeof(uint32_t),indices.data()+begin,(end-begin)*sizeof(uint32_t));
+        });
+        check(vmaFlushAllocation(buffer.allocator,buffer.memory,0,bytes));
         bounds = {(low+high)*.5f,(high-low)*.5f};
     }
 
