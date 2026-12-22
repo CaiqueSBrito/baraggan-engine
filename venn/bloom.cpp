@@ -91,20 +91,7 @@ void Bloom::resize(const GPU& device, vk::Extent2D extent) {
         down[i].create(device, sizes[i], bloomFormat, usage);
         if (i + 1 < levels) up[i].create(device, sizes[i], bloomFormat, usage);
     }
-    // O descritor do resolve exige a saída em ShaderReadOnly mesmo com o efeito desligado.
-    auto cmd = device.allocate();
-    cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
-    for (uint32_t i = 0; i < levels; ++i) {
-        transition(cmd, down[i].handle, down[i].range, Layout::eUndefined, Layout::eShaderReadOnlyOptimal,
-                   Stage::eNone, {}, Stage::eFragmentShader, Access::eShaderSampledRead);
-        if (i + 1 < levels)
-            transition(cmd, up[i].handle, up[i].range, Layout::eUndefined, Layout::eShaderReadOnlyOptimal,
-                       Stage::eNone, {}, Stage::eFragmentShader, Access::eShaderSampledRead);
-    }
-    cmd.end();
-    device.queue.submit(vk::SubmitInfo{.commandBufferCount = 1, .pCommandBuffers = &cmd});
-    device.queue.waitIdle();
-    device.device->freeCommandBuffers(*device.pool, cmd);
+    fresh = true;
 
     const uint32_t setCount = 2 * levels - 1;
     vk::DescriptorPoolSize poolSizes[] = {
@@ -161,6 +148,18 @@ void Bloom::updateDescriptors(vk::ImageView input, vk::Buffer uniforms, vk::Buff
 const Image& Bloom::output() const {
     if (!levels) throw std::runtime_error("Bloom sem cadeia");
     return levels == 1 ? down[0] : up[0];
+}
+
+void Bloom::prepare(vk::CommandBuffer cmd) {
+    if (!fresh) return;
+    fresh = false;
+    for (uint32_t i = 0; i < levels; ++i) {
+        transition(cmd, down[i].handle, down[i].range, Layout::eUndefined, Layout::eShaderReadOnlyOptimal,
+                   Stage::eNone, {}, Stage::eFragmentShader, Access::eShaderSampledRead);
+        if (i + 1 < levels)
+            transition(cmd, up[i].handle, up[i].range, Layout::eUndefined, Layout::eShaderReadOnlyOptimal,
+                       Stage::eNone, {}, Stage::eFragmentShader, Access::eShaderSampledRead);
+    }
 }
 
 void Bloom::record(vk::CommandBuffer cmd, vk::ImageView input, vk::Extent2D extent,

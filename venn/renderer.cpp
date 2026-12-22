@@ -141,7 +141,7 @@ struct Target {
 
 // Cena real renderizada fora da swapchain para a vigilância (prévia/monitor).
 struct Feed {
-    bool ready = false;
+    bool ready = false, submitted = false;
     vk::Extent2D extent{};
     Frame frame;
     Image color;
@@ -154,6 +154,7 @@ struct FeedTexture {
     Image image{MemoryKind::Interface};
     vk::DescriptorSet set{};
     vk::Extent2D extent{};
+    std::unique_ptr<Buffer> pending; // Pixels à espera do próximo quadro.
 };
 }
 
@@ -194,6 +195,8 @@ struct Renderer::State {
     vk::UniqueDescriptorPool uiFeedPool;
     vk::UniqueSampler uiFeedSampler;
     std::array<FeedTexture, 4> uiFeed{};
+    // Recursos fora de uso na CPU, com o quadro cuja conclusão os libera.
+    std::vector<std::pair<uint32_t, std::shared_ptr<void>>> retired;
 
     State(SDL_Window* win, bool validation, bool capture, EditMesh* editor, const char* package, const Actors* cast)
         : window(win), gpu(win, validation), edit(editor), actors(cast), readback(capture) {
@@ -250,6 +253,7 @@ struct Renderer::State {
     void encode(Frame& frame, vk::Image target, vk::ImageView targetView, const View& view, bool panel,
                 Buffer* capture, vk::Extent2D area = {}, bool present = true, bool feedFrame = false);
     Feed& prepareFeed(vk::Extent2D size);
+    void uploadFeeds(vk::CommandBuffer cmd);
 };
 
 vk::Extent2D Renderer::State::pixelSize() const {
@@ -558,12 +562,9 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
         scene.worldMeshes[1] = rubble ? &frame.debris : nullptr;
         for (auto i : {0,1}) dirty(scene.worldMeshes[i]);
     }
-    if (feedFrame) {
-        // O histórico do feed nunca é amostrado (temporal=false), mas o descritor
-        // exige o layout de leitura em todos os quadros.
-        transition(cmd, frame.history.handle, frame.history.range, Layout::eUndefined, sampled,
-                   Stage::eNone, {}, Stage::eFragmentShader, Access::eShaderSampledRead);
-    } else if (!historyReady) {
+    frame.bloom.prepare(cmd);
+    if (!feedFrame) uploadFeeds(cmd);
+    if (!feedFrame && !historyReady) {
         auto& previousImage = frames[(serial + 1) % 2].history;
         transition(cmd, previousImage.handle, previousImage.range, Layout::eUndefined, sampled,
                    Stage::eNone, {}, Stage::eFragmentShader, Access::eShaderSampledRead);
@@ -895,11 +896,7 @@ void Renderer::fracture(const Breach& breach) {
         batch.flags |= Batch::Removed;
     }
     Span span(Slice::Geometry);
-    if (scene.remnants) {
-        Span idle(Slice::Idle);
-        s.gpu.queue.waitIdle();
-    }
-    scene.remnants.reset();
+    if (scene.remnants) s.retired.emplace_back(s.serial,std::move(scene.remnants));
     if (!breach.indices.empty()) {
         scene.remnants = std::make_unique<WorldMesh>(MemoryKind::Destruction);
         scene.remnants->upload(s.gpu,breach.vertices,breach.indices,breach.vertices.size(),breach.indices.size());
@@ -922,13 +919,15 @@ void Renderer::resetWork() {
 Feed& Renderer::State::prepareFeed(vk::Extent2D size) {
     if (feed && feed->ready && feed->extent == size) return *feed;
     if (feed) {
-        gpu.device->waitIdle();
+        // requestFeed só chega aqui com a captura anterior concluída.
+        gpu.device->freeCommandBuffers(*gpu.pool, feed->frame.cmd);
         feed.reset();
     }
     feed = std::make_unique<Feed>();
     auto& f = *feed;
     f.extent = size;
     f.frame.cmd = gpu.allocate();
+    f.frame.submitted = gpu.device->createFenceUnique({});
     f.frame.timestamps = gpu.device->createQueryPoolUnique(
         {.queryType = vk::QueryType::eTimestamp, .queryCount = EffectCount + 1});
     f.frame.uniforms.create(gpu, sizeof(Uniforms), vk::BufferUsageFlagBits::eUniformBuffer,
@@ -946,22 +945,40 @@ Feed& Renderer::State::prepareFeed(vk::Extent2D size) {
     f.color.create(gpu, size, format.format, Usage::eColorAttachment | Usage::eTransferSrc);
     f.readback.create(gpu, size_t(size.width) * size.height * 4, vk::BufferUsageFlagBits::eTransferDst,
         VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
-    f.frame.describe(gpu, *active, f.frame.history);
     f.ready = true;
     return f;
 }
 
 float Renderer::baseFov() const { return state->active->header.fov; }
-std::vector<std::uint8_t> Renderer::captureFeed(const View& view, std::uint32_t width, std::uint32_t height,
-                                                float verticalFovDegrees) {
+void Renderer::State::uploadFeeds(vk::CommandBuffer cmd) {
+    for (auto& t : uiFeed) {
+        if (!t.pending) continue;
+        // O quadro anterior ainda pode estar amostrando esta imagem.
+        transition(cmd, t.image.handle, t.image.range, Layout::eUndefined, Layout::eTransferDstOptimal,
+                   Stage::eFragmentShader, {}, Stage::eTransfer, Access::eTransferWrite);
+        vk::BufferImageCopy region{.imageSubresource = {Aspect::eColor, 0, 0, 1},
+            .imageExtent = {t.extent.width, t.extent.height, 1}};
+        cmd.copyBufferToImage(t.pending->handle, t.image.handle, Layout::eTransferDstOptimal, region);
+        transition(cmd, t.image.handle, t.image.range, Layout::eTransferDstOptimal, sampled,
+                   Stage::eTransfer, Access::eTransferWrite, Stage::eFragmentShader, Access::eShaderSampledRead);
+        retired.emplace_back(serial, std::move(t.pending));
+    }
+}
+
+bool Renderer::requestFeed(const View& view, std::uint32_t width, std::uint32_t height,
+                           float verticalFovDegrees) {
     if (!width || !height || width > 1024 || height > 1024)
         throw std::runtime_error("Dimensões inválidas para a captura de vigilância");
     auto& s = *state;
     auto& gpu = s.gpu;
+    if (s.feed && s.feed->submitted &&
+        gpu.device->getFenceStatus(*s.feed->frame.submitted) != vk::Result::eSuccess) return false;
     const MemoryScope accounting(gpu.memory,MemoryKind::Feeds);
     auto& f = s.prepareFeed({width, height});
     // Preserva o histórico temporal e o relógio do quadro principal; a captura
     // offscreen é um passe à parte, sem tocar a swapchain nem o HUD.
+    // Com um só feed em voo, o envio de textura de três comandos atrás já
+    // terminou quando um comando é gravado, como TextureStream exige.
     struct Restore {
         State& state;
         View previous;
@@ -969,14 +986,25 @@ std::vector<std::uint8_t> Renderer::captureFeed(const View& view, std::uint32_t 
         double probeTime;
         std::uint64_t lastFrame;
         std::uint32_t serial;
+        std::array<const WorldMesh*,3> meshes;
         ~Restore() {
+            // O quadro principal refaz as sombras das poses gravadas no feed, cujas malhas
+            // podem ser destruídas antes dele.
+            auto& scene = *state.active;
+            for (auto i : {0,1}) {
+                const auto* mesh = scene.worldMeshes[i];
+                if (!mesh || !mesh->count) continue;
+                scene.sunDirty.include(mesh->bounds,scene.sunVP);
+                scene.lampDirty.fill(true);
+            }
+            scene.worldMeshes = meshes;
             state.previous = previous;
             state.historyReady = historyReady;
             state.probeTime = probeTime;
             state.lastFrame = lastFrame;
             state.serial = serial;
         }
-    } restore{s, s.previous, s.historyReady, s.probeTime, s.lastFrame, s.serial};
+    } restore{s, s.previous, s.historyReady, s.probeTime, s.lastFrame, s.serial, s.active->worldMeshes};
     View feedView = view;
     feedView.temporal = false;
     feedView.autoExposure = false;
@@ -987,17 +1015,23 @@ std::vector<std::uint8_t> Renderer::captureFeed(const View& view, std::uint32_t 
     feedView.exposure = view.exposure;
     feedView.zoom = std::tan(glm::radians(s.active->header.fov) * .5f) /
                     std::tan(glm::radians(verticalFovDegrees) * .5f);
-    f.frame.describe(gpu, *s.active, f.frame.history);
-    try {
-        s.encode(f.frame, f.color.handle, *f.color.view, feedView, false, &f.readback, f.extent, false, true);
-        gpu.queue.submit(vk::SubmitInfo{.commandBufferCount = 1, .pCommandBuffers = &f.frame.cmd});
-        Span idle(Slice::Idle);
-        gpu.queue.waitIdle();
-    } catch (...) {
-        gpu.device->waitIdle();
-        throw;
-    }
-    const size_t bytes = size_t(width) * height * 4;
+    // Sem histórico temporal, o resolve recebe no lugar dele uma imagem que já está legível;
+    // o próprio histórico é o alvo desse passe.
+    f.frame.describe(gpu, *s.active, f.frame.lit);
+    s.encode(f.frame, f.color.handle, *f.color.view, feedView, false, &f.readback, f.extent, false, true);
+    gpu.device->resetFences(*f.frame.submitted);
+    gpu.queue.submit(vk::SubmitInfo{.commandBufferCount = 1, .pCommandBuffers = &f.frame.cmd}, *f.frame.submitted);
+    f.submitted = true;
+    return true;
+}
+
+std::vector<std::uint8_t> Renderer::takeFeed() {
+    auto& s = *state;
+    if (!s.feed || !s.feed->submitted ||
+        s.gpu.device->getFenceStatus(*s.feed->frame.submitted) != vk::Result::eSuccess) return {};
+    auto& f = *s.feed;
+    f.submitted = false;
+    const size_t bytes = size_t(f.extent.width) * f.extent.height * 4;
     check(vmaInvalidateAllocation(f.readback.allocator, f.readback.memory, 0, VK_WHOLE_SIZE));
     std::vector<std::uint8_t> pixels(bytes);
     std::memcpy(pixels.data(), f.readback.mapped, bytes);
@@ -1032,37 +1066,23 @@ std::uint64_t Renderer::uploadFeedTexture(std::uint32_t slot, std::uint32_t widt
     auto& t = s.uiFeed[slot];
     const vk::Extent2D extent{width, height};
     if (!t.image.handle || t.extent != extent) {
-        {
+        if (t.image.handle) {
             Span idle(Slice::Idle);
             gpu.device->waitIdle();
         }
         t.image.create(gpu, extent, Format::eR8G8B8A8Unorm, Usage::eTransferDst | Usage::eSampled);
         t.extent = extent;
+        vk::DescriptorImageInfo imageInfo{*s.uiFeedSampler, *t.image.view, sampled};
+        vk::WriteDescriptorSet write{.dstSet = t.set, .dstBinding = 0, .descriptorCount = 1,
+            .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &imageInfo};
+        gpu.device->updateDescriptorSets(write, {});
     }
     const size_t bytes = size_t(width) * height * 4;
-    Buffer staging{MemoryKind::Upload};
-    staging.create(gpu, bytes, vk::BufferUsageFlagBits::eTransferSrc,
+    t.pending = std::make_unique<Buffer>(MemoryKind::Upload);
+    t.pending->create(gpu, bytes, vk::BufferUsageFlagBits::eTransferSrc,
         VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
-    std::memcpy(staging.mapped, pixels, bytes);
-    check(vmaFlushAllocation(staging.allocator, staging.memory, 0, bytes));
-    auto cmd = gpu.allocate();
-    cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
-    transition(cmd, t.image.handle, t.image.range, Layout::eUndefined, Layout::eTransferDstOptimal,
-               Stage::eNone, {}, Stage::eTransfer, Access::eTransferWrite);
-    vk::BufferImageCopy region{.imageSubresource = {Aspect::eColor, 0, 0, 1}, .imageExtent = {width, height, 1}};
-    cmd.copyBufferToImage(staging.handle, t.image.handle, Layout::eTransferDstOptimal, region);
-    transition(cmd, t.image.handle, t.image.range, Layout::eTransferDstOptimal, sampled,
-               Stage::eTransfer, Access::eTransferWrite, Stage::eFragmentShader, Access::eShaderSampledRead);
-    cmd.end();
-    gpu.queue.submit(vk::SubmitInfo{.commandBufferCount = 1, .pCommandBuffers = &cmd});
-    {
-        Span idle(Slice::Idle);
-        gpu.queue.waitIdle();
-    }
-    vk::DescriptorImageInfo imageInfo{*s.uiFeedSampler, *t.image.view, sampled};
-    vk::WriteDescriptorSet write{.dstSet = t.set, .dstBinding = 0, .descriptorCount = 1,
-        .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &imageInfo};
-    gpu.device->updateDescriptorSets(write, {});
+    std::memcpy(t.pending->mapped, pixels, bytes);
+    check(vmaFlushAllocation(t.pending->allocator, t.pending->memory, 0, bytes));
     return reinterpret_cast<std::uintptr_t>(static_cast<VkDescriptorSet>(t.set));
 }
 
@@ -1255,6 +1275,8 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
             Span span(Slice::Fence);
             wait();
         }
+        // A cerca cobre tudo o que entrou na fila antes dela, inclusive capturas de feed.
+        std::erase_if(s.retired, [&](const auto& item) { return s.serial - item.first >= s.frames.size(); });
         uint64_t ticks[EffectCount+1];
         const uint32_t count = s.profiling ? EffectCount+1 : stamps;
         check(vkGetQueryPoolResults(*gpu.device, *frame.timestamps, 0, count, sizeof(ticks), ticks, sizeof(uint64_t),
@@ -1284,7 +1306,6 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
             scene.uploadModels(gpu, s.actors ? s.actors->textures() : std::span<const std::byte>{});
             for (size_t i = 0; i < s.frames.size(); ++i)
                 s.frames[i].describe(gpu,scene,s.frames[1-i].history);
-            if (s.feed && s.feed->ready) s.feed->frame.describe(gpu,scene,s.feed->frame.history);
         }
         scene.studio.changed = false;
         scene.sunDirection = {};

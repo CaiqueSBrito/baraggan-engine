@@ -84,8 +84,11 @@ public:
     // Vigilância: cena real offscreen (FOV ~78°) e texturas RGBA8 para o ImGui.
     // Os slots 1..3 são reutilizados; recursos só são criados quando usados.
     // verticalFovDegrees: FOV vertical alvo do feed (14..75 no modo foto).
-    std::vector<std::uint8_t> captureFeed(const View& view, std::uint32_t width, std::uint32_t height,
-                                          float verticalFovDegrees = 78.f);
+    // Não espera a GPU: devolve false enquanto a captura anterior estiver em voo.
+    bool requestFeed(const View& view, std::uint32_t width, std::uint32_t height,
+                     float verticalFovDegrees = 78.f);
+    // RGBA8 da última captura pedida; vazio enquanto a GPU não terminar.
+    std::vector<std::uint8_t> takeFeed();
     float baseFov() const; // FOV vertical do pacote; View.zoom é relativo a ele.
     std::uint64_t uploadFeedTexture(std::uint32_t slot, std::uint32_t width, std::uint32_t height,
                                     const std::uint8_t* pixels);

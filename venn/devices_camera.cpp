@@ -28,10 +28,8 @@ namespace {
 
 constexpr std::uint32_t feedWidth = 256;
 constexpr std::uint32_t feedHeight = 144;
-constexpr std::size_t feedBytes = std::size_t(feedWidth) * feedHeight * 4;
 constexpr std::uint32_t photoWidth = 1024;
 constexpr std::uint32_t photoHeight = 576;
-constexpr std::size_t photoBytes = std::size_t(photoWidth) * photoHeight * 4;
 constexpr float defaultPhotoFov = 57.f;
 constexpr float minimumPhotoFov = 14.f;
 constexpr float maximumPhotoFov = 75.f;
@@ -336,6 +334,14 @@ struct CameraSurveillance::State {
     float photoFov = defaultPhotoFov;
     bool photoRequest = false;
     std::optional<PhotoCapture> pendingPhoto;
+    // Captura em voo na GPU: foto, gravação de uma câmera (serial) ou prévia.
+    struct PendingFeed {
+        std::optional<PhotoCapture> photo;
+        std::uint64_t serial = 0;
+        Frame frame;
+        glm::vec3 target{};
+    };
+    std::optional<PendingFeed> pendingFeed;
     std::deque<std::string> pendingSounds;
 
     void enqueueSound(const char* clip) {
@@ -678,67 +684,72 @@ void CameraSurveillance::capture(Renderer& renderer, View& view, const GameState
     auto& data = *this->state;
     applyPhotoView(renderer, view);
     const double now = double(SDL_GetTicksNS()) * 1e-9;
-
-    if (data.previewActive) {
-        if (now - data.lastPreviewCapture >= previewPeriod) {
-            data.lastPreviewCapture = now;
-            View feedView = view;
-            feedView.eye = data.previewPlacement.position;
-            feedView.forward = unit(data.previewPlacement.forward);
-            feedView.flashlight = false;
-            feedView.debug = 0;
-            feedView.overlay = nullptr;
-            auto pixels = renderer.captureFeed(feedView, feedWidth, feedHeight);
-            if (pixels.size() == feedBytes)
+    if (data.pendingFeed) {
+        if (auto pixels = renderer.takeFeed(); !pixels.empty()) {
+            auto& pending = *data.pendingFeed;
+            if (pending.photo) {
+                pending.photo->rgba = std::move(pixels);
+                data.pendingPhoto = std::move(pending.photo);
+                data.enqueueSound("trigger_click");
+            } else if (pending.serial == 0) {
                 data.previewTex = renderer.uploadFeedTexture(0, feedWidth, feedHeight, pixels.data());
+            } else if (Record* camera = data.record(pending.serial)) {
+                pending.frame.id = data.nextFrameId++;
+                pending.frame.pixels = std::move(pixels);
+                data.appendFrame(*camera, std::move(pending.frame), pending.target);
+            }
+            data.pendingFeed.reset();
         }
-    } else {
+    }
+    if (!data.previewActive) {
         data.lastPreviewCapture = -1.0;
         data.previewTex = 0;
     }
 
+    // Uma captura em voo por vez; as demais ficam para os próximos quadros.
+    auto request = [&](const Placement& placement) {
+        View feedView = view;
+        feedView.eye = placement.position;
+        feedView.forward = unit(placement.forward);
+        return renderer.requestFeed(feedView, feedWidth, feedHeight);
+    };
+    if (!data.pendingFeed && data.photoActive && data.photoRequest && !data.monitorOpen &&
+        renderer.requestFeed(view, photoWidth, photoHeight, data.photoFov)) {
+        data.photoRequest = false;
+        PhotoCapture photo;
+        photo.width = photoWidth;
+        photo.height = photoHeight;
+        const int minute = int(std::fmod(clockSeconds, 86400.0) / 60.0);
+        char caption[16];
+        std::snprintf(caption, sizeof(caption), "%02d:%02d", minute / 60, minute % 60);
+        photo.caption = caption;
+        data.pendingFeed.emplace().photo = std::move(photo);
+    }
     if (record) {
         for (auto& camera : data.records) {
+            if (data.pendingFeed) break;
             if (!camera.active) continue;
             const double previous = data.lastWall(camera.serial);
             if (previous >= 0.0 && now - previous < recordPeriod) continue;
+            if (!request(camera.placement)) break;
             data.setLastWall(camera.serial, now);
+            auto& pending = data.pendingFeed.emplace();
+            pending.serial = camera.serial;
+            pending.frame.elapsed = double(state.elapsed);
+            pending.frame.clockSeconds = clockSeconds;
+            pending.frame.width = feedWidth;
+            pending.frame.height = feedHeight;
             View feedView = view;
             feedView.eye = camera.placement.position;
             feedView.forward = unit(camera.placement.forward);
-            feedView.flashlight = false;
-            feedView.debug = 0;
-            feedView.overlay = nullptr;
-            auto pixels = renderer.captureFeed(feedView, feedWidth, feedHeight);
-            if (pixels.size() != feedBytes) continue;
-            Frame frame;
-            frame.id = data.nextFrameId++;
-            frame.elapsed = double(state.elapsed);
-            frame.clockSeconds = clockSeconds;
-            frame.width = feedWidth;
-            frame.height = feedHeight;
-            glm::vec3 target = camera.placement.position + feedView.forward * 2.f;
-            frame.subject = detectSubject(renderer.room(), feedView, state, camera.placement, target);
-            frame.pixels = std::move(pixels);
-            data.appendFrame(camera, std::move(frame), target);
+            pending.target = camera.placement.position + feedView.forward * 2.f;
+            pending.frame.subject = detectSubject(renderer.room(), feedView, state, camera.placement, pending.target);
         }
     }
-
-    if (data.photoActive && data.photoRequest && !data.monitorOpen) {
-        data.photoRequest = false;
-        auto pixels = renderer.captureFeed(view, photoWidth, photoHeight, data.photoFov);
-        if (pixels.size() == photoBytes) {
-            PhotoCapture photo;
-            photo.width = photoWidth;
-            photo.height = photoHeight;
-            photo.rgba = std::move(pixels);
-            const int minute = int(std::fmod(clockSeconds, 86400.0) / 60.0);
-            char caption[16];
-            std::snprintf(caption, sizeof(caption), "%02d:%02d", minute / 60, minute % 60);
-            photo.caption = caption;
-            data.pendingPhoto = std::move(photo);
-            data.enqueueSound("trigger_click");
-        }
+    if (!data.pendingFeed && data.previewActive && now - data.lastPreviewCapture >= previewPeriod &&
+        request(data.previewPlacement)) {
+        data.lastPreviewCapture = now;
+        data.pendingFeed.emplace();
     }
 
     if (data.monitorOpen) {

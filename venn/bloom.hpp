@@ -20,6 +20,9 @@ public:
     void resize(const GPU& gpu, vk::Extent2D extent);
     // Recompila só os pipelines (recarga de shaders em desenvolvimento); descritores ficam válidos.
     void reload(const GPU& gpu);
+    // Layout inicial da cadeia recém-criada: o descritor do resolve exige
+    // ShaderReadOnly mesmo com o efeito desligado.
+    void prepare(vk::CommandBuffer cmd);
     // Pré-filtro, downsampling e upsampling do quadro; uniformes trazem exposição e limiar.
     // A vista de entrada (lit) já deve estar em ShaderReadOnlyOptimal.
     void record(vk::CommandBuffer cmd, vk::ImageView input, vk::Extent2D extent,
@@ -46,6 +49,7 @@ private:
     std::array<Image, maxLevels> down{}, up{};
     std::array<vk::Extent2D, maxLevels> sizes{};
     uint32_t levels = 0;
+    bool fresh = false;
     mutable VkImageView cachedInput = VK_NULL_HANDLE;
     mutable VkBuffer cachedUniforms = VK_NULL_HANDLE;
     mutable VkBuffer cachedExposure = VK_NULL_HANDLE;
