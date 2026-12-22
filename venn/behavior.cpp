@@ -6,11 +6,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <limits>
 #include <numbers>
 #include <optional>
 #include <utility>
-#include <vector>
 
 namespace venn {
 namespace {
@@ -19,9 +17,6 @@ using glm::vec2;
 using glm::vec3;
 using glm::vec4;
 constexpr float pi = std::numbers::pi_v<float>;
-constexpr float cell = .16f;
-constexpr float missing = -std::numeric_limits<float>::infinity();
-constexpr float step = .18f;
 constexpr float startMinute = 20.5f*60, clockRate = 12.f;
 // OccurrenceThreatAuthoring.cs: jejum ao deitar e entre saídas; limite de 04h30.
 constexpr float nightLimit = 4.5f*60, mealDelay = 2.5f*3600/clockRate;
@@ -32,12 +27,13 @@ constexpr vec3 pipeTop{5.31f,3,10.85f}, pipeLowerBend{5.31f,2.76f,11.32f}, pipeB
 constexpr float pipeBendDistance = .52773f, pipeLength = pipeBendDistance+pipeLowerBend.y;
 constexpr vec3 laundry{5.36f,0,11.61f}, shelter{4.30f,0,12.71f};
 constexpr std::array<vec3,4> evacuation{{{3.38f,0,-3.1f},{4.24f,0,-3.4f},{5.12f,0,-3.f},{3.72f,0,-2.45f}}};
-struct Profile { float radius, height, speed, hearing, memory, doorClearance = 0; };
+struct Profile { float radius, height, speed, hearing, memory, doorClearance = 0; bool climbs = false; };
 constexpr std::array<Profile,ActorCount> profiles{{
     {.19f,1.61f,1.03f,.25f,4.6f}, {.21f,1.75f,.88f,.39f,2.8f},
     {.17f,1.52f,1.13f,.18f,6.5f}, {.14f,1.17f,1.05f,.13f,8.f},
-    {.052f,.095f,1.36f,0,0,.012f}
+    {.052f,.095f,1.36f,0,0,.012f,true}
 }};
+Traveler traveler(const Profile& p) { return {p.radius,p.height,p.doorClearance,p.climbs}; }
 struct Agenda {
     vec3 home, activity, rest;
     int bedtime, wakes;
@@ -52,80 +48,9 @@ constexpr std::array<Agenda,4> agendas{{
     {{.37f,0,4.87f},{.06f,3,1.65f},{.03f,3,.27f},21*60+25,6*60+40,pi,-pi*.5f,12,7}
 }};
 
-vec2 xz(vec3 p) { return {p.x,p.z}; }
-vec3 point(vec2 x, float y) { return {x.x,y,x.y}; }
-vec2 across(vec2 x) { return {-x.y,x.x}; }
-float norm2(vec3 v) { return glm::dot(v,v); }
-float norm2(vec2 v) { return glm::dot(v,v); }
-bool inside(vec2 p, vec2 lo, vec2 hi) {
-    return p.x >= lo.x && p.y >= lo.y && p.x <= hi.x && p.y <= hi.y;
-}
-bool active(const Room& room, int i) {
-    return i != room.rug() && (size_t(i) >= room.removed.size() || !room.removed[i]);
-}
-Body posed(const Room& room, const View& view, int i) {
-    Body b = room.bodies[i];
-    if (i < room.rug() && size_t(i) < view.motion.size()) {
-        vec4 motion = view.motion[i];
-        if (motion.x == 0 && motion.y == 0) motion.x = 1;
-        const vec2 axis(motion);
-        const glm::mat2 rotation(axis,across(axis));
-        b.center = rotation*b.center+vec2(motion.z,motion.w);
-        b.axis = rotation*b.axis;
-    }
-    return b;
-}
-vec2 local(const Body& b, vec3 p) {
-    const vec2 d = xz(p)-b.center;
-    return {glm::dot(d,b.axis),glm::dot(d,across(b.axis))};
-}
-bool segmentBox(vec3 a, vec3 b, vec3 low, vec3 high, float enter = 0, float leave = 1) {
-    const vec3 delta = b-a;
-    for (int i = 0; i < 3; ++i) {
-        if (std::abs(delta[i]) < 1e-6f) {
-            if (a[i] < low[i] || a[i] > high[i]) return false;
-        } else {
-            const float t = (low[i]-a[i])/delta[i], u = (high[i]-a[i])/delta[i];
-            enter = std::max(enter,std::min(t,u));
-            leave = std::min(leave,std::max(t,u));
-            if (enter > leave) return false;
-        }
-    }
-    return true;
-}
-float ramp(const StairFlight& f, vec2 p) { return f.floor+3.f*(p.y-f.rect.z)/(f.rect.w-f.rect.z); }
-bool onFlight(const StairFlight& f, vec2 p) { return inside(p,{f.rect.x,f.rect.z},{f.rect.y,f.rect.w}); }
-bool insideLot(vec2 p) { return inside(p,{-7,-7},{12,20}); }
-
-float support(const Room& room, vec2 p, float maximum) {
-    float y = missing;
-    for (const auto& flight : room.flights) {
-        if (!onFlight(flight,p)) continue;
-        const float h = ramp(flight,p);
-        if (h <= maximum) y = std::max(y,h);
-    }
-    if (room.hasNavigation) {
-        for (const auto& slab : room.slabs)
-            if (slab.top > y && slab.top <= maximum && inside(p,slab.low,slab.high)) y = slab.top;
-    } else {
-        for (const auto& zone : room.zones) {
-            if (zone.floor <= y || zone.floor > maximum || !inside(p,zone.low,zone.high)) continue;
-            if (std::ranges::none_of(room.flights,[&](const auto& f) {
-                return zone.floor == f.floor+3.f && onFlight(f,p);
-            })) y = zone.floor;
-        }
-    }
-    if (y < 0 && maximum >= 0 && insideLot(p) && !room.zone(point(p,0))) y = 0;
-    return y;
-}
-void turn(Actor& actor, float yaw, float dt) {
-    const float delta = std::remainder(yaw-actor.yaw,2*pi);
-    actor.yaw += std::clamp(delta,-5.f*dt,5.f*dt);
-}
-void face(Actor& actor, vec3 target, float dt) {
-    const vec2 d = xz(target-actor.feet);
-    if (glm::dot(d,d) > .0004f) turn(actor,std::atan2(d.x,d.y),dt);
-}
+// Terreno externo do lote e limites iniciais da grade da casa.
+constexpr Terrain lotTerrain{{-7,-7},{12,20}};
+constexpr vec2 gridLow{-7.04f,-7.04f}, gridHigh{12.16f,20.16f};
 bool asleepAt(const Agenda& a, float minute) { return minute >= a.bedtime || minute < a.wakes; }
 float audible(const Room& room, const View& view, vec3 ears, vec3 origin, float strength) {
     const float distance = glm::length(ears-origin);
@@ -173,22 +98,6 @@ bool lineOfSight(const Room& room, const View& view, const vec3& from, const vec
 }
 
 struct Behavior::State {
-    struct Node {
-        vec3 p;
-        int column, parent = -1, heapIndex = -1;
-        unsigned search = 0;
-        float cost{}, rank{};
-    };
-    struct Column { int begin{}, end{}; };
-    struct Waypoint { vec3 p; bool climb; };
-    struct Route {
-        std::vector<Waypoint> points;
-        vec3 goal{};
-        size_t next{};
-        float retry{};
-        bool assigned{};
-        void clear() { points.clear(); next = 0; retry = 0; assigned = false; }
-    };
     struct Memory {
         vec3 cue{}, hide{};
         float heard{}, startled{}, wait{};
@@ -205,18 +114,7 @@ struct Behavior::State {
     const Room* room{};
     std::array<Route,ActorCount> routes;
     std::array<Memory,4> memory{};
-    std::vector<Node> nodes;
-    std::vector<Column> columns;
-    std::vector<int> heap, reverse;
-    // Índice métrico para obstáculos estáticos. Folhas e os dois móveis
-    // manipuláveis usam sempre a pose de View, fora desse índice.
-    std::vector<std::vector<int>> buckets;
-    std::array<Body,32> moving{};
-    vec2 origin{};
-    ivec2 dimensions{}, bucketSize{};
-    size_t bodyCount{}, slabCount{}, flightCount{}, zoneCount{};
-    unsigned search{};
-    int movingCount{};
+    Navigator navigation{lotTerrain,gridLow,gridHigh};
     float elapsed{}, observed{}, huntAfter{}, phaseTime{}, alarm{}, pipeProgress{};
     float creatureMemory{}, creatureHurt{}, creatureFall{};
     vec3 creatureCue{}, refuge{};
@@ -232,279 +130,36 @@ struct Behavior::State {
     Instinct instinct = Instinct::Still;
     float savedAlert{}, savedUrgency{}, savedShock{};
 
-    int column(ivec2 i) const { return i.x+i.y*dimensions.x; }
-    ivec2 index(vec2 p) const { return ivec2(glm::floor((p-origin)/cell)); }
-    bool contains(ivec2 i) const { return i.x >= 0 && i.y >= 0 && i.x < dimensions.x && i.y < dimensions.y; }
-    ivec2 bucket(vec2 p) const { return glm::clamp(ivec2(glm::floor(p-origin)),ivec2(0),bucketSize-1); }
     void rebuild(const Room& geometry) {
         room = &geometry;
-        bodyCount = room->bodies.size();
-        slabCount = room->slabs.size();
-        flightCount = room->flights.size();
-        zoneCount = room->zones.size();
-        movingCount = std::clamp(room->rug(),0,int(std::min(moving.size(),bodyCount)));
-        origin = {-7.04f,-7.04f};
-        vec2 high{12.16f,20.16f};
-        auto extend = [&](vec2 lo, vec2 hi) {
-            origin = glm::min(origin,lo-vec2(cell));
-            high = glm::max(high,hi+vec2(cell));
-        };
-        for (const auto& z : room->zones) extend(z.low,z.high);
-        for (const auto& s : room->slabs) extend(s.low,s.high);
-        for (const auto& f : room->flights) extend({f.rect.x,f.rect.z},{f.rect.y,f.rect.w});
-        dimensions = ivec2(glm::ceil((high-origin)/cell));
-        bucketSize = ivec2(glm::ceil(high-origin))+1;
-        buckets.resize(size_t(bucketSize.x)*bucketSize.y);
-        for (auto& entries : buckets) entries.clear();
-        for (int i = movingCount; i < int(bodyCount); ++i) {
-            const auto& b = room->bodies[i];
-            const vec2 half = glm::abs(b.axis)*b.half.x+glm::abs(across(b.axis))*b.half.y;
-            const auto lo = bucket(b.center-half), hi = bucket(b.center+half);
-            for (int y = lo.y; y <= hi.y; ++y)
-                for (int x = lo.x; x <= hi.x; ++x) buckets[x+y*bucketSize.x].push_back(i);
-        }
-        columns.resize(size_t(dimensions.x)*dimensions.y);
-        nodes.clear();
-        for (int i = 0; i < int(columns.size()); ++i) {
-            const vec2 p = origin+cell*(vec2(i%dimensions.x,i/dimensions.x)+.5f);
-            auto& range = columns[i];
-            range.begin = int(nodes.size());
-            auto add = [&](float y) {
-                if (y == missing) return;
-                for (int j = range.begin; j < int(nodes.size()); ++j)
-                    if (std::abs(nodes[j].p.y-y) < .025f) return;
-                nodes.push_back({point(p,y),i});
-            };
-            if (insideLot(p) && !room->zone(point(p,0))) add(0);
-            for (const auto& f : room->flights) if (onFlight(f,p)) add(ramp(f,p));
-            if (room->hasNavigation) {
-                for (const auto& s : room->slabs) if (inside(p,s.low,s.high)) add(s.top);
-            } else {
-                for (const auto& z : room->zones)
-                    if (inside(p,z.low,z.high)) add(support(*room,p,z.floor+.001f));
-            }
-            range.end = int(nodes.size());
-        }
-        heap.reserve(nodes.size());
-        reverse.reserve(nodes.size());
+        navigation.rebuild(geometry);
         for (auto& route : routes) {
-            route.points.reserve(nodes.size()*2+1);
+            route.points.reserve(navigation.nodeCount()*2+1);
             route.clear();
         }
     }
 
     void updateGeometry(const View& view) {
-        if (bodyCount != room->bodies.size() || slabCount != room->slabs.size() ||
-            flightCount != room->flights.size() || zoneCount != room->zones.size()) rebuild(*room);
-        for (int i = 0; i < movingCount; ++i) moving[i] = posed(*room,view,i);
-    }
-
-    bool clear(vec3 a, vec3 b, const Profile& profile, bool stairs = false) const {
-        const float radius = profile.radius, height = profile.height;
-        const float y0 = std::min(a.y,b.y), y1 = std::max(a.y,b.y);
-        // As lajes definem o apoio e o teto. Não alargar a laje no plano:
-        // o patamar toca a lateral do lance, não o centro dos pés.
-        for (const auto& s : room->slabs)
-            if (s.top > y0+.026f && s.bottom < y1+height &&
-                segmentBox(a,b,point(s.low,s.bottom-height),point(s.high,s.top-.026f))) return false;
-        auto hits = [&](int i, const Body& box) {
-            // Só a criatura se comprime na folga física sob as folhas.
-            const float clearance = i < room->doors && profile.doorClearance > 0 ? profile.doorClearance : height;
-            if (box.top <= y0+.026f || box.bottom >= y1+clearance || !active(*room,i)) return false;
-            const vec2 half = box.half+radius;
-            if (!segmentBox({local(box,a),a.y},{local(box,b),b.y},
-                            {-half,box.bottom-clearance},{half,box.top-.026f})) return false;
-            // Espelho final: o raio alcança sua borda antes do centro do pé.
-            return !stairs || std::ranges::none_of(room->flights,[&](const auto& f) {
-                if (box.top >= f.floor+3 || box.top < f.floor+2.55f ||
-                    box.center.y-box.half.y < f.rect.w-.16f) return false;
-                const vec3 lower = a.y < b.y ? a : b;
-                const vec2 p = xz(lower);
-                if (!onFlight(f,p) || std::abs(lower.y-ramp(f,p)) > .08f) return false;
-                const float front = std::min(p.y+radius,f.rect.w);
-                return ramp(f,{p.x,front})+.026f >= box.top;
-            });
-        };
-        for (int i = 0; i < movingCount; ++i) if (hits(i,moving[i])) return false;
-        const auto lo = bucket(glm::min(xz(a),xz(b))-radius), hi = bucket(glm::max(xz(a),xz(b))+radius);
-        for (int y = lo.y; y <= hi.y; ++y)
-            for (int x = lo.x; x <= hi.x; ++x)
-                for (int i : buckets[x+y*bucketSize.x]) if (hits(i,room->bodies[i])) return false;
-        return true;
-    }
-
-    bool walk(vec3 a, vec3 b, const Profile& profile) const {
-        if (std::abs(a.y-b.y) > step+.001f || !clear(a,b,profile,true)) return false;
-        const int samples = std::max(1,int(std::ceil(glm::length(xz(b-a))/.075f)));
-        for (int i = 0; i <= samples; ++i) {
-            const vec3 p = a+(b-a)*(float(i)/samples);
-            if (support(*room,xz(p),p.y+.091f) < p.y-.105f) return false;
-        }
-        return true;
-    }
-
-    // Em um recorte real da laje, a criatura pode se prender à borda e
-    // descer/subir pelo vão. Os dois segmentos têm de caber na geometria.
-    bool gap(vec3 a, vec3 b, const Profile& profile) const {
-        if (std::abs(a.y-b.y) < .6f || std::abs(a.y-b.y) > 3.25f) return false;
-        if (a.y < b.y) std::swap(a,b);
-        const vec3 lip{b.x,a.y,b.z};
-        const float there = support(*room,xz(lip),lip.y+.01f);
-        return there < lip.y-.25f && clear(a,lip,profile) && clear(lip,b,profile);
-    }
-
-    int nearest(vec3 at, const Profile& profile, bool start) const {
-        const auto center = index(xz(at));
-        const auto* zone = room->zone(at+vec3(0,.04f,0));
-        const bool connect = start || walk(at,at,profile);
-        int best = -1;
-        float distance = start ? .50f*.50f : 1.28f*1.28f;
-        const int extent = start ? 4 : 8;
-        for (int z = -extent; z <= extent; ++z) for (int x = -extent; x <= extent; ++x) {
-            const auto pos = center+ivec2(x,z);
-            if (!contains(pos)) continue;
-            const auto [begin,end] = columns[column(pos)];
-            for (int i = begin; i < end; ++i) {
-                const auto p = nodes[i].p;
-                if (const float d = norm2(at-p); d < distance && std::abs(at.y-p.y) <= step &&
-                    (connect ? walk(at,p,profile) : (!zone || room->zone(p+vec3(0,.04f,0)) == zone) && clear(p,p,profile,true))) {
-                    best = i;
-                    distance = d;
-                }
-            }
-        }
-        return best;
-    }
-
-    void promote(int position) {
-        const int i = heap[position];
-        while (position) {
-            const int parent = (position-1)/2;
-            if (nodes[heap[parent]].rank <= nodes[i].rank) break;
-            nodes[heap[parent]].heapIndex = position;
-            heap[position] = heap[parent];
-            position = parent;
-        }
-        heap[position] = i;
-        nodes[i].heapIndex = position;
-    }
-    int pop() {
-        const int result = heap.front(), last = heap.back();
-        heap.pop_back();
-        if (!heap.empty()) {
-            int pos = 0;
-            for (int left = 1; left < int(heap.size()); left = 2*pos+1) {
-                const int right = left+1;
-                const int child = right < int(heap.size()) && nodes[heap[right]].rank < nodes[heap[left]].rank ? right : left;
-                if (nodes[heap[child]].rank >= nodes[last].rank) break;
-                heap[pos] = heap[child];
-                nodes[heap[pos]].heapIndex = pos;
-                pos = child;
-            }
-            heap[pos] = last;
-            nodes[last].heapIndex = pos;
-        }
-        nodes[result].heapIndex = -1;
-        return result;
-    }
-
-    void plan(Route& route, vec3 from, vec3 goal, int actor) {
-        route.points.clear(); route.next = 0;
-        const auto& profile = profiles[actor];
-        if (walk(from,goal,profile)) {
-            route.points.push_back({goal,false});
-            return;
-        }
-        const int start = nearest(from,profile,true), end = nearest(goal,profile,false);
-        if (start < 0 || end < 0) return;
-        heap.clear();
-        if (++search == 0) {
-            for (auto& n : nodes) n.search = 0;
-            ++search;
-        }
-        auto queue = [&](int i, int parent, float cost) {
-            auto& n = nodes[i];
-            if (n.search != search || n.heapIndex < 0) {
-                n.heapIndex = int(heap.size());
-                heap.push_back(i);
-            }
-            n.search = search;
-            n.parent = parent;
-            n.cost = cost;
-            n.rank = cost+glm::length(n.p-nodes[end].p);
-            promote(n.heapIndex);
-        };
-        queue(start,-1,0);
-        while (!heap.empty()) {
-            const int i = pop();
-            const auto& n = nodes[i];
-            if (i == end) {
-                reverse.clear();
-                for (int j = i; j >= 0; j = nodes[j].parent) reverse.push_back(j);
-                vec3 previous = nodes[start].p;
-                for (auto k = reverse.rbegin(); k != reverse.rend(); ++k) {
-                    const vec3 q = nodes[*k].p;
-                    const bool climb = std::abs(previous.y-q.y) > step;
-                    if (climb) route.points.push_back({previous.y > q.y ? vec3(q.x,previous.y,q.z) : vec3(previous.x,q.y,previous.z),true});
-                    route.points.push_back({q,climb});
-                    previous = q;
-                }
-                if (walk(nodes[end].p,goal,profile)) route.points.push_back({goal,false});
-                return;
-            }
-            const ivec2 center{n.column%dimensions.x,n.column/dimensions.x};
-            for (int z = -1; z <= 1; ++z) for (int x = -1; x <= 1; ++x) {
-                if (!x && !z) continue;
-                const auto pos = center+ivec2(x,z);
-                if (!contains(pos)) continue;
-                const auto [first,last] = columns[column(pos)];
-                for (int j = first; j < last; ++j) {
-                    const auto& m = nodes[j];
-                    const float h = std::abs(n.p.y-m.p.y);
-                    const float cost = n.cost+(h <= step ? glm::length(n.p-m.p) : glm::length(xz(n.p-m.p))+h);
-                    if (m.search == search && cost >= m.cost) continue;
-                    if (h <= step ? walk(n.p,m.p,profile) : actor == Parasite && gap(n.p,m.p,profile)) queue(j,i,cost);
-                }
+        if (navigation.updateGeometry(view)) {
+            for (auto& route : routes) {
+                route.points.reserve(navigation.nodeCount()*2+1);
+                route.clear();
             }
         }
     }
 
     bool move(Actor& actor, int id, vec3 goal, float dt, float pace = 1) {
-        auto& route = routes[id];
-        route.retry = std::max(0.f,route.retry-dt);
-        const float redirect = id == Parasite ? .05f : .26f;
-        if (!route.assigned || norm2(goal-route.goal) > redirect*redirect) {
-            route.clear(); route.assigned = true; route.goal = goal;
-        }
-        if (route.points.empty() && route.retry == 0) {
-            plan(route,actor.feet,goal,id);
-            route.retry = .85f;
-        }
         const auto& profile = profiles[id];
         const float speed = profile.speed*pace/(1.f+std::max(0.f,actor.hurt)*.75f);
-        float budget = speed*dt, traveled = 0;
-        while (route.next < route.points.size()) {
-            const auto waypoint = route.points[route.next];
-            const vec3 d = waypoint.p-actor.feet;
-            const float length = glm::length(d);
-            if (length < .001f) { ++route.next; continue; }
-            if (budget <= 0) break;
-            const float amount = std::min({length,budget,.08f});
-            const vec3 p = actor.feet+d*(amount/length);
-            if (!(waypoint.climb ? clear(actor.feet,p,profile) : walk(actor.feet,p,profile))) {
-                route.points.clear(); route.next = 0; route.retry = .25f;
-                break;
-            }
-            face(actor,p,amount/speed);
-            actor.feet = p;
-            budget -= amount;
-            traveled += amount;
-        }
-        actor.speed = traveled/dt;
-        return (!route.points.empty() && route.next == route.points.size()) || norm2(actor.feet-goal) < .0064f;
+        const float redirect = id == Parasite ? .05f : .26f;
+        const auto progress = navigation.follow(routes[id],actor.feet,actor.yaw,goal,dt,speed,traveler(profile),redirect);
+        actor.speed = progress.traveled/dt;
+        return progress.arrived;
     }
+    static void face(Actor& actor, vec3 target, float dt) { venn::face(actor.feet,actor.yaw,target,dt); }
+    static void turn(Actor& actor, float yaw, float dt) { venn::turn(actor.yaw,yaw,dt); }
 
-    bool mouthOpen(vec3 mouth) const { return walk(mouth,mouth,profiles[Parasite]); }
+    bool mouthOpen(vec3 mouth) const { return navigation.walk(mouth,mouth,traveler(profiles[Parasite])); }
 
     bool enterPipe(Actor& bug, bool down) {
         const vec3 mouth = down ? pipeTop : pipeBottom;
@@ -546,11 +201,11 @@ struct Behavior::State {
     }
 
     bool fall(Actor& actor, int id, float& velocity, float dt) {
-        const float floor = support(*room,xz(actor.feet),actor.feet.y+.025f);
+        const float floor = support(*room,xz(actor.feet),actor.feet.y+.025f,lotTerrain);
         if (floor >= actor.feet.y-.045f || !std::isfinite(floor)) { velocity = 0; return false; }
         const vec3 p{actor.feet.x,std::max(floor,actor.feet.y-(velocity+4.9f*dt)*dt),actor.feet.z};
         velocity += 9.8f*dt;
-        if (clear(actor.feet,p,profiles[id])) actor.feet = p;
+        if (navigation.clear(actor.feet,p,traveler(profiles[id]))) actor.feet = p;
         else velocity = 0;
         routes[id].clear();
         return true;
@@ -683,7 +338,7 @@ struct Behavior::State {
     bool reachable(vec3 from, vec3 goal, int id) {
         if (norm2(from-goal) < .0064f) return true;
         Route probe;
-        plan(probe,from,goal,id);
+        navigation.plan(probe,from,goal,traveler(profiles[id]));
         return !probe.points.empty();
     }
     vec3 safeGoal(const GameState& game, int id, bool crisis) {
@@ -875,9 +530,10 @@ struct Behavior::State {
         routes[Parasite].clear();
     }
     std::optional<vec3> sofaAccess(vec3 perch, const Profile& profile) const {
+        const auto t = traveler(profile);
         auto safe = [&](vec3 floor) {
             const vec3 edge{floor.x,perch.y,floor.z};
-            return walk(floor,floor,profile) && clear(floor,edge,profile) && clear(edge,perch,profile);
+            return navigation.walk(floor,floor,t) && navigation.clear(floor,edge,t) && navigation.clear(edge,perch,t);
         };
         const vec3 floor = point(xz(perch),0.f);
         if (safe(floor)) return floor;
@@ -896,7 +552,7 @@ struct Behavior::State {
         if (length < .001f) return true;
         const float amount = std::min(length,profile.speed*dt);
         const vec3 next = actor.feet+delta*(amount/length);
-        if (!clear(actor.feet,next,profile)) return false;
+        if (!navigation.clear(actor.feet,next,traveler(profile))) return false;
         face(actor,next,dt);
         actor.feet = next;
         actor.speed = amount/dt;
@@ -929,7 +585,7 @@ struct Behavior::State {
         auto& route = routes[Parasite];
         for (size_t i = 0; i < count; ++i) {
             const auto p = candidates[i].second;
-            plan(route,from,p,Parasite);
+            navigation.plan(route,from,p,traveler(profiles[Parasite]));
             if (route.points.empty()) continue;
             route.assigned = true;
             route.goal = p;
@@ -1174,14 +830,14 @@ struct Behavior::State {
                     const auto access = sofaAccess(host.feet,profile);
                     if (!access) break;
                     const vec3 edge{access->x,host.feet.y,access->z};
-                    if (std::abs(bug.feet.y-host.feet.y) < .001f && clear(bug.feet,host.feet,profile))
+                    if (std::abs(bug.feet.y-host.feet.y) < .001f && navigation.clear(bug.feet,host.feet,traveler(profile)))
                         crawl(bug,host.feet,profile,dt);
                     else if (norm2(xz(bug.feet-*access)) < 1e-6f) crawl(bug,edge,profile,dt);
                     else move(bug,Parasite,*access,dt,1.28f);
                 }
             } else move(bug,Parasite,host.feet,dt,1.28f);
             if (norm2(bug.feet-host.feet) < .0025f &&
-                (perched ? clear(bug.feet,host.feet,profile) : walk(bug.feet,host.feet,profile))) {
+                (perched ? navigation.clear(bug.feet,host.feet,traveler(profile)) : navigation.walk(bug.feet,host.feet,traveler(profile)))) {
                 bug.visible = false;
                 bug.feet = host.feet;
                 huntAfter = elapsed+(mealCompleted ? mealDelay : 20.f);
