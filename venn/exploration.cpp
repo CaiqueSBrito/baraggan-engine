@@ -1,5 +1,6 @@
 #include "exploration.hpp"
 #include "blueprint.hpp"
+#include "navigation.hpp"
 #include "audio.hpp"
 #include "renderer.hpp"
 #include <algorithm>
@@ -18,7 +19,12 @@ constexpr float stepUp = .17f, stepDown = .07f;
 
 struct Lights final : Host {
     std::array<uint8_t,32>& states;
-    explicit Lights(std::array<uint8_t,32>& target) : states(target) {}
+    vec3 feet;
+    Navigator* map;
+    Lights(std::array<uint8_t,32>& target, vec3 player, Navigator* navigation)
+        : states(target), feet(player), map(navigation) {}
+    std::optional<vec3> player() override { return feet; }
+    Navigator* navigator() override { return map; }
     void light(uint32_t light, LightAction action) override {
         auto& state = states[light];
         state = action == LightAction::Toggle ? state ^ 1 : action == LightAction::On;
@@ -26,17 +32,11 @@ struct Lights final : Host {
     void connect(uint32_t) override {}
 };
 
-vec2 across(vec2 x) { return {-x.y,x.x}; }
-vec2 xz(vec3 v) { return {v.x,v.z}; }
 bool contains(vec2 p, vec2 low, vec2 high) {
     return glm::all(glm::greaterThanEqual(p,low)) && glm::all(glm::lessThanEqual(p,high));
 }
 vec2 low(const StairFlight& flight) { return {flight.rect.x,flight.rect.z}; }
 vec2 high(const StairFlight& flight) { return {flight.rect.y,flight.rect.w}; }
-bool onFlight(const StairFlight& flight, vec2 p) { return contains(p,low(flight),high(flight)); }
-float ramp(const StairFlight& flight, vec2 p) {
-    return flight.floor + 3.f * (p.y-flight.rect.z)/(flight.rect.w-flight.rect.z);
-}
 bool touches(vec2 p, vec2 low, vec2 high, float width) {
     vec2 d = p-glm::clamp(p,low,high);
     return dot(d,d) < width*width;
@@ -75,6 +75,23 @@ float hit(const Body& b, const View& view) {
     }
     return enter;
 }
+
+// O terreno plano em volta da casa vai um pouco além do último obstáculo.
+Terrain surroundings(const Room& room, std::span<const NpcState> npcs) {
+    Terrain t{vec2(std::numeric_limits<float>::max()),vec2(std::numeric_limits<float>::lowest())};
+    auto extend = [&](vec2 low, vec2 high) {
+        t.low = glm::min(t.low,low-1.f);
+        t.high = glm::max(t.high,high+1.f);
+    };
+    for (const auto& zone : room.zones) extend(zone.low,zone.high);
+    for (const auto& slab : room.slabs) extend(slab.low,slab.high);
+    for (const auto& b : room.bodies) {
+        const vec2 half = glm::abs(b.axis)*b.half.x + glm::abs(across(b.axis))*b.half.y;
+        extend(b.center-half,b.center+half);
+    }
+    for (const auto& npc : npcs) extend(xz(npc.feet),xz(npc.feet));
+    return t;
+}
 } // namespace
 
 const Zone* Room::zone(vec3 eye) const {
@@ -100,7 +117,32 @@ Exploration::Exploration(const Room& scene, const View& start)
 
 void Exploration::restart() {
     machine = room.blueprints ? std::make_shared<Machine>(*room.blueprints,room.lightIds) : nullptr;
+    navigation.reset();
+    if (machine && !machine->npcs().empty()) {
+        const auto terrain = surroundings(room,machine->npcs());
+        navigation = std::make_shared<Navigator>(terrain,terrain.low,terrain.high);
+        navigation->rebuild(room);
+    }
     halted.clear();
+}
+
+const NpcState* Exploration::npc(const Room::Trigger& trigger) const {
+    if (!machine || trigger.instance >= machine->size()) return nullptr;
+    const auto npcs = machine->npcs();
+    const auto found = std::ranges::find(npcs,machine->object(trigger.instance),&NpcState::id);
+    return found == npcs.end() ? nullptr : &*found;
+}
+
+Body Exploration::volume(const Room::Trigger& trigger) const {
+    if (trigger.body >= 0) return body(trigger.body);
+    Body box = trigger.volume;
+    if (const auto* owner = npc(trigger)) {
+        box.center = xz(owner->feet);
+        box.axis = {std::cos(owner->yaw),-std::sin(owner->yaw)};
+        box.top += owner->feet.y - box.bottom;
+        box.bottom = owner->feet.y;
+    }
+    return box;
 }
 
 void Exploration::report(std::optional<std::string> error) {
@@ -111,7 +153,8 @@ void Exploration::report(std::optional<std::string> error) {
 
 void Exploration::circuits(View& view, float dt) {
     if (!machine) return;
-    Lights host(states);
+    if (navigation) navigation->updateGeometry(view);
+    Lights host(states,feet(),navigation.get());
     report(machine->advance(dt,host));
     if (!room.controlled) return;
     view.circuits = 0;
@@ -278,8 +321,7 @@ void Exploration::aim(const View& view) {
     }
     trigger = -1;
     for (int i = 0; i < int(room.triggers.size()); ++i) {
-        const auto& t = room.triggers[i];
-        const float distance = hit(t.body < 0 ? t.volume : body(t.body),view);
+        const float distance = hit(volume(room.triggers[i]),view);
         if (distance < reach && distance <= nearest + .001f) {
             trigger = i;
             nearest = distance;
@@ -304,7 +346,7 @@ void Exploration::interact() {
     if (inspecting()) inspection = -1;
     else if (!focused() && held < 0) {
         if (trigger >= 0) {
-            Lights host(states);
+            Lights host(states,feet(),navigation.get());
             report(machine->trigger(room.triggers[trigger].instance,host));
         } else if (evidence >= 0) {
             inspection = evidence;
@@ -366,7 +408,7 @@ const char* Exploration::action() const {
     if (inspecting()) return "[E] Voltar";
     if (focused()) return nullptr;
     if (held >= 0) return "[WASD] Arrastar   Solte G para largar";
-    if (trigger >= 0) return "[E] Acionar";
+    if (trigger >= 0) return npc(room.triggers[trigger]) ? "[E] Falar" : "[E] Acionar";
     if (target >= 0 && target < room.doors) {
         const auto& door = doors[target];
         if (door.blocked) return "Passagem obstruída   [E] Inverter";

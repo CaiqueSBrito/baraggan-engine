@@ -977,6 +977,9 @@ void Actors::poseEditor(std::span<const EditorPose> poses, vec3 viewer, float dt
         size_t modelIndex;
         vec3 feet;
         float yaw;
+        ResidentMotion motion;
+        float seconds;
+        float talk;
         float dist2;
         int lod; // -1 = fora do orçamento
     };
@@ -987,6 +990,7 @@ void Actors::poseEditor(std::span<const EditorPose> poses, vec3 viewer, float dt
         if (it == data->byId.end()) continue;
         const vec3 feet = finite(pose.feet) ? pose.feet : vec3{0.f};
         list.push_back({it->second, feet, std::isfinite(pose.yaw) ? pose.yaw : 0.f,
+                        pose.motion, pose.seconds, pose.talk,
                         lengthSquared(feet - viewer), -1});
     }
     if (list.empty()) {
@@ -1034,7 +1038,7 @@ void Actors::poseEditor(std::span<const EditorPose> poses, vec3 viewer, float dt
     uint32_t nv = 0;
     for (const auto& c : list) {
         if (c.lod < 0) continue;
-        const auto& model = data->models[c.modelIndex];
+        auto& model = data->models[c.modelIndex];
         const auto& mesh = model.lods[c.lod];
         auto out = std::span{data->vertices}.subspan(nv, mesh.vertices.size());
         if (model.joints && !model.clips.empty()) {
@@ -1043,7 +1047,12 @@ void Actors::poseEditor(std::span<const EditorPose> poses, vec3 viewer, float dt
             actor.yaw = c.yaw;
             actor.visible = true;
             actor.alive = true;
-            drawResident(model, actor, mesh, out, RIdle + 1, data->idleTime, true, data->layerInfo);
+            model.talk = std::clamp(c.talk, 0.f, 1.f);
+            model.voicePhase = data->idleTime * 9.f;
+            const bool posed = c.motion > ResidentMotion::Auto && c.motion <= ResidentMotion::Wake;
+            const uint32_t motion = posed ? uint32_t(c.motion) : uint32_t(ResidentMotion::Idle);
+            drawResident(model, actor, mesh, out, motion,
+                         posed ? std::max(0.f, c.seconds) : data->idleTime, true, data->layerInfo);
         } else {
             const mat3 yaw = glm::mat3_cast(glm::angleAxis(c.yaw, Up));
             vec3 origin = c.feet;
@@ -1070,6 +1079,13 @@ void Actors::poseEditor(std::span<const EditorPose> poses, vec3 viewer, float dt
     data->opaqueCount = uint32_t(data->opaqueIndices.size());
     data->cutoutShadowCount = uint32_t(data->cutoutShadowIndices.size());
     data->indexCount = next;
+}
+
+std::optional<ResidentMotion> residentMotion(std::string_view name) {
+#define VENN_POSE(label, motion) if (name == label) return ResidentMotion::motion;
+#include "poses.inc"
+#undef VENN_POSE
+    return std::nullopt;
 }
 
 std::span<const CharacterInfo> Actors::characters() const { return data->characterInfos; }

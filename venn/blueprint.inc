@@ -2,12 +2,23 @@
 // VENN_BLUEPRINT_NODE(id, título, grupo, tipo, alvo, pinos)
 // tipo: event, action, flow ou value. Alvo: entidade que dispara o evento ou recebe a ação.
 // Pinos: "entradas|saídas"; cada pino é "nome:tipo", com "!" quando obrigatório.
-// Tipos de pino: exec, number, bool, text, variavel, light, asset.
+// Tipos de pino: exec, number, bool, text, variavel, light, asset, npc, lugar.
 VENN_BLUEPRINT_NODE("interruptor.acionado", "Interruptor acionado", "Eventos", event, "switch", "|saida:exec")
 VENN_BLUEPRINT_NODE("objeto.acionado", "Objeto acionado", "Eventos", event, "asset", "|saida:exec")
 VENN_BLUEPRINT_NODE("objeto.ligado", "Objeto ligado", "Eventos", event, "asset", "|saida:exec")
 VENN_BLUEPRINT_NODE("evento.inicio", "Ao iniciar", "Eventos", event, "", "|saida:exec")
 VENN_BLUEPRINT_NODE("evento.intervalo", "A cada intervalo", "Eventos", event, "", "segundos:number!|saida:exec")
+VENN_BLUEPRINT_NODE("npc.acionado", "NPC acionado", "NPCs", event, "npc", "|saida:exec")
+VENN_BLUEPRINT_NODE("npc.perto", "Jogador perto do NPC", "NPCs", event, "npc", "distancia:number!|saida:exec")
+VENN_BLUEPRINT_NODE("npc.chegou", "NPC chegou", "NPCs", event, "npc", "|saida:exec")
+VENN_BLUEPRINT_NODE("npc.andar", "NPC andar até", "NPCs", action, "npc", "entrada:exec,npc:npc!,destino:lugar!|saida:exec")
+VENN_BLUEPRINT_NODE("npc.parar", "Parar NPC", "NPCs", action, "npc", "entrada:exec,npc:npc!|saida:exec")
+VENN_BLUEPRINT_NODE("npc.olhar", "NPC olhar para", "NPCs", action, "npc", "entrada:exec,npc:npc!,alvo:lugar!|saida:exec")
+VENN_BLUEPRINT_NODE("npc.olhar_jogador", "NPC olhar para o jogador", "NPCs", action, "npc", "entrada:exec,npc:npc!|saida:exec")
+VENN_BLUEPRINT_NODE("npc.animar", "Animar NPC", "NPCs", action, "npc", "entrada:exec,npc:npc!,pose:text!|saida:exec")
+VENN_BLUEPRINT_NODE("npc.falar", "Falar", "NPCs", action, "npc", "entrada:exec,npc:npc!,fala:text!|saida:exec")
+VENN_BLUEPRINT_NODE("npc.distancia", "Distância até o jogador", "NPCs", value, "", "npc:npc!|metros:number")
+VENN_BLUEPRINT_NODE("npc.andando", "NPC andando", "NPCs", value, "", "npc:npc!|resultado:bool")
 VENN_BLUEPRINT_NODE("objeto.ligar", "Ligar objeto", "Objetos", action, "asset", "entrada:exec,objeto:asset!|saida:exec")
 VENN_BLUEPRINT_NODE("luz.acender", "Acender luz", "Luzes", action, "light", "entrada:exec,luz:light!|saida:exec")
 VENN_BLUEPRINT_NODE("luz.apagar", "Apagar luz", "Luzes", action, "light", "entrada:exec,luz:light!|saida:exec")

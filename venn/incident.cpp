@@ -33,8 +33,9 @@ void receive(int fd, std::vector<T>& items, size_t limit) {
 }
 } // namespace
 
-Incident::Incident(int fd, Renderer& target, Audio& audio)
-    : game(target.room()), renderer(target), channel(fd), behavior(std::in_place,target.room(),game.state) {
+Incident::Incident(int fd, Renderer& target, Audio& audio, const OccurrenceSpec& spec)
+    : game(target.room(), spec), renderer(target), channel(fd) {
+    if (spec.venn()) behavior.emplace(target.room(), game.state);
     audio.setRoom(target.room());
 }
 
@@ -93,7 +94,7 @@ void Incident::rebuild(const std::vector<glm::vec3>& impacts, bool restore, cons
     }
     renderer.dynamics(rubble.get());
     game.rebuild();
-    if (!restore) behavior->rebuild(room);
+    if (!restore && behavior) behavior->rebuild(room);
     applied = count;
     std::printf("Ruptura: %u impactos, %zu novos corpos, %zu triângulos remanescentes, %.2f ms de atualização\n",
                 count,result.at("fragments").size(),breach.indices.size()/3,(SDL_GetTicksNS()-start)*1e-6);
@@ -102,11 +103,11 @@ void Incident::rebuild(const std::vector<glm::vec3>& impacts, bool restore, cons
 bool Incident::clear(const View& view) {
     if (!rubble || !rubble->clear(view.eye,view.forward)) return false;
     rubble->sync(renderer.world());
-    behavior->rebuild(renderer.room());
+    if (behavior) behavior->rebuild(renderer.room());
     return true;
 }
 
-void Incident::advance(Exploration& player, View& view, Audio& audio, Actors& actors, float dt) {
+void Incident::advance(Exploration& player, View& view, Audio& audio, Actors* actors, float dt) {
     auto& state = game.state;
     const auto revision = game.loadRevision;
     const int previousSpeaker = state.speaking;
@@ -114,7 +115,7 @@ void Incident::advance(Exploration& player, View& view, Audio& audio, Actors& ac
     const bool restored = revision != game.loadRevision;
     if (applied != game.impacts.size()) rebuild(game.impacts,false);
     if (restored) {
-        behavior.emplace(renderer.room(),state);
+        if (game.vennCast()) behavior.emplace(renderer.room(),state);
         audio.reset();
     }
     const float step = game.paused() || restored ? 0.f : dt;
@@ -124,9 +125,9 @@ void Incident::advance(Exploration& player, View& view, Audio& audio, Actors& ac
             const auto n = room.bodies.size();
             rubble->advance(step);
             rubble->sync(room);
-            if (room.bodies.size() != n) behavior->rebuild(room);
+            if (room.bodies.size() != n && behavior) behavior->rebuild(room);
         }
-        behavior->advance(state,view,step);
+        if (behavior) behavior->advance(state,view,step);
     }
     if (state.speaking >= 0 && !game.paused()) {
         auto& actor = state.actors[state.speaking];
@@ -135,6 +136,6 @@ void Incident::advance(Exploration& player, View& view, Audio& audio, Actors& ac
     } else if (previousSpeaker >= 0) {
         audio.voice(-1,{},nullptr,0.f);
     }
-    actors.animate(state,view.eye,step);
+    if (actors) actors->animate(state,view.eye,step);
 }
 } // namespace venn

@@ -3,6 +3,7 @@
 #include "../scene/vertex.hpp"
 #include <cstring>
 #include <fstream>
+#include <set>
 
 namespace venn {
 namespace {
@@ -15,13 +16,75 @@ Body volume(vec3 p, vec3 half, glm::vec2 axis = {1,0}) {
 // O editor envia a autoria do bairro inteiro; a máquina recebe só os objetos desta casa.
 Json blueprints(const Json& studio, const Json& entities) {
     Json graphs = Json::object(), bindings = Json::object();
+    std::set<std::string> npcIds, placeIds;
+    auto hasNpc = [&](const std::string& id) {
+        const auto table = studio.find("npcs");
+        return table != studio.end() && table->is_object() && table->contains(id);
+    };
     for (const auto& [id,binding] : studio.at("bindings").items()) {
         if (!entities.contains(id)) continue;
-        const auto& graph = binding.at("graph").get_ref<const std::string&>();
-        if (!graphs.contains(graph)) graphs[graph] = studio.at("graphs").at(graph);
+        const auto& graphId = binding.at("graph").get_ref<const std::string&>();
+        if (!graphs.contains(graphId)) graphs[graphId] = studio.at("graphs").at(graphId);
         bindings[id] = binding;
+        if (hasNpc(id)) npcIds.insert(id);
+        const auto& graph = graphs.at(graphId);
+        const auto parameters = graph.find("parameters");
+        const auto refs = binding.find("refs");
+        if (parameters == graph.end() || !parameters->is_object() ||
+            refs == binding.end() || !refs->is_object()) continue;
+        for (const auto& [parameter,ref] : refs->items()) {
+            if (!ref.is_string()) continue;
+            const auto type = parameters->find(parameter);
+            if (type == parameters->end() || !type->is_string()) continue;
+            const auto& name = type->get_ref<const std::string&>();
+            if (name == "npc") npcIds.insert(ref.get<std::string>());
+            else if (name == "lugar") placeIds.insert(ref.get<std::string>());
+        }
     }
-    return {{"graphs",std::move(graphs)},{"bindings",std::move(bindings)}};
+    Json out = {{"graphs",std::move(graphs)},{"bindings",std::move(bindings)}};
+    const auto table = studio.find("npcs");
+    if (table != studio.end() && table->is_object() && !npcIds.empty()) {
+        Json npcs = Json::object();
+        for (const auto& id : npcIds) {
+            const auto source = table->find(id);
+            if (source == table->end() || !source->is_object() || !source->contains("position")) continue;
+            Json item = {{"position",source->at("position")}};
+            for (const char* key : {"yaw","height","radius","voice_actor"})
+                if (source->contains(key)) item[key] = source->at(key);
+            Json falas = Json::array();
+            const auto addLines = [&](const Json& lines) {
+                if (!lines.is_array()) return;
+                for (const auto& line : lines) {
+                    if (!line.is_object() || !line.contains("text") || !line["text"].is_string()) continue;
+                    Json entry = {{"text",line.at("text")}};
+                    if (line.contains("id") && line["id"].is_string()) entry["id"] = line.at("id");
+                    if (line.contains("title") && line["title"].is_string() &&
+                        !line["title"].get_ref<const std::string&>().empty()) entry["title"] = line.at("title");
+                    falas.push_back(std::move(entry));
+                }
+            };
+            if (source->contains("categories") && source->at("categories").is_array())
+                for (const auto& category : source->at("categories"))
+                    if (category.is_object() && category.contains("lines")) addLines(category.at("lines"));
+            if (source->contains("uncategorized")) addLines(source->at("uncategorized"));
+            if (!falas.empty()) item["falas"] = std::move(falas);
+            npcs[id] = std::move(item);
+        }
+        if (!npcs.empty()) out["npcs"] = std::move(npcs);
+    }
+    if (!placeIds.empty()) {
+        Json places = Json::object();
+        for (const auto& id : placeIds) {
+            const auto entity = entities.find(id);
+            if (entity == entities.end() || !entity->is_object() || !entity->contains("position")) continue;
+            const auto kind = entity->contains("kind") && entity->at("kind").is_string()
+                ? entity->at("kind").get<std::string>() : std::string{};
+            if (kind != "asset" && kind != "object" && kind != "npc" && kind != "switch") continue;
+            places[id] = entity->at("position");
+        }
+        if (!places.empty()) out["lugares"] = std::move(places);
+    }
+    return out;
 }
 }
 
@@ -131,6 +194,11 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         } else if (bound) {
             if (item.at("kind") == "switch") {
                 box = volume(p,glm::max(xyz(item.at("half")),vec3(.065f)));
+            } else if (item.at("kind") == "npc") {
+                const float height = item.value("height",1.7f), radius = item.value("radius",.25f);
+                const float angle = glm::radians(item.value("yaw",0.f));
+                box = volume({p.x,p.y+height*.5f,p.z},{radius,height*.5f,radius},
+                             {std::cos(angle),-std::sin(angle)});
             } else {
                 vec3 center = xyz(item.at("center")), half = xyz(item.at("half"));
                 Instance local{};

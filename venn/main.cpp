@@ -1,6 +1,7 @@
 #include "renderer.hpp"
 #include "audio.hpp"
 #include "exploration.hpp"
+#include "blueprint.hpp"
 #include "editor.hpp"
 #include "replay.hpp"
 #include "profile.hpp"
@@ -357,7 +358,11 @@ bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Moni
     const char* action = player && (!game || (!game->paused() && game->allowsInteraction(*player))) ?
                          player->action() : nullptr;
     const bool failed = player && !player->failure().empty();
-    if (!show && !action && !editor && !game && !failed) return false;
+    const NpcState* speaking = nullptr;
+    if (player) if (const Machine* blueprint = player->blueprintMachine())
+        for (const auto& npc : blueprint->npcs())
+            if (npc.speechRemaining > 0.f && npc.speech) { speaking = &npc; break; }
+    if (!show && !action && !editor && !game && !failed && !speaking) return false;
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
@@ -393,6 +398,17 @@ bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Moni
             ImGui::PopTextWrapPos();
         }
         ImGui::TextColored({.95f,.74f,.47f,1},"%s",action);
+        ImGui::End();
+    }
+    if (speaking && (!game || !game->paused())) {
+        const auto size = ImGui::GetIO().DisplaySize;
+        ImGui::SetNextWindowPos({size.x*.5f,size.y*.82f}, ImGuiCond_Always, {.5f,1.f});
+        ImGui::SetNextWindowBgAlpha(.93f);
+        ImGui::Begin("##fala",nullptr,ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                     ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoFocusOnAppearing);
+        ImGui::PushTextWrapPos(std::min(560.f,size.x*.8f));
+        ImGui::TextWrapped("%s",speaking->speech->c_str());
+        ImGui::PopTextWrapPos();
         ImGui::End();
     }
     ImGui::Render();
@@ -457,8 +473,11 @@ void run(SDL_Window* window, const Options& opts) {
     std::optional<Editor> session;
     if (opts.editorFd >= 0) session.emplace(opts.editorFd);
     Editor* editor = session ? &*session : nullptr;
+    std::optional<OccurrenceSpec> occurrenceSpec;
+    if (opts.caseFd >= 0) occurrenceSpec = OccurrenceSpec::load(opts.occurrence);
     std::optional<Actors> actors;
-    if (opts.caseFd >= 0 || opts.editorFd >= 0) actors.emplace(std::filesystem::path(SDL_GetBasePath()) / "elenco.vig");
+    if (opts.editorFd >= 0 || (occurrenceSpec && occurrenceSpec->venn()))
+        actors.emplace(std::filesystem::path(SDL_GetBasePath()) / "elenco.vig");
     const bool readback = opts.capture || !opts.routeMode.empty() || opts.liveFd >= 0 || opts.rescue;
     Renderer renderer(window, opts.validation, readback, editor ? &editor->mesh : nullptr,
                       opts.package, actors ? &*actors : nullptr);
@@ -475,10 +494,9 @@ void run(SDL_Window* window, const Options& opts) {
     Replay replay(opts.routeMode,opts.routePath,renderer.room(),renderer.initial);
     auto start = [&]() -> const View& { return replay.active() ? replay.startingView() : renderer.initial; };
     Camera camera(start(), opts);
-    if (opts.caseFd >= 0) {
-        const auto spec = OccurrenceSpec::load(opts.occurrence);
-        camera.view.eye = spec.eye;
-        camera.view.forward = spec.forward;
+    if (occurrenceSpec) {
+        camera.view.eye = occurrenceSpec->eye;
+        camera.view.forward = occurrenceSpec->forward;
     }
     if (!opts.room.empty()) {
         auto pose = cameraIn(renderer,opts.room);
@@ -497,7 +515,7 @@ void run(SDL_Window* window, const Options& opts) {
         audio.emplace();
     }
     std::optional<Incident> incident;
-    if (opts.caseFd >= 0) incident.emplace(opts.caseFd,renderer,*audio);
+    if (occurrenceSpec) incident.emplace(opts.caseFd,renderer,*audio,*occurrenceSpec);
     Case* game = incident ? &incident->game : nullptr;
     DustEffects dust;
     std::optional<Pilot> pilot;
@@ -510,6 +528,7 @@ void run(SDL_Window* window, const Options& opts) {
     else monitor.times.reserve(512);
     uint64_t previous = SDL_GetTicksNS();
     double dtMs = 0;
+    bool npcVoice = false;
     for (;;) {
         const auto frameStart = pilot ? SDL_GetTicksNS() : 0;
         const auto previousImpacts = pilot ? game->impacts.size() : 0;
@@ -636,7 +655,7 @@ void run(SDL_Window* window, const Options& opts) {
                 player->circuits(camera.view,float(dt));
                 if (!game || !game->seated()) player->advance(camera.view,controls.movement,float(dt),*audio);
             }
-            if (incident) incident->advance(*player,camera.view,*audio,*actors,float(dt));
+            if (incident) incident->advance(*player,camera.view,*audio,actors ? &*actors : nullptr,float(dt));
             dust.advance(player->feet(), float(dt));
             if (game) while (!game->wallImpacts.empty()) {
                 const auto& impact = game->wallImpacts.front();
@@ -648,6 +667,19 @@ void run(SDL_Window* window, const Options& opts) {
             const bool silent = muted || (game && game->paused());
             // muted é só o foco da janela; a pausa do jogo entra por setPaused
             // para manter a UI audível (caderno/menu).
+            if (!game || !game->paused()) {
+                const bool dialog = game && game->speech();
+                const Machine* blueprint = player->blueprintMachine();
+                bool voiced = false;
+                if (blueprint && !dialog) for (const auto& npc : blueprint->npcs()) {
+                    if (npc.speechRemaining <= 0.f || !npc.speech || !npc.voice || *npc.voice < 0) continue;
+                    audio->voice(*npc.voice,npc.feet,npc.speech->c_str(),npc.speechRemaining);
+                    voiced = true;
+                    break;
+                }
+                if (!dialog && !voiced && npcVoice) audio->voice(-1,{},nullptr,0.f);
+                npcVoice = voiced;
+            }
             audio->update(v.eye,v.forward,v.rain,muted,&v);
             audio->setPaused(game && game->paused());
             if (camera.thunder.due && !silent)
@@ -660,8 +692,12 @@ void run(SDL_Window* window, const Options& opts) {
         }
         auto previousMode = editor ? editor->mode : Editor::Playing;
         if (game) game->captureDevices(renderer,camera.view);
+        const Machine* blueprintState = player ? player->blueprintMachine() : nullptr;
+        bool speaking = false;
+        if (blueprintState) for (const auto& npc : blueprintState->npcs())
+            speaking |= npc.speechRemaining > 0.f && npc.speech.has_value();
         bool overlay = interface(renderer,limit,camera,monitor,show,
-                                 player && !opts.benchmark && (opts.panel || show || game) ? &*player : nullptr,editor,game);
+                                 player && !opts.benchmark && (opts.panel || show || game || speaking) ? &*player : nullptr,editor,game);
         if (editor) {
             if (editor->quit) return;
             if (previousMode != editor->mode && camera.looking) {
@@ -708,7 +744,8 @@ void run(SDL_Window* window, const Options& opts) {
         }
 #endif
         dust.fill(camera.view,camera.view.time);
-        if (editor && actors && !incident) editor->poseActors(camera.view.eye, float(dt));
+        if (editor && actors && !incident) editor->poseActors(camera.view.eye, float(dt),
+                                                              player ? player->blueprintMachine() : nullptr);
         if (!renderer.draw(*display, overlay, capture)) {
             if (!replay.active() && !single && !pilot) {
                 dtMs = 0;

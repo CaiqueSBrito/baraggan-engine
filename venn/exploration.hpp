@@ -13,6 +13,8 @@ namespace venn {
 class Audio;
 struct View;
 class Machine;
+class Navigator;
+struct NpcState;
 
 // VIG8: eixo local X e sua perpendicular no plano do piso, em metros.
 struct Body {
@@ -86,6 +88,8 @@ public:
     const char* observation() const;
     // Último blueprint que parou por erro; vazio enquanto todos rodam.
     const std::string& failure() const { return halted; }
+    // Máquina em execução, com as falas e poses dos NPCs; nula sem blueprints.
+    const Machine* blueprintMachine() const { return machine.get(); }
     unsigned examined = 0;
     glm::vec3 feet() const { return {position.x, floor, position.y}; }
 
@@ -106,6 +110,9 @@ private:
     void fall(float dt);
     void aim(const View& view);
     glm::vec3 clue(int index) const;
+    // NPC dono do gatilho, ou nulo quando ele é de um objeto parado.
+    const NpcState* npc(const Room::Trigger& trigger) const;
+    Body volume(const Room::Trigger& trigger) const;
     void restart();
     void report(std::optional<std::string> error);
 
@@ -121,6 +128,8 @@ private:
     std::array<uint8_t,32> states{};
     // Copiar a exploração compartilha a máquina; a cópia chama restart() antes de alterá-la.
     std::shared_ptr<Machine> machine;
+    // Só existe quando a cena tem NPC.
+    std::shared_ptr<Navigator> navigation;
     std::string halted;
 };
 } // namespace venn

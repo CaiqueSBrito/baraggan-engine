@@ -29,9 +29,15 @@ constexpr Operation operations[] = {
 struct Kind { const char *name, *label; ImVec4 color; };
 constexpr Kind kinds[] = {
     {"exec","Execução",{.93f,.9f,.82f,1}},{"number","Número",{.52f,.82f,.56f,1}},{"bool","Sim ou não",{.9f,.42f,.4f,1}},
-    {"text","Texto",{.86f,.56f,.8f,1}},{"light","Luz",{.98f,.84f,.4f,1}},{"asset","Objeto",{.46f,.72f,.95f,1}}};
+    {"text","Texto",{.86f,.56f,.8f,1}},{"light","Luz",{.98f,.84f,.4f,1}},{"asset","Objeto",{.46f,.72f,.95f,1}},
+    {"npc","NPC",{.72f,.62f,.95f,1}},{"lugar","Lugar",{.56f,.82f,.74f,1}}};
 constexpr const char* variableTypes[] = {"number","bool","text"};
-constexpr const char* referenceTypes[] = {"light","asset"};
+constexpr const char* referenceTypes[] = {"light","asset","npc","lugar"};
+constexpr const char* poseNames[] = {
+#define VENN_POSE(label, id) label,
+#include "poses.inc"
+#undef VENN_POSE
+};
 
 const Kind* kindOf(std::string_view name) {
     const auto it = std::ranges::find_if(kinds,[&](const Kind& kind) { return name == kind.name; });
@@ -48,7 +54,9 @@ const Operation* operationOf(std::string_view symbol) {
     return it == std::end(operations) ? nullptr : &*it;
 }
 
-bool reference(std::string_view type) { return type == "light" || type == "asset"; }
+bool reference(std::string_view type) {
+    return type == "light" || type == "asset" || type == "npc" || type == "lugar";
+}
 
 template<class Key>
 const Json& field(const Json& object, const Key& key) {
@@ -314,6 +322,16 @@ std::string_view houseOf(std::string_view id) {
 
 bool localLight(const Json& entity, std::string_view id, std::string_view house) {
     return !house.empty() && houseOf(id) == house && text(entity,"kind") == "light";
+}
+
+bool localNpc(const Json& entity, std::string_view id, std::string_view house) {
+    return !house.empty() && houseOf(id) == house && text(entity,"kind") == "npc";
+}
+
+bool localPlace(const Json& entity, std::string_view id, std::string_view house) {
+    const auto& kind = text(entity,"kind");
+    return !house.empty() && houseOf(id) == house &&
+           (kind == "asset" || kind == "object" || kind == "npc" || kind == "switch");
 }
 
 // Só faz sentido ligar um objeto cujo blueprint tenha o evento que recebe a ligação.
@@ -701,7 +719,7 @@ bool GraphEditor::canvas(Json& graph, const Json& catalog) {
     return true;
 }
 
-void GraphEditor::nodePanel(Json& graph, const Json& catalog) {
+void GraphEditor::nodePanel(Json& graph, const Json& catalog, Json& d) {
     auto& items = graph.at("nodes");
     ImGui::SetNextItemWidth(-1);
     if (ImGui::BeginCombo("##adicionar","Adicionar nó",ImGuiComboFlags_HeightLarge)) {
@@ -739,7 +757,7 @@ void GraphEditor::nodePanel(Json& graph, const Json& catalog) {
     }
     const auto& entry = field(catalog,text(node,"type"));
     if (const auto& target = text(entry,"target"); view.kind == "event" && !target.empty())
-        ImGui::TextWrapped("Use em: %s",target == "switch" ? "interruptor" : "objeto");
+        ImGui::TextWrapped("Use em: %s",target == "switch" ? "interruptor" : target == "npc" ? "NPC" : "objeto");
     if (usesVariable(entry)) {
         const auto& variable = text(node,"variavel");
         const std::string* selected = nullptr;
@@ -798,7 +816,59 @@ void GraphEditor::nodePanel(Json& graph, const Json& catalog) {
             if (!selected.empty()) values[name] = selected;
         } else if (pin.links) ImGui::TextDisabled("O valor vem da ligação.");
         else if (text(field(field(entry,"inputs"),name),"type") == "variavel") ImGui::TextWrapped("Ligue um valor a esta entrada.");
-        else if (Json value = field(values,name); valueInput(value,pin.type)) values[name] = std::move(value);
+        else if (text(node,"type") == "npc.animar" && name == "pose") {
+            const std::string current = text(field(values,name));
+            const char* selected = nullptr;
+            ImGui::SetNextItemWidth(-1);
+            if (ImGui::BeginCombo("##pose",current.empty() ? "Escolher pose" : current.c_str())) {
+                for (const char* pose : poseNames) {
+                    pushKey(pose);
+                    if (choice(pose,current == pose)) selected = pose;
+                    ImGui::PopID();
+                }
+                ImGui::EndCombo();
+            }
+            if (selected) values[name] = selected;
+        } else if (text(node,"type") == "npc.falar" && name == "fala") {
+            const std::string current = text(field(values,name));
+            const auto& parameter = text(field(values,"npc"));
+            std::vector<const Json*> lines;
+            std::vector<std::string> npcIds;
+            const auto collect = [&](const std::string& npcId) {
+                if (std::ranges::find(npcIds,npcId) != npcIds.end()) return;
+                npcIds.push_back(npcId);
+                const auto& npc = field(field(d,"npcs"),npcId);
+                const auto add = [&](const Json& line) {
+                    if (line.is_object() && (!text(line,"id").empty() || !text(line,"title").empty()))
+                        lines.push_back(&line);
+                };
+                for (const auto& category : field(npc,"categories"))
+                    for (const auto& line : field(category,"lines")) add(line);
+                for (const auto& line : field(npc,"uncategorized")) add(line);
+            };
+            const auto& bindings = field(d,"bindings");
+            if (!parameter.empty()) for (const auto& binding : bindings) {
+                if (text(binding,"graph") != graphId) continue;
+                const auto& npcId = text(field(field(binding,"refs"),parameter));
+                if (!npcId.empty()) collect(npcId);
+            }
+            std::string chosen;
+            ImGui::SetNextItemWidth(-1);
+            if (ImGui::BeginCombo("##fala",current.empty() ? "Escolher fala" : current.c_str())) {
+                if (lines.empty()) ImGui::TextDisabled("Nenhuma fala do NPC deste parâmetro.");
+                for (std::size_t i = 0; i < lines.size(); ++i) {
+                    const auto& id = text(*lines[i],"id");
+                    const auto& title = text(*lines[i],"title");
+                    const std::string query = !id.empty() ? id : title;
+                    const std::string label = (!title.empty() ? title : query) + " — " + text(*lines[i],"text");
+                    pushKey(query + "#" + std::to_string(i));
+                    if (choice(label,query == current)) chosen = query;
+                    ImGui::PopID();
+                }
+                ImGui::EndCombo();
+            }
+            if (!chosen.empty()) values[name] = std::move(chosen);
+        } else if (Json value = field(values,name); valueInput(value,pin.type)) values[name] = std::move(value);
         ImGui::PopID();
     }
     if (view.error) {
@@ -832,7 +902,7 @@ void GraphEditor::parametersPanel(Json& graph, Json& d) {
         ImGui::OpenPopup("##novo_parametro");
     }
     if (namePopup("##novo_parametro","ID do parâmetro",draftName,parameters)) parameters[draftName] = referenceTypes[0];
-    if (parameters.empty()) ImGui::TextWrapped("Um parâmetro é a luz ou o objeto que cada item da cena escolhe ao usar este blueprint.");
+    if (parameters.empty()) ImGui::TextWrapped("Um parâmetro é a luz, o objeto, o NPC ou o lugar que cada item da cena escolhe ao usar este blueprint.");
     for (auto it = parameters.begin(); it != parameters.end(); ++it) {
         const auto& key = it.key();
         pushKey(key);
@@ -988,7 +1058,7 @@ void GraphEditor::draw(Json& d, const Json& catalog) {
             ImGui::SameLine();
             if (ImGui::BeginChild("##propriedades",{0,0},ImGuiChildFlags_Borders) && ImGui::BeginTabBar("##grafo")) {
                 if (ImGui::BeginTabItem("Nó")) {
-                    if (ImGui::BeginChild("##dados_no")) nodePanel(*graph,catalog);
+                    if (ImGui::BeginChild("##dados_no")) nodePanel(*graph,catalog,d);
                     ImGui::EndChild();
                     ImGui::EndTabItem();
                 }
@@ -1027,7 +1097,7 @@ void GraphEditor::draw(Json& d, const Json& catalog) {
 
 void GraphEditor::inspector(Json& d, const Json& entities, const std::string& id) {
     const auto& kind = text(field(entities,id),"kind");
-    if (kind != "switch" && kind != "asset") return;
+    if (kind != "switch" && kind != "asset" && kind != "npc") return;
     ImGui::PushID(this);
     pushKey(id);
     ImGui::Spacing();
@@ -1081,14 +1151,18 @@ void GraphEditor::inspector(Json& d, const Json& entities, const std::string& id
             pushKey(it.key());
             ImGui::Spacing();
             ImGui::TextWrapped("%s",it.key().c_str());
-            const bool connection = text(*it) == "asset";
-            if (!connection && text(*it) != "light") {
-                issue("Tipo não configurável neste inspetor; use uma luz ou um objeto.");
+            const auto& targetType = text(*it);
+            if (targetType != "asset" && targetType != "light" && targetType != "npc" && targetType != "lugar") {
+                issue("Tipo não configurável neste inspetor; use luz, objeto, NPC ou lugar.");
                 ImGui::PopID();
                 continue;
             }
+            const bool connection = targetType == "asset";
             const auto accepts = [&](const Json& entity, const std::string& key) {
-                return connection ? key != id && connectable(d,entity,key,house) : localLight(entity,key,house);
+                if (targetType == "asset") return key != id && connectable(d,entity,key,house);
+                if (targetType == "light") return localLight(entity,key,house);
+                if (targetType == "npc") return localNpc(entity,key,house);
+                return localPlace(entity,key,house);
             };
             const auto& ref = field(field(*binding,"refs"),it.key());
             const auto& targetId = text(ref);
@@ -1096,7 +1170,8 @@ void GraphEditor::inspector(Json& d, const Json& entities, const std::string& id
             const bool valid = accepts(target,targetId);
             // O nome no seletor é seguido pelo ID completo, quebrado na largura da faixa.
             const auto* label = valid ? entityName(target,targetId).data() : !targetId.empty() ? "Referência inválida" :
-                                connection ? "Escolher objeto" : "Escolher luz";
+                                connection ? "Escolher objeto" : targetType == "light" ? "Escolher luz" :
+                                targetType == "npc" ? "Escolher NPC" : "Escolher lugar";
             bool clear = false;
             const std::string* selected = nullptr;
             ImGui::SetNextItemWidth(-1);
@@ -1111,17 +1186,24 @@ void GraphEditor::inspector(Json& d, const Json& entities, const std::string& id
                     ImGui::PopID();
                 }
                 if (!any) ImGui::TextWrapped("%s",connection ? "Nenhum outro objeto desta casa tem um blueprint com o evento objeto.ligado."
-                                                             : "Nenhuma luz nesta casa.");
+                                                             : targetType == "light" ? "Nenhuma luz nesta casa."
+                                                             : targetType == "npc" ? "Nenhum NPC nesta casa."
+                                                             : "Nenhum lugar desta casa.");
                 ImGui::EndCombo();
             }
             if (valid) wrappedTooltip(label);
             if (valid) ImGui::TextWrapped("%s",targetId.c_str());
             else if (!targetId.empty()) {
                 issue(connection ? "O objeto não existe, é de outra casa ou não tem um blueprint que receba ligação:"
-                                 : "A luz não existe ou não pertence a esta casa:");
+                                 : targetType == "light" ? "A luz não existe ou não pertence a esta casa:"
+                                 : targetType == "npc" ? "O NPC não existe ou não pertence a esta casa:"
+                                 : "O lugar não existe, é de outra casa ou não tem o tipo certo:");
                 ImGui::TextWrapped("%s",targetId.c_str());
             } else if (!ref.is_null()) issue("Referência malformada.");
-            else issue(connection ? "Falta escolher o objeto a ligar." : "Falta escolher uma luz.");
+            else issue(connection ? "Falta escolher o objeto a ligar."
+                                 : targetType == "light" ? "Falta escolher uma luz."
+                                 : targetType == "npc" ? "Falta escolher um NPC."
+                                 : "Falta escolher um lugar.");
             if (selected && (!valid || *selected != targetId)) {
                 auto& refs = (*binding)["refs"];
                 if (!refs.is_object()) refs = Json::object();

@@ -28,11 +28,11 @@ WORD = struct.Struct('<I')
 POINT = struct.Struct('<3f')
 
 
-def impact(plan, point, offset=(0.0, 0.0, 0.0)):
+def impact(plan, point):
     # O contato está alguns milímetros dentro do colisor. Use o núcleo,
     # não a moldura, para decidir se existe parede atrás do acabamento.
-    ox, oy, oz = (float(v) for v in offset)
-    local = (point[0] - ox, point[1] - oy, point[2] - oz)
+    # `plan` já está no espaço de mundo do prédio (Structure desloca antes).
+    local = tuple(point)
     x, y, z = local
     for entity in plan.building.entities.values():
         if entity.kind not in ('floor', 'wall'):

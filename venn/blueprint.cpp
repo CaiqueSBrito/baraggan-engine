@@ -1,4 +1,7 @@
 #include "blueprint.hpp"
+#include "dialogue.hpp"
+#include "navigation.hpp"
+#include <glm/geometric.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -115,6 +118,8 @@ std::string_view typeName(PinType type) {
     case PinType::Variable: return "variavel";
     case PinType::Light: return "light";
     case PinType::Asset: return "asset";
+    case PinType::Npc: return "npc";
+    case PinType::Lugar: return "lugar";
     }
     return "?";
 }
@@ -127,6 +132,8 @@ bool parseType(std::string_view text, PinType& out) {
     else if (text == "variavel") out = PinType::Variable;
     else if (text == "light") out = PinType::Light;
     else if (text == "asset") out = PinType::Asset;
+    else if (text == "npc") out = PinType::Npc;
+    else if (text == "lugar") out = PinType::Lugar;
     else return false;
     return true;
 }
@@ -234,16 +241,20 @@ enum class Op : std::uint8_t {
     Condition, Sequence, Wait, While, Once,
     Compare, CompareText, And, Or, Not, Add,
     ReadVariable, WriteVariable,
+    NpcActivated, NpcNear, NpcArrived, NpcWalk, NpcStop, NpcFace, NpcFacePlayer,
+    NpcAnimate, NpcSpeak, NpcDistance, NpcWalking,
 };
 
 bool isEvent(Op op) {
     return op == Op::Switch || op == Op::ObjectActivated || op == Op::ObjectReceived ||
-           op == Op::Start || op == Op::Interval;
+        op == Op::Start || op == Op::Interval || op == Op::NpcActivated || op == Op::NpcNear ||
+        op == Op::NpcArrived;
 }
 
 bool isValue(Op op) {
     return op == Op::Compare || op == Op::CompareText || op == Op::And || op == Op::Or ||
-           op == Op::Not || op == Op::Add || op == Op::ReadVariable;
+        op == Op::Not || op == Op::Add || op == Op::ReadVariable || op == Op::NpcDistance ||
+        op == Op::NpcWalking;
 }
 
 bool isExecutable(Op op) { return !isEvent(op) && !isValue(op); }
@@ -271,6 +282,17 @@ Op opFor(std::string_view name) {
     if (name == "valor.somar") return Op::Add;
     if (name == "variavel.ler") return Op::ReadVariable;
     if (name == "variavel.gravar") return Op::WriteVariable;
+    if (name == "npc.acionado") return Op::NpcActivated;
+    if (name == "npc.perto") return Op::NpcNear;
+    if (name == "npc.chegou") return Op::NpcArrived;
+    if (name == "npc.andar") return Op::NpcWalk;
+    if (name == "npc.parar") return Op::NpcStop;
+    if (name == "npc.olhar") return Op::NpcFace;
+    if (name == "npc.olhar_jogador") return Op::NpcFacePlayer;
+    if (name == "npc.animar") return Op::NpcAnimate;
+    if (name == "npc.falar") return Op::NpcSpeak;
+    if (name == "npc.distancia") return Op::NpcDistance;
+    if (name == "npc.andando") return Op::NpcWalking;
     fail("Catálogo de blueprints: nó sem operação: " + std::string(name));
 }
 
@@ -362,6 +384,32 @@ struct Variable {
 struct Parameter {
     std::string name;
     PinType type = PinType::Light;
+};
+
+bool validPose(std::string_view name) {
+#define VENN_POSE(label, id) if (name == label) return true;
+#include "poses.inc"
+#undef VENN_POSE
+    return false;
+}
+
+struct NpcLine {
+    std::string id, text;
+    std::optional<std::string> title;
+    float seconds = 1.8f;
+};
+
+struct NpcDef {
+    std::string id;
+    glm::vec3 feet{};
+    float yaw = 0, height = 1.7f, radius = .25f;
+    std::optional<int> voice;
+    std::vector<NpcLine> lines;
+};
+
+struct LugarDef {
+    std::string id;
+    glm::vec3 position{};
 };
 
 struct Program {
@@ -545,6 +593,8 @@ Program parseGraph(const nlohmann::json& graph, const std::string& name) {
         parameter.name = key;
         if (kind == "light") parameter.type = PinType::Light;
         else if (kind == "asset") parameter.type = PinType::Asset;
+        else if (kind == "npc") parameter.type = PinType::Npc;
+        else if (kind == "lugar") parameter.type = PinType::Lugar;
         else fail(where + ".parameters." + key + ": tipo de referência desconhecido: " + repr(value));
         prog.parameters.push_back(std::move(parameter));
     }
@@ -642,7 +692,8 @@ Program parseGraph(const nlohmann::json& graph, const std::string& name) {
             input.type = pin.type == PinType::Variable
                              ? prog.variables[node.variable].type
                              : pin.type;
-            if (pin.type == PinType::Light || pin.type == PinType::Asset) {
+            if (pin.type == PinType::Light || pin.type == PinType::Asset ||
+                pin.type == PinType::Npc || pin.type == PinType::Lugar) {
                 if (!value.is_string())
                     fail(valueWhere + ": parâmetro inexistente ou de tipo errado: " + display(value));
                 const auto& paramName = value.get_ref<const std::string&>();
@@ -663,6 +714,9 @@ Program parseGraph(const nlohmann::json& graph, const std::string& name) {
                     fail(nodeWhere + ": espera negativa");
                 if (spec->name == "evento.intervalo" && pinName == "segundos" && input.literal.number <= 0)
                     fail(nodeWhere + ": intervalo ≤ 0");
+                if (node.op == Op::NpcAnimate && pinName == "pose" &&
+                    !validPose(prog.strings.at(input.literal.text)))
+                    fail(nodeWhere + ": pose inexistente: " + prog.strings.at(input.literal.text));
             }
         }
         nodeIndex.emplace(id, static_cast<std::uint32_t>(i));
@@ -684,7 +738,8 @@ Program parseGraph(const nlohmann::json& graph, const std::string& name) {
             prog.events.push_back(info);
             prog.hasEvent = true;
             if (node.op == Op::ObjectReceived) prog.hasReceived = true;
-            if (node.op == Op::Switch || node.op == Op::ObjectActivated) prog.hasPlayer = true;
+            if (node.op == Op::Switch || node.op == Op::ObjectActivated || node.op == Op::NpcActivated)
+                prog.hasPlayer = true;
         }
         if (node.op == Op::Once) {
             node.once = static_cast<std::uint32_t>(prog.onceNodes.size());
@@ -835,6 +890,7 @@ struct Instance {
     std::vector<Value> variables;
     std::vector<Wire> wires;
     std::vector<std::uint8_t> once;
+    std::vector<std::uint8_t> near;
     std::vector<Value> cache;
     std::vector<std::uint64_t> stamps;
     std::uint64_t stamp = 0;
@@ -843,6 +899,100 @@ struct Instance {
     bool halted = false;
     bool playable = false;
     std::string error;
+};
+
+glm::vec3 readPoint(const nlohmann::json& value, const std::string& where) {
+    if (!value.is_array() || value.size() != 3) fail(where + ": esperado [x, y, z]");
+    return {static_cast<float>(numberLiteral(value[0], where)),
+            static_cast<float>(numberLiteral(value[1], where)),
+            static_cast<float>(numberLiteral(value[2], where))};
+}
+
+void parseNpcs(const nlohmann::json& data, std::vector<NpcDef>& out) {
+    auto it = data.find("npcs");
+    if (it == data.end()) return;
+    if (!it->is_object()) fail("Blueprints.npcs: esperado um objeto");
+    for (const auto& [id, item] : it->items()) {
+        const std::string where = "Blueprints.npcs." + id;
+        if (id.empty()) fail("Blueprints.npcs: esperado um ID não vazio");
+        checkObject(item, where);
+        checkFields(item, where, {"position"}, {"yaw", "height", "radius", "voice_actor", "falas"});
+        NpcDef def;
+        def.id = id;
+        def.feet = readPoint(item["position"], where + ".position");
+        if (item.contains("yaw")) def.yaw = static_cast<float>(numberLiteral(item["yaw"], where + ".yaw"));
+        if (item.contains("height")) def.height = static_cast<float>(numberLiteral(item["height"], where + ".height"));
+        if (item.contains("radius")) def.radius = static_cast<float>(numberLiteral(item["radius"], where + ".radius"));
+        if (def.height <= 0 || def.radius <= 0) fail(where + ": altura e raio precisam ser positivos");
+        if (item.contains("voice_actor")) {
+            const auto& voice = item["voice_actor"];
+            if (!voice.is_number_integer() || voice.get<long long>() < 0) fail(where + ".voice_actor: esperado um inteiro não negativo");
+            def.voice = voice.get<int>();
+        }
+        if (item.contains("falas")) {
+            if (!item["falas"].is_array()) fail(where + ".falas: esperado uma lista");
+            std::set<std::string> ids;
+            for (std::size_t i = 0; i < item["falas"].size(); ++i) {
+                const std::string lineWhere = where + ".falas[" + std::to_string(i) + "]";
+                const auto& raw = item["falas"][i];
+                checkObject(raw, lineWhere);
+                checkFields(raw, lineWhere, {"text"}, {"id", "title"});
+                if (!raw["text"].is_string()) fail(lineWhere + ".text: esperado texto");
+                NpcLine line;
+                line.text = raw["text"].get<std::string>();
+                if (raw.contains("id")) {
+                    if (!raw["id"].is_string() || raw["id"].get_ref<const std::string&>().empty()) fail(lineWhere + ".id: esperado texto");
+                    line.id = raw["id"].get<std::string>();
+                    if (!ids.insert(line.id).second) fail(lineWhere + ".id: fala duplicada: " + line.id);
+                }
+                if (raw.contains("title") && !raw["title"].is_null()) {
+                    if (!raw["title"].is_string()) fail(lineWhere + ".title: esperado texto");
+                    line.title = raw["title"].get<std::string>();
+                }
+                line.seconds = dialogue::estimateDuration(line.text);
+                def.lines.push_back(std::move(line));
+            }
+        }
+        out.push_back(std::move(def));
+    }
+}
+
+void parseLugares(const nlohmann::json& data, std::vector<LugarDef>& out) {
+    auto it = data.find("lugares");
+    if (it == data.end()) return;
+    if (!it->is_object()) fail("Blueprints.lugares: esperado um objeto");
+    for (const auto& [id, value] : it->items()) {
+        if (id.empty()) fail("Blueprints.lugares: esperado um ID não vazio");
+        out.push_back({id, readPoint(value, "Blueprints.lugares." + id)});
+    }
+}
+
+std::size_t findDef(const auto& defs, std::string_view id) {
+    for (std::size_t i = 0; i < defs.size(); ++i) if (defs[i].id == id) return i;
+    return static_cast<std::size_t>(-1);
+}
+
+bool sameHouse(std::string_view a, std::string_view b) {
+    return a.substr(0, a.find('/')) == b.substr(0, b.find('/'));
+}
+
+const NpcLine* findLine(const NpcDef& def, std::string_view query) {
+    for (const auto& line : def.lines) if (!line.id.empty() && line.id == query) return &line;
+    const NpcLine* found = nullptr;
+    for (const auto& line : def.lines) if (line.title && *line.title == query) {
+        if (found) fail("Blueprint, NPC " + def.id + ": título de fala ambíguo: " + std::string(query));
+        found = &line;
+    }
+    return found;
+}
+
+struct NpcRuntime {
+    Route route;
+    glm::vec3 destination{};
+    std::string destinationId;
+    std::uint32_t owner = Machine::kNoInstance;
+    float failTime = 0;
+    bool controlled = false;
 };
 
 } // namespace blueprint_detail
@@ -855,6 +1005,16 @@ struct Machine::Impl {
     std::unordered_map<std::string, std::uint32_t> byObject;
     std::uint32_t controlledMask = 0;
     std::optional<std::string> failure;
+    std::vector<NpcDef> npcDefs;
+    std::vector<LugarDef> lugarDefs;
+    std::vector<NpcState> npcViews;
+    std::vector<NpcRuntime> npcRuntime;
+    Host* activeHost = nullptr;
+
+    std::uint32_t find(std::string_view object) const {
+        auto found = byObject.find(std::string(object));
+        return found == byObject.end() ? Machine::kNoInstance : found->second;
+    }
 
     void build(const nlohmann::json& data, std::span<const std::string> lights) {
         if (!data.is_object()) fail("Blueprints: esperado um objeto");
@@ -866,6 +1026,16 @@ struct Machine::Impl {
         if (!bindingsIt->is_object()) fail("Blueprints.bindings: esperado um objeto");
         const auto& graphs = *graphsIt;
         const auto& bindings = *bindingsIt;
+        parseNpcs(data, npcDefs);
+        parseLugares(data, lugarDefs);
+        npcViews.resize(npcDefs.size());
+        npcRuntime.resize(npcDefs.size());
+        for (std::size_t i = 0; i < npcDefs.size(); ++i) {
+            npcViews[i].id = npcDefs[i].id;
+            npcViews[i].feet = npcDefs[i].feet;
+            npcViews[i].yaw = glm::radians(npcDefs[i].yaw);
+            npcViews[i].voice = npcDefs[i].voice;
+        }
 
         programs.reserve(graphs.size());
         std::unordered_map<std::string, Program*> programByName;
@@ -894,6 +1064,8 @@ struct Machine::Impl {
                 if (!event.target.empty()) targets.insert(event.target);
             if (targets.size() > 1)
                 fail("Blueprint " + graphName + ": grafo vinculado tem eventos de entidades diferentes");
+            if (targets.contains("npc") && findDef(npcDefs, objectId) == static_cast<std::size_t>(-1))
+                fail(where + ": o vínculo com eventos de NPC precisa apontar para um NPC: " + objectId);
             checkObject(binding["refs"], where + ".refs");
             if (binding["refs"].size() != program->parameters.size())
                 fail(where + ".refs: informe todos e apenas os parâmetros do grafo");
@@ -914,6 +1086,7 @@ struct Machine::Impl {
             instance.wires.resize(program->events.size());
             for (auto& wire : instance.wires) wire.stack.reserve(program->stackCapacity);
             instance.once.assign(program->onceNodes.size(), 0);
+            instance.near.assign(program->events.size(), 0);
             instance.cache.resize(program->nodes.size());
             instance.stamps.assign(program->nodes.size(), 0);
             instance.playable = program->hasPlayer;
@@ -942,7 +1115,16 @@ struct Machine::Impl {
                 if (!used[p]) continue;
                 const Parameter& parameter = program.parameters[p];
                 const auto& ref = binding["refs"][parameter.name].get_ref<const std::string&>();
-                if (parameter.type == PinType::Light) {
+                if (parameter.type == PinType::Npc || parameter.type == PinType::Lugar) {
+                    const std::size_t found = parameter.type == PinType::Npc
+                        ? findDef(npcDefs, ref) : findDef(lugarDefs, ref);
+                    if (found == static_cast<std::size_t>(-1))
+                        fail(where + ".refs." + parameter.name + ": " +
+                             (parameter.type == PinType::Npc ? "NPC" : "lugar") + " desconhecido: " + ref);
+                    if (!sameHouse(instance.object, ref))
+                        fail(where + ".refs." + parameter.name + ": escolha uma referência da mesma residência");
+                    instance.refs[p] = static_cast<std::uint32_t>(found);
+                } else if (parameter.type == PinType::Light) {
                     bool found = false;
                     for (std::uint32_t l = 0; l < lights.size(); ++l) {
                         if (lights[l] == ref) {
@@ -962,6 +1144,19 @@ struct Machine::Impl {
                 }
             }
 
+            for (const Node& node : program.nodes) {
+                if (node.op == Op::NpcAnimate && node.b.kind == Input::Kind::Literal) {
+                    const auto& pose = program.strings.at(node.b.literal.text);
+                    if (!validPose(pose)) fail(where + ": pose inexistente: " + pose);
+                }
+                if (node.op == Op::NpcSpeak && node.b.kind == Input::Kind::Literal &&
+                    node.a.kind == Input::Kind::Parameter && node.a.source < instance.refs.size()) {
+                    const auto& line = program.strings.at(node.b.literal.text);
+                    const NpcDef& npc = npcDefs.at(instance.refs[node.a.source]);
+                    if (!findLine(npc, line))
+                        fail(where + ": fala inexistente para " + npc.id + ": " + line);
+                }
+            }
             if (binding.contains("values")) {
                 for (const auto& [name, raw] : binding["values"].items()) {
                     const auto variableIndex = findVariable(program, name);
@@ -1153,6 +1348,21 @@ struct Machine::Impl {
         case Op::Add:
             result.number = evalInput(instance, node.a).number + evalInput(instance, node.b).number;
             break;
+        case Op::NpcDistance: {
+            const auto player = activeHost ? activeHost->player() : std::nullopt;
+            if (!player) {
+                halt(instance, "npc.distancia sem suporte do host para o jogador");
+                break;
+            }
+            const std::uint32_t npc = node.a.kind == Input::Kind::Parameter ? instance.refs[node.a.source] : 0;
+            result.number = glm::length(npcViews.at(npc).feet - *player);
+            break;
+        }
+        case Op::NpcWalking: {
+            const std::uint32_t npc = node.a.kind == Input::Kind::Parameter ? instance.refs[node.a.source] : 0;
+            result.boolean = npcViews.at(npc).walking;
+            break;
+        }
         default:
             break;
         }
@@ -1172,6 +1382,13 @@ struct Machine::Impl {
             wire.stack.push_back(instance.program->targets[out.begin + i]);
         }
         return true;
+    }
+
+    bool npcCommand(Instance& instance, std::uint32_t npc, Host& host) {
+        const NpcDef& def = npcDefs.at(npc);
+        if (!host.npcBusy(def.id)) return true;
+        halt(instance, "NPC do elenco controlado pelo caso: " + def.id);
+        return false;
     }
 
     void runWire(Instance& instance, std::uint32_t wireIndex, Host& host) {
@@ -1262,6 +1479,112 @@ struct Machine::Impl {
                 if (!pushOut(instance, wire, node, 0)) return;
                 break;
             }
+            case Op::NpcWalk: {
+                const std::uint32_t npc = instance.refs[node.a.source];
+                if (!npcCommand(instance, npc, host)) return;
+                const std::uint32_t lugar = instance.refs[node.b.source];
+                Navigator* nav = host.navigator();
+                if (!nav) {
+                    halt(instance, "npc.andar sem suporte do host para navegação");
+                    return;
+                }
+                const NpcDef& def = npcDefs[npc];
+                NpcRuntime& runtime = npcRuntime[npc];
+                NpcState& view = npcViews[npc];
+                const Traveler traveler{def.radius, def.height, def.radius * 2.f, true};
+                runtime.destination = lugarDefs[lugar].position;
+                runtime.destinationId = lugarDefs[lugar].id;
+                runtime.failTime = 0;
+                runtime.owner = static_cast<std::uint32_t>(&instance - instances.data());
+                runtime.route.clear();
+                nav->plan(runtime.route, view.feet, runtime.destination, traveler);
+                if (runtime.route.points.empty()) {
+                    runtime.route.clear();
+                    view.walking = false;
+                    halt(instance, "destino inalcançável para " + def.id + ": " + lugarDefs[lugar].id);
+                    return;
+                }
+                runtime.route.assigned = true;
+                runtime.controlled = true;
+                view.walking = true;
+                view.pose.clear();
+                view.poseSeconds = 0;
+                if (!pushOut(instance, wire, node, 0)) return;
+                break;
+            }
+            case Op::NpcStop: {
+                const std::uint32_t npc = instance.refs[node.a.source];
+                if (!npcCommand(instance, npc, host)) return;
+                NpcRuntime& runtime = npcRuntime[npc];
+                runtime.route.clear();
+                runtime.route.assigned = false;
+                runtime.failTime = 0;
+                runtime.owner = Machine::kNoInstance;
+                runtime.controlled = true;
+                npcViews[npc].walking = false;
+                if (!pushOut(instance, wire, node, 0)) return;
+                break;
+            }
+            case Op::NpcFace:
+            case Op::NpcFacePlayer: {
+                const std::uint32_t npc = instance.refs[node.a.source];
+                if (!npcCommand(instance, npc, host)) return;
+                glm::vec3 target{};
+                if (node.op == Op::NpcFace) {
+                    target = lugarDefs[instance.refs[node.b.source]].position;
+                } else {
+                    auto player = host.player();
+                    if (!player) {
+                        halt(instance, "npc.olhar_jogador sem suporte do host para o jogador");
+                        return;
+                    }
+                    target = *player;
+                }
+                NpcState& view = npcViews[npc];
+                const glm::vec3 d = target - view.feet;
+                const glm::vec2 flat{d.x, d.z};
+                if (glm::dot(flat, flat) > 1e-6f) view.yaw = std::atan2(d.x, d.z);
+                npcRuntime[npc].controlled = true;
+                if (!pushOut(instance, wire, node, 0)) return;
+                break;
+            }
+            case Op::NpcAnimate: {
+                const std::uint32_t npc = instance.refs[node.a.source];
+                if (!npcCommand(instance, npc, host)) return;
+                const std::string& pose = program.strings.at(evalInput(instance, node.b).text);
+                if (!validPose(pose)) {
+                    halt(instance, "pose inexistente: " + pose);
+                    return;
+                }
+                NpcState& view = npcViews[npc];
+                view.pose = pose;
+                view.poseSeconds = 0;
+                npcRuntime[npc].controlled = true;
+                if (!pushOut(instance, wire, node, 0)) return;
+                break;
+            }
+            case Op::NpcSpeak: {
+                const std::uint32_t npc = instance.refs[node.a.source];
+                if (!npcCommand(instance, npc, host)) return;
+                const std::string& query = program.strings.at(evalInput(instance, node.b).text);
+                try {
+                    const NpcLine* line = findLine(npcDefs[npc], query);
+                    if (!line) {
+                        halt(instance, "fala inexistente para " + npcDefs[npc].id + ": " + query);
+                        return;
+                    }
+                    NpcState& view = npcViews[npc];
+                    view.speech = line->text;
+                    view.speechRemaining = line->seconds;
+                    view.voice = npcDefs[npc].voice;
+                } catch (const std::exception& error) {
+                    halt(instance, error.what());
+                    return;
+                }
+                npcRuntime[npc].controlled = true;
+                if (!pushOut(instance, wire, node, 0)) return;
+                break;
+            }
             case Op::WriteVariable: {
                 beginConsumption(instance);
                 const Value value = evalInput(instance, node.a);
@@ -1271,6 +1594,116 @@ struct Machine::Impl {
             }
             default:
                 break;
+            }
+        }
+    }
+
+    void fireNpcArrived(std::string_view npc, Host& host) {
+        for (Instance& instance : instances) {
+            if (instance.halted || instance.object != npc) continue;
+            const Program& program = *instance.program;
+            for (std::uint32_t w = 0; w < program.events.size() && !instance.halted; ++w)
+                if (program.events[w].op == Op::NpcArrived && !instance.wires[w].waiting)
+                    fireEvent(instance, w, host);
+        }
+    }
+
+    void updateNpcs(double seconds, Host& host) {
+        for (std::size_t index = 0; index < npcDefs.size(); ++index) {
+            NpcState& view = npcViews[index];
+            NpcRuntime& runtime = npcRuntime[index];
+            view.voice = npcDefs[index].voice;
+            if (!view.pose.empty()) view.poseSeconds += static_cast<float>(seconds);
+            if (view.speechRemaining > 0) {
+                view.speechRemaining -= static_cast<float>(seconds);
+                if (view.speechRemaining <= 0) {
+                    view.speechRemaining = 0;
+                    view.speech.reset();
+                }
+            }
+            if (!runtime.route.assigned) {
+                view.walking = false;
+                continue;
+            }
+            if (runtime.owner < instances.size() && instances[runtime.owner].halted) {
+                runtime.route.clear();
+                runtime.route.assigned = false;
+                runtime.owner = Machine::kNoInstance;
+                runtime.failTime = 0;
+                view.walking = false;
+                continue;
+            }
+            Navigator* nav = host.navigator();
+            if (!nav) {
+                const std::uint32_t owner = runtime.owner;
+                runtime.route.clear();
+                runtime.route.assigned = false;
+                runtime.owner = Machine::kNoInstance;
+                view.walking = false;
+                if (owner < instances.size())
+                    halt(instances[owner], "npc.andar sem suporte do host para navegação");
+                continue;
+            }
+            const NpcDef& def = npcDefs[index];
+            const Traveler traveler{def.radius, def.height, def.radius * 2.f, true};
+            runtime.route.goal = runtime.destination;
+            runtime.route.assigned = true;
+            const auto progress = nav->follow(runtime.route, view.feet, view.yaw, runtime.destination,
+                                              static_cast<float>(seconds), 1.45f, traveler, .05f);
+            if (progress.traveled > 0) runtime.failTime = 0;
+            if (progress.arrived) {
+                runtime.route.clear();
+                runtime.route.assigned = false;
+                runtime.owner = Machine::kNoInstance;
+                runtime.failTime = 0;
+                view.walking = false;
+                fireNpcArrived(def.id, host);
+            } else if (runtime.route.points.empty()) {
+                view.walking = false;
+                runtime.failTime += static_cast<float>(seconds);
+                if (runtime.failTime >= 1.5f) {
+                    const std::uint32_t owner = runtime.owner;
+                    runtime.route.clear();
+                    runtime.route.assigned = false;
+                    runtime.owner = Machine::kNoInstance;
+                    runtime.failTime = 0;
+                    if (owner < instances.size())
+                        halt(instances[owner], "destino inalcançável para " + def.id + ": " + runtime.destinationId);
+                }
+            } else {
+                runtime.failTime = 0;
+                view.walking = true;
+            }
+        }
+
+        for (Instance& instance : instances) {
+            if (instance.halted) continue;
+            const Program& program = *instance.program;
+            for (std::uint32_t w = 0; w < program.events.size() && !instance.halted; ++w) {
+                if (program.events[w].op != Op::NpcNear) continue;
+                const auto player = host.player();
+                if (!player) {
+                    halt(instance, "npc.perto sem suporte do host para o jogador");
+                    break;
+                }
+                const std::size_t npc = findDef(npcDefs, instance.object);
+                if (npc == static_cast<std::size_t>(-1)) {
+                    halt(instance, "npc.perto vinculado a entidade que não é NPC: " + instance.object);
+                    break;
+                }
+                const Node& node = program.nodes[program.events[w].node];
+                const float radius = static_cast<float>(evalInput(instance, node.a).number);
+                if (!std::isfinite(radius) || radius < 0) {
+                    halt(instance, "raio de npc.perto inválido");
+                    break;
+                }
+                const bool insideNow = glm::length(npcViews[npc].feet - *player) <= radius;
+                if (insideNow && !instance.near[w]) {
+                    instance.near[w] = 1;
+                    if (!instance.wires[w].waiting) fireEvent(instance, w, host);
+                } else if (!insideNow && instance.near[w]) {
+                    instance.near[w] = 0;
+                }
             }
         }
     }
@@ -1288,7 +1721,9 @@ struct Machine::Impl {
 
     std::optional<std::string> advance(double seconds, Host& host) {
         failure.reset();
+        activeHost = &host;
         if (!std::isfinite(seconds) || seconds < 0) seconds = 0;
+        updateNpcs(seconds, host);
 
         for (auto& instance : instances) {
             if (instance.halted) continue;
@@ -1349,20 +1784,25 @@ struct Machine::Impl {
                 wire.fresh = false;
             }
         }
+        activeHost = nullptr;
         return failure;
     }
 
     std::optional<std::string> trigger(std::uint32_t index, Host& host) {
         failure.reset();
-        if (index >= instances.size()) return std::nullopt;
+        activeHost = &host;
+        if (index >= instances.size()) { activeHost = nullptr; return std::nullopt; }
         Instance& instance = instances[index];
-        if (instance.halted) return std::nullopt;
+        if (instance.halted) { activeHost = nullptr; return std::nullopt; }
         const Program& program = *instance.program;
+        const bool isNpc = findDef(npcDefs, instance.object) != static_cast<std::size_t>(-1);
         for (std::uint32_t w = 0; w < program.events.size() && !instance.halted; ++w) {
             const Op op = program.events[w].op;
-            if (op != Op::Switch && op != Op::ObjectActivated) continue;
+            const bool matches = isNpc ? op == Op::NpcActivated : (op == Op::Switch || op == Op::ObjectActivated);
+            if (!matches) continue;
             if (!instance.wires[w].waiting) fireEvent(instance, w, host);
         }
+        activeHost = nullptr;
         return failure;
     }
 };
@@ -1400,6 +1840,8 @@ bool Machine::playable(std::uint32_t instance) const {
 bool Machine::playable(std::string_view object) const { return playable(find(object)); }
 
 std::uint32_t Machine::controlled() const { return impl_->controlledMask; }
+
+std::span<const NpcState> Machine::npcs() const { return impl_->npcViews; }
 
 std::optional<std::string> Machine::advance(double gameSeconds, Host& host) {
     return impl_->advance(gameSeconds, host);
@@ -1458,15 +1900,52 @@ void Machine::save(nlohmann::json& out) const {
         for (std::size_t k = 0; k < program.onceNodes.size(); ++k)
             if (instance.once[k]) once.push_back(program.ids[program.onceNodes[k]]);
         saved["uma_vez"] = std::move(once);
+        auto near = nlohmann::json::array();
+        for (std::size_t w = 0; w < program.events.size(); ++w)
+            if (program.events[w].op == Op::NpcNear && instance.near[w])
+                near.push_back(program.ids[program.events[w].node]);
+        if (!near.empty()) saved["perto"] = std::move(near);
         objects[instance.object] = std::move(saved);
     }
     out["objetos"] = std::move(objects);
+    auto npcs = nlohmann::json::object();
+    for (std::size_t index = 0; index < impl_->npcDefs.size(); ++index) {
+        const NpcRuntime& runtime = impl_->npcRuntime[index];
+        if (!runtime.controlled) continue;
+        const NpcState& view = impl_->npcViews[index];
+        auto saved = nlohmann::json::object();
+        saved["pes"] = {view.feet.x, view.feet.y, view.feet.z};
+        saved["giro"] = view.yaw;
+        saved["andando"] = runtime.route.assigned;
+        saved["pose"] = view.pose;
+        saved["pose_segundos"] = view.poseSeconds;
+        if (view.speech) {
+            saved["fala"] = *view.speech;
+            saved["fala_restante"] = view.speechRemaining;
+        }
+        if (runtime.route.assigned) {
+            saved["lugar"] = runtime.destinationId;
+            saved["destino"] = {runtime.destination.x, runtime.destination.y, runtime.destination.z};
+            if (runtime.owner < impl_->instances.size())
+                saved["dono"] = impl_->instances[runtime.owner].object;
+            auto route = nlohmann::json::object();
+            auto points = nlohmann::json::array();
+            for (const auto& point : runtime.route.points)
+                points.push_back({point.p.x, point.p.y, point.p.z, point.climb});
+            route["pontos"] = std::move(points);
+            route["proximo"] = runtime.route.next;
+            route["espera"] = runtime.route.retry;
+            saved["rota"] = std::move(route);
+        }
+        npcs[impl_->npcDefs[index].id] = std::move(saved);
+    }
+    if (!npcs.empty()) out["npcs"] = std::move(npcs);
 }
 
 void Machine::restore(const nlohmann::json& in) {
     using namespace blueprint_detail;
     const std::string root = "Estado dos blueprints";
-    checkFields(in, root, {"versao", "objetos"});
+    checkFields(in, root, {"versao", "objetos"}, {"npcs"});
     if (!in["versao"].is_number() || in["versao"].get<double>() != 1.0)
         fail(root + ": versão desconhecida: " + display(in["versao"]));
     checkObject(in["objetos"], root + ".objetos");
@@ -1493,6 +1972,7 @@ void Machine::restore(const nlohmann::json& in) {
         bool halted = false;
         std::vector<Value> variables;
         std::vector<std::uint8_t> once;
+        std::vector<std::uint8_t> near;
         std::vector<PendingWire> wires;
     };
     std::vector<PendingObject> pending(impl_->instances.size());
@@ -1508,7 +1988,7 @@ void Machine::restore(const nlohmann::json& in) {
         Program& program = *instance.program;
         const std::string where = "Blueprint " + program.name + ", objeto " + instance.object;
         const auto& saved = in["objetos"][instance.object];
-        checkFields(saved, where, {"grafo", "impressao", "iniciado", "parado", "variaveis", "fios", "uma_vez"});
+        checkFields(saved, where, {"grafo", "impressao", "iniciado", "parado", "variaveis", "fios", "uma_vez"}, {"perto"});
         if (!saved["grafo"].is_string() || saved["grafo"].get_ref<const std::string&>() != program.name)
             fail(where + ": o grafo salvo não corresponde: " + display(saved["grafo"]));
         if (!saved["impressao"].is_string() ||
@@ -1524,6 +2004,21 @@ void Machine::restore(const nlohmann::json& in) {
         stage.variables.resize(program.variables.size());
         stage.once.assign(program.onceNodes.size(), 0);
         stage.wires.resize(program.events.size());
+        stage.near.assign(program.events.size(), 0);
+        if (saved.contains("perto")) {
+            if (!saved["perto"].is_array()) fail(where + ".perto: esperado uma lista");
+            for (const auto& item : saved["perto"]) {
+                if (!item.is_string()) fail(where + ".perto: nó inválido: " + display(item));
+                const std::string& name = item.get_ref<const std::string&>();
+                const std::uint32_t nodeIndex = findNode(program, name);
+                if (nodeIndex == Machine::kNoInstance || program.nodes[nodeIndex].op != Op::NpcNear)
+                    fail(where + ".perto: nó desconhecido: " + name);
+                const std::uint32_t wireIndex = program.nodes[nodeIndex].wire;
+                if (wireIndex >= program.events.size() || program.events[wireIndex].node != nodeIndex)
+                    fail(where + ".perto: nó desconhecido: " + name);
+                stage.near[wireIndex] = 1;
+            }
+        }
 
         checkObject(saved["variaveis"], where + ".variaveis");
         if (saved["variaveis"].size() != program.variables.size())
@@ -1597,6 +2092,79 @@ void Machine::restore(const nlohmann::json& in) {
         }
     }
 
+    std::vector<NpcState> stagedViews(impl_->npcDefs.size());
+    std::vector<NpcRuntime> stagedRuntime(impl_->npcDefs.size());
+    for (std::size_t i = 0; i < impl_->npcDefs.size(); ++i) {
+        stagedViews[i].id = impl_->npcDefs[i].id;
+        stagedViews[i].feet = impl_->npcDefs[i].feet;
+        stagedViews[i].yaw = glm::radians(impl_->npcDefs[i].yaw);
+        stagedViews[i].voice = impl_->npcDefs[i].voice;
+    }
+    if (in.contains("npcs")) {
+        checkObject(in["npcs"], root + ".npcs");
+        for (const auto& [id, saved] : in["npcs"].items()) {
+            const std::size_t index = findDef(impl_->npcDefs, id);
+            const std::string where = root + ".npcs." + id;
+            if (index == static_cast<std::size_t>(-1)) fail(where + ": NPC desconhecido: " + id);
+            checkFields(saved, where, {"pes", "giro", "andando", "pose", "pose_segundos"},
+                        {"fala", "fala_restante", "lugar", "destino", "dono", "rota"});
+            NpcState& view = stagedViews[index];
+            NpcRuntime& runtime = stagedRuntime[index];
+            runtime.controlled = true;
+            view.feet = readPoint(saved["pes"], where + ".pes");
+            view.yaw = static_cast<float>(numberLiteral(saved["giro"], where + ".giro"));
+            if (!saved["andando"].is_boolean()) fail(where + ".andando: esperado verdadeiro ou falso");
+            runtime.route.assigned = saved["andando"].get<bool>();
+            if (!saved["pose"].is_string()) fail(where + ".pose: esperado texto");
+            view.pose = saved["pose"].get<std::string>();
+            if (!view.pose.empty() && !validPose(view.pose)) fail(where + ".pose: pose inexistente: " + view.pose);
+            view.poseSeconds = static_cast<float>(numberLiteral(saved["pose_segundos"], where + ".pose_segundos"));
+            if (view.poseSeconds < 0) fail(where + ".pose_segundos: valor negativo");
+            if (saved.contains("fala") != saved.contains("fala_restante"))
+                fail(where + ": fala e fala_restante devem vir juntas");
+            if (saved.contains("fala")) {
+                if (!saved["fala"].is_string()) fail(where + ".fala: esperado texto");
+                view.speech = saved["fala"].get<std::string>();
+                view.speechRemaining = static_cast<float>(numberLiteral(saved["fala_restante"], where + ".fala_restante"));
+                if (view.speechRemaining < 0) fail(where + ".fala_restante: valor negativo");
+            }
+            if (runtime.route.assigned) {
+                if (!saved.contains("lugar") || !saved["lugar"].is_string() || !saved.contains("destino") ||
+                    !saved.contains("rota"))
+                    fail(where + ": rota incompleta");
+                runtime.destinationId = saved["lugar"].get<std::string>();
+                runtime.destination = readPoint(saved["destino"], where + ".destino");
+                if (saved.contains("dono")) {
+                    if (!saved["dono"].is_string()) fail(where + ".dono: esperado texto");
+                    const std::uint32_t owner = impl_->find(saved["dono"].get<std::string>());
+                    if (owner == Machine::kNoInstance) fail(where + ".dono: vínculo desconhecido");
+                    runtime.owner = owner;
+                }
+                const auto& route = saved["rota"];
+                checkFields(route, where + ".rota", {"pontos", "proximo", "espera"});
+                if (!route["pontos"].is_array()) fail(where + ".rota.pontos: esperado uma lista");
+                runtime.route.goal = runtime.destination;
+                runtime.route.assigned = true;
+                for (const auto& raw : route["pontos"]) {
+                    if (!raw.is_array() || raw.size() != 4 || !raw[3].is_boolean())
+                        fail(where + ".rota.pontos: ponto inválido");
+                    Waypoint point{readPoint(nlohmann::json::array({raw[0], raw[1], raw[2]}), where + ".rota.pontos"),
+                                   raw[3].get<bool>()};
+                    runtime.route.points.push_back(point);
+                }
+                const auto& next = route["proximo"];
+                if (!next.is_number_unsigned() || next.get<std::size_t>() > runtime.route.points.size())
+                    fail(where + ".rota.proximo: índice inválido");
+                runtime.route.next = next.get<std::size_t>();
+                runtime.route.retry = static_cast<float>(numberLiteral(route["espera"], where + ".rota.espera"));
+                if (runtime.route.retry < 0) fail(where + ".rota.espera: valor negativo");
+            } else if (saved.contains("lugar") || saved.contains("destino") || saved.contains("rota") || saved.contains("dono")) {
+                fail(where + ": rota presente com andando falso");
+            }
+            view.walking = runtime.route.assigned;
+        }
+    }
+
     for (std::uint32_t index = 0; index < impl_->instances.size(); ++index) {
         Instance& instance = impl_->instances[index];
         PendingObject& stage = pending[index];
@@ -1605,6 +2173,7 @@ void Machine::restore(const nlohmann::json& in) {
         instance.error.clear();
         instance.variables = std::move(stage.variables);
         instance.once = std::move(stage.once);
+        instance.near = std::move(stage.near);
         instance.steps = 0;
         instance.stamp = 0;
         std::fill(instance.stamps.begin(), instance.stamps.end(), 0);
@@ -1620,6 +2189,9 @@ void Machine::restore(const nlohmann::json& in) {
                 wire.stack.push_back(*it);
         }
     }
+    impl_->npcViews = std::move(stagedViews);
+    impl_->npcRuntime = std::move(stagedRuntime);
+    impl_->activeHost = nullptr;
     impl_->failure.reset();
 }
 

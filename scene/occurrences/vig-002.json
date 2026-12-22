@@ -1,0 +1,65 @@
+{
+  "formato": 1,
+  "id": "vig-002",
+  "rotulo": "OCORRÊNCIA VIG-002",
+  "titulo": "Segunda casa do Curtume",
+  "contrato": {
+    "contratante": "Rubens Oleiro",
+    "cliente": "Família Oleiro",
+    "endereco": "Rua dos Curtidores, 8 · Vila do Curtume",
+    "pedido": "Descubra quem abriu o portão dos fundos antes do amanhecer.",
+    "valor": 600,
+    "desconto_dano": 10
+  },
+  "relogio": 73800,
+  "residencia": {
+    "bairro": "district.json",
+    "casa": "B",
+    "revisao": "5ab2aa4fd2eafed8b98d9b75b5fb171bbf3a020be4b8ae0ca00907306218d1a7"
+  },
+  "elenco": "",
+  "abertura": {
+    "olho": [
+      25.25,
+      1.48,
+      -5.19
+    ],
+    "frente": [
+      0.5267797567039533,
+      -0.09095477813593437,
+      0.8451214801797235
+    ],
+    "cabine": false,
+    "degrau": null,
+    "aviso": "Contrato ativo: inspecione o local e registre os vestígios."
+  },
+  "kit": {
+    "socorro": 1
+  },
+  "deposito": null,
+  "disjuntor": [
+    30.1,
+    1.48,
+    8.89
+  ],
+  "vigilia": [
+    [
+      24.65,
+      1.1,
+      0.89
+    ]
+  ],
+  "vestigios": [
+    {
+      "id": "marca-porta",
+      "titulo": "Marca na porta",
+      "nota": "Arranhão recente junto à fechadura.",
+      "posicao": [
+        24.65,
+        1.0,
+        0.89
+      ],
+      "alcance": 1.6
+    }
+  ]
+}

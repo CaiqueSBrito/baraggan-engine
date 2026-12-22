@@ -41,7 +41,7 @@ public:
     explicit Editor(int fd);
     void open(Renderer& renderer);
     void setActors(Actors* target);
-    void poseActors(glm::vec3 viewer, float dt);
+    void poseActors(glm::vec3 viewer, float dt, const class Machine* machine = nullptr);
     void draw(View& view);
 
 private:

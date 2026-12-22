@@ -274,7 +274,8 @@ void Case::draw() {
         const auto actionButton = [&](const char* label, SDL_Scancode code) {
             if (ImGui::Button(label)) key(code);
         };
-        ImGui::TextColored(amber, "Casa dos Venn   ·   VIG-001   ·   %02d:%02d", time.hour, time.minute);
+        ImGui::TextColored(amber, "%s · %s · %02d:%02d",
+                           spec_.title.c_str(), spec_.upperId().c_str(), time.hour, time.minute);
         actionButton("Voltar [N]", SDL_SCANCODE_N);
         ImGui::SameLine();
         actionButton("Salvar [F5]", SDL_SCANCODE_F5);
@@ -283,7 +284,7 @@ void Case::draw() {
         if (!feedback_.empty() && feedbackHold_ > 0.f) ImGui::TextWrapped("%s", feedback_.c_str());
         ImGui::Spacing();
 
-        constexpr const char* pages[] = {"Contrato", "Quadro", "Registros", "Preparo", "Balanço"};
+        const char* pages[] = {"Contrato", spec_.venn() ? "Quadro" : "Provas", "Registros", "Preparo", "Balanço"};
         const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
         const auto& style = ImGui::GetStyle();
         for (int i = 0; i < IM_ARRAYSIZE(pages); ++i) {
@@ -303,22 +304,43 @@ void Case::draw() {
             switch (notebookPage_) {
             case 0:
                 heading("Termos do contrato");
-                ImGui::TextUnformatted("Contratante: Mara Venn");
+                ImGui::Text("Contratante: %s", spec_.contractor.c_str());
+                ImGui::Text("Cliente: %s", spec_.client.c_str());
+                ImGui::Text("Local: %s", spec_.address.c_str());
                 ImGui::Text("Valor combinado: R$ %d,00", agreedPayment);
-                ImGui::TextWrapped("Mara encontrou o anúncio de Bane nos classificados do jornal local. Ela quer saber por onde o suposto invasor entra de madrugada, apesar das portas trancadas.");
-                heading("Quem mora na casa");
-                ImGui::TextWrapped("Mara trabalha numa lavanderia. Daren, seu marido, trabalha na construção. Lia tem 16 anos; Nilo, 8.");
+                ImGui::TextWrapped("%s", spec_.request.c_str());
+                if (spec_.venn()) {
+                    heading("Quem mora na casa");
+                    ImGui::TextWrapped("Mara trabalha numa lavanderia. Daren, seu marido, trabalha na construção. Lia tem 16 anos; Nilo, 8.");
+                }
                 heading("Condições");
-                ImGui::TextWrapped("Se o serviço for pago e a casa tiver sofrido danos, há um único desconto de 10%%. O desconto não aumenta a cada dano.");
+                ImGui::TextWrapped("Se o serviço for pago e a casa tiver sofrido danos, há um único desconto de %d%%. O desconto não aumenta a cada dano.",
+                                   spec_.damageDiscount);
                 heading("Instruções");
                 actionButton(help_ ? "Ocultar instruções [F2]" : "Mostrar instruções [F2]", SDL_SCANCODE_F2);
                 if (help_) {
-                    ImGui::TextWrapped("É possível investigar, preparar a casa ou observar sem seguir uma ordem. Use E para sair da cabine e I para bater à porta.");
+                    if (spec_.venn())
+                        ImGui::TextWrapped("É possível investigar, preparar a casa ou observar sem seguir uma ordem. Use E para sair da cabine e I para bater à porta.");
+                    else
+                        ImGui::TextWrapped("Investigue o local e registre cada vestígio. Use O na mira do vestígio e I após encerrar o serviço para receber o pagamento.");
                     ImGui::TextWrapped("%s", controls);
                     ImGui::TextWrapped("%s", electronics_.controlsHelp());
                 }
                 break;
             case 1: {
+                if (!spec_.venn()) {
+                    heading("Provas");
+                    hint("Mire no vestígio e pressione O para registrá-lo.");
+                    for (std::size_t i = 0; i < spec_.traces.size(); ++i) {
+                        ImGui::PushID(int(i));
+                        if (traceCollected_[i]) {
+                            ImGui::TextColored(amber, "%s", spec_.traces[i].title.c_str());
+                            ImGui::TextWrapped("%s", spec_.traces[i].note.c_str());
+                        } else ImGui::TextDisabled("* Vestígio pendente");
+                        ImGui::PopID();
+                    }
+                    break;
+                }
                 heading("Cartões de investigação");
                 if (!evidence_) {
                     hint("Nenhum cartão registrado. Converse com os moradores, examine objetos e colete vestígios.");
@@ -423,7 +445,7 @@ void Case::draw() {
                 ImGui::Text("%s em estoque: %d", deviceNames[0], inventory_.inHand(Tool::Camera));
                 ImGui::Text("%s em estoque: %d", deviceNames[1], inventory_.inHand(Tool::Sensor));
                 ImGui::Text("%s em estoque: %d", deviceNames[2], inventory_.trapStock());
-                if (!supplied_) hint("A caçamba da F-1000 guarda o restante do equipamento. Chegue perto e use J para retirar.");
+                if (!supplied_ && spec_.deposit) hint("A caçamba da F-1000 guarda o restante do equipamento. Chegue perto e use J para retirar.");
                 heading("Casa e aparelhos");
                 ImGui::Text("Energia: %s", breakerOn_ ? "ligada" : "desligada");
                 if (electronics_.deviceCount(venn::DeviceKind::Amplifier) > 0)
@@ -448,30 +470,40 @@ void Case::draw() {
                 case Outcome::Partial: ImGui::TextColored(amber, "Sucesso parcial"); break;
                 case Outcome::Failure: ImGui::TextColored(amber, "Contrato fracassado"); break;
                 }
-                if (state.rescued) ImGui::TextUnformatted("Daren foi resgatado.");
-                for (int i = 0; i < Parasite; ++i) {
-                    const auto& care = trauma_[i];
-                    if (!state.actors[i].alive) ImGui::Text("%s: não sobreviveu", speakers[i]);
-                    else if (care.buried) ImGui::Text("%s: sob os escombros", speakers[i]);
-                    else if (i == Daren && state.critical) ImGui::TextUnformatted("Daren: em estado crítico");
-                    else if (care.stabilized) ImGui::Text("%s: condição estabilizada", speakers[i]);
-                    else if (care.deadline > 0.f) ImGui::Text("%s: precisa de socorro", speakers[i]);
+                if (spec_.venn()) {
+                    if (state.rescued) ImGui::TextUnformatted("Daren foi resgatado.");
+                    for (int i = 0; i < Parasite; ++i) {
+                        const auto& care = trauma_[i];
+                        if (!state.actors[i].alive) ImGui::Text("%s: não sobreviveu", speakers[i]);
+                        else if (care.buried) ImGui::Text("%s: sob os escombros", speakers[i]);
+                        else if (i == Daren && state.critical) ImGui::TextUnformatted("Daren: em estado crítico");
+                        else if (care.stabilized) ImGui::Text("%s: condição estabilizada", speakers[i]);
+                        else if (care.deadline > 0.f) ImGui::Text("%s: precisa de socorro", speakers[i]);
+                    }
+                } else {
+                    const auto registered = std::ranges::count(traceCollected_, 1);
+                    ImGui::Text("Vestígios registrados: %d de %zu", int(registered), spec_.traces.size());
                 }
                 heading("Pagamento");
                 ImGui::Text("Valor combinado: R$ %d,00", agreedPayment);
                 if (state.damaged)
-                    ImGui::TextWrapped("Dano material registrado. Se houver pagamento, o desconto único é de R$ %d,00 (10%%).", agreedPayment / 10);
+                    ImGui::TextWrapped("Dano material registrado. Se houver pagamento, o desconto único é de R$ %d,00 (%d%%).",
+                                       agreedPayment - spec_.payout(true), spec_.damageDiscount);
                 else ImGui::TextUnformatted("Sem desconto por dano material.");
                 if (received_) {
                     ImGui::TextColored(amber, "Valor já recebido: R$ %d,00", received_);
                     hint("O contrato não será pago novamente.");
                 } else if (finished()) {
                     if (payout_ == 0)
-                        hint(playerFatal_ ? "O contrato não terá pagamento: Bane causou a morte de um morador." :
+                        hint(playerFatal_ ? (spec_.venn() ? "O contrato não terá pagamento: Bane causou a morte de um morador." :
+                                                            "O contrato não terá pagamento.") :
                                             "O contrato não terá pagamento.");
                     else {
                         ImGui::TextColored(amber, "A receber: R$ %d,00", payout_);
-                        hint(state.actors[Mara].alive ? "Converse com Mara [I] para receber." : "Retire o valor no local combinado [I].");
+                        if (spec_.venn())
+                            hint(state.actors[Mara].alive ? "Converse com Mara [I] para receber." : "Retire o valor no local combinado [I].");
+                        else
+                            hint("Feche o caderno e pressione [I] para receber.");
                     }
                 } else hint("Pagamento pendente: a ocorrência ainda não foi encerrada.");
                 break;
@@ -487,9 +519,9 @@ void Case::draw() {
 void Case::drawInventory() {
     pushPanelStyle(*ImGui::GetMainViewport());
     if (ImGui::Begin("Inventário###venn_case_inventory", nullptr, panelFlags)) {
-        ImGui::TextColored(amber, "Inventário da VIG-001   ·   Tab ou Esc fecha");
+        ImGui::TextColored(amber, "Inventário da %s   ·   Tab ou Esc fecha", spec_.upperId().c_str());
         if (!feedback_.empty() && feedbackHold_ > 0.f) ImGui::TextWrapped("%s", feedback_.c_str());
-        if (!cargoReach_) hint("Para retirar ou pôr na caçamba, vá até a caçamba, do outro lado da rua.");
+        if (!cargoReach_ && spec_.deposit) hint("Para retirar ou pôr na caçamba, vá até a caçamba, do outro lado da rua.");
         ImGui::Spacing();
 
         heading("Ferramentas");

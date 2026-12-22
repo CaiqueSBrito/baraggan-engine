@@ -1,6 +1,7 @@
 #pragma once
 
 #include <nlohmann/json.hpp>
+#include <glm/vec3.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -14,14 +15,29 @@
 
 namespace venn {
 // Tipos de valor e de pino do catálogo; `variavel` assume o tipo da variável escolhida no nó.
-enum class PinType : std::uint8_t { Exec, Number, Bool, Text, Variable, Light, Asset };
+enum class PinType : std::uint8_t { Exec, Number, Bool, Text, Variable, Light, Asset, Npc, Lugar };
 
 enum class LightAction : std::uint8_t { Off, On, Toggle };
+
+class Navigator;
+// Leitura do estado de um NPC controlado, para desenho e fala.
+struct NpcState {
+    std::string id, pose;
+    glm::vec3 feet{};
+    float yaw = 0.f, poseSeconds = 0.f, speechRemaining = 0.f;
+    std::optional<std::string> speech;
+    bool walking = false;
+    std::optional<int> voice;
+};
 
 // Ações do jogo chamadas pela máquina; o chamador decide como aplicar luz e ligação.
 struct Host {
     virtual void light(std::uint32_t light, LightAction action) = 0;
     virtual void connect(std::uint32_t target) = 0;
+    // Suporte opcional: sem ele o nó de NPC para com erro claro.
+    virtual std::optional<glm::vec3> player() { return std::nullopt; }
+    virtual Navigator* navigator() { return nullptr; }
+    virtual bool npcBusy(std::string_view) { return false; }
     virtual ~Host() = default;
 };
 
@@ -46,6 +62,7 @@ public:
     bool playable(std::uint32_t instance) const;
     bool playable(std::string_view object) const;
     std::uint32_t controlled() const;
+    std::span<const NpcState> npcs() const;
 
     // Avança um quadro (tempo do jogo) e devolve o primeiro erro; a instância que falhou para.
     std::optional<std::string> advance(double gameSeconds, Host& host);

@@ -4,6 +4,7 @@
 #include "behavior.hpp"
 #include "case.hpp"
 #include "exploration.hpp"
+#include "occurrence_spec.hpp"
 #include "rubble.hpp"
 #include <memory>
 #include <optional>
@@ -13,8 +14,8 @@ class Renderer;
 
 class Incident {
 public:
-    Incident(int channel, Renderer& renderer, Audio& audio);
-    void advance(Exploration&, View&, Audio&, Actors&, float dt);
+    Incident(int channel, Renderer& renderer, Audio& audio, const OccurrenceSpec& spec);
+    void advance(Exploration&, View&, Audio&, Actors* actors, float dt);
     bool clear(const View&); // true se retirou escombro
     Case game;
 private:

@@ -27,7 +27,7 @@ using Json = nlohmann::json;
 namespace fs = std::filesystem;
 constexpr int version = 3;
 constexpr std::uintmax_t maxFileSize = 8 * 1024 * 1024;
-constexpr char saveName[] = "case-vig-001.json";
+// O nome do arquivo é montado por savePath(occurrence): "case-" + código + ".json".
 constexpr std::size_t occurrenceIdSize = 32;
 constexpr char hexDigits[] = "0123456789abcdef";
 
@@ -35,10 +35,11 @@ void expect(bool condition) {
     if (!condition) throw std::runtime_error("dados fora do formato da ocorrência");
 }
 
-fs::path savePath() {
+fs::path savePath(const std::string& occurrence) {
+    const auto name = "case-" + occurrence + ".json";
     std::unique_ptr<char, decltype(&SDL_free)> dir(SDL_GetPrefPath("Vigilia", "Vigilia"), SDL_free);
     if (!dir) throw std::runtime_error("diretório de salvamento indisponível");
-    return fs::path(dir.get()) / saveName;
+    return fs::path(dir.get()) / name;
 }
 
 bool replaceFile(const fs::path& path, const std::string& data) {
@@ -148,6 +149,13 @@ struct Archive {
     void member(const char* name, auto& object, auto fieldPtr, auto... codec) {
         field(name, object.*fieldPtr, codec...);
     }
+    void optionalMember(const char* name, auto& object, auto fieldPtr, auto... codec) {
+        if constexpr (Reading) {
+            expect(data.is_object());
+            if (!data.contains(name)) return;
+        }
+        member(name, object, fieldPtr, codec...);
+    }
 
     void sequence(auto& values, std::size_t limit, auto... codec) {
         if constexpr (Reading) {
@@ -174,6 +182,9 @@ struct Commit {
     T& source;
     void member(const char*, T& destination, auto field, auto...) const noexcept {
         destination.*field = std::move(source.*field);
+    }
+    void optionalMember(const char* name, T& destination, auto field, auto... codec) const noexcept {
+        member(name, destination, field, codec...);
     }
 };
 
@@ -353,6 +364,8 @@ struct CaseSnapshot {
         field("aviso_estrutura", &Case::weakWarned_);
         field("estrutura_comprometida", &Case::structureFailed_);
         field("legenda", &Case::subtitle_);
+        // Campo opcional: saves anteriores aos vestígios por dados começam sem nenhum registrado.
+        ar.optionalMember("vestigios", c, &Case::traceCollected_, arrayOf(c.spec_.traces.size()));
     }
 
     static void validate(Case& c) {
@@ -365,6 +378,8 @@ struct CaseSnapshot {
         expect(c.locked_.size() == std::size_t(c.room_.doors) && c.sealed_.size() == c.locked_.size());
         for (const auto value : c.locked_) expect(value <= 1);
         for (const auto value : c.sealed_) expect(value <= 1);
+        expect(c.traceCollected_.size() == c.spec_.traces.size());
+        for (const auto value : c.traceCollected_) expect(value <= 1);
         expect(c.outcome_ <= Case::Outcome::Failure && c.visit_ <= Case::DoorVisit::Received);
         expect(between(c.loaded_, 0, 4) && between(c.reserve_, 0, 12) &&
                c.loaded_ + c.reserve_ + c.impacts.size() <= 12 &&
@@ -374,8 +389,9 @@ struct CaseSnapshot {
         for (const auto& injury : c.trauma_)
             expect(injury.deadline >= 0.f && between(injury.treatment, 0.f, 30.f));
         expect(between(c.breath_, 0.f, 1.f));
-        const auto validPayment = [](int amount) {
-            return amount == 0 || amount == Case::agreedPayment || amount == Case::agreedPayment * 9 / 10;
+        const auto validPayment = [&c](int amount) {
+            return amount == 0 || amount == c.agreedPayment ||
+                   amount == c.agreedPayment * (100 - c.spec_.damageDiscount) / 100;
         };
         expect(validPayment(c.received_) && validPayment(c.payout_));
         if (c.payout_ != 0)
@@ -445,9 +461,10 @@ std::string Case::newOccurrenceId() {
 
 bool Case::recordPayment(int amount) const {
     try {
-        expect(amount == agreedPayment || amount == agreedPayment * 9 / 10);
+        expect(amount == 0 || amount == agreedPayment ||
+               amount == agreedPayment * (100 - spec_.damageDiscount) / 100);
         expect(validOccurrenceId(occurrenceId_));
-        const auto path = savePath();
+        const auto path = savePath(spec_.id);
         std::error_code error;
         const auto status = fs::status(path, error);
         if (status.type() == fs::file_type::not_found) return true;
@@ -461,7 +478,7 @@ bool Case::recordPayment(int amount) const {
         expect(validOccurrenceId(savedId));
         if (savedId != occurrenceId_) return true;
         expect((document.at("versao") == version || document.at("versao") == 2) &&
-               document.at("ocorrencia") == "VIG-001");
+               document.at("ocorrencia") == spec_.upperId());
         auto& receipt = document.at("valor_recebido");
         expect(receipt.is_number_integer() && receipt == 0);
         // Atualiza só o recibo. O mundo permanece no ponto do último salvamento.
@@ -475,7 +492,7 @@ bool Case::recordPayment(int amount) const {
 void Case::save(const Exploration& player, const View& view, const Rubble* rubble) {
     try {
         expect(validOccurrenceId(occurrenceId_));
-        Json document{{"versao", version}, {"ocorrencia", "VIG-001"},
+        Json document{{"versao", version}, {"ocorrencia", spec_.upperId()},
                       {"ocorrencia_id", occurrenceId_}, {"valor_recebido", received_}};
         Archive<false> occurrence{document["caso"]};
         CaseSnapshot::fields(std::as_const(*this), occurrence);
@@ -492,7 +509,7 @@ void Case::save(const Exploration& player, const View& view, const Rubble* rubbl
             const auto saved = rubble->snapshot();
             Archive<false>{document}.field("escombros", saved, debris);
         }
-        if (!writeDocument(savePath(), document))
+        if (!writeDocument(savePath(spec_.id), document))
             throw std::runtime_error("falha de escrita");
         feedback_ = "Sessão salva.";
     } catch (const std::exception&) {
@@ -503,7 +520,7 @@ void Case::save(const Exploration& player, const View& view, const Rubble* rubbl
 
 void Case::load(Exploration& player, View& view, Incident& incident) {
     try {
-        const auto path = savePath();
+        const auto path = savePath(spec_.id);
         std::error_code error;
         const auto status = fs::status(path, error);
         if (!fs::is_regular_file(status)) {
@@ -522,7 +539,7 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         int format{};
         Archive<true> root{document};
         root.field("versao", format);
-        expect(document.at("ocorrencia") == "VIG-001");
+        expect(document.at("ocorrencia") == spec_.upperId());
         if (format != version && format != 2) {
             feedback_ = "A versão desta sessão salva não é compatível.";
             feedbackHold_ = 5.f;
@@ -531,7 +548,7 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         auto id = document.at("ocorrencia_id").get<std::string>();
         expect(validOccurrenceId(id));
 
-        Case next(room_);
+        Case next(room_, spec_);
         root.field("valor_recebido", next.received_);
         Exploration restored(player);
         View camera = view; // Preserva opções de depuração e o overlay emprestado pelo loop.

@@ -9,13 +9,16 @@ import sys
 
 
 _CATALOG = Path(__file__).resolve().parents[1] / 'venn' / 'blueprint.inc'
+_POSES = Path(__file__).resolve().parents[1] / 'venn' / 'poses.inc'
+_POSE = re.compile(r'VENN_POSE\("([^"]+)",\s*([A-Za-z0-9_]+)\)')
 _NODE = re.compile(
     r'VENN_BLUEPRINT_NODE\("([^"]+)",\s*"([^"]+)",\s*"([^"]+)",\s*(event|action|flow|value),'
     r'\s*"([^"]*)",\s*"([^"]*)"\)'
 )
-_PIN = re.compile(r'([a-z_0-9]+):(exec|number|bool|text|variavel|light|asset)(!?)')
+_PIN = re.compile(r'([a-z_0-9]+):(exec|number|bool|text|variavel|light|asset|npc|lugar)(!?)')
 _VARIABLE_TYPES = ('number', 'bool', 'text')
-_REFERENCES = ('light', 'asset')
+_REFERENCES = ('light', 'asset', 'npc', 'lugar')
+_LUGAR_KINDS = ('asset', 'object', 'npc', 'switch')
 _OPERATIONS = ('=', '≠', '<', '≤', '>', '≥')
 _NODE_FIELDS = ('x', 'y', 'variavel', 'operacao')
 _VARIABLE_NODES = ('variavel.ler', 'variavel.gravar')
@@ -36,6 +39,21 @@ def _pins(text, where):
             pins[match[1]] = dict(type=match[2], required=match[3] == '!')
         result.append(pins)
     return result
+
+
+@cache
+def poses():
+    """Nomes das poses visíveis dos NPCs, na ordem da tabela única."""
+    result = []
+    for index, line in enumerate(_POSES.read_text(encoding='utf-8').splitlines(), 1):
+        text = line.strip()
+        if not text or text.startswith('//'):
+            continue
+        match = _POSE.fullmatch(text)
+        if match is None or match[1] in result:
+            raise ValueError(f'Tabela de poses: linha {index} inválida')
+        result.append(match[1])
+    return tuple(result)
 
 
 @cache
@@ -228,6 +246,8 @@ def _graph(graph, where):
                     raise ValueError(f'{here}.values.{pin}: parâmetro inexistente ou de tipo errado: {value}')
                 continue
             _literal(value, kind, f'{here}.values.{pin}')
+            if name == 'npc.animar' and pin == 'pose' and value not in poses():
+                raise ValueError(f'{here}: pose inexistente: {value}')
             if name == 'fluxo.esperar' and pin == 'segundos' and value < 0:
                 raise ValueError(f'{here}: espera negativa')
             if name == 'evento.intervalo' and value <= 0:
@@ -357,7 +377,9 @@ def validate(d, entities):
             raise ValueError(f'{where}.refs: informe todos e apenas os parâmetros do grafo')
         for parameter, target in parameters.items():
             location = f'{where}.refs.{parameter}'
-            if _entity_kind(entities, refs[parameter], location) != target:
+            kind = _entity_kind(entities, refs[parameter], location)
+            valid = kind in _LUGAR_KINDS if target == 'lugar' else kind == target
+            if not valid:
                 raise ValueError(f'{location}: a referência deve apontar para uma entidade do tipo {target}')
             if refs[parameter].partition('/')[0] != identifier.partition('/')[0]:
                 raise ValueError(f'{location}: escolha uma referência da mesma residência')
@@ -367,6 +389,29 @@ def validate(d, entities):
             if variable is None or not variable['ajustavel']:
                 raise ValueError(f'{where}.values.{name}: variável inexistente ou não ajustável')
             _literal(value, variable['tipo'], f'{where}.values.{name}')
+
+        npcs = d.get('npcs')
+        for node in graph['nodes']:
+            if node['type'] != 'npc.falar' or not isinstance(node['values'].get('fala'), str):
+                continue
+            npc_parameter = node['values'].get('npc')
+            if npc_parameter not in parameters or parameters[npc_parameter] != 'npc':
+                continue
+            npc_id = refs[npc_parameter]
+            authored = npcs.get(npc_id) if isinstance(npcs, dict) else None
+            if not isinstance(authored, dict):
+                continue
+            lines = [line for category in authored.get('categories', ())
+                     for line in category['lines']]
+            lines += authored.get('uncategorized', ())
+            query = node['values']['fala']
+            matches = [line for line in lines if line.get('id') == query]
+            if not matches:
+                matches = [line for line in lines if line.get('title') == query]
+            if not matches:
+                raise ValueError(f'{where}, nó {node["id"]}: fala inexistente para {npc_id}: {query}')
+            if len(matches) > 1:
+                raise ValueError(f'{where}, nó {node["id"]}: fala ambígua para {npc_id}: {query}')
     _connections(canonical, bindings)
 
 

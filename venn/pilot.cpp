@@ -698,7 +698,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         }
         if (!bug.alive) {
             require(game.state.rescued && game.outcome_ == Case::Outcome::Success &&
-                    game.payout_ == Case::agreedPayment && !game.received_,
+                    game.payout_ == game.agreedPayment && !game.received_,
                     "o abate não encerrou o contrato com Daren resgatado e pagamento integral pendente");
             look(view,bug.feet+up*.22f);
             if (game.electronics_.ampOn(speaker_) && game.at(view,game.electronics_.center(speaker_),2.25f))
@@ -732,7 +732,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
     }
     case Pay:
         if (attempts_) {
-            require(game.received_ == game.payout_ && game.received_ == Case::agreedPayment,
+            require(game.received_ == game.payout_ && game.received_ == game.agreedPayment,
                     "Mara não confirmou o recebimento integral pelo jogo");
             resident(Mara);
             next(Balance,"16-mara-pagou");
@@ -762,7 +762,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
     case Close:
         if (ticks_ == 1) game.key(SDL_SCANCODE_N);
         else {
-            require(!game.paused() && game.state.rescued && game.received_ == Case::agreedPayment,
+            require(!game.paused() && game.state.rescued && game.received_ == game.agreedPayment,
                     "o resgate não terminou com o pagamento confirmado");
             next(End);
         }

@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -54,7 +55,12 @@ struct EditorPose {
     std::string modelId;
     glm::vec3 feet{};
     float yaw = 0.f; // radianos; 0 aponta para +Z.
+    ResidentMotion motion = ResidentMotion::Auto;
+    float seconds = 0.f;
+    float talk = 0.f;
 };
+// Nome em português da pose para o movimento; vazio quando não existe.
+std::optional<ResidentMotion> residentMotion(std::string_view name);
 
 class Actors {
 public:

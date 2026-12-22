@@ -53,7 +53,7 @@ private:
     void place(nlohmann::json& items) const;
     void addNode(nlohmann::json& graph, const nlohmann::json& catalog, const std::string& type, float x, float y);
     bool canvas(nlohmann::json& graph, const nlohmann::json& catalog);
-    void nodePanel(nlohmann::json& graph, const nlohmann::json& catalog);
+    void nodePanel(nlohmann::json& graph, const nlohmann::json& catalog, nlohmann::json& d);
     void parametersPanel(nlohmann::json& graph, nlohmann::json& d);
     void variablesPanel(nlohmann::json& graph, nlohmann::json& d);
     void diagnosticsPanel(nlohmann::json& graph);

@@ -4,6 +4,7 @@
 #include "devices_camera.hpp"
 #include "inventory.hpp"
 #include "occurrence.hpp"
+#include "occurrence_spec.hpp"
 #include <SDL3/SDL_scancode.h>
 #include <array>
 #include <cstdint>
@@ -25,7 +26,8 @@ bool toolHasFunction(Tool tool);
 
 class Case {
 public:
-    explicit Case(const Room& room);
+    explicit Case(const Room& room, const OccurrenceSpec& spec);
+    bool vennCast() const { return spec_.venn(); }
     GameState state;
     std::vector<glm::vec3> impacts;
     struct WallImpact { glm::vec3 point, normal; bool mineral, collapse; };
@@ -83,10 +85,10 @@ private:
     struct Link { Evidence first{}, second{}; };
     struct Trauma { float deadline{}, treatment{}; bool buried{}, stabilized{}; };
 
-    static constexpr float startSeconds = 20.5f * 3600;
+    float startSeconds{};
     static constexpr float clockScale = 12.f;
-    static constexpr float criticalSeconds = 24.f * 3600 / clockScale;
-    static constexpr int agreedPayment = 750;
+    float criticalSeconds{};
+    int agreedPayment{};
     static constexpr float cargoRange = 2.2f; // alcance da caçamba em metros: J, prompt e painel
     static constexpr std::size_t maximumSamples = 512;
     static constexpr std::array speakers{"Mara", "Daren", "Lia", "Nilo", "Parasita"};
@@ -164,6 +166,8 @@ private:
     void finishOutcome();
 
     const Room& room_;
+    OccurrenceSpec spec_;
+    std::vector<uint8_t> traceCollected_;
     std::string occurrenceId_;
     glm::vec3 tailgate_{}, breaker_{}, bed_{}, pipe_{}, weakWall_{};
     glm::vec3 collapsePoint_{}, trapHold_{};

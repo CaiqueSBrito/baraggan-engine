@@ -90,12 +90,27 @@ bool toolHasFunction(Tool tool) {
     }
 }
 
-Case::Case(const Room& room)
-    : room_(room), occurrenceId_(newOccurrenceId()), tailgate_{-1.49f,.75f,-5.6f}, breaker_{6.1f,1.48f,8.89f},
+Case::Case(const Room& room, const OccurrenceSpec& spec)
+    : startSeconds(float(spec.clock) / 3600.f), criticalSeconds(24.f * 3600.f / clockScale),
+      agreedPayment(spec.payment),
+      room_(room), spec_(spec), traceCollected_(spec.traces.size()),
+      occurrenceId_(newOccurrenceId()),
+      tailgate_(spec.deposit ? spec.deposit->position : glm::vec3{}),
+      breaker_(spec.breaker ? *spec.breaker : glm::vec3{}),
       bed_{5.22f,3.48f,10.94f}, pipe_{5.31f,2.87f,11.32f},
       weakWall_{5.25f,1.45f,8.70f}, locked_(room.doors), sealed_(room.doors),
       // Carga da VIG-001: caçamba {câmera 3, sensor 2, gravador 1, microfone 1, UV 1, térmica 1, kit 0}; na mão, o kit; 1 armadilha; martelo.
       inventory_(startingLoadout) {
+    if (!spec_.venn()) {
+        for (int i = 0; i < Parasite; ++i) {
+            state.actors[i].visible = false;
+            state.actors[i].alive = true;
+        }
+        state.actors[Parasite].visible = false;
+        state.actors[Parasite].alive = true;
+        inCab_ = spec_.cab;
+        medical_ = spec_.medical;
+    }
     electronics_.setDevices(room.devices, true);
     settleRecorder(); // o gravador começa na caçamba
     auto nearestDoor = [&](glm::vec3 point) {
@@ -113,7 +128,7 @@ Case::Case(const Room& room)
     rebuild();
     devices_.reserve(5);
     samples_.reserve(maximumSamples);
-    feedback_ = "20h30. Contrato ativo: observe os acessos ou bata à porta dos Venn.";
+    feedback_ = spec_.notice;
 }
 
 void Case::rebuild() {
@@ -710,7 +725,7 @@ bool Case::openInterview(int resident) {
 }
 
 void Case::advanceReception(Exploration& player, const View& view, float dt) {
-    if (frontDoor_ < 0 || !state.actors[Mara].alive) return;
+    if (!spec_.venn() || frontDoor_ < 0 || !state.actors[Mara].alive) return;
     if (visit_ == DoorVisit::Knocked) {
         doorWait_ -= dt;
         if (doorWait_ <= 0.f) {
@@ -728,6 +743,15 @@ void Case::advanceReception(Exploration& player, const View& view, float dt) {
 
 void Case::updatePrompt(const Exploration& player, const View& view) {
     prompt_ = nullptr;
+    if (!spec_.venn()) {
+        for (std::size_t i = 0; i < spec_.traces.size(); ++i)
+            if (!traceCollected_[i] && aiming(view, spec_.traces[i].position, 2.85f, .82f) &&
+                at(view, spec_.traces[i].position, 2.85f)) {
+                prompt_ = "[O] Registrar vestígio";
+                break;
+            }
+        return;
+    }
     if (collapseGrace_ > 0) prompt_ = "Estrutura cedendo; recue do vão!";
     else if (inCab_) prompt_ = "[E] Desembarcar   [X] Vigiar";
     else if (lengthSquared(view.eye-(cabStep+up)) < 2.2f) prompt_ = "[E] Reembarcar";
@@ -781,6 +805,12 @@ void Case::act(Exploration& player, View& view, Audio& audio, SDL_Scancode key) 
     }
     switch (key) {
     case SDL_SCANCODE_I: {
+        if (!spec_.venn()) {
+            if (finished() && payout_ && !received_) collectPayment(false);
+            else if (finished() && received_) feedback_ = "O contrato não será pago novamente.";
+            else feedback_ = "Feche o caderno e registre os vestígios para receber o pagamento.";
+            break;
+        }
         if (frontDoor_ >= 0 && player.target == frontDoor_ && visit_ == DoorVisit::Waiting &&
             state.actors[Mara].alive) {
             visit_ = DoorVisit::Knocked;
@@ -830,6 +860,19 @@ case SDL_SCANCODE_0: {
     break;
 }
     case SDL_SCANCODE_O: {
+        if (!spec_.venn()) {
+            for (std::size_t i = 0; i < spec_.traces.size(); ++i) {
+                if (traceCollected_[i]) continue;
+                const auto& trace = spec_.traces[i];
+                if (aiming(view, trace.position, 2.85f, .82f) && at(view, trace.position, 2.85f)) {
+                    traceCollected_[i] = 1;
+                    feedback_ = trace.title + " — " + trace.note;
+                    feedbackHold_ = 6.f;
+                    break;
+                }
+            }
+            break;
+        }
         struct Site { glm::vec3 point; Evidence evidence; };
         const auto& creature = state.actors[Parasite];
         const Site sites[]{
@@ -1087,6 +1130,11 @@ std::string_view Case::amplifierNear(const View& view, float reach) const {
 }
 
 void Case::advanceSound(const Exploration& player, const View& view, Audio& audio, float dt) {
+    if (!spec_.venn()) {
+        state.feedback = 0.f;
+        audio.feedback({},0.f);
+        return;
+    }
     state.feedback = 0.f;
     auto& bug = state.actors[Parasite];
     auto& host = state.actors[Daren];
@@ -1318,6 +1366,7 @@ void Case::advanceStructure(Exploration& player, const View& view, Audio& audio,
 }
 
 void Case::advanceHealth(const View& view, float dt) {
+    if (!spec_.venn()) return;
     auto& bug = state.actors[Parasite];
     auto& host = state.actors[Daren];
     if (burial_ > 0.f) {
@@ -1398,6 +1447,19 @@ void Case::collectPayment(bool transfer) {
 }
 
 void Case::finishOutcome() {
+    if (!spec_.venn()) {
+        const bool done = std::ranges::all_of(traceCollected_, [](uint8_t v) { return v != 0; });
+        if (!done && !playerFatal_ && state.actors[Parasite].alive) return;
+        const auto result = playerFatal_ || !state.actors[Parasite].alive ? Outcome::Failure : Outcome::Success;
+        if (outcome_ != result) {
+            feedback_ = result == Outcome::Failure ? "Contrato encerrado sem sucesso. Consulte o Balanço. [N]"
+                                                   : "Todos os vestígios foram registrados. Consulte o Balanço. [N]";
+            feedbackHold_ = 6.f;
+        }
+        outcome_ = result;
+        payout_ = result == Outcome::Failure ? 0 : spec_.payout(state.damaged);
+        return;
+    }
     if (state.actors[Parasite].alive && state.actors[Daren].alive) return;
     const auto living = std::count_if(state.actors.begin(),state.actors.begin()+Parasite,
                                      [](const Actor& actor) { return actor.alive; });
