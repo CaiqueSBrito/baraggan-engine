@@ -53,7 +53,8 @@ struct GPU {
             if (props.apiVersion < VK_API_VERSION_1_3) continue;
             auto features = candidate.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan13Features>();
             const auto& core = features.get<vk::PhysicalDeviceVulkan13Features>();
-            if (!core.dynamicRendering || !core.synchronization2) continue;
+            if (!core.dynamicRendering || !core.synchronization2 ||
+                !features.get<vk::PhysicalDeviceFeatures2>().features.textureCompressionBC) continue;
             const auto supported = candidate.enumerateDeviceExtensionProperties();
             auto has = [&](std::string_view name) {
                 return std::ranges::any_of(supported, [&](auto& ext) { return name == ext.extensionName.data(); });
@@ -78,15 +79,15 @@ struct GPU {
                 break;
             }
         }
-        if (!physical) throw std::runtime_error(presents ? "GPU Vulkan 1.3 com apresentação e timestamps não encontrada"
-                                                         : "GPU Vulkan 1.3 com timestamps não encontrada");
+        if (!physical) throw std::runtime_error(presents ? "GPU Vulkan 1.3 com apresentação, timestamps e texturas BC não encontrada"
+                                                         : "GPU Vulkan 1.3 com timestamps e texturas BC não encontrada");
         std::vector<const char*> enabled;
         if (presents) enabled.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
         if (budget) enabled.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
         float priority = 1;
         vk::DeviceQueueCreateInfo queueInfo{.queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority};
         vk::PhysicalDeviceVulkan13Features core{.synchronization2 = true, .dynamicRendering = true};
-        vk::PhysicalDeviceFeatures requested{.samplerAnisotropy = anisotropy};
+        vk::PhysicalDeviceFeatures requested{.samplerAnisotropy = anisotropy, .textureCompressionBC = true};
         device = physical.createDeviceUnique({.pNext = &core, .queueCreateInfoCount = 1, .pQueueCreateInfos = &queueInfo,
             .enabledExtensionCount = uint32_t(enabled.size()), .ppEnabledExtensionNames = enabled.data(),
             .pEnabledFeatures = &requested});

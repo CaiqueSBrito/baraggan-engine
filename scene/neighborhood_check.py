@@ -100,10 +100,10 @@ def inspect_package(path, buildings):
         header = read_struct(stream, bake.HEADER)
         magic, vertex_count, index_count, opaque_count, layers, resolution = header[:6]
         body_count, batch_count, gx, gy, gz, resident, doors, _, zone_count = header[25:34]
-        require(magic == b'VIG8' and 0 < opaque_count < index_count and opaque_count % 3 == index_count % 3 == 0
+        require(magic == b'VIG9' and 0 < opaque_count < index_count and opaque_count % 3 == index_count % 3 == 0
                 and len(index['layers']) == layers and studio['layers'] == index['layers']
                 and resolution == bake.LAYER_SIZE and 1 < doors <= 30 and body_count >= doors + 4,
-                f'Cabeçalho/atlas VIG8 inválido: {path}')
+                f'Cabeçalho/atlas VIG9 inválido: {path}')
         stream.seek((9 + 4)*4, os.SEEK_CUR)  # Pistas e lance legado de A.
         zones = {}
         for _ in range(zone_count):
@@ -115,20 +115,20 @@ def inspect_package(path, buildings):
         require(nav_magic == b'NAV1', f'Navegação NAV1 ausente: {path}')
         slabs = np.fromfile(stream, '<f4', slab_count*6).reshape(-1, 6)
         flights = np.fromfile(stream, '<f4', flight_count*5).reshape(-1, 5)
-        tail = (8*(resident*resolution**2 + (layers-resident)*256**2) + 24*gx*gy*gz*4 +
-                12*math.prod(bake.PANORAMA_SIZE) + 8*(layers-resident)*resolution**2)
+        tail = (2*(layers*bake.LAYER_BYTES + (layers-resident)*bake.THUMBNAIL_BYTES) + 24*gx*gy*gz*4 +
+                3*bake.texture_bytes(*bake.PANORAMA_SIZE))
         require(stream.tell() + vertex_count*bake.VERTEX_SIZE + index_count*4 + tail == size,
-                f'Layout VIG8 incompatível: {path}')
+                f'Layout VIG9 incompatível: {path}')
         vertices = np.fromfile(stream, np.uint8, vertex_count*bake.VERTEX_SIZE).reshape(-1, bake.VERTEX_SIZE)
         indices = np.fromfile(stream, '<u4', index_count).reshape(-1, 3)
-    require(indices.size and int(indices.max()) < len(vertices), f'Índices VIG8 inválidos: {path}')
+    require(indices.size and int(indices.max()) < len(vertices), f'Índices VIG9 inválidos: {path}')
     xyz = vertices[:, :12].view('<f4')
     opaque = indices[:opaque_count//3]
     batch_ranges = []
     for number, (*bounds, end, motion, layer, flags) in enumerate(batches):
         start = batch_ranges[-1][1] if batch_ranges else 0
         require(start < end//3 <= len(opaque) and end % 3 == 0 and layer < layers,
-                f'Lote VIG8 inválido: {path} lote {number}')
+                f'Lote VIG9 inválido: {path} lote {number}')
         batch_ranges.append((start, end//3, motion, index['layers'][layer], flags, np.asarray(bounds)))
     require(batch_ranges and batch_ranges[-1][1] == len(opaque), f'Lotes incompletos: {path}')
 

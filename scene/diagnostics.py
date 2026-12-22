@@ -30,7 +30,7 @@ UNITY_DESIGN = ['VIGILIA_Design.md', 'VIGILIA_Destruicao.md',
                 'Fechamentos/01-Casa-dos-Venn/P06-Consequencias-ferimentos-e-desfechos.md']
 AUTH_TESTS = ['engine/scene/test_authoring.py', 'engine/scene/test_editing.py']
 AUTH_TEST_COMMAND = shlex.join(['python3', '-m', 'unittest', 'discover', '-s', str(SCENE), '-p', 'test_*.py'])
-VULKAN_REQUIREMENTS = ['Vulkan 1.3', 'dynamicRendering', 'synchronization2', 'VK_KHR_swapchain',
+VULKAN_REQUIREMENTS = ['Vulkan 1.3', 'dynamicRendering', 'synchronization2', 'textureCompressionBC', 'VK_KHR_swapchain',
                        'fila com gráficos, compute, timestamps e apresentação na superfície SDL']
 INCLUDE = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.M)
 
@@ -229,7 +229,7 @@ def _module(args):
     graph['edges'] = {p: ds for p, ds in graph['edges'].items() if _filter(args.filter, [p, ds])}
     return dict(module='renderer', graph=graph, interfaces=['venn::Renderer', 'venn::View', 'venn::Metrics', 'venn::Scene::load'],
                 build_dependencies=['SDL3 3.4', 'Vulkan 1.3', 'GLM', 'VMA', 'Dear ImGui', 'slangc'],
-                runtime_inputs=['casa.vig (VIG8)', *[s + '.spv' for s in shaders]],
+                runtime_inputs=['casa.vig (VIG9)', *[s + '.spv' for s in shaders]],
                 commands=[_command('render', 'debug', 'normals', '--output', STATE / 'normals.png'),
                           _command('--capture', STATE / 'casa.png', '--time', '3', '--no-hud'),
                           _command('profile', 'gpu', '--output', STATE / 'gpu.json'), _command('test', 'scenario', 'all')],
@@ -304,7 +304,7 @@ def _destruction(args):
                 commands=[_command('scene', 'validate', '--district', DISTRICT),
                           _command('scene', 'query', '--district', DISTRICT, '--kind', 'wall'), AUTH_TEST_COMMAND],
                 implemented=['Classificação de autoria jogável/cenário, IDs por instância, dados de dano, apoios até a fundação e validação de vãos.',
-                             'VIG8 e runtime carregam apenas a Casa dos Venn, não a composição do bairro.'],
+                             'VIG9 e runtime carregam apenas a Casa dos Venn, não a composição do bairro.'],
                 restrictions=['Toda estrutura jogável responde a dano; volumes cenográficos não têm interior nem grafo de apoios.'],
                 pending=['Aberturas e colapso não são simulados no runtime. Construtor e prova de abertura previstos na 0.9.4.',
                          'Jolt e propagação física de colapso ficam para a 0.10; navegação, acústica e consequências persistentes são posteriores.'],
@@ -320,10 +320,10 @@ def _lighting(args):
     return dict(dependency='lighting', graph=graph, inputs=['engine/scene/scene.json', 'engine/scene/plan.json',
                         'GLBs referenciados pela planta e pelo lote', 'Embree 4', 'OpenMP', 'libdaylight.so', 'casa.vig', 'SPIR-V'],
                 interfaces=['bake.prepare_light', 'Scene::load', 'Uniforms/Frame (light.slang)', 'venn::View', 'venn::Renderer::draw'],
-                flow=['A planta resolve luzes e montagem do abajur; bake.py usa daylight.cpp/Embree/OpenMP e grava a irradiância no VIG8.',
+                flow=['A planta resolve luzes e montagem do abajur; bake.py usa daylight.cpp/Embree/OpenMP e grava a irradiância no VIG9.',
                       'O runtime combina irradiância preparada, materiais, sombras, reflexos e luz direta em Vulkan.'],
                 constraints=['A prévia reaproveita a iluminação indireta do bake; o build não incorpora overrides do bairro.'],
-                pending=['Recálculo contínuo em segundo plano é escopo de design; o comando por ambiente exige base VIG8 compatível.'],
+                pending=['Recálculo contínuo em segundo plano é escopo de design; o comando por ambiente exige base VIG9 compatível.'],
                 design=['VIGILIA_Engine_0.9.md §§ 1.1, 5 e 6'], tests=AUTH_TESTS,
                 commands=[_command('build'), _command('rebuild', 'lighting', '--room', 'sala'),
                           _command('--capture', STATE / 'lighting.png', '--time', '3', '--no-hud'),
@@ -669,7 +669,7 @@ def _source_scene(path, scene):
     if missing := {'table', 'chair', 'rug', 'radiogram'} - roles:
         raise ValueError('Papéis ausentes no bake: ' + ', '.join(sorted(missing)))
     if not 0 < len(plan.zones) <= 1024 or any(len(name.encode()) >= 48 for name, *_ in plan.zones):
-        raise ValueError('Quantidade ou nome de setores incompatível com VIG8')
+        raise ValueError('Quantidade ou nome de setores incompatível com VIG9')
     return plan
 
 
@@ -682,6 +682,10 @@ def _vig(path):
     slab = struct.Struct('<6f')
     flight = struct.Struct('<5f')
 
+    def bc7(width, height):
+        return sum(16 * max((width >> i) + 3 >> 2, 1) * max((height >> i) + 3 >> 2, 1)
+                   for i in range(max(width, height).bit_length()))
+
     def valid_flight(rect):
         left, right, first, last = rect
         return all(map(math.isfinite, rect)) and right-left >= .65-1e-5 and last-first >= 3-1e-5
@@ -689,28 +693,29 @@ def _vig(path):
     with path.open('rb') as file:
         raw = file.read(header.size)
         if len(raw) != header.size:
-            raise ValueError('Cabeçalho VIG8 incompleto')
+            raise ValueError('Cabeçalho VIG9 incompleto')
         values = header.unpack(raw)
         magic, vertices, indices, opaque, layers, side = values[:6]
         fov = values[24]
         bodies, batches, gx, gy, gz, resident, doors, _, zones = values[25:34]
-        if not (magic == b'VIG8' and vertices and indices and 0 < opaque <= indices and not (indices % 3 or opaque % 3)
+        if not (magic == b'VIG9' and vertices and indices and 0 < opaque <= indices and not (indices % 3 or opaque % 3)
                 and 0 < batches <= opaque // 3 and all(2 <= n <= 64 for n in (gx, gy, gz))
                 and doors <= 30 and doors + 4 <= bodies <= 1024 and 0 < zones <= 1024 and
                 7 <= resident < layers <= 128 and side == 1024 and 0 < fov < 180 and
                 all(map(math.isfinite, (*values[6:25], *values[34:])))):
-            raise ValueError('Campos incompatíveis com o leitor VIG8')
+            raise ValueError('Campos incompatíveis com o leitor VIG9')
         streamed = layers - resident
         metadata = 3 * 3 * 4 + 4 * 4 + zones * zone.size + bodies * 32 + batches * batch.size
         geometry = vertices * 60 + indices * 4
-        maps = 2 * (resident * side * side + streamed * 256 * 256) * 4
+        layer = bc7(side, side)
+        maps = 2 * (resident * layer + streamed * bc7(256, 256))
         volume = gx * gy * gz * 24 * 4
-        panorama = 4096 * 1536 * 3 * 4
-        pages = streamed * 2 * side * side * 4
+        panorama = 3 * bc7(4096, 1536)
+        pages = streamed * 2 * layer
         size = os.fstat(file.fileno()).st_size
         extra = size - (header.size + metadata + geometry + maps + volume + panorama + pages)
         if extra < 0:
-            raise ValueError('Tamanho incompatível com os setores, malhas e texturas declarados no VIG8')
+            raise ValueError('Tamanho incompatível com os setores, malhas e texturas declarados no VIG9')
         file.seek(3 * 3 * 4, os.SEEK_CUR)
         initial = struct.unpack('<4f', file.read(4 * 4))
         has_initial = any(initial)
@@ -721,7 +726,7 @@ def _vig(path):
             x0, y0, x1, y1, floor, name = zone.unpack(file.read(zone.size))
             if (name[-1] or not (x0 < x1 and y0 < y1) or floor not in range(0, 13, 3)
                     or not all(map(math.isfinite, (x0, y0, x1, y1)))):
-                raise ValueError(f'Setor VIG8 inválido: {i}')
+                raise ValueError(f'Setor VIG9 inválido: {i}')
             floors.add(int(floor) // 3)
         file.seek(bodies * 32, os.SEEK_CUR)
         end = 0
@@ -729,18 +734,18 @@ def _vig(path):
             *bounds, next_end, motion, layer, _ = batch.unpack(file.read(batch.size))
             if not (end < next_end <= opaque and next_end % 3 == 0 and motion <= doors + 3 and layer < layers and
                     all(map(math.isfinite, bounds))):
-                raise ValueError(f'Lote VIG8 inválido: {i}')
+                raise ValueError(f'Lote VIG9 inválido: {i}')
             end = next_end
         if end != opaque:
-            raise ValueError('Lotes VIG8 não cobrem todos os índices opacos')
+            raise ValueError('Lotes VIG9 não cobrem todos os índices opacos')
         slab_count, flight_count = 0, int(has_initial)
         if extra:
             if extra < navigation.size:
-                raise ValueError('Cabeçalho de navegação VIG8 incompleto')
+                raise ValueError('Cabeçalho de navegação VIG9 incompleto')
             magic, slab_count, flight_count = navigation.unpack(file.read(navigation.size))
             if (magic != b'NAV1' or flight_count > 4 or
                     extra != navigation.size + slab_count * slab.size + flight_count * flight.size):
-                raise ValueError('Seção de navegação VIG8 inválida')
+                raise ValueError('Seção de navegação VIG9 inválida')
             for i in range(slab_count):
                 x0, z0, x1, z1, bottom, top = fields = slab.unpack(file.read(slab.size))
                 if not (x0 < x1 and z0 < z1 and bottom < top and all(map(math.isfinite, fields))):
@@ -754,7 +759,7 @@ def _vig(path):
                 launches.add(floor)
             if has_initial != (0 in launches):
                 raise ValueError('Lance inicial inconsistente')
-    return dict(format='VIG8', bytes=size, vertices=vertices, indices=indices, opaque_indices=opaque,
+    return dict(format='VIG9', bytes=size, vertices=vertices, indices=indices, opaque_indices=opaque,
                 layers=layers, bodies=bodies, batches=batches, zones=zones, floors=sorted(floors),
                 navigation=dict(format='NAV1' if extra else 'legado', slabs=slab_count, flights=flight_count))
 
@@ -842,9 +847,9 @@ def _validate(args):
     path = Path(args.package).resolve() if args.package else BUILD / 'casa.vig'
     package = None
     if args.package or path.exists():
-        package = check('pacote VIG8', path, lambda: _vig(path), 'Gere um pacote compatível com ' + _command('build'))
+        package = check('pacote VIG9', path, lambda: _vig(path), 'Gere um pacote compatível com ' + _command('build'))
     else:
-        checked.append(dict(check='pacote VIG8', path=str(path), status='não verificado', reason='Pacote não gerado.', fix=_command('build')))
+        checked.append(dict(check='pacote VIG9', path=str(path), status='não verificado', reason='Pacote não gerado.', fix=_command('build')))
     index_path = path.with_suffix('.edit.json')
     index = None
     if package is not None:
@@ -901,4 +906,4 @@ def register(subparsers):
 
     validate = subparsers.add_parser('validate', help='Valida fontes, referências e pacote sem build').add_subparsers(dest='subject', required=True)
     project = _leaf(validate.add_parser('project', help='Valida o projeto nativo'), _validate, filtering=False)
-    project.add_argument('--package', metavar='ARQUIVO', help='Exige validação de um pacote VIG8 indicado')
+    project.add_argument('--package', metavar='ARQUIVO', help='Exige validação de um pacote VIG9 indicado')

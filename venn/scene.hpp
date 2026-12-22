@@ -120,10 +120,41 @@ inline void uploadTexture(vk::CommandBuffer cmd, const Image& image, vk::Buffer 
     mipmaps(cmd, image, extent, range);
 }
 
-// Cada par de cor e normal ocupa um só intervalo em VIG8.
+// Cadeia completa de mips em BC7: 16 bytes por bloco 4x4, até o nível de 1x1.
+constexpr size_t blockBytes(vk::Extent2D extent) {
+    size_t bytes = 0;
+    for (uint32_t i = 0; i < uint32_t(std::bit_width(std::max(extent.width,extent.height))); ++i)
+        bytes += size_t((std::max(extent.width>>i,1u)+3)/4)*((std::max(extent.height>>i,1u)+3)/4)*16;
+    return bytes;
+}
+
+// Copia cadeias prontas, uma por camada; não gera mips na GPU.
+inline void uploadBlocks(vk::CommandBuffer cmd, const Image& image, vk::Buffer staging,
+                         uint64_t offset, vk::Extent2D extent, uint32_t first, uint32_t count) {
+    auto range = image.range;
+    range.baseArrayLayer = first;
+    range.layerCount = count;
+    transition(cmd, image.handle, range, Layout::eUndefined, Layout::eTransferDstOptimal,
+               Stage::eFragmentShader, Access::eShaderSampledRead, Stage::eTransfer, Access::eTransferWrite);
+    std::array<vk::BufferImageCopy,16> regions;
+    for (uint32_t layer = first; layer < first+count; ++layer) {
+        for (uint32_t i = 0; i < range.levelCount; ++i) {
+            const vk::Extent2D size{std::max(extent.width>>i,1u), std::max(extent.height>>i,1u)};
+            regions[i] = {.bufferOffset = offset, .imageSubresource = {Aspect::eColor, i, layer, 1},
+                          .imageExtent = {size.width, size.height, 1}};
+            offset += size_t((size.width+3)/4)*((size.height+3)/4)*16;
+        }
+        cmd.copyBufferToImage(staging, image.handle, Layout::eTransferDstOptimal, range.levelCount, regions.data());
+    }
+    transition(cmd, image.handle, range, Layout::eTransferDstOptimal, Layout::eShaderReadOnlyOptimal,
+               Stage::eTransfer, Access::eTransferWrite, Stage::eFragmentShader, Access::eShaderSampledRead);
+}
+
+// Cada par de cor e normal ocupa um só intervalo em VIG9.
 struct TextureStream {
-    static constexpr uint32_t capacity = 12;
-    static constexpr size_t pairBytes = 2*1024*1024*4;
+    static constexpr uint32_t capacity = 32;
+    static constexpr vk::Extent2D pageSize{1024,1024};
+    static constexpr size_t pairBytes = 2*blockBytes(pageSize);
     std::array<Buffer,2> staging{Buffer(MemoryKind::Upload),Buffer(MemoryKind::Upload)};
     std::array<uint32_t,capacity> slots{};
     uint32_t resident{}, pending{}, buffer{}, uploads{}, evictions{};
@@ -200,8 +231,8 @@ struct TextureStream {
             if (cost[pending] < cost[old]) {
                 auto& b = staging[buffer];
                 check(vmaFlushAllocation(b.allocator,b.memory,0,pairBytes));
-                uploadTexture(cmd,color,b.handle,0,{1024,1024},resident+victim,1);
-                uploadTexture(cmd,normal,b.handle,pairBytes/2,{1024,1024},resident+victim,1);
+                uploadBlocks(cmd,color,b.handle,0,pageSize,resident+victim,1);
+                uploadBlocks(cmd,normal,b.handle,pairBytes/2,pageSize,resident+victim,1);
                 if (old) {
                     page(old) = int(resident)-int(old)-1;
                     ++evictions;
@@ -761,7 +792,7 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
     auto bytes = file.tellg();
     file.seekg(0);
     if (!file.read(reinterpret_cast<char*>(&header), sizeof(header)) ||
-        std::string_view(header.magic, 4) != "VIG8" || !header.vertices || !header.indices || header.indices % 3 ||
+        std::string_view(header.magic, 4) != "VIG9" || !header.vertices || !header.indices || header.indices % 3 ||
         !header.batches || header.batches > header.opaqueIndices/3 ||
         glm::any(glm::lessThan(header.grid, glm::uvec3(2))) || glm::any(glm::greaterThan(header.grid, glm::uvec3(256,64,64))) ||
         header.doors > 30 || header.bodies < header.doors+4 || header.bodies > 1024 ||
@@ -771,13 +802,14 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
         !(header.fov > 0 && header.fov < 180))
         throw std::runtime_error("Cabeçalho de casa.vig ausente ou inválido");
     const size_t mesh = header.vertices * sizeof(Vertex) + header.indices * sizeof(uint32_t);
-    const size_t pixels = size_t(header.side) * header.side * header.resident * 4;
+    const vk::Extent2D tile{header.side, header.side}, small{256,256};
+    const size_t maps = header.resident * blockBytes(tile);
     const auto streamed = header.layers - header.resident;
-    const size_t thumbnails = size_t(streamed)*256*256*4;
+    const size_t thumbnails = streamed * blockBytes(small);
     const auto grid = header.grid * glm::uvec3(1,1,24);
-    const size_t volumeOffset = mesh + 2*(pixels + thumbnails);
+    const size_t volumeOffset = mesh + 2*(maps + thumbnails);
     const size_t panorama = volumeOffset + size_t(grid.x)*grid.y*grid.z*4;
-    const size_t total = panorama + valleySize.width * valleySize.height * 3 * 4;
+    const size_t total = panorama + 3 * blockBytes(valleySize);
     const size_t collision = sizeof(room.clues) + sizeof(room.stairs) + header.zones * sizeof(Zone) +
                              header.bodies * sizeof(Body) + header.batches * sizeof(Batch);
     const size_t pagesWithoutNavigation = sizeof(header) + collision + total;
@@ -819,11 +851,13 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
     if (end != header.opaqueIndices) throw std::runtime_error("Lotes incompletos");
 
     Buffer staging{MemoryKind::Upload};
-    staging.create(gpu, total, vk::BufferUsageFlagBits::eTransferSrc,
+    // As malhas têm múltiplos de 4 bytes; os blocos BC7 exigem deslocamentos múltiplos de 16.
+    const size_t start = (16 - mesh%16) % 16;
+    staging.create(gpu, start + total, vk::BufferUsageFlagBits::eTransferSrc,
                    VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
-    if (!file.read(static_cast<char*>(staging.mapped), total)) throw std::runtime_error("Falha lendo a casa");
+    if (!file.read(static_cast<char*>(staging.mapped) + start, total)) throw std::runtime_error("Falha lendo a casa");
     if (edit) {
-        auto* points = static_cast<const Vertex*>(staging.mapped);
+        auto* points = reinterpret_cast<const Vertex*>(static_cast<const char*>(staging.mapped) + start);
         auto* indices = reinterpret_cast<const uint32_t*>(points + header.vertices);
         edit->vertices.assign(points,points+header.vertices);
         edit->indices.assign(indices,indices+header.opaqueIndices);
@@ -837,23 +871,22 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
         studio.load(room,batches,package.replace_extension(".studio"));
         uploadModels(gpu,actors);
     }
-    check(vmaFlushAllocation(staging.allocator, staging.memory, 0, total));
+    check(vmaFlushAllocation(staging.allocator, staging.memory, 0, start + total));
     geometry.create(gpu, mesh, vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eVertexBuffer |
                                 vk::BufferUsageFlagBits::eIndexBuffer);
-    const vk::Extent2D tile{header.side, header.side};
-    const auto usage = Usage::eSampled | Usage::eTransferDst | Usage::eTransferSrc;
+    const auto usage = Usage::eSampled | Usage::eTransferDst;
     const uint32_t levels = std::bit_width(header.side);
     const uint32_t slots = header.resident + TextureStream::capacity;
-    albedo.create(gpu, tile, Format::eR8G8B8A8Srgb, usage, levels, slots);
-    normals.create(gpu, tile, Format::eR8G8B8A8Unorm, usage, levels, slots);
-    smallColor.create(gpu, {256,256}, Format::eR8G8B8A8Srgb, usage, 9, streamed);
-    smallNormal.create(gpu, {256,256}, Format::eR8G8B8A8Unorm, usage, 9, streamed);
-    valley.create(gpu, valleySize, Format::eR8G8B8A8Srgb, usage, std::bit_width(valleySize.width), 3);
+    albedo.create(gpu, tile, Format::eBc7SrgbBlock, usage, levels, slots);
+    normals.create(gpu, tile, Format::eBc7UnormBlock, usage, levels, slots);
+    smallColor.create(gpu, small, Format::eBc7SrgbBlock, usage, 9, streamed);
+    smallNormal.create(gpu, small, Format::eBc7UnormBlock, usage, 9, streamed);
+    valley.create(gpu, valleySize, Format::eBc7SrgbBlock, usage, std::bit_width(valleySize.width), 3);
     irradiance.create(gpu, {grid.x,grid.y}, Format::eR8G8B8A8Unorm, Usage::eSampled | Usage::eTransferDst,
                       1, 1, false, grid.z);
     shadow.create(gpu, shadowSize, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled);
     lampShadow.create(gpu, lampSize, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled, 1, 6, true);
-    probe.create(gpu, probeSize, hdrFormat, usage | Usage::eColorAttachment, std::bit_width(probeSize.width), 6, true);
+    probe.create(gpu, probeSize, hdrFormat, usage | Usage::eTransferSrc | Usage::eColorAttachment, std::bit_width(probeSize.width), 6, true);
     probeDepth.create(gpu, probeSize, depthFormat, Usage::eDepthStencilAttachment);
     exposure.create(gpu, sizeof(float), vk::BufferUsageFlagBits::eStorageBuffer);
     for (uint32_t i = 0; i < lampFaces.size(); ++i) {
@@ -882,7 +915,7 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
 
     auto cmd = gpu.allocate();
     cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
-    cmd.copyBuffer(staging.handle, geometry.handle, vk::BufferCopy{0, 0, mesh});
+    cmd.copyBuffer(staging.handle, geometry.handle, vk::BufferCopy{start, 0, mesh});
     for (const Image* atlas : {&albedo,&normals}) {
         auto empty = atlas->range;
         empty.baseArrayLayer = header.resident;
@@ -890,14 +923,15 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
         transition(cmd,atlas->handle,empty,Layout::eUndefined,Layout::eShaderReadOnlyOptimal,
                    Stage::eNone,{},Stage::eFragmentShader,Access::eShaderSampledRead);
     }
-    uploadTexture(cmd, albedo, staging.handle, mesh, tile, 0, header.resident);
-    uploadTexture(cmd, normals, staging.handle, mesh + pixels, tile, 0, header.resident);
-    uploadTexture(cmd, smallColor, staging.handle, mesh + 2*pixels, {256,256});
-    uploadTexture(cmd, smallNormal, staging.handle, mesh + 2*pixels + thumbnails, {256,256});
-    uploadTexture(cmd, valley, staging.handle, panorama, valleySize);
+    const size_t textures = start + mesh;
+    uploadBlocks(cmd, albedo, staging.handle, textures, tile, 0, header.resident);
+    uploadBlocks(cmd, normals, staging.handle, textures + maps, tile, 0, header.resident);
+    uploadBlocks(cmd, smallColor, staging.handle, textures + 2*maps, small, 0, streamed);
+    uploadBlocks(cmd, smallNormal, staging.handle, textures + 2*maps + thumbnails, small, 0, streamed);
+    uploadBlocks(cmd, valley, staging.handle, start + panorama, valleySize, 0, 3);
     transition(cmd, irradiance.handle, irradiance.range, Layout::eUndefined, Layout::eTransferDstOptimal,
                Stage::eNone, {}, Stage::eTransfer, Access::eTransferWrite);
-    vk::BufferImageCopy volume{.bufferOffset = volumeOffset, .imageSubresource = {Aspect::eColor,0,0,1},
+    vk::BufferImageCopy volume{.bufferOffset = start + volumeOffset, .imageSubresource = {Aspect::eColor,0,0,1},
                                .imageExtent = {grid.x,grid.y,grid.z}};
     cmd.copyBufferToImage(staging.handle, irradiance.handle, Layout::eTransferDstOptimal, volume);
     transition(cmd, irradiance.handle, irradiance.range, Layout::eTransferDstOptimal, Layout::eShaderReadOnlyOptimal,

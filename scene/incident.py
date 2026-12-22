@@ -183,14 +183,19 @@ def main():
     try:
         resolved = occurrence.resolve(args.ocorrencia)
         occ_id = resolved['id']
+        try:
+            bake.require_base(resolved['package'], resolved['index'])
+        except ValueError as error:
+            prepare = 'build' if resolved['is_legacy'] else f'works occurrence prepare {occ_id}'
+            raise ValueError(f'Pacote da ocorrência "{occ_id}" ausente ou de outra versão. '
+                             f'Execute ./engine/run {prepare}') from error
         if resolved['is_legacy']:
             plan = house.load(resolved['plan_path'])
             structure = Structure(plan, resolved['index'], resolved['offset'], occurrence_id=occ_id)
         else:
-            missing = [p for p in (resolved['package'], resolved['index'], resolved['studio']) if not p.is_file()]
-            if missing:
+            if not resolved['studio'].is_file():
                 raise ValueError(
-                    f'Pacote da ocorrência "{occ_id}" ausente ({missing[0].name}). '
+                    f'Pacote da ocorrência "{occ_id}" ausente ({resolved["studio"].name}). '
                     f'Execute ./engine/run works occurrence prepare {occ_id}'
                 )
             doc = editing.Document(resolved['district_path'], neighborhood=True)

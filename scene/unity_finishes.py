@@ -1,4 +1,4 @@
-"""Fontes Unity anexadas ao atlas do VIG8, depois das camadas nativas.
+"""Fontes Unity anexadas ao atlas do VIG9, depois das camadas nativas.
 
 Contrato do runtime (engine/venn/finishes.cpp): camadas nativas editáveis ficam
 em 6..63 e as fontes Unity começam sempre em 64, com o prefixo exato "Unity: ".

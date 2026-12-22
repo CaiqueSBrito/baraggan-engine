@@ -47,6 +47,16 @@ MAX_LAYERS = 128
 HEADER = struct.Struct('<4s5I19f9I2f')
 VERTEX_SIZE = 60
 PANORAMA_SIZE = (4096, 1536)
+
+
+def texture_bytes(width, height):
+    # Cadeia completa em BC7: 16 bytes por bloco 4x4, até o nível de 1x1.
+    return sum(16 * max((width >> i) + 3 >> 2, 1) * max((height >> i) + 3 >> 2, 1)
+               for i in range(max(width, height).bit_length()))
+
+
+LAYER_BYTES = texture_bytes(LAYER_SIZE, LAYER_SIZE)
+THUMBNAIL_BYTES = texture_bytes(256, 256)
 # Campos escritos pelo solver; os alfas de dia, entardecer e noite são metadados.
 LIGHT_BYTES = (slice(36, 47), slice(48, 51), slice(52, 55), slice(56, 59))
 COMPONENT_TYPES = {5120: 'i1', 5121: 'u1', 5122: '<i2', 5123: '<u2', 5125: '<u4', 5126: '<f4'}
@@ -967,16 +977,16 @@ def require_base(output, index_path):
         index = house.read_json(index_path)
         with output.open('rb') as package:
             raw = package.read(HEADER.size)
-        if not isinstance(index, dict) or len(raw) != HEADER.size or raw[:4] != b'VIG8':
-            raise ValueError('cabeçalho VIG8 ou índice inválido')
+        if not isinstance(index, dict) or len(raw) != HEADER.size or raw[:4] != b'VIG9':
+            raise ValueError('cabeçalho VIG9 ou índice inválido')
         return index
     except (OSError, ValueError) as error:
-        raise ValueError(f'base VIG8 ausente ou inválida ({error}); execute a preparação completa, sem --room') from error
+        raise ValueError(f'base VIG9 ausente ou inválida ({error}); execute a preparação completa, sem --room') from error
 
 
 def validate_base(data, prefix, solid, windows, index, objects, layer_names, rooms, expected_size):
     def incompatible(reason):
-        raise ValueError(f'base VIG8 incompatível ({reason}); execute a preparação completa, sem --room')
+        raise ValueError(f'base VIG9 incompatível ({reason}); execute a preparação completa, sem --room')
 
     # Pular apenas câmera, direções, abajur e FOV, que são globais e não
     # mudam no recorte. Layout aqui é o leiaute binário, não a revisão de
@@ -1038,35 +1048,48 @@ def thumbnail(pixels, attr):
     return small
 
 
-def write_package(out, prefix, solid, windows, layers, layer_names, resident, field, cache):
+def compress(cache, library, label, attr, pixels):
+    def create():
+        height, width = pixels.shape[:2]
+        blocks = np.empty(texture_bytes(width, height), dtype=np.uint8)
+        encode_texture = ctypes.CDLL(str(library.resolve())).compress_texture
+        encode_texture.argtypes = (ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p)
+        encode_texture.restype = None
+        encode_texture(pixels.ctypes.data, width, height, attr == 'base', blocks.ctypes.data)
+        return blocks,
+
+    pixels = np.ascontiguousarray(pixels)
+    key = digest(pixels, (SCENE_DIR / 'blocks.cpp').read_bytes())
+    return cache.arrays('blocks', (label, attr), key, create, label=label)[0]
+
+
+def write_package(out, prefix, solid, windows, layers, layer_names, resident, field, cache, library):
     out.write(prefix)
     for mesh in (solid, windows):
         out.write(mesh.vertices)
     for mesh in (solid, windows):
         out.write(mesh.indices)
     for attr in ('base', 'normal'):
-        for layer in layers[:resident]:
-            out.write(getattr(layer, attr))
-    # Miniaturas permanentes, separadas dos pares de mapas completos.
-    for attr in ('base', 'normal'):
-        for layer, label in zip(layers[resident:], layer_names[resident:], strict=True):
-            pixels = getattr(layer, attr)
-            key = digest(pixels, source(thumbnail, srgb_to_linear, linear_to_srgb, unorm8))
-            small, = cache.arrays('thumbnails', (label, attr), key,
-                                  lambda: (thumbnail(pixels, attr),), label=label)
-            out.write(small)
+        for layer, label in zip(layers[:resident], layer_names):
+            out.write(compress(cache, library, label, attr, getattr(layer, attr)))
+    # Miniaturas permanentes: os níveis de 256 texels para baixo de cada mapa completo.
+    pages = [[compress(cache, library, label, attr, getattr(layer, attr)) for attr in ('base', 'normal')]
+             for layer, label in zip(layers[resident:], layer_names[resident:], strict=True)]
+    for maps in zip(*pages, strict=True):
+        for blocks in maps:
+            out.write(blocks[-THUMBNAIL_BYTES:])
     out.write(field)
     panorama = cache.arrays('panorama', 'vale', (PANORAMA_SIZE, source(inspect.getmodule(valley))),
                             lambda: valley(*PANORAMA_SIZE))
     day, dusk, night, foliage = panorama
     rgba = np.empty((*foliage.shape, 4), dtype=np.uint8)
     rgba[..., 3] = foliage
-    for image in (day, dusk, night):
+    for name, image in (('dia', day), ('entardecer', dusk), ('noite', night)):
         rgba[..., :3] = image
-        out.write(rgba)
-    for layer in layers[resident:]:
-        out.write(layer.base)
-        out.write(layer.normal)
+        out.write(compress(cache, library, f'vale: {name}', 'base', rgba))
+    for maps in pages:
+        for blocks in maps:
+            out.write(blocks)
 
 
 def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REPORT):
@@ -1460,7 +1483,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
     grid, limits = light_grid(plan)
     origin = limits[:2]
     cell_mask = zone_cells(zone[1], grid, origin) if zone is not None else None
-    prefix = bytearray(HEADER.pack(b'VIG8', vertex_count, index_count, solid.indices.size, len(layers), LAYER_SIZE,
+    prefix = bytearray(HEADER.pack(b'VIG9', vertex_count, index_count, solid.indices.size, len(layers), LAYER_SIZE,
                                    *scene['camera'], *scene['target'], *lamp['position'], *directions.flat,
                                    lighting['vertical_fov_degrees'], len(bodies), len(batches) // 40, *grid,
                                    resident, table, sum(1 << i for i, door in enumerate(plan.doors)
@@ -1478,16 +1501,16 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
 
     streamed = len(layers) - resident
     volume_offset = len(prefix) + vertex_count * VERTEX_SIZE + index_count * 4
-    volume_offset += 8 * (resident * LAYER_SIZE**2 + streamed * 256**2)
+    volume_offset += 2 * (resident * LAYER_BYTES + streamed * THUMBNAIL_BYTES)
     cells = math.prod(grid.tolist())
-    size = volume_offset + 24 * cells * 4 + 12 * math.prod(PANORAMA_SIZE) + 8 * streamed * LAYER_SIZE**2
+    size = volume_offset + 24 * cells * 4 + 3 * texture_bytes(*PANORAMA_SIZE) + 2 * streamed * LAYER_BYTES
     objects = list(records.values())
     with ExitStack() as stack:
         base = None
         if zone is not None:
             base = stack.enter_context(output.open('rb'))
             if os.fstat(base.fileno()).st_size != size:
-                raise ValueError('tamanho da base VIG8 incompatível; execute a preparação completa, sem --room')
+                raise ValueError('tamanho da base VIG9 incompatível; execute a preparação completa, sem --room')
             with mmap.mmap(base.fileno(), 0, access=mmap.ACCESS_READ) as data:
                 validate_base(data, prefix, solid, windows, base_index, objects, layer_names, rooms, size)
         field = prepare_light(cache, library, solid, shadow_indices, panes, directions, lamp,
@@ -1502,14 +1525,14 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
             affected = dict(vertices=int(vertex_mask.sum()), cells=int(cell_mask.sum()),
                             sections=['luz dos vértices', 'grade de luz'])
         else:
-            write_package(out, prefix, solid, windows, layers, layer_names, resident, field, cache)
+            write_package(out, prefix, solid, windows, layers, layer_names, resident, field, cache, library)
             index = dict(objects=objects, bytes=size)
             affected = dict(vertices=len(solid.vertices), cells=cells,
                             sections=['geometria', 'materiais', 'luz dos vértices', 'grade de luz', 'panorama'])
         layout = house.layout(plan.building) if neighborhood is None else digest(neighborhood.layouts)
         index.update(layout=layout, layers=layer_names, rooms=rooms)
         if out.tell() != size:
-            raise ValueError('tamanho inesperado ao gravar o pacote VIG8')
+            raise ValueError('tamanho inesperado ao gravar o pacote VIG9')
         report = dict(mode='room' if zone is not None else 'full', room=zone[0] if zone is not None else None,
                       output=str(output), index=str(index_path), report=str(report_path), bytes=size,
                       affected=affected, cache=cache.report(),
@@ -1528,7 +1551,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Grava a residência em formato VIG8.')
+    parser = argparse.ArgumentParser(description='Grava a residência em formato VIG9.')
     parser.add_argument('library', type=Path, metavar='DAYLIGHT')
     parser.add_argument('output', type=Path, metavar='OUTPUT')
     parser.add_argument('--plan', type=Path, default=SCENE_DIR / 'plan.json')

@@ -16,7 +16,7 @@ class Machine;
 class Navigator;
 struct NpcState;
 
-// VIG8: eixo local X e sua perpendicular no plano do piso, em metros.
+// VIG9: eixo local X e sua perpendicular no plano do piso, em metros.
 struct Body {
     glm::vec2 center, half, axis;
     float bottom, top;

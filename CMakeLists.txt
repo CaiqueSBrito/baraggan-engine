@@ -31,7 +31,7 @@ target_include_directories(venn_support SYSTEM PUBLIC ${imgui_SOURCE_DIR} ${VMA_
 target_link_libraries(venn_support PUBLIC Vulkan::Vulkan SDL3::SDL3)
 
 set(scene "${CMAKE_CURRENT_SOURCE_DIR}/scene")
-add_library(daylight SHARED scene/daylight.cpp)
+add_library(daylight SHARED scene/daylight.cpp scene/blocks.cpp)
 target_compile_features(daylight PRIVATE cxx_std_23)
 target_include_directories(daylight SYSTEM PRIVATE ${GLM_INCLUDE_DIR} ${EMBREE_INCLUDE_DIR})
 target_link_libraries(daylight PRIVATE ${EMBREE_LIBRARY} OpenMP::OpenMP_CXX)

@@ -1,4 +1,4 @@
-"""Monta as residências jogáveis e o cenário no mesmo pacote VIG8."""
+"""Monta as residências jogáveis e o cenário no mesmo pacote VIG9."""
 from collections import defaultdict
 from copy import deepcopy
 from dataclasses import replace
@@ -355,7 +355,7 @@ class _Neighborhood:
 
 
 def build(path, impacts, output, library):
-    """Prepara o VIG8, seu índice, o Studio e o relatório isolado do bairro."""
+    """Prepara o VIG9, seu índice, o Studio e o relatório isolado do bairro."""
     neighborhood = _Neighborhood(path, impacts)
     output, library = Path(output), Path(library)
     output.parent.mkdir(parents=True, exist_ok=True)

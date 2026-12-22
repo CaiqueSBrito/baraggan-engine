@@ -1,4 +1,4 @@
-"""Pacote VIG8 de geometria local para os modelos instanciados pela autoria."""
+"""Pacote VIG9 de geometria local para os modelos instanciados pela autoria."""
 from dataclasses import dataclass
 from functools import lru_cache
 import struct
