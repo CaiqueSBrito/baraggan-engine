@@ -134,8 +134,10 @@ def _kitchen(doc, token, center, width):
     layout = construction.edit(original, building, action)
     layout['walls'][KITCHEN_WALL].setdefault('entrySwitchClearance', .24)
     data = deepcopy(studio.contents(doc.data))
-    graph = dict(parameters={'luz': 'light'}, nodes=[dict(id='pressed', type='interruptor.acionado'),
-                 dict(id='toggle', type='luz.alternar', parameter='luz')], edges=[['pressed', 'toggle']])
+    graph = dict(formato=2, parameters={'luz': 'light'}, variables={},
+                 nodes=[dict(id='pressed', type='interruptor.acionado', values={}),
+                        dict(id='toggle', type='luz.alternar', values={'luz': 'luz'})],
+                 edges=[['pressed.saida', 'toggle.entrada']])
     if data['graphs'].get(KITCHEN_GRAPH, graph) != graph:
         raise Invalid(KITCHEN_GRAPH, 'graph', 'ID de grafo já usado', 'Preserve o grafo existente e libere outro ID')
     if data['bindings'].get(trigger, KITCHEN_BINDING) != KITCHEN_BINDING:

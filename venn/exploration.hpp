@@ -1,16 +1,18 @@
 #pragma once
 
 #include <glm/glm.hpp>
+#include <nlohmann/json_fwd.hpp>
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace venn {
 class Audio;
 struct View;
-struct Circuit;
+class Machine;
 
 // VIG8: eixo local X e sua perpendicular no plano do piso, em metros.
 struct Body {
@@ -54,9 +56,11 @@ struct Room {
     std::vector<Body> bodies;
     std::vector<uint8_t> removed;
     bool collides(int i) const { return i != rug() && !removed[i]; }
-    struct Trigger { Body volume; int body; };
+    // `instance` é o blueprint do objeto na máquina montada com `blueprints` e `lightIds`.
+    struct Trigger { Body volume; int body; uint32_t instance; };
     std::vector<Trigger> triggers;
-    std::shared_ptr<const Circuit> circuit;
+    // Grafos e vínculos desta casa; nulo quando nenhum objeto tem blueprint.
+    std::shared_ptr<const nlohmann::json> blueprints;
     std::vector<glm::vec4> lights;
     std::vector<std::string> lightIds;
     uint32_t controlled = 0, fixedLights = 0;
@@ -71,12 +75,16 @@ struct Movement {
 class Exploration {
 public:
     Exploration(const Room& room, const View& start);
+    // Tempo dos blueprints: corre mesmo sem controle do jogador e só para na pausa.
+    void circuits(View& view, float dt);
     void advance(View& view, Movement input, float dt, Audio& audio);
     void interact();
     bool focused() const { return inspecting() || focus > 0; }
     bool inspecting() const { return inspection >= 0; }
     const char* action() const;
     const char* observation() const;
+    // Último blueprint que parou por erro; vazio enquanto todos rodam.
+    const std::string& failure() const { return halted; }
     unsigned examined = 0;
     glm::vec3 feet() const { return {position.x, floor, position.y}; }
 
@@ -97,6 +105,8 @@ private:
     void fall(float dt);
     void aim(const View& view);
     glm::vec3 clue(int index) const;
+    void restart();
+    void report(std::optional<std::string> error);
 
     glm::vec2 position;
     glm::vec3 oldDirection{};
@@ -108,5 +118,8 @@ private:
     int target = -1, evidence = -1, held = -1, inspection = -1;
     int trigger = -1;
     std::array<uint8_t,32> states{};
+    // Copiar a exploração compartilha a máquina; a cópia chama restart() antes de alterá-la.
+    std::shared_ptr<Machine> machine;
+    std::string halted;
 };
 } // namespace venn

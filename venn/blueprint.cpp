@@ -1,12 +1,16 @@
 #include "blueprint.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <deque>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <set>
 #include <tuple>
+#include <unordered_map>
+#include <utility>
 
 namespace venn {
 namespace blueprint_detail {
@@ -143,7 +147,7 @@ struct CatalogEntry {
 };
 
 constexpr CatalogEntry catalogEntries[] = {
-#define VENN_BLUEPRINT_NODE(id, title, group, kind, target, action, pins) \
+#define VENN_BLUEPRINT_NODE(id, title, group, kind, target, pins) \
     {id, title, group, #kind, target, pins},
 #include "blueprint.inc"
 #undef VENN_BLUEPRINT_NODE

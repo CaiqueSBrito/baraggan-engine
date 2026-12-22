@@ -24,8 +24,7 @@ _EXTERIOR_FIELDS = {'sky': (0, 2), 'sun': (0, 2), 'wetness': (0, 2)}
 
 
 def contents(source):
-    # O runtime atual lê o formato 1; grafos que só existem no formato 2 seguem como estão para a validação recusar.
-    return blueprint.to_legacy(source.get('studio', {section: {} for section in SECTIONS}), strict=False)
+    return blueprint.upgrade(source.get('studio', {section: {} for section in SECTIONS}))
 
 
 def revision(doc):

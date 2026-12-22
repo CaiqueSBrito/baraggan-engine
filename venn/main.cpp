@@ -356,13 +356,25 @@ bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Moni
                bool show, const Exploration* player, Editor* editor, Case* game) {
     const char* action = player && (!game || (!game->paused() && game->allowsInteraction(*player))) ?
                          player->action() : nullptr;
-    if (!show && !action && !editor && !game) return false;
+    const bool failed = player && !player->failure().empty();
+    if (!show && !action && !editor && !game && !failed) return false;
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
     if (editor) editor->draw(camera.view);
     else if (show) panel(renderer,limit,camera,stats);
     if (game) game->draw();
+    if (failed) {
+        const auto size = ImGui::GetIO().DisplaySize;
+        ImGui::SetNextWindowPos({16.f,size.y-16.f},ImGuiCond_Always,{0.f,1.f});
+        ImGui::SetNextWindowBgAlpha(.93f);
+        ImGui::Begin("##blueprint parado",nullptr,ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                     ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoFocusOnAppearing);
+        ImGui::PushTextWrapPos(std::min(480.f,size.x*.4f));
+        ImGui::TextUnformatted(player->failure().c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::End();
+    }
     if (action && (!editor || editor->mode == Editor::Playing)) {
         auto size = ImGui::GetIO().DisplaySize;
         if (!player->inspecting()) {
@@ -620,8 +632,10 @@ void run(SDL_Window* window, const Options& opts) {
         if (running && (!game || !game->paused())) camera.advance(dt);
         if (player && running) {
             const auto physicsStart = profile ? SDL_GetTicksNS() : 0;
-            if (!game || (!game->paused() && !game->seated()))
-                player->advance(camera.view,controls.movement,float(dt),*audio);
+            if (!game || !game->paused()) {
+                player->circuits(camera.view,float(dt));
+                if (!game || !game->seated()) player->advance(camera.view,controls.movement,float(dt),*audio);
+            }
             if (incident) incident->advance(*player,camera.view,*audio,*actors,float(dt));
             dust.advance(player->feet(), float(dt));
             if (game) while (!game->wallImpacts.empty()) {

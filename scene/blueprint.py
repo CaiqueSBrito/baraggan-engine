@@ -11,7 +11,7 @@ import sys
 _CATALOG = Path(__file__).resolve().parents[1] / 'venn' / 'blueprint.inc'
 _NODE = re.compile(
     r'VENN_BLUEPRINT_NODE\("([^"]+)",\s*"([^"]+)",\s*"([^"]+)",\s*(event|action|flow|value),'
-    r'\s*"([^"]*)",\s*(\w+),\s*"([^"]*)"\)'
+    r'\s*"([^"]*)",\s*"([^"]*)"\)'
 )
 _PIN = re.compile(r'([a-z_0-9]+):(exec|number|bool|text|variavel|light|asset)(!?)')
 _VARIABLE_TYPES = ('number', 'bool', 'text')
@@ -39,7 +39,8 @@ def _pins(text, where):
 
 
 @cache
-def _catalog():
+def catalog():
+    """Todos os tipos de nós, com título, grupo e pinos; o resultado é compartilhado."""
     result = {}
     for index, line in enumerate(_CATALOG.read_text(encoding='utf-8').splitlines(), 1):
         line = line.strip()
@@ -48,20 +49,14 @@ def _catalog():
         match = _NODE.fullmatch(line)
         if match is None:
             raise ValueError(f'Catálogo de blueprints: linha {index} inválida')
-        name, title, group, kind, target, handler, pins = match.groups()
-        if name in result or (kind == 'action') != (handler != 'nullptr'):
-            raise ValueError(f'Catálogo de blueprints: registro inválido de {name}')
+        name, title, group, kind, target, pins = match.groups()
+        if name in result:
+            raise ValueError(f'Catálogo de blueprints: nó repetido: {name}')
         if (kind in ('flow', 'value') and target) or (kind == 'action' and not target):
             raise ValueError(f'Catálogo de blueprints: alvo inválido em {name}')
         inputs, outputs = _pins(pins, name)
         result[name] = dict(title=title, group=group, kind=kind, target=target, inputs=inputs, outputs=outputs)
     return result
-
-
-def catalog():
-    """Tipos que o runtime atual executa; o editor e o formato 1 só recebem estes."""
-    return {name: dict(kind=spec['kind'], target=spec['target'])
-            for name, spec in _catalog().items() if spec['target']}
 
 
 def _object(value, where):
@@ -133,7 +128,7 @@ def _upgrade(graph, where):
     _shape(graph, where, ('nodes', 'edges', 'parameters'))
     if not isinstance(graph['nodes'], list) or not isinstance(graph['edges'], list):
         raise ValueError(f'{where}: nodes e edges devem ser listas')
-    types, kinds, nodes = _catalog(), {}, []
+    types, kinds, nodes = catalog(), {}, []
     for index, node in enumerate(graph['nodes']):
         location = f'{where}.nodes[{index}]'
         _object(node, location)
@@ -167,13 +162,18 @@ def _upgrade(graph, where):
     return dict(formato=2, nodes=nodes, edges=edges, parameters=graph['parameters'], variables={})
 
 
+def upgrade(d):
+    """Autoria com todos os grafos no formato 2; o disco ainda pode guardar o formato 1."""
+    return d | {'graphs': {key: _upgrade(value, f'Blueprint {key}') for key, value in d.get('graphs', {}).items()}}
+
+
 def _graph(graph, where):
     """Valida um grafo (formato 1 ou 2) e devolve o formato 2 canônico."""
     graph = _upgrade(graph, where)
     _shape(graph, where, ('formato', 'nodes', 'edges', 'parameters', 'variables'))
     if not isinstance(graph['nodes'], list) or not isinstance(graph['edges'], list):
         raise ValueError(f'{where}: nodes e edges devem ser listas')
-    types = _catalog()
+    types = catalog()
     parameters = _object(graph['parameters'], f'{where}.parameters')
     for name, kind in parameters.items():
         _id(name, f'{where}.parameters')
@@ -291,63 +291,26 @@ def _graph(graph, where):
     return graph
 
 
-def _legacy_graph(graph, where):
-    """Formato 1 de um grafo válido; recusa o que o runtime atual não executa."""
-    graph = _graph(graph, where)
-    if graph['variables']:
-        raise ValueError(f'{where}: variáveis não existem no runtime atual')
-    types, kinds, nodes = _catalog(), {}, []
-    for node in graph['nodes']:
-        spec = types[node['type']]
-        if not spec['target']:
-            raise ValueError(f"{where}, nó {node['id']}: {node['type']} não executa nesta versão do runtime")
-        kinds[node['id']] = spec['kind']
-        if spec['kind'] == 'action':
-            pin = next(name for name, pin_spec in spec['inputs'].items() if pin_spec['type'] == spec['target'])
-            nodes.append(dict(id=node['id'], type=node['type'], parameter=node['values'][pin]))
-        else:
-            nodes.append(dict(id=node['id'], type=node['type']))
-    edges = []
-    for source, destination in graph['edges']:
-        source_node, destination_node = source.rpartition('.')[0], destination.rpartition('.')[0]
-        if kinds.get(source_node) != 'event' or kinds.get(destination_node) != 'action':
-            raise ValueError(f'{where}, nó {source_node}: ligação {source} → {destination} não existe no runtime atual')
-        edges.append([source_node, destination_node])
-    return dict(nodes=nodes, edges=edges, parameters=dict(graph['parameters']))
-
-
-def _legacy_binding(binding):
-    if isinstance(binding, dict) and binding.get('values') == {}:
-        return {key: value for key, value in binding.items() if key != 'values'}
-    return binding
-
-
-def to_legacy(d, *, strict):
-    """Formato 1 que o runtime atual lê. Sem strict, grafo que ele não executa segue no formato 2."""
-    def graph(identifier, value):
-        try:
-            return _legacy_graph(value, f'Blueprint {identifier}')
-        except ValueError:
-            if strict:
-                raise
-            return value
-
-    graphs = {key: graph(key, value) for key, value in d.get('graphs', {}).items()}
-    bindings = {key: _legacy_binding(value) for key, value in d.get('bindings', {}).items()}
-    return d | {'graphs': graphs, 'bindings': bindings}
-
-
 def _connections(graphs, bindings):
     """Cada objeto ligado precisa ter um blueprint que receba a ligação, sem dar a volta."""
+    types = catalog()
     def targets(identifier, received):
         graph, refs = graphs[bindings[identifier]['graph']], bindings[identifier]['refs']
         nodes = {node['id']: node for node in graph['nodes']}
-        result = []
+        following = {}
         for source, destination in graph['edges']:
-            event, action = source.rpartition('.')[0], destination.rpartition('.')[0]
-            if (nodes[event]['type'] == _RECEIVED) == received and nodes[action]['type'] == _CONNECT:
-                result.append(refs[nodes[action]['values']['objeto']])
-        return result
+            following.setdefault(source.rpartition('.')[0], []).append(destination.rpartition('.')[0])
+        # Tudo o que roda depois do evento conta, mesmo com esperas e condições no meio.
+        pending = [key for key, node in nodes.items()
+                   if types[node['type']]['kind'] == 'event' and (node['type'] == _RECEIVED) == received]
+        reached = dict.fromkeys(pending)
+        while pending:
+            for key in following.get(pending.pop(), ()):
+                if key not in reached:
+                    reached[key] = None
+                    pending.append(key)
+        return list(dict.fromkeys(refs[nodes[key]['values']['objeto']]
+                                  for key in reached if nodes[key]['type'] == _CONNECT))
 
     def follow(identifier, received, path):
         for target in targets(identifier, received):
@@ -370,7 +333,7 @@ def validate(d, entities):
     graphs = _object(d.get('graphs'), 'graphs')
     bindings = _object(d.get('bindings'), 'bindings')
     _object(entities, 'entities')
-    types = _catalog()
+    types = catalog()
     canonical = {}
     for identifier, graph in graphs.items():
         _id(identifier, 'graphs')
@@ -404,7 +367,7 @@ def validate(d, entities):
             if variable is None or not variable['ajustavel']:
                 raise ValueError(f'{where}.values.{name}: variável inexistente ou não ajustável')
             _literal(value, variable['tipo'], f'{where}.values.{name}')
-    _connections(canonical, {key: value | {'values': value.get('values', {})} for key, value in bindings.items()})
+    _connections(canonical, bindings)
 
 
 def _input(path):
@@ -429,7 +392,7 @@ def _query(d, revision, identifier):
 
 
 def _replace_action(graph, old, new):
-    types = _catalog()
+    types = catalog()
     if old == new or old not in types or new not in types:
         raise ValueError('--replace exige duas ações distintas com o mesmo tipo de parâmetro')
 
@@ -514,7 +477,7 @@ def main(argv=None):
         args = _parser().parse_args(argv)
         command = args.command
         if command == 'catalog':
-            result = _catalog()
+            result = catalog()
         else:
             import studio
 

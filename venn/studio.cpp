@@ -12,6 +12,17 @@ vec3 xyz(const Json& v) { return {v.at(0).get<float>(),v.at(1).get<float>(),v.at
 Body volume(vec3 p, vec3 half, glm::vec2 axis = {1,0}) {
     return {{p.x,p.z},{half.x,half.z},axis,p.y-half.y,p.y+half.y};
 }
+// O editor envia a autoria do bairro inteiro; a máquina recebe só os objetos desta casa.
+Json blueprints(const Json& studio, const Json& entities) {
+    Json graphs = Json::object(), bindings = Json::object();
+    for (const auto& [id,binding] : studio.at("bindings").items()) {
+        if (!entities.contains(id)) continue;
+        const auto& graph = binding.at("graph").get_ref<const std::string&>();
+        if (!graphs.contains(graph)) graphs[graph] = studio.at("graphs").at(graph);
+        bindings[id] = binding;
+    }
+    return {{"graphs",std::move(graphs)},{"bindings",std::move(bindings)}};
+}
 }
 
 Body Studio::Instance::place(vec3 p, float yaw, float scale, const Model& mesh) {
@@ -107,25 +118,32 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
     room.lightIds.clear();
     room.mainLight = -1;
     room.controlled = room.fixedLights = 0;
-    room.circuit.reset();
+    room.blueprints.reset();
     const auto& d = data.at("studio");
-    const auto& bindings = d.at("bindings");
-    bool playable = data.value("playable",true);
-    std::vector<std::string> triggers;
-    for (const auto& [id,item] : data.at("entities").items()) {
+    const auto& entities = data.at("entities");
+    const auto& root = data.at("root").get_ref<const std::string&>();
+    for (const auto& [id,item] : entities.items()) {
+        if (item.at("kind") != "light") continue;
+        if (room.lights.size() >= 32) throw std::runtime_error("Limite de luzes excedido");
+        if (id.starts_with(root) && std::string_view(id).substr(root.size()) == "/light/abajur")
+            room.mainLight = int(room.lights.size());
+        if (id.starts_with(root + "/") && id.find("/instance/") == std::string::npos)
+            room.fixedLights |= 1u << room.lights.size();
+        room.lightIds.push_back(id);
+        room.lights.emplace_back(xyz(item.at("position")),item.at("power").get<float>());
+    }
+    Machine machine;
+    if (data.value("playable",true)) {
+        auto scoped = blueprints(d,entities);
+        machine = Machine(scoped,room.lightIds);
+        room.controlled = machine.controlled();
+        if (!machine.empty()) room.blueprints = std::make_shared<const Json>(std::move(scoped));
+    }
+    for (const auto& [id,item] : entities.items()) {
+        if (item.at("kind") == "light") continue;
         vec3 p = xyz(item.at("position"));
-        if (item.at("kind") == "light") {
-            if (room.lights.size() >= 32) throw std::runtime_error("Limite de luzes excedido");
-            const auto& root = data.at("root").get_ref<const std::string&>();
-            if (id.starts_with(root) && std::string_view(id).substr(root.size()) == "/light/abajur")
-                room.mainLight = int(room.lights.size());
-            if (id.starts_with(root + "/") && id.find("/instance/") == std::string::npos)
-                room.fixedLights |= 1u << room.lights.size();
-            room.lightIds.push_back(id);
-            room.lights.emplace_back(p,item.at("power").get<float>());
-            continue;
-        }
-        const bool bound = playable && Circuit::playable(d,id);
+        const auto instance = machine.find(id);
+        const bool bound = machine.playable(instance);
         Body box{};
         int body = -1;
         if (d.at("instances").contains(id)) {
@@ -144,19 +162,11 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
                 if (item.at("role") == "chair") body = room.chair();
             }
         }
-        if (bound) {
-            triggers.push_back(id);
-            room.triggers.push_back({box,body});
-        }
+        if (bound) room.triggers.push_back({box,body,instance});
     }
     room.removed.resize(room.bodies.size());
     if (auto it = d.find("finishes"); it != d.end())
-        Finishes::apply(finish,room,*it,data.at("layers"),data.at("root").get_ref<const std::string&>());
+        Finishes::apply(finish,room,*it,data.at("layers"),root);
     else finish = {};
-    if (triggers.empty()) return;
-    auto circuit = std::make_shared<Circuit>();
-    circuit->compile(d,triggers,room.lightIds);
-    room.controlled = circuit->lights();
-    room.circuit = std::move(circuit);
 }
 }

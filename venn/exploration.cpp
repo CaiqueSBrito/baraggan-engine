@@ -4,6 +4,7 @@
 #include "renderer.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <numbers>
 
 namespace venn {
@@ -14,6 +15,16 @@ constexpr float radius = .25f;
 constexpr float reach = 1.85f;
 constexpr float pi = std::numbers::pi_v<float>;
 constexpr float stepUp = .17f, stepDown = .07f;
+
+struct Lights final : Host {
+    std::array<uint8_t,32>& states;
+    explicit Lights(std::array<uint8_t,32>& target) : states(target) {}
+    void light(uint32_t light, LightAction action) override {
+        auto& state = states[light];
+        state = action == LightAction::Toggle ? state ^ 1 : action == LightAction::On;
+    }
+    void connect(uint32_t) override {}
+};
 
 vec2 across(vec2 x) { return {-x.y,x.x}; }
 vec2 xz(vec3 v) { return {v.x,v.z}; }
@@ -83,7 +94,31 @@ Exploration::Exploration(const Room& scene, const View& start)
     if (grounded) floor = support;
     // Vincular a luminária principal a um blueprint não muda como ela começa.
     if (scene.mainLight >= 0) states[scene.mainLight] = start.lamp;
+    restart();
     aim(start);
+}
+
+void Exploration::restart() {
+    machine = room.blueprints ? std::make_shared<Machine>(*room.blueprints,room.lightIds) : nullptr;
+    halted.clear();
+}
+
+void Exploration::report(std::optional<std::string> error) {
+    if (!error) return;
+    halted = std::move(*error);
+    std::fprintf(stderr,"%s\n",halted.c_str());
+}
+
+void Exploration::circuits(View& view, float dt) {
+    if (!machine) return;
+    Lights host(states);
+    report(machine->advance(dt,host));
+    if (!room.controlled) return;
+    view.circuits = 0;
+    for (size_t i = 0; i < room.lights.size(); ++i)
+        view.circuits |= uint32_t(states[i]) << i;
+    if (room.mainLight >= 0 && (room.controlled & (1u << room.mainLight)))
+        view.lamp = states[room.mainLight];
 }
 
 bool Exploration::clear(int index, const Body& candidate, vec2 player) const {
@@ -268,8 +303,10 @@ void Exploration::aim(const View& view) {
 void Exploration::interact() {
     if (inspecting()) inspection = -1;
     else if (!focused() && held < 0) {
-        if (trigger >= 0) room.circuit->fire(trigger,states);
-        else if (evidence >= 0) {
+        if (trigger >= 0) {
+            Lights host(states);
+            report(machine->trigger(room.triggers[trigger].instance,host));
+        } else if (evidence >= 0) {
             inspection = evidence;
             examined |= 1u << evidence;
         } else if (target >= 0 && target < room.doors) {
@@ -281,13 +318,6 @@ void Exploration::interact() {
 }
 
 void Exploration::advance(View& view, Movement input, float dt, Audio& audio) {
-    if (room.controlled) {
-        view.circuits = 0;
-        for (size_t i = 0; i < room.lights.size(); ++i)
-            view.circuits |= uint32_t(states[i]) << i;
-        if (room.mainLight >= 0 && (room.controlled & (1u << room.mainLight)))
-            view.lamp = states[room.mainLight];
-    }
     for (int i = 0; i < room.doors; ++i) swing(view,i,dt);
     vec2 forward = normalize(xz(view.forward)), right = across(forward);
     const vec2 before = position;

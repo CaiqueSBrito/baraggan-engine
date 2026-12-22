@@ -1,3 +1,4 @@
+#include "blueprint.hpp"
 #include "case.hpp"
 #include "devices.hpp"
 #include "exploration.hpp"
@@ -485,6 +486,7 @@ void Case::save(const Exploration& player, const View& view, const Rubble* rubbl
         Archive<false> camera{document["camera"]};
         viewFields(camera, view);
         document["aparelhos"] = electronics_.save();
+        if (player.machine) player.machine->save(document["blueprints"]);
         if (auto surveillance = cameras_.save(); !surveillance.is_null())
             document["cameras"] = std::move(surveillance);
         if (rubble) {
@@ -561,6 +563,18 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         }
         Archive<true> exploration{document.at("exploracao")};
         explorationSnapshot(exploration, restored);
+        restored.restart();
+        // Sem o campo, a sessão é anterior aos blueprints com estado e eles começam do zero.
+        if (const auto blueprints = document.find("blueprints"); blueprints != document.end()) {
+            try {
+                if (!restored.machine) restored.machine = std::make_shared<Machine>();
+                restored.machine->restore(*blueprints);
+            } catch (const std::invalid_argument& error) {
+                feedback_ = std::string("Sessão salva recusada: ") + error.what() + ". A partida atual foi mantida.";
+                feedbackHold_ = 5.f;
+                return;
+            }
+        }
         Archive<true> visual{document.at("camera")};
         viewFields(visual, camera);
         CaseSnapshot::validate(next);
@@ -637,6 +651,8 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         cameras_.adopt(std::move(next.cameras_));
         Commit explorationCommit{restored};
         explorationSnapshot(explorationCommit, player);
+        player.machine = std::move(restored.machine);
+        player.halted.clear();
         view = camera;
         request_ = Request::None;
         inputCount_ = 0;

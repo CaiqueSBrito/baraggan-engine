@@ -75,8 +75,7 @@ def build(source, output, root='A', neighborhood=False):
     items = studio.validate(doc, d)
     index = json.loads(output.with_suffix('.edit.json').read_bytes())
     data, payload, _ = prepare(doc, d, root, items, index)
-    exported = blueprint.to_legacy(d, strict=True)
-    data['studio'] = {k: exported[k] for k in ('instances', 'graphs', 'bindings')}
+    data['studio'] = {k: d[k] for k in ('instances', 'graphs', 'bindings')}
     if 'finishes' in d:
         data['studio']['finishes'] = d['finishes']
     if 'npcs' in d:
