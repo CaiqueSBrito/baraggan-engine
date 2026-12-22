@@ -506,6 +506,32 @@ struct Behavior::State {
         return (!route.points.empty() && route.next == route.points.size()) || norm2(actor.feet-goal) < .0064f;
     }
 
+    // O morador não divide o espaço com quem joga: para, encara e recua se ficar perto demais.
+    bool giveWay(Actor& actor, int id, const View& view, float dt) {
+        constexpr float personal = 1.10f, crowded = .90f;
+        const float height = view.eye.y-actor.feet.y;
+        const vec2 apart = xz(actor.feet-view.eye);
+        const float distance = glm::length(apart);
+        if (height < .3f || height > 2.f || distance >= personal) return false;
+        actor.speed = 0;
+        routes[id].clear();
+        if (distance < crowded) {
+            const auto& profile = profiles[id];
+            const vec2 away = distance > .01f ? apart/distance : vec2(-std::sin(actor.yaw),-std::cos(actor.yaw));
+            const float amount = std::min(profile.speed*dt,crowded-distance);
+            // Encurralado, sai de lado.
+            for (const vec2 way : {away,across(away),-across(away)}) {
+                const vec3 p = actor.feet+vec3(way.x,0,way.y)*amount;
+                if (!walk(actor.feet,p,profile)) continue;
+                actor.feet = p;
+                actor.speed = amount/dt;
+                break;
+            }
+        }
+        face(actor,view.eye,dt);
+        return true;
+    }
+
     bool mouthOpen(vec3 mouth) const { return walk(mouth,mouth,profiles[Parasite]); }
 
     bool enterPipe(Actor& bug, bool down) {
@@ -812,6 +838,7 @@ struct Behavior::State {
             else turn(actor,actor.yaw,dt);
             return;
         } else m.protectionLevel = 0;
+        if (!lying && !onSofa && giveWay(actor,id,view,dt)) { m.resting = false; return; }
         // P06FamilyGoal: ferido (needsRest) vai ao abrigo seguro e anda mais devagar.
         const bool injuredRest = game.physical[id] == Physical::Injured;
         if (injuredRest) {
