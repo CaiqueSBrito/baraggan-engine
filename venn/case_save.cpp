@@ -252,6 +252,25 @@ bool worldPoint(glm::vec3 point) {
 }
 
 bool unit(auto value) { return std::abs(glm::dot(value, value) - 1.f) <= .02f; }
+
+// Save antigo: o gravador portátil vem em `aparelhos.itens` com "emMaos". Em mãos, a unidade sai da caçamba para a mão;
+// apoiado no mundo, sai da carga, para não existirem dois gravadores (um no mundo e outro na caçamba).
+void settleLegacyRecorder(const Json& document, Inventory& inventory) {
+    if (!document.contains("aparelhos")) return;
+    for (const auto& item : document.at("aparelhos").at("itens")) {
+        if (item.at("tipo").get<std::string>() != "gravador") continue;
+        expect(item.at("emMaos").is_boolean());
+        if (item.at("emMaos").get<bool>()) {
+            if (inventory.inHand(Tool::Recorder) == 0 && inventory.withdraw(Tool::Recorder) != Refusal::None)
+                throw std::runtime_error("gravador em mãos sem unidade na carga");
+        } else {
+            while (inventory.withdraw(Tool::Recorder) == Refusal::None) inventory.consume(Tool::Recorder);
+            while (inventory.consume(Tool::Recorder) == Refusal::None) {}
+        }
+        return;
+    }
+}
+
 } // namespace
 
 struct CaseSnapshot {
@@ -297,10 +316,8 @@ struct CaseSnapshot {
         field("ligacoes", &Case::links_, arrayOf(evidenceCount * (evidenceCount - 1) / 2, link));
         field("ferimentos", &Case::trauma_, arrayOf(Parasite, trauma));
         field("entrevistas", &Case::interviews_, arrayOf(Parasite));
-        field("estoque", &Case::stock_, arrayOf(3));
         field("pistas", &Case::evidence_);
         field("desfecho", &Case::outcome_);
-        field("ferramenta", &Case::tool_);
         field("recepcao", &Case::visit_);
         field("municao_carregada", &Case::loaded_);
         field("municao_reserva", &Case::reserve_);
@@ -348,7 +365,7 @@ struct CaseSnapshot {
         expect(c.locked_.size() == std::size_t(c.room_.doors) && c.sealed_.size() == c.locked_.size());
         for (const auto value : c.locked_) expect(value <= 1);
         for (const auto value : c.sealed_) expect(value <= 1);
-        expect(c.outcome_ <= Case::Outcome::Failure && c.tool_ <= Case::Tool::Trap && c.visit_ <= Case::DoorVisit::Received);
+        expect(c.outcome_ <= Case::Outcome::Failure && c.visit_ <= Case::DoorVisit::Received);
         expect(between(c.loaded_, 0, 4) && between(c.reserve_, 0, 12) &&
                c.loaded_ + c.reserve_ + c.impacts.size() <= 12 &&
                between(c.medical_, 0, 3) && c.parasiteHits_ >= 0);
@@ -375,14 +392,8 @@ struct CaseSnapshot {
             linked[first] |= 1u << second;
             linked[second] |= 1u << first;
         }
-        std::array<int, 3> installed{};
-        for (const auto& v : c.devices_) {
+        for (const auto& v : c.devices_)
             expect(v.kind <= Case::DeviceKind::Trap && worldPoint(v.position) && unit(v.forward) && v.nextSample >= 0.f);
-            ++installed[std::size_t(v.kind)];
-        }
-        constexpr std::array capacity{2, 2, 1};
-        for (std::size_t i = 0; i < capacity.size(); ++i)
-            expect(between(c.stock_[i], 0, (c.supplied_ ? capacity[i] : 0) - installed[i]));
         const auto checkSample = [&](const Case::Sample& v) {
             expect(v.kind <= Case::DeviceKind::Trap && between(v.elapsed, 0.f, s.elapsed) &&
                    between(v.actor, -1, int(ActorCount) - 1) && worldPoint(v.origin) && worldPoint(v.position));
@@ -468,6 +479,7 @@ void Case::save(const Exploration& player, const View& view, const Rubble* rubbl
                       {"ocorrencia_id", occurrenceId_}, {"valor_recebido", received_}};
         Archive<false> occurrence{document["caso"]};
         CaseSnapshot::fields(std::as_const(*this), occurrence);
+        document["caso"]["inventario"] = inventory_.toJson();
         Archive<false> exploration{document["exploracao"]};
         explorationSnapshot(exploration, player);
         Archive<false> camera{document["camera"]};
@@ -524,6 +536,29 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         View camera = view; // Preserva opções de depuração e o overlay emprestado pelo loop.
         Archive<true> occurrence{document.at("caso")};
         CaseSnapshot::fields(next, occurrence);
+        // Inventário atual: chave "inventario". Save antigo: `ferramenta` e `estoque` (com `equipado` dizendo se abasteceu) viram inventário.
+        if (document.at("caso").contains("inventario")) {
+            next.inventory_.fromJson(document.at("caso").at("inventario"));
+        } else {
+            const auto& caso = document.at("caso");
+            expect(caso.at("ferramenta").is_number_integer());
+            const int oldTool = caso.at("ferramenta").get<int>();
+            const auto& stock = caso.at("estoque");
+            std::array<int, 3> oldStock{};
+            expect(stock.is_array() && stock.size() == oldStock.size());
+            for (std::size_t i = 0; i < oldStock.size(); ++i) {
+                expect(stock[i].is_number_integer());
+                oldStock[i] = stock[i].get<int>();
+            }
+            try {
+                Inventory::fromLegacy(oldTool, oldStock, caso.at("equipado").get<bool>(), Case::startingLoadout, next.inventory_);
+                settleLegacyRecorder(document, next.inventory_);
+            } catch (const std::runtime_error& error) {
+                feedback_ = std::string("Sessão salva recusada: ") + error.what() + ". A partida atual foi mantida.";
+                feedbackHold_ = 5.f;
+                return;
+            }
+        }
         Archive<true> exploration{document.at("exploracao")};
         explorationSnapshot(exploration, restored);
         Archive<true> visual{document.at("camera")};
@@ -589,7 +624,9 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         received_ = next.received_;
         Commit occurrenceCommit{next};
         CaseSnapshot::fields(*this, occurrenceCommit);
+        inventory_ = next.inventory_;
         electronics_ = std::move(next.electronics_);
+        electronics_.setRecorderCarried(inventory_.inHand(Tool::Recorder) > 0);
         if (hasDevices) {
             amplifierOn_ = electronics_.ampOn();
             amplifierCarried_ = electronics_.ampCarried();

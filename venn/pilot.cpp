@@ -307,7 +307,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
     }
     case Save:
         if (ticks_ == 1) {
-            require(game.tool_ == Case::Tool::Gun && game.loaded_ >= 2 && game.amplifierCarried_,
+            require(game.inventory_.equipped() == Tool::Shotgun && game.loaded_ >= 2 && game.amplifierCarried_,
                     "checkpoint sem equipamento pronto");
             savedPosition_ = player.position;
             savedForward_ = view.forward;
@@ -353,7 +353,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
     case Change:
         if (ticks_ == 1) game.key(SDL_SCANCODE_1);
         if (go(liaApproach-vec2(0,.60f))) {
-            require(game.tool_ == Case::Tool::Kit && squared(player.position-savedPosition_) > .40f*.40f,
+            require(game.inventory_.equipped() == Tool::SampleKit && squared(player.position-savedPosition_) > .40f*.40f,
                     "faltou alteração real da ferramenta e da posição após F5");
             next(Restore,"10-estado-alterado");
         }
@@ -364,7 +364,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
             require(game.impacts.empty() && !game.state.damaged && room.bodies.size() == originalBodies_ &&
                     room.collides(wall_) && !lineOfSight(room,view,view.eye,bedroomWall+vec3(.32f,0,0)),
                     "F9 não restaurou a divisória intacta ou deixou colisores dos escombros");
-            require(game.loadRevision == revision_+1 && game.tool_ == Case::Tool::Gun &&
+            require(game.loadRevision == revision_+1 && game.inventory_.equipped() == Tool::Shotgun &&
                     game.loaded_ == savedLoaded_ && game.amplifierCarried_ && game.amplifier_ == savedAmplifier_ &&
                     player.position == savedPosition_ && squared(view.forward-savedForward_) < 1e-6f,
                     "F9 não restaurou o checkpoint de posição, mira, arma e amplificador");
@@ -432,7 +432,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
             break;
         }
         require(game.vulnerable_ != 0.f,"a janela passou sem uma linha livre de tiro");
-        require(game.loaded_ > 0 && game.tool_ == Case::Tool::Gun && game.reloading_ <= 0.f,
+        require(game.loaded_ > 0 && game.inventory_.equipped() == Tool::Shotgun && game.reloading_ <= 0.f,
                 "espingarda indisponível na janela de tiro");
         const auto target = game.trapHold_+up*.28f;
         look(view,game.vulnerable_ < 0.f ? bug.feet+up*.22f : target);

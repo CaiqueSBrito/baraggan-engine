@@ -2,6 +2,7 @@
 
 #include "devices.hpp"
 #include "devices_camera.hpp"
+#include "inventory.hpp"
 #include "occurrence.hpp"
 #include <SDL3/SDL_scancode.h>
 #include <array>
@@ -51,7 +52,6 @@ private:
     template<class Archive, class Player>
     static void explorationSnapshot(Archive&, Player&);
     enum class Outcome : uint8_t { Open, Success, Partial, Failure };
-    enum class Tool : uint8_t { Kit, Gun, Camera, Sensor, Trap };
     enum class DeviceKind : uint8_t { Camera, Sensor, Trap };
     enum class Evidence : uint8_t { Denial, Appetite, Fever, Television, Party, Clock, Laundry, Bed,
                                    Seal, Trail, Work, DarenRecovered, Body, Count };
@@ -81,8 +81,9 @@ private:
     static constexpr int agreedPayment = 750;
     static constexpr std::size_t maximumSamples = 512;
     static constexpr std::array speakers{"Mara", "Daren", "Lia", "Nilo", "Parasita"};
-    static constexpr std::array toolNames{"Kit de coleta", "Espingarda", "Câmera", "Sensor", "Armadilha"};
     static constexpr std::array deviceNames{"Câmera", "Sensor", "Armadilha"};
+    // Carga da VIG-001 que o inventário começa com: caçamba, mão, armadilhas e martelo.
+    static constexpr Loadout startingLoadout{{3, 2, 1, 1, 1, 1, 0}, {0, 0, 0, 0, 0, 0, 1}, 1, true};
     static constexpr std::array evidenceTitles{"A denúncia", "Apetite e perda de peso", "Febre no sofá",
         "A televisão", "A festa", "Relógio caído", "Manchas na lavanderia", "Rastro junto à cama",
         "Fechadura e fresta", "Rastro recente", "Registro da obra", "Depois da queda", "Corpo do VIG-001"};
@@ -163,10 +164,9 @@ private:
     std::vector<Sample> album_;
     std::array<Trauma, Parasite> trauma_{};
     std::array<uint8_t, Parasite> interviews_{};
-    std::array<int, 3> stock_{};
+    Inventory inventory_;  // ferramentas da caçamba e da mão; o save grava pelo id textual
     uint32_t evidence_{};
     Outcome outcome_{};
-    Tool tool_{};
     DoorVisit visit_{};
     Request request_{};
     int loaded_{}, reserve_{}, medical_ = 1, parasiteHits_{}, payout_{}, received_{}, speed_{}, aid_ = -1;

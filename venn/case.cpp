@@ -73,7 +73,10 @@ bool aiming(const View& view, glm::vec3 point, float maxDistance, float cosine) 
 Case::Case(const Room& room)
     : room_(room), occurrenceId_(newOccurrenceId()), tailgate_{-1.49f,.75f,-5.6f}, breaker_{6.1f,1.48f,8.89f},
       amplifier_{1.67f,3.82f,11.55f}, bed_{5.22f,3.48f,10.94f}, pipe_{5.31f,2.87f,11.32f},
-      weakWall_{5.25f,1.45f,8.70f}, locked_(room.doors), sealed_(room.doors) {
+      weakWall_{5.25f,1.45f,8.70f}, locked_(room.doors), sealed_(room.doors),
+      // Carga da VIG-001: caçamba {câmera 3, sensor 2, gravador 1, microfone 1, UV 1, térmica 1, kit 0}; na mão, o kit; 1 armadilha; martelo.
+      inventory_(startingLoadout) {
+    electronics_.setRecorderCarried(inventory_.inHand(Tool::Recorder) > 0); // o gravador começa na caçamba
     auto nearestDoor = [&](glm::vec3 point) {
         int index = -1;
         float best = 1.0f;
@@ -193,7 +196,7 @@ void Case::updateCameraPlacement(const Exploration& player, const View& view) {
     cameras_.reconcile(installed);
 
     const bool canPreview = !inCab_ && !notebook_ && !help_ && !finished() &&
-                            tool_ == Tool::Camera && stock_[int(DeviceKind::Camera)] > 0;
+                            inventory_.equipped() == Tool::Camera && inventory_.inHand(Tool::Camera) > 0;
     if (!canPreview) {
         cameras_.setPreview(false, {});
         return;
@@ -375,8 +378,8 @@ bool Case::escape() {
         return true;
     }
     if (cameras_.photoMode() && cameras_.key(int(SDL_SCANCODE_ESCAPE))) return true;
-    if (tool_ != Tool::Kit) {
-        tool_ = Tool::Kit;
+    if (inventory_.equipped()) {
+        inventory_.unequip();  // a unidade continua na mão
         feedback_ = "Ferramenta guardada.";
         feedbackHold_ = 6.f;
         return true;
@@ -690,22 +693,26 @@ void Case::act(Exploration& player, View& view, Audio& audio, SDL_Scancode key) 
             supplied_ = true;
             reserve_ = 12;
             medical_ += 2;
-            stock_ = {2,2,1};
-            feedback_ = "Espingarda descarregada, cartuchos, material de socorro, duas câmeras, dois sensores e uma armadilha.";
+            // Câmeras e sensores da caçamba vão para a mão até o limite; a armadilha fica na caçamba.
+            for (const Tool tool : {Tool::Camera, Tool::Sensor})
+                while (inventory_.inDepot(tool) > 0 && inventory_.withdraw(tool) == Refusal::None) {}
+            electronics_.setRecorderCarried(inventory_.inHand(Tool::Recorder) > 0);
+            feedback_ = "Espingarda descarregada, cartuchos, material de socorro, câmeras e sensores na mão. A armadilha segue na caçamba.";
         }
         break;
     case SDL_SCANCODE_1:
     case SDL_SCANCODE_2:
     case SDL_SCANCODE_3:
-    case SDL_SCANCODE_4:
-    case SDL_SCANCODE_5:
-        if (key != SDL_SCANCODE_1 && !supplied_) feedback_ = "Retire o equipamento junto à caçamba. [J]";
-        else {
-            tool_ = Tool(int(key)-int(SDL_SCANCODE_1));
-            if (tool_ != Tool::Gun) { reloading_ = 0; braced_ = false; }
-            feedback_ = toolNames[int(tool_)];
-        }
+    case SDL_SCANCODE_4: {
+        if (key != SDL_SCANCODE_1 && !supplied_) { feedback_ = "Retire o equipamento junto à caçamba. [J]"; break; }
+        static constexpr std::array keyTools{Tool::SampleKit, Tool::Shotgun, Tool::Camera, Tool::Sensor};
+        const Tool tool = keyTools[std::size_t(int(key)-int(SDL_SCANCODE_1))];
+        const Refusal refusal = inventory_.equip(tool);
+        if (refusal != Refusal::None) { feedback_ = std::string(refusalText(refusal)); break; }
+        if (tool != Tool::Shotgun) { reloading_ = 0; braced_ = false; }
+        feedback_ = std::string(toolSpec(tool).name);
         break;
+    }
     case SDL_SCANCODE_O: {
         struct Site { glm::vec3 point; Evidence evidence; };
         const auto& creature = state.actors[Parasite];
@@ -739,31 +746,39 @@ void Case::act(Exploration& player, View& view, Audio& audio, SDL_Scancode key) 
         } else feedback_ = "Aproxime-se e mire no vestígio: relógio da sala, teto da lavanderia ou junto à cama do casal.";
         break;
     }
+    case SDL_SCANCODE_5:
     case SDL_SCANCODE_P: {
-        if (tool_ < Tool::Camera) { feedback_ = "Equipe uma câmera, um sensor ou uma armadilha. [3–5]"; break; }
-        const auto kind = DeviceKind(int(tool_)-int(Tool::Camera));
+        // P instala ou recolhe o aparelho equipado; 5 instala a armadilha pela contagem trapStock.
+        const bool trap = key == SDL_SCANCODE_5;
+        if (trap && !supplied_) { feedback_ = "Retire o equipamento junto à caçamba. [J]"; break; }
+        const std::optional<Tool> equipped = inventory_.equipped();
+        if (!trap && equipped != Tool::Camera && equipped != Tool::Sensor) { feedback_ = "Equipe uma câmera ou um sensor. [3-4]"; break; }
+        const DeviceKind kind = trap ? DeviceKind::Trap : equipped == Tool::Camera ? DeviceKind::Camera : DeviceKind::Sensor;
+        const Tool tool = kind == DeviceKind::Camera ? Tool::Camera : Tool::Sensor;  // usado só para câmera e sensor
         const auto existing = std::ranges::find_if(devices_,[&](const Device& d) {
             return d.kind == kind && aiming(view,d.position,2.f,.89f) && at(view,d.position,2.f);
         });
         if (existing != devices_.end()) {
-            ++stock_[int(kind)];
             devices_.erase(existing);
+            if (trap) inventory_.returnTrap();
+            else inventory_.recover(tool);
+            electronics_.setRecorderCarried(inventory_.inHand(Tool::Recorder) > 0);
             feedback_ = "Dispositivo recolhido; os registros existentes foram mantidos.";
             break;
         }
         const auto direction = normal(view.forward);
         const auto hit = solidHit(player,view.eye,direction,2.6f);
-        if (stock_[int(kind)] <= 0) feedback_ = "Estoque esgotado. Recolha um dispositivo instalado.";
-        else if (hit.distance >= 2.6f || hit.distance < .15f) feedback_ = "Mire numa superfície próxima para fixar o equipamento.";
-        else {
-            glm::vec3 facing = std::abs(hit.normal.y) < .5f ? hit.normal : direction;
-            facing.y = 0.f;
-            devices_.push_back({kind,view.eye+direction*hit.distance+hit.normal*.08f,normal(facing),0.f,false});
-            --stock_[int(kind)];
-            feedback_ = kind == DeviceKind::Camera ? "Câmera instalada. O Caderno recebe os registros com linha de visão."
-                : kind == DeviceKind::Sensor ? "Sensor instalado. Registra movimento local desobstruído à noite."
-                : "Armadilha armada. Só dispara se a criatura passar pelo dispositivo.";
-        }
+        if (hit.distance >= 2.6f || hit.distance < .15f) { feedback_ = "Mire numa superfície próxima para fixar o equipamento."; break; }
+        // Consome antes de pôr o aparelho: se a mão ou a armadilha estiverem vazias, nada é criado.
+        const Refusal refusal = trap ? inventory_.consumeTrap() : inventory_.consume(tool);
+        if (refusal != Refusal::None) { feedback_ = std::string(refusalText(refusal)); break; }
+        electronics_.setRecorderCarried(inventory_.inHand(Tool::Recorder) > 0);
+        glm::vec3 facing = std::abs(hit.normal.y) < .5f ? hit.normal : direction;
+        facing.y = 0.f;
+        devices_.push_back({kind,view.eye+direction*hit.distance+hit.normal*.08f,normal(facing),0.f,false});
+        feedback_ = kind == DeviceKind::Camera ? "Câmera instalada. O Caderno recebe os registros com linha de visão."
+            : kind == DeviceKind::Sensor ? "Sensor instalado. Registra movimento local desobstruído à noite."
+            : "Armadilha armada. Só dispara se a criatura passar pelo dispositivo.";
         break;
     }
     case SDL_SCANCODE_U:
@@ -877,7 +892,7 @@ void Case::act(Exploration& player, View& view, Audio& audio, SDL_Scancode key) 
         break;
     }
     case SDL_SCANCODE_N:
-        if (finished() || tool_ != Tool::Gun || aid_ >= 0) break;
+        if (finished() || inventory_.equipped() != Tool::Shotgun || aid_ >= 0) break;
         if (reserve_ <= 0) feedback_ = "Não restam cartuchos de reserva.";
         else if (loaded_ == magazine) feedback_ = "Espingarda carregada.";
         else if (reloading_ <= 0.f) {
@@ -887,14 +902,14 @@ void Case::act(Exploration& player, View& view, Audio& audio, SDL_Scancode key) 
         }
         break;
     case SDL_SCANCODE_Z:
-        if (tool_ == Tool::Gun && reloading_ <= 0 && aid_ < 0) {
+        if (inventory_.equipped() == Tool::Shotgun && reloading_ <= 0 && aid_ < 0) {
             braced_ = !braced_ && breath_ > .10f;
             feedback_ = braced_ ? "Mira firme por pouco tempo; solte para recuperar o fôlego." : "Respiração livre.";
         }
         break;
     case SDL_SCANCODE_RETURN:
     case SDL_SCANCODE_KP_ENTER:
-        if (!finished() && tool_ == Tool::Gun && aid_ < 0) strike(player,view,audio);
+        if (!finished() && inventory_.equipped() == Tool::Shotgun && aid_ < 0) strike(player,view,audio);
         break;
     case SDL_SCANCODE_LEFTBRACKET:
     case SDL_SCANCODE_RIGHTBRACKET: {

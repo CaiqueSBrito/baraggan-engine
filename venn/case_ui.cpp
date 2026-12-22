@@ -27,6 +27,12 @@ void hint(const char* text) {
     ImGui::PopStyleColor();
 }
 
+// Nome da ferramenta na mão; sem nada equipado, as mãos estão livres.
+std::string_view handName(const Inventory& inventory) {
+    const auto equipped = inventory.equipped();
+    return equipped ? toolSpec(*equipped).name : "Mãos livres";
+}
+
 void heading(const char* text) {
     ImGui::Spacing();
     ImGui::SeparatorText(text);
@@ -183,18 +189,21 @@ void Case::draw() {
                           time.hour, time.minute, rate[speed_], until.hour, until.minute);
         else if (inCab_)
             std::snprintf(status, sizeof status, "%02d:%02d   Cabine da F-1000", time.hour, time.minute);
-        else if (tool_ == Tool::Gun)
+        else if (inventory_.equipped() == Tool::Shotgun)
             std::snprintf(status, sizeof status, "%02d:%02d   Espingarda   %d / %d%s",
                           time.hour, time.minute, loaded_, reserve_,
                           reloading_ > 0.f ? "   Recarregando" : braced_ ? "   Mira firme" : "");
-        else
-            std::snprintf(status, sizeof status, "%02d:%02d   %s", time.hour, time.minute, toolNames[int(tool_)]);
+        else {
+            const std::string_view hand = handName(inventory_);
+            std::snprintf(status, sizeof status, "%02d:%02d   %.*s", time.hour, time.minute, int(hand.size()), hand.data());
+        }
         hudText(list, {top.x + gutter, top.y + gutter}, status, hudInk, textWidth);
         if (help_) hudText(list, {top.x + gutter, top.y + gutter + line}, "Tab Caderno   F2 Instruções   F3 Aparelhos", hudInk, textWidth);
 
         if (!inCab_ && !finished()) {
-            const bool aimed = tool_ == Tool::Gun && braced_;
-            const float offset = aimed ? 3.f : tool_ == Tool::Gun ? 5.f + 4.f * (1.f - breath_) : 5.f;
+            const bool gun = inventory_.equipped() == Tool::Shotgun;
+            const bool aimed = gun && braced_;
+            const float offset = aimed ? 3.f : gun ? 5.f + 4.f * (1.f - breath_) : 5.f;
             const float length = aimed ? 4.f : 3.f;
             for (int sign : {-1, 1}) {
                 const float a = sign * offset, b = sign * (offset + length);
@@ -392,10 +401,12 @@ void Case::draw() {
             }
             case 3:
                 heading("Inventário");
-                ImGui::Text("Na mão: %s", toolNames[int(tool_)]);
+                ImGui::Text("Na mão: %.*s", int(handName(inventory_).size()), handName(inventory_).data());
                 ImGui::Text("Munição: %d carregada · %d na reserva", loaded_, reserve_);
                 ImGui::Text("Material de socorro: %d", medical_);
-                for (int i = 0; i < int(stock_.size()); ++i) ImGui::Text("%s em estoque: %d", deviceNames[i], stock_[i]);
+                ImGui::Text("%s em estoque: %d", deviceNames[0], inventory_.inHand(Tool::Camera));
+                ImGui::Text("%s em estoque: %d", deviceNames[1], inventory_.inHand(Tool::Sensor));
+                ImGui::Text("%s em estoque: %d", deviceNames[2], inventory_.trapStock());
                 if (!supplied_) hint("A caçamba da F-1000 guarda o restante do equipamento. Chegue perto e use J para retirar.");
                 heading("Casa e aparelhos");
                 ImGui::Text("Energia: %s", breakerOn_ ? "ligada" : "desligada");
