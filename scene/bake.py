@@ -645,35 +645,53 @@ def procedural_layer(material):
     return layer
 
 
+@lru_cache(maxsize=1024)
+def box_grid(nu, nv):
+    # Caixas de mesma subdivisão compartilham a grade; só a escala e a posição mudam.
+    u, v = np.meshgrid(np.linspace(-0.5, 0.5, nu + 1), np.linspace(-0.5, 0.5, nv + 1))
+    start = (np.arange(nv, dtype='<u4')[:, None] * (nu + 1) + np.arange(nu, dtype='<u4')).ravel()
+    faces = np.column_stack((start, start + 1, start + nu + 2, start, start + nu + 2, start + nu + 1)).ravel()
+    grid = u.ravel(), v.ravel(), faces
+    for values in grid:
+        values.flags.writeable = False
+    return grid
+
+
 def box_mesh(spec, layer, pattern):
-    center = np.asarray(spec['center'], dtype=np.float64)
-    size = np.asarray(spec['size'], dtype=np.float64)
+    center = [float(c) for c in spec['center']]
+    size = [float(s) for s in spec['size']]
     # U × V aponta para fora. As UVs em metros também alinham peças coplanares.
     frames = ((0, 1, 2, 1, 1, -1), (0, -1, 2, -1, 1, -1),
               (1, 1, 0, 1, 2, -1), (1, -1, 0, 1, 2, 1),
               (2, 1, 0, -1, 1, -1), (2, -1, 0, 1, 1, -1))
-    sides = []
-    for axis, side, u_axis, u_sign, v_axis, v_sign in frames:
+    grids = []
+    for _, _, u_axis, _, v_axis, _ in frames:
         # Amostras mais próximas nas faces largas que recebem luz e sombras de contato.
         spacing = .085 if min(size[u_axis], size[v_axis]) > .24 else .16
-        nu, nv = (max(1, math.ceil(size[a] / spacing)) for a in (u_axis, v_axis))
-        u, v = np.meshgrid(np.linspace(-0.5, 0.5, nu + 1), np.linspace(-0.5, 0.5, nv + 1))
-        positions = np.empty((u.size, 3))
-        positions[:, axis] = center[axis] + side * 0.5 * size[axis]
-        positions[:, u_axis] = center[u_axis] + u_sign * size[u_axis] * u.ravel()
-        positions[:, v_axis] = center[v_axis] + v_sign * size[v_axis] * v.ravel()
-        normals = np.zeros(3)
-        normals[axis] = side
+        grids.append(box_grid(*(max(1, math.ceil(size[a] / spacing)) for a in (u_axis, v_axis))))
+    vertices = np.zeros((sum(u.size for u, _, _ in grids), 15), dtype='<f4')
+    vertices[:, 8] = layer
+    vertices[:, 9] = 1
+    indices = np.empty(sum(faces.size for _, _, faces in grids), dtype='<u4')
+    first = index = 0
+    for (axis, side, u_axis, u_sign, v_axis, v_sign), (u, v, faces) in zip(frames, grids):
+        part = vertices[first:first + u.size]
+        along_u = center[u_axis] + u_sign * size[u_axis] * u
+        along_v = center[v_axis] + v_sign * size[v_axis] * v
+        part[:, axis] = center[axis] + side * 0.5 * size[axis]
+        part[:, u_axis] = along_u
+        part[:, v_axis] = along_v
+        part[:, 3 + axis] = side
         if pattern == 'engraving':
-            uv = np.column_stack((.5 - u.ravel(), .5 + v.ravel()))
+            part[:, 6], part[:, 7] = .5 - u, .5 + v
         else:
-            uv = positions[:, [u_axis, v_axis]] * (u_sign, v_sign)
-            if pattern == 'wood' and size[v_axis] > size[u_axis]:
-                uv = uv[:, ::-1]
-        start = (np.arange(nv, dtype='<u4')[:, None] * (nu + 1) + np.arange(nu, dtype='<u4')).ravel()
-        faces = np.column_stack((start, start + 1, start + nu + 2, start, start + nu + 2, start + nu + 1))
-        sides.append(make_mesh(positions, normals, uv, layer, 1.0, faces))
-    return join_meshes(sides)
+            swap = pattern == 'wood' and size[v_axis] > size[u_axis]
+            part[:, 7 if swap else 6] = along_u * u_sign
+            part[:, 6 if swap else 7] = along_v * v_sign
+        np.add(faces, first, out=indices[index:index + faces.size])
+        first += u.size
+        index += faces.size
+    return Mesh(vertices, indices)
 
 
 def join_meshes(meshes):
@@ -1134,7 +1152,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
                   for box in entity.boxes} if zone is not None else set()
     skipped = set()
     slabs = set()
-    prism_source = source(box_mesh, make_mesh, join_meshes)
+    prism_source = source(box_mesh, box_grid)
 
 
     def prism(identity, box, index, *, transform_box=None):
