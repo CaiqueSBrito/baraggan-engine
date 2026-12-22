@@ -561,7 +561,6 @@ void run(SDL_Window* window, const Options& opts) {
             if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
                 if (game) {
                     game->key(event.key.scancode);
-                    if (!game->paused() && event.key.scancode == SDL_SCANCODE_R) incident->clear(camera.view);
                 } else if (event.key.scancode == SDL_SCANCODE_R) controls.reset = true;
                 if (event.key.scancode == SDL_SCANCODE_E && !(game && game->pointerOpen()))
                     controls.interact = true;

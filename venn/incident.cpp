@@ -99,11 +99,11 @@ void Incident::rebuild(const std::vector<glm::vec3>& impacts, bool restore, cons
                 count,result.at("fragments").size(),breach.indices.size()/3,(SDL_GetTicksNS()-start)*1e-6);
 }
 
-void Incident::clear(const View& view) {
-    if (rubble && rubble->clear(view.eye,view.forward)) {
-        rubble->sync(renderer.world());
-        behavior->rebuild(renderer.room());
-    }
+bool Incident::clear(const View& view) {
+    if (!rubble || !rubble->clear(view.eye,view.forward)) return false;
+    rubble->sync(renderer.world());
+    behavior->rebuild(renderer.room());
+    return true;
 }
 
 void Incident::advance(Exploration& player, View& view, Audio& audio, Actors& actors, float dt) {

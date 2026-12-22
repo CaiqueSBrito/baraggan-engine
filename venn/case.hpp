@@ -20,6 +20,9 @@ struct Room;
 struct View;
 namespace dialogue { struct Line; struct Topic; }
 
+// Ferramentas que o caso ainda não usa; o painel e a mensagem da retirada de escombro leem esta função.
+bool toolHasFunction(Tool tool);
+
 class Case {
 public:
     explicit Case(const Room& room);
@@ -33,7 +36,7 @@ public:
     bool escape();
     void advance(Exploration&, View&, Audio&, Incident&, float dt);
     void draw();
-    bool paused() const { return notebook_; }
+bool paused() const { return notebook_ || inventoryOpen_; }
     bool finished() const { return outcome_ != Outcome::Open; }
     const char* speech() const { return state.speaking >= 0 ? subtitle_.c_str() : nullptr; }
     float speechRemaining() const { return talkRemaining_; }
@@ -45,6 +48,11 @@ public:
     bool monitorOpen() const;
     bool photoMode() const;
     bool openInterview(int resident);
+bool inventoryOpen() const { return inventoryOpen_; }
+Refusal withdrawItem(Tool tool); // caçamba -> mão; exige estar junto à caçamba
+Refusal storeItem(Tool tool);    // mão -> caçamba; exige estar junto à caçamba
+Refusal equipItem(Tool tool);    // equipa a unidade da mão ou o equipamento à parte
+void stowTool();                 // guarda a ferramenta equipada; a unidade fica na mão
 
 private:
     friend struct Pilot;
@@ -79,6 +87,7 @@ private:
     static constexpr float clockScale = 12.f;
     static constexpr float criticalSeconds = 24.f * 3600 / clockScale;
     static constexpr int agreedPayment = 750;
+    static constexpr float cargoRange = 2.2f; // alcance da caçamba em metros: J, prompt e painel
     static constexpr std::size_t maximumSamples = 512;
     static constexpr std::array speakers{"Mara", "Daren", "Lia", "Nilo", "Parasita"};
     static constexpr std::array deviceNames{"Câmera", "Sensor", "Armadilha"};
@@ -102,23 +111,27 @@ private:
         "Daren sentiu algo tocar sua nuca ao retirar um revestimento úmido na obra da Rua do Curtume, 118.",
         "O VIG-001 está sem reação. Seu corpo continua no local onde morreu, separado do hospedeiro."};
     static constexpr const char* controls =
-        "TAB Caderno · F2 Ajuda · F5 Salvar · F9 Carregar\n"
+        "N Caderno · Tab Inventário · F2 Ajuda · F5 Salvar · F9 Carregar\n"
         "I Bater / conversar / receber · O Coletar vestígio · J Retirar kit na caçamba\n"
-        "1 Kit · 2 Espingarda · 3 Câmera · 4 Sensor · 5 Armadilha · P Instalar / recolher\n"
-        "U Trancar porta fechada · Y Vedar fresta · B Disjuntor · Q Microfonia\n"
-        "K Pedir evacuação · M Socorrer · R Retirar escombro em repouso\n"
-        "N Recarregar · Z Firmar mira · Enter Disparar\n"
+        "0 Espingarda · P Instalar / recolher câmera ou sensor\n"
+        "L Trancar / destrancar porta mirada · Y Vedar fresta / armar armadilha na parede · B Disjuntor · Q Microfonia\n"
+        "K Pedir evacuação · M Monitor de câmeras · Segure E para socorrer\n"
+        "R Recarregar · Z Firmar mira · Enter Disparar\n"
         "X Vigília até o horário escolhido · V Velocidade · [ / ] Ajustar horário\n"
-        "H Desembarcar / reembarcar / mover amplificador · E Interagir · F Lanterna · segure G para arrastar\n"
+        "E Entrar / sair da cabine · E Interagir · E apoia a caixa onde mirar · E retira escombro em repouso · T Painel do amplificador · H Equipar martelo · F Lanterna · segure G para arrastar\n"
         "Caderno: PgUp/PgDn Páginas · Cima/Baixo Cartões · Esq./Dir. Registros · Enter Ligar · Backspace Desfazer · H Arquivar";
 
     struct RayHit { float distance; glm::vec3 normal{}; int body = -1; };
     RayHit solidHit(const Exploration&, glm::vec3 origin, glm::vec3 direction, float limit) const;
     bool at(const View&, glm::vec3 point, float reach) const;
+    bool nearCargo(const View&) const; // junto à caçamba: mesma distância do J
     int nearbyResident(const View&, float reach) const;
+    int casualtyAimed(const View&) const;
     void updatePrompt(const Exploration&, const View&);
+    void drawInventory(); // painel do inventário; lê cargoReach_ e chama as funções do caso
     void updateCameraPlacement(const Exploration&, const View&);
     void act(Exploration&, View&, Audio&, SDL_Scancode);
+    void placeTrap(const Exploration&, const View&);
 
     void save(const Exploration&, const View&, const Rubble*);
     void load(Exploration&, View&, Incident&);
@@ -177,9 +190,11 @@ private:
     float reloading_{}, recoveredAt_{}, collapseGrace_{}, burial_{}, alertTime_{}, soundBeat_{}, trapped_{};
     float feedbackHold_ = 6.f;
     bool notebook_{}, help_ = true, supplied_{}, watch_{}, braced_{}, amplifierOn_{};
+bool inventoryOpen_{}, cargoReach_{}; // painel Inventário (Tab); cargoReach_: junto à caçamba, atualizado a cada quadro
     bool breakerOn_ = true, playerFatal_{}, weakWarned_{}, structureFailed_{}, amplifierCarried_{};
     bool inCab_ = true;
-    bool holdingE_{}; // E segurado; release() solta. Sem leitor até o socorro (passo b).
+    bool holdingE_{}; // E segurado; release() solta e interrompe o socorro.
+    bool rubbleRequest_{}; // E sem outro uso pede a retirada de escombro; advance a executa.
     bool paymentAutoAttempted_{}; // Uma nova tentativa após falha só parte de I ou de F9.
     bool interview_{}, stopVoice_{};
     uint8_t interviewResident_{}, interviewSection_{};

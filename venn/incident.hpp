@@ -15,7 +15,7 @@ class Incident {
 public:
     Incident(int channel, Renderer& renderer, Audio& audio);
     void advance(Exploration&, View&, Audio&, Actors&, float dt);
-    void clear(const View&);
+    bool clear(const View&); // true se retirou escombro
     Case game;
 private:
     friend class Case;

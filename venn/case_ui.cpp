@@ -27,6 +27,32 @@ void hint(const char* text) {
     ImGui::PopStyleColor();
 }
 
+// Caderno e inventário são janelas do mesmo painel: tamanho, cores, espaçamento e flags são os mesmos.
+constexpr ImGuiWindowFlags panelFlags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
+                                        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
+                                        ImGuiWindowFlags_NoNavInputs;
+
+void pushPanelStyle(const ImGuiViewport& viewport) {
+    const ImVec2 work = viewport.WorkSize;
+    const float edge = std::clamp(work.x * .025f, 6.f, 24.f);
+    ImGui::SetNextWindowPos({viewport.WorkPos.x + edge, viewport.WorkPos.y + edge});
+    ImGui::SetNextWindowSize({std::max(1.f, std::min(work.x - 2.f * edge, 640.f)),
+                              std::max(1.f, work.y - 2.f * edge)});
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, {.082f, .102f, .101f, .98f});
+    ImGui::PushStyleColor(ImGuiCol_Text, ink);
+    ImGui::PushStyleColor(ImGuiCol_Button, {.17f, .24f, .24f, 1.f});
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, {.25f, .34f, .33f, 1.f});
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, {.38f, .29f, .20f, 1.f});
+    ImGui::PushStyleColor(ImGuiCol_Header, {.32f, .25f, .17f, 1.f});
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, {.25f, .34f, .33f, 1.f});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {15.f, 12.f});
+}
+
+void popPanelStyle() {
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(7);
+}
+
 // Nome da ferramenta na mão; sem nada equipado, as mãos estão livres.
 std::string_view handName(const Inventory& inventory) {
     const auto equipped = inventory.equipped();
@@ -175,6 +201,10 @@ void Case::draw() {
     const auto until = clockAt(watchTarget_);
     constexpr int rate[] = {1, 12, 60, 240};
 
+    if (inventoryOpen_) {
+        drawInventory();
+        return;
+    }
     if (!notebook_) {
         auto& list = *ImGui::GetForegroundDrawList();
         const ImVec2 top = viewport->Pos;
@@ -198,7 +228,7 @@ void Case::draw() {
             std::snprintf(status, sizeof status, "%02d:%02d   %.*s", time.hour, time.minute, int(hand.size()), hand.data());
         }
         hudText(list, {top.x + gutter, top.y + gutter}, status, hudInk, textWidth);
-        if (help_) hudText(list, {top.x + gutter, top.y + gutter + line}, "Tab Caderno   F2 Instruções   F3 Aparelhos", hudInk, textWidth);
+        if (help_) hudText(list, {top.x + gutter, top.y + gutter + line}, "N Caderno   Tab Inventário   F2 Instruções   F3 Aparelhos", hudInk, textWidth);
 
         if (!inCab_ && !finished()) {
             const bool gun = inventory_.equipped() == Tool::Shotgun;
@@ -216,7 +246,7 @@ void Case::draw() {
 
         if (aid_ >= 0) {
             char care[80];
-            std::snprintf(care, sizeof care, "Socorrendo %s · M para interromper", speakers[aid_]);
+            std::snprintf(care, sizeof care, "Socorrendo %s · solte [E] para interromper", speakers[aid_]);
             hudText(list, {top.x + gutter, top.y + size.y - line * 2.f}, care, hudAmber, textWidth);
         } else if (breath_ < .25f) {
             hudText(list, {top.x + gutter, top.y + size.y - line * 2.f}, "Fôlego curto.", hudAmber, textWidth);
@@ -230,36 +260,21 @@ void Case::draw() {
         }
         const char* action = prompt_;
         if (finished() && collapseGrace_ <= 0.f)
-            action = inCab_ ? "H Desembarcar · Tab Balanço" : "Ocorrência encerrada · Tab para consultar o balanço";
-        else if (!action && inCab_) action = "H Desembarcar · X Vigiar";
+            action = inCab_ ? "E Desembarcar · N Balanço" : "Ocorrência encerrada · N para consultar o balanço";
+        else if (!action && inCab_) action = "E Desembarcar · X Vigiar";
         if (action) bottom = hudCaption(list, center.x, bottom, captionWidth, action, hudInk);
         if (feedbackHold_ > 0.f && !feedback_.empty())
             hudCaption(list, center.x, bottom, captionWidth, feedback_.c_str(), hudAmber);
         return;
     }
 
-    const ImVec2 work = viewport->WorkSize;
-    const float edge = std::clamp(work.x * .025f, 6.f, 24.f);
-    ImGui::SetNextWindowPos({viewport->WorkPos.x + edge, viewport->WorkPos.y + edge});
-    ImGui::SetNextWindowSize({std::max(1.f, std::min(work.x - 2.f * edge, 640.f)),
-                              std::max(1.f, work.y - 2.f * edge)});
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, {.082f, .102f, .101f, .98f});
-    ImGui::PushStyleColor(ImGuiCol_Text, ink);
-    ImGui::PushStyleColor(ImGuiCol_Button, {.17f, .24f, .24f, 1.f});
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, {.25f, .34f, .33f, 1.f});
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, {.38f, .29f, .20f, 1.f});
-    ImGui::PushStyleColor(ImGuiCol_Header, {.32f, .25f, .17f, 1.f});
-    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, {.25f, .34f, .33f, 1.f});
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {15.f, 12.f});
-    constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
-                                       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
-                                       ImGuiWindowFlags_NoNavInputs;
-    if (ImGui::Begin("Caderno de Bane###venn_case_notebook", nullptr, flags)) {
+    pushPanelStyle(*viewport);
+    if (ImGui::Begin("Caderno de Bane###venn_case_notebook", nullptr, panelFlags)) {
         const auto actionButton = [&](const char* label, SDL_Scancode code) {
             if (ImGui::Button(label)) key(code);
         };
         ImGui::TextColored(amber, "Casa dos Venn   ·   VIG-001   ·   %02d:%02d", time.hour, time.minute);
-        actionButton("Voltar [Tab]", SDL_SCANCODE_TAB);
+        actionButton("Voltar [N]", SDL_SCANCODE_N);
         ImGui::SameLine();
         actionButton("Salvar [F5]", SDL_SCANCODE_F5);
         ImGui::SameLine();
@@ -297,7 +312,7 @@ void Case::draw() {
                 heading("Instruções");
                 actionButton(help_ ? "Ocultar instruções [F2]" : "Mostrar instruções [F2]", SDL_SCANCODE_F2);
                 if (help_) {
-                    ImGui::TextWrapped("É possível investigar, preparar a casa ou observar sem seguir uma ordem. Use H para sair da cabine e I para bater à porta.");
+                    ImGui::TextWrapped("É possível investigar, preparar a casa ou observar sem seguir uma ordem. Use E para sair da cabine e I para bater à porta.");
                     ImGui::TextWrapped("%s", controls);
                     ImGui::TextWrapped("%s", electronics_.controlsHelp());
                 }
@@ -401,7 +416,7 @@ void Case::draw() {
             }
             case 3:
                 heading("Inventário");
-                ImGui::Text("Na mão: %.*s", int(handName(inventory_).size()), handName(inventory_).data());
+                ImGui::Text("Equipado: %.*s", int(handName(inventory_).size()), handName(inventory_).data());
                 ImGui::Text("Munição: %d carregada · %d na reserva", loaded_, reserve_);
                 ImGui::Text("Material de socorro: %d", medical_);
                 ImGui::Text("%s em estoque: %d", deviceNames[0], inventory_.inHand(Tool::Camera));
@@ -463,7 +478,92 @@ void Case::draw() {
         ImGui::PopID();
     }
     ImGui::End();
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor(7);
+    popPanelStyle();
+}
+
+void Case::drawInventory() {
+    pushPanelStyle(*ImGui::GetMainViewport());
+    if (ImGui::Begin("Inventário###venn_case_inventory", nullptr, panelFlags)) {
+        ImGui::TextColored(amber, "Inventário da VIG-001   ·   Tab ou Esc fecha");
+        if (!feedback_.empty() && feedbackHold_ > 0.f) ImGui::TextWrapped("%s", feedback_.c_str());
+        if (!cargoReach_) hint("Para retirar ou pôr na caçamba, vá até a caçamba, do outro lado da rua.");
+        ImGui::Spacing();
+
+        heading("Ferramentas");
+        const auto equipped = inventory_.equipped();
+        if (ImGui::BeginTable("ferramentas", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
+            const ImGuiStyle& style = ImGui::GetStyle();
+            const auto button = [&](const char* label) { return ImGui::CalcTextSize(label).x + 2.f * style.FramePadding.x; };
+            const float actions = button("Retirar") + button("Pôr na caçamba") + button("Equipar") + 2.f * style.ItemSpacing.x + 2.f * style.CellPadding.x;
+            ImGui::TableSetupColumn("Item", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("Comigo", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("Comigo").x + 2.f * style.CellPadding.x);
+            ImGui::TableSetupColumn("Na caçamba", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("sem quantidade").x + 2.f * style.CellPadding.x);
+            ImGui::TableSetupColumn("Ações", ImGuiTableColumnFlags_WidthFixed, actions);
+            ImGui::TableHeadersRow();
+            std::array<Tool, kToolCount> order{};
+            std::size_t orderCount = 0;
+            if (equipped) order[orderCount++] = *equipped;
+            for (std::size_t index = 0; index < kToolCount; ++index) {
+                const Tool tool = static_cast<Tool>(index);
+                if (!equipped || *equipped != tool) order[orderCount++] = tool;
+            }
+            for (std::size_t position = 0; position < orderCount; ++position) {
+                const Tool tool = order[position];
+                const ToolSpec& spec = toolSpec(tool);
+                const bool stockable = std::size_t(tool) < kStockableCount;
+                const bool equippedRow = equipped && *equipped == tool;
+                const int inHand = stockable ? inventory_.inHand(tool) : 0;
+                const int inDepot = stockable ? inventory_.inDepot(tool) : 0;
+                ImGui::PushID(int(tool));
+                ImGui::TableNextRow();
+                if (equippedRow) ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, ImGui::GetColorU32(ImGuiCol_Header));
+                ImGui::TableSetColumnIndex(0);
+                ImGui::TextWrapped("%.*s", int(spec.name.size()), spec.name.data());
+                ImGui::TableSetColumnIndex(1);
+                if (stockable) ImGui::Text("%d", inHand);
+                else ImGui::TextUnformatted(equippedRow ? "Equipado" : "");
+                ImGui::TableSetColumnIndex(2);
+                if (stockable) ImGui::Text("%d", inDepot);
+                else ImGui::TextUnformatted("sem quantidade");
+                ImGui::TableSetColumnIndex(3);
+                if (stockable) {
+                    ImGui::BeginDisabled(!cargoReach_ || inDepot <= 0);
+                    if (ImGui::Button("Retirar")) withdrawItem(tool);
+                    ImGui::EndDisabled();
+                    ImGui::SameLine();
+                    ImGui::BeginDisabled(!cargoReach_ || inHand <= 0);
+                    if (ImGui::Button("Pôr na caçamba")) storeItem(tool);
+                    ImGui::EndDisabled();
+                    ImGui::SameLine();
+                }
+                ImGui::BeginDisabled(equippedRow || inHand <= 0 || (tool == Tool::Shotgun && !supplied_));
+                if (ImGui::Button("Equipar")) equipItem(tool);
+                ImGui::EndDisabled();
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+        std::string noFunction;
+        for (std::size_t index = 0; index < kToolCount; ++index) {
+            const Tool tool = static_cast<Tool>(index);
+            if (toolHasFunction(tool)) continue;
+            if (!noFunction.empty()) noFunction += ", ";
+            noFunction += toolSpec(tool).name;
+        }
+        if (!noFunction.empty()) hint(("Ainda não funciona nesta versão: " + noFunction + ".").c_str());
+
+        heading("Dispositivos");
+        ImGui::Text("Armadilha em estoque: %d", inventory_.trapStock());
+        hint("Y na parede arma a armadilha.");
+
+        heading("Equipado");
+        const std::string_view hand = handName(inventory_);
+        ImGui::Text("%.*s", int(hand.size()), hand.data());
+        ImGui::BeginDisabled(!inventory_.equipped());
+        if (ImGui::Button("Desequipar")) stowTool();
+        ImGui::EndDisabled();
+    }
+    ImGui::End();
+    popPanelStyle();
 }
 } // namespace venn

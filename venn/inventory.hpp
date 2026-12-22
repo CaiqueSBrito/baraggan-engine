@@ -33,7 +33,7 @@ struct ToolSpec {
 const ToolSpec& toolSpec(Tool tool);
 
 // Motivo de uma operação recusada. `refusalText` dá o texto em português para a interface.
-enum class Refusal : std::uint8_t { None, NotStockable, NotInDepot, NotInHand, NoTrap, NoHammer };
+enum class Refusal : std::uint8_t { None, NotStockable, NotInDepot, NotInHand, NoTrap, NoHammer, NotNearCargo, NoKit };
 std::string_view refusalText(Refusal refusal);
 
 // Inventário do caso: quantidades de cada item na mão e na caçamba, a ferramenta equipada e o estoque de armadilhas.

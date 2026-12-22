@@ -56,6 +56,8 @@ std::string_view refusalText(Refusal refusal) {
     case Refusal::NotInHand: return "Não há unidade na mão.";
     case Refusal::NoTrap: return "Não há armadilha na caçamba.";
     case Refusal::NoHammer: return "O martelo não faz parte da carga deste caso.";
+    case Refusal::NotNearCargo: return "Fique junto à caçamba para mexer no estoque.";
+    case Refusal::NoKit: return "Retire o equipamento na caçamba antes de equipar a espingarda.";
     }
     throw std::logic_error("motivo de recusa desconhecido");
 }

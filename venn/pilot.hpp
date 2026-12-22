@@ -1,6 +1,9 @@
 #pragma once
 
 #include "exploration.hpp"
+#include "inventory.hpp"
+#include <array>
+#include <optional>
 
 namespace venn {
 class Case;
@@ -13,14 +16,25 @@ struct Pilot {
 
 private:
     enum class Stage {
-        Cabin, Exit, Tailgate, Front, Knock, Enter, Interview, Reopen, Climb, Collect,
+ Cabin, Exit, Tailgate, Stock, Front, Probe, Knock, Enter, Interview, Reopen, Climb, Collect,
         Save, Breach, Change, Restore, Return, Place, Sound, Shoot, Pay, Balance, Close, End
     };
 
     void next(Stage, const char* capture = nullptr);
+
+ // Estado da etapa Stock: item atual, fase dentro dele, passo final e a mão e o equipado de antes do J.
+ std::size_t stockItem_ = 0;
+ int stockPhase_ = 0, stockTail_ = 0;
+ std::array<int, kStockableCount> handBefore_{};
+ std::optional<Tool> equippedBefore_;
+ // Etapa Probe: fase da prova (0 caçamba longe; 1 a 3 armadilha), a direção da parede onde a armadilha foi armada
+ // e a próxima direção candidata à segunda recusa.
+ int probe_ = 0, wallTry_ = 0;
+ glm::vec3 trapWall_{};
     [[noreturn]] void fail(const char*, const Case&, const Exploration&, const View&) const;
     bool clearShot(const Case&, const Exploration&, glm::vec3 eye, glm::vec3 point) const;
     bool aimPlacement(const Case&, const Exploration&, View&) const;
+ bool aimWall(const Case&, const Exploration&, View&, glm::vec3 avoid) const;
 
     Stage stage_ = Stage::Cabin;
     const char* capture_ = nullptr;
