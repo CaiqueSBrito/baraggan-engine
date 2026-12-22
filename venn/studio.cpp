@@ -125,7 +125,7 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
             room.lights.emplace_back(p,item.at("power").get<float>());
             continue;
         }
-        bool bound = playable && bindings.contains(id);
+        const bool bound = playable && Circuit::playable(d,id);
         Body box{};
         int body = -1;
         if (d.at("instances").contains(id)) {
@@ -154,13 +154,9 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         Finishes::apply(finish,room,*it,data.at("layers"),data.at("root").get_ref<const std::string&>());
     else finish = {};
     if (triggers.empty()) return;
-    for (const auto& id : triggers) for (const auto& target : bindings.at(id).at("refs")) {
-        auto found = std::ranges::find(room.lightIds,target.get_ref<const std::string&>());
-        if (found == room.lightIds.end()) throw std::runtime_error("Luz de blueprint ausente");
-        room.controlled |= 1u << (found-room.lightIds.begin());
-    }
     auto circuit = std::make_shared<Circuit>();
     circuit->compile(d,triggers,room.lightIds);
+    room.controlled = circuit->lights();
     room.circuit = std::move(circuit);
 }
 }

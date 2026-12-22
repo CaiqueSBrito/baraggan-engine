@@ -11,6 +11,8 @@ _CATALOG = Path(__file__).resolve().parents[1] / 'venn' / 'blueprint.inc'
 _REGISTRATION = re.compile(
     r'VENN_BLUEPRINT_(EVENT|ACTION)\("([^"]+)",\s*"([^"]+)"(?:,\s*([A-Za-z_]\w*))?\)'
 )
+# Um objeto aciona o blueprint de outro: a ação de quem liga e o evento de quem recebe.
+_CONNECT, _RECEIVED = 'objeto.ligar', 'objeto.ligado'
 
 
 @cache
@@ -139,7 +141,31 @@ def validate(d, entities):
             if _entity_kind(entities, refs[parameter], location) != target:
                 raise ValueError(f'{location}: a referência deve apontar para uma entidade do tipo {target}')
             if refs[parameter].partition('/')[0] != identifier.partition('/')[0]:
-                raise ValueError(f'{location}: escolha uma luz da mesma residência')
+                raise ValueError(f'{location}: escolha uma referência da mesma residência')
+    _connections(graphs, bindings)
+
+
+def _connections(graphs, bindings):
+    """Cada objeto ligado precisa ter um blueprint que receba a ligação, sem dar a volta."""
+    def targets(identifier, received):
+        graph, refs = graphs[bindings[identifier]['graph']], bindings[identifier]['refs']
+        nodes = {node['id']: node for node in graph['nodes']}
+        return [refs[nodes[action]['parameter']] for event, action in graph['edges']
+                if (nodes[event]['type'] == _RECEIVED) == received and nodes[action]['type'] == _CONNECT]
+
+    def follow(identifier, received, path):
+        for target in targets(identifier, received):
+            where = f'bindings.{path[0]}'
+            graph = graphs.get(bindings.get(target, {}).get('graph'))
+            if graph is None or all(node['type'] != _RECEIVED for node in graph['nodes']):
+                raise ValueError(f'{where}: {target} precisa de um blueprint com o evento {_RECEIVED}')
+            if target in path:
+                raise ValueError(f"{where}: ligação circular: {' → '.join([*path, target])}")
+            follow(target, True, [*path, target])
+
+    for identifier in bindings:
+        for received in (False, True):
+            follow(identifier, received, [identifier])
 
 
 def _input(path):

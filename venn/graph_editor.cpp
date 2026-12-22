@@ -155,6 +155,15 @@ bool localLight(const Json& entity, std::string_view id, std::string_view house)
     return !house.empty() && houseOf(id) == house && text(entity,"kind") == "light";
 }
 
+// Só faz sentido ligar um objeto cujo blueprint tenha o evento que recebe a ligação.
+bool connectable(const Json& d, const Json& entity, const std::string& id, std::string_view house) {
+    if (house.empty() || houseOf(id) != house || text(entity,"kind") != "asset") return false;
+    const auto& nodes = field(field(d.at("graphs"),text(field(d.at("bindings"),id),"graph")),"nodes");
+    return nodes.is_array() && std::ranges::any_of(nodes,[](const Json& node) {
+        return text(node,"type") == "objeto.ligado";
+    });
+}
+
 std::string_view entityName(const Json& entity, const std::string& id) {
     const auto& name = text(entity,"name");
     if (!name.empty()) return name;
@@ -705,41 +714,48 @@ void GraphEditor::inspector(Json& d, const Json& entities, const std::string& id
             pushKey(it.key());
             ImGui::Spacing();
             ImGui::TextWrapped("%s",it.key().c_str());
-            if (text(*it) != "light") {
-                issue("Tipo não configurável neste inspetor; só referências de luz são aceitas.");
+            const bool connection = text(*it) == "asset";
+            if (!connection && text(*it) != "light") {
+                issue("Tipo não configurável neste inspetor; use uma luz ou um objeto.");
                 ImGui::PopID();
                 continue;
             }
+            const auto accepts = [&](const Json& entity, const std::string& key) {
+                return connection ? key != id && connectable(d,entity,key,house) : localLight(entity,key,house);
+            };
             const auto& ref = field(field(*binding,"refs"),it.key());
-            const auto& lightId = text(ref);
-            const auto& light = field(entities,lightId);
-            const bool valid = localLight(light,lightId,house);
+            const auto& targetId = text(ref);
+            const auto& target = field(entities,targetId);
+            const bool valid = accepts(target,targetId);
             // O nome no seletor é seguido pelo ID completo, quebrado na largura da faixa.
-            const auto* label = valid ? entityName(light,lightId).data() : !lightId.empty() ? "Referência inválida" : "Escolher luz";
+            const auto* label = valid ? entityName(target,targetId).data() : !targetId.empty() ? "Referência inválida" :
+                                connection ? "Escolher objeto" : "Escolher luz";
             bool clear = false;
             const std::string* selected = nullptr;
             ImGui::SetNextItemWidth(-1);
-            if (ImGui::BeginCombo("##luz",label,ImGuiComboFlags_HeightLarge)) {
+            if (ImGui::BeginCombo("##alvo",label,ImGuiComboFlags_HeightLarge)) {
                 clear = ImGui::Selectable("Sem referência",ref.is_null());
                 bool any = false;
                 for (auto e = entities.begin(); e != entities.end(); ++e) {
-                    if (!localLight(*e,e.key(),house)) continue;
+                    if (!accepts(*e,e.key())) continue;
                     any = true;
                     pushKey(e.key());
-                    if (choice(entityName(*e,e.key()),valid && e.key() == lightId,e.key())) selected = &e.key();
+                    if (choice(entityName(*e,e.key()),valid && e.key() == targetId,e.key())) selected = &e.key();
                     ImGui::PopID();
                 }
-                if (!any) ImGui::TextDisabled("Nenhuma luz nesta casa.");
+                if (!any) ImGui::TextWrapped("%s",connection ? "Nenhum outro objeto desta casa tem um blueprint com o evento objeto.ligado."
+                                                             : "Nenhuma luz nesta casa.");
                 ImGui::EndCombo();
             }
             if (valid) wrappedTooltip(label);
-            if (valid) ImGui::TextWrapped("%s",lightId.c_str());
-            else if (!lightId.empty()) {
-                issue("A luz não existe ou não pertence a esta casa:");
-                ImGui::TextWrapped("%s",lightId.c_str());
-            } else if (!ref.is_null()) issue("Referência de luz malformada.");
-            else issue("Falta escolher uma luz.");
-            if (selected && (!valid || *selected != lightId)) {
+            if (valid) ImGui::TextWrapped("%s",targetId.c_str());
+            else if (!targetId.empty()) {
+                issue(connection ? "O objeto não existe, é de outra casa ou não tem um blueprint que receba ligação:"
+                                 : "A luz não existe ou não pertence a esta casa:");
+                ImGui::TextWrapped("%s",targetId.c_str());
+            } else if (!ref.is_null()) issue("Referência malformada.");
+            else issue(connection ? "Falta escolher o objeto a ligar." : "Falta escolher uma luz.");
+            if (selected && (!valid || *selected != targetId)) {
                 auto& refs = (*binding)["refs"];
                 if (!refs.is_object()) refs = Json::object();
                 refs[it.key()] = *selected;
@@ -750,7 +766,7 @@ void GraphEditor::inspector(Json& d, const Json& entities, const std::string& id
             ImGui::PopID();
         }
         if (auto refs = binding->find("refs"); refs != binding->end()) {
-            if (!refs->is_object()) issue("Tabela de referências inválida; escolha uma luz para refazê-la.");
+            if (!refs->is_object()) issue("Tabela de referências inválida; escolha um alvo para refazê-la.");
             else for (auto it = refs->begin(); it != refs->end(); ++it) {
                 if (parameters.is_object() && parameters.contains(it.key())) continue;
                 pushKey(it.key());

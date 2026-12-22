@@ -21,6 +21,11 @@ using Action = void (*)(std::uint8_t&);
 inline void turnOn(std::uint8_t& state) { state = 1; }
 inline void turnOff(std::uint8_t& state) { state = 0; }
 inline void toggle(std::uint8_t& state) { state ^= 1; }
+// Marca a ação que aciona o blueprint de outro objeto; a compilação a troca pelas ações dele.
+inline void connect(std::uint8_t&) {}
+
+// Evento disparado por `connect`, e não pelo jogador.
+inline constexpr std::string_view received = "objeto.ligado";
 
 struct NodeType {
     std::string_view name, target;
@@ -40,18 +45,27 @@ struct RouteStep {
     Action action;
 };
 
-inline std::vector<RouteStep> route(const nlohmann::json& graph) {
+// Ações de um grafo, separadas pela origem do disparo.
+struct Route {
+    std::vector<RouteStep> player, connection;
+    bool playable = false, connectable = false;
+};
+
+inline Route route(const nlohmann::json& graph) {
     const auto& nodes = graph.at("nodes");
     const auto& parameters = graph.at("parameters");
-    std::unordered_map<std::string_view, RouteStep> indexed;
+    struct Node { RouteStep step; bool connection; };
+    std::unordered_map<std::string_view, Node> indexed;
     indexed.reserve(nodes.size());
     std::string_view eventTarget;
+    Route result;
     for (const auto& node : nodes) {
         const auto& name = node.at("type").get_ref<const std::string&>();
         const auto* type = std::ranges::find(types, std::string_view{name}, &NodeType::name);
         if (type == std::end(types))
             throw std::invalid_argument("Tipo de nó desconhecido: " + name);
         const std::string* parameter = nullptr;
+        const bool connection = type->name == received;
         if (type->action) {
             parameter = &node.at("parameter").get_ref<const std::string&>();
             if (parameters.at(*parameter).get_ref<const std::string&>() != type->target)
@@ -60,63 +74,91 @@ inline std::vector<RouteStep> route(const nlohmann::json& graph) {
             if (!eventTarget.empty() && eventTarget != type->target)
                 throw std::invalid_argument("Grafo vinculado tem eventos de entidades diferentes");
             eventTarget = type->target;
+            (connection ? result.connectable : result.playable) = true;
         }
         const auto& id = node.at("id").get_ref<const std::string&>();
-        if (!indexed.try_emplace(id, RouteStep{parameter, type->action}).second)
+        if (!indexed.try_emplace(id, Node{{parameter, type->action}, connection}).second)
             throw std::invalid_argument("ID de nó duplicado: " + id);
     }
     if (eventTarget.empty())
         throw std::invalid_argument("Grafo vinculado sem evento");
-    const auto& edges = graph.at("edges");
-    std::vector<RouteStep> result;
-    result.reserve(edges.size());
     // A ordem persistida das arestas determina a ordem das ações do mesmo disparo.
-    for (const auto& edge : edges) {
+    for (const auto& edge : graph.at("edges")) {
         const auto& source = indexed.at(edge.at(0).get_ref<const std::string&>());
         const auto& destination = indexed.at(edge.at(1).get_ref<const std::string&>());
-        if (source.action || !destination.action)
+        if (source.step.action || !destination.step.action)
             throw std::invalid_argument("A aresta deve ligar um evento a uma ação");
-        result.push_back(destination);
+        (source.connection ? result.connection : result.player).push_back(destination.step);
     }
     return result;
 }
 } // namespace blueprint_detail
 
 struct Circuit {
+    // O jogador só aciona objetos cujo grafo tem um evento dele; os demais só recebem ligação.
+    static bool playable(const nlohmann::json& d, const std::string& id) {
+        const auto& bindings = d.at("bindings");
+        const auto binding = bindings.find(id);
+        return binding != bindings.end() &&
+               blueprint_detail::route(d.at("graphs").at(binding->at("graph").get_ref<const std::string&>())).playable;
+    }
+
     void compile(const nlohmann::json& d, const std::vector<std::string>& triggers,
                  const std::vector<std::string>& lights) {
+        using namespace blueprint_detail;
         const auto& bindings = d.at("bindings");
-        if (bindings.empty() || triggers.empty() || lights.empty()) {
-            steps.clear();
-            ends.clear();
-            return;
-        }
         const auto& graphs = d.at("graphs");
         std::unordered_map<std::string_view, std::size_t> lightIndex;
         lightIndex.reserve(lights.size());
         for (std::size_t i = 0; i < lights.size(); ++i)
             lightIndex.try_emplace(lights[i], i);
-        std::unordered_map<const nlohmann::json*, std::vector<blueprint_detail::RouteStep>> routes;
+        std::unordered_map<const nlohmann::json*, Route> routes;
         std::vector<Step> nextSteps;
         std::vector<std::size_t> nextEnds;
         nextEnds.reserve(triggers.size());
-        for (const auto& trigger : triggers) {
-            if (const auto binding = bindings.find(trigger); binding != bindings.end()) {
-                const auto& graph = graphs.at(binding->at("graph").get_ref<const std::string&>());
-                auto [route, added] = routes.try_emplace(&graph);
-                if (added)
-                    route->second = blueprint_detail::route(graph);
-                const auto& refs = binding->at("refs");
-                for (const auto& step : route->second) {
-                    const auto& id = refs.at(*step.parameter).get_ref<const std::string&>();
-                    if (const auto light = lightIndex.find(id); light != lightIndex.end())
-                        nextSteps.push_back({light->second, step.action});
+        std::vector<std::string_view> path;
+        // Uma ligação é resolvida aqui: o jogo só percorre a lista final de luzes.
+        const auto expand = [&](const auto& self, const std::string& id, bool connection) -> void {
+            if (std::ranges::find(path, std::string_view{id}) != path.end())
+                throw std::invalid_argument("Ligação circular entre blueprints: " + id);
+            const auto binding = bindings.find(id);
+            if (binding == bindings.end())
+                throw std::invalid_argument("Objeto ligado sem blueprint: " + id);
+            const auto& graph = graphs.at(binding->at("graph").get_ref<const std::string&>());
+            auto [found, added] = routes.try_emplace(&graph);
+            if (added) found->second = route(graph);
+            if (connection && !found->second.connectable)
+                throw std::invalid_argument("O blueprint do objeto não recebe ligação: " + id);
+            path.push_back(id);
+            // Cópia: a recursão pode realocar a tabela de rotas.
+            const auto actions = connection ? found->second.connection : found->second.player;
+            const auto& refs = binding->at("refs");
+            for (const auto& step : actions) {
+                const auto& target = refs.at(*step.parameter).get_ref<const std::string&>();
+                if (step.action == connect) {
+                    self(self, target, true);
+                    continue;
                 }
+                const auto light = lightIndex.find(target);
+                if (light == lightIndex.end())
+                    throw std::invalid_argument("Luz de blueprint ausente: " + target);
+                nextSteps.push_back({light->second, step.action});
             }
+            path.pop_back();
+        };
+        for (const auto& trigger : triggers) {
+            expand(expand, trigger, false);
             nextEnds.push_back(nextSteps.size());
         }
         steps = std::move(nextSteps);
         ends = std::move(nextEnds);
+    }
+
+    // Luzes que algum gatilho alcança, direto ou por ligação.
+    std::uint32_t lights() const {
+        std::uint32_t mask = 0;
+        for (const auto& step : steps) mask |= 1u << step.light;
+        return mask;
     }
 
     void fire(std::size_t trigger, std::span<std::uint8_t> states) const {
