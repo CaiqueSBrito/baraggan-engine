@@ -176,7 +176,10 @@ def main():
     parser.add_argument('--validation', action='store_true')
     parser.add_argument('--weather', choices=('dry', 'rain', 'storm'), default='rain')
     parser.add_argument('--resgate', type=Path, help='Executar resgate automático em diretório novo, com save isolado')
+    parser.add_argument('--headless', action='store_true', help='Rodar o resgate sem tela nem servidor gráfico')
     args = parser.parse_args()
+    if args.headless and not args.resgate:
+        parser.error('--headless requer --resgate')
     try:
         resolved = occurrence.resolve(args.ocorrencia)
         occ_id = resolved['id']
@@ -212,6 +215,8 @@ def main():
             env = os.environ.copy()
             if args.validation:
                 command.append('--validation')
+            if args.headless:
+                command.append('--headless')
             if args.resgate:
                 directory = args.resgate.resolve()
                 directory.mkdir(parents=True)

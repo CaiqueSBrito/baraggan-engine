@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <memory>
 #include <stdexcept>
+#include <vector>
 
 namespace venn {
 inline void check(VkResult result) {
@@ -17,7 +18,7 @@ inline void check(VkResult result) {
 
 struct GPU {
     vk::UniqueInstance instance;
-    vk::UniqueSurfaceKHR surface;
+    vk::UniqueSurfaceKHR surface; // Nula sem tela: janela criada sem SDL_WINDOW_VULKAN.
     vk::PhysicalDevice physical;
     vk::PhysicalDeviceProperties properties;
     uint32_t family{}, timestampBits{};
@@ -29,18 +30,22 @@ struct GPU {
     vk::UniqueCommandPool pool;
 
     GPU(SDL_Window* window, bool validation) {
+        const bool presents = SDL_GetWindowFlags(window) & SDL_WINDOW_VULKAN;
         uint32_t count = 0;
-        auto extensions = SDL_Vulkan_GetInstanceExtensions(&count);
-        if (!extensions) throw std::runtime_error(SDL_GetError());
+        const char* const* extensions = nullptr;
+        if (presents && !(extensions = SDL_Vulkan_GetInstanceExtensions(&count)))
+            throw std::runtime_error(SDL_GetError());
         const char* layer = "VK_LAYER_KHRONOS_validation";
         vk::ApplicationInfo app{.pApplicationName = "VIGÍLIA", .apiVersion = VK_API_VERSION_1_3};
         instance = vk::createInstanceUnique({.pApplicationInfo = &app,
             .enabledLayerCount = validation ? 1u : 0u, .ppEnabledLayerNames = &layer,
             .enabledExtensionCount = count, .ppEnabledExtensionNames = extensions});
-        VkSurfaceKHR raw;
-        if (!SDL_Vulkan_CreateSurface(window, *instance, nullptr, &raw))
-            throw std::runtime_error(SDL_GetError());
-        surface = vk::UniqueSurfaceKHR(raw, {*instance});
+        if (presents) {
+            VkSurfaceKHR raw;
+            if (!SDL_Vulkan_CreateSurface(window, *instance, nullptr, &raw))
+                throw std::runtime_error(SDL_GetError());
+            surface = vk::UniqueSurfaceKHR(raw, {*instance});
+        }
 
         int best = -1;
         for (auto candidate : instance->enumeratePhysicalDevices()) {
@@ -53,7 +58,7 @@ struct GPU {
             auto has = [&](std::string_view name) {
                 return std::ranges::any_of(supported, [&](auto& ext) { return name == ext.extensionName.data(); });
             };
-            if (!has(VK_KHR_SWAPCHAIN_EXTENSION_NAME)) continue;
+            if (presents && !has(VK_KHR_SWAPCHAIN_EXTENSION_NAME)) continue;
             int score = props.deviceType == vk::PhysicalDeviceType::eDiscreteGpu ? 2 :
                         props.deviceType == vk::PhysicalDeviceType::eIntegratedGpu ? 1 : 0;
             if (score <= best) continue;
@@ -61,7 +66,8 @@ struct GPU {
             for (uint32_t i = 0; i < families.size(); ++i) {
                 constexpr auto flags = vk::QueueFlagBits::eGraphics | vk::QueueFlagBits::eCompute;
                 if ((families[i].queueFlags & flags) != flags ||
-                    !families[i].timestampValidBits || !candidate.getSurfaceSupportKHR(i, *surface)) continue;
+                    !families[i].timestampValidBits ||
+                    (presents && !candidate.getSurfaceSupportKHR(i, *surface))) continue;
                 physical = candidate;
                 properties = props;
                 family = i;
@@ -72,14 +78,18 @@ struct GPU {
                 break;
             }
         }
-        if (!physical) throw std::runtime_error("GPU Vulkan 1.3 com apresentação e timestamps não encontrada");
-        const char* enabled[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME};
+        if (!physical) throw std::runtime_error(presents ? "GPU Vulkan 1.3 com apresentação e timestamps não encontrada"
+                                                         : "GPU Vulkan 1.3 com timestamps não encontrada");
+        std::vector<const char*> enabled;
+        if (presents) enabled.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+        if (budget) enabled.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
         float priority = 1;
         vk::DeviceQueueCreateInfo queueInfo{.queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority};
         vk::PhysicalDeviceVulkan13Features core{.synchronization2 = true, .dynamicRendering = true};
         vk::PhysicalDeviceFeatures requested{.samplerAnisotropy = anisotropy};
         device = physical.createDeviceUnique({.pNext = &core, .queueCreateInfoCount = 1, .pQueueCreateInfos = &queueInfo,
-            .enabledExtensionCount = budget ? 2u : 1u, .ppEnabledExtensionNames = enabled, .pEnabledFeatures = &requested});
+            .enabledExtensionCount = uint32_t(enabled.size()), .ppEnabledExtensionNames = enabled.data(),
+            .pEnabledFeatures = &requested});
         queue = device->getQueue(family, 0);
         memory.types = physical.getMemoryProperties();
         const VmaDeviceMemoryCallbacks blocks{MemoryLedger::blockAllocated,MemoryLedger::blockFreed,&memory};

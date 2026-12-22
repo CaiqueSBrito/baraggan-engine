@@ -37,7 +37,7 @@ constexpr const char* skies[] = {"Seco", "Chuva", "Tempestade"};
 constexpr float intensity[] = {0.f, .62f, 1.f};
 
 struct Options {
-    bool benchmark{}, validation{}, panel = true, flashlight{}, bloom{};
+    bool benchmark{}, validation{}, panel = true, flashlight{}, bloom{}, headless{};
     int period = 0, sky = 1;
     int editorFd = -1, liveFd = -1, debug = 0;
     int caseFd = -1;
@@ -58,6 +58,7 @@ Options parse(int argc, char** argv) {
         if (arg == "--benchmark") opts.benchmark = true;
         else if (arg == "--validation") opts.validation = true;
         else if (arg == "--no-hud") opts.panel = false;
+        else if (arg == "--headless") opts.headless = true;
         else if (arg == "--flashlight") opts.flashlight = true;
         else if (arg == "--bloom") opts.bloom = true;
         else if (arg == "--profile" && i+1 < argc) {
@@ -109,7 +110,7 @@ Options parse(int argc, char** argv) {
         else if (arg == "--capture" && i + 1 < argc && std::string_view(argv[i+1]).ends_with(".png"))
             opts.capture = argv[++i];
         else throw std::runtime_error("Uso: ./engine/run [--validation] [--benchmark | --capture arquivo.png] "
-                                      "[--no-hud] [--flashlight] [--bloom] [--period day|dusk|night] "
+                                      "[--headless] [--no-hud] [--flashlight] [--bloom] [--period day|dusk|night] "
                                       "[--weather dry|rain|storm] [--time segundos]");
     }
     if (int(opts.benchmark) + int(opts.capture != nullptr) + int(!opts.routeMode.empty()) +
@@ -118,6 +119,9 @@ Options parse(int argc, char** argv) {
     if ((opts.debug || !opts.room.empty() || opts.overlay) && !opts.capture)
         throw std::runtime_error("Câmera e inspeção gráfica requerem --capture");
     if (opts.rescue && opts.caseFd < 0) throw std::runtime_error("Use ./engine/run case --resgate DIRETÓRIO");
+    if (opts.headless && !opts.capture && !opts.benchmark && !opts.rescue && opts.liveFd < 0 &&
+        (opts.routeMode.empty() || opts.routeMode == "record"))
+        throw std::runtime_error("--headless requer execução automática: --capture, --benchmark, --resgate ou percurso gravado");
     if ((opts.caseFd >= 0) != (opts.occurrence != nullptr))
         throw std::runtime_error("--ocorrencia acompanha --case-fd; use ./engine/run case");
     if (opts.caseFd >= 0) {
@@ -847,10 +851,13 @@ int main(int argc, char** argv) {
     int result = 0;
     try {
         const auto opts = venn::parse(argc, argv);
+        // Sem tela, a janela só dá tamanho e eventos: não exige servidor gráfico nem superfície Vulkan.
+        if (opts.headless) SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "offscreen", SDL_HINT_OVERRIDE);
         if (!SDL_Init(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
         const bool fixed = opts.capture || opts.benchmark || opts.routeMode == "scenario" || opts.rescue;
         window = SDL_CreateWindow("UmbraCore Engine " VIGILIA_VERSION " | Casa dos Venn", fixed ? 1920 : 1280, fixed ? 1080 : 720,
-                                  SDL_WINDOW_VULKAN | (fixed ? SDL_WINDOW_BORDERLESS : SDL_WINDOW_RESIZABLE));
+                                  (opts.headless ? 0 : SDL_WINDOW_VULKAN) |
+                                  (fixed ? SDL_WINDOW_BORDERLESS : SDL_WINDOW_RESIZABLE));
         if (!window) throw std::runtime_error(SDL_GetError());
         if (opts.editorFd >= 0) {
             SDL_SetWindowTitle(window,"UmbraCore Engine " VIGILIA_VERSION " | Editor 3D");

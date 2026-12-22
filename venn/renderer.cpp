@@ -173,6 +173,7 @@ struct Renderer::State {
     std::vector<uint32_t> fractured;
     std::array<Frame, 2> frames;
     vk::UniqueSwapchainKHR chain;
+    std::array<Image, 2> offscreen; // Sem superfície, substitui a swapchain: um alvo por quadro em voo.
     std::vector<Target> targets;
     vk::SurfaceFormatKHR format;
     vk::PresentModeKHR mode = vk::PresentModeKHR::eFifo, unlocked = vk::PresentModeKHR::eFifo;
@@ -196,16 +197,21 @@ struct Renderer::State {
 
     State(SDL_Window* win, bool validation, bool capture, EditMesh* editor, const char* package, const Actors* cast)
         : window(win), gpu(win, validation), edit(editor), actors(cast), readback(capture) {
-        auto formats = gpu.physical.getSurfaceFormatsKHR(*gpu.surface);
-        auto found = std::ranges::find_if(formats, [](auto f) {
-            return (f.format == Format::eB8G8R8A8Unorm || f.format == Format::eR8G8B8A8Unorm) &&
-                   f.colorSpace == vk::ColorSpaceKHR::eSrgbNonlinear;
-        });
-        if (found == formats.end()) throw std::runtime_error("Superfície sem formato RGBA/BGRA UNORM");
-        format = *found;
-        const auto modes = gpu.physical.getSurfacePresentModesKHR(*gpu.surface);
-        for (auto m : {vk::PresentModeKHR::eImmediate, vk::PresentModeKHR::eMailbox}) {
-            if (std::ranges::find(modes, m) != modes.end()) { mode = unlocked = m; break; }
+        if (gpu.surface) {
+            auto formats = gpu.physical.getSurfaceFormatsKHR(*gpu.surface);
+            auto found = std::ranges::find_if(formats, [](auto f) {
+                return (f.format == Format::eB8G8R8A8Unorm || f.format == Format::eR8G8B8A8Unorm) &&
+                       f.colorSpace == vk::ColorSpaceKHR::eSrgbNonlinear;
+            });
+            if (found == formats.end()) throw std::runtime_error("Superfície sem formato RGBA/BGRA UNORM");
+            format = *found;
+            const auto modes = gpu.physical.getSurfacePresentModesKHR(*gpu.surface);
+            for (auto m : {vk::PresentModeKHR::eImmediate, vk::PresentModeKHR::eMailbox}) {
+                if (std::ranges::find(modes, m) != modes.end()) { mode = unlocked = m; break; }
+            }
+        } else {
+            format = {Format::eB8G8R8A8Unorm, vk::ColorSpaceKHR::eSrgbNonlinear};
+            mode = unlocked = vk::PresentModeKHR::eImmediate;
         }
         auto& scene = *active;
         auto start = SDL_GetTicksNS();
@@ -253,7 +259,8 @@ vk::Extent2D Renderer::State::pixelSize() const {
 }
 
 bool Renderer::State::resize(vk::Extent2D size) {
-    auto caps = gpu.physical.getSurfaceCapabilitiesKHR(*gpu.surface);
+    vk::SurfaceCapabilitiesKHR caps{.currentExtent = size};
+    if (gpu.surface) caps = gpu.physical.getSurfaceCapabilitiesKHR(*gpu.surface);
     if (!size.width || !size.height || !caps.currentExtent.width || !caps.currentExtent.height) return false;
     const auto oldExtent = extent;
     const auto oldCount = targets.size();
@@ -264,26 +271,38 @@ bool Renderer::State::resize(vk::Extent2D size) {
         extent.height = std::clamp(size.height, caps.minImageExtent.height, caps.maxImageExtent.height);
     }
     gpu.device->waitIdle();
-    // Reter duas imagens em voo mesmo quando o compositor segura a atual e a próxima.
-    auto count = std::max(caps.minImageCount, mode == vk::PresentModeKHR::eFifo ? 3u : 5u);
-    if (caps.maxImageCount) count = std::min(count, caps.maxImageCount);
     vk::ImageUsageFlags usage = Usage::eColorAttachment;
     if (readback) usage |= Usage::eTransferSrc;
-    if ((caps.supportedUsageFlags & usage) != usage) throw std::runtime_error("Superfície sem suporte à captura");
-    auto next = gpu.device->createSwapchainKHRUnique({.surface = *gpu.surface, .minImageCount = count,
-        .imageFormat = format.format, .imageColorSpace = format.colorSpace, .imageExtent = extent,
-        .imageArrayLayers = 1, .imageUsage = usage, .preTransform = caps.currentTransform,
-        .compositeAlpha = vk::CompositeAlphaFlagBitsKHR::eOpaque, .presentMode = mode,
-        .clipped = true, .oldSwapchain = chain.get()});
-    targets.clear();
-    chain = std::move(next);
-    for (const auto image : gpu.device->getSwapchainImagesKHR(*chain)) {
+    auto count = uint32_t(offscreen.size());
+    std::vector<vk::Image> images;
+    if (gpu.surface) {
+        // Reter duas imagens em voo mesmo quando o compositor segura a atual e a próxima.
+        count = std::max(caps.minImageCount, mode == vk::PresentModeKHR::eFifo ? 3u : 5u);
+        if (caps.maxImageCount) count = std::min(count, caps.maxImageCount);
+        if ((caps.supportedUsageFlags & usage) != usage) throw std::runtime_error("Superfície sem suporte à captura");
+        auto next = gpu.device->createSwapchainKHRUnique({.surface = *gpu.surface, .minImageCount = count,
+            .imageFormat = format.format, .imageColorSpace = format.colorSpace, .imageExtent = extent,
+            .imageArrayLayers = 1, .imageUsage = usage, .preTransform = caps.currentTransform,
+            .compositeAlpha = vk::CompositeAlphaFlagBitsKHR::eOpaque, .presentMode = mode,
+            .clipped = true, .oldSwapchain = chain.get()});
+        targets.clear();
+        chain = std::move(next);
+        images = gpu.device->getSwapchainImagesKHR(*chain);
+    } else {
+        targets.clear();
+        for (auto& image : offscreen) {
+            image.create(gpu, extent, format.format, usage);
+            images.push_back(image.handle);
+        }
+    }
+    for (const auto image : images) {
         auto view = gpu.device->createImageViewUnique({.image = image, .viewType = vk::ImageViewType::e2D,
                                                       .format = format.format, .subresourceRange = colorRange});
         targets.push_back({image, std::move(view), gpu.device->createSemaphoreUnique({})});
     }
     rebuild = false;
-    std::printf("Vulkan | %ux%u | %s\n", extent.width, extent.height, vk::to_string(mode).c_str());
+    std::printf("Vulkan | %ux%u | %s\n", extent.width, extent.height,
+                gpu.surface ? vk::to_string(mode).c_str() : "Sem tela");
     // Mudar só a apresentação preserva os alvos da cena e o histórico do TAA.
     if (extent != oldExtent) {
         for (auto& frame : frames) frame.resize(gpu, extent);
@@ -1176,6 +1195,7 @@ void Renderer::setVSync(bool enabled) {
 }
 
 const char* Renderer::unlockedMode() const {
+    if (!state->gpu.surface) return "Sem tela";
     switch (state->unlocked) {
     case vk::PresentModeKHR::eImmediate: return "Immediate";
     case vk::PresentModeKHR::eMailbox: return "Mailbox";
@@ -1207,7 +1227,8 @@ void Renderer::reportMemory() {
     const auto& s = *state;
     printMemory(s.gpu.memory,s.gpu.allocator.get(),
                 {.budget = s.gpu.budget, .usage = metrics.localUsage, .usagePeak = metrics.usagePeak,
-                 .budgetLow = metrics.budgetLow, .swapchain = uint64_t(s.extent.width)*s.extent.height*4*s.targets.size(),
+                 .budgetLow = metrics.budgetLow,
+                 .swapchain = s.chain ? uint64_t(s.extent.width)*s.extent.height*4*s.targets.size() : 0,
                  .interface = uint64_t(fonts.TexWidth)*fonts.TexHeight*4});
 }
 
@@ -1272,11 +1293,13 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
         s.historyReady = false;
     }
     metrics.fenceMs = (beforeAcquire-beforeWait)*1e-6;
-    uint32_t index;
-    auto acquired = [&] {
+    const uint32_t presents = s.chain ? 1 : 0;
+    uint32_t index = s.serial % uint32_t(s.frames.size());
+    auto acquired = VK_SUCCESS;
+    if (presents) {
         Span span(Slice::Acquire);
-        return vkAcquireNextImageKHR(*gpu.device, *s.chain, UINT64_MAX, *frame.acquired, nullptr, &index);
-    }();
+        acquired = vkAcquireNextImageKHR(*gpu.device, *s.chain, UINT64_MAX, *frame.acquired, nullptr, &index);
+    }
     metrics.acquireMs = (SDL_GetTicksNS()-beforeAcquire)*1e-6;
     if (acquired == VK_ERROR_OUT_OF_DATE_KHR) { s.rebuild = true; return false; }
     if (acquired != VK_SUBOPTIMAL_KHR) check(acquired);
@@ -1287,7 +1310,7 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
     const auto start = SDL_GetTicksNS();
     {
         Span span(Slice::Encode);
-        s.encode(frame, target.image, *target.view, view, panel, capturePath ? &capture : nullptr);
+        s.encode(frame, target.image, *target.view, view, panel, capturePath ? &capture : nullptr, {}, presents);
     }
     metrics.visibleTriangles = s.active->camera.triangles;
     metrics.occluded = s.active->camera.hidden;
@@ -1297,9 +1320,9 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
     vk::PipelineStageFlags waitStage = vk::PipelineStageFlagBits::eColorAttachmentOutput;
     {
         Span span(Slice::Submit);
-        gpu.queue.submit(vk::SubmitInfo{.waitSemaphoreCount = 1, .pWaitSemaphores = &*frame.acquired,
+        gpu.queue.submit(vk::SubmitInfo{.waitSemaphoreCount = presents, .pWaitSemaphores = &*frame.acquired,
             .pWaitDstStageMask = &waitStage, .commandBufferCount = 1, .pCommandBuffers = &frame.cmd,
-            .signalSemaphoreCount = 1, .pSignalSemaphores = &*target.rendered}, *frame.submitted);
+            .signalSemaphoreCount = presents, .pSignalSemaphores = &*target.rendered}, *frame.submitted);
     }
     metrics.cpuMs = double(SDL_GetTicksNS() - start) * 1e-6;
     frame.used = true;
@@ -1307,10 +1330,11 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
     vk::PresentInfoKHR present{.waitSemaphoreCount = 1, .pWaitSemaphores = &*target.rendered,
         .swapchainCount = 1, .pSwapchains = &*s.chain, .pImageIndices = &index};
     auto beforePresent = SDL_GetTicksNS();
-    auto result = [&] {
+    auto result = VK_SUCCESS;
+    if (presents) {
         Span span(Slice::Present);
-        return vkQueuePresentKHR(gpu.queue, &static_cast<const VkPresentInfoKHR&>(present));
-    }();
+        result = vkQueuePresentKHR(gpu.queue, &static_cast<const VkPresentInfoKHR&>(present));
+    }
     metrics.presentMs = (SDL_GetTicksNS()-beforePresent)*1e-6;
     if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) s.rebuild = true;
     else check(result);
