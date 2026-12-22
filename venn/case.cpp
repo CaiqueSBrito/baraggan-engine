@@ -863,7 +863,8 @@ void Case::act(Exploration& player, View& view, Audio& audio, SDL_Scancode key) 
         struct Site { glm::vec3 point; Evidence evidence; };
         const auto& creature = state.actors[Parasite];
         const Site sites[]{
-            {{1.84f,1.87f,-.60f},Evidence::Clock}, {pipe_,Evidence::Laundry}, {bed_,Evidence::Bed}
+            {{1.84f,1.87f,-.60f},Evidence::Clock}, {pipe_,Evidence::Laundry}, {bed_,Evidence::Bed},
+            {{-2.f,.97f,11.40f},Evidence::Meal}
         };
         if (player.target == weakBody_ && weakBody_ >= 0 && !structureFailed_) {
             weakWarned_ = true;
@@ -887,9 +888,9 @@ void Case::act(Exploration& player, View& view, Audio& audio, SDL_Scancode key) 
         if (observed != Evidence::Count) {
             addEvidence(observed);
             feedback_ = evidenceTitles[int(observed)];
-            feedback_ += " — ";
+            feedback_ += " · ";
             feedback_ += evidenceNotes[int(observed)];
-        } else feedback_ = "Aproxime-se e mire no vestígio: relógio da sala, teto da lavanderia ou junto à cama do casal.";
+        } else feedback_ = "Aproxime-se e mire no vestígio: relógio da sala, vasilha da cozinha, teto da lavanderia ou junto à cama do casal.";
         break;
     }
     case SDL_SCANCODE_P: {

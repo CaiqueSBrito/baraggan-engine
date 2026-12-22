@@ -805,6 +805,30 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         break;
     case Climb: {
         const vec2 route[]{stairBase,stairTop};
+        if (probe_ == 0) {
+            // Antes de subir, a vasilha na bancada da cozinha libera a conversa sobre a janta.
+            const vec2 kitchen[]{interviewRoute[0],interviewRoute[1],interviewRoute[2],{-.60f,10.60f}};
+            if (!path(kitchen)) break;
+            look(view,{-2.f,.97f,11.40f});
+            if (!attempts_++) {
+                require(!game.interviewTermsMatch("janta"),"a conversa sobre a janta abriu antes da prova");
+                game.key(SDL_SCANCODE_O);
+                break;
+            }
+            require((game.evidence_ & (1u << int(Case::Evidence::Meal))) && game.interviewTermsMatch("janta"),
+                    "a vasilha não virou prova nem liberou a conversa sobre a janta");
+            capture_ = "06c-vasilha";
+            std::printf("Prova da vasilha e assunto da janta: concluída.\n");
+            attempts_ = 0;
+            waypoint_ = 3;
+            probe_ = 1;
+            break;
+        }
+        if (probe_ == 1) {
+            if (go(interviewRoute[waypoint_-1])) --waypoint_;
+            if (!waypoint_) probe_ = 2;
+            break;
+        }
         if (path(route)) {
             require(player.grounded && player.floor >= 2.99f,"não alcançou o patamar sobre a escada");
             look(view,point(upperHall,view.eye.y));

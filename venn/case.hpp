@@ -70,7 +70,7 @@ private:
     enum class Outcome : uint8_t { Open, Success, Partial, Failure };
     enum class DeviceKind : uint8_t { Camera, Sensor, Trap };
     enum class Evidence : uint8_t { Denial, Appetite, Fever, Television, Party, Clock, Laundry, Bed,
-                                   Seal, Trail, Work, DarenRecovered, Body, Count };
+                                   Seal, Trail, Work, DarenRecovered, Body, Meal, Count };
     enum class DoorVisit : uint8_t { Waiting, Knocked, Open, Received };
     enum class Request : uint8_t { None, Save, Load };
     enum class Section : uint8_t { Report, Matters, People, Routine, Evidence, Photo, After, Count };
@@ -105,7 +105,8 @@ private:
     static constexpr Loadout startingLoadout{{3, 2, 1, 1, 1, 1, 0}, {0, 0, 0, 0, 0, 0, 1}, 1, true};
     static constexpr std::array evidenceTitles{"A denúncia", "Apetite e perda de peso", "Febre no sofá",
         "A televisão", "A festa", "Relógio caído", "Manchas na lavanderia", "Rastro junto à cama",
-        "Fechadura e fresta", "Rastro recente", "Registro da obra", "Depois da queda", "Corpo do VIG-001"};
+        "Fechadura e fresta", "Rastro recente", "Registro da obra", "Depois da queda", "Corpo do VIG-001",
+        "Vasilha vazia"};
     static constexpr std::array evidenceNotes{
         "A família ouve passos de madrugada, apesar das portas fechadas. Desapareceu comida.",
         "Daren passou a repetir a janta, perdeu peso e ficou sem força para subir a escada.",
@@ -119,7 +120,8 @@ private:
         "Vestígios recentes acompanham o percurso observado. Não identificam por si sós o hospedeiro.",
         "O registro de Daren aponta a obra na Rua do Curtume, 118, de tapume azul.",
         "Daren sentiu algo tocar sua nuca ao retirar um revestimento úmido na obra da Rua do Curtume, 118.",
-        "Membranas imóveis. O corpo do VIG-001 continua no local onde morreu, separado do hospedeiro."};
+        "Membranas imóveis. O corpo do VIG-001 continua no local onde morreu, separado do hospedeiro.",
+        "Restam arroz e um risco de molho no fundo. A tampa está solta na bancada, ao lado da pia."};
     static constexpr const char* controls =
         "N Caderno · Tab Inventário · I Clínica · F1 Guia · F6 Relatório · F7 Sair da propriedade · F5 Salvar · F9 Carregar\n"
         "E Bater / conversar / receber · O Coletar vestígio · J Kit na caçamba\n"
