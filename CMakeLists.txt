@@ -151,8 +151,8 @@ add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/exploration.cpp
                               venn/bloom.cpp venn/renderer.cpp
                               venn/camera.cpp venn/replay.cpp venn/profile.cpp venn/studio.cpp
                               venn/library_panel.cpp venn/graph_editor.cpp venn/floorplan.cpp venn/blueprint.cpp
-                              venn/actors.cpp venn/behavior.cpp venn/case.cpp venn/case_ui.cpp venn/case_save.cpp venn/inventory.cpp
-                              venn/clinic.cpp venn/tutorial.cpp venn/occurrence_spec.cpp venn/dialogue.cpp
+                              venn/actors.cpp venn/behavior.cpp venn/navigation.cpp venn/case.cpp venn/case_ui.cpp venn/case_save.cpp venn/inventory.cpp
+                              venn/clinic.cpp venn/tutorial.cpp venn/occurrence_spec.cpp venn/occurrence_contract.cpp venn/dialogue.cpp
                               venn/dialogue_panel.cpp venn/notebook.cpp venn/instruments.cpp venn/consequences.cpp
                               venn/incident.cpp venn/pilot.cpp venn/finishes.cpp elenco.vig
                               casa.studio casa.vig casa.edit.json ${shaders})
