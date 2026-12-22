@@ -38,7 +38,7 @@ struct View {
     glm::vec4 dustFeet{}, dustMotion{};
     std::array<glm::vec4, dust::breachFloats> dustBreach{};
     bool bloom = false; // Difusão HDR das altas luzes; ligar no perfil padrão só após medir custo.
-    tv::Screen television; // Preenchido em Case::captureDevices; padrão é apagada.
+    std::vector<tv::Screen> televisions; // Uma por TV da casa; vazio não desenha tela.
 };
 
 enum Effect { Sun, Streaming, Lamp, Beam, Probe, Materials, Glass, Lighting, Dust, Meter, BloomPass, Resolve, EffectCount };
@@ -66,6 +66,8 @@ public:
     Room& world();
     void dynamics(const Rubble* rubble);
     void fracture(const struct Breach& breach);
+    // Move um modelo posto pelo editor sem mexer na colisão; escala 0 esconde. Ignora id sem modelo.
+    void placeModel(std::string_view id, glm::vec3 position, float yaw, float scale);
     bool loadPackage(const char* path);
     bool vsync() const;
     void setVSync(bool enabled);

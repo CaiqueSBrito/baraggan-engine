@@ -103,6 +103,7 @@ void recordedPosition(glm::vec3 origin, glm::vec3 reading) {
 
 void Case::draw() {
     electronics_.draw();
+    settleRecorder(); // o painel do gravador apoia e recolhe
     cameras_.draw();
     CameraSurveillance::Export exported;
     while (cameras_.takeExport(exported)) {
@@ -425,7 +426,9 @@ void Case::draw() {
                 if (!supplied_) hint("A caçamba da F-1000 guarda o restante do equipamento. Chegue perto e use J para retirar.");
                 heading("Casa e aparelhos");
                 ImGui::Text("Energia: %s", breakerOn_ ? "ligada" : "desligada");
-                ImGui::Text("Amplificador: %s", amplifierCarried_ ? "em mãos" : amplifierOn_ ? "ligado" : "desligado");
+                if (electronics_.deviceCount(venn::DeviceKind::Amplifier) > 0)
+                    ImGui::Text("Amplificador: %s", !electronics_.carried(venn::DeviceKind::Amplifier).empty() ? "em mãos" :
+                                                    !speakers_.empty() ? "ligado" : "desligado");
                 ImGui::Text("Portas trancadas: %d   ·   Frestas vedadas: %d",
                             int(std::ranges::count(locked_, 1)), int(std::ranges::count(sealed_, 1)));
                 if (devices_.empty()) hint("Nenhum aparelho instalado.");

@@ -2853,60 +2853,105 @@
         "warnings": []
       }
     },
-    "instances": {},
+    "instances": {
+      "A/instance/item-001": {
+        "resource": "unity-rack",
+        "position": [
+          -0.3,
+          0,
+          3.28
+        ],
+        "yaw": 180,
+        "scale": 1,
+        "solid": true
+      },
+      "A/instance/item-002": {
+        "resource": "unity-tv",
+        "position": [
+          -0.3,
+          0.72,
+          3.28
+        ],
+        "yaw": 180,
+        "scale": 1,
+        "solid": true
+      },
+      "A/instance/item-003": {
+        "resource": "unity-amplificador",
+        "position": [
+          2.2,
+          3,
+          10.6
+        ],
+        "yaw": 180,
+        "scale": 1,
+        "solid": false
+      }
+    },
     "prefabs": {},
     "graphs": {
       "ligar": {
+        "formato": 2,
         "nodes": [
           {
             "id": "apertar",
-            "type": "interruptor.acionado"
+            "type": "interruptor.acionado",
+            "values": {}
           },
           {
             "id": "ligar",
             "type": "objeto.ligar",
-            "parameter": "objeto"
+            "values": {
+              "objeto": "objeto"
+            }
           }
         ],
         "edges": [
           [
-            "apertar",
-            "ligar"
+            "apertar.saida",
+            "ligar.entrada"
           ]
         ],
         "parameters": {
           "objeto": "asset"
-        }
+        },
+        "variables": {}
       },
       "acender": {
+        "formato": 2,
         "nodes": [
           {
             "id": "ligado",
-            "type": "objeto.ligado"
+            "type": "objeto.ligado",
+            "values": {}
           },
           {
             "id": "tecla-e",
-            "type": "objeto.acionado"
+            "type": "objeto.acionado",
+            "values": {}
           },
           {
             "id": "luz",
             "type": "luz.alternar",
-            "parameter": "luz"
+            "values": {
+              "luz": "luz"
+            }
           }
         ],
         "edges": [
           [
-            "ligado",
-            "luz"
+            "ligado.saida",
+            "luz.entrada"
           ],
           [
-            "tecla-e",
-            "luz"
+            "tecla-e.saida",
+            "luz.entrada"
           ]
         ],
         "parameters": {
           "luz": "light"
-        }
+        },
+        "variables": {}
       }
     },
     "bindings": {
@@ -3795,6 +3840,10 @@
         ],
         "model": "lia"
       }
+    },
+    "devices": {
+      "A/instance/item-002": "tv",
+      "A/instance/item-003": "amplificador"
     }
   }
 }

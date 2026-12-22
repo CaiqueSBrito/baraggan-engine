@@ -139,6 +139,7 @@ private:
     bool recordPayment(int) const;
     void collectPayment(bool transfer);
     void talk(const dialogue::Line&, Evidence = Evidence::Count);
+    void settleRecorder(); // a unidade do inventário acompanha o gravador: em mãos, na caçamba ou apoiado no cenário
     void addEvidence(Evidence);
     void stopTalking();
     void closeInterview();
@@ -154,6 +155,7 @@ private:
     bool interviewTopicVisible(int resident, const dialogue::Topic&) const;
     bool interviewTermsMatch(const char* title) const;
     void sample(const View&);
+    std::string_view amplifierNear(const View&, float reach) const; // a caixa na mira ou, sem mira, a que está ao alcance
     void advanceSound(const Exploration&, const View&, Audio&, float);
     void advanceHealth(const View&, float);
     void advanceReception(Exploration&, const View&, float);
@@ -163,7 +165,7 @@ private:
 
     const Room& room_;
     std::string occurrenceId_;
-    glm::vec3 tailgate_{}, breaker_{}, amplifier_{}, bed_{}, pipe_{}, weakWall_{};
+    glm::vec3 tailgate_{}, breaker_{}, bed_{}, pipe_{}, weakWall_{};
     glm::vec3 collapsePoint_{}, trapHold_{};
     int frontDoor_ = -1;
     int backDoor_ = -1;
@@ -171,6 +173,8 @@ private:
     std::vector<uint8_t> locked_, sealed_;
     std::vector<Device> devices_;
     Devices electronics_;
+    std::vector<glm::vec3> speakers_; // caixas tocando neste quadro
+    glm::vec3 loudest_{};             // a que mais alcança a criatura
     CameraSurveillance cameras_;
     std::vector<Sample> samples_;
     std::vector<Link> links_;
@@ -189,9 +193,9 @@ private:
     float talkRemaining_{}, doorWait_{}, vulnerable_{}, breath_ = 1.f;
     float reloading_{}, recoveredAt_{}, collapseGrace_{}, burial_{}, alertTime_{}, soundBeat_{}, trapped_{};
     float feedbackHold_ = 6.f;
-    bool notebook_{}, help_ = true, supplied_{}, watch_{}, braced_{}, amplifierOn_{};
+    bool notebook_{}, help_ = true, supplied_{}, watch_{}, braced_{};
 bool inventoryOpen_{}, cargoReach_{}; // painel Inventário (Tab); cargoReach_: junto à caçamba, atualizado a cada quadro
-    bool breakerOn_ = true, playerFatal_{}, weakWarned_{}, structureFailed_{}, amplifierCarried_{};
+    bool breakerOn_ = true, playerFatal_{}, weakWarned_{}, structureFailed_{};
     bool inCab_ = true;
     bool holdingE_{}; // E segurado; release() solta e interrompe o socorro.
     bool rubbleRequest_{}; // E sem outro uso pede a retirada de escombro; advance a executa.

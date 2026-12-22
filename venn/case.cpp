@@ -70,6 +70,12 @@ bool aiming(const View& view, glm::vec3 point, float maxDistance, float cosine) 
 }
 }
 
+namespace {
+std::string_view aimedDevice(const Devices& devices, const View& view, venn::DeviceKind kind, float reach) {
+    return devices.find(kind,[&](glm::vec3 point) { return aiming(view,point,reach,aimCone); });
+}
+}
+
 bool toolHasFunction(Tool tool) {
     // Contato, UV, térmica, kit de amostras e martelo não têm uso no caso ainda.
     switch (tool) {
@@ -86,11 +92,12 @@ bool toolHasFunction(Tool tool) {
 
 Case::Case(const Room& room)
     : room_(room), occurrenceId_(newOccurrenceId()), tailgate_{-1.49f,.75f,-5.6f}, breaker_{6.1f,1.48f,8.89f},
-      amplifier_{1.67f,3.82f,11.55f}, bed_{5.22f,3.48f,10.94f}, pipe_{5.31f,2.87f,11.32f},
+      bed_{5.22f,3.48f,10.94f}, pipe_{5.31f,2.87f,11.32f},
       weakWall_{5.25f,1.45f,8.70f}, locked_(room.doors), sealed_(room.doors),
       // Carga da VIG-001: caçamba {câmera 3, sensor 2, gravador 1, microfone 1, UV 1, térmica 1, kit 0}; na mão, o kit; 1 armadilha; martelo.
       inventory_(startingLoadout) {
-    electronics_.setRecorderCarried(inventory_.inHand(Tool::Recorder) > 0); // o gravador começa na caçamba
+    electronics_.setDevices(room.devices, true);
+    settleRecorder(); // o gravador começa na caçamba
     auto nearestDoor = [&](glm::vec3 point) {
         int index = -1;
         float best = 1.0f;
@@ -107,7 +114,6 @@ Case::Case(const Room& room)
     devices_.reserve(5);
     samples_.reserve(maximumSamples);
     feedback_ = "20h30. Contrato ativo: observe os acessos ou bata à porta dos Venn.";
-    electronics_.setFixtures({-0.3f, 1.20f, 3.28f}, amplifier_);
 }
 
 void Case::rebuild() {
@@ -215,8 +221,10 @@ bool Case::monitorOpen() const {
 }
 
 void Case::captureDevices(Renderer& renderer, View& view) {
-    view.television = tv::screen(electronics_.televisionPosition(), electronics_.tvChannel(),
-                                 electronics_.tvPowered());
+    electronics_.televisionScreens(view.televisions);
+    electronics_.placed([&](const DevicePlacement& device, bool carried) {
+        renderer.placeModel(device.id, device.position, device.yaw, carried ? 0.f : device.scale.x);
+    });
     const double clock = double(startSeconds) + double(state.elapsed) * double(clockScale);
     cameras_.capture(renderer, view, state, clock, !notebook_);
 }
@@ -456,6 +464,16 @@ bool Case::escape() {
     return false;
 }
 
+void Case::settleRecorder() {
+    constexpr auto slot = std::size_t(Tool::Recorder);
+    const bool out = inventory_.inHand(Tool::Recorder) + inventory_.inDepot(Tool::Recorder) <
+                     startingLoadout.hand[slot] + startingLoadout.depot[slot];
+    if (electronics_.recorderPlaced()) {
+        if (out || inventory_.consume(Tool::Recorder) == Refusal::None) return;
+    } else if (out) inventory_.recover(Tool::Recorder);
+    electronics_.setRecorderCarried(inventory_.inHand(Tool::Recorder) > 0);
+}
+
 void Case::stowTool() {
     inventory_.unequip();  // a unidade continua na mão
     feedback_ = "Ferramenta desequipada.";
@@ -466,7 +484,7 @@ void Case::stowTool() {
 // Retirar e guardar exigem estar junto à caçamba (mesma distância do J); equipar vale em qualquer lugar.
 Refusal Case::withdrawItem(Tool tool) {
     const Refusal refusal = !cargoReach_ ? Refusal::NotNearCargo : inventory_.withdraw(tool);
-    electronics_.setRecorderCarried(inventory_.inHand(Tool::Recorder) > 0);
+    settleRecorder();
     feedback_ = refusal == Refusal::None ? std::string(toolSpec(tool).name) + ": retirado da caçamba." : std::string(refusalText(refusal));
     feedbackHold_ = 6.f;
     return refusal;
@@ -474,7 +492,7 @@ Refusal Case::withdrawItem(Tool tool) {
 
 Refusal Case::storeItem(Tool tool) {
     const Refusal refusal = !cargoReach_ ? Refusal::NotNearCargo : inventory_.store(tool);
-    electronics_.setRecorderCarried(inventory_.inHand(Tool::Recorder) > 0);
+    settleRecorder();
     feedback_ = refusal == Refusal::None ? std::string(toolSpec(tool).name) + ": posto na caçamba." : std::string(refusalText(refusal));
     feedbackHold_ = 6.f;
     return refusal;
@@ -482,7 +500,7 @@ Refusal Case::storeItem(Tool tool) {
 
 Refusal Case::equipItem(Tool tool) {
     const Refusal refusal = tool == Tool::Shotgun && !supplied_ ? Refusal::NoKit : inventory_.equip(tool);
-    electronics_.setRecorderCarried(inventory_.inHand(Tool::Recorder) > 0);
+    settleRecorder();
     feedback_ = refusal == Refusal::None ? std::string(toolSpec(tool).name) + ": na mão." : std::string(refusalText(refusal));
     feedbackHold_ = 6.f;
     return refusal;
@@ -717,15 +735,15 @@ void Case::updatePrompt(const Exploration& player, const View& view) {
     else if (!supplied_ && nearCargo(view)) prompt_ = "[J] Retirar equipamento na caçamba";
     else if (frontDoor_ >= 0 && visit_ == DoorVisit::Waiting && player.target == frontDoor_)
         prompt_ = "[I] Bater à porta";
-    else if (aiming(view,electronics_.televisionPosition(),2.4f,aimCone))
+    else if (!aimedDevice(electronics_,view,venn::DeviceKind::Television,2.4f).empty())
         prompt_ = "[E] Televisão   [F4] Aparelhos";
-    else if (aiming(view,amplifier_,2.15f,aimCone) || at(view,amplifier_,2.15f))
+    else if (!amplifierNear(view,2.15f).empty())
         prompt_ = "[T] Painel do amplificador   [Q] Microfonia";
-    else if (electronics_.recorderPlaced() && aiming(view,electronics_.recorderPosition(),2.f,aimCone))
+    else if (!aimedDevice(electronics_,view,venn::DeviceKind::Recorder,2.f).empty())
         prompt_ = "[E] Gravador de fita";
     else if (at(view,breaker_,1.8f)) prompt_ = "[B] Disjuntor";
     else if (nearbyResident(view,1.8f) >= 0) prompt_ = "[I] Conversar   [E] Segurar para socorrer";
-    else if (amplifierCarried_ && !player.focused() && player.trigger < 0 && player.evidence < 0 &&
+    else if (!electronics_.carried(venn::DeviceKind::Amplifier).empty() && !player.focused() && player.trigger < 0 && player.evidence < 0 &&
              (player.target < 0 || player.target >= room_.doors))
         prompt_ = "[E] Apoiar a caixa onde mirar";
     else if (player.target == weakBody_ && weakBody_ >= 0 && !structureFailed_)
@@ -800,7 +818,7 @@ void Case::act(Exploration& player, View& view, Audio& audio, SDL_Scancode key) 
             // Câmeras e sensores da caçamba vão para a mão até o limite; a armadilha fica na caçamba.
             for (const Tool tool : {Tool::Camera, Tool::Sensor})
                 while (inventory_.inDepot(tool) > 0 && inventory_.withdraw(tool) == Refusal::None) {}
-            electronics_.setRecorderCarried(inventory_.inHand(Tool::Recorder) > 0);
+            settleRecorder();
             feedback_ = "Espingarda descarregada, cartuchos, material de socorro, câmeras e sensores na mão. A armadilha segue na caçamba.";
         }
         break;
@@ -856,7 +874,7 @@ case SDL_SCANCODE_0: {
         if (existing != devices_.end()) {
             devices_.erase(existing);
             inventory_.recover(tool);
-            electronics_.setRecorderCarried(inventory_.inHand(Tool::Recorder) > 0);
+            settleRecorder();
             feedback_ = "Dispositivo recolhido; os registros existentes foram mantidos.";
             break;
         }
@@ -866,7 +884,7 @@ case SDL_SCANCODE_0: {
         // Consome antes de pôr o aparelho: sem unidade na mão, nada é criado.
         const Refusal refusal = inventory_.consume(tool);
         if (refusal != Refusal::None) { feedback_ = std::string(refusalText(refusal)); break; }
-        electronics_.setRecorderCarried(inventory_.inHand(Tool::Recorder) > 0);
+        settleRecorder();
         glm::vec3 facing = std::abs(hit.normal.y) < .5f ? hit.normal : direction;
         facing.y = 0.f;
         devices_.push_back({kind,view.eye+direction*hit.distance+hit.normal*.08f,normal(facing),0.f,false});
@@ -891,10 +909,6 @@ case SDL_SCANCODE_0: {
         if (!at(view,breaker_,1.85f)) feedback_ = "O disjuntor fica na entrada da lavanderia, à direita de quem entra.";
         else {
             breakerOn_ = !breakerOn_;
-            if (!breakerOn_ && room_.zone(amplifier_)) {
-                amplifierOn_ = false;
-                soundBeat_ = 0.f;
-            }
             feedback_ = breakerOn_ ? "Rede da casa religada." : "Disjuntor desligado. A lanterna continua disponível.";
         }
         break;
@@ -912,24 +926,32 @@ case SDL_SCANCODE_0: {
         if (inCab_ || player.focused() || player.trigger >= 0 || player.evidence >= 0 ||
             (player.target >= 0 && player.target < room_.doors)) break;
         if (casualtyAimed(view) >= 0) break; // o socorro lê holdingE_ no advance
-        if (aiming(view,electronics_.televisionPosition(),2.4f,aimCone)) electronics_.openPanel(0);
-        else if (electronics_.recorderPlaced() && aiming(view,electronics_.recorderPosition(),2.f,aimCone)) electronics_.openPanel(2);
-        else if (electronics_.recorderCarried()) electronics_.openPanel(2);
-        else if (amplifierCarried_) {
+        auto device = aimedDevice(electronics_,view,venn::DeviceKind::Television,2.4f);
+        if (device.empty()) device = aimedDevice(electronics_,view,venn::DeviceKind::Recorder,2.f);
+        if (device.empty()) device = electronics_.carried(venn::DeviceKind::Recorder);
+        if (!device.empty()) electronics_.openPanelFor(device);
+        else if (const auto box = electronics_.carried(venn::DeviceKind::Amplifier); !box.empty()) {
             const auto direction = normal(view.forward);
             const auto hit = solidHit(player,view.eye,direction,2.4f);
-            if (hit.distance >= 2.4f || hit.distance < .15f) feedback_ = "Mire numa superfície próxima para apoiar a caixa.";
+            auto base = view.eye+direction*hit.distance;
+            bool found = hit.distance >= .15f && hit.distance < 2.4f;
+            if (found && hit.normal.y < .5f) { // numa parede, a caixa desce até o piso em frente a ela
+                base += hit.normal*.24f;
+                const float drop = solidHit(player,base,-up,3.f).distance;
+                found = drop < 3.f;
+                base -= up*drop;
+            }
+            if (!found) feedback_ = "Mire numa superfície próxima para apoiar a caixa.";
             else {
-                amplifier_ = view.eye+direction*hit.distance+hit.normal*.12f;
-                amplifierCarried_ = false;
+                electronics_.placeAmplifier(box,base);
                 feedback_ = "Caixa e microfone apoiados. [Q] arma ou interrompe a microfonia.";
             }
         } else rubbleRequest_ = true; // sem outro uso, E pede a retirada do escombro em repouso
         break;
     }
     case SDL_SCANCODE_T:
-        if (!inCab_ && (aiming(view,amplifier_,2.15f,aimCone) || at(view,amplifier_,2.15f)))
-            electronics_.openPanel(1);
+        if (!inCab_)
+            if (const auto box = amplifierNear(view,2.15f); !box.empty()) electronics_.openPanelFor(box);
         break;
     case SDL_SCANCODE_L: {
         const int door = player.target;
@@ -942,18 +964,22 @@ case SDL_SCANCODE_0: {
         feedback_ = locked_[door] ? "Trinco fechado." : "Trinco liberado.";
         break;
     }
-    case SDL_SCANCODE_Q:
-        if (amplifierCarried_) feedback_ = "Apoie a caixa antes de ligar. [E]";
-        else if (!at(view,amplifier_,2.25f)) feedback_ = "Aproxime-se do amplificador para operar o microfone.";
-        else if (!electronics_.ampPlugged()) feedback_ = "A caixa está fora da tomada.";
-        else if (!breakerOn_ && room_.zone(amplifier_)) feedback_ = "A casa está sem energia. Religue o disjuntor.";
+    case SDL_SCANCODE_Q: {
+        const auto box = amplifierNear(view,2.25f);
+        if (box.empty() && !electronics_.carried(venn::DeviceKind::Amplifier).empty())
+            feedback_ = "Apoie a caixa antes de ligar. [E]";
+        else if (box.empty() || !at(view,electronics_.center(box),2.25f))
+            feedback_ = "Aproxime-se do amplificador para operar o microfone.";
+        else if (!electronics_.ampPlugged(box)) feedback_ = "A caixa está fora da tomada.";
+        else if (!breakerOn_) feedback_ = "A casa está sem energia. Religue o disjuntor.";
         else {
-            amplifierOn_ = !amplifierOn_;
-            if (!amplifierOn_) soundBeat_ = 0.f;
-            feedback_ = amplifierOn_ ? "Microfone aberto junto à caixa. O apito se propaga a partir daqui."
-                                     : "Microfone fechado; o apito cessou.";
+            const bool on = !electronics_.ampOn(box);
+            electronics_.setAmpOn(box,on);
+            feedback_ = on ? "Microfone aberto junto à caixa. O apito se propaga a partir daqui."
+                           : "Microfone fechado; o apito cessou.";
         }
         break;
+    }
     case SDL_SCANCODE_K: {
         const int person = nearbyResident(view,2.5f);
         if (person < 0) feedback_ = "Avise um morador de perto para reunir a família no exterior.";
@@ -1054,30 +1080,40 @@ void Case::sample(const View& view) {
     }
 }
 
+std::string_view Case::amplifierNear(const View& view, float reach) const {
+    const auto aimed = aimedDevice(electronics_,view,venn::DeviceKind::Amplifier,reach);
+    if (!aimed.empty()) return aimed;
+    return electronics_.find(venn::DeviceKind::Amplifier,[&](glm::vec3 point) { return at(view,point,reach); });
+}
+
 void Case::advanceSound(const Exploration& player, const View& view, Audio& audio, float dt) {
     state.feedback = 0.f;
     auto& bug = state.actors[Parasite];
     auto& host = state.actors[Daren];
-    if (amplifierOn_ && !amplifierCarried_ && electronics_.ampPoweredForCase() &&
-        (breakerOn_ || !room_.zone(amplifier_))) {
+    electronics_.liveAmplifiers(speakers_);
+    if (!speakers_.empty()) {
+        loudest_ = speakers_.front();
         if (bug.alive && burial_ <= 0.f) {
             const bool roaming = bug.visible || state.expelled;
             const bool inStructure = !roaming && lengthSquared(bug.feet-host.feet) > .5f*.5f;
             const auto hostEars = host.feet+up*.70f;
             const auto source = roaming || inStructure ? bug.feet+up*.19f : hostEars;
-            const auto* speakerRoom = room_.zone(amplifier_);
-            const auto receivedSound = [&](glm::vec3 point, bool embedded) {
-                const float distance = glm::length(point-amplifier_);
+            const auto receivedSound = [&](glm::vec3 speaker, glm::vec3 point, bool embedded) {
+                const float distance = glm::length(point-speaker);
                 if (distance >= 8.f) return 0.f;
                 const auto* zone = room_.zone(point);
-                const bool exposed = lineOfSight(room_,view,amplifier_,point);
-                const float path = exposed ? 1.f : (embedded || (zone && zone == speakerRoom)) ? .80f : .16f;
+                const bool exposed = lineOfSight(room_,view,speaker,point);
+                const float path = exposed ? 1.f : (embedded || (zone && zone == room_.zone(speaker))) ? .80f : .16f;
                 return path / (1.f+.16f*distance);
             };
-            float volume = receivedSound(source,inStructure);
-            if ((roaming || inStructure) && !state.expelled)
-                volume = std::max(volume,receivedSound(hostEars,false));
-            if (volume > .43f) state.feedback = volume;
+            float peak = 0.f;
+            for (const auto speaker : speakers_) {
+                float volume = receivedSound(speaker,source,inStructure);
+                if ((roaming || inStructure) && !state.expelled)
+                    volume = std::max(volume,receivedSound(speaker,hostEars,false));
+                if (volume > peak) { peak = volume; loudest_ = speaker; }
+            }
+            if (peak > .43f) state.feedback = peak;
             if (state.feedback > 0.f && !state.expelled && host.alive && (soundBeat_ += dt) >= 3.f) {
                 // A caixa projeta a criatura para o lado livre, não para outro cômodo.
                 auto start = roaming ? source : host.feet+up*.88f;
@@ -1086,7 +1122,7 @@ void Case::advanceSound(const Exploration& player, const View& view, Audio& audi
                     const glm::vec3 lower{pipe_.x,.18f,pipe_.z};
                     start = lengthSquared(source-upper) <= lengthSquared(source-lower) ? upper : lower;
                 }
-                const auto offset = start-amplifier_;
+                const auto offset = start-loudest_;
                 const auto dir = normal({offset.x,0.f,offset.z},normal({view.forward.x,0.f,view.forward.z}));
                 const auto available = solidHit(player,start,dir,2.05f).distance;
                 const auto perch = start + dir*std::max(0.f,available-.32f);
@@ -1106,11 +1142,8 @@ void Case::advanceSound(const Exploration& player, const View& view, Audio& audi
                 feedbackHold_ = 6.f;
             }
         }
-        audio.feedback(amplifier_,1.f);
-    } else {
-        amplifierOn_ = false;
-        audio.feedback(amplifier_,0.f);
-    }
+        audio.feedback(loudest_,1.f);
+    } else audio.feedback({},0.f);
     if (!state.expelled && state.feedback <= 0.f) soundBeat_ = 0.f;
 
     // Uma vedação impede atravessar aquela fresta, não transforma a parede em barreira.
@@ -1398,8 +1431,6 @@ void Case::advance(Exploration& player, View& view, Audio& audio, Incident& inci
     feedbackHold_ = std::max(0.f,feedbackHold_-dt);
     electronics_.setContext(inCab_, notebook_, help_ && notebook_);
     electronics_.setMains(breakerOn_);
-    amplifierOn_ = electronics_.ampOn();
-    amplifierCarried_ = electronics_.ampCarried();
     if (request_ == Request::Save) save(player,view,incident.rubble.get());
     else if (request_ == Request::Load) {
         const auto revision = loadRevision;
@@ -1415,7 +1446,7 @@ void Case::advance(Exploration& player, View& view, Audio& audio, Incident& inci
         inputCount_ = 0;
         view.mains = breakerOn_;
         electronics_.closePanel();
-        audio.feedback(amplifier_,0.f);
+        audio.feedback({},0.f);
         updatePrompt(player,view);
         cargoReach_ = nearCargo(view); // o carregamento muda a posição: o painel lê o valor novo
         updateCameraPlacement(player,view);
@@ -1437,7 +1468,7 @@ void Case::advance(Exploration& player, View& view, Audio& audio, Incident& inci
         feedbackHold_ = 6.f;
     }
     if (paused()) {
-        audio.feedback(amplifier_,0.f);
+        audio.feedback({},0.f);
         updateCameraPlacement(player,view);
         return;
     }
@@ -1472,10 +1503,7 @@ void Case::advance(Exploration& player, View& view, Audio& audio, Incident& inci
         stopVoice_ = false;
     }
     view.mains = breakerOn_;
-    electronics_.setAmpOn(amplifierOn_);
-    electronics_.setAmpCarried(amplifierCarried_);
     electronics_.setMains(breakerOn_);
-    electronics_.setAmplifierPosition(amplifier_);
     if (watch_ && ((!inCab_ && !at(view,sofa,2.3f)) || alertTime_ > 0.f || aid_ >= 0)) {
         watch_ = false;
         speed_ = 0;
@@ -1540,14 +1568,9 @@ void Case::advance(Exploration& player, View& view, Audio& audio, Incident& inci
     advanceSound(player,view,audio,dt);
     electronics_.advance(room_, view, state, audio, dt, breakerOn_);
     if (state.feedback > 0.f)
-        electronics_.recordEvent(Devices::CueKind::Microphone, amplifier_, state.feedback, "Microfonia");
+        electronics_.recordEvent(Devices::CueKind::Microphone, loudest_, state.feedback, "Microfonia");
     electronics_.recordEvent(Devices::CueKind::Breath, view.eye, .45f + .35f * breath_, "Respiração");
     if (bug.alive) electronics_.recordEvent(Devices::CueKind::Parasite, bug.feet, bug.visible ? .8f : .55f, "Parasita");
-    if (electronics_.tvProgramAudible())
-        electronics_.recordEvent(Devices::CueKind::Television, electronics_.televisionPosition(),
-                                 .35f + .5f * float(electronics_.tvVolume()) / 100.f, "TV");
-    amplifierOn_ = electronics_.ampOn();
-    amplifierCarried_ = electronics_.ampCarried();
     const bool visibleThreat = bug.visible && bug.alive &&
         aiming(view,center(bug,Parasite),8.f,.73f) && at(view,center(bug,Parasite),8.f);
     alertTime_ = visibleThreat ? .6f : std::max(0.f,alertTime_-dt);

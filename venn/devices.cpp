@@ -17,8 +17,9 @@
 namespace venn {
 namespace {
 constexpr double saveBudgetBytes = 3100000.0;
-constexpr const char* defaultTvId = "__tv_default__";
-constexpr const char* defaultAmpId = "__amp_default__";
+// Ids de saves anteriores à lista de aparelhos da casa.
+constexpr const char* legacyTvId = "__tv_default__";
+constexpr const char* legacyAmpId = "__amp_default__";
 constexpr const char* portableRecorderId = "__gravador_portatil__";
 
 float clamp01(float value) { return std::clamp(value, 0.f, 1.f); }
@@ -51,13 +52,6 @@ const char* kindKey(DeviceKind kind) {
     return "tv";
 }
 
-DeviceKind parseKind(std::string_view key) {
-    if (key == "tv") return DeviceKind::Television;
-    if (key == "amplificador") return DeviceKind::Amplifier;
-    if (key == "gravador") return DeviceKind::Recorder;
-    throw std::runtime_error("aparelhos: tipo de aparelho inválido");
-}
-
 int tabForKind(DeviceKind kind) {
     switch (kind) {
     case DeviceKind::Television: return 0;
@@ -74,10 +68,8 @@ DeviceKind kindForTab(int tab) {
 }
 
 std::string displayLabel(const std::string& id, bool portable) {
-    if (portable || id == portableRecorderId) return "Gravador portátil";
-    if (id == defaultTvId) return "TV";
-    if (id == defaultAmpId) return "Amplificador";
-    return id;
+    if (portable) return "Gravador portátil";
+    return id.substr(id.rfind('/') + 1);
 }
 
 // Interseção segmento/caixa orientada no plano XZ, com intervalo vertical.
@@ -189,8 +181,6 @@ const std::array<Devices::ChannelInfo, Devices::channelCount> channels{{
     {"Sem sinal", "SEM SINAL", "", false},
 }};
 
-const Devices::Tape emptyTape{};
-const std::vector<Devices::Tape> emptyArchive{};
 
 struct TvData {
     bool on = true;
@@ -233,20 +223,15 @@ struct RecorderData {
     bool hasLastPlayer = false;
 };
 
-struct Item {
-    std::string id;
-    DeviceKind kind = DeviceKind::Television;
-    glm::vec3 position{};
-    float yaw = 0.f;
-    glm::vec3 scale{1.f};
+struct Item : DevicePlacement {
     bool portable = false;
+    bool moved = false;       // O jogador tirou do lugar; a posição passa a vir do save.
+    bool legacyPlace = false; // Lido de save sem "movido".
     TvData tv;
     AmpData amp;
     RecorderData recorder;
 
-    DevicePlacement placement() const {
-        return {id, kind, position, yaw, scale};
-    }
+    bool carried() const { return amp.carried || recorder.carried; }
 
     void collectLoops(std::vector<int>& out) {
         if (tv.whineLoop != 0) { out.push_back(tv.whineLoop); tv.whineLoop = 0; }
@@ -288,22 +273,43 @@ glm::vec3 readPosition(const nlohmann::json& j, const char* key) {
     return p;
 }
 
-glm::vec3 readScale(const nlohmann::json& j, const char* key) {
-    require(j.contains(key), "aparelhos: escala ausente");
-    const auto& v = j.at(key);
-    glm::vec3 s{};
-    if (v.is_number()) {
-        const float f = v.get<float>();
-        s = {f, f, f};
-    } else if (v.is_array() && v.size() == 3 &&
-               v[0].is_number() && v[1].is_number() && v[2].is_number()) {
-        s = {v[0].get<float>(), v[1].get<float>(), v[2].get<float>()};
-    } else {
-        throw std::runtime_error("aparelhos: escala inválida");
+nlohmann::json writePosition(glm::vec3 p) {
+    return nlohmann::json::array({p.x, p.y, p.z});
+}
+
+// Saves sem "movido" guardavam o centro aproximado do aparelho e não diziam se ele saiu do lugar.
+void loadPlace(const nlohmann::json& j, Item& item, bool carried) {
+    item.position = readPosition(j, "posicao");
+    if (j.contains("yaw")) item.yaw = float(readNumber(j, "yaw", -360000.0, 360000.0));
+    item.legacyPlace = !j.contains("movido");
+    item.moved = carried || (!item.legacyPlace && readBool(j, "movido"));
+}
+
+void loadTvFields(const nlohmann::json& tv, Item& item) {
+    item.tv.on = readBool(tv, "ligada");
+    item.tv.plugged = readBool(tv, "tomada");
+    item.tv.channel = readInt(tv, "canal", 0, Devices::channelCount - 1);
+    item.tv.volume = readInt(tv, "volume", 0, 100);
+    item.tv.whistle = readInt(tv, "apito", 0, 100);
+}
+
+void loadAmpFields(const nlohmann::json& amp, Item& item) {
+    item.amp.on = readBool(amp, "ligada");
+    item.amp.plugged = readBool(amp, "tomada");
+    item.amp.carried = readBool(amp, "emMaos");
+    loadPlace(amp, item, item.amp.carried);
+    item.amp.mic = readBool(amp, "microfone");
+    item.amp.distanceCm = readInt(amp, "distanciaCm", 6, 150);
+    require(amp.contains("dials") && amp.at("dials").is_array() && amp.at("dials").size() == Devices::dialCount,
+            "aparelhos: dials inválidos");
+    for (int i = 0; i < Devices::dialCount; ++i) {
+        require(amp.at("dials")[i].is_number_integer(), "aparelhos: dial não inteiro");
+        const long long value = amp.at("dials")[i].get<long long>();
+        require(value >= 0 && value <= 100, "aparelhos: dial fora dos limites");
+        item.amp.dials[std::size_t(i)] = int(value);
     }
-    require(positiveScale3(s) && s.x <= 1000.f && s.y <= 1000.f && s.z <= 1000.f,
-            "aparelhos: escala fora dos limites");
-    return s;
+    item.amp.feedback = float(readNumber(amp, "feedback", 0.0, 1.0));
+    item.amp.feedbackActive = readBool(amp, "feedbackAtivo");
 }
 
 Devices::Tape readTape(const nlohmann::json& j) {
@@ -342,7 +348,7 @@ nlohmann::json writeTape(const Devices::Tape& tape) {
         nlohmann::json c;
         c["tempo"] = cue.time;
         c["tipo"] = int(cue.kind);
-        c["posicao"] = {cue.position.x, cue.position.y, cue.position.z};
+        c["posicao"] = writePosition(cue.position);
         c["forca"] = cue.strength;
         c["rotulo"] = cue.label.substr(0, 48);
         cues.push_back(std::move(c));
@@ -351,45 +357,9 @@ nlohmann::json writeTape(const Devices::Tape& tape) {
     return j;
 }
 
-nlohmann::json writePosition(glm::vec3 p) {
-    return nlohmann::json::array({p.x, p.y, p.z});
-}
-
-nlohmann::json writeScale(glm::vec3 s) {
-    return nlohmann::json::array({s.x, s.y, s.z});
-}
-
-void loadTvFields(const nlohmann::json& tv, Item& item) {
-    item.position = readPosition(tv, "posicao");
-    item.tv.on = readBool(tv, "ligada");
-    item.tv.plugged = readBool(tv, "tomada");
-    item.tv.channel = readInt(tv, "canal", 0, Devices::channelCount - 1);
-    item.tv.volume = readInt(tv, "volume", 0, 100);
-    item.tv.whistle = readInt(tv, "apito", 0, 100);
-}
-
-void loadAmpFields(const nlohmann::json& amp, Item& item) {
-    item.position = readPosition(amp, "posicao");
-    item.amp.on = readBool(amp, "ligada");
-    item.amp.plugged = readBool(amp, "tomada");
-    item.amp.carried = readBool(amp, "emMaos");
-    item.amp.mic = readBool(amp, "microfone");
-    item.amp.distanceCm = readInt(amp, "distanciaCm", 6, 150);
-    require(amp.contains("dials") && amp.at("dials").is_array() && amp.at("dials").size() == Devices::dialCount,
-            "aparelhos: dials inválidos");
-    for (int i = 0; i < Devices::dialCount; ++i) {
-        require(amp.at("dials")[i].is_number_integer(), "aparelhos: dial não inteiro");
-        const long long value = amp.at("dials")[i].get<long long>();
-        require(value >= 0 && value <= 100, "aparelhos: dial fora dos limites");
-        item.amp.dials[std::size_t(i)] = int(value);
-    }
-    item.amp.feedback = float(readNumber(amp, "feedback", 0.0, 1.0));
-    item.amp.feedbackActive = readBool(amp, "feedbackAtivo");
-}
-
 void loadRecorderFields(const nlohmann::json& rec, Item& item) {
     item.recorder.carried = readBool(rec, "emMaos");
-    item.position = readPosition(rec, "posicao");
+    loadPlace(rec, item, item.recorder.carried);
     item.recorder.recording = readBool(rec, "gravando");
     item.recorder.playing = readBool(rec, "reproduzindo");
     require(!(item.recorder.recording && item.recorder.playing), "aparelhos: transporte incompatível");
@@ -413,9 +383,11 @@ nlohmann::json saveItem(const Item& item) {
     nlohmann::json j;
     j["id"] = item.id;
     j["tipo"] = kindKey(item.kind);
-    j["posicao"] = writePosition(item.position);
-    j["yaw"] = item.yaw;
-    j["escala"] = writeScale(item.scale);
+    if (item.kind != DeviceKind::Television) {
+        j["posicao"] = writePosition(item.position);
+        j["yaw"] = item.yaw;
+        j["movido"] = item.moved;
+    }
     switch (item.kind) {
     case DeviceKind::Television:
         j["ligada"] = item.tv.on;
@@ -454,7 +426,23 @@ nlohmann::json saveItem(const Item& item) {
     }
     return j;
 }
+
+glm::vec3 centerOf(const Item& item) {
+    switch (item.kind) {
+    case DeviceKind::Television: return tv::screen(item.position, item.yaw, item.scale, 0, false).center;
+    case DeviceKind::Amplifier: return item.position + glm::vec3{0.f, .27f * item.scale.y, 0.f};
+    case DeviceKind::Recorder: return item.position + glm::vec3{0.f, .03f * item.scale.y, 0.f};
+    }
+    return item.position;
+}
 } // namespace
+
+DeviceKind deviceKind(std::string_view name) {
+    if (name == "tv") return DeviceKind::Television;
+    if (name == "amplificador") return DeviceKind::Amplifier;
+    if (name == "gravador") return DeviceKind::Recorder;
+    throw std::runtime_error("aparelhos: tipo de aparelho inválido");
+}
 
 struct Devices::State {
     std::vector<Item> items;
@@ -497,19 +485,7 @@ struct Devices::State {
         for (auto& item : items) if (item.kind == kind) return &item;
         return nullptr;
     }
-    const Item* first(DeviceKind kind) const {
-        for (const auto& item : items) if (item.kind == kind) return &item;
-        return nullptr;
-    }
     std::string& selectionRef(DeviceKind kind) {
-        switch (kind) {
-        case DeviceKind::Television: return selectedTvId;
-        case DeviceKind::Amplifier: return selectedAmpId;
-        case DeviceKind::Recorder: return selectedRecorderId;
-        }
-        return selectedTvId;
-    }
-    const std::string& selectionRef(DeviceKind kind) const {
         switch (kind) {
         case DeviceKind::Television: return selectedTvId;
         case DeviceKind::Amplifier: return selectedAmpId;
@@ -550,9 +526,10 @@ struct Devices::State {
         auto& rec = item.recorder;
         if (!rec.recording || rec.tape.cues.size() >= std::size_t(maxTapeCues)) return false;
         if (!finite3(position) || !std::isfinite(strength) || strength <= 0.f) return false;
-        const float distance = glm::length(position - item.position);
+        const glm::vec3 microphone = centerOf(item);
+        const float distance = glm::length(position - microphone);
         if (distance > cueRange(kind)) return false;
-        const float path = room && occluded(*room, item.position, position) ? .35f : 1.f;
+        const float path = room && occluded(*room, microphone, position) ? .35f : 1.f;
         const float attenuated = clamp01(strength) * path / (1.f + .18f * distance);
         if (attenuated < .06f) return false;
         if (rec.tape.cues.size() >= std::size_t(maxTapeCues)) return false;
@@ -572,11 +549,6 @@ Devices::Devices() : state_(std::make_unique<State>()) {}
 Devices::~Devices() = default;
 Devices::Devices(Devices&&) noexcept = default;
 Devices& Devices::operator=(Devices&&) noexcept = default;
-
-void Devices::reset() {
-    auto fresh = std::make_unique<State>();
-    state_ = std::move(fresh);
-}
 
 void Devices::queueUi(const char* clip, float level) {
     state_->pendingUi = clip ? clip : "";
@@ -627,8 +599,10 @@ void Devices::setDevices(const std::vector<DevicePlacement>& placements, bool in
             item.portable = (p.id == portableRecorderId && p.kind == DeviceKind::Recorder);
             item.recorder.carried = item.portable;
         }
-        item.position = p.position;
-        item.yaw = p.yaw;
+        if (!item.moved) {
+            item.position = p.position;
+            item.yaw = p.yaw;
+        }
         item.scale = p.scale;
         next.push_back(std::move(item));
     }
@@ -654,52 +628,33 @@ void Devices::setDevices(const std::vector<DevicePlacement>& placements, bool in
     state_->ensureSelections();
 }
 
-bool Devices::setDeviceTransform(std::string_view id, glm::vec3 position, float yaw, glm::vec3 scale) {
-    if (!finite3(position) || !std::isfinite(yaw) || !positiveScale3(scale)) return false;
-    Item* item = state_->find(id);
-    if (!item) return false;
-    item->position = position;
-    item->yaw = yaw;
-    item->scale = scale;
-    return true;
-}
-
-std::size_t Devices::deviceCount() const { return state_->items.size(); }
-
 std::size_t Devices::deviceCount(DeviceKind kind) const {
     return std::size_t(std::count_if(state_->items.begin(), state_->items.end(),
         [kind](const Item& item) { return item.kind == kind; }));
 }
 
-std::vector<DevicePlacement> Devices::devices() const {
-    std::vector<DevicePlacement> result;
-    result.reserve(state_->items.size());
-    for (const auto& item : state_->items) result.push_back(item.placement());
-    return result;
+std::string_view Devices::find(DeviceKind kind, const std::function<bool(glm::vec3)>& test) const {
+    for (const auto& item : state_->items)
+        // Portátil sem lugar próprio está guardado com o jogador, fora do cenário.
+        if (item.kind == kind && !item.carried() && (!item.portable || item.moved) && test(centerOf(item)))
+            return item.id;
+    return {};
 }
 
-std::optional<DevicePlacement> Devices::device(std::string_view id) const {
+std::string_view Devices::carried(DeviceKind kind) const {
+    for (const auto& item : state_->items)
+        if (item.kind == kind && item.carried()) return item.id;
+    return {};
+}
+
+glm::vec3 Devices::center(std::string_view id) const {
     const Item* item = state_->find(id);
-    if (!item) return std::nullopt;
-    return item->placement();
+    return item ? centerOf(*item) : glm::vec3{};
 }
 
-std::string Devices::nearestDevice(DeviceKind kind, glm::vec3 position, float maxDistance) const {
-    if (!finite3(position) || !(maxDistance >= 0.f) || !std::isfinite(maxDistance)) return {};
-    float bestSq = maxDistance * maxDistance;
-    std::string bestId;
-    for (const auto& item : state_->items) {
-        if (item.kind != kind) continue;
-        if (kind == DeviceKind::Amplifier && item.amp.carried) continue;
-        if (kind == DeviceKind::Recorder && item.recorder.carried) continue;
-        const glm::vec3 delta = item.position - position;
-        const float distSq = glm::dot(delta, delta);
-        if (distSq <= bestSq) {
-            bestSq = distSq;
-            bestId = item.id;
-        }
-    }
-    return bestId;
+void Devices::placed(const std::function<void(const DevicePlacement&, bool carried)>& visit) const {
+    for (const auto& item : state_->items)
+        if (!item.portable) visit(item, item.carried());
 }
 
 void Devices::openPanelFor(std::string_view id) {
@@ -710,177 +665,14 @@ void Devices::openPanelFor(std::string_view id) {
     state_->panelOpen = true;
 }
 
-// Ponte da Etapa A: mantém os chamadores singulares funcionando sobre o primeiro item.
-void Devices::setFixtures(glm::vec3 television, glm::vec3 amplifier) {
-    if (!finite3(television) || !finite3(amplifier)) return;
-    if (Item* tv = state_->first(DeviceKind::Television)) {
-        tv->position = television;
-        tv->yaw = 90.f;
-        tv->scale = glm::vec3{1.f};
-    } else {
-        Item tvItem;
-        tvItem.id = defaultTvId;
-        tvItem.kind = DeviceKind::Television;
-        tvItem.position = television;
-        tvItem.yaw = 90.f;
-        tvItem.scale = glm::vec3{1.f};
-        state_->items.push_back(std::move(tvItem));
-    }
-    if (Item* amp = state_->first(DeviceKind::Amplifier)) {
-        amp->position = amplifier;
-    } else {
-        Item ampItem;
-        ampItem.id = defaultAmpId;
-        ampItem.kind = DeviceKind::Amplifier;
-        ampItem.position = amplifier;
-        state_->items.push_back(std::move(ampItem));
-    }
-    if (!state_->first(DeviceKind::Recorder)) {
-        Item recItem;
-        recItem.id = portableRecorderId;
-        recItem.kind = DeviceKind::Recorder;
-        recItem.portable = true;
-        recItem.recorder.carried = true;
-        state_->items.push_back(std::move(recItem));
-    }
-    state_->ensureSelections();
-}
-
-glm::vec3 Devices::televisionPosition() const {
-    const Item* item = state_->first(DeviceKind::Television);
-    return item ? item->position : glm::vec3{};
-}
-glm::vec3 Devices::amplifierPosition() const {
-    const Item* item = state_->first(DeviceKind::Amplifier);
-    return item ? item->position : glm::vec3{};
-}
-void Devices::setAmplifierPosition(glm::vec3 position) {
-    if (!finite3(position)) return;
-    if (Item* item = state_->first(DeviceKind::Amplifier)) item->position = position;
-}
-
 void Devices::setMains(bool powered) { state_->mains = powered; }
-bool Devices::mains() const { return state_->mains; }
 
-// TV por id.
-bool Devices::tvPowered(std::string_view id) const {
-    const Item* item = state_->find(id, DeviceKind::Television);
-    return item ? state_->tvPowered(*item) : false;
+void Devices::televisionScreens(std::vector<tv::Screen>& out) const {
+    out.clear();
+    for (const auto& item : state_->items)
+        if (item.kind == DeviceKind::Television)
+            out.push_back(tv::screen(item.position, item.yaw, item.scale, item.tv.channel, state_->tvPowered(item)));
 }
-int Devices::tvChannel(std::string_view id) const {
-    const Item* item = state_->find(id, DeviceKind::Television);
-    return item ? item->tv.channel : (channelCount - 1);
-}
-int Devices::tvVolume(std::string_view id) const {
-    const Item* item = state_->find(id, DeviceKind::Television);
-    return item ? item->tv.volume : 0;
-}
-bool Devices::tvProgramAudible(std::string_view id) const {
-    const Item* item = state_->find(id, DeviceKind::Television);
-    return item && state_->tvPowered(*item) && item->tv.volume > 0 && channels[item->tv.channel].program;
-}
-bool Devices::setTvOn(std::string_view id, bool on) {
-    Item* item = state_->find(id, DeviceKind::Television);
-    if (!item) return false;
-    item->tv.on = on;
-    return true;
-}
-bool Devices::setTvPlugged(std::string_view id, bool plugged) {
-    Item* item = state_->find(id, DeviceKind::Television);
-    if (!item) return false;
-    item->tv.plugged = plugged;
-    return true;
-}
-bool Devices::setTvChannel(std::string_view id, int channel) {
-    Item* item = state_->find(id, DeviceKind::Television);
-    if (!item) return false;
-    item->tv.channel = std::clamp(channel, 0, channelCount - 1);
-    return true;
-}
-bool Devices::setTvVolume(std::string_view id, int volume) {
-    Item* item = state_->find(id, DeviceKind::Television);
-    if (!item) return false;
-    item->tv.volume = std::clamp(volume, 0, 100);
-    return true;
-}
-bool Devices::setTvWhistle(std::string_view id, int whistle) {
-    Item* item = state_->find(id, DeviceKind::Television);
-    if (!item) return false;
-    item->tv.whistle = std::clamp(whistle, 0, 100);
-    return true;
-}
-std::optional<tv::Screen> Devices::televisionScreen(std::string_view id) const {
-    const Item* item = state_->find(id, DeviceKind::Television);
-    if (!item) return std::nullopt;
-    return tv::screen(item->position, item->yaw, item->scale, item->tv.channel, state_->tvPowered(*item));
-}
-std::vector<tv::Screen> Devices::televisionScreens() const {
-    std::vector<tv::Screen> result;
-    for (const auto& item : state_->items) {
-        if (item.kind != DeviceKind::Television) continue;
-        result.push_back(tv::screen(item.position, item.yaw, item.scale,
-                                    item.tv.channel, state_->tvPowered(item)));
-    }
-    return result;
-}
-
-// TV (ponte).
-bool Devices::tvOn() const {
-    const Item* item = state_->first(DeviceKind::Television);
-    return item ? item->tv.on : false;
-}
-bool Devices::tvPlugged() const {
-    const Item* item = state_->first(DeviceKind::Television);
-    return item ? item->tv.plugged : false;
-}
-bool Devices::tvPowered() const {
-    const Item* item = state_->first(DeviceKind::Television);
-    return item ? state_->tvPowered(*item) : false;
-}
-int Devices::tvChannel() const {
-    const Item* item = state_->first(DeviceKind::Television);
-    return item ? item->tv.channel : (channelCount - 1);
-}
-int Devices::tvVolume() const {
-    const Item* item = state_->first(DeviceKind::Television);
-    return item ? item->tv.volume : 0;
-}
-int Devices::tvWhistle() const {
-    const Item* item = state_->first(DeviceKind::Television);
-    return item ? item->tv.whistle : 0;
-}
-void Devices::setTvOn(bool on) {
-    if (Item* item = state_->first(DeviceKind::Television)) item->tv.on = on;
-}
-void Devices::setTvPlugged(bool plugged) {
-    if (Item* item = state_->first(DeviceKind::Television)) item->tv.plugged = plugged;
-}
-void Devices::setTvChannel(int channel) {
-    if (Item* item = state_->first(DeviceKind::Television))
-        item->tv.channel = std::clamp(channel, 0, channelCount - 1);
-}
-void Devices::setTvVolume(int volume) {
-    if (Item* item = state_->first(DeviceKind::Television))
-        item->tv.volume = std::clamp(volume, 0, 100);
-}
-void Devices::setTvWhistle(int whistle) {
-    if (Item* item = state_->first(DeviceKind::Television))
-        item->tv.whistle = std::clamp(whistle, 0, 100);
-}
-void Devices::tvNextChannel() {
-    if (Item* item = state_->first(DeviceKind::Television))
-        item->tv.channel = (item->tv.channel + 1) % channelCount;
-}
-const Devices::ChannelInfo& Devices::channelInfo() const {
-    const Item* item = state_->first(DeviceKind::Television);
-    return channels[item ? item->tv.channel : (channelCount - 1)];
-}
-bool Devices::tvProgramAudible() const {
-    const Item* item = state_->first(DeviceKind::Television);
-    return item && state_->tvPowered(*item) && item->tv.volume > 0 && channels[item->tv.channel].program;
-}
-
-// Amplificador por id.
 bool Devices::ampOn(std::string_view id) const {
     const Item* item = state_->find(id, DeviceKind::Amplifier);
     return item ? item->amp.on : false;
@@ -889,211 +681,49 @@ bool Devices::ampPlugged(std::string_view id) const {
     const Item* item = state_->find(id, DeviceKind::Amplifier);
     return item ? item->amp.plugged : false;
 }
-bool Devices::ampCarried(std::string_view id) const {
-    const Item* item = state_->find(id, DeviceKind::Amplifier);
-    return item ? item->amp.carried : false;
-}
-bool Devices::ampPowered(std::string_view id) const {
-    const Item* item = state_->find(id, DeviceKind::Amplifier);
-    return item ? state_->ampPowered(*item) : false;
-}
-float Devices::ampFeedback(std::string_view id) const {
-    const Item* item = state_->find(id, DeviceKind::Amplifier);
-    return item ? item->amp.feedback : 0.f;
-}
-bool Devices::ampFeedbackActive(std::string_view id) const {
-    const Item* item = state_->find(id, DeviceKind::Amplifier);
-    return item ? item->amp.feedbackActive : false;
-}
 bool Devices::setAmpOn(std::string_view id, bool on) {
     Item* item = state_->find(id, DeviceKind::Amplifier);
     if (!item) return false;
     item->amp.on = on;
     return true;
 }
-bool Devices::setAmpPlugged(std::string_view id, bool plugged) {
-    Item* item = state_->find(id, DeviceKind::Amplifier);
-    if (!item) return false;
-    item->amp.plugged = plugged;
-    return true;
-}
 bool Devices::setAmpCarried(std::string_view id, bool carried) {
     Item* item = state_->find(id, DeviceKind::Amplifier);
     if (!item) return false;
+    if (carried) {
+        const std::string_view held = this->carried(DeviceKind::Amplifier);
+        if (!held.empty() && held != id) return false;
+        item->moved = true;
+        state_->selectedAmpId = item->id;
+    }
     item->amp.carried = carried;
     return true;
 }
-bool Devices::setAmpPosition(std::string_view id, glm::vec3 position) {
-    if (!finite3(position)) return false;
+bool Devices::placeAmplifier(std::string_view id, glm::vec3 base) {
+    if (!finite3(base)) return false;
     Item* item = state_->find(id, DeviceKind::Amplifier);
     if (!item) return false;
-    item->position = position;
+    item->position = base;
+    item->moved = true;
+    item->amp.carried = false;
     return true;
 }
-
-// Amplificador (ponte).
-bool Devices::ampOn() const {
-    const Item* item = state_->first(DeviceKind::Amplifier);
-    return item ? item->amp.on : false;
-}
-bool Devices::ampPlugged() const {
-    const Item* item = state_->first(DeviceKind::Amplifier);
-    return item ? item->amp.plugged : false;
-}
-bool Devices::ampCarried() const {
-    const Item* item = state_->first(DeviceKind::Amplifier);
-    return item ? item->amp.carried : false;
-}
-bool Devices::ampMic() const {
-    const Item* item = state_->first(DeviceKind::Amplifier);
-    return item ? item->amp.mic : false;
-}
-int Devices::ampDistanceCm() const {
-    const Item* item = state_->first(DeviceKind::Amplifier);
-    return item ? item->amp.distanceCm : 135;
-}
-int Devices::ampDial(int index) const {
-    if (index < 0 || index >= dialCount) return 0;
-    const Item* item = state_->first(DeviceKind::Amplifier);
-    return item ? item->amp.dials[std::size_t(index)] : 0;
-}
-bool Devices::ampPowered() const {
-    const Item* item = state_->first(DeviceKind::Amplifier);
-    return item ? state_->ampPowered(*item) : false;
-}
-float Devices::ampFeedback() const {
-    const Item* item = state_->first(DeviceKind::Amplifier);
-    return item ? item->amp.feedback : 0.f;
-}
-bool Devices::ampFeedbackActive() const {
-    const Item* item = state_->first(DeviceKind::Amplifier);
-    return item ? item->amp.feedbackActive : false;
-}
-void Devices::setAmpOn(bool on) {
-    if (Item* item = state_->first(DeviceKind::Amplifier)) item->amp.on = on;
-}
-void Devices::setAmpPlugged(bool plugged) {
-    if (Item* item = state_->first(DeviceKind::Amplifier)) item->amp.plugged = plugged;
-}
-void Devices::setAmpCarried(bool carried) {
-    if (Item* item = state_->first(DeviceKind::Amplifier)) item->amp.carried = carried;
-}
-void Devices::setAmpMic(bool mic) {
-    if (Item* item = state_->first(DeviceKind::Amplifier)) item->amp.mic = mic;
-}
-void Devices::setAmpDistanceCm(int cm) {
-    if (Item* item = state_->first(DeviceKind::Amplifier)) item->amp.distanceCm = std::clamp(cm, 6, 150);
-}
-void Devices::setAmpDial(int index, int value) {
-    if (index < 0 || index >= dialCount) return;
-    if (Item* item = state_->first(DeviceKind::Amplifier))
-        item->amp.dials[std::size_t(index)] = std::clamp(value, 0, 100);
-}
-bool Devices::ampPoweredForCase() const {
-    const Item* item = state_->first(DeviceKind::Amplifier);
-    return item && state_->ampPowered(*item) && !item->amp.carried;
+void Devices::liveAmplifiers(std::vector<glm::vec3>& out) const {
+    out.clear();
+    for (const auto& item : state_->items)
+        if (item.kind == DeviceKind::Amplifier && state_->ampPowered(item) && !item.amp.carried)
+            out.push_back(centerOf(item));
 }
 
-// Gravador por id.
-bool Devices::recorderCarried(std::string_view id) const {
-    const Item* item = state_->find(id, DeviceKind::Recorder);
-    return item ? item->recorder.carried : false;
-}
-bool Devices::recorderPlaced(std::string_view id) const {
-    const Item* item = state_->find(id, DeviceKind::Recorder);
-    return item ? !item->recorder.carried : false;
-}
-glm::vec3 Devices::recorderPosition(std::string_view id) const {
-    const Item* item = state_->find(id, DeviceKind::Recorder);
-    return item ? item->position : glm::vec3{};
-}
-bool Devices::placeRecorder(std::string_view id, glm::vec3 position) {
-    if (!finite3(position)) return false;
-    if (std::abs(position.x) > 1000.f || std::abs(position.y) > 1000.f || std::abs(position.z) > 1000.f) return false;
-    Item* item = state_->find(id, DeviceKind::Recorder);
-    if (!item) return false;
-    item->position = position;
-    item->recorder.carried = false;
-    return true;
-}
-bool Devices::recoverRecorder(std::string_view id) {
-    Item* item = state_->find(id, DeviceKind::Recorder);
-    if (!item) return false;
-    item->recorder.carried = true;
-    item->position = {};
-    return true;
-}
-
-// Gravador e fitas (ponte sobre o gravador selecionado ou primeiro).
-bool Devices::recorderCarried() const {
-    const Item* item = state_->first(DeviceKind::Recorder);
-    return item ? item->recorder.carried : false;
-}
 bool Devices::recorderPlaced() const {
-    const Item* item = state_->first(DeviceKind::Recorder);
-    return item ? !item->recorder.carried : false;
-}
-glm::vec3 Devices::recorderPosition() const {
-    const Item* item = state_->first(DeviceKind::Recorder);
-    return item ? item->position : glm::vec3{};
+    const Item* item = state_->find(portableRecorderId, DeviceKind::Recorder);
+    return item && item->moved && !item->recorder.carried;
 }
 void Devices::setRecorderCarried(bool carried) {
-    if (Item* item = state_->first(DeviceKind::Recorder)) {
-        item->recorder.carried = carried;
-        if (carried) item->position = {};
-    }
-}
-void Devices::setRecorderPosition(glm::vec3 position) {
-    if (!finite3(position)) return;
-    if (Item* item = state_->first(DeviceKind::Recorder)) {
-        item->position = position;
-        item->recorder.carried = false;
-    }
-}
-bool Devices::placeRecorder(glm::vec3 position) {
-    const Item* item = state_->first(DeviceKind::Recorder);
-    return item ? placeRecorder(item->id, position) : false;
-}
-bool Devices::recoverRecorder() {
-    const Item* item = state_->first(DeviceKind::Recorder);
-    return item ? recoverRecorder(item->id) : false;
-}
-bool Devices::recording() const {
-    const Item* item = state_->first(DeviceKind::Recorder);
-    return item ? item->recorder.recording : false;
-}
-bool Devices::playing() const {
-    const Item* item = state_->first(DeviceKind::Recorder);
-    return item ? item->recorder.playing : false;
-}
-bool Devices::looping() const {
-    const Item* item = state_->first(DeviceKind::Recorder);
-    return item ? item->recorder.looping : false;
-}
-int Devices::transportRate() const {
-    const Item* item = state_->first(DeviceKind::Recorder);
-    return transportRates[item ? item->recorder.rateIndex : 0];
-}
-double Devices::tapeTime() const {
-    const Item* item = state_->first(DeviceKind::Recorder);
-    return item ? item->recorder.tapeTime : 0.0;
-}
-const Devices::Tape& Devices::tape() const {
-    const Item* item = state_->first(DeviceKind::Recorder);
-    return item ? item->recorder.tape : emptyTape;
-}
-const std::vector<Devices::Tape>& Devices::archive() const {
-    const Item* item = state_->first(DeviceKind::Recorder);
-    return item ? item->recorder.archive : emptyArchive;
-}
-int Devices::selectedArchive() const {
-    const Item* item = state_->first(DeviceKind::Recorder);
-    return item ? item->recorder.selectedArchive : -1;
-}
-void Devices::selectArchive(int index) {
-    Item* item = state_->first(DeviceKind::Recorder);
-    if (item && index >= -1 && index < int(item->recorder.archive.size()))
-        item->recorder.selectedArchive = index;
+    Item* item = state_->find(portableRecorderId, DeviceKind::Recorder);
+    if (!item) return;
+    item->recorder.carried = carried;
+    item->moved = false;
 }
 
 bool Devices::startRecording() {
@@ -1213,20 +843,6 @@ bool Devices::loadArchiveTape(int index) {
     return true;
 }
 
-bool Devices::eraseCurrentTape() {
-    Item* item = state_->selected(DeviceKind::Recorder);
-    if (!item || item->recorder.tape.cues.empty()) return false;
-    auto& rec = item->recorder;
-    rec.recording = false;
-    rec.playing = false;
-    rec.tape = Tape{};
-    rec.tapeTime = 0.0;
-    rec.playbackCursor = 0;
-    rec.recordedFeedback = 0.f;
-    rec.recordedFeedbackActive = false;
-    return true;
-}
-
 bool Devices::recordEvent(CueKind kind, glm::vec3 position, float strength, const char* label) {
     bool recorded = false;
     for (auto& item : state_->items) {
@@ -1234,19 +850,6 @@ bool Devices::recordEvent(CueKind kind, glm::vec3 position, float strength, cons
         if (state_->recordOn(item, kind, position, strength, label)) recorded = true;
     }
     return recorded;
-}
-
-float Devices::recordedFeedback() const {
-    float peak = 0.f;
-    for (const auto& item : state_->items)
-        if (item.kind == DeviceKind::Recorder) peak = std::max(peak, item.recorder.recordedFeedback);
-    return peak;
-}
-
-bool Devices::recordedFeedbackActive() const {
-    for (const auto& item : state_->items)
-        if (item.kind == DeviceKind::Recorder && item.recorder.recordedFeedbackActive) return true;
-    return false;
 }
 
 void Devices::advance(const Room& room, const View& view, GameState& state, Audio& audio, float dt, bool mains) {
@@ -1288,13 +891,14 @@ void Devices::advance(const Room& room, const View& view, GameState& state, Audi
     for (auto& item : state_->items) {
         if (item.kind == DeviceKind::Television) {
             if (state_->tvPowered(item)) {
+                const glm::vec3 source = centerOf(item);
                 const bool program = channels[item.tv.channel].program;
                 const float whistle = .16f * float(item.tv.whistle) / 100.f;
-                syncLoop(item.tv.whineLoop, "tv_static_whine", whistle, item.position);
+                syncLoop(item.tv.whineLoop, "tv_static_whine", whistle, source);
                 if (program) {
                     const float pitch = item.tv.channel == 0 ? 1.f : 1.24f;
                     syncLoop(item.tv.programLoop, "radio_static",
-                             .54f * float(item.tv.volume) / 100.f, item.position, pitch);
+                             .54f * float(item.tv.volume) / 100.f, source, pitch);
                 } else {
                     stopLoop(item.tv.programLoop);
                 }
@@ -1309,7 +913,9 @@ void Devices::advance(const Room& room, const View& view, GameState& state, Audi
             if (item.amp.carried) {
                 item.position = foot + glm::vec3{view.forward.x, 0.f, view.forward.z} * .22f;
             }
-            if (state_->ampPowered(item) && !item.amp.carried && item.amp.mic) {
+            // Sem tomada, sem rede ou nas mãos, a caixa desliga e precisa ser religada.
+            if (item.amp.carried || !state_->ampPowered(item)) item.amp.on = false;
+            if (item.amp.on && item.amp.mic) {
                 const float gain = item.amp.dials[0] / 100.f;
                 const float mic = item.amp.dials[1] / 100.f;
                 const float bass = item.amp.dials[2] / 100.f;
@@ -1326,8 +932,8 @@ void Devices::advance(const Room& room, const View& view, GameState& state, Audi
                 item.amp.feedbackActive = false;
                 item.amp.feedback = follow(item.amp.feedback, 0.f, 6.f, dt);
             }
-            if (state_->ampPowered(item) && !item.amp.carried && item.amp.mic && item.amp.feedbackActive) {
-                syncLoop(item.amp.feedbackLoop, "feedback_squeal", .24f, item.position);
+            if (item.amp.feedbackActive) {
+                syncLoop(item.amp.feedbackLoop, "feedback_squeal", .24f, centerOf(item));
             } else {
                 stopLoop(item.amp.feedbackLoop);
             }
@@ -1379,7 +985,7 @@ void Devices::advance(const Room& room, const View& view, GameState& state, Audi
             while (rec.playbackCursor < rec.tape.cues.size() &&
                    rec.tape.cues[rec.playbackCursor].time <= rec.tapeTime) {
                 const Cue& cue = rec.tape.cues[rec.playbackCursor++];
-                const glm::vec3 source = item.position;
+                const glm::vec3 source = centerOf(item);
                 const float listenDistance = glm::length(view.eye - source);
                 const float attenuation = 1.f / (1.f + .18f * listenDistance);
                 const float level = clamp01(cue.strength * attenuation);
@@ -1402,6 +1008,10 @@ void Devices::advance(const Room& room, const View& view, GameState& state, Audi
         }
     }
 
+    for (const auto& item : state_->items)
+        if (state_->tvPowered(item) && item.tv.volume > 0 && channels[item.tv.channel].program)
+            recordEvent(CueKind::Television, centerOf(item), .35f + .5f * float(item.tv.volume) / 100.f, "TV");
+
     if (state_->panelOpen && (state_->inCab || state_->notebook || state_->help)) {
         state_->panelOpen = false;
     }
@@ -1417,12 +1027,6 @@ void Devices::setContext(bool inCab, bool notebook, bool help) {
 
 bool Devices::windowOpen() const { return state_->panelOpen; }
 bool Devices::pointerOpen() const { return state_->panelOpen; }
-void Devices::openPanel() { state_->panelOpen = true; }
-void Devices::openPanel(int tab) {
-    state_->tab = std::clamp(tab, 0, 2);
-    state_->ensureSelections();
-    state_->panelOpen = true;
-}
 void Devices::closePanel() { state_->panelOpen = false; }
 
 const char* Devices::prompt() const {
@@ -1508,7 +1112,7 @@ void Devices::draw() {
 
     const ImVec4 muted{.73f, .75f, .71f, 1.f};
     const ImVec4 amber{.96f, .76f, .48f, 1.f};
-    ImGui::TextColored(amber, "SALA / APARELHOS");
+    ImGui::TextColored(amber, "APARELHOS");
     ImGui::SameLine();
     if (ImGui::Button("Fechar [Esc]")) state_->panelOpen = false;
     ImGui::Separator();
@@ -1622,7 +1226,8 @@ void Devices::draw() {
         bool plugged = active->amp.plugged;
         if (ImGui::Checkbox("Tomada do amplificador", &plugged)) active->amp.plugged = plugged;
         bool carried = active->amp.carried;
-        if (ImGui::Checkbox("Amplificador em mãos", &carried)) active->amp.carried = carried;
+        if (ImGui::Checkbox("Amplificador em mãos", &carried) && !setAmpCarried(active->id, carried))
+            state_->setMessage("Apoie a outra caixa antes de pegar esta.", 2.5);
         bool mic = active->amp.mic;
         if (ImGui::Checkbox("Microfone conectado", &mic)) active->amp.mic = mic;
         int distance = active->amp.distanceCm;
@@ -1655,9 +1260,15 @@ void Devices::draw() {
         ImGui::SeparatorText("Gravador de campo");
         ImGui::Text("Aparelho: %s", rec.carried ? "em mãos" : "apoiado no mundo");
         if (rec.carried) {
-            if (ImGui::Button("Apoiar no chão")) rec.carried = false;
+            if (ImGui::Button("Apoiar no chão")) {
+                rec.carried = false;
+                active->moved = true;
+            }
         } else {
-            if (ImGui::Button("Recolher gravador")) recoverRecorder(active->id);
+            if (ImGui::Button("Recolher gravador")) {
+                if (carried(DeviceKind::Recorder).empty()) rec.carried = active->moved = true;
+                else state_->setMessage("Já há um gravador em mãos.", 3.0);
+            }
         }
         if (ImGui::Button("1 Gravar")) startRecording();
         ImGui::SameLine();
@@ -1737,58 +1348,22 @@ nlohmann::json Devices::save() const {
 void Devices::load(const nlohmann::json& data) {
     require(data.is_object(), "aparelhos: objeto esperado");
     const int version = readInt(data, "versao", 1, 2);
-    Devices staged;
-    auto& s = *staged.state_;
-    s.mains = readBool(data, "rede");
+    const bool mains = readBool(data, "rede");
+    std::vector<Item> saved;
 
     if (version == 1) {
-        // Save antigo: um único aparelho de cada tipo. Reaproveita id/yaw/escala atuais quando existem.
-        require(data.contains("tv") && data.at("tv").is_object(), "aparelhos: TV ausente");
-        Item tvItem;
-        if (const Item* current = state_->first(DeviceKind::Television)) {
-            tvItem.id = current->id;
-            tvItem.yaw = current->yaw;
-            tvItem.scale = current->scale;
-        } else {
-            tvItem.id = defaultTvId;
-            tvItem.yaw = 90.f;
-            tvItem.scale = glm::vec3{1.f};
-        }
-        tvItem.kind = DeviceKind::Television;
-        loadTvFields(data.at("tv"), tvItem);
-        s.items.push_back(std::move(tvItem));
-
-        require(data.contains("amplificador") && data.at("amplificador").is_object(), "aparelhos: amplificador ausente");
-        Item ampItem;
-        if (const Item* current = state_->first(DeviceKind::Amplifier)) {
-            ampItem.id = current->id;
-            ampItem.yaw = current->yaw;
-            ampItem.scale = current->scale;
-        } else {
-            ampItem.id = defaultAmpId;
-            ampItem.yaw = 0.f;
-            ampItem.scale = glm::vec3{1.f};
-        }
-        ampItem.kind = DeviceKind::Amplifier;
-        loadAmpFields(data.at("amplificador"), ampItem);
-        s.items.push_back(std::move(ampItem));
-
-        require(data.contains("gravador") && data.at("gravador").is_object(), "aparelhos: gravador ausente");
-        Item recItem;
-        if (const Item* current = state_->first(DeviceKind::Recorder)) {
-            recItem.id = current->id;
-            recItem.yaw = current->yaw;
-            recItem.scale = current->scale;
-            recItem.portable = current->portable;
-        } else {
-            recItem.id = portableRecorderId;
-            recItem.yaw = 0.f;
-            recItem.scale = glm::vec3{1.f};
-            recItem.portable = true;
-        }
-        recItem.kind = DeviceKind::Recorder;
-        loadRecorderFields(data.at("gravador"), recItem);
-        s.items.push_back(std::move(recItem));
+        // Um único aparelho de cada tipo, sem id.
+        auto section = [&](const char* key, const char* id, DeviceKind kind, auto read) {
+            require(data.contains(key) && data.at(key).is_object(), "aparelhos: aparelho ausente");
+            Item item;
+            item.id = id;
+            item.kind = kind;
+            read(data.at(key), item);
+            saved.push_back(std::move(item));
+        };
+        section("tv", legacyTvId, DeviceKind::Television, loadTvFields);
+        section("amplificador", legacyAmpId, DeviceKind::Amplifier, loadAmpFields);
+        section("gravador", portableRecorderId, DeviceKind::Recorder, loadRecorderFields);
     } else {
         require(data.contains("itens") && data.at("itens").is_array(), "aparelhos: lista de itens ausente");
         std::unordered_set<std::string> seen;
@@ -1799,13 +1374,11 @@ void Devices::load(const nlohmann::json& data) {
             require(!id.empty(), "aparelhos: identificador vazio");
             require(seen.insert(id).second, "aparelhos: identificador duplicado");
             require(entry.contains("tipo") && entry.at("tipo").is_string(), "aparelhos: tipo ausente");
-            const DeviceKind kind = parseKind(entry.at("tipo").get<std::string>());
+            const DeviceKind kind = deviceKind(entry.at("tipo").get<std::string>());
 
             Item item;
             item.id = id;
             item.kind = kind;
-            item.yaw = float(readNumber(entry, "yaw", -360000.0, 360000.0));
-            item.scale = readScale(entry, "escala");
             switch (kind) {
             case DeviceKind::Television:
                 loadTvFields(entry, item);
@@ -1814,34 +1387,34 @@ void Devices::load(const nlohmann::json& data) {
                 loadAmpFields(entry, item);
                 break;
             case DeviceKind::Recorder:
-                item.portable = entry.contains("portatil") ? readBool(entry, "portatil") : (id == portableRecorderId);
                 loadRecorderFields(entry, item);
                 break;
             }
-            s.items.push_back(std::move(item));
+            saved.push_back(std::move(item));
         }
     }
 
-    s.ensureSelections();
-    s.panelOpen = false;
-    s.room = nullptr;
-    s.inCab = false;
-    adopt(std::move(staged));
-}
-
-void Devices::adopt(Devices&& staged) {
-    if (!staged.state_) throw std::runtime_error("aparelhos: estado vazio");
-    state_ = std::move(staged.state_);
-    state_->panelOpen = false;
-    state_->orphanLoops.clear();
-    for (auto& item : state_->items) {
-        item.tv.whineLoop = 0;
-        item.tv.programLoop = 0;
-        item.amp.feedbackLoop = 0;
+    // Aparelho que saiu da casa é descartado; o que entrou depois do save fica com o estado inicial.
+    state_->mains = mains;
+    for (auto& entry : saved) {
+        Item* item = state_->find(entry.id, entry.kind);
+        if (!item && (entry.id == legacyTvId || entry.id == legacyAmpId)) item = state_->first(entry.kind);
+        if (!item) continue;
+        if (entry.legacyPlace && !entry.moved && glm::distance(entry.position, centerOf(*item)) > .35f) {
+            entry.moved = true;
+            // A caixa era apoiada 12 cm acima do ponto de contato; o gravador, no próprio ponto.
+            if (entry.kind == DeviceKind::Amplifier) entry.position.y -= .12f;
+        }
+        if (entry.moved) {
+            item->position = entry.position;
+            item->yaw = entry.yaw;
+            item->moved = true;
+        }
+        item->tv = entry.tv;
+        item->amp = entry.amp;
+        item->recorder = std::move(entry.recorder);
     }
-    state_->pendingUi.clear();
-    state_->pendingUiLevel = .3f;
-    state_->ensureSelections();
+    state_->panelOpen = false;
 }
 
 } // namespace venn

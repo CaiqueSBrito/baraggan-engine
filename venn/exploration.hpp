@@ -1,6 +1,6 @@
 #pragma once
 
-#include <glm/glm.hpp>
+#include "placement.hpp"
 #include <nlohmann/json_fwd.hpp>
 #include <array>
 #include <cstdint>
@@ -65,6 +65,7 @@ struct Room {
     std::vector<std::string> lightIds;
     uint32_t controlled = 0, fixedLights = 0;
     int mainLight = -1;
+    std::vector<DevicePlacement> devices;
 };
 
 struct Movement {

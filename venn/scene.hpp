@@ -45,14 +45,10 @@ struct Uniforms {
     glm::vec4 dustFeet{}, dustMotion{};
     std::array<glm::vec4, dust::breachFloats> dustBreach{};
     glm::vec4 bloom{};
-    glm::vec4 television{}, televisionRight{}, televisionUp{};
 };
 static_assert(std::endian::native == std::endian::little);
-static_assert(sizeof(Header) == 144 && offsetof(Uniforms,finish) == 2112 && sizeof(Uniforms) == 4944);
+static_assert(sizeof(Header) == 144 && offsetof(Uniforms,finish) == 2112 && sizeof(Uniforms) == 4896);
 static_assert(offsetof(Uniforms, dustFeet) == 4592);
-static_assert(offsetof(Uniforms, television) == 4896 &&
-              offsetof(Uniforms, televisionRight) == 4912 &&
-              offsetof(Uniforms, televisionUp) == 4928);
 static_assert(offsetof(Uniforms, eyeExposure) == 320 && offsetof(Uniforms, meter) == 448 &&
               offsetof(Uniforms, motion) == 512 && offsetof(Uniforms, pages) == 1072 &&
               offsetof(Uniforms, debug) == 1584 && offsetof(Uniforms, lights) == 1600);

@@ -444,6 +444,12 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
 
 void Editor::transform(Object& o, const Pose& pose) {
     if (pose == o.pose) return;
+    // O Play usa a posição arrastada mesmo antes de salvar.
+    if (auto dev = std::ranges::find(mesh.room->devices,o.id,&DevicePlacement::id); dev != mesh.room->devices.end()) {
+        dev->position = {pose[0],pose[1],pose[2]};
+        dev->yaw = pose[3];
+        dev->scale = vec3(o.isEmpty ? 1.f : pose[4]);
+    }
     if (o.isNpc) {
         o.pose = pose;
         return;
@@ -451,18 +457,6 @@ void Editor::transform(Object& o, const Pose& pose) {
     if (o.isEmpty) {
         o.pose = pose;
         o.pose[4] = 1.f;
-        if (mesh.studio) {
-            for (auto& dev : mesh.studio->devices) {
-                if (dev.id == o.id) {
-                    const float half = glm::radians(o.pose[3]) * .5f;
-                    dev.position = {o.pose[0],o.pose[1],o.pose[2]};
-                    dev.yaw = o.pose[3];
-                    dev.rotation = {0.f,std::sin(half),0.f,std::cos(half)};
-                    dev.scale = glm::vec3{1.f};
-                    break;
-                }
-            }
-        }
         return;
     }
     if (o.instance >= 0) {
@@ -471,16 +465,6 @@ void Editor::transform(Object& o, const Pose& pose) {
         instance.place({pose[0],pose[1],pose[2]},pose[3],pose[4],studio.models[instance.model]);
         studio.changed = true;
         o.pose = pose;
-        for (auto& dev : studio.devices) {
-            if (dev.id == o.id) {
-                const float half = glm::radians(pose[3]) * .5f;
-                dev.position = {pose[0],pose[1],pose[2]};
-                dev.yaw = pose[3];
-                dev.rotation = {0.f,std::sin(half),0.f,std::cos(half)};
-                dev.scale = glm::vec3{pose[4]};
-                break;
-            }
-        }
         return;
     }
     const auto r = o.range;
@@ -515,18 +499,6 @@ void Editor::transform(Object& o, const Pose& pose) {
     if (std::ranges::find(mesh.uploads,r.vertex,&EditMesh::Range::vertex) == mesh.uploads.end())
         mesh.uploads.push_back(r);
     if (o.lamp) mesh.lamp = place(bakedLamp);
-    if (mesh.studio) {
-        for (auto& dev : mesh.studio->devices) {
-            if (dev.id == o.id) {
-                const float half = glm::radians(pose[3]) * .5f;
-                dev.position = target;
-                dev.yaw = pose[3];
-                dev.rotation = {0.f,std::sin(half),0.f,std::cos(half)};
-                dev.scale = glm::vec3{pose[4]};
-                break;
-            }
-        }
-    }
     if (!o.bodies) return;
     auto& room = *mesh.room;
     for (uint32_t i = o.body; i < o.body+o.bodies; ++i) {

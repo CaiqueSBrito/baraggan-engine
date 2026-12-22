@@ -73,6 +73,7 @@ void Pilot::next(Stage stage, const char* mark) {
     const auto& mara = game.state.actors[Mara].feet;
     const auto& bug = game.state.actors[Parasite].feet;
     char message[1024];
+    const auto box = game.electronics_.center(speaker_);
     std::snprintf(message,sizeof message,
         "resgate [%s, quadro %u, etapa %u, ponto %u]: %s. "
         "Olho=(%.2f,%.2f,%.2f), piso=%.2f, %s, alvo=%d, visita=%d; "
@@ -82,7 +83,7 @@ void Pilot::next(Stage stage, const char* mark) {
         phases[int(stage_)],frame_,ticks_,waypoint_,reason,view.eye.x,view.eye.y,view.eye.z,
         player.floor,zone ? zone->name : "Exterior",player.target,int(game.visit_),
         host.x,host.y,host.z,mara.x,mara.y,mara.z,bug.x,bug.y,bug.z,
-        game.amplifier_.x,game.amplifier_.y,game.amplifier_.z,game.state.feedback,game.vulnerable_,
+        box.x,box.y,box.z,game.state.feedback,game.vulnerable_,
         game.loaded_,game.reserve_,int(game.outcome_),game.received_,game.feedback_.c_str());
     throw std::runtime_error(message);
 }
@@ -172,6 +173,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
     ++frame_;
     ++ticks_;
     const auto require = [&](bool ok, const char* message) { if (!ok) fail(message,game,player,view); };
+    const auto carrying = [&] { return game.electronics_.carried(venn::DeviceKind::Amplifier) == speaker_; };
     require(ticks_ <= 1800 && frame_ <= 7200,"tempo esgotado aguardando a etapa");
     require(game.state.actors[Daren].alive && game.state.actors[Mara].alive && !game.playerFatal_,
             "o resgate íntegro ficou impossível");
@@ -550,13 +552,16 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
     }
     case Collect: {
         const vec2 route[]{upperHall,liaApproach};
-        if (game.amplifierCarried_) {
+        if (speaker_.empty()) speaker_ = game.electronics_.find(venn::DeviceKind::Amplifier,[](vec3) { return true; });
+        require(!speaker_.empty(),"a casa não tem amplificador");
+        const auto box = game.electronics_.center(speaker_);
+        if (carrying()) {
             require(!game.electronics_.windowOpen(),"o painel do amplificador não fechou ao passar a caixa à mão");
             std::printf("Prova T amplificador: painel aberto e caixa recolhida: concluída.\n");
             next(Save,"08-amplificador-recolhido");
         } else if (path(route)) {
-            look(view,game.amplifier_);
-            require(game.at(view,game.amplifier_,2.15f),"amplificador sem alcance no quarto de Lia");
+            look(view,box);
+            require(game.at(view,box,2.15f),"amplificador sem alcance no quarto de Lia");
             if (attempts_ == 0) {
                 game.key(SDL_SCANCODE_T);
                 ++attempts_;
@@ -566,7 +571,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
                 ++attempts_;
             } else {
                 require(game.electronics_.windowOpen(),"o painel do amplificador fechou antes de pegar a caixa");
-                game.electronics_.setAmpCarried(true);
+                game.electronics_.setAmpCarried(speaker_,true);
                 game.electronics_.closePanel();
                 ++attempts_;
             }
@@ -575,11 +580,11 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
     }
     case Save:
         if (ticks_ == 1) {
-            require(game.inventory_.equipped() == Tool::Shotgun && game.loaded_ >= 2 && game.amplifierCarried_,
+            require(game.inventory_.equipped() == Tool::Shotgun && game.loaded_ >= 2 && carrying(),
                     "checkpoint sem equipamento pronto");
             savedPosition_ = player.position;
             savedForward_ = view.forward;
-            savedAmplifier_ = game.amplifier_;
+            savedAmplifier_ = game.electronics_.center(speaker_);
             savedLoaded_ = game.loaded_;
             revision_ = game.loadRevision;
             game.key(SDL_SCANCODE_F5);
@@ -633,7 +638,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
                     room.collides(wall_) && !lineOfSight(room,view,view.eye,bedroomWall+vec3(.32f,0,0)),
                     "F9 não restaurou a divisória intacta ou deixou colisores dos escombros");
             require(game.loadRevision == revision_+1 && game.inventory_.equipped() == Tool::Shotgun &&
-                    game.loaded_ == savedLoaded_ && game.amplifierCarried_ && game.amplifier_ == savedAmplifier_ &&
+                    game.loaded_ == savedLoaded_ && carrying() && game.electronics_.center(speaker_) == savedAmplifier_ &&
                     player.position == savedPosition_ && squared(view.forward-savedForward_) < 1e-6f,
                     "F9 não restaurou o checkpoint de posição, mira, arma e amplificador");
             next(Return,"11-f9-restaurado");
@@ -644,16 +649,17 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         const vec2 route[]{upperHall,stairTop,stairBase,{diningAisle.x,stairBase.y},
                            diningAisle,{laundryArch.x,diningAisle.y},laundryArch,soundPositions[0]};
         if (path(route)) {
-            require(player.grounded && std::abs(player.floor) < .02f && game.amplifierCarried_,
+            require(player.grounded && std::abs(player.floor) < .02f && carrying(),
                     "amplificador não chegou ao piso de Daren");
             next(Place);
         }
         break;
     }
     case Place:
-        if (!game.amplifierCarried_) {
-            require(game.at(view,game.amplifier_,2.25f),"a caixa apoiada ficou fora de alcance");
-            look(view,game.amplifier_);
+        if (!carrying()) {
+            const auto box = game.electronics_.center(speaker_);
+            require(game.at(view,box,2.25f),"a caixa apoiada ficou fora de alcance");
+            look(view,box);
             next(Sound,"12-amplificador-junto-a-daren");
         } else if (attempts_) {
             require(false,"E não apoiou a caixa no ponto selecionado");
@@ -667,12 +673,12 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
     case Sound:
         if (ticks_ == 1) game.key(SDL_SCANCODE_Q);
         else if (game.state.expelled) {
-            require(game.amplifierOn_ && game.state.actors[Parasite].visible && game.vulnerable_ < 0,
+            require(game.electronics_.ampOn(speaker_) && game.state.actors[Parasite].visible && game.vulnerable_ < 0,
                     "a expulsão não iniciou a queda do VIG-001");
             look(view,game.state.actors[Parasite].feet+up*.22f);
             next(Shoot,"14-expulsao");
         } else {
-            require(game.amplifierOn_,"Q não ativou a microfonia");
+            require(game.electronics_.ampOn(speaker_),"Q não ativou a microfonia");
             resident(Daren);
             if (game.state.feedback > 0 && !attempts_) {
                 ++attempts_;
@@ -695,7 +701,8 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
                     game.payout_ == Case::agreedPayment && !game.received_,
                     "o abate não encerrou o contrato com Daren resgatado e pagamento integral pendente");
             look(view,bug.feet+up*.22f);
-            if (game.amplifierOn_ && game.at(view,game.amplifier_,2.25f)) game.key(SDL_SCANCODE_Q);
+            if (game.electronics_.ampOn(speaker_) && game.at(view,game.electronics_.center(speaker_),2.25f))
+                game.key(SDL_SCANCODE_Q);
             next(Pay,"15-daren-resgatado");
             break;
         }

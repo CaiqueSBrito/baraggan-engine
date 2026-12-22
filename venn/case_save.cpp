@@ -258,8 +258,10 @@ bool unit(auto value) { return std::abs(glm::dot(value, value) - 1.f) <= .02f; }
 // apoiado no mundo, sai da carga, para não existirem dois gravadores (um no mundo e outro na caçamba).
 void settleLegacyRecorder(const Json& document, Inventory& inventory) {
     if (!document.contains("aparelhos")) return;
-    for (const auto& item : document.at("aparelhos").at("itens")) {
-        if (item.at("tipo").get<std::string>() != "gravador") continue;
+    const auto& devices = document.at("aparelhos");
+    const bool single = !devices.contains("itens"); // Versão 1: um aparelho de cada tipo, sem lista.
+    for (const auto& item : single ? Json::array({devices.at("gravador")}) : devices.at("itens")) {
+        if (!single && item.at("id") != "__gravador_portatil__") continue;
         expect(item.at("emMaos").is_boolean());
         if (item.at("emMaos").get<bool>()) {
             if (inventory.inHand(Tool::Recorder) == 0 && inventory.withdraw(Tool::Recorder) != Refusal::None)
@@ -307,7 +309,6 @@ struct CaseSnapshot {
         field("impactos", &Case::impacts, arrayOf(12));
         field("ponto_colapso", &Case::collapsePoint_);
         field("ponto_armadilha", &Case::trapHold_);
-        field("posicao_amplificador", &Case::amplifier_);
         field("trancas", &Case::locked_, arrayOf(32));
         field("vedacoes", &Case::sealed_, arrayOf(32));
         field("dispositivos", &Case::devices_, arrayOf(5, device));
@@ -347,8 +348,6 @@ struct CaseSnapshot {
         field("equipado", &Case::supplied_);
         field("vigiando", &Case::watch_);
         field("mira_firme", &Case::braced_);
-        field("amplificador", &Case::amplifierOn_);
-        field("amplificador_em_maos", &Case::amplifierCarried_);
         field("disjuntor", &Case::breakerOn_);
         field("morte_causada_por_bane", &Case::playerFatal_);
         field("aviso_estrutura", &Case::weakWarned_);
@@ -362,7 +361,7 @@ struct CaseSnapshot {
         expect(c.talkRemaining_ >= 0.f && (s.speaking >= 0) == (c.talkRemaining_ > 0.f));
         for (const auto& a : s.actors) expect(worldPoint(a.feet));
         for (const auto point : c.impacts) expect(worldPoint(point));
-        expect(worldPoint(c.collapsePoint_) && worldPoint(c.trapHold_) && worldPoint(c.amplifier_));
+        expect(worldPoint(c.collapsePoint_) && worldPoint(c.trapHold_));
         expect(c.locked_.size() == std::size_t(c.room_.doors) && c.sealed_.size() == c.locked_.size());
         for (const auto value : c.locked_) expect(value <= 1);
         for (const auto value : c.sealed_) expect(value <= 1);
@@ -578,15 +577,26 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         Archive<true> visual{document.at("camera")};
         viewFields(visual, camera);
         CaseSnapshot::validate(next);
-        const bool hasDevices = document.contains("aparelhos");
-        if (hasDevices) {
+        if (document.contains("aparelhos")) {
             expect(document.at("aparelhos").is_object());
             next.electronics_.load(document.at("aparelhos"));
         } else {
             next.electronics_.setMains(next.breakerOn_);
-            next.electronics_.setAmpOn(next.amplifierOn_);
-            next.electronics_.setAmpCarried(next.amplifierCarried_);
-            next.electronics_.setAmplifierPosition(next.amplifier_);
+            // Sessão anterior à lista de aparelhos: uma caixa só, com a posição 12 cm acima do apoio.
+            const std::string box(next.electronics_.find(venn::DeviceKind::Amplifier, [](glm::vec3) { return true; }));
+            if (!box.empty()) {
+                Archive<true> legacy{document.at("caso")};
+                glm::vec3 position{};
+                bool on{}, carried{};
+                legacy.field("posicao_amplificador", position);
+                legacy.field("amplificador", on);
+                legacy.field("amplificador_em_maos", carried);
+                expect(worldPoint(position));
+                if (glm::distance(position, next.electronics_.center(box)) > .35f)
+                    next.electronics_.placeAmplifier(box, position - glm::vec3(0, .12f, 0));
+                next.electronics_.setAmpCarried(box, carried);
+                next.electronics_.setAmpOn(box, on);
+            }
         }
         const bool hasCameras = document.contains("cameras") && !document.at("cameras").is_null();
         if (hasCameras) {
@@ -640,13 +650,8 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         CaseSnapshot::fields(*this, occurrenceCommit);
         inventory_ = next.inventory_;
         electronics_ = std::move(next.electronics_);
-        electronics_.setRecorderCarried(inventory_.inHand(Tool::Recorder) > 0);
-        if (hasDevices) {
-            amplifierOn_ = electronics_.ampOn();
-            amplifierCarried_ = electronics_.ampCarried();
-        }
+        settleRecorder();
         electronics_.setMains(breakerOn_);
-        electronics_.setAmplifierPosition(amplifier_);
         electronics_.closePanel();
         cameras_.adopt(std::move(next.cameras_));
         Commit explorationCommit{restored};

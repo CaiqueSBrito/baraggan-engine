@@ -47,10 +47,6 @@ struct Frame {
     float4 dustMotion; // XYZ direção da deriva, W ação (velocidade*0.06).
     float4 dustBreach[16]; // 8 eventos × (centro+início, eixo+semente/flags).
     float4 bloom; // Intensidade, bit ligado, limiar, espalhamento.
-    // Tela da TV: centro XYZ e W = ligada/alimentada; meias-hastes em metros e canal em Up.W.
-    float4 television;
-    float4 televisionRight;
-    float4 televisionUp;
 };
 [[vk::binding(15)]] ConstantBuffer<Frame> frame;
 

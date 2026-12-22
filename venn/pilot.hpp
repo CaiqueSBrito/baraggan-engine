@@ -42,6 +42,7 @@ private:
     uint64_t revision_{};
     glm::vec2 savedPosition_{};
     glm::vec3 savedForward_{}, savedAmplifier_{};
+    std::string speaker_; // Caixa usada no roteiro.
     int wall_{};
     std::size_t originalBodies_{}, brokenBodies_{};
     int savedLoaded_{}, shotLoaded_{};

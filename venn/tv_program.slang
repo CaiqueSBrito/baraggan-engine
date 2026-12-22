@@ -58,34 +58,45 @@ float3 interval(float2 p, float t) {
     return reflection ? c * float3(.43,.58,.8) : c;
 }
 
+struct Screen {
+    float4 center; // XYZ em metros; W = ligada e alimentada.
+    float4 right;  // Meia-haste em metros; W = avanço do meio do vidro.
+    float4 up;     // Meia-haste em metros; W = canal 0/1/2.
+};
+[[vk::push_constant]] ConstantBuffer<Screen> screen;
+
 struct ScreenVertex {
     float4 position : SV_Position;
     [[vk::location(0)]] float2 uv;
+    [[vk::location(1)]] nointerpolation float2 state; // Ligada, canal.
 };
 
 [shader("vertex")]
 ScreenVertex vertexMain(uint vertex : SV_VulkanVertexID) {
     const float2 corners[6] = {float2(-1.,-1.), float2(1.,-1.), float2(1.,1.),
                                 float2(1.,1.), float2(-1.,1.), float2(-1.,-1.)};
-    float2 corner = corners[vertex];
-    // frame.television: centro XYZ, W = ligada e alimentada.
-    // frame.televisionRight/Up: meias-hastes em metros; Up.W = canal 0/1/2.
-    float3 world = frame.television.xyz + corner.x * frame.televisionRight.xyz
-                 + corner.y * frame.televisionUp.xyz;
+    // Grade 8 × 8 que acompanha a curva do vidro.
+    uint cell = vertex / 6;
+    float2 corner = (float2(cell % 8, cell / 8) + corners[vertex % 6] * .5 + .5) * .25 - 1.;
+    float2 curve = 1. - corner * corner;
+    float3 front = normalize(cross(screen.right.xyz, screen.up.xyz));
+    float3 world = screen.center.xyz + corner.x * screen.right.xyz + corner.y * screen.up.xyz
+        + front * (screen.right.w * curve.x * curve.y);
     ScreenVertex o;
     o.position = mul(frame.viewProjection, float4(world, 1.));
     o.uv = float2(corner.x * .5 + .5, .5 - corner.y * .5);
+    o.state = float2(screen.center.w, screen.up.w);
     return o;
 }
 
 [shader("fragment")]
 float4 fragmentMain(ScreenVertex i) : SV_Target0 {
-    if (frame.television.w <= 0.) return float4(0., 0., 0., 1.);
-    float t = floor(frame.air.x * tvRate) / tvRate;
-    float channel = frame.televisionUp.w;
     float2 p = (i.uv - .5) * float2(1.33, 1.);
     float2 edge = max(abs(p) - float2(.53,.365), 0.);
-    if (length(edge) > .132) return float4(float3(.004,.006,.008) * tvEmission, 1.);
+    if (length(edge) > .132) discard; // Cantos redondos: aparece o vidro do modelo.
+    if (i.state.x <= 0.) return float4(0., 0., 0., 1.);
+    float t = floor(frame.air.x * tvRate) / tvRate;
+    float channel = i.state.y;
     float grain = noise(floor(i.uv * float2(350., 260.)) + floor(t * 24.));
     p *= 1. + .09 * dot(p, p);
     float3 c;
@@ -93,6 +104,5 @@ float4 fragmentMain(ScreenVertex i) : SV_Target0 {
     else c = channel < .5 ? music(p, t) : interval(p, t);
     c *= .85 + .15 * sin(p.y * 940. + t * 4.);
     c = (c + .033 * grain) * saturate(1.13 - dot(p, p));
-    // Fundo preto do bloco: a alfa é só a saída do alvo; a radiância é emissiva.
     return float4(c * tvEmission, 1.);
 }

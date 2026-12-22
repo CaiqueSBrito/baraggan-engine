@@ -72,35 +72,12 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
     }
     changed = true;
     instances.clear();
-    devices.clear();
-    if (auto it = data.find("devices"); it != data.end() && it->is_array()) {
-        devices.reserve(it->size());
-        for (const auto& entry : *it) {
-            if (!entry.is_object() || !entry.contains("id") || !entry.contains("kind") || !entry.contains("position"))
-                continue;
-            Device dev;
-            dev.id = entry.at("id").get<std::string>();
-            dev.kind = entry.at("kind").get<std::string>();
-            dev.position = xyz(entry.at("position"));
-            dev.yaw = entry.value("yaw", 0.f);
-            if (auto rot = entry.find("rotation"); rot != entry.end() && rot->is_array() && rot->size() == 4) {
-                dev.rotation = {rot->at(0).get<float>(), rot->at(1).get<float>(),
-                                rot->at(2).get<float>(), rot->at(3).get<float>()};
-            } else {
-                const float half = glm::radians(dev.yaw) * .5f;
-                dev.rotation = {0.f, std::sin(half), 0.f, std::cos(half)};
-            }
-            if (auto sc = entry.find("scale"); sc != entry.end()) {
-                if (sc->is_number()) {
-                    const float s = sc->get<float>();
-                    dev.scale = {s, s, s};
-                } else if (sc->is_array() && sc->size() == 3) {
-                    dev.scale = xyz(*sc);
-                }
-            }
-            devices.push_back(std::move(dev));
-        }
-    }
+    room.devices.clear();
+    if (auto it = data.find("devices"); it != data.end())
+        for (const auto& entry : *it)
+            room.devices.push_back({entry.at("id").get<std::string>(),
+                deviceKind(entry.at("kind").get_ref<const std::string&>()),
+                xyz(entry.at("position")),entry.at("yaw").get<float>(),xyz(entry.at("scale"))});
     room.bodies.resize(baseBodies);
     // As portas, pistas e transformações usam índices estáveis, inclusive após Ctrl+Z.
     room.removed.assign(baseBodies,0);

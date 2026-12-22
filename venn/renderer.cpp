@@ -378,9 +378,6 @@ Uniforms Renderer::State::camera(const View& view, float dt, vk::Extent2D area) 
     data.dustMotion = view.dustMotion;
     data.dustBreach = view.dustBreach;
     data.bloom = {Bloom::intensity, view.bloom ? 1.f : 0.f, Bloom::threshold, Bloom::scatter};
-    data.television = {view.television.center, view.television.powered ? 1.f : 0.f};
-    data.televisionRight = {view.television.right, 0.f};
-    data.televisionUp = {view.television.up, float(view.television.channel)};
     data.debug.x = view.debug;
     data.debug.z = view.lamp && view.mains;
     data.debug.w = scene.studio.materials;
@@ -675,7 +672,7 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     }
     mark(Lighting);
     cmd.endRendering();
-    const bool televisionDrawn = view.debug == 0 && !countOverdraw;
+    const bool televisionDrawn = view.debug == 0 && !countOverdraw && !view.televisions.empty();
     if (televisionDrawn) {
         vk::MemoryBarrier2 litReady{.srcStageMask = render, .srcAccessMask = write,
             .dstStageMask = render, .dstAccessMask = write | Access::eColorAttachmentRead};
@@ -693,7 +690,14 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
             .colorAttachmentCount = 1, .pColorAttachments = &tvColor, .pDepthAttachment = &tvDepth};
         cmd.beginRendering(television);
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, scene.pipelines[Pass::Television]);
-        cmd.draw(6,1,0,0);
+        for (const auto& screen : view.televisions) {
+            const std::array<glm::vec4,3> block{glm::vec4{screen.center,screen.powered ? 1.f : 0.f},
+                glm::vec4{screen.right,screen.bulge},glm::vec4{screen.up,float(screen.channel)}};
+            cmd.pushConstants(*scene.layout,vk::ShaderStageFlagBits::eVertex,0,sizeof(block),block.data());
+            cmd.draw(6*8*8,1,0,0);
+        }
+        // Os passes seguintes leem Placement no mesmo intervalo.
+        cmd.pushConstants(*scene.layout,vk::ShaderStageFlagBits::eVertex,0,sizeof(placement),placement.data());
         cmd.endRendering();
         readable(cmd, frame.depth);
     }
@@ -838,6 +842,21 @@ Room& Renderer::world() { return state->room; }
 void Renderer::dynamics(const Rubble* rubble) {
     state->rubble = rubble;
     if (!rubble) state->active->worldMeshes[1] = nullptr;
+}
+
+void Renderer::placeModel(std::string_view id, vec3 position, float yaw, float scale) {
+    auto& s = *state;
+    auto& scene = *s.active;
+    auto& studio = scene.studio;
+    const auto item = std::ranges::find(studio.instances,id,&Studio::Instance::id);
+    if (item == studio.instances.end()) return;
+    const auto before = item->transform;
+    item->place(position,yaw,scale,studio.models[item->model]);
+    if (item->transform.positionScale == before.positionScale && item->transform.rotation == before.rotation) return;
+    scene.sunDirection = {};
+    scene.lampTime = s.probeTime = -1;
+    for (auto& f : s.frames) f.beamTime = -1;
+    s.historyReady = false;
 }
 
 void Renderer::fracture(const Breach& breach) {

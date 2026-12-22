@@ -1,6 +1,5 @@
 """Mesmos modelos e vínculos no teste do editor e no jogador independente."""
 import json
-import math
 from pathlib import Path
 import struct
 import sys
@@ -49,8 +48,6 @@ def prepare(doc, d, root, entities, index, previous=None, *, ready=True):
             item = local[obj_id]
             pos = item['position']
             yaw = float(item.get('yaw', 0.0))
-            half = math.radians(yaw) * 0.5
-            rotation = [0.0, math.sin(half), 0.0, math.cos(half)]
             raw_scale = item.get('scale', 1.0)
             if isinstance(raw_scale, (list, tuple)):
                 scale = [float(raw_scale[0]), float(raw_scale[1]), float(raw_scale[2])]
@@ -62,7 +59,6 @@ def prepare(doc, d, root, entities, index, previous=None, *, ready=True):
                 'kind': raw_devices[obj_id],
                 'position': [float(pos[0]), float(pos[1]), float(pos[2])],
                 'yaw': yaw,
-                'rotation': rotation,
                 'scale': scale,
             })
     return dict(entities=local, names=names, removed=ranges, layers=index['layers'],
