@@ -616,7 +616,9 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
         frame.beamTime = view.time;
         transition(cmd, frame.beam.handle, frame.beam.range, Layout::eUndefined, Layout::eDepthStencilAttachmentOptimal,
                    Stage::eNone, {}, depthStages, Access::eDepthStencilAttachmentWrite);
-        scene.cast(cmd, *frame.beam.view, beamSize, data.flashVP);
+        const auto from = glm::inverse(data.flashVP) * glm::vec4(0,0,1,0);
+        scene.light.gather(scene.batches,scene.bounds,glm::vec3(from)/from.w,.06f);
+        scene.cast(cmd, *frame.beam.view, beamSize, data.flashVP, {}, &scene.light);
         readable(cmd, frame.beam);
     } else if (!frame.beamReady) {
         transition(cmd, frame.beam.handle, frame.beam.range, Layout::eUndefined, sampled,
@@ -650,6 +652,18 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
         .clearValue = vk::ClearDepthStencilValue{1.f,0}};
     vk::RenderingInfo info{.renderArea = {{0,0}, vp}, .layerCount = 1,
         .colorAttachmentCount = 3, .pColorAttachments = buffers, .pDepthAttachment = &depth};
+    if (!countOverdraw) {
+        cmd.beginRendering({.renderArea = info.renderArea, .layerCount = 1, .pDepthAttachment = &depth});
+        viewport(cmd, vp);
+        scene.drawDepth(cmd, data.viewProjection);
+        cmd.endRendering();
+        vk::MemoryBarrier2 near{.srcStageMask = depthStages, .srcAccessMask = Access::eDepthStencilAttachmentWrite,
+            .dstStageMask = depthStages,
+            .dstAccessMask = Access::eDepthStencilAttachmentRead | Access::eDepthStencilAttachmentWrite};
+        cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &near});
+        cmd.pushConstants(*scene.layout,vk::ShaderStageFlagBits::eVertex,0,sizeof(placement),placement.data());
+        depth.loadOp = vk::AttachmentLoadOp::eLoad;
+    }
     cmd.beginRendering(info);
     viewport(cmd, vp);
     if (!countOverdraw) {
@@ -1116,7 +1130,7 @@ Resources Renderer::resources() const {
     auto storage = [](const auto& v) { return v.capacity()*sizeof(v[0]); };
     r.worldBytes = sizeof(Room) + storage(s.room.bodies) + storage(s.room.zones);
     r.rendererBytes = sizeof(State) - sizeof(Room) + sizeof(Scene) + storage(scene.batches) +
-        storage(scene.bounds) + storage(scene.camera.walls) + storage(scene.camera.status) +
+        storage(scene.bounds) + storage(scene.camera.walls) + storage(scene.light.walls) + storage(scene.camera.status) +
         storage(scene.work) + storage(s.targets);
     for (auto page : scene.stream.slots) if (page) r.pages.push_back(page);
     r.batches.reserve(scene.batches.size());

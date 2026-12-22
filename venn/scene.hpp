@@ -69,6 +69,7 @@ constexpr glm::vec3 lotCenter{2.5f,4.f,6.5f};
 constexpr glm::vec3 cubeDirections[] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
 constexpr glm::vec3 cubeUp[] = {{0,-1,0},{0,-1,0},{0,0,1},{0,0,-1},{0,-1,0},{0,-1,0}};
 constexpr vk::Extent2D lampSize{768, 768}, beamSize{1536, 1536};
+constexpr float lampNear = .42f;
 constexpr vk::Extent2D shadowSize{4096, 4096};
 constexpr auto pixelStages = vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute;
 constexpr auto depthStages = Stage::eEarlyFragmentTests | Stage::eLateFragmentTests;
@@ -361,7 +362,7 @@ struct Scene {
     std::vector<BatchWork> work;
     std::vector<Batch> batches;
     std::vector<Bounds> bounds;
-    Visibility camera;
+    Visibility camera, light;
     glm::vec3 probeCenter{};
     std::array<bool,6> lampWind{};
     std::array<bool,6> lampDirty{};
@@ -486,13 +487,14 @@ struct Scene {
 
     // Unir vizinhos visíveis sem criar uma lista de comandos por câmera.
     // A câmera principal também descarta os lotes cobertos pelas paredes.
-    bool drawVisible(vk::CommandBuffer cmd, const glm::mat4& vp, Pass pass) {
+    // Lâmpada, lanterna e sonda passam em `from` as paredes vistas do seu próprio centro.
+    bool drawVisible(vk::CommandBuffer cmd, const glm::mat4& vp, Pass pass, const Visibility* from = nullptr) {
         Frustum frustum(vp);
         uint32_t start = 0, end = 0;
         bool wind = false;
         for (size_t i = 0; i < batches.size(); ++i) {
             if (pass == Pass::Surfaces ? camera.status[i] != Visibility::Visible :
-                batches[i].removed() || !frustum.sees(bounds[i])) {
+                batches[i].removed() || !frustum.sees(bounds[i]) || (from && from->covers(bounds[i]))) {
                 if (end > start) cmd.drawIndexed(end-start, 1, start, 0, 0);
                 start = batches[i].end;
             } else {
@@ -536,6 +538,25 @@ struct Scene {
         return wind;
     }
 
+    // Só a profundidade dos lotes visíveis, para não sombrear o que ficará encoberto.
+    // O pequeno afastamento deixa a própria superfície passar em eLess mesmo que os
+    // dois shaders de vértice arredondem diferente; o resultado do passe não muda.
+    void drawDepth(vk::CommandBuffer cmd, glm::mat4 vp) {
+        vp = glm::translate(glm::mat4(1),glm::vec3(0,0,1e-6f)) * vp;
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelines[Pass::Shadows]);
+        bindGeometry(cmd);
+        cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
+        uint32_t start = 0, end = 0;
+        for (size_t i = 0; i < batches.size(); ++i) {
+            if (camera.status[i] != Visibility::Visible) {
+                if (end > start) cmd.drawIndexed(end-start, 1, start, 0, 0);
+                start = batches[i].end;
+            }
+            end = batches[i].end;
+        }
+        if (end > start) cmd.drawIndexed(end-start, 1, start, 0, 0);
+    }
+
     // Passe transparente: apenas instâncias Studio com o mesmo buffer e constantes de drawVisible.
     bool drawBlend(vk::CommandBuffer cmd, const glm::mat4& vp) {
         if (studio.instances.empty() || !models) return false;
@@ -558,7 +579,7 @@ struct Scene {
     }
 
     bool cast(vk::CommandBuffer cmd, vk::ImageView face, vk::Extent2D size, const glm::mat4& vp,
-              vk::Rect2D area = {}) {
+              vk::Rect2D area = {}, const Visibility* from = nullptr) {
         auto cull = vp;
         if (area.extent.width) {
             // O recorte só muda o teste dos lotes, não a projeção usada no desenho.
@@ -575,7 +596,7 @@ struct Scene {
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelines[Pass::Shadows]);
         bindGeometry(cmd);
         cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
-        bool wind = drawVisible(cmd, cull, Pass::Shadows);
+        bool wind = drawVisible(cmd, cull, Pass::Shadows, from);
         bool cutoutBound = false;
         const Frustum shadowFrustum(cull);
         for (size_t i = 0; i < worldMeshes.size(); ++i) {
@@ -633,6 +654,7 @@ struct Scene {
         lampTime = time;
         cachedBulb = offset;
         auto center = header.lamp + glm::vec3(0,offset,0);
+        light.gather(batches,bounds,center,lampNear);
         for (uint32_t i = 0; i < lampFaces.size(); ++i) {
             if (!all && !lampWind[i] && !lampDirty[i]) continue;
             lampDirty[i] = false;
@@ -640,7 +662,7 @@ struct Scene {
             transition(cmd, lampShadow.handle, face, Layout::eUndefined, Layout::eDepthStencilAttachmentOptimal,
                        Stage::eFragmentShader, Access::eShaderSampledRead, depthStages, Access::eDepthStencilAttachmentWrite);
             auto vp = lampProjection * glm::lookAt(center, center + cubeDirections[i], cubeUp[i]);
-            lampWind[i] = cast(cmd, *lampFaces[i], lampSize, vp);
+            lampWind[i] = cast(cmd, *lampFaces[i], lampSize, vp, {}, &light);
             transition(cmd, lampShadow.handle, face, Layout::eDepthStencilAttachmentOptimal, Layout::eShaderReadOnlyOptimal,
                        depthStages, Access::eDepthStencilAttachmentWrite, Stage::eFragmentShader, Access::eShaderSampledRead);
         }
@@ -658,6 +680,7 @@ struct Scene {
             .loadOp = vk::AttachmentLoadOp::eClear, .storeOp = vk::AttachmentStoreOp::eDontCare,
             .clearValue = vk::ClearDepthStencilValue{1.f,0}};
         const auto projection = glm::perspective(glm::radians(90.f), 1.f, .025f, 36.f);
+        light.gather(batches,bounds,probeCenter,.025f);
         viewport(cmd, probeSize);
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelines[Pass::Probe]);
         bindGeometry(cmd);
@@ -671,7 +694,7 @@ struct Scene {
                                 .pColorAttachments = &color, .pDepthAttachment = &depth});
             auto vp = projection * glm::lookAt(probeCenter, probeCenter + cubeDirections[i], cubeUp[i]);
             cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
-            drawVisible(cmd, vp, Pass::Probe);
+            drawVisible(cmd, vp, Pass::Probe, &light);
             cmd.endRendering();
         }
         mipmaps(cmd, probe, probeSize, probe.range, true);
@@ -783,6 +806,7 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
     readNavigation(file,room,navigationBytes);
     camera.status.resize(header.batches);
     camera.walls.reserve(std::ranges::count_if(batches, [](const Batch& b) { return b.flags & Batch::Occludes; }));
+    light.walls.reserve(camera.walls.capacity());
     uint32_t end = 0;
     for (size_t i = 0; i < batches.size(); ++i) {
         auto& b = batches[i];
@@ -839,7 +863,7 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
             .viewType = vk::ImageViewType::e2D, .format = hdrFormat, .subresourceRange = {Aspect::eColor,0,1,i,1}});
     }
     // A cúpula de tecido (raio 37,4 cm) transmite luz; não é um oclusor opaco.
-    lampProjection = glm::perspective(glm::radians(90.f), 1.f, .42f, 12.f);
+    lampProjection = glm::perspective(glm::radians(90.f), 1.f, lampNear, 12.f);
     for (auto& direction : header.sun) direction = glm::normalize(direction);
     surfaceSampler = gpu.device->createSamplerUnique({.magFilter = vk::Filter::eLinear, .minFilter = vk::Filter::eLinear,
         .mipmapMode = vk::SamplerMipmapMode::eLinear, .anisotropyEnable = gpu.anisotropy,

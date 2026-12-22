@@ -66,13 +66,38 @@ struct Occluder {
 
 struct Visibility {
     enum Status : uint8_t { Outside, Visible, Occluded };
+    glm::vec3 eye{};
     std::vector<Occluder> walls;
     std::vector<Status> status;
     uint32_t triangles = 0, hidden = 0;
 
+    void add(const Bounds& b, float near) {
+        auto d = b.center-eye;
+        int a = b.half.x < b.half.y ? 0 : 1;
+        if (b.half.z < b.half[a]) a = 2;
+        float z = std::abs(d[a]);
+        if (z <= b.half[a]+near) return;
+        auto center = Occluder::plane(d,a);
+        auto half = Occluder::plane(b.half,a) - .001f;
+        walls.push_back({a,glm::sign(d[a]),z,(center-half)/z,(center+half)/z});
+    }
+    bool covers(const Bounds& b) const {
+        for (const auto& wall : walls) if (wall.hides(b.center-eye,b.half)) return true;
+        return false;
+    }
+    // Paredes vistas de uma luz ou sonda; o recorte de cada face fica com quem desenha.
+    // `near` é o plano próximo da projeção: o que ele corta não pode ocultar nada.
+    void gather(const std::vector<Batch>& batches, const std::vector<Bounds>& bounds, glm::vec3 from, float near) {
+        eye = from;
+        walls.clear();
+        for (size_t i = 0; i < batches.size(); ++i)
+            if ((batches[i].flags & Batch::Occludes) && !batches[i].removed()) add(bounds[i],near);
+    }
+
     void select(const std::vector<Batch>& batches, const std::vector<Bounds>& bounds,
-                const glm::mat4& vp, glm::vec3 eye) {
+                const glm::mat4& vp, glm::vec3 from) {
         Frustum frustum(vp);
+        eye = from;
         walls.clear();
         status.resize(batches.size());
         for (size_t i = 0; i < batches.size(); ++i) {
@@ -80,27 +105,15 @@ struct Visibility {
             const auto delta = glm::max(glm::abs(b.center-eye)-b.half,glm::vec3(0));
             const bool distant = (batches[i].flags & Batch::Detail) && glm::dot(delta,delta) > 36.f*36.f;
             status[i] = !batches[i].removed() && !distant && frustum.sees(b) ? Visible : Outside;
-            if (status[i] != Visible || !(batches[i].flags & Batch::Occludes)) continue;
-            auto d = b.center-eye;
-            int a = b.half.x < b.half.y ? 0 : 1;
-            if (b.half.z < b.half[a]) a = 2;
-            float z = std::abs(d[a]);
-            if (z <= b.half[a]+.03f) continue;
-            auto center = Occluder::plane(d,a);
-            auto half = Occluder::plane(b.half,a) - .001f;
-            walls.push_back({a,glm::sign(d[a]),z,(center-half)/z,(center+half)/z});
+            if (status[i] == Visible && (batches[i].flags & Batch::Occludes)) add(b,.03f);
         }
         triangles = hidden = 0;
         for (size_t i = 0; i < batches.size(); ++i) {
             if (status[i] != Visible) continue;
-            for (const auto& wall : walls) {
-                if (wall.hides(bounds[i].center-eye,bounds[i].half)) {
-                    status[i] = Occluded;
-                    ++hidden;
-                    break;
-                }
-            }
-            if (status[i] == Visible) triangles += (batches[i].end - (i ? batches[i-1].end : 0))/3;
+            if (covers(bounds[i])) {
+                status[i] = Occluded;
+                ++hidden;
+            } else triangles += (batches[i].end - (i ? batches[i-1].end : 0))/3;
         }
     }
 };
