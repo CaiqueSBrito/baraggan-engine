@@ -646,7 +646,8 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         cameras_.adopt(std::move(next.cameras_));
         // Módulos da ocorrência: consequências, clínica, tutorial e caderno de papel.
         // O caderno grava fotos como PNG ao lado do arquivo de sessão.
-        consequences_.load(document);
+        // Antes da v4, ferimentos e mortes ficavam junto dos campos do caso.
+        consequences_.load(format >= 4 ? document : document.at("caso"));
         if (spec_.venn()) consequences_.setPayee(Mara);
         if (format >= 4) {
             clinic_.load(document.at("clinica"));

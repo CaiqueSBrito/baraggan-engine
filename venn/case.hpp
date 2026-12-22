@@ -110,16 +110,16 @@ private:
         "A família ouve passos de madrugada, apesar das portas fechadas. Desapareceu comida.",
         "Daren passou a repetir a janta, perdeu peso e ficou sem força para subir a escada.",
         "Na noite de febre, Daren dormiu no sofá. As primeiras marcas apareceram junto ao sofá.",
-        "Daren deixou de assistir à televisão com Nilo; o motivo não é conhecido.",
+        "Daren não vê mais TV com Nilo. Mesmo no volume baixo, pede para desligar; o motivo não é conhecido.",
         "O apito derrubou Daren. Sua gola se ergueu de dentro para fora e baixou quando o som cessou.",
         "A caixa do relógio da sala está intacta. O estado do objeto, por si só, não explica a queda.",
         "O teto da lavanderia, sob o quarto do casal, tem manchas junto à passagem de tubulação.",
-        "Há vestígios junto à cama do casal, na direção da parede sobre a lavanderia.",
+        "Piso do quarto do casal: há grãos escuros junto à cama, na direção da parede sobre a lavanderia.",
         "Sem dano na fechadura. A abertura sob a porta é estreita demais para uma pessoa.",
         "Vestígios recentes acompanham o percurso observado. Não identificam por si sós o hospedeiro.",
         "O registro de Daren aponta a obra na Rua do Curtume, 118, de tapume azul.",
         "Daren sentiu algo tocar sua nuca ao retirar um revestimento úmido na obra da Rua do Curtume, 118.",
-        "O VIG-001 está sem reação. Seu corpo continua no local onde morreu, separado do hospedeiro."};
+        "Membranas imóveis. O corpo do VIG-001 continua no local onde morreu, separado do hospedeiro."};
     static constexpr const char* controls =
         "N Caderno · Tab Inventário · I Clínica · F1 Guia · F6 Relatório · F7 Sair da propriedade · F5 Salvar · F9 Carregar\n"
         "E Bater / conversar / receber · O Coletar vestígio · J Kit na caçamba\n"

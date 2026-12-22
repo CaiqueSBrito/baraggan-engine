@@ -415,6 +415,36 @@ bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Moni
     return true;
 }
 
+// Tempos do roteiro automático. Quadros com captura e o seguinte ficam fora: ler e gravar a imagem não ocorre no jogo.
+struct RouteTimes {
+    std::vector<double> times;
+    std::size_t captures = 0;
+    uint64_t allocated = 0;
+    uint32_t late = 0;
+    int skip = 120; // Aquecimento.
+    void sample(double ms, bool captured, const Metrics& m) {
+        allocated = std::max(allocated, uint64_t(m.allocated));
+        if (captured) {
+            ++captures;
+            skip = std::max(skip, 2);
+        }
+        if (skip) { --skip; return; }
+        times.push_back(ms);
+        late += ms > 1000./60.;
+    }
+    void print() {
+        if (times.empty()) return;
+        double total = 0;
+        for (const double ms : times) total += ms;
+        std::ranges::sort(times);
+        const std::size_t n = times.size();
+        std::printf("Percurso: %zu quadros | %.1f FPS | 1%% low %.1f FPS | p50 %.2f ms | p95 %.2f ms | p99 %.2f ms | "
+                    "máximo %.2f ms | acima de 16,67 ms: %u | capturas excluídas: %zu | VMA pico %.1f MiB | RAM RSS %.1f MiB\n",
+                    n, n*1000./total, onePercentLow(times), times[(n-1)/2], times[(95*n-1)/100], times[(99*n-1)/100],
+                    times.back(), late, captures, allocated/1048576., residentMiB());
+    }
+};
+
 struct Benchmark {
     std::vector<double> times;
     uint32_t warmup = 120;
@@ -521,6 +551,8 @@ void run(SDL_Window* window, const Options& opts) {
     std::optional<Pilot> pilot;
     if (opts.rescue) pilot.emplace();
     Benchmark benchmark;
+    RouteTimes route;
+    if (pilot) route.times.reserve(65536);
     Monitor monitor;
     FrameLimit limit;
     if (replay.live()) limit.interval = SDL_NS_PER_SECOND / 60;
@@ -765,6 +797,7 @@ void run(SDL_Window* window, const Options& opts) {
         if (pilot && game->impacts.size() > previousImpacts)
             std::printf("Quadro da ruptura até a apresentação: %.2f ms\n",(SDL_GetTicksNS()-frameStart)*1e-6);
         if (pilot && pilot->done()) {
+            route.print();
             std::puts("Roteiro concluído: ocorrência resolvida e pagamento integral confirmado.");
             return;
         }
@@ -785,6 +818,7 @@ void run(SDL_Window* window, const Options& opts) {
         const auto now = limit.finish(previous);
         dtMs = (now - previous) * 1e-6;
         previous = now;
+        if (pilot) route.sample(dtMs, capture, m);
         if (opts.benchmark) {
             if (benchmark.sample(dtMs, m, camera.view.flashlight, profile ? &*profile : nullptr, renderer)) return;
         } else if ((!editor && show) || opts.capture) monitor.sample(dtMs, renderer);
