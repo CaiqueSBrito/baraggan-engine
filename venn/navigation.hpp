@@ -98,8 +98,8 @@ private:
     std::vector<Node> nodes;
     std::vector<Column> columns;
     std::vector<int> heap, reverse;
-    // Índice métrico para obstáculos estáticos. Os primeiros corpos usam
-    // sempre a pose de View, fora desse índice.
+    // Índice métrico para obstáculos estáticos. Folhas e os dois móveis
+    // manipuláveis usam sempre a pose de View, fora desse índice.
     std::vector<std::vector<int>> buckets;
     std::array<Body,32> moving{};
     glm::vec2 origin{};

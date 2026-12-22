@@ -103,6 +103,12 @@ public:
     void stopTransport();
     bool archiveCurrentTape();
     bool loadArchiveTape(int index);
+    // Fitas arquivadas e transporte do gravador selecionado, para o caderno da ocorrência.
+    struct ArchivedTape { double duration = 0.0; double recordedAt = 0.0; };
+    std::vector<ArchivedTape> archivedTapes();
+    // Devolve o índice da fita de arquivo no transporte (-1 quando é gravação nova)
+    // e preenche playing/time; -2 quando não há gravador selecionado.
+    int tapeInTransport(bool& playing, double& time);
 
     // Eventos do mundo filtrados por alcance/oclusão em cada gravador ativo.
     bool recordEvent(CueKind kind, glm::vec3 position, float strength, const char* label = nullptr);

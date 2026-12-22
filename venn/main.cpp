@@ -765,7 +765,7 @@ void run(SDL_Window* window, const Options& opts) {
         if (pilot && game->impacts.size() > previousImpacts)
             std::printf("Quadro da ruptura até a apresentação: %.2f ms\n",(SDL_GetTicksNS()-frameStart)*1e-6);
         if (pilot && pilot->done()) {
-            std::puts("Resgate concluído: Daren salvo, pagamento integral confirmado.");
+            std::puts("Roteiro concluído: ocorrência resolvida e pagamento integral confirmado.");
             return;
         }
 #ifdef VIGILIA_DEVELOPMENT

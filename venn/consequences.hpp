@@ -162,11 +162,10 @@ public:
     bool beginRescue(int resident, bool held, float dt);
     bool inspectBody(int resident);
     bool carry(int resident);
+    // Acomoda o carregado no banco do passageiro, se acessível; senão no móvel indicado; senão no chão.
     bool setDown(const std::string& targetId);
-    // Acomoda o carregado no chão, no ponto indicado (ajustado pelo GroundSampler).
-    bool setDown(const glm::vec3& at);
-    // Acomoda o carregado no banco do passageiro da F-1000 (Shift+G).
-    bool shelter();
+    // Põe o carregado no chão, mesmo com banco ou móvel ao alcance.
+    bool setDownOnGround();
     bool canCollectPayment() const;
     bool collectPayment();
     TalkResult talk(int speaker);

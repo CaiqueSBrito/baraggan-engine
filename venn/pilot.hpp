@@ -16,10 +16,11 @@ struct Pilot {
 
 private:
     enum class Stage {
- Cabin, Exit, Tailgate, Stock, Front, Probe, Knock, Enter, Interview, Reopen, Climb, Collect,
+ Cabin, Exit, Tailgate, Stock, Front, Probe, Knock, Enter, Interview, Evacuate, Reopen, Climb, Collect,
         Save, Breach, Change, Restore, Return, Place, Sound, Shoot, Pay, Balance, Close, End
     };
 
+    Movement inspect(Case&, Exploration&, View&);
     void next(Stage, const char* capture = nullptr);
 
  // Estado da etapa Stock: item atual, fase dentro dele, passo final e a mão e o equipado de antes do J.
@@ -46,5 +47,8 @@ private:
     int wall_{};
     std::size_t originalBodies_{}, brokenBodies_{};
     int savedLoaded_{}, shotLoaded_{};
+    float frozen_{}; // Progresso do socorro congelado ao soltar E.
+    int supply_{};   // Estoque clinico antes de cada etapa do tratamento.
+    std::size_t detour_{}; // Pontos vencidos entre a chegada e a porta, na inspeção por vestígios.
 };
 } // namespace venn

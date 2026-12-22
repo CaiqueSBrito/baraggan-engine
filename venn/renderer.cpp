@@ -988,8 +988,10 @@ std::uint64_t Renderer::uploadFeedTexture(std::uint32_t slot, std::uint32_t widt
         vk::DescriptorPoolSize poolSize{vk::DescriptorType::eCombinedImageSampler, 4};
         s.uiFeedPool = gpu.device->createDescriptorPoolUnique({.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
             .maxSets = 4, .poolSizeCount = 1, .pPoolSizes = &poolSize});
+        const vk::DescriptorSetLayout layouts[]{*s.uiFeedLayout, *s.uiFeedLayout,
+            *s.uiFeedLayout, *s.uiFeedLayout};
         auto sets = gpu.device->allocateDescriptorSets({.descriptorPool = *s.uiFeedPool,
-            .descriptorSetCount = 4, .pSetLayouts = &*s.uiFeedLayout});
+            .descriptorSetCount = 4, .pSetLayouts = layouts});
         for (size_t i = 0; i < sets.size(); ++i) s.uiFeed[i].set = sets[i];
         vk::SamplerCreateInfo sampler{.magFilter = vk::Filter::eLinear, .minFilter = vk::Filter::eLinear,
             .mipmapMode = vk::SamplerMipmapMode::eNearest, .addressModeU = vk::SamplerAddressMode::eClampToEdge,

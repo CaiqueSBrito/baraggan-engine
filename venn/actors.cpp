@@ -443,7 +443,18 @@ void smoothWeights(Model& model, const std::array<float, MaxClips>& target, floa
     }
 }
 
-void advanceResidentAuto(Model& model, const Actor& actor, uint32_t seed, bool critical, float dt, bool snap) {
+// Clipe imposto pelo estado do morador; -1 deixa a escolha para fala, ferimento e locomoção.
+int stateClip(const GameState& state, int id) {
+    if (state.carried == id) return RCarried;
+    if (state.support[id] == 0) return RSit;
+    if (state.support[id] > 0) return RSleep;
+    if (!state.actors[id].alive) return RDie;
+    if (state.physical[id] == Physical::Critical) return RFall;
+    if (state.physical[id] == Physical::Stabilized) return RSleep;
+    return -1;
+}
+void advanceResidentAuto(Model& model, const Actor& actor, uint32_t seed, bool critical, int imposed,
+                         float dt, bool snap) {
     const float response = approach(dt, 11.f, snap);
     const float targetWound = std::max(scalar(actor.hurt), critical ? .68f : 0.f);
     const float speed = motionOf(actor);
@@ -454,14 +465,19 @@ void advanceResidentAuto(Model& model, const Actor& actor, uint32_t seed, bool c
     model.blink = std::max(scalar(actor.blink), autoBlink);
     model.voicePhase = std::fmod(model.voicePhase + dt, 100.f);
     std::array<float, MaxClips> target{};
-    int action = -1;
-    if (!actor.alive) action = RDie;
-    else if (speed > .025f) {
-        if (model.wound > .12f || targetWound > .12f) action = RLimp;
-    } else if (model.talk > .08f) action = RTalk;
-    else if (model.wound > .12f || targetWound > .12f) action = RPain;
+    int action = imposed;
+    if (action < 0) {
+        const bool hurt = model.wound > .12f || targetWound > .12f;
+        if (speed > .025f) action = hurt ? int(RLimp) : -1;
+        else if (model.talk > .08f) action = RTalk;
+        else if (hurt) action = RPain;
+    }
     if (action != model.residentAction) {
-        if (action >= 0) model.clipTime[action] = 0.f;
+        // Sentar no banco, estados recém-carregados e quem já estava no chão começam na pose final.
+        const int last = model.residentAction;
+        const bool down = last == RFall || last == RDie || last == RCarried || last == RSit || last == RSleep;
+        const bool settled = snap || action == RSit || (down && (action == RFall || action == RDie));
+        if (action >= 0) model.clipTime[action] = settled ? model.clips[action].duration : 0.f;
         model.residentAction = action;
     }
     if (action >= 0) {
@@ -472,7 +488,8 @@ void advanceResidentAuto(Model& model, const Actor& actor, uint32_t seed, bool c
         target[RIdle] = 1.f - model.move;
         target[RWalk] = model.move;
     }
-    smoothWeights(model, target, dt, snap, 17.f);
+    // Misturar em pé com deitado ou carregado deformaria o corpo: o estado troca a pose de uma vez.
+    smoothWeights(model, target, dt, snap || imposed >= 0, 17.f);
     for (uint32_t c = 0; c < model.clips.size(); ++c) {
         const bool active = model.clipWeight[c] > 1e-4f || target[c] > 1e-4f;
         if (!active) continue;
@@ -690,6 +707,16 @@ void drawResident(const Model& model, const Actor& actor, const Lod& mesh, std::
         }
     }
     solveWorld(model, local, world);
+    // Sit e Sleep trazem só a pose, sem mover a pelve: o quadril desce até o apoio e, em Sleep, o corpo
+    // deita de costas. Nos dois, `feet` é a superfície de contato.
+    const bool asleep = model.clipWeight[RSleep] > .5f;
+    if (!explicitPose && (asleep || model.clipWeight[RSit] > .5f)) {
+        const quat turned = asleep ? glm::angleAxis(-glm::half_pi<float>(), Right) : quat(1.f, 0.f, 0.f, 0.f);
+        const vec3 hips = world[model.hips].origin;
+        const vec3 contact{0.f, model.floor + (hips.y - model.floor) * .12f, 0.f};
+        for (uint32_t j = 0; j < model.joints; ++j)
+            world[j] = {contact + turned * (world[j].origin - hips), turned * world[j].rotation};
+    }
     if (applyIk) {
         const Cursor walk = cursor(model.clips[RWalk], model.clipTime[RWalk]);
         for (size_t i = 0; i < model.legs.size(); ++i) {
@@ -925,7 +952,8 @@ void Actors::animate(const GameState& state, vec3 viewer, float dt, const BanePo
             drawParasite(model, actor, geometry, out, data->layerInfo);
         } else {
             const auto& actor = state.actors[slot];
-            advanceResidentAuto(model, actor, uint32_t(slot), slot == Daren && state.critical, dt, snap);
+            advanceResidentAuto(model, actor, uint32_t(slot), slot == Daren && state.critical,
+                                stateClip(state, int(slot)), dt, snap);
             model.lod = lod;
             const uint32_t motion = slot < residents.size() ? uint32_t(residents[slot].motion) : 0;
             const bool explicitPose = motion > 0 && motion <= uint32_t(ResidentMotion::Wake);

@@ -1,6 +1,7 @@
 #include "pilot.hpp"
 #include "behavior.hpp"
 #include "case.hpp"
+#include <SDL3/SDL_keyboard.h>
 #include "renderer.hpp"
 
 #include <algorithm>
@@ -19,6 +20,8 @@ constexpr vec3 cabinEye{1.25f,1.48f,-5.19f};
 constexpr vec2 railingCorner{-2.68f, -2.76f};
 constexpr vec2 gardenCorner{3.05f, -2.76f};
 constexpr vec2 bedPickup{-2.68f, -5.60f};
+// O muro encosta na lateral do passageiro; o canto do capô é o ponto de alcance da porta.
+constexpr vec2 truckNose{4.35f, -4.20f}, truckCorner{4.35f, -6.35f};
 constexpr vec3 bedroomWall{2.49f,4.62f,10.25f};
 constexpr vec2 laundryArch{3.65f, 9.55f};
 constexpr vec2 kitchenArch{.85f, 7.85f};
@@ -57,17 +60,17 @@ const char* Pilot::capture() const { return capture_; }
 
 void Pilot::next(Stage stage, const char* mark) {
     stage_ = stage;
-    ticks_ = waypoint_ = attempts_ = 0;
+    ticks_ = waypoint_ = attempts_ = probe_ = 0;
     capture_ = mark;
     if (mark) std::printf("Etapa %s: concluída.\n", mark);
 }
 
 [[noreturn]] void Pilot::fail(const char* reason, const Case& game, const Exploration& player,
                               const View& view) const {
-    constexpr const char* phases[]{"cabine", "desembarque", "caçamba", "acesso frontal", "batida",
-        "entrada", "entrevista", "saída de emergência", "escada", "amplificador", "F5", "ruptura", "alteração",
-        "F9", "retorno", "posicionamento da caixa", "microfonia", "disparo", "pagamento", "balanço",
-        "fechamento", "fim"};
+    constexpr const char* phases[]{"cabine", "desembarque", "caçamba", "estoque", "acesso frontal",
+        "sondagem", "batida", "entrada", "entrevista", "evacuação", "saída de emergência", "escada",
+        "amplificador", "F5", "ruptura", "alteração", "F9", "retorno", "posicionamento da caixa",
+        "microfonia", "disparo", "pagamento", "relatório", "fechamento", "fim"};
     const auto* zone = game.room_.zone(view.eye);
     const auto& host = game.state.actors[Daren].feet;
     const auto& mara = game.state.actors[Mara].feet;
@@ -167,19 +170,135 @@ bool Pilot::aimWall(const Case& game, const Exploration& player, View& view, vec
     return false;
 }
 
+// Roteiro das ocorrências sem elenco: registrar os vestígios do manifesto, salvar, receber uma única vez e recarregar.
+Movement Pilot::inspect(Case& game, Exploration& player, View& view) {
+    const auto require = [&](bool ok, const char* message) { if (!ok) fail(message,game,player,view); };
+    const auto& traces = game.spec_.traces;
+    require(ticks_ <= 1800,"tempo esgotado aguardando a inspeção");
+    Movement move{};
+    switch (probe_) {
+    case 0:
+        if (ticks_ == 1) {
+            require(!traces.empty() && !game.finished() && !game.tracesCollected() && !game.seated(),
+                    "esperava uma ocorrência nova, a pé e com vestígios pendentes");
+            view.forward = glm::normalize(vec3(0,1,-1)); // De costas para a casa: nada sob a mira.
+            game.key(SDL_SCANCODE_O);
+            game.key(SDL_SCANCODE_E);
+        } else {
+            require(!game.tracesCollected() && !game.received_,"registrou vestígio fora da mira ou pagou antes da hora");
+            capture_ = "01-chegada";
+            probe_ = 1;
+            attempts_ = 0;
+        }
+        break;
+    case 1: {
+        // O tique seguinte ao O confere o registro; só então segue ao próximo vestígio.
+        const auto& trace = traces[waypoint_];
+        // As casas do bairro repetem a planta: o desvio da VIG-001 até a porta vale a partir do ponto de chegada.
+        if (attempts_ == 0 && detour_ < 3) {
+            const vec2 plot = xz(game.spec_.eye-Case::cabEye);
+            const vec2 route[]{xz(Case::cabStep)+plot, gardenCorner+plot, {traces.front().position.x,gardenCorner.y+plot.y}};
+            if (walk(player.position,route[detour_],view,move)) ++detour_;
+            break;
+        }
+        if (attempts_) {
+            require(game.tracesCollected() == waypoint_+1,"O não registrou o vestígio sob a mira");
+            std::printf("Vestígio %s: registrado.\n",trace.id.c_str());
+            attempts_ = 0;
+            if (++waypoint_ == traces.size()) {
+                require(game.finished() && game.outcome_ == Case::Outcome::Success && !game.received_,
+                        "o último vestígio não encerrou o contrato");
+                capture_ = "02-vestigios";
+                probe_ = 2;
+            }
+            break;
+        }
+        if (glm::distance(player.position,xz(trace.position)) > trace.reach*.75f) {
+            walk(player.position,xz(trace.position),view,move);
+            break;
+        }
+        look(view,trace.position);
+        require(game.uncollectedTrace(view) == int(waypoint_),"o vestígio não está à vista de perto");
+        game.key(SDL_SCANCODE_O);
+        attempts_ = 1;
+        break;
+    }
+    case 2:
+        revision_ = game.loadRevision;
+        savedPosition_ = player.position;
+        game.key(SDL_SCANCODE_F5);
+        // Com a porta na mira o E é dela; o recebimento só vale, e só é anunciado, fora dela.
+        require(game.focusedOnHouse(player) && game.prompt_.empty(),"o aviso prometeu o E que é da porta");
+        view.forward = glm::normalize(vec3(0,.2f,-1));
+        probe_ = 3;
+        break;
+    case 3:
+        require(game.feedback_ == "Sessão salva.","F5 não confirmou o salvamento");
+        require(!game.focusedOnHouse(player) && !game.prompt_.empty(),"o recebimento não foi anunciado");
+        game.key(SDL_SCANCODE_E);
+        probe_ = 4;
+        break;
+    case 4:
+        require(game.received_ == game.agreedPayment,"E não registrou a recompensa integral");
+        game.key(SDL_SCANCODE_E);
+        probe_ = 5;
+        break;
+    case 5:
+        require(game.received_ == game.agreedPayment,"o segundo E alterou o recebimento");
+        game.key(SDL_SCANCODE_F9);
+        probe_ = 6;
+        break;
+    case 6:
+        // O recibo é gravado no arquivo na hora: recarregar não pode devolver o direito de receber.
+        require(game.loadRevision == revision_+1 && game.finished() && player.position == savedPosition_ &&
+                game.tracesCollected() == traces.size() && game.received_ == game.agreedPayment,
+                "F9 não restaurou os vestígios, o desfecho e o recibo");
+        game.key(SDL_SCANCODE_N);
+        probe_ = 7;
+        break;
+    case 7:
+        require(game.notebook_.visible(),"N não abriu o caderno");
+        capture_ = "03-caderno";
+        probe_ = 8;
+        break;
+    case 8:
+        game.key(SDL_SCANCODE_N);
+        game.key(SDL_SCANCODE_F6);
+        probe_ = 9;
+        break;
+    case 9:
+        require(!game.notebook_.visible() && game.reportOpen_,"F6 não abriu o relatório");
+        capture_ = "04-relatorio";
+        probe_ = 10;
+        break;
+    default:
+        std::printf("Ocorrência encerrada: %zu vestígios, recebido R$ %d.\n",traces.size(),game.received_);
+        next(Stage::End);
+    }
+    return move;
+}
+
 Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& view) {
     capture_ = nullptr;
     if (done()) return {};
     ++frame_;
     ++ticks_;
+    if (!game.vennCast()) return inspect(game,player,view);
     const auto require = [&](bool ok, const char* message) { if (!ok) fail(message,game,player,view); };
     const auto carrying = [&] { return game.electronics_.carried(venn::DeviceKind::Amplifier) == speaker_; };
-    require(ticks_ <= 1800 && frame_ <= 7200,"tempo esgotado aguardando a etapa");
-    require(game.state.actors[Daren].alive && game.state.actors[Mara].alive && !game.playerFatal_,
+    require(ticks_ <= (stage_ == Stage::Interview || stage_ == Stage::Evacuate ? 3200 : 1800) &&
+            frame_ <= 9600,"tempo esgotado aguardando a etapa");
+    require(game.state.actors[Daren].alive && game.state.actors[Mara].alive,
             "o resgate íntegro ficou impossível");
-    require(!game.paused() || stage_ == Stage::Balance || stage_ == Stage::Close || stage_ == Stage::Stock ||
+    require(!game.paused() || stage_ == Stage::Stock ||
             (stage_ == Stage::Interview && probe_ == 4),
-            "o caderno interrompeu o roteiro");
+            "o painel de inventário interrompeu o roteiro");
+    // O caso consome a tecla só no advance seguinte: o Shift fica retido até a ação confirmar.
+    const auto shiftKey = [&](SDL_Scancode code) {
+        SDL_SetModState(SDL_GetModState() | SDL_KMOD_SHIFT);
+        game.key(code);
+    };
+    const auto shiftClear = [&] { SDL_SetModState(SDL_GetModState() & ~SDL_KMOD_SHIFT); };
 
     Movement move{};
     const auto go = [&](vec2 target, bool sprint = false) { return walk(player.position,target,view,move,sprint); };
@@ -422,8 +541,8 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
             require(!game.locked_[front] && door.open,"a recepção não liberou a porta");
             if (door.angle >= 1.53f) next(Enter,"04-porta-aberta");
         } else if (game.visit_ == Case::DoorVisit::Waiting && player.target == front) {
-            require(attempts_++ == 0,"I não registrou a batida na porta");
-            game.key(SDL_SCANCODE_I);
+            require(attempts_++ == 0,"E não registrou a batida na porta");
+            game.key(SDL_SCANCODE_E);
         }
         break;
     case Enter:
@@ -437,62 +556,113 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
     case Interview: {
         const auto& mara = game.state.actors[Mara];
         const auto aimMara = [&]() { look(view,mara.feet+up*.75f); };
-        if (ticks_ == 1 && game.trauma_[Mara].deadline <= 0.f) {
-            // Injeta um ferimento real no modelo só para provar o resgate por E; é desfeito ao final.
-            game.trauma_[Mara] = {game.state.elapsed+3600.f/game.clockScale,0.f,false,false};
-        }
-        if (probe_ < 7) {
+        const auto& care = game.consequences_.resident(Mara);
+        if (probe_ == 0) {
+            if (ticks_ == 1) {
+                // Prova do socorro com a API pública: o colapso sota Mara e a deixa crítica.
+                require(care.physical == Physical::Healthy && !care.buried,
+                        "Mara não começou íntegra para a prova de socorro");
+                game.consequences_.collapseArea({}, {Mara}, Cause::PlayerCollapse);
+                capture_ = "06a-mara-soterrada";
+            }
+            require(care.buried && care.physical == Physical::Critical,
+                    "o colapso não deixou Mara soterrada e crítica");
             aimMara();
-            if (probe_ == 0) {
-                if (game.casualtyAimed(view) == Mara) {
-                    game.key(SDL_SCANCODE_E);
-                    probe_ = 1;
-                } else if (game.nearbyResident(view,2.25f) == Mara) {
-                    go(xz(mara.feet),false);
-                } else if (path(interviewRoute)) {
-                    waypoint_ = 0;
-                }
-            } else if (probe_ == 1) {
-                if (game.aid_ == Mara && game.trauma_[Mara].treatment >= .15f) {
-                    game.release(SDL_SCANCODE_E);
-                    probe_ = 2;
-                }
-            } else if (probe_ == 2) {
-                require(game.aid_ == -1 && game.trauma_[Mara].treatment == 0.f &&
-                        game.feedback_ == "Socorro interrompido.",
-                        "soltar E não interrompeu o socorro");
-                std::printf("Prova socorro interrompido ao soltar E: concluída.\n");
-                require(game.casualtyAimed(view) == Mara,"Mara saiu da mira antes da retomada do socorro");
+            if (game.casualtyAimed(view) == Mara) {
+                game.key(SDL_SCANCODE_E);
+                probe_ = 1;
+            } else if (game.nearbyResident(view,2.25f) == Mara) {
+                go(xz(mara.feet),false);
+            } else if (path(interviewRoute)) {
+                waypoint_ = 0;
+            }
+            break;
+        }
+        if (probe_ == 1) {
+            aimMara();
+            require(game.consequences_.fieldVictim() == Mara &&
+                    game.consequences_.fieldAction() == P06FieldAction::Rescue,
+                    "segurar E não iniciou o resgate da moradora soterrada");
+            if (game.consequences_.fieldProgress() >= .5f) {
+                game.release(SDL_SCANCODE_E);
+                frozen_ = game.consequences_.fieldProgress();
+                probe_ = 2;
+                attempts_ = 0;
+            }
+            break;
+        }
+        if (probe_ == 2) {
+            aimMara();
+            require(game.consequences_.fieldProgress() == frozen_ && game.consequences_.caseBusy(),
+                    "soltar E não suspendeu o socorro no mesmo ponto");
+            if (++attempts_ >= 12) {
+                std::printf("Prova socorro suspenso ao soltar E: concluída.\n");
                 game.key(SDL_SCANCODE_E);
                 probe_ = 3;
-            } else if (probe_ == 3) {
-                if (game.aid_ == Mara && game.trauma_[Mara].treatment >= .15f) {
-                    game.key(SDL_SCANCODE_TAB);
-                    probe_ = 4;
-                }
-            } else if (probe_ == 4) {
-                require(game.paused() && game.inventoryOpen_ && game.aid_ == -1 &&
-                        game.trauma_[Mara].treatment == 0.f && game.feedback_ == "Socorro interrompido.",
-                        "abrir o painel com Tab não interrompeu o socorro");
-                std::printf("Prova socorro interrompido ao abrir painel (Tab): concluída.\n");
-                game.release(SDL_SCANCODE_E);
+            }
+            break;
+        }
+        if (probe_ == 3) {
+            aimMara();
+            require(game.consequences_.fieldProgress() >= frozen_,
+                    "o socorro não retomou do mesmo ponto após soltar E");
+            if (game.consequences_.fieldProgress() >= frozen_+.5f) {
+                frozen_ = game.consequences_.fieldProgress();
+                game.key(SDL_SCANCODE_TAB);
+                probe_ = 4;
+                attempts_ = 0;
+            }
+            break;
+        }
+        if (probe_ == 4) {
+            require(game.paused() && game.inventoryOpen_ && game.consequences_.fieldProgress() == frozen_,
+                    "abrir o painel com Tab não suspendeu o socorro no mesmo ponto");
+            if (++attempts_ >= 12) {
+                std::printf("Prova socorro suspenso pelo painel de inventário: concluída.\n");
                 game.key(SDL_SCANCODE_TAB);
                 probe_ = 5;
-            } else if (probe_ == 5) {
-                require(!game.paused() && game.aid_ == -1 && !game.holdingE_,"o painel não fechou ou o socorro continuou após Tab");
-                require(game.casualtyAimed(view) == Mara,"Mara saiu da mira antes do socorro final");
-                game.key(SDL_SCANCODE_E);
-                probe_ = 6;
-            } else {
-                if (game.trauma_[Mara].stabilized) {
-                    require(game.aid_ == -1 && game.trauma_[Mara].treatment == 0.f,
-                            "segurar E não concluiu o socorro de Mara");
-                    std::printf("Prova socorro segurando E concluído: concluída.\n");
-                    game.release(SDL_SCANCODE_E);
-                    game.trauma_[Mara] = {}; // desfaz o ferimento sintético da prova
-                    probe_ = 7;
-                    attempts_ = 0;
-                }
+            }
+            break;
+        }
+        if (probe_ == 5) {
+            require(!game.paused() && game.holdingE_ && game.consequences_.fieldProgress() > frozen_,
+                    "fechar o painel não retomou o socorro do mesmo ponto");
+            probe_ = 6;
+            break;
+        }
+        if (probe_ == 6) {
+            aimMara();
+            if (!care.buried) {
+                require(care.physical == Physical::Critical,
+                        "o resgate não deixou a moradora crítica para o tratamento");
+                std::printf("Prova resgate de soterrado segurando E: concluída.\n");
+                supply_ = game.clinic_.bandages();
+                probe_ = 7;
+            }
+            break;
+        }
+        if (probe_ == 7) {
+            aimMara();
+            require(game.consequences_.fieldAction() == P06FieldAction::Treat,
+                    "o tratamento em campo não começou após o resgate");
+            if (care.treatmentStage == 1) {
+                require(care.physical == Physical::Critical && game.clinic_.bandages() == supply_-1,
+                        "a compressão não consumiu uma bandagem do estoque");
+                supply_ = game.clinic_.antiseptic();
+                probe_ = 8;
+            }
+            break;
+        }
+        if (probe_ == 8) {
+            aimMara();
+            if (care.physical == Physical::Stabilized) {
+                require(care.treatmentStage == 2 && game.clinic_.antiseptic() == supply_-1 &&
+                        game.consequences_.fieldAction() == P06FieldAction::None,
+                        "a limpeza não estabilizou a moradora nem devolveu o comando de E");
+                std::printf("Prova socorro em duas etapas (bandagem e antisséptico): concluída.\n");
+                game.release(SDL_SCANCODE_E);
+                probe_ = 9;
+                attempts_ = 0;
             }
             break;
         }
@@ -500,18 +670,105 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         if (game.interviews_[Mara] > 0) {
             require(game.state.speaking == Mara && (game.evidence_ & (1u << int(Case::Evidence::Denial))),
                     "a primeira conversa não registrou a denúncia de Mara");
-            // Fecha o painel de entrevista (Esc) antes de reabrir a porta;
-            // aberto, ele trava allowsInteraction e zera o movimento.
             game.key(SDL_SCANCODE_ESCAPE);
             const unsigned visited = waypoint_;
-            next(Reopen,"06-conversa-mara");
+            next(Evacuate,"06-conversa-mara");
             waypoint_ = visited;
         } else if (game.nearbyResident(view,2.25f) == Mara) {
-            require(attempts_++ == 0,"I não iniciou a entrevista com Mara");
-            game.key(SDL_SCANCODE_I);
-        } else {
-            // Mara pode ter partido da entrada para a cozinha durante a aproximação.
-            if (path(interviewRoute)) waypoint_ = 0;
+            require(attempts_++ == 0,"E não iniciou a entrevista com Mara");
+            game.key(SDL_SCANCODE_E);
+            game.release(SDL_SCANCODE_E);
+        } else if (path(interviewRoute)) {
+            waypoint_ = 0;
+        }
+        break;
+    }
+    case Evacuate: {
+        const auto& mara = game.state.actors[Mara];
+        if (probe_ == 0) {
+            require(game.consequences_.physical(Mara) == Physical::Stabilized &&
+                    !game.consequences_.residentSheltered(Mara),
+                    "Mara não estava estabilizada e solta para o transporte");
+            look(view,mara.feet+up*.9f);
+            if (attempts_ == 0) {
+                if (game.nearbyResident(view,2.25f,false) != Mara) {
+                    go(xz(mara.feet),false);
+                    break;
+                }
+                shiftKey(SDL_SCANCODE_E);
+                attempts_ = 1;
+            } else {
+                require(game.consequences_.carried() == Mara && game.state.carried == Mara,
+                        "Shift+E não ergueu a moradora estabilizada");
+                shiftClear();
+                std::printf("Prova carga com Shift+E: concluída.\n");
+                probe_ = 1;
+                attempts_ = 0;
+                waypoint_ = unsigned(std::size(interviewRoute));
+            }
+            break;
+        }
+        if (probe_ == 1) {
+            // Volta ao vestíbulo e sai pela porta da frente com a moradora nos braços.
+            // A rota termina no limiar; mirar o entrance de novo criaria um
+            // vai-e-vem com o raio de chegada do walk, então siga direto ao umbral.
+            if (waypoint_) {
+                if (go(interviewRoute[waypoint_-1])) --waypoint_;
+                break;
+            }
+            look(view,midpoint(leaf));
+            if (door.angle < .03f && player.target == front && !attempts_) {
+                game.key(SDL_SCANCODE_E);
+                require(game.allowsInteraction(player),"o caso negou E na porta da frente");
+                ++attempts_;
+                player.interact();
+                game.release(SDL_SCANCODE_E);
+                break;
+            }
+            // Aproximação até a porta; attempts_ é o latch: depois do E que abre
+            // a folha, esta perna nunca mais disputa o quadro com o umbral.
+            if (!attempts_ && !go(entrance)) break;
+            // A folha abre girando; atravessar o vão em meia abertura deixa o
+            // jogador escorregar para o bolso oeste do umbral. Espera o giro completo.
+            if (door.angle < 1.53f) break;
+            if ((door.open || attempts_) && go(doorstep)) {
+                probe_ = 2;
+                attempts_ = 0;
+            }
+            break;
+        }
+        if (probe_ == 2) {
+            // Contorna o capô até alcançar a porta do passageiro e acomoda a moradora no banco.
+            const vec2 route[]{gardenCorner,truckNose,truckCorner};
+            if (attempts_ == 0) {
+                if (!path(route,true)) break;
+                look(view,Case::passengerWindow);
+                attempts_ = 1;
+            } else if (attempts_ == 1) {
+                look(view,Case::passengerWindow);
+                shiftKey(SDL_SCANCODE_G);
+                attempts_ = 2;
+            } else {
+                shiftClear();
+                require(game.consequences_.carried() < 0 && game.consequences_.residentSheltered(Mara) &&
+                        game.consequences_.physical(Mara) == Physical::Stabilized,
+                        "Shift+G não acomodou a moradora no banco da F-1000");
+                std::printf("Prova acomodar com Shift+G na F-1000: concluída.\n");
+                capture_ = "07a-mara-na-f1000";
+                probe_ = 3;
+                attempts_ = 0;
+            }
+            break;
+        }
+        // A porta segue aberta desde a evacuação; volta ao vestíbulo pela faixa da
+        // fachada, uma perna por quadro — dois alvos opostos no mesmo quadro travam o passo.
+        if (!attempts_) { waypoint_ = 0; attempts_ = 1; }
+        const vec2 route[]{truckCorner,truckNose,gardenCorner,vec2{facade.x,gardenCorner.y},doorstep,entrance};
+        if (path(route,true)) {
+            probe_ = 0;
+            attempts_ = 0;
+            waypoint_ = 0;
+            next(Reopen,"07-mara-acomodada");
         }
         break;
     }
@@ -530,6 +787,11 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
                 game.key(SDL_SCANCODE_R);
                 next(Climb);
             }
+        } else if (door.open && door.angle >= 1.53f) {
+            // A evacuação já deixou a porta aberta; nada a reabrir.
+            game.key(SDL_SCANCODE_0);
+            game.key(SDL_SCANCODE_R);
+            next(Climb);
         } else if (door.angle < .03f && player.target == front) {
             require(!player.focused() && player.trigger < 0 && player.evidence < 0,
                     "o alvo de E não é a folha da porta");
@@ -641,6 +903,10 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
                     game.loaded_ == savedLoaded_ && carrying() && game.electronics_.center(speaker_) == savedAmplifier_ &&
                     player.position == savedPosition_ && squared(view.forward-savedForward_) < 1e-6f,
                     "F9 não restaurou o checkpoint de posição, mira, arma e amplificador");
+            require(game.consequences_.residentSheltered(Mara) &&
+                    game.consequences_.physical(Mara) == Physical::Stabilized &&
+                    game.clinic_.bandages() == 5 && game.clinic_.antiseptic() == 3,
+                    "F9 não restaurou o socorro e o abrigo da moradora");
             next(Return,"11-f9-restaurado");
         }
         break;
@@ -691,15 +957,19 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         if (shotLoaded_ > 0) {
             require(game.loaded_ == shotLoaded_-1,"o disparo não consumiu um cartucho");
             require(game.parasiteHits_ == int(attempts_),"a carga não atingiu o VIG-001");
-            for (const auto& trauma : game.trauma_)
-                require(trauma.deadline <= 0.f,"um morador foi ferido no disparo");
+            for (int i = Mara; i < Parasite; ++i)
+                require(game.consequences_.physical(i) != Physical::Critical &&
+                        game.consequences_.physical(i) != Physical::Dead,
+                        "um morador ficou ferido no disparo");
             require(!game.state.damaged,"o disparo danificou a casa");
             shotLoaded_ = 0;
         }
         if (!bug.alive) {
-            require(game.state.rescued && game.outcome_ == Case::Outcome::Success &&
-                    game.payout_ == game.agreedPayment && !game.received_,
-                    "o abate não encerrou o contrato com Daren resgatado e pagamento integral pendente");
+            require(game.consequences_.link() == P06Link::Recovering && game.outcome_ == Case::Outcome::Success &&
+                    game.consequences_.result() == P06Result::Success &&
+                    game.consequences_.paidPercent() == 0 && !game.received_ &&
+                    game.consequences_.paymentRoute() == P06PaymentRoute::Mara,
+                    "o abate não encerrou o contrato com Daren a salvo e pagamento pendente com Mara");
             look(view,bug.feet+up*.22f);
             if (game.electronics_.ampOn(speaker_) && game.at(view,game.electronics_.center(speaker_),2.25f))
                 game.key(SDL_SCANCODE_Q);
@@ -731,41 +1001,78 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         break;
     }
     case Pay:
-        if (attempts_) {
-            require(game.received_ == game.payout_ && game.received_ == game.agreedPayment,
-                    "Mara não confirmou o recebimento integral pelo jogo");
-            resident(Mara);
-            next(Balance,"16-mara-pagou");
-        } else if (game.nearbyResident(view,1.8f) == Mara) {
-            require(!game.received_,"o valor foi recebido antes da conversa com Mara");
-            resident(Mara);
-            game.key(SDL_SCANCODE_I);
+        if (attempts_ == 0) {
+            // Caminho até a moradora abrigada no banco da F-1000.
+            const vec2 route[]{laundryArch, vec2{laundryArch.x,diningAisle.y}, diningAisle,
+                vec2{diningAisle.x,2.04f}, entrance, doorstep, vec2{facade.x,gardenCorner.y},
+                gardenCorner, truckNose, truckCorner};
+            if (path(route)) {
+                require(game.consequences_.residentSheltered(Mara) && !game.received_,
+                        "a moradora não estava abrigada para o pagamento");
+                look(view,Case::passengerWindow);
+                game.key(SDL_SCANCODE_E);
+                game.release(SDL_SCANCODE_E);
+                ++attempts_;
+            }
+        } else if (attempts_ == 1) {
+            // E retira a moradora da F-1000; G a põe no chão, no primeiro lado livre.
+            require(game.consequences_.carried() == Mara && !game.consequences_.residentSheltered(Mara),
+                    "E não retirou a moradora da F-1000");
+            game.key(SDL_SCANCODE_G);
             ++attempts_;
-        } else {
-            // A agenda de Mara liga o tanque/mesa da cozinha à entrada; os vãos
-            // ficam no mesmo corredor transversal, não através das paredes.
-            static constexpr vec2 route[]{laundryArch,{laundryArch.x,diningAisle.y},diningAisle,
-                kitchenArch,{.85f,10.25f},kitchenArch,diningAisle,{diningAisle.x,2.04f},{4.1f,1.1f},
-                {diningAisle.x,2.04f},diningAisle,{laundryArch.x,diningAisle.y}};
-            if (path(route)) waypoint_ = 0;
+        } else if (attempts_ == 2) {
+            require(game.consequences_.carried() < 0 && !game.consequences_.residentSheltered(Mara) &&
+                    game.consequences_.physical(Mara) == Physical::Stabilized &&
+                    std::abs(game.state.actors[Mara].feet.y) < .1f &&
+                    glm::length(xz(game.state.actors[Mara].feet)-player.position) > .6f,
+                    "G não apoiou a moradora estabilizada no chão, ao alcance e fora do jogador");
+            resident(Mara);
+            game.key(SDL_SCANCODE_E);
+            game.release(SDL_SCANCODE_E);
+            ++attempts_;
+        } else if (attempts_ == 3) {
+            require(game.interview_ && game.interviews_[Mara] > 1 &&
+                    game.consequences_.paidPercent() == 100 &&
+                    game.received_ == game.consequences_.paidAmount() && game.received_ == game.agreedPayment,
+                    "a conversa não registrou o pagamento integral com a casa intacta");
+            std::printf("Prova pagamento com Mara (R$ %d): concluída.\n",game.received_);
+            game.key(SDL_SCANCODE_ESCAPE);
+            ++attempts_;
+        } else if (attempts_ == 4) {
+            // Uma segunda conversa não pode duplicar o recebimento.
+            require(!game.interview_,"Esc não fechou a entrevista do pagamento");
+            resident(Mara);
+            game.key(SDL_SCANCODE_E);
+            game.release(SDL_SCANCODE_E);
+            ++attempts_;
+        } else if (attempts_ == 5) {
+            require(game.interview_ && game.consequences_.paidPercent() == 100 &&
+                    game.received_ == game.consequences_.paidAmount() && game.received_ == game.agreedPayment,
+                    "a segunda conversa duplicou ou alterou o pagamento");
+            std::printf("Prova pagamento sem duplicação na segunda conversa: concluída.\n");
+            game.key(SDL_SCANCODE_ESCAPE);
+            look(view,game.state.actors[Mara].feet);
+            next(Balance,"16-mara-pagou");
         }
         break;
     case Balance:
-        if (ticks_ == 1) {
-            game.key(SDL_SCANCODE_N);
-            game.key(SDL_SCANCODE_PAGEUP);
+        if (ticks_ == 1) game.key(SDL_SCANCODE_F6);
+        else if (ticks_ == 2) {
+            require(game.reportOpen_ && !game.consequences_.reportStatus().empty() &&
+                    !game.consequences_.uninhabitable(),
+                    "F6 não abriu o relatório final com a casa habitável");
+            capture_ = "17-relatorio";
         } else {
-            require(game.paused() && game.notebookPage_ == 4,"o caderno não mostrou o balanço final");
-            next(Close,"17-balanco");
+            game.key(SDL_SCANCODE_F6);
+            next(Close);
         }
         break;
     case Close:
-        if (ticks_ == 1) game.key(SDL_SCANCODE_N);
-        else {
-            require(!game.paused() && game.state.rescued && game.received_ == game.agreedPayment,
-                    "o resgate não terminou com o pagamento confirmado");
-            next(End);
-        }
+        require(!game.reportOpen_ && game.consequences_.link() == P06Link::Recovering && game.received_ == game.agreedPayment &&
+                game.outcome_ == Case::Outcome::Success,
+                "o resgate não terminou com o pagamento confirmado");
+        std::printf("Ocorrência encerrada: desfecho %d, recebido R$ %d.\n",int(game.outcome_),game.received_);
+        next(End);
         break;
     case End:
         break;

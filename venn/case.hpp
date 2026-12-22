@@ -1,10 +1,14 @@
 #pragma once
 
+#include "clinic.hpp"
+#include "consequences.hpp"
 #include "devices.hpp"
 #include "devices_camera.hpp"
 #include "inventory.hpp"
+#include "notebook.hpp"
 #include "occurrence.hpp"
 #include "occurrence_spec.hpp"
+#include "tutorial.hpp"
 #include <SDL3/SDL_scancode.h>
 #include <array>
 #include <cstdint>
@@ -33,12 +37,14 @@ public:
     struct WallImpact { glm::vec3 point, normal; bool mineral, collapse; };
     std::vector<WallImpact> wallImpacts;
     uint64_t loadRevision{};
+    // Mídia que o Incident possui; o caderno desenha fotos e toca cliques com ela.
+    void attachMedia(Renderer& renderer, Audio& audio);
     void key(SDL_Scancode scancode);
     void release(SDL_Scancode scancode);
     bool escape();
     void advance(Exploration&, View&, Audio&, Incident&, float dt);
     void draw();
-bool paused() const { return notebook_ || inventoryOpen_; }
+    bool paused() const { return inventoryOpen_; }
     bool finished() const { return outcome_ != Outcome::Open; }
     const char* speech() const { return state.speaking >= 0 ? subtitle_.c_str() : nullptr; }
     float speechRemaining() const { return talkRemaining_; }
@@ -50,11 +56,11 @@ bool paused() const { return notebook_ || inventoryOpen_; }
     bool monitorOpen() const;
     bool photoMode() const;
     bool openInterview(int resident);
-bool inventoryOpen() const { return inventoryOpen_; }
-Refusal withdrawItem(Tool tool); // caçamba -> mão; exige estar junto à caçamba
-Refusal storeItem(Tool tool);    // mão -> caçamba; exige estar junto à caçamba
-Refusal equipItem(Tool tool);    // equipa a unidade da mão ou o equipamento à parte
-void stowTool();                 // guarda a ferramenta equipada; a unidade fica na mão
+    bool inventoryOpen() const { return inventoryOpen_; }
+    Refusal withdrawItem(Tool tool); // caçamba -> mão; exige estar junto à caçamba
+    Refusal storeItem(Tool tool);    // mão -> caçamba; exige estar junto à caçamba
+    Refusal equipItem(Tool tool);    // equipa a unidade da mão ou o equipamento à parte
+    void stowTool();                 // guarda a ferramenta equipada; a unidade fica na mão
 
 private:
     friend struct Pilot;
@@ -82,16 +88,18 @@ private:
         float elapsed{};
         int actor = -1;
     };
-    struct Link { Evidence first{}, second{}; };
-    struct Trauma { float deadline{}, treatment{}; bool buried{}, stabilized{}; };
 
-    float startSeconds{};
     static constexpr float clockScale = 12.f;
-    float criticalSeconds{};
-    int agreedPayment{};
     static constexpr float cargoRange = 2.2f; // alcance da caçamba em metros: J, prompt e painel
     static constexpr std::size_t maximumSamples = 512;
     static constexpr std::array speakers{"Mara", "Daren", "Lia", "Nilo", "Parasita"};
+    // Pontos da casa vindos da montagem da Unity; usados pelo caso e pela integração.
+    static constexpr glm::vec3 cabEye{1.25f,1.48f,-5.19f}, cabStep{2.95f,0.f,-4.15f};
+    // Lado do passageiro da F-1000: chão junto à porta, janela mirada e topo do banco.
+    static constexpr glm::vec3 passengerStep{2.95f,0.f,-7.f}, passengerWindow{1.25f,1.2f,-5.96f},
+                               passengerSeat{1.02f,.80f,-5.96f};
+    static constexpr glm::vec3 sofa{.65f,1.10f,.89f}; // Ponto de alcance acima do assento para não bloquear a linha de visão.
+    static constexpr glm::vec3 money{1.4f, 1.0f, 1.7f}; // Reserva junto à mesa de cabeceira.
     static constexpr std::array deviceNames{"Câmera", "Sensor", "Armadilha"};
     // Carga da VIG-001 que o inventário começa com: caçamba, mão, armadilhas e martelo.
     static constexpr Loadout startingLoadout{{3, 2, 1, 1, 1, 1, 0}, {0, 0, 0, 0, 0, 0, 1}, 1, true};
@@ -113,22 +121,27 @@ private:
         "Daren sentiu algo tocar sua nuca ao retirar um revestimento úmido na obra da Rua do Curtume, 118.",
         "O VIG-001 está sem reação. Seu corpo continua no local onde morreu, separado do hospedeiro."};
     static constexpr const char* controls =
-        "N Caderno · Tab Inventário · F2 Ajuda · F5 Salvar · F9 Carregar\n"
-        "I Bater / conversar / receber · O Coletar vestígio · J Retirar kit na caçamba\n"
+        "N Caderno · Tab Inventário · I Clínica · F1 Guia · F6 Relatório · F7 Sair da propriedade · F5 Salvar · F9 Carregar\n"
+        "E Bater / conversar / receber · O Coletar vestígio · J Kit na caçamba\n"
         "0 Espingarda · P Instalar / recolher câmera ou sensor\n"
         "L Trancar / destrancar porta mirada · Y Vedar fresta / armar armadilha na parede · B Disjuntor · Q Microfonia\n"
-        "K Pedir evacuação · M Monitor de câmeras · Segure E para socorrer\n"
+        "K Pedir evacuação · M Monitor de câmeras · C Foto\n"
         "R Recarregar · Z Firmar mira · Enter Disparar\n"
         "X Vigília até o horário escolhido · V Velocidade · [ / ] Ajustar horário\n"
-        "E Entrar / sair da cabine · E Interagir · E apoia a caixa onde mirar · E retira escombro em repouso · T Painel do amplificador · H Equipar martelo · F Lanterna · segure G para arrastar\n"
-        "Caderno: PgUp/PgDn Páginas · Cima/Baixo Cartões · Esq./Dir. Registros · Enter Ligar · Backspace Desfazer · H Arquivar";
+        "Segure E para socorrer · Shift+E Carregar vítima · G Acomodar onde mira · Shift+G F-1000\n"
+        "E Entrar / sair da cabine · E Interagir · E apoia a caixa onde mirar · E retira escombro em repouso · T Painel do amplificador · H Equipar martelo · F Lanterna · segure G para arrastar";
 
     struct RayHit { float distance; glm::vec3 normal{}; int body = -1; };
     RayHit solidHit(const Exploration&, glm::vec3 origin, glm::vec3 direction, float limit) const;
     bool at(const View&, glm::vec3 point, float reach) const;
     bool nearCargo(const View&) const; // junto à caçamba: mesma distância do J
-    int nearbyResident(const View&, float reach) const;
+    int nearbyResident(const View&, float reach, bool aliveOnly = true) const;
     int casualtyAimed(const View&) const;
+    bool atPassengerDoor(const View&) const; // a pé, ao lado do banco do passageiro da F-1000
+    int shelteredResident() const;           // ocupante do banco do passageiro, ou -1
+    int uncollectedTrace(const View&) const; // vestígio do manifesto na mira, ou -1
+    bool atWatchPoint(const View&, float reach) const; // pontos de vigília do manifesto
+    bool focusedOnHouse(const Exploration&) const; // A mira está em algo da casa que responde ao E.
     void updatePrompt(const Exploration&, const View&);
     void drawInventory(); // painel do inventário; lê cargoReach_ e chama as funções do caso
     void updateCameraPlacement(const Exploration&, const View&);
@@ -139,7 +152,6 @@ private:
     void load(Exploration&, View&, Incident&);
     static std::string newOccurrenceId();
     bool recordPayment(int) const;
-    void collectPayment(bool transfer);
     void talk(const dialogue::Line&, Evidence = Evidence::Count);
     void settleRecorder(); // a unidade do inventário acompanha o gravador: em mãos, na caçamba ou apoiado no cenário
     void addEvidence(Evidence);
@@ -159,16 +171,30 @@ private:
     void sample(const View&);
     std::string_view amplifierNear(const View&, float reach) const; // a caixa na mira ou, sem mira, a que está ao alcance
     void advanceSound(const Exploration&, const View&, Audio&, float);
-    void advanceHealth(const View&, float);
     void advanceReception(Exploration&, const View&, float);
     void strike(const Exploration&, const View&, Audio&);
     void advanceStructure(Exploration&, const View&, Audio&, float);
-    void finishOutcome();
+    // Integração dos módulos de gameplay.
+    void wireModules();                // vínculos do ctor: consequências, clínica e rota do tutorial
+    void feedConsequences(const Exploration&, const View&); // pose, caminhonete, móveis, reserva e habitabilidade
+    void consumeHits(const Exploration&, const View&); // hits do behavior: Bane para a clínica
+    void settlePayment();              // espelha o pagamento do módulo no recibo do save
+    Notebook::Sources buildSources();   // textos, relógio, planta e fitas para o caderno
+    Tutorial::Context tutorialContext(const Exploration&) const;
+    void drawGuide();                   // F1: controles e modos de dificuldade
+    void drawReport();                  // F6: situação e pagamento
+    void advanceRoute();                // progresso da rota guiada da primeira noite
+    // Ocorrência sem moradores: o desfecho vem dos vestígios do manifesto.
+    std::size_t tracesCollected() const;
+    void collectTrace(const View&);
+    void collectContract();
 
     const Room& room_;
-    OccurrenceSpec spec_;
+    OccurrenceSpec spec_;      // manifesto da ocorrência: relógio, pagamento e pontos da casa
     std::vector<uint8_t> traceCollected_;
     std::string occurrenceId_;
+    const float startSeconds;  // relógio inicial do manifesto, em segundos desde 00:00
+    const int agreedPayment;   // valor combinado do manifesto, em reais
     glm::vec3 tailgate_{}, breaker_{}, bed_{}, pipe_{}, weakWall_{};
     glm::vec3 collapsePoint_{}, trapHold_{};
     int frontDoor_ = -1;
@@ -181,34 +207,40 @@ private:
     glm::vec3 loudest_{};             // a que mais alcança a criatura
     CameraSurveillance cameras_;
     std::vector<Sample> samples_;
-    std::vector<Link> links_;
     std::vector<Sample> album_;
-    std::array<Trauma, Parasite> trauma_{};
     std::array<uint8_t, Parasite> interviews_{};
     Inventory inventory_;  // ferramentas da caçamba e da mão; o save grava pelo id textual
+    Consequences consequences_; // ferimentos, socorro, transporte, desfecho e pagamento
+    Clinic clinic_;             // saúde do jogador e procedimentos de campo
+    Tutorial tutorial_;          // lições contextuais, dificuldade e rota guiada
+    Notebook notebook_;         // caderno de papel; aberto, o relógio continua correndo
+    Renderer* renderer_{};      // attachMedia preenche; o caderno desenha fotos com eles
+    Audio* audio_{};
     uint32_t evidence_{};
     Outcome outcome_{};
     DoorVisit visit_{};
     Request request_{};
-    int loaded_{}, reserve_{}, medical_ = 1, parasiteHits_{}, payout_{}, received_{}, speed_{}, aid_ = -1;
-    int watchTarget_ = 2 * 3600, sampleCursor_{}, selectedEvidence_ = -1;
-    int focusedEvidence_ = -1;
-    uint8_t notebookPage_{};
-    float talkRemaining_{}, doorWait_{}, vulnerable_{}, breath_ = 1.f;
-    float reloading_{}, recoveredAt_{}, collapseGrace_{}, burial_{}, alertTime_{}, soundBeat_{}, trapped_{};
+    int loaded_{}, reserve_{}, parasiteHits_{}, received_{}, speed_{};
+    int watchTarget_ = 2 * 3600, sampleCursor_{};
+    float talkRemaining_{}, doorWait_{}, vulnerable_{};
+    float reloading_{}, collapseGrace_{}, alertTime_{}, soundBeat_{}, trapped_{};
     float feedbackHold_ = 6.f;
-    bool notebook_{}, help_ = true, supplied_{}, watch_{}, braced_{};
-bool inventoryOpen_{}, cargoReach_{}; // painel Inventário (Tab); cargoReach_: junto à caçamba, atualizado a cada quadro
-    bool breakerOn_ = true, playerFatal_{}, weakWarned_{}, structureFailed_{};
+    bool supplied_{}, watch_{}, braced_{};
+    bool inventoryOpen_{}, cargoReach_{}; // painel Inventário (Tab); cargoReach_: junto à caçamba, atualizado a cada quadro
+    bool breakerOn_ = true, weakWarned_{}, structureFailed_{};
     bool inCab_ = true;
+    bool clinicOpen_{}, reportOpen_{}, guideOpen_{}; // painéis próprios: I, F6, F1
+    bool routePending_ = true; // rota guiada da primeira noite ainda não concluída
+    int routeStep_{};
     bool holdingE_{}; // E segurado; release() solta e interrompe o socorro.
     bool rubbleRequest_{}; // E sem outro uso pede a retirada de escombro; advance a executa.
-    bool paymentAutoAttempted_{}; // Uma nova tentativa após falha só parte de I ou de F9.
     bool interview_{}, stopVoice_{};
     uint8_t interviewResident_{}, interviewSection_{};
     int interviewFocus_{-1};
     std::string subtitle_, feedback_, interviewAnswer_;
-    const char* prompt_ = nullptr; // Texto estático recalculado pela simulação.
+    std::string prompt_;           // Texto de interação recalculado pela simulação (estático ou vindo das consequências).
+    std::array<Physical, Parasite> physicalWas_{}; // Estado físico no quadro anterior, para transições do tutorial.
+    bool clinicWasBuried_{};       // Bane soterrado no quadro anterior (lição de auto-resgate).
     std::array<SDL_Scancode, 32> inputs_{};
     std::size_t inputCount_{};
 };

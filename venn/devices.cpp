@@ -215,6 +215,7 @@ struct RecorderData {
     Devices::Tape tape;
     std::vector<Devices::Tape> archive;
     int selectedArchive = -1;
+    int inTransport = -1; // Fita de arquivo no transporte; -1 para gravação nova.
     float recordedFeedback = 0.f;
     bool recordedFeedbackActive = false;
     std::size_t playbackCursor = 0;
@@ -749,6 +750,7 @@ bool Devices::startRecording() {
     rec.playbackCursor = 0;
     rec.playing = false;
     rec.recording = true;
+    rec.inTransport = -1;
     state_->setMessage("Gravando na fita.", 2.0);
     queueUi("tape_record", .55f);
     return true;
@@ -820,6 +822,7 @@ bool Devices::archiveCurrentTape() {
     }
     rec.archive.push_back(rec.tape);
     rec.selectedArchive = int(rec.archive.size()) - 1;
+    rec.inTransport = int(rec.archive.size()) - 1;
     state_->setMessage("Cópia da fita arquivada.", 2.5);
     queueUi("tape_archive", .5f);
     return true;
@@ -835,12 +838,33 @@ bool Devices::loadArchiveTape(int index) {
     rec.tape = rec.archive[std::size_t(index)];
     rec.recording = false;
     rec.playing = false;
+    rec.inTransport = index;
     rec.tapeTime = 0.0;
     rec.playbackCursor = 0;
     rec.recordedFeedback = 0.f;
     rec.recordedFeedbackActive = false;
     state_->setMessage("Fita do arquivo carregada para escuta.", 2.5);
     return true;
+}
+
+std::vector<Devices::ArchivedTape> Devices::archivedTapes() {
+    std::vector<ArchivedTape> tapes;
+    Item* item = state_->selected(DeviceKind::Recorder);
+    if (!item) return tapes;
+    tapes.reserve(item->recorder.archive.size());
+    for (const auto& tape : item->recorder.archive)
+        tapes.push_back({tape.duration, tape.recordedAt});
+    return tapes;
+}
+
+int Devices::tapeInTransport(bool& playing, double& time) {
+    playing = false;
+    time = 0.0;
+    Item* item = state_->selected(DeviceKind::Recorder);
+    if (!item) return -2;
+    playing = item->recorder.playing;
+    time = item->recorder.tapeTime;
+    return item->recorder.inTransport;
 }
 
 bool Devices::recordEvent(CueKind kind, glm::vec3 position, float strength, const char* label) {
@@ -1030,12 +1054,12 @@ bool Devices::pointerOpen() const { return state_->panelOpen; }
 void Devices::closePanel() { state_->panelOpen = false; }
 
 const char* Devices::prompt() const {
-    if (state_->panelOpen) return "Painel de aparelhos aberto · Esc fecha · F3 alterna";
-    return "F3 Aparelhos · F4 TV · F6 Amplificador · F7 Gravador";
+    if (state_->panelOpen) return "Painel de aparelhos aberto · Esc fecha · F4 alterna seção";
+    return "F3 Aparelhos · F4 alterna TV · Amplificador · Gravador";
 }
 
 const char* Devices::controlsHelp() const {
-    return "F3 Aparelhos · F4 TV · F6 Amplificador · F7 Gravador\n"
+    return "F3 Aparelhos · F4 alterna TV · Amplificador · Gravador\n"
            "No gravador: 1 Gravar · 2 Reproduzir · 3 Repetir · 4 Parar · 5 Arquivar\n"
            "Fita: arquivo preserva cópia independente; Esq./Dir. seleciona o arquivo.";
 }
@@ -1047,18 +1071,10 @@ bool Devices::key(int scancode) {
         return true;
     }
     if (key == SDL_SCANCODE_F4) {
-        state_->panelOpen = true;
-        state_->tab = 0;
-        return true;
-    }
-    if (key == SDL_SCANCODE_F6) {
-        state_->panelOpen = true;
-        state_->tab = 1;
-        return true;
-    }
-    if (key == SDL_SCANCODE_F7) {
-        state_->panelOpen = true;
-        state_->tab = 2;
+        if (!state_->panelOpen) {
+            state_->panelOpen = true;
+            state_->tab = 0;
+        } else state_->tab = (state_->tab + 1) % 3;
         return true;
     }
     if (!state_->panelOpen) return false;
@@ -1117,11 +1133,11 @@ void Devices::draw() {
     if (ImGui::Button("Fechar [Esc]")) state_->panelOpen = false;
     ImGui::Separator();
 
-    if (ImGui::Button("TV [F4]")) state_->tab = 0;
+    if (ImGui::Button("TV")) state_->tab = 0;
     ImGui::SameLine();
-    if (ImGui::Button("Amplificador [F6]")) state_->tab = 1;
+    if (ImGui::Button("Amplificador")) state_->tab = 1;
     ImGui::SameLine();
-    if (ImGui::Button("Gravador [F7]")) state_->tab = 2;
+    if (ImGui::Button("Gravador")) state_->tab = 2;
     ImGui::SameLine();
     ImGui::TextColored(muted, "Rede: %s", state_->mains ? "ligada" : "desligada");
 

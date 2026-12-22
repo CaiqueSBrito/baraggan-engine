@@ -35,6 +35,7 @@ void receive(int fd, std::vector<T>& items, size_t limit) {
 
 Incident::Incident(int fd, Renderer& target, Audio& audio, const OccurrenceSpec& spec)
     : game(target.room(), spec), renderer(target), channel(fd) {
+    game.attachMedia(target, audio);
     if (spec.venn()) behavior.emplace(target.room(), game.state);
     audio.setRoom(target.room());
 }

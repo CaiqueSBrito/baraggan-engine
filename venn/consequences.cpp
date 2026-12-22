@@ -250,7 +250,7 @@ void Consequences::placeSupported(int i) {
         const float cy = std::cos(playerYaw_), sy = std::sin(playerYaw_);
         const glm::vec3 forward{sy, 0.f, cy};
         const glm::vec3 right{cy, 0.f, -sy};
-        placeResident(i, playerFeet_ + right * .04f + glm::vec3(0.f, 1.39f, 0.f) + forward * .02f, playerYaw_ + 90.f);
+        placeResident(i, playerFeet_ + right * .04f + glm::vec3(0.f, 1.39f, 0.f) + forward * .02f, playerYaw_ + 1.5707963f);
         return;
     }
     if (r.supportId == kP06TruckSupport && truck_.enabled) {
@@ -265,7 +265,7 @@ void Consequences::placeSupported(int i) {
     }
     const FurnitureSpot* spot = findFurniture(r.supportId);
     if (spot && spot->usable && allowedFurniture(r.supportId)) {
-        placeResident(i, spot->seat, spot->yaw + (r.supportId == "Sofa" ? 90.f : 0.f));
+        placeResident(i, spot->seat, spot->yaw + (r.supportId == "Sofa" ? 1.5707963f : 0.f));
     } else {
         r.supportId.clear();
         placeResident(i, groundAt(actor(i).feet, actor(i).feet), actor(i).yaw);
@@ -610,9 +610,16 @@ bool Consequences::setDownCarried(bool force, const std::string& targetId) {
     } else {
         r.supportId.clear();
         const glm::vec3 forward{std::sin(playerYaw_), 0.f, std::cos(playerYaw_)};
-        glm::vec3 front = playerFeet_ + forward * .72f;
-        if (!sightClear(playerFeet_ + glm::vec3(0.f, .35f, 0.f), front + glm::vec3(0.f, .35f, 0.f))) front = playerFeet_;
-        placeResident(victim, groundAt(front, playerFeet_), playerYaw_);
+        const glm::vec3 right{forward.z, 0.f, -forward.x}, knee{0.f, .35f, 0.f};
+        // À frente; com obstáculo, ao lado ou atrás. Sem espaço nenhum, aos pés do jogador.
+        glm::vec3 spot = playerFeet_;
+        for (const glm::vec3& side : {forward, right, -right, -forward}) {
+            const glm::vec3 candidate = playerFeet_ + side * .72f;
+            if (!sightClear(playerFeet_ + knee, candidate + knee)) continue;
+            spot = candidate;
+            break;
+        }
+        placeResident(victim, groundAt(spot, playerFeet_), playerYaw_);
     }
     placeSupported(victim);
     return true;
@@ -622,22 +629,8 @@ bool Consequences::setDown(const std::string& targetId) {
     if (done && game_) mirror(*game_);
     return done;
 }
-bool Consequences::setDown(const glm::vec3& at) {
-    if (carried_ < 0) return false;
-    const int victim = carried_;
-    carried_ = -1;
-    ResidentState& r = residents_[victim];
-    r.supportId.clear();
-    placeResident(victim, groundAt(at, at), playerYaw_);
-    placeSupported(victim);
-    if (game_) mirror(*game_);
-    return true;
-}
-bool Consequences::shelter() {
-    if (carried_ < 0) return false;
-    if (!passengerAvailable()) return false;
-    if (residents_[carried_].physical == Physical::Dead) return false;
-    const bool done = setDownCarried(false, "");
+bool Consequences::setDownOnGround() {
+    const bool done = setDownCarried(true, "");
     if (done && game_) mirror(*game_);
     return done;
 }
@@ -708,7 +701,8 @@ std::string Consequences::casePrompt(int victim, bool hasBandage, bool hasAntise
     if (carried_ >= 0) {
         const bool canShelter = passengerAvailable() && validResident(carried_) &&
             residents_[carried_].physical != Physical::Dead;
-        return std::string(canShelter ? "Shift+G · Acomodar na F-1000" : "Shift+G · Acomodar vítima") + " · Tempo ×1";
+        return std::string(canShelter ? "Shift+G · Acomodar na F-1000" : "Shift+G · Acomodar em cama ou sofá") +
+            " · G · Pôr no chão · Tempo ×1";
     }
     if (validResident(victim) && victim != carried_) {
         const ResidentState& r = residents_[victim];

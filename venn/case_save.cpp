@@ -25,7 +25,7 @@ namespace venn {
 namespace {
 using Json = nlohmann::json;
 namespace fs = std::filesystem;
-constexpr int version = 3;
+constexpr int version = 4;
 constexpr std::uintmax_t maxFileSize = 8 * 1024 * 1024;
 // O nome do arquivo é montado por savePath(occurrence): "case-" + código + ".json".
 constexpr std::size_t occurrenceIdSize = 32;
@@ -304,16 +304,6 @@ struct CaseSnapshot {
             a.field("tempo", v.elapsed);
             a.field("alvo", v.actor);
         };
-        constexpr auto link = [](auto& a, auto& v) {
-            a.field("primeiro", v.first);
-            a.field("segundo", v.second);
-        };
-        constexpr auto trauma = [](auto& a, auto& v) {
-            a.field("prazo", v.deadline);
-            a.field("tratamento", v.treatment);
-            a.field("soterrado", v.buried);
-            a.field("estabilizado", v.stabilized);
-        };
         auto field = [&](const char* name, auto ptr, auto... codec) { ar.member(name, c, ptr, codec...); };
         field("estado", &Case::state, game);
         // Cada impacto consome um dos doze cartuchos, inclusive o colapso retardado.
@@ -325,42 +315,31 @@ struct CaseSnapshot {
         field("dispositivos", &Case::devices_, arrayOf(5, device));
         field("gravacoes", &Case::samples_, arrayOf(Case::maximumSamples, sample));
         field("album", &Case::album_, arrayOf(Case::maximumSamples, sample));
-        constexpr auto evidenceCount = std::size_t(Case::Evidence::Count);
-        field("ligacoes", &Case::links_, arrayOf(evidenceCount * (evidenceCount - 1) / 2, link));
-        field("ferimentos", &Case::trauma_, arrayOf(Parasite, trauma));
         field("entrevistas", &Case::interviews_, arrayOf(Parasite));
         field("pistas", &Case::evidence_);
         field("desfecho", &Case::outcome_);
         field("recepcao", &Case::visit_);
         field("municao_carregada", &Case::loaded_);
         field("municao_reserva", &Case::reserve_);
-        field("socorros", &Case::medical_);
         field("acertos", &Case::parasiteHits_);
-        field("valor_a_pagar", &Case::payout_);
         field("velocidade_vigilia", &Case::speed_);
-        field("sendo_socorrido", &Case::aid_);
         field("vigiar_ate", &Case::watchTarget_);
         field("revisao", &Case::sampleCursor_);
-        field("pista_ancora", &Case::selectedEvidence_);
-        field("pista_focada", &Case::focusedEvidence_);
         field("fala_restante", &Case::talkRemaining_);
         field("espera_porta", &Case::doorWait_);
         field("vulnerabilidade", &Case::vulnerable_);
-        field("folego", &Case::breath_);
         field("recarga", &Case::reloading_);
-        field("recuperacao", &Case::recoveredAt_);
         field("aviso_colapso", &Case::collapseGrace_);
-        field("soterramento", &Case::burial_);
         field("tempo_contido", &Case::trapped_);
         field("alerta", &Case::alertTime_);
         field("pulso_sonoro", &Case::soundBeat_);
         field("na_cabine", &Case::inCab_);
-        field("orientacao", &Case::help_);
+        field("rota_pendente", &Case::routePending_);
+        field("passo_rota", &Case::routeStep_);
         field("equipado", &Case::supplied_);
         field("vigiando", &Case::watch_);
         field("mira_firme", &Case::braced_);
         field("disjuntor", &Case::breakerOn_);
-        field("morte_causada_por_bane", &Case::playerFatal_);
         field("aviso_estrutura", &Case::weakWarned_);
         field("estrutura_comprometida", &Case::structureFailed_);
         field("legenda", &Case::subtitle_);
@@ -382,32 +361,14 @@ struct CaseSnapshot {
         for (const auto value : c.traceCollected_) expect(value <= 1);
         expect(c.outcome_ <= Case::Outcome::Failure && c.visit_ <= Case::DoorVisit::Received);
         expect(between(c.loaded_, 0, 4) && between(c.reserve_, 0, 12) &&
-               c.loaded_ + c.reserve_ + c.impacts.size() <= 12 &&
-               between(c.medical_, 0, 3) && c.parasiteHits_ >= 0);
-        expect(between(c.speed_, 0, 3) && between(c.watchTarget_, 0, 86399) && between(c.aid_, -1, int(Parasite) - 1));
-        if (c.aid_ >= 0) expect(c.trauma_[c.aid_].buried || c.medical_ > 0);
-        for (const auto& injury : c.trauma_)
-            expect(injury.deadline >= 0.f && between(injury.treatment, 0.f, 30.f));
-        expect(between(c.breath_, 0.f, 1.f));
+               c.loaded_ + c.reserve_ + c.impacts.size() <= 12 && c.parasiteHits_ >= 0);
+        expect(between(c.speed_, 0, 3) && between(c.watchTarget_, 0, 86399));
         const auto validPayment = [&c](int amount) {
-            return amount == 0 || amount == c.agreedPayment ||
-                   amount == c.agreedPayment * (100 - c.spec_.damageDiscount) / 100;
+            return amount == 0 || amount == c.agreedPayment || amount == c.agreedPayment * (100 - c.spec_.damageDiscount) / 100;
         };
-        expect(validPayment(c.received_) && validPayment(c.payout_));
-        if (c.payout_ != 0)
-            expect((c.outcome_ == Case::Outcome::Success || c.outcome_ == Case::Outcome::Partial) && !c.playerFatal_);
+        expect(validPayment(c.received_));
         constexpr int count = int(Case::Evidence::Count);
         expect(c.evidence_ < (1u << count));
-        const auto known = [&](int index) { return between(index, 0, count - 1) && (c.evidence_ & (1u << index)) != 0; };
-        const auto optional = [&](int index) { return index == -1 || known(index); };
-        expect(optional(c.selectedEvidence_) && optional(c.focusedEvidence_));
-        std::array<std::uint32_t, count> linked{};
-        for (const auto pair : c.links_) {
-            const auto first = int(pair.first), second = int(pair.second);
-            expect(first != second && known(first) && known(second) && !(linked[first] & (1u << second)));
-            linked[first] |= 1u << second;
-            linked[second] |= 1u << first;
-        }
         for (const auto& v : c.devices_)
             expect(v.kind <= Case::DeviceKind::Trap && worldPoint(v.position) && unit(v.forward) && v.nextSample >= 0.f);
         const auto checkSample = [&](const Case::Sample& v) {
@@ -477,7 +438,8 @@ bool Case::recordPayment(int amount) const {
         const auto& savedId = document.at("ocorrencia_id").get_ref<const std::string&>();
         expect(validOccurrenceId(savedId));
         if (savedId != occurrenceId_) return true;
-        expect((document.at("versao") == version || document.at("versao") == 2) &&
+        expect((document.at("versao") == version || document.at("versao") == 3 ||
+                document.at("versao") == 2) &&
                document.at("ocorrencia") == spec_.upperId());
         auto& receipt = document.at("valor_recebido");
         expect(receipt.is_number_integer() && receipt == 0);
@@ -497,6 +459,11 @@ void Case::save(const Exploration& player, const View& view, const Rubble* rubbl
         Archive<false> occurrence{document["caso"]};
         CaseSnapshot::fields(std::as_const(*this), occurrence);
         document["caso"]["inventario"] = inventory_.toJson();
+        // Módulos da ocorrência: consequências, clínica, tutorial e caderno de papel.
+        consequences_.save(document);
+        clinic_.save(document["clinica"]);
+        tutorial_.save(document["tutorial"]);
+        notebook_.save(document["caderno"], savePath(spec_.id).parent_path().string());
         Archive<false> exploration{document["exploracao"]};
         explorationSnapshot(exploration, player);
         Archive<false> camera{document["camera"]};
@@ -540,13 +507,19 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         Archive<true> root{document};
         root.field("versao", format);
         expect(document.at("ocorrencia") == spec_.upperId());
-        if (format != version && format != 2) {
+        if (format != version && format != 3 && format != 2) {
             feedback_ = "A versão desta sessão salva não é compatível.";
             feedbackHold_ = 5.f;
             return;
         }
         auto id = document.at("ocorrencia_id").get<std::string>();
         expect(validOccurrenceId(id));
+        // Sessão anterior à rota guiada: a rota volta ao início.
+        if (format < 4) {
+            auto& caso = document.at("caso");
+            caso["rota_pendente"] = spec_.venn();
+            caso["passo_rota"] = 0;
+        }
 
         Case next(room_, spec_);
         root.field("valor_recebido", next.received_);
@@ -649,7 +622,7 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
 
         // A v2 gravava apenas os impactos. A v3 distingue queda, repouso e remoção.
         std::optional<Rubble::Snapshot> saved;
-        if (format == version) {
+        if (format >= 3) {
             expect(document.contains("escombros") == !next.impacts.empty());
             if (!next.impacts.empty()) {
                 root.field("escombros", saved.emplace(), debris);
@@ -671,6 +644,19 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         electronics_.setMains(breakerOn_);
         electronics_.closePanel();
         cameras_.adopt(std::move(next.cameras_));
+        // Módulos da ocorrência: consequências, clínica, tutorial e caderno de papel.
+        // O caderno grava fotos como PNG ao lado do arquivo de sessão.
+        consequences_.load(document);
+        if (spec_.venn()) consequences_.setPayee(Mara);
+        if (format >= 4) {
+            clinic_.load(document.at("clinica"));
+            tutorial_.load(document.at("tutorial"));
+            notebook_.load(document.at("caderno"), savePath(spec_.id).parent_path().string());
+        } else {
+            clinic_.load(Json::object());
+            notebook_.reset();
+        }
+        state.difficulty = tutorial_.difficulty;
         Commit explorationCommit{restored};
         explorationSnapshot(explorationCommit, player);
         player.machine = std::move(restored.machine);
@@ -678,7 +664,7 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         view = camera;
         request_ = Request::None;
         inputCount_ = 0;
-        prompt_ = nullptr;
+        prompt_.clear();
         feedback_.swap(notice);
         feedbackHold_ = 5.f;
         ++loadRevision;
