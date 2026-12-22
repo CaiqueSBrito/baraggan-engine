@@ -857,6 +857,93 @@ void Editor::inspector(View& view) {
         }
         ImGui::Spacing();
     }
+    constexpr struct { const char* key; const char* label; } categoryOptions[] = {
+        {"", "Nenhuma"},
+        {"npc", "NPC"},
+        {"tv", "TV"},
+        {"amplificador", "Amplificador"},
+        {"gravador", "Gravador"},
+    };
+    std::string currentCategory;
+    if (o.isNpc) {
+        currentCategory = "npc";
+    } else if (auto devs = draft.find("devices"); devs != draft.end() && devs->is_object()) {
+        if (auto it = devs->find(o.id); it != devs->end() && it->is_string())
+            currentCategory = it->get<std::string>();
+    }
+    const char* currentLabel = "Nenhuma";
+    for (const auto& opt : categoryOptions) {
+        if (currentCategory == opt.key) { currentLabel = opt.label; break; }
+    }
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Categoria");
+    ImGui::SameLine(96);
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::BeginCombo("##categoria",currentLabel)) {
+        for (const auto& opt : categoryOptions) {
+            const bool chosen = currentCategory == opt.key;
+            if (ImGui::Selectable(opt.label,chosen) && !chosen) {
+                const std::string target = opt.key;
+                if (currentCategory == "npc" && DialoguePanel::hasDialogues(draft,o.id)) {
+                    pendingCatId = o.id;
+                    pendingCatTarget = target;
+                    openCategoryConfirm = true;
+                } else if (!o.isNpc && !o.isEmpty && target == "npc") {
+                    error = true;
+                    message = "Objetos com malha de cenário não podem receber a categoria NPC. Use 'Criar objeto'.";
+                } else {
+                    arrange({{"op","category"},{"id",o.id},{"category",target}},{});
+                    ImGui::EndCombo();
+                    ImGui::End();
+                    return;
+                }
+            }
+        }
+        ImGui::EndCombo();
+    }
+    if (o.isNpc) {
+        ImGui::Spacing();
+        const char* modelLabel = "Nenhum";
+        if (actors && !o.npcModel.empty()) {
+            if (const auto* info = actors->findCharacter(o.npcModel)) modelLabel = info->name.c_str();
+            else modelLabel = o.npcModel.c_str();
+        }
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Modelo 3D");
+        ImGui::SameLine(96);
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::BeginCombo("##modelo_3d",modelLabel)) {
+            const bool noneSelected = o.npcModel.empty();
+            if (ImGui::Selectable("Nenhum",noneSelected) && !noneSelected) {
+                o.npcModel.clear();
+                draft.at("npcs").at(o.id)["model"] = "";
+                recordStudio();
+            }
+            if (actors) {
+                for (const auto& info : actors->characters()) {
+                    const bool chosen = o.npcModel == info.id;
+                    if (ImGui::Selectable(info.name.c_str(),chosen) && !chosen) {
+                        o.npcModel = info.id;
+                        o.npcHeight = info.height;
+                        o.npcRadius = info.radius;
+                        auto& npc = draft.at("npcs").at(o.id);
+                        npc["model"] = info.id;
+                        npc["height"] = info.height;
+                        npc["radius"] = info.radius;
+                        recordStudio();
+                    }
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::Spacing();
+        if (dialoguePanel.draw(draft,o.id)) recordStudio();
+    } else if (o.isEmpty) {
+        ImGui::TextWrapped("A categoria define o que o objeto é. NPC abre o modelo 3D e as falas.");
+    }
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
     ImGui::PushID(selected);
     for (const auto& f : fields) {
         if ((o.isNpc || o.isEmpty) && f.unit != "deg" && f.count != 3) continue;
@@ -920,92 +1007,8 @@ void Editor::inspector(View& view) {
     }
     ImGui::Spacing();
     ImGui::Separator();
-    constexpr struct { const char* key; const char* label; } categoryOptions[] = {
-        {"", "Nenhuma"},
-        {"npc", "NPC"},
-        {"tv", "TV"},
-        {"amplificador", "Amplificador"},
-        {"gravador", "Gravador"},
-    };
-    std::string currentCategory;
-    if (o.isNpc) {
-        currentCategory = "npc";
-    } else if (auto devs = draft.find("devices"); devs != draft.end() && devs->is_object()) {
-        if (auto it = devs->find(o.id); it != devs->end() && it->is_string())
-            currentCategory = it->get<std::string>();
     }
-    const char* currentLabel = "Nenhuma";
-    for (const auto& opt : categoryOptions) {
-        if (currentCategory == opt.key) { currentLabel = opt.label; break; }
-    }
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("Categoria");
-    ImGui::SameLine(96);
-    ImGui::SetNextItemWidth(-1);
-    if (ImGui::BeginCombo("##categoria",currentLabel)) {
-        for (const auto& opt : categoryOptions) {
-            const bool chosen = currentCategory == opt.key;
-            if (ImGui::Selectable(opt.label,chosen) && !chosen) {
-                const std::string target = opt.key;
-                if (currentCategory == "npc" && DialoguePanel::hasDialogues(draft,o.id)) {
-                    pendingCatId = o.id;
-                    pendingCatTarget = target;
-                    openCategoryConfirm = true;
-                } else if (!o.isNpc && !o.isEmpty && target == "npc") {
-                    error = true;
-                    message = "Objetos com malha de cenário não podem receber a categoria NPC. Use 'Criar objeto'.";
-                } else {
-                    arrange({{"op","category"},{"id",o.id},{"category",target}},{});
-                    ImGui::EndCombo();
-                    ImGui::End();
-                    return;
-                }
-            }
-        }
-        ImGui::EndCombo();
-    }
-    }
-    if (o.isNpc) {
-        ImGui::Spacing();
-        const char* modelLabel = "Nenhum";
-        if (actors && !o.npcModel.empty()) {
-            if (const auto* info = actors->findCharacter(o.npcModel)) modelLabel = info->name.c_str();
-            else modelLabel = o.npcModel.c_str();
-        }
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("Modelo 3D");
-        ImGui::SameLine(96);
-        ImGui::SetNextItemWidth(-1);
-        if (ImGui::BeginCombo("##modelo_3d",modelLabel)) {
-            const bool noneSelected = o.npcModel.empty();
-            if (ImGui::Selectable("Nenhum",noneSelected) && !noneSelected) {
-                o.npcModel.clear();
-                draft.at("npcs").at(o.id)["model"] = "";
-                recordStudio();
-            }
-            if (actors) {
-                for (const auto& info : actors->characters()) {
-                    const bool chosen = o.npcModel == info.id;
-                    if (ImGui::Selectable(info.name.c_str(),chosen) && !chosen) {
-                        o.npcModel = info.id;
-                        o.npcHeight = info.height;
-                        o.npcRadius = info.radius;
-                        auto& npc = draft.at("npcs").at(o.id);
-                        npc["model"] = info.id;
-                        npc["height"] = info.height;
-                        npc["radius"] = info.radius;
-                        recordStudio();
-                    }
-                }
-            }
-            ImGui::EndCombo();
-        }
-        ImGui::Spacing();
-        if (dialoguePanel.draw(draft,o.id)) recordStudio();
-        ImGui::End();
-        return;
-    }
-    if (o.isEmpty) {
+    if (o.isNpc || o.isEmpty) {
         ImGui::End();
         return;
     }
