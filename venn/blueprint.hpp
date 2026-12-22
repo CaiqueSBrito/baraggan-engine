@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -28,16 +30,14 @@ inline void connect(std::uint8_t&) {}
 inline constexpr std::string_view received = "objeto.ligado";
 
 struct NodeType {
-    std::string_view name, target;
+    std::string_view name, target, kind;
     Action action;
 };
 
 inline constexpr NodeType types[] = {
-#define VENN_BLUEPRINT_EVENT(name, target) {name, target, nullptr},
-#define VENN_BLUEPRINT_ACTION(name, target, action) {name, target, action},
+#define VENN_BLUEPRINT_NODE(name, title, group, kind, target, action, pins) {name, target, #kind, action},
 #include "blueprint.inc"
-#undef VENN_BLUEPRINT_ACTION
-#undef VENN_BLUEPRINT_EVENT
+#undef VENN_BLUEPRINT_NODE
 };
 
 struct RouteStep {
@@ -66,15 +66,17 @@ inline Route route(const nlohmann::json& graph) {
             throw std::invalid_argument("Tipo de nó desconhecido: " + name);
         const std::string* parameter = nullptr;
         const bool connection = type->name == received;
-        if (type->action) {
+        if (type->kind == "action") {
             parameter = &node.at("parameter").get_ref<const std::string&>();
             if (parameters.at(*parameter).get_ref<const std::string&>() != type->target)
                 throw std::invalid_argument("Tipo incompatível no parâmetro: " + *parameter);
-        } else {
+        } else if (type->kind == "event" && !type->target.empty()) {
             if (!eventTarget.empty() && eventTarget != type->target)
                 throw std::invalid_argument("Grafo vinculado tem eventos de entidades diferentes");
             eventTarget = type->target;
             (connection ? result.connectable : result.playable) = true;
+        } else {
+            throw std::invalid_argument("Nó sem execução nesta versão: " + name);
         }
         const auto& id = node.at("id").get_ref<const std::string&>();
         if (!indexed.try_emplace(id, Node{{parameter, type->action}, connection}).second)
@@ -179,5 +181,52 @@ private:
     };
     std::vector<Step> steps;
     std::vector<std::size_t> ends;
+};
+
+// Tipos de valor e de pino do catálogo; o runtime de formato 2 resolve `variavel` pelo tipo declarado.
+enum class PinType : std::uint8_t { Exec, Number, Bool, Text, Variable, Light, Asset };
+
+enum class LightAction : std::uint8_t { Off, On, Toggle };
+
+// Ações do jogo chamadas pela máquina; o chamador decide como aplicar luz e ligação.
+struct Host {
+    virtual void light(std::uint32_t light, LightAction action) = 0;
+    virtual void connect(std::uint32_t target) = 0;
+    virtual ~Host() = default;
+};
+
+// Máquina de blueprints no formato 2: uma instância por vínculo, estado salvo por objeto.
+class Machine {
+public:
+    static constexpr std::uint32_t kMaxSteps = 4096;
+    static constexpr std::uint32_t kNoInstance = ~std::uint32_t{0};
+
+    Machine();
+    Machine(const nlohmann::json& data, std::span<const std::string> lights);
+    ~Machine();
+    Machine(Machine&&) noexcept;
+    Machine& operator=(Machine&&) noexcept;
+    Machine(const Machine&) = delete;
+    Machine& operator=(const Machine&) = delete;
+
+    bool empty() const;
+    std::size_t size() const;
+    std::uint32_t find(std::string_view object) const;
+    std::string_view object(std::uint32_t instance) const;
+    bool playable(std::uint32_t instance) const;
+    bool playable(std::string_view object) const;
+    std::uint32_t controlled() const;
+
+    // Avança um quadro (tempo do jogo) e devolve o primeiro erro; a instância que falhou para.
+    std::optional<std::string> advance(double gameSeconds, Host& host);
+    std::optional<std::string> trigger(std::uint32_t instance, Host& host);
+    std::optional<std::string> trigger(std::string_view object, Host& host);
+
+    void save(nlohmann::json& out) const;
+    void restore(const nlohmann::json& in);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 } // namespace venn

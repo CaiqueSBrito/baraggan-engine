@@ -1,0 +1,1622 @@
+#include "blueprint.hpp"
+
+#include <cmath>
+#include <cstdio>
+#include <deque>
+#include <functional>
+#include <map>
+#include <set>
+#include <tuple>
+
+namespace venn {
+namespace blueprint_detail {
+
+[[noreturn]] void fail(std::string message) {
+    throw std::invalid_argument(std::move(message));
+}
+
+std::string display(const nlohmann::json& value) {
+    if (value.is_string()) return value.get<std::string>();
+    if (value.is_null()) return "None";
+    if (value.is_boolean()) return value.get<bool>() ? "True" : "False";
+    return value.dump();
+}
+
+std::string repr(const nlohmann::json& value) {
+    if (value.is_string()) return "'" + value.get<std::string>() + "'";
+    return display(value);
+}
+
+void checkObject(const nlohmann::json& value, const std::string& where) {
+    if (!value.is_object()) fail(where + ": esperado um objeto");
+}
+
+void checkFields(const nlohmann::json& value, const std::string& where,
+                 std::initializer_list<std::string_view> required,
+                 std::initializer_list<std::string_view> optional = {}) {
+    if (!value.is_object()) fail(where + ": esperado um objeto");
+    auto listed = [&](std::string_view key) {
+        for (auto item : required)
+            if (item == key) return true;
+        for (auto item : optional)
+            if (item == key) return true;
+        return false;
+    };
+    for (const auto& [key, item] : value.items()) {
+        (void)item;
+        if (!listed(key)) {
+            std::string message = where + ": campos esperados: ";
+            bool first = true;
+            for (auto item : required) {
+                if (!first) message += ", ";
+                message += item;
+                first = false;
+            }
+            if (optional.size()) {
+                message += " (opcionais: ";
+                first = true;
+                for (auto item : optional) {
+                    if (!first) message += ", ";
+                    message += item;
+                    first = false;
+                }
+                message += ')';
+            }
+            fail(message);
+        }
+    }
+    for (auto key : required) {
+        if (!value.contains(key)) {
+            std::string message = where + ": campos esperados: ";
+            bool first = true;
+            for (auto item : required) {
+                if (!first) message += ", ";
+                message += item;
+                first = false;
+            }
+            if (optional.size()) {
+                message += " (opcionais: ";
+                first = true;
+                for (auto item : optional) {
+                    if (!first) message += ", ";
+                    message += item;
+                    first = false;
+                }
+                message += ')';
+            }
+            fail(message);
+        }
+    }
+}
+
+const std::string& requireId(const nlohmann::json& value, const std::string& where) {
+    if (!value.is_string() || value.get_ref<const std::string&>().empty())
+        fail(where + ": esperado um ID não vazio");
+    return value.get_ref<const std::string&>();
+}
+
+double numberLiteral(const nlohmann::json& value, const std::string& where) {
+    if (value.is_boolean() || !value.is_number()) fail(where + ": esperado um número");
+    const double number = value.get<double>();
+    if (!std::isfinite(number)) fail(where + ": NaN e infinito não são aceitos");
+    return number;
+}
+
+std::string_view typeName(PinType type) {
+    switch (type) {
+    case PinType::Exec: return "exec";
+    case PinType::Number: return "number";
+    case PinType::Bool: return "bool";
+    case PinType::Text: return "text";
+    case PinType::Variable: return "variavel";
+    case PinType::Light: return "light";
+    case PinType::Asset: return "asset";
+    }
+    return "?";
+}
+
+bool parseType(std::string_view text, PinType& out) {
+    if (text == "exec") out = PinType::Exec;
+    else if (text == "number") out = PinType::Number;
+    else if (text == "bool") out = PinType::Bool;
+    else if (text == "text") out = PinType::Text;
+    else if (text == "variavel") out = PinType::Variable;
+    else if (text == "light") out = PinType::Light;
+    else if (text == "asset") out = PinType::Asset;
+    else return false;
+    return true;
+}
+
+struct PinSpec {
+    std::string_view name;
+    PinType type = PinType::Exec;
+    bool required = false;
+};
+
+struct NodeSpec {
+    std::string_view name, title, group, kind, target;
+    std::vector<PinSpec> inputs, outputs;
+};
+
+struct CatalogEntry {
+    std::string_view name, title, group, kind, target, pins;
+};
+
+constexpr CatalogEntry catalogEntries[] = {
+#define VENN_BLUEPRINT_NODE(id, title, group, kind, target, action, pins) \
+    {id, title, group, #kind, target, pins},
+#include "blueprint.inc"
+#undef VENN_BLUEPRINT_NODE
+};
+
+std::vector<PinSpec> parsePins(std::string_view text, std::string_view where) {
+    std::vector<PinSpec> pins;
+    if (text.empty()) return pins;
+    std::size_t start = 0;
+    while (start <= text.size()) {
+        auto comma = text.find(',', start);
+        auto item = text.substr(start, comma == std::string_view::npos ? text.size() - start : comma - start);
+        if (!item.empty()) {
+            auto colon = item.find(':');
+            if (colon == std::string_view::npos || colon == 0)
+                fail("Catálogo de blueprints: pino inválido em " + std::string(where) + ": " + std::string(item));
+            auto name = item.substr(0, colon);
+            auto typeText = item.substr(colon + 1);
+            bool required = false;
+            if (!typeText.empty() && typeText.back() == '!') {
+                required = true;
+                typeText.remove_suffix(1);
+            }
+            PinSpec pin;
+            pin.name = name;
+            pin.required = required;
+            if (!parseType(typeText, pin.type))
+                fail("Catálogo de blueprints: tipo inválido em " + std::string(where) + ": " + std::string(item));
+            for (const auto& old : pins)
+                if (old.name == pin.name)
+                    fail("Catálogo de blueprints: pino repetido em " + std::string(where) + ": " + std::string(name));
+            pins.push_back(pin);
+        }
+        if (comma == std::string_view::npos) break;
+        start = comma + 1;
+    }
+    return pins;
+}
+
+class Catalog {
+public:
+    Catalog() {
+        for (const auto& entry : catalogEntries) {
+            NodeSpec spec;
+            spec.name = entry.name;
+            spec.title = entry.title;
+            spec.group = entry.group;
+            spec.kind = entry.kind;
+            spec.target = entry.target;
+            if (spec.kind != "event" && spec.kind != "action" && spec.kind != "flow" && spec.kind != "value")
+                fail("Catálogo de blueprints: tipo de nó inválido: " + std::string(spec.name));
+            auto bar = entry.pins.find('|');
+            if (bar == std::string_view::npos || entry.pins.find('|', bar + 1) != std::string_view::npos)
+                fail("Catálogo de blueprints: pinos mal formados: " + std::string(spec.name));
+            spec.inputs = parsePins(entry.pins.substr(0, bar), spec.name);
+            spec.outputs = parsePins(entry.pins.substr(bar + 1), spec.name);
+            if (spec.inputs.size() > 3 || spec.outputs.size() > 2)
+                fail("Catálogo de blueprints: pinos demais: " + std::string(spec.name));
+            for (const auto& old : specs_)
+                if (old.name == spec.name)
+                    fail("Catálogo de blueprints: nó repetido: " + std::string(spec.name));
+            specs_.push_back(std::move(spec));
+        }
+    }
+
+    const NodeSpec* find(std::string_view name) const {
+        for (const auto& spec : specs_)
+            if (spec.name == name) return &spec;
+        return nullptr;
+    }
+
+    static const Catalog& get() {
+        static const Catalog catalog;
+        return catalog;
+    }
+
+private:
+    std::vector<NodeSpec> specs_;
+};
+
+enum class Op : std::uint8_t {
+    Switch, ObjectActivated, ObjectReceived, Start, Interval,
+    Connect, LightOn, LightOff, LightToggle,
+    Condition, Sequence, Wait, While, Once,
+    Compare, CompareText, And, Or, Not, Add,
+    ReadVariable, WriteVariable,
+};
+
+bool isEvent(Op op) {
+    return op == Op::Switch || op == Op::ObjectActivated || op == Op::ObjectReceived ||
+           op == Op::Start || op == Op::Interval;
+}
+
+bool isValue(Op op) {
+    return op == Op::Compare || op == Op::CompareText || op == Op::And || op == Op::Or ||
+           op == Op::Not || op == Op::Add || op == Op::ReadVariable;
+}
+
+bool isExecutable(Op op) { return !isEvent(op) && !isValue(op); }
+
+Op opFor(std::string_view name) {
+    if (name == "interruptor.acionado") return Op::Switch;
+    if (name == "objeto.acionado") return Op::ObjectActivated;
+    if (name == "objeto.ligado") return Op::ObjectReceived;
+    if (name == "evento.inicio") return Op::Start;
+    if (name == "evento.intervalo") return Op::Interval;
+    if (name == "objeto.ligar") return Op::Connect;
+    if (name == "luz.acender") return Op::LightOn;
+    if (name == "luz.apagar") return Op::LightOff;
+    if (name == "luz.alternar") return Op::LightToggle;
+    if (name == "fluxo.condicao") return Op::Condition;
+    if (name == "fluxo.sequencia") return Op::Sequence;
+    if (name == "fluxo.esperar") return Op::Wait;
+    if (name == "fluxo.enquanto") return Op::While;
+    if (name == "fluxo.uma_vez") return Op::Once;
+    if (name == "valor.comparar") return Op::Compare;
+    if (name == "valor.comparar_texto") return Op::CompareText;
+    if (name == "valor.e") return Op::And;
+    if (name == "valor.ou") return Op::Or;
+    if (name == "valor.nao") return Op::Not;
+    if (name == "valor.somar") return Op::Add;
+    if (name == "variavel.ler") return Op::ReadVariable;
+    if (name == "variavel.gravar") return Op::WriteVariable;
+    fail("Catálogo de blueprints: nó sem operação: " + std::string(name));
+}
+
+struct Value {
+    double number = 0;
+    std::uint32_t text = 0;
+    bool boolean = false;
+};
+
+std::uint32_t internString(std::vector<std::string>& table, std::string_view text) {
+    for (std::uint32_t i = 0; i < table.size(); ++i)
+        if (table[i] == text) return i;
+    table.emplace_back(text);
+    return static_cast<std::uint32_t>(table.size() - 1);
+}
+
+Value parseLiteral(const nlohmann::json& value, PinType type, const std::string& where,
+                   std::vector<std::string>& strings) {
+    Value out;
+    switch (type) {
+    case PinType::Number:
+        out.number = numberLiteral(value, where);
+        return out;
+    case PinType::Bool:
+        if (!value.is_boolean()) fail(where + ": valor incompatível com o tipo bool");
+        out.boolean = value.get<bool>();
+        return out;
+    case PinType::Text:
+        if (!value.is_string()) fail(where + ": valor incompatível com o tipo text");
+        out.text = internString(strings, value.get_ref<const std::string&>());
+        return out;
+    default:
+        fail(where + ": tipo não aceita literal");
+    }
+}
+
+std::uint64_t fnv1a(std::string_view text) {
+    std::uint64_t hash = 14695981039346656037ull;
+    for (unsigned char c : text) {
+        hash ^= c;
+        hash *= 1099511628211ull;
+    }
+    return hash;
+}
+
+std::string hex64(std::uint64_t value) {
+    char buffer[17];
+    std::snprintf(buffer, sizeof(buffer), "%016llx", static_cast<unsigned long long>(value));
+    return buffer;
+}
+
+struct Input {
+    enum class Kind : std::uint8_t { None, Literal, Link, Parameter };
+    Kind kind = Kind::None;
+    PinType type = PinType::Exec;
+    Value literal;
+    std::uint32_t source = 0;
+};
+
+struct OutRef {
+    std::uint32_t begin = 0;
+    std::uint32_t count = 0;
+};
+
+struct Node {
+    Op op = Op::Start;
+    Input a, b;
+    OutRef outs[2];
+    std::uint32_t variable = Machine::kNoInstance;
+    std::uint32_t once = Machine::kNoInstance;
+    std::uint32_t wire = Machine::kNoInstance;
+    std::uint8_t outCount = 0;
+    std::uint8_t operation = 0;
+};
+
+struct EventInfo {
+    std::uint32_t node = 0;
+    Op op = Op::Start;
+    std::string_view target;
+};
+
+struct Variable {
+    std::string name;
+    PinType type = PinType::Number;
+    bool adjustable = false;
+    Value initial;
+};
+
+struct Parameter {
+    std::string name;
+    PinType type = PinType::Light;
+};
+
+struct Program {
+    std::string name;
+    std::uint64_t fingerprint = 0;
+    std::vector<Node> nodes;
+    std::vector<std::string> ids;
+    std::vector<std::uint32_t> targets;
+    std::vector<EventInfo> events;
+    std::vector<Variable> variables;
+    std::vector<Parameter> parameters;
+    std::vector<std::string> strings;
+    std::vector<std::uint32_t> onceNodes;
+    std::vector<std::uint8_t> reachable;
+    std::uint32_t stackCapacity = 1;
+    bool hasEvent = false;
+    bool hasReceived = false;
+    bool hasPlayer = false;
+};
+
+std::uint32_t valueSlot(const NodeSpec& spec, std::size_t pinIndex) {
+    std::uint32_t slot = 0;
+    for (std::size_t i = 0; i < pinIndex; ++i) {
+        if (i >= spec.inputs.size()) break;
+        if (spec.inputs[i].type != PinType::Exec) ++slot;
+    }
+    return slot;
+}
+
+std::size_t findPin(const std::vector<PinSpec>& pins, std::string_view name) {
+    for (std::size_t i = 0; i < pins.size(); ++i)
+        if (pins[i].name == name) return i;
+    return static_cast<std::size_t>(-1);
+}
+
+std::size_t findVariable(const Program& prog, std::string_view name) {
+    for (std::size_t i = 0; i < prog.variables.size(); ++i)
+        if (prog.variables[i].name == name) return i;
+    return static_cast<std::size_t>(-1);
+}
+
+std::size_t findParameter(const Program& prog, std::string_view name) {
+    for (std::size_t i = 0; i < prog.parameters.size(); ++i)
+        if (prog.parameters[i].name == name) return i;
+    return static_cast<std::size_t>(-1);
+}
+
+PinType resolvedPinType(const Program& prog, std::uint32_t nodeIndex, PinType declared) {
+    if (declared != PinType::Variable) return declared;
+    const Node& node = prog.nodes[nodeIndex];
+    if (node.variable >= prog.variables.size()) fail("Blueprint " + prog.name + ": variável de nó inválida");
+    return prog.variables[node.variable].type;
+}
+
+std::uint64_t semanticFingerprint(const nlohmann::json& graph) {
+    nlohmann::json copy = graph;
+    for (auto& node : copy["nodes"]) {
+        if (node.is_object()) {
+            node.erase("x");
+            node.erase("y");
+        }
+    }
+    return fnv1a(copy.dump());
+}
+
+void computeStackCapacity(Program& prog, const std::string& where) {
+    const std::uint64_t cap = Machine::kMaxSteps;
+    std::vector<std::uint64_t> depth(prog.nodes.size(), 0);
+    std::vector<std::uint8_t> queued(prog.nodes.size(), 0);
+    std::deque<std::uint32_t> queue;
+    std::uint64_t maxDepth = 1;
+    auto seed = [&](std::uint32_t node, std::uint64_t value) {
+        if (node >= prog.nodes.size()) return;
+        if (value > cap)
+            fail(where + ", nó " + prog.ids[node] + ": continuações de execução sem limite");
+        if (value > depth[node]) {
+            depth[node] = value;
+            if (value > maxDepth) maxDepth = value;
+            if (!queued[node]) {
+                queued[node] = 1;
+                queue.push_back(node);
+            }
+        }
+    };
+    for (const auto& event : prog.events) seed(event.node, 1);
+    while (!queue.empty()) {
+        const std::uint32_t index = queue.front();
+        queue.pop_front();
+        queued[index] = 0;
+        const std::uint64_t d = depth[index];
+        const Node& node = prog.nodes[index];
+        if (isEvent(node.op)) {
+            const OutRef& out = node.outs[0];
+            for (std::uint32_t i = 0; i < out.count; ++i)
+                seed(prog.targets[out.begin + i], d - 1 + (out.count - i));
+        } else if (node.op == Op::Condition) {
+            for (std::uint8_t o = 0; o < 2; ++o) {
+                const OutRef& out = node.outs[o];
+                for (std::uint32_t i = 0; i < out.count; ++i)
+                    seed(prog.targets[out.begin + i], d - 1 + (out.count - i));
+            }
+        } else if (node.op == Op::Sequence) {
+            const OutRef& first = node.outs[0];
+            const OutRef& second = node.outs[1];
+            for (std::uint32_t i = 0; i < first.count; ++i)
+                seed(prog.targets[first.begin + i], d - 1 + second.count + (first.count - i));
+            for (std::uint32_t i = 0; i < second.count; ++i)
+                seed(prog.targets[second.begin + i], d - 1 + (second.count - i));
+        } else if (node.op == Op::While) {
+            seed(index, d);
+            const OutRef& body = node.outs[0];
+            const OutRef& end = node.outs[1];
+            for (std::uint32_t i = 0; i < body.count; ++i)
+                seed(prog.targets[body.begin + i], d + (body.count - i));
+            for (std::uint32_t i = 0; i < end.count; ++i)
+                seed(prog.targets[end.begin + i], d - 1 + (end.count - i));
+        } else if (isExecutable(node.op)) {
+            if (node.outCount > 0) {
+                const OutRef& ref = node.outs[0];
+                for (std::uint32_t i = 0; i < ref.count; ++i)
+                    seed(prog.targets[ref.begin + i], d - 1 + (ref.count - i));
+            }
+        }
+    }
+    if (maxDepth > cap)
+        fail(where + ": continuações de execução sem limite");
+    prog.stackCapacity = static_cast<std::uint32_t>(maxDepth ? maxDepth : 1);
+}
+
+void computeReachable(Program& prog) {
+    prog.reachable.assign(prog.nodes.size(), 0);
+    std::vector<std::uint32_t> stack;
+    for (const auto& event : prog.events) {
+        const Node& node = prog.nodes[event.node];
+        for (std::uint32_t i = 0; i < node.outs[0].count; ++i)
+            stack.push_back(prog.targets[node.outs[0].begin + i]);
+    }
+    while (!stack.empty()) {
+        const std::uint32_t index = stack.back();
+        stack.pop_back();
+        if (prog.reachable[index]) continue;
+        prog.reachable[index] = 1;
+        const Node& node = prog.nodes[index];
+        for (std::uint8_t o = 0; o < node.outCount; ++o) {
+            const OutRef& out = node.outs[o];
+            for (std::uint32_t i = 0; i < out.count; ++i)
+                stack.push_back(prog.targets[out.begin + i]);
+        }
+    }
+}
+
+struct Build {
+    const NodeSpec* spec = nullptr;
+    Op op = Op::Start;
+    std::vector<std::vector<std::uint32_t>> outTargets;
+};
+
+Program parseGraph(const nlohmann::json& graph, const std::string& name) {
+    const std::string where = "Blueprint " + name;
+    checkObject(graph, where);
+    if (!graph.contains("formato")) fail(where + ": esperado o formato 2");
+    const auto& format = graph["formato"];
+    if (!format.is_number() || format.get<double>() != 2.0)
+        fail(where + ": formato não suportado: " + display(format));
+    checkFields(graph, where, {"formato", "nodes", "edges", "parameters", "variables"});
+    if (!graph["nodes"].is_array() || !graph["edges"].is_array())
+        fail(where + ": nodes e edges devem ser listas");
+    checkObject(graph["parameters"], where + ".parameters");
+    checkObject(graph["variables"], where + ".variables");
+
+    Program prog;
+    prog.name = name;
+    prog.fingerprint = semanticFingerprint(graph);
+    const Catalog& catalog = Catalog::get();
+
+    for (const auto& [key, value] : graph["parameters"].items()) {
+        if (key.empty()) fail(where + ".parameters: esperado um ID não vazio");
+        if (!value.is_string()) fail(where + ".parameters." + key + ": tipo de referência desconhecido: " + repr(value));
+        const auto& kind = value.get_ref<const std::string&>();
+        Parameter parameter;
+        parameter.name = key;
+        if (kind == "light") parameter.type = PinType::Light;
+        else if (kind == "asset") parameter.type = PinType::Asset;
+        else fail(where + ".parameters." + key + ": tipo de referência desconhecido: " + repr(value));
+        prog.parameters.push_back(std::move(parameter));
+    }
+
+    for (const auto& [key, value] : graph["variables"].items()) {
+        const std::string variableWhere = where + ".variables." + key;
+        if (key.empty()) fail(where + ".variables: esperado um ID não vazio");
+        checkFields(value, variableWhere, {"tipo", "valor", "ajustavel"});
+        if (!value["tipo"].is_string())
+            fail(variableWhere + ": tipo desconhecido: " + repr(value["tipo"]));
+        Variable variable;
+        variable.name = key;
+        const auto& kind = value["tipo"].get_ref<const std::string&>();
+        if (kind == "number") variable.type = PinType::Number;
+        else if (kind == "bool") variable.type = PinType::Bool;
+        else if (kind == "text") variable.type = PinType::Text;
+        else fail(variableWhere + ": tipo desconhecido: " + repr(value["tipo"]));
+        variable.initial = parseLiteral(value["valor"], variable.type, variableWhere + ".valor", prog.strings);
+        if (!value["ajustavel"].is_boolean())
+            fail(variableWhere + ".ajustavel: esperado verdadeiro ou falso");
+        variable.adjustable = value["ajustavel"].get<bool>();
+        prog.variables.push_back(std::move(variable));
+    }
+
+    std::unordered_map<std::string, std::uint32_t> nodeIndex;
+    std::vector<Build> builds;
+    prog.nodes.reserve(graph["nodes"].size());
+    prog.ids.reserve(graph["nodes"].size());
+    for (std::size_t i = 0; i < graph["nodes"].size(); ++i) {
+        const auto& nodeJson = graph["nodes"][i];
+        const std::string location = where + ".nodes[" + std::to_string(i) + "]";
+        checkFields(nodeJson, location, {"id", "type", "values"}, {"x", "y", "variavel", "operacao"});
+        const auto& id = requireId(nodeJson["id"], location + ".id");
+        const auto& type = requireId(nodeJson["type"], location + ".type");
+        const NodeSpec* spec = catalog.find(type);
+        if (!spec) fail(location + ": tipo de nó desconhecido: " + type);
+        if (nodeIndex.contains(id)) fail(where + ", nó " + id + ": ID de nó duplicado");
+        const std::string nodeWhere = where + ", nó " + id;
+        Node node;
+        node.op = opFor(spec->name);
+        node.outCount = static_cast<std::uint8_t>(spec->outputs.size());
+        if (nodeJson.contains("x")) numberLiteral(nodeJson["x"], nodeWhere + ".x");
+        if (nodeJson.contains("y")) numberLiteral(nodeJson["y"], nodeWhere + ".y");
+
+        bool isVariableNode = node.op == Op::ReadVariable || node.op == Op::WriteVariable;
+        if (isVariableNode) {
+            if (!nodeJson.contains("variavel") ||
+                !nodeJson["variavel"].is_string() ||
+                findVariable(prog, nodeJson["variavel"].get_ref<const std::string&>()) == static_cast<std::size_t>(-1))
+                fail(nodeWhere + ": variável inexistente: " +
+                     (nodeJson.contains("variavel") ? display(nodeJson["variavel"]) : "None"));
+            node.variable = static_cast<std::uint32_t>(
+                findVariable(prog, nodeJson["variavel"].get_ref<const std::string&>()));
+        } else if (nodeJson.contains("variavel")) {
+            fail(nodeWhere + ": " + std::string(spec->name) + " não usa variável");
+        }
+
+        if (node.op == Op::Compare) {
+            if (!nodeJson.contains("operacao") || !nodeJson["operacao"].is_string())
+                fail(nodeWhere + ": operação inválida: esperado uma de = ≠ < ≤ > ≥");
+            const auto& operation = nodeJson["operacao"].get_ref<const std::string&>();
+            if (operation == "=") node.operation = 0;
+            else if (operation == "≠") node.operation = 1;
+            else if (operation == "<") node.operation = 2;
+            else if (operation == "≤") node.operation = 3;
+            else if (operation == ">") node.operation = 4;
+            else if (operation == "≥") node.operation = 5;
+            else fail(nodeWhere + ": operação inválida: esperado uma de = ≠ < ≤ > ≥");
+        } else if (nodeJson.contains("operacao")) {
+            fail(nodeWhere + ": " + std::string(spec->name) + " não tem operação");
+        }
+
+        // Tipos declarados dos pinos de valor, resolvendo `variavel` pelo tipo da variável do nó.
+        for (std::size_t p = 0; p < spec->inputs.size(); ++p) {
+            const auto& pin = spec->inputs[p];
+            if (pin.type == PinType::Exec) continue;
+            const std::uint32_t slot = valueSlot(*spec, p);
+            Input& input = slot == 0 ? node.a : node.b;
+            input.type = pin.type == PinType::Variable
+                             ? prog.variables[node.variable].type
+                             : pin.type;
+        }
+
+        checkObject(nodeJson["values"], nodeWhere + ".values");
+        for (const auto& [pinName, value] : nodeJson["values"].items()) {
+            const auto pinIndex = findPin(spec->inputs, pinName);
+            if (pinIndex == static_cast<std::size_t>(-1))
+                fail(nodeWhere + ".values: pino inexistente: " + pinName);
+            const auto& pin = spec->inputs[pinIndex];
+            const std::string valueWhere = nodeWhere + ".values." + pinName;
+            if (pin.type == PinType::Exec || pin.type == PinType::Variable)
+                fail(valueWhere + ": pino " + std::string(typeName(pin.type)) + " não recebe valor");
+            const std::uint32_t slot = valueSlot(*spec, pinIndex);
+            Input& input = slot == 0 ? node.a : node.b;
+            input.type = pin.type == PinType::Variable
+                             ? prog.variables[node.variable].type
+                             : pin.type;
+            if (pin.type == PinType::Light || pin.type == PinType::Asset) {
+                if (!value.is_string())
+                    fail(valueWhere + ": parâmetro inexistente ou de tipo errado: " + display(value));
+                const auto& paramName = value.get_ref<const std::string&>();
+                std::size_t paramIndex = static_cast<std::size_t>(-1);
+                for (std::size_t p = 0; p < prog.parameters.size(); ++p)
+                    if (prog.parameters[p].name == paramName && prog.parameters[p].type == pin.type) {
+                        paramIndex = p;
+                        break;
+                    }
+                if (paramIndex == static_cast<std::size_t>(-1))
+                    fail(valueWhere + ": parâmetro inexistente ou de tipo errado: " + display(value));
+                input.kind = Input::Kind::Parameter;
+                input.source = static_cast<std::uint32_t>(paramIndex);
+            } else {
+                input.kind = Input::Kind::Literal;
+                input.literal = parseLiteral(value, pin.type, valueWhere, prog.strings);
+                if (spec->name == "fluxo.esperar" && pinName == "segundos" && input.literal.number < 0)
+                    fail(nodeWhere + ": espera negativa");
+                if (spec->name == "evento.intervalo" && pinName == "segundos" && input.literal.number <= 0)
+                    fail(nodeWhere + ": intervalo ≤ 0");
+            }
+        }
+        nodeIndex.emplace(id, static_cast<std::uint32_t>(i));
+        prog.nodes.push_back(node);
+        prog.ids.push_back(id);
+        builds.push_back({spec, node.op, {}});
+        builds.back().outTargets.resize(spec->outputs.size());
+    }
+
+    for (std::uint32_t i = 0; i < prog.nodes.size(); ++i) {
+        Node& node = prog.nodes[i];
+        if (isEvent(node.op)) {
+            const NodeSpec* spec = builds[i].spec;
+            EventInfo info;
+            info.node = i;
+            info.op = node.op;
+            info.target = spec->target;
+            node.wire = static_cast<std::uint32_t>(prog.events.size());
+            prog.events.push_back(info);
+            prog.hasEvent = true;
+            if (node.op == Op::ObjectReceived) prog.hasReceived = true;
+            if (node.op == Op::Switch || node.op == Op::ObjectActivated) prog.hasPlayer = true;
+        }
+        if (node.op == Op::Once) {
+            node.once = static_cast<std::uint32_t>(prog.onceNodes.size());
+            prog.onceNodes.push_back(i);
+        }
+    }
+
+    std::set<std::tuple<std::uint32_t, std::size_t, std::uint32_t, std::size_t>> pairs;
+    std::vector<std::vector<std::uint8_t>> linked(prog.nodes.size());
+    std::vector<std::vector<std::uint32_t>> valueSources(prog.nodes.size());
+    for (std::uint32_t i = 0; i < prog.nodes.size(); ++i)
+        linked[i].assign(builds[i].spec->inputs.size(), 0);
+
+    auto parseEndpoint = [&](const nlohmann::json& endpoint, const std::string& location) {
+        const auto& text = requireId(endpoint, location);
+        auto dot = text.rfind('.');
+        std::pair<std::string, std::string> result;
+        if (dot == std::string::npos) {
+            result = {"", ""};
+        } else {
+            result = {text.substr(0, dot), text.substr(dot + 1)};
+        }
+        if (result.first.empty() || result.second.empty())
+            fail(location + ": ligação deve ser \"nó.pino\": " + text);
+        return result;
+    };
+
+    for (std::size_t e = 0; e < graph["edges"].size(); ++e) {
+        const std::string edgeWhere = where + ".edges[" + std::to_string(e) + "]";
+        const auto& edge = graph["edges"][e];
+        if (!edge.is_array() || edge.size() != 2)
+            fail(edgeWhere + ": esperados dois pinos [origem, destino]");
+        auto [sourceNode, sourcePin] = parseEndpoint(edge[0], edgeWhere);
+        auto [targetNode, targetPin] = parseEndpoint(edge[1], edgeWhere);
+        auto sourceIt = nodeIndex.find(sourceNode);
+        if (sourceIt == nodeIndex.end())
+            fail(where + ", nó " + sourceNode + ": nó inexistente");
+        auto targetIt = nodeIndex.find(targetNode);
+        if (targetIt == nodeIndex.end())
+            fail(where + ", nó " + targetNode + ": nó inexistente");
+        const std::uint32_t s = sourceIt->second;
+        const std::uint32_t t = targetIt->second;
+        const NodeSpec& sourceSpec = *builds[s].spec;
+        const NodeSpec& targetSpec = *builds[t].spec;
+        const std::size_t sp = findPin(sourceSpec.outputs, sourcePin);
+        if (sp == static_cast<std::size_t>(-1)) {
+            if (findPin(sourceSpec.inputs, sourcePin) != static_cast<std::size_t>(-1))
+                fail(where + ", nó " + sourceNode + ": sentido errado: " + sourcePin + " não é saída");
+            fail(where + ", nó " + sourceNode + ": pino inexistente: " + sourcePin);
+        }
+        const std::size_t tp = findPin(targetSpec.inputs, targetPin);
+        if (tp == static_cast<std::size_t>(-1)) {
+            if (findPin(targetSpec.outputs, targetPin) != static_cast<std::size_t>(-1))
+                fail(where + ", nó " + targetNode + ": sentido errado: " + targetPin + " não é entrada");
+            fail(where + ", nó " + targetNode + ": pino inexistente: " + targetPin);
+        }
+        const PinType st = resolvedPinType(prog, s, sourceSpec.outputs[sp].type);
+        const PinType tt = resolvedPinType(prog, t, targetSpec.inputs[tp].type);
+        if (st == PinType::Exec || tt == PinType::Exec) {
+            if (st != tt) fail(where + ", nó " + sourceNode + ": exec não liga a valor");
+        } else if (st != tt) {
+            fail(where + ", nó " + targetNode + ": tipos incompatíveis: " +
+                 std::string(typeName(st)) + " não liga a " + std::string(typeName(tt)));
+        }
+        if (!pairs.emplace(s, sp, t, tp).second)
+            fail(where + ", nó " + targetNode + ": aresta duplicada");
+        if (tt != PinType::Exec) {
+            if (linked[t][tp])
+                fail(where + ", nó " + targetNode + ": segunda ligação na entrada de valor " + targetPin);
+            linked[t][tp] = 1;
+            valueSources[t].push_back(s);
+            const std::uint32_t slot = valueSlot(targetSpec, tp);
+            Input& input = slot == 0 ? prog.nodes[t].a : prog.nodes[t].b;
+            input.kind = Input::Kind::Link;
+            input.type = tt;
+            input.source = s;
+        } else {
+            linked[t][tp] = 1;
+            builds[s].outTargets[sp].push_back(t);
+        }
+    }
+
+    for (std::uint32_t i = 0; i < prog.nodes.size(); ++i) {
+        const NodeSpec& spec = *builds[i].spec;
+        for (std::size_t p = 0; p < spec.inputs.size(); ++p) {
+            const auto& pin = spec.inputs[p];
+            if (!pin.required) continue;
+            bool present = linked[i][p] != 0;
+            if (!present) {
+                for (const auto& [key, value] : graph["nodes"][i]["values"].items()) {
+                    (void)value;
+                    if (key == pin.name) present = true;
+                }
+            }
+            if (!present)
+                fail(where + ", nó " + prog.ids[i] + ": entrada obrigatória vazia: " + std::string(pin.name));
+        }
+    }
+
+    std::vector<std::uint8_t> done(prog.nodes.size(), 0);
+    std::vector<std::uint32_t> path;
+    std::function<void(std::uint32_t)> visit = [&](std::uint32_t id) {
+        auto found = std::find(path.begin(), path.end(), id);
+        if (found != path.end()) {
+            std::string message = where + ", nó " + prog.ids[id] + ": ciclo de valores: ";
+            for (auto it = found; it != path.end(); ++it)
+                message += prog.ids[*it] + " → ";
+            message += prog.ids[id];
+            fail(message);
+        }
+        if (done[id]) return;
+        path.push_back(id);
+        for (std::uint32_t source : valueSources[id]) visit(source);
+        path.pop_back();
+        done[id] = 1;
+    };
+    for (std::uint32_t i = 0; i < prog.nodes.size(); ++i) visit(i);
+
+    prog.targets.clear();
+    for (std::uint32_t i = 0; i < prog.nodes.size(); ++i) {
+        Node& node = prog.nodes[i];
+        for (std::uint8_t o = 0; o < node.outCount; ++o) {
+            OutRef& out = node.outs[o];
+            out.begin = static_cast<std::uint32_t>(prog.targets.size());
+            for (std::uint32_t target : builds[i].outTargets[o]) prog.targets.push_back(target);
+            out.count = static_cast<std::uint32_t>(prog.targets.size()) - out.begin;
+        }
+    }
+
+    computeStackCapacity(prog, where);
+    computeReachable(prog);
+    return prog;
+}
+
+struct Wire {
+    std::vector<std::uint32_t> stack;
+    double remaining = 0;
+    double elapsed = 0;
+    bool waiting = false;
+    bool fresh = false;
+    bool waitDue = false;
+};
+
+struct Instance {
+    std::string object;
+    Program* program = nullptr;
+    std::vector<std::uint32_t> refs;
+    std::vector<Value> variables;
+    std::vector<Wire> wires;
+    std::vector<std::uint8_t> once;
+    std::vector<Value> cache;
+    std::vector<std::uint64_t> stamps;
+    std::uint64_t stamp = 0;
+    std::uint32_t steps = 0;
+    bool started = false;
+    bool halted = false;
+    bool playable = false;
+    std::string error;
+};
+
+} // namespace blueprint_detail
+
+using namespace blueprint_detail;
+
+struct Machine::Impl {
+    std::vector<Program> programs;
+    std::vector<Instance> instances;
+    std::unordered_map<std::string, std::uint32_t> byObject;
+    std::uint32_t controlledMask = 0;
+    std::optional<std::string> failure;
+
+    void build(const nlohmann::json& data, std::span<const std::string> lights) {
+        if (!data.is_object()) fail("Blueprints: esperado um objeto");
+        auto graphsIt = data.find("graphs");
+        if (graphsIt == data.end()) fail("Blueprints: campo ausente: graphs");
+        if (!graphsIt->is_object()) fail("Blueprints.graphs: esperado um objeto");
+        auto bindingsIt = data.find("bindings");
+        if (bindingsIt == data.end()) fail("Blueprints: campo ausente: bindings");
+        if (!bindingsIt->is_object()) fail("Blueprints.bindings: esperado um objeto");
+        const auto& graphs = *graphsIt;
+        const auto& bindings = *bindingsIt;
+
+        programs.reserve(graphs.size());
+        std::unordered_map<std::string, Program*> programByName;
+        for (const auto& [name, graph] : graphs.items()) {
+            programs.push_back(parseGraph(graph, name));
+            programByName.emplace(name, &programs.back());
+        }
+
+        instances.reserve(bindings.size());
+        byObject.reserve(bindings.size());
+        std::vector<const nlohmann::json*> bindingJson;
+        for (const auto& [objectId, binding] : bindings.items()) {
+            const std::string where = "bindings." + objectId;
+            if (objectId.empty()) fail("bindings: esperado um ID não vazio");
+            checkFields(binding, where, {"graph", "refs"}, {"values"});
+            if (!binding["graph"].is_string() || binding["graph"].get_ref<const std::string&>().empty())
+                fail(where + ".graph: esperado um ID não vazio");
+            const auto& graphName = binding["graph"].get_ref<const std::string&>();
+            auto found = programByName.find(graphName);
+            if (found == programByName.end()) fail(where + ": grafo desconhecido: " + graphName);
+            Program* program = found->second;
+            if (!program->hasEvent)
+                fail("Blueprint " + graphName + ": grafo vinculado sem evento");
+            std::set<std::string_view> targets;
+            for (const auto& event : program->events)
+                if (!event.target.empty()) targets.insert(event.target);
+            if (targets.size() > 1)
+                fail("Blueprint " + graphName + ": grafo vinculado tem eventos de entidades diferentes");
+            checkObject(binding["refs"], where + ".refs");
+            if (binding["refs"].size() != program->parameters.size())
+                fail(where + ".refs: informe todos e apenas os parâmetros do grafo");
+            for (const auto& parameter : program->parameters) {
+                auto ref = binding["refs"].find(parameter.name);
+                if (ref == binding["refs"].end())
+                    fail(where + ".refs: informe todos e apenas os parâmetros do grafo");
+                requireId(*ref, where + ".refs." + parameter.name);
+            }
+            if (binding.contains("values"))
+                checkObject(binding["values"], where + ".values");
+
+            Instance instance;
+            instance.object = objectId;
+            instance.program = program;
+            instance.refs.assign(program->parameters.size(), Machine::kNoInstance);
+            for (const auto& variable : program->variables) instance.variables.push_back(variable.initial);
+            instance.wires.resize(program->events.size());
+            for (auto& wire : instance.wires) wire.stack.reserve(program->stackCapacity);
+            instance.once.assign(program->onceNodes.size(), 0);
+            instance.cache.resize(program->nodes.size());
+            instance.stamps.assign(program->nodes.size(), 0);
+            instance.playable = program->hasPlayer;
+            const std::uint32_t index = static_cast<std::uint32_t>(instances.size());
+            byObject.emplace(objectId, index);
+            instances.push_back(std::move(instance));
+            bindingJson.push_back(&binding);
+        }
+
+        for (std::uint32_t index = 0; index < instances.size(); ++index) {
+            Instance& instance = instances[index];
+            Program& program = *instance.program;
+            const nlohmann::json& binding = *bindingJson[index];
+            const std::string where = "bindings." + instance.object;
+
+            std::vector<std::uint8_t> used(program.parameters.size(), 0);
+            for (std::uint32_t i = 0; i < program.nodes.size(); ++i) {
+                if (!program.reachable[i]) continue;
+                const Node& node = program.nodes[i];
+                if (node.a.kind == Input::Kind::Parameter && node.a.source < used.size())
+                    used[node.a.source] = 1;
+                if (node.b.kind == Input::Kind::Parameter && node.b.source < used.size())
+                    used[node.b.source] = 1;
+            }
+            for (std::uint32_t p = 0; p < program.parameters.size(); ++p) {
+                if (!used[p]) continue;
+                const Parameter& parameter = program.parameters[p];
+                const auto& ref = binding["refs"][parameter.name].get_ref<const std::string&>();
+                if (parameter.type == PinType::Light) {
+                    bool found = false;
+                    for (std::uint32_t l = 0; l < lights.size(); ++l) {
+                        if (lights[l] == ref) {
+                            instance.refs[p] = l;
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found) fail("Luz de blueprint ausente: " + ref);
+                } else {
+                    auto target = byObject.find(ref);
+                    if (target == byObject.end())
+                        fail(where + ": " + ref + " precisa de um blueprint com o evento objeto.ligado");
+                    if (!instances[target->second].program->hasReceived)
+                        fail(where + ": " + ref + " precisa de um blueprint com o evento objeto.ligado");
+                    instance.refs[p] = target->second;
+                }
+            }
+
+            if (binding.contains("values")) {
+                for (const auto& [name, raw] : binding["values"].items()) {
+                    const auto variableIndex = findVariable(program, name);
+                    const std::string valueWhere = where + ".values." + name;
+                    if (variableIndex == static_cast<std::size_t>(-1) || !program.variables[variableIndex].adjustable)
+                        fail(valueWhere + ": variável inexistente ou não ajustável");
+                    const PinType type = program.variables[variableIndex].type;
+                    instance.variables[variableIndex] =
+                        parseLiteral(raw, type, valueWhere, program.strings);
+                }
+            }
+        }
+
+        // Alvos estáticos de `objeto.ligar` por evento e classe (recebido ou não), para ciclo e luzes.
+        auto collectTargets = [&](std::uint32_t instanceIndex, bool received) {
+            const Instance& instance = instances[instanceIndex];
+            const Program& program = *instance.program;
+            std::vector<std::uint32_t> result;
+            std::vector<std::uint8_t> visited(program.nodes.size(), 0);
+            std::function<void(std::uint32_t)> walk = [&](std::uint32_t nodeIndex) {
+                if (visited[nodeIndex]) return;
+                visited[nodeIndex] = 1;
+                const Node& node = program.nodes[nodeIndex];
+                if (node.op == Op::Connect && node.a.kind == Input::Kind::Parameter) {
+                    const std::uint32_t target = instance.refs[node.a.source];
+                    if (target != Machine::kNoInstance &&
+                        std::find(result.begin(), result.end(), target) == result.end())
+                        result.push_back(target);
+                }
+                for (std::uint8_t o = 0; o < node.outCount; ++o) {
+                    const OutRef& out = node.outs[o];
+                    for (std::uint32_t i = 0; i < out.count; ++i)
+                        walk(program.targets[out.begin + i]);
+                }
+            };
+            for (const auto& event : program.events) {
+                if ((event.op == Op::ObjectReceived) != received) continue;
+                const Node& node = program.nodes[event.node];
+                for (std::uint32_t i = 0; i < node.outs[0].count; ++i)
+                    walk(program.targets[node.outs[0].begin + i]);
+            }
+            return result;
+        };
+
+        std::function<void(std::uint32_t, bool, std::vector<std::uint32_t>&)> follow =
+            [&](std::uint32_t current, bool received, std::vector<std::uint32_t>& path) {
+                for (std::uint32_t target : collectTargets(current, received)) {
+                    const Instance& targetInstance = instances[target];
+                    if (!targetInstance.program->hasReceived)
+                        fail("bindings." + instances[path[0]].object + ": " + targetInstance.object +
+                             " precisa de um blueprint com o evento objeto.ligado");
+                    if (std::find(path.begin(), path.end(), target) != path.end()) {
+                        std::string message = "bindings." + instances[path[0]].object + ": ligação circular: ";
+                        for (std::size_t i = 0; i < path.size(); ++i) {
+                            if (i) message += " → ";
+                            message += instances[path[i]].object;
+                        }
+                        message += " → " + targetInstance.object;
+                        fail(message);
+                    }
+                    path.push_back(target);
+                    follow(target, true, path);
+                    path.pop_back();
+                }
+            };
+        for (std::uint32_t i = 0; i < instances.size(); ++i) {
+            for (bool received : {false, true}) {
+                std::vector<std::uint32_t> path{i};
+                follow(i, received, path);
+            }
+        }
+
+        std::set<std::uint64_t> seenStates;
+        std::function<void(std::uint32_t, bool)> collect = [&](std::uint32_t instanceIndex, bool received) {
+            const std::uint64_t key = (static_cast<std::uint64_t>(instanceIndex) << 1) | (received ? 1u : 0u);
+            if (!seenStates.insert(key).second) return;
+            const Instance& instance = instances[instanceIndex];
+            const Program& program = *instance.program;
+            std::vector<std::uint8_t> visited(program.nodes.size(), 0);
+            std::function<void(std::uint32_t)> walk = [&](std::uint32_t nodeIndex) {
+                if (visited[nodeIndex]) return;
+                visited[nodeIndex] = 1;
+                const Node& node = program.nodes[nodeIndex];
+                if (node.op == Op::LightOn || node.op == Op::LightOff || node.op == Op::LightToggle) {
+                    if (node.a.kind == Input::Kind::Parameter) {
+                        const std::uint32_t light = instance.refs[node.a.source];
+                        if (light < 32) controlledMask |= 1u << light;
+                    }
+                } else if (node.op == Op::Connect && node.a.kind == Input::Kind::Parameter) {
+                    const std::uint32_t target = instance.refs[node.a.source];
+                    if (target != Machine::kNoInstance) collect(target, true);
+                }
+                for (std::uint8_t o = 0; o < node.outCount; ++o) {
+                    const OutRef& out = node.outs[o];
+                    for (std::uint32_t i = 0; i < out.count; ++i)
+                        walk(program.targets[out.begin + i]);
+                }
+            };
+            for (const auto& event : program.events) {
+                if ((event.op == Op::ObjectReceived) != received) continue;
+                const Node& node = program.nodes[event.node];
+                for (std::uint32_t i = 0; i < node.outs[0].count; ++i)
+                    walk(program.targets[node.outs[0].begin + i]);
+            }
+        };
+        for (std::uint32_t i = 0; i < instances.size(); ++i) collect(i, false);
+    }
+
+    void halt(Instance& instance, const std::string& reason) {
+        if (instance.halted) return;
+        instance.halted = true;
+        instance.error = "Blueprint " + instance.program->name + ", objeto " + instance.object + ": " + reason;
+        if (!failure) failure = instance.error;
+    }
+
+    bool step(Instance& instance) {
+        if (instance.steps >= Machine::kMaxSteps) {
+            halt(instance, "limite de 4096 passos por quadro excedido");
+            return false;
+        }
+        ++instance.steps;
+        return true;
+    }
+
+    void beginConsumption(Instance& instance) {
+        ++instance.stamp;
+        if (instance.stamp == 0) {
+            std::fill(instance.stamps.begin(), instance.stamps.end(), 0);
+            instance.stamp = 1;
+        }
+    }
+
+    Value evalInput(Instance& instance, const Input& input) {
+        switch (input.kind) {
+        case Input::Kind::Literal:
+            return input.literal;
+        case Input::Kind::Parameter: {
+            Value value;
+            value.text = instance.refs[input.source];
+            return value;
+        }
+        case Input::Kind::Link:
+            return evalValue(instance, input.source);
+        case Input::Kind::None:
+            break;
+        }
+        return {};
+    }
+
+    Value evalValue(Instance& instance, std::uint32_t nodeIndex) {
+        if (instance.stamps[nodeIndex] == instance.stamp) return instance.cache[nodeIndex];
+        const Node& node = instance.program->nodes[nodeIndex];
+        Value result;
+        switch (node.op) {
+        case Op::ReadVariable:
+            result = instance.variables[node.variable];
+            break;
+        case Op::Compare: {
+            const Value a = evalInput(instance, node.a);
+            const Value b = evalInput(instance, node.b);
+            bool answer = false;
+            switch (node.operation) {
+            case 0: answer = a.number == b.number; break;
+            case 1: answer = a.number != b.number; break;
+            case 2: answer = a.number < b.number; break;
+            case 3: answer = a.number <= b.number; break;
+            case 4: answer = a.number > b.number; break;
+            default: answer = a.number >= b.number; break;
+            }
+            result.boolean = answer;
+            break;
+        }
+        case Op::CompareText:
+            result.boolean = evalInput(instance, node.a).text == evalInput(instance, node.b).text;
+            break;
+        case Op::And: {
+            const bool a = evalInput(instance, node.a).boolean;
+            result.boolean = a && evalInput(instance, node.b).boolean;
+            break;
+        }
+        case Op::Or: {
+            const bool a = evalInput(instance, node.a).boolean;
+            result.boolean = a || evalInput(instance, node.b).boolean;
+            break;
+        }
+        case Op::Not:
+            result.boolean = !evalInput(instance, node.a).boolean;
+            break;
+        case Op::Add:
+            result.number = evalInput(instance, node.a).number + evalInput(instance, node.b).number;
+            break;
+        default:
+            break;
+        }
+        instance.cache[nodeIndex] = result;
+        instance.stamps[nodeIndex] = instance.stamp;
+        return result;
+    }
+
+    bool pushOut(Instance& instance, Wire& wire, const Node& node, std::uint8_t output) {
+        if (output >= node.outCount) return true;
+        const OutRef& out = node.outs[output];
+        for (std::uint32_t i = out.count; i-- > 0;) {
+            if (wire.stack.size() >= instance.program->stackCapacity) {
+                halt(instance, "pilha de execução excedeu o limite do blueprint");
+                return false;
+            }
+            wire.stack.push_back(instance.program->targets[out.begin + i]);
+        }
+        return true;
+    }
+
+    void runWire(Instance& instance, std::uint32_t wireIndex, Host& host) {
+        Wire& wire = instance.wires[wireIndex];
+        const Program& program = *instance.program;
+        for (;;) {
+            if (instance.halted) return;
+            if (wire.stack.empty()) return;
+            const std::uint32_t nodeIndex = wire.stack.back();
+            wire.stack.pop_back();
+            if (!step(instance)) return;
+            const Node& node = program.nodes[nodeIndex];
+            switch (node.op) {
+            case Op::Condition: {
+                beginConsumption(instance);
+                const Value test = evalInput(instance, node.a);
+                if (!pushOut(instance, wire, node, test.boolean ? 0 : 1)) return;
+                break;
+            }
+            case Op::Sequence:
+                if (!pushOut(instance, wire, node, 1)) return;
+                if (!pushOut(instance, wire, node, 0)) return;
+                break;
+            case Op::Wait: {
+                beginConsumption(instance);
+                const double seconds = evalInput(instance, node.a).number;
+                if (!std::isfinite(seconds)) {
+                    halt(instance, "espera inválida");
+                    return;
+                }
+                if (seconds < 0) {
+                    halt(instance, "espera negativa");
+                    return;
+                }
+                if (!pushOut(instance, wire, node, 0)) return;
+                wire.waiting = true;
+                wire.remaining = seconds;
+                wire.fresh = true;
+                wire.waitDue = false;
+                return;
+            }
+            case Op::While: {
+                beginConsumption(instance);
+                const bool test = evalInput(instance, node.a).boolean;
+                if (test) {
+                    if (wire.stack.size() >= program.stackCapacity) {
+                        halt(instance, "pilha de execução excedeu o limite do blueprint");
+                        return;
+                    }
+                    wire.stack.push_back(nodeIndex);
+                    if (!pushOut(instance, wire, node, 0)) return;
+                } else {
+                    if (!pushOut(instance, wire, node, 1)) return;
+                }
+                break;
+            }
+            case Op::Once:
+                if (instance.once[node.once]) break;
+                instance.once[node.once] = 1;
+                if (!pushOut(instance, wire, node, 0)) return;
+                break;
+            case Op::LightOn:
+            case Op::LightOff:
+            case Op::LightToggle: {
+                const std::uint32_t light = instance.refs[node.a.source];
+                const LightAction action = node.op == Op::LightOn ? LightAction::On
+                                           : node.op == Op::LightOff ? LightAction::Off
+                                                                     : LightAction::Toggle;
+                host.light(light, action);
+                if (!pushOut(instance, wire, node, 0)) return;
+                break;
+            }
+            case Op::Connect: {
+                const std::uint32_t target = instance.refs[node.a.source];
+                host.connect(target);
+                if (target < instances.size()) {
+                    Instance& targetInstance = instances[target];
+                    if (!targetInstance.halted) {
+                        const Program& targetProgram = *targetInstance.program;
+                        for (std::uint32_t w = 0;
+                             w < targetProgram.events.size() && !targetInstance.halted; ++w) {
+                            if (targetProgram.events[w].op != Op::ObjectReceived) continue;
+                            fireEvent(targetInstance, w, host);
+                        }
+                    }
+                }
+                if (instance.halted) return;
+                if (!pushOut(instance, wire, node, 0)) return;
+                break;
+            }
+            case Op::WriteVariable: {
+                beginConsumption(instance);
+                const Value value = evalInput(instance, node.a);
+                instance.variables[node.variable] = value;
+                if (!pushOut(instance, wire, node, 0)) return;
+                break;
+            }
+            default:
+                break;
+            }
+        }
+    }
+
+    void fireEvent(Instance& instance, std::uint32_t wireIndex, Host& host) {
+        if (instance.halted) return;
+        Wire& wire = instance.wires[wireIndex];
+        if (wire.waiting) return;
+        if (!step(instance)) return;
+        const Program& program = *instance.program;
+        const Node& eventNode = program.nodes[program.events[wireIndex].node];
+        if (!pushOut(instance, wire, eventNode, 0)) return;
+        runWire(instance, wireIndex, host);
+    }
+
+    std::optional<std::string> advance(double seconds, Host& host) {
+        failure.reset();
+        if (!std::isfinite(seconds) || seconds < 0) seconds = 0;
+
+        for (auto& instance : instances) {
+            if (instance.halted) continue;
+            for (auto& wire : instance.wires) {
+                wire.waitDue = false;
+                if (wire.waiting) {
+                    if (wire.fresh) {
+                        wire.fresh = false;
+                    } else {
+                        wire.remaining -= seconds;
+                        if (wire.remaining <= 0) wire.waitDue = true;
+                    }
+                }
+            }
+        }
+
+        for (auto& instance : instances) {
+            if (instance.halted) continue;
+            const Program& program = *instance.program;
+            if (!instance.started) {
+                instance.started = true;
+                for (std::uint32_t w = 0; w < instance.wires.size() && !instance.halted; ++w)
+                    if (program.events[w].op == Op::Start) fireEvent(instance, w, host);
+            }
+            for (std::uint32_t w = 0; w < instance.wires.size() && !instance.halted; ++w) {
+                Wire& wire = instance.wires[w];
+                if (wire.waitDue) {
+                    wire.waitDue = false;
+                    if (wire.waiting) {
+                        wire.waiting = false;
+                        wire.remaining = 0;
+                        wire.fresh = false;
+                        runWire(instance, w, host);
+                    }
+                }
+                if (instance.halted) break;
+                if (program.events[w].op == Op::Interval) {
+                    const Node& eventNode = program.nodes[program.events[w].node];
+                    beginConsumption(instance);
+                    const double period = evalInput(instance, eventNode.a).number;
+                    if (!std::isfinite(period) || period <= 0) {
+                        halt(instance, !std::isfinite(period) ? "intervalo inválido" : "intervalo ≤ 0");
+                        break;
+                    }
+                    wire.elapsed += seconds;
+                    if (wire.elapsed >= period) {
+                        if (!wire.waiting) fireEvent(instance, w, host);
+                        wire.elapsed = std::fmod(wire.elapsed, period);
+                    }
+                }
+            }
+        }
+
+        for (auto& instance : instances) {
+            instance.steps = 0;
+            for (auto& wire : instance.wires) {
+                wire.waitDue = false;
+                wire.fresh = false;
+            }
+        }
+        return failure;
+    }
+
+    std::optional<std::string> trigger(std::uint32_t index, Host& host) {
+        failure.reset();
+        if (index >= instances.size()) return std::nullopt;
+        Instance& instance = instances[index];
+        if (instance.halted) return std::nullopt;
+        const Program& program = *instance.program;
+        for (std::uint32_t w = 0; w < program.events.size() && !instance.halted; ++w) {
+            const Op op = program.events[w].op;
+            if (op != Op::Switch && op != Op::ObjectActivated) continue;
+            if (!instance.wires[w].waiting) fireEvent(instance, w, host);
+        }
+        return failure;
+    }
+};
+
+Machine::Machine() : impl_(std::make_unique<Impl>()) {}
+
+Machine::Machine(const nlohmann::json& data, std::span<const std::string> lights)
+    : impl_(std::make_unique<Impl>()) {
+    impl_->build(data, lights);
+}
+
+Machine::~Machine() = default;
+Machine::Machine(Machine&&) noexcept = default;
+Machine& Machine::operator=(Machine&&) noexcept = default;
+
+bool Machine::empty() const { return impl_->instances.empty(); }
+std::size_t Machine::size() const { return impl_->instances.size(); }
+
+std::uint32_t Machine::find(std::string_view object) const {
+    auto found = impl_->byObject.find(std::string(object));
+    if (found == impl_->byObject.end()) return kNoInstance;
+    return found->second;
+}
+
+std::string_view Machine::object(std::uint32_t instance) const {
+    if (instance >= impl_->instances.size()) return {};
+    return impl_->instances[instance].object;
+}
+
+bool Machine::playable(std::uint32_t instance) const {
+    if (instance >= impl_->instances.size()) return false;
+    return impl_->instances[instance].playable;
+}
+
+bool Machine::playable(std::string_view object) const { return playable(find(object)); }
+
+std::uint32_t Machine::controlled() const { return impl_->controlledMask; }
+
+std::optional<std::string> Machine::advance(double gameSeconds, Host& host) {
+    return impl_->advance(gameSeconds, host);
+}
+
+std::optional<std::string> Machine::trigger(std::uint32_t instance, Host& host) {
+    return impl_->trigger(instance, host);
+}
+
+std::optional<std::string> Machine::trigger(std::string_view object, Host& host) {
+    return impl_->trigger(find(object), host);
+}
+
+void Machine::save(nlohmann::json& out) const {
+    using namespace blueprint_detail;
+    out = nlohmann::json::object();
+    out["versao"] = 1;
+    auto objects = nlohmann::json::object();
+    for (const auto& instance : impl_->instances) {
+        const Program& program = *instance.program;
+        auto saved = nlohmann::json::object();
+        saved["grafo"] = program.name;
+        saved["impressao"] = hex64(program.fingerprint);
+        saved["iniciado"] = instance.started;
+        saved["parado"] = instance.halted;
+        auto variables = nlohmann::json::object();
+        for (std::size_t i = 0; i < program.variables.size(); ++i) {
+            const Variable& variable = program.variables[i];
+            const Value& value = instance.variables[i];
+            switch (variable.type) {
+            case PinType::Number: variables[variable.name] = value.number; break;
+            case PinType::Bool: variables[variable.name] = value.boolean; break;
+            case PinType::Text: variables[variable.name] = program.strings.at(value.text); break;
+            default: break;
+            }
+        }
+        saved["variaveis"] = std::move(variables);
+        auto wires = nlohmann::json::object();
+        for (std::size_t w = 0; w < program.events.size(); ++w) {
+            const Wire& wire = instance.wires[w];
+            const bool interval = program.events[w].op == Op::Interval;
+            if (!interval && !wire.waiting) continue;
+            auto entry = nlohmann::json::object();
+            if (interval) entry["intervalo"] = wire.elapsed;
+            if (wire.waiting) {
+                entry["espera"] = wire.remaining;
+                auto stack = nlohmann::json::array();
+                for (auto it = wire.stack.rbegin(); it != wire.stack.rend(); ++it)
+                    stack.push_back(program.ids[*it]);
+                entry["pilha"] = std::move(stack);
+            }
+            wires[program.ids[program.events[w].node]] = std::move(entry);
+        }
+        saved["fios"] = std::move(wires);
+        auto once = nlohmann::json::array();
+        for (std::size_t k = 0; k < program.onceNodes.size(); ++k)
+            if (instance.once[k]) once.push_back(program.ids[program.onceNodes[k]]);
+        saved["uma_vez"] = std::move(once);
+        objects[instance.object] = std::move(saved);
+    }
+    out["objetos"] = std::move(objects);
+}
+
+void Machine::restore(const nlohmann::json& in) {
+    using namespace blueprint_detail;
+    const std::string root = "Estado dos blueprints";
+    checkFields(in, root, {"versao", "objetos"});
+    if (!in["versao"].is_number() || in["versao"].get<double>() != 1.0)
+        fail(root + ": versão desconhecida: " + display(in["versao"]));
+    checkObject(in["objetos"], root + ".objetos");
+
+    for (const auto& [key, value] : in["objetos"].items()) {
+        (void)value;
+        if (!impl_->byObject.contains(key))
+            fail(root + ": objeto desconhecido no salvamento: " + key);
+    }
+    for (const auto& instance : impl_->instances) {
+        if (!in["objetos"].contains(instance.object))
+            fail("Blueprint " + instance.program->name + ", objeto " + instance.object +
+                 ": estado ausente no salvamento");
+    }
+
+    struct PendingWire {
+        double elapsed = 0;
+        bool waiting = false;
+        double remaining = 0;
+        std::vector<std::uint32_t> stack;
+    };
+    struct PendingObject {
+        bool started = false;
+        bool halted = false;
+        std::vector<Value> variables;
+        std::vector<std::uint8_t> once;
+        std::vector<PendingWire> wires;
+    };
+    std::vector<PendingObject> pending(impl_->instances.size());
+
+    auto findNode = [](const Program& program, std::string_view id) -> std::uint32_t {
+        for (std::uint32_t i = 0; i < program.ids.size(); ++i)
+            if (program.ids[i] == id) return i;
+        return Machine::kNoInstance;
+    };
+
+    for (std::uint32_t index = 0; index < impl_->instances.size(); ++index) {
+        const Instance& instance = impl_->instances[index];
+        Program& program = *instance.program;
+        const std::string where = "Blueprint " + program.name + ", objeto " + instance.object;
+        const auto& saved = in["objetos"][instance.object];
+        checkFields(saved, where, {"grafo", "impressao", "iniciado", "parado", "variaveis", "fios", "uma_vez"});
+        if (!saved["grafo"].is_string() || saved["grafo"].get_ref<const std::string&>() != program.name)
+            fail(where + ": o grafo salvo não corresponde: " + display(saved["grafo"]));
+        if (!saved["impressao"].is_string() ||
+            saved["impressao"].get_ref<const std::string&>() != hex64(program.fingerprint))
+            fail(where + ": o grafo mudou desde o salvamento");
+        if (!saved["iniciado"].is_boolean())
+            fail(where + ".iniciado: esperado verdadeiro ou falso");
+        if (!saved["parado"].is_boolean())
+            fail(where + ".parado: esperado verdadeiro ou falso");
+        PendingObject& stage = pending[index];
+        stage.started = saved["iniciado"].get<bool>();
+        stage.halted = saved["parado"].get<bool>();
+        stage.variables.resize(program.variables.size());
+        stage.once.assign(program.onceNodes.size(), 0);
+        stage.wires.resize(program.events.size());
+
+        checkObject(saved["variaveis"], where + ".variaveis");
+        if (saved["variaveis"].size() != program.variables.size())
+            fail(where + ".variaveis: variáveis diferentes do grafo");
+        for (std::size_t v = 0; v < program.variables.size(); ++v) {
+            const auto& variable = program.variables[v];
+            auto it = saved["variaveis"].find(variable.name);
+            if (it == saved["variaveis"].end())
+                fail(where + ": variável ausente: " + variable.name);
+            stage.variables[v] = parseLiteral(*it, variable.type,
+                                              where + ".variaveis." + variable.name, program.strings);
+        }
+
+        checkObject(saved["fios"], where + ".fios");
+        for (const auto& [wireName, entry] : saved["fios"].items()) {
+            const std::uint32_t nodeIndex = findNode(program, wireName);
+            if (nodeIndex == Machine::kNoInstance)
+                fail(where + ": fio desconhecido: " + wireName);
+            const Node& node = program.nodes[nodeIndex];
+            if (!isEvent(node.op))
+                fail(where + ": fio desconhecido: " + wireName);
+            const std::string wireWhere = where + ", fio " + wireName;
+            checkFields(entry, wireWhere, {}, {"intervalo", "espera", "pilha"});
+            const std::uint32_t w = node.wire;
+            PendingWire& wire = stage.wires[w];
+            if (entry.contains("intervalo")) {
+                if (node.op != Op::Interval)
+                    fail(wireWhere + ": intervalo em fio que não é de intervalo");
+                if (!entry["intervalo"].is_number() || !std::isfinite(entry["intervalo"].get<double>()) ||
+                    entry["intervalo"].get<double>() < 0)
+                    fail(wireWhere + ": intervalo inválido");
+                wire.elapsed = entry["intervalo"].get<double>();
+            }
+            if (entry.contains("espera")) {
+                if (!entry["espera"].is_number() || !std::isfinite(entry["espera"].get<double>()) ||
+                    entry["espera"].get<double>() < 0)
+                    fail(wireWhere + ": espera inválida");
+                wire.waiting = true;
+                wire.remaining = entry["espera"].get<double>();
+                if (!entry.contains("pilha") || !entry["pilha"].is_array())
+                    fail(wireWhere + ": espera sem pilha");
+                if (entry["pilha"].size() > program.stackCapacity)
+                    fail(wireWhere + ": pilha excede o limite do blueprint");
+                for (const auto& item : entry["pilha"]) {
+                    if (!item.is_string())
+                        fail(wireWhere + ": nó da pilha inválido: " + display(item));
+                    const auto& id = item.get_ref<const std::string&>();
+                    const std::uint32_t stacked = findNode(program, id);
+                    if (stacked == Machine::kNoInstance)
+                        fail(wireWhere + ": nó da pilha desconhecido: " + id);
+                    if (!isExecutable(program.nodes[stacked].op))
+                        fail(wireWhere + ": nó da pilha não executa: " + id);
+                    wire.stack.push_back(stacked);
+                }
+            } else if (entry.contains("pilha")) {
+                fail(wireWhere + ": pilha sem espera");
+            }
+        }
+
+        if (!saved["uma_vez"].is_array())
+            fail(where + ".uma_vez: esperado uma lista");
+        for (const auto& item : saved["uma_vez"]) {
+            if (!item.is_string())
+                fail(where + ": uma_vez inválido: " + display(item));
+            const auto& id = item.get_ref<const std::string&>();
+            const std::uint32_t nodeIndex = findNode(program, id);
+            if (nodeIndex == Machine::kNoInstance ||
+                program.nodes[nodeIndex].once == Machine::kNoInstance)
+                fail(where + ": uma_vez desconhecido: " + id);
+            stage.once[program.nodes[nodeIndex].once] = 1;
+        }
+    }
+
+    for (std::uint32_t index = 0; index < impl_->instances.size(); ++index) {
+        Instance& instance = impl_->instances[index];
+        PendingObject& stage = pending[index];
+        instance.started = stage.started;
+        instance.halted = stage.halted;
+        instance.error.clear();
+        instance.variables = std::move(stage.variables);
+        instance.once = std::move(stage.once);
+        instance.steps = 0;
+        instance.stamp = 0;
+        std::fill(instance.stamps.begin(), instance.stamps.end(), 0);
+        for (std::uint32_t w = 0; w < instance.wires.size(); ++w) {
+            Wire& wire = instance.wires[w];
+            wire.elapsed = stage.wires[w].elapsed;
+            wire.waiting = stage.wires[w].waiting;
+            wire.remaining = stage.wires[w].remaining;
+            wire.fresh = false;
+            wire.waitDue = false;
+            wire.stack.clear();
+            for (auto it = stage.wires[w].stack.rbegin(); it != stage.wires[w].stack.rend(); ++it)
+                wire.stack.push_back(*it);
+        }
+    }
+    impl_->failure.reset();
+}
+
+} // namespace venn

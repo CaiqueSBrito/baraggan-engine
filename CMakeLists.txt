@@ -150,7 +150,7 @@ add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/exploration.cpp
                               venn/devices_camera.cpp venn/audio.cpp venn/weather.cpp venn/dust.cpp
                               venn/bloom.cpp venn/renderer.cpp
                               venn/camera.cpp venn/replay.cpp venn/profile.cpp venn/studio.cpp
-                              venn/library_panel.cpp venn/graph_editor.cpp venn/floorplan.cpp
+                              venn/library_panel.cpp venn/graph_editor.cpp venn/floorplan.cpp venn/blueprint.cpp
                               venn/actors.cpp venn/behavior.cpp venn/case.cpp venn/case_ui.cpp venn/case_save.cpp venn/inventory.cpp
                               venn/clinic.cpp venn/tutorial.cpp venn/occurrence_spec.cpp venn/dialogue.cpp
                               venn/dialogue_panel.cpp venn/notebook.cpp venn/instruments.cpp venn/consequences.cpp

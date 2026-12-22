@@ -2,17 +2,40 @@
 import argparse
 from functools import cache
 import json
+import math
 from pathlib import Path
 import re
 import sys
 
 
 _CATALOG = Path(__file__).resolve().parents[1] / 'venn' / 'blueprint.inc'
-_REGISTRATION = re.compile(
-    r'VENN_BLUEPRINT_(EVENT|ACTION)\("([^"]+)",\s*"([^"]+)"(?:,\s*([A-Za-z_]\w*))?\)'
+_NODE = re.compile(
+    r'VENN_BLUEPRINT_NODE\("([^"]+)",\s*"([^"]+)",\s*"([^"]+)",\s*(event|action|flow|value),'
+    r'\s*"([^"]*)",\s*(\w+),\s*"([^"]*)"\)'
 )
+_PIN = re.compile(r'([a-z_0-9]+):(exec|number|bool|text|variavel|light|asset)(!?)')
+_VARIABLE_TYPES = ('number', 'bool', 'text')
+_REFERENCES = ('light', 'asset')
+_OPERATIONS = ('=', '≠', '<', '≤', '>', '≥')
+_NODE_FIELDS = ('x', 'y', 'variavel', 'operacao')
+_VARIABLE_NODES = ('variavel.ler', 'variavel.gravar')
 # Um objeto aciona o blueprint de outro: a ação de quem liga e o evento de quem recebe.
 _CONNECT, _RECEIVED = 'objeto.ligar', 'objeto.ligado'
+
+
+def _pins(text, where):
+    if text.count('|') != 1:
+        raise ValueError(f'Catálogo de blueprints: {where}: pinos mal formados')
+    result = []
+    for part in text.split('|'):
+        pins = {}
+        for item in filter(None, part.split(',')):
+            match = _PIN.fullmatch(item)
+            if match is None or match[1] in pins:
+                raise ValueError(f'Catálogo de blueprints: {where}: pino inválido: {item}')
+            pins[match[1]] = dict(type=match[2], required=match[3] == '!')
+        result.append(pins)
+    return result
 
 
 @cache
@@ -22,18 +45,23 @@ def _catalog():
         line = line.strip()
         if not line or line.startswith('//'):
             continue
-        match = _REGISTRATION.fullmatch(line)
+        match = _NODE.fullmatch(line)
         if match is None:
             raise ValueError(f'Catálogo de blueprints: linha {index} inválida')
-        kind, name, target, handler = match.groups()
-        if name in result or (kind == 'ACTION') != (handler is not None):
+        name, title, group, kind, target, handler, pins = match.groups()
+        if name in result or (kind == 'action') != (handler != 'nullptr'):
             raise ValueError(f'Catálogo de blueprints: registro inválido de {name}')
-        result[name] = dict(kind=kind.lower(), target=target)
+        if (kind in ('flow', 'value') and target) or (kind == 'action' and not target):
+            raise ValueError(f'Catálogo de blueprints: alvo inválido em {name}')
+        inputs, outputs = _pins(pins, name)
+        result[name] = dict(title=title, group=group, kind=kind, target=target, inputs=inputs, outputs=outputs)
     return result
 
 
 def catalog():
-    return {name: spec.copy() for name, spec in _catalog().items()}
+    """Tipos que o runtime atual executa; o editor e o formato 1 só recebem estes."""
+    return {name: dict(kind=spec['kind'], target=spec['target'])
+            for name, spec in _catalog().items() if spec['target']}
 
 
 def _object(value, where):
@@ -42,15 +70,35 @@ def _object(value, where):
     return value
 
 
-def _fields(value, where, *fields):
-    if _object(value, where).keys() != set(fields):
-        raise ValueError(f"{where}: campos esperados: {', '.join(fields)}")
+def _shape(value, where, required, optional=()):
+    fields = _object(value, where).keys()
+    if fields - set(required) - set(optional) or set(required) - fields:
+        extra = f' (opcionais: {", ".join(optional)})' if optional else ''
+        raise ValueError(f"{where}: campos esperados: {', '.join(required)}{extra}")
 
 
 def _id(value, where):
     if not isinstance(value, str) or not value:
         raise ValueError(f'{where}: esperado um ID não vazio')
     return value
+
+
+def _number(value, where):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f'{where}: esperado um número')
+    if not math.isfinite(value):
+        raise ValueError(f'{where}: NaN e infinito não são aceitos')
+    return value
+
+
+def _literal(value, kind, where):
+    if kind == 'number':
+        return _number(value, where)
+    if kind == 'bool' and isinstance(value, bool):
+        return value
+    if kind == 'text' and isinstance(value, str):
+        return value
+    raise ValueError(f'{where}: valor incompatível com o tipo {kind}')
 
 
 def _entity_kind(entities, value, where):
@@ -63,86 +111,230 @@ def _entity_kind(entities, value, where):
     return kind
 
 
-def _validate_graph(graph, where, types, parameter_types):
-    _fields(graph, where, 'nodes', 'edges', 'parameters')
-    parameters = _object(graph['parameters'], f'{where}.parameters')
-    for parameter, kind in parameters.items():
-        _id(parameter, f'{where}.parameters')
-        if not isinstance(kind, str) or kind not in parameter_types:
-            raise ValueError(f'{where}.parameters.{parameter}: tipo de referência desconhecido: {kind!r}')
+def _pin(value, where):
+    text = _id(value, where)
+    node, _, pin = text.rpartition('.')
+    if not node or not pin:
+        raise ValueError(f'{where}: ligação deve ser "nó.pino": {text}')
+    return node, pin
 
+
+def _pin_type(entry, kind, variables):
+    return variables[entry['node']['variavel']]['tipo'] if kind == 'variavel' else kind
+
+
+def _upgrade(graph, where):
+    """Converte o formato 1 para o formato 2; o formato 2 volta como está."""
+    _object(graph, where)
+    if graph.get('formato') == 2:
+        return graph
+    if 'formato' in graph:
+        raise ValueError(f'{where}.formato: versão desconhecida: {graph["formato"]!r}')
+    _shape(graph, where, ('nodes', 'edges', 'parameters'))
     if not isinstance(graph['nodes'], list) or not isinstance(graph['edges'], list):
         raise ValueError(f'{where}: nodes e edges devem ser listas')
-    nodes, event_targets = {}, set()
+    types, kinds, nodes = _catalog(), {}, []
     for index, node in enumerate(graph['nodes']):
         location = f'{where}.nodes[{index}]'
         _object(node, location)
-        identifier = _id(node.get('id'), f'{location}.id')
         name = _id(node.get('type'), f'{location}.type')
         spec = types.get(name)
         if spec is None:
             raise ValueError(f'{location}: tipo de nó desconhecido: {name}')
-        if identifier in nodes:
-            raise ValueError(f'{location}: ID de nó duplicado: {identifier}')
-        kind, target = spec['kind'], spec['target']
-        if kind == 'action':
-            _fields(node, location, 'id', 'type', 'parameter')
-            parameter = _id(node['parameter'], f'{location}.parameter')
-            if parameters.get(parameter) != target:
-                raise ValueError(f'{location}: ação exige um parâmetro declarado do tipo {target}: {parameter}')
+        if not spec['target']:
+            raise ValueError(f'{location}: {name} só existe no formato 2')
+        identifier = _id(node.get('id'), f'{location}.id')
+        if identifier in kinds:
+            raise ValueError(f'{where}, nó {identifier}: ID de nó duplicado')
+        kinds[identifier] = spec['kind']
+        if spec['kind'] == 'action':
+            _shape(node, location, ('id', 'type', 'parameter'))
+            pin = next(name for name, pin_spec in spec['inputs'].items() if pin_spec['type'] == spec['target'])
+            values = {pin: _id(node['parameter'], f'{location}.parameter')}
         else:
-            _fields(node, location, 'id', 'type')
-            event_targets.add(target)
-        nodes[identifier] = kind
-
-    edges = set()
+            _shape(node, location, ('id', 'type'))
+            values = {}
+        nodes.append(dict(id=identifier, type=name, values=values))
+    edges = []
     for index, edge in enumerate(graph['edges']):
         location = f'{where}.edges[{index}]'
         if not isinstance(edge, list) or len(edge) != 2:
             raise ValueError(f'{location}: esperados dois IDs de nós [origem, destino]')
-        source = _id(edge[0], location)
-        destination = _id(edge[1], location)
-        if nodes.get(source) != 'event' or nodes.get(destination) != 'action':
-            raise ValueError(f'{location}: a aresta deve ligar um evento a uma ação do mesmo grafo')
-        if (source, destination) in edges:
-            raise ValueError(f'{location}: aresta duplicada')
-        edges.add((source, destination))
-    return event_targets
+        source, destination = _id(edge[0], location), _id(edge[1], location)
+        if kinds.get(source) != 'event' or kinds.get(destination) != 'action':
+            raise ValueError(f'{where}, nó {source}: a aresta deve ligar um evento a uma ação do mesmo grafo')
+        edges.append([f'{source}.saida', f'{destination}.entrada'])
+    return dict(formato=2, nodes=nodes, edges=edges, parameters=graph['parameters'], variables={})
 
 
-def validate(d, entities):
-    """Valida grafos e vínculos contra o mapa de entidades da cena; não altera a autoria."""
-    _object(d, 'autoria')
-    graphs = _object(d.get('graphs'), 'graphs')
-    bindings = _object(d.get('bindings'), 'bindings')
-    _object(entities, 'entities')
+def _graph(graph, where):
+    """Valida um grafo (formato 1 ou 2) e devolve o formato 2 canônico."""
+    graph = _upgrade(graph, where)
+    _shape(graph, where, ('formato', 'nodes', 'edges', 'parameters', 'variables'))
+    if not isinstance(graph['nodes'], list) or not isinstance(graph['edges'], list):
+        raise ValueError(f'{where}: nodes e edges devem ser listas')
     types = _catalog()
-    parameter_types = {spec['target'] for spec in types.values() if spec['kind'] == 'action'}
-    event_targets = {}
-    for identifier, graph in graphs.items():
-        _id(identifier, 'graphs')
-        event_targets[identifier] = _validate_graph(graph, f'graphs.{identifier}', types, parameter_types)
+    parameters = _object(graph['parameters'], f'{where}.parameters')
+    for name, kind in parameters.items():
+        _id(name, f'{where}.parameters')
+        if kind not in _REFERENCES:
+            raise ValueError(f'{where}.parameters.{name}: tipo de referência desconhecido: {kind!r}')
+    variables = _object(graph['variables'], f'{where}.variables')
+    for name, variable in variables.items():
+        _id(name, f'{where}.variables')
+        location = f'{where}.variables.{name}'
+        _shape(variable, location, ('tipo', 'valor', 'ajustavel'))
+        if variable['tipo'] not in _VARIABLE_TYPES:
+            raise ValueError(f'{location}: tipo desconhecido: {variable["tipo"]!r}')
+        _literal(variable['valor'], variable['tipo'], f'{location}.valor')
+        if not isinstance(variable['ajustavel'], bool):
+            raise ValueError(f'{location}.ajustavel: esperado verdadeiro ou falso')
 
-    for identifier, binding in bindings.items():
-        where = f'bindings.{identifier}'
-        _fields(binding, where, 'graph', 'refs')
-        graph = _id(binding['graph'], f'{where}.graph')
-        if graph not in graphs:
-            raise ValueError(f'{where}: grafo desconhecido: {graph}')
-        trigger = _entity_kind(entities, identifier, where)
-        if event_targets[graph] != {trigger}:
-            raise ValueError(f'{where}: o grafo deve ter eventos e todos devem aceitar {trigger}')
-        refs = _object(binding['refs'], f'{where}.refs')
-        parameters = graphs[graph]['parameters']
-        if refs.keys() != parameters.keys():
-            raise ValueError(f'{where}.refs: informe todos e apenas os parâmetros do grafo')
-        for parameter, target in parameters.items():
-            location = f'{where}.refs.{parameter}'
-            if _entity_kind(entities, refs[parameter], location) != target:
-                raise ValueError(f'{location}: a referência deve apontar para uma entidade do tipo {target}')
-            if refs[parameter].partition('/')[0] != identifier.partition('/')[0]:
-                raise ValueError(f'{location}: escolha uma referência da mesma residência')
-    _connections(graphs, bindings)
+    nodes = {}
+    for index, node in enumerate(graph['nodes']):
+        location = f'{where}.nodes[{index}]'
+        _shape(node, location, ('id', 'type', 'values'), _NODE_FIELDS)
+        identifier = _id(node['id'], f'{location}.id')
+        name = _id(node['type'], f'{location}.type')
+        spec = types.get(name)
+        if spec is None:
+            raise ValueError(f'{location}: tipo de nó desconhecido: {name}')
+        if identifier in nodes:
+            raise ValueError(f'{where}, nó {identifier}: ID de nó duplicado')
+        here = f'{where}, nó {identifier}'
+        for field in ('x', 'y'):
+            if field in node:
+                _number(node[field], f'{here}.{field}')
+        variable = node.get('variavel')
+        if name in _VARIABLE_NODES:
+            if not isinstance(variable, str) or variable not in variables:
+                raise ValueError(f'{here}: variável inexistente: {variable}')
+        elif 'variavel' in node:
+            raise ValueError(f'{here}: {name} não usa variável')
+        if name == 'valor.comparar':
+            if node.get('operacao') not in _OPERATIONS:
+                raise ValueError(f'{here}: operação inválida: esperado uma de {" ".join(_OPERATIONS)}')
+        elif 'operacao' in node:
+            raise ValueError(f'{here}: {name} não tem operação')
+        pins = spec['inputs']
+        for pin, value in _object(node['values'], f'{here}.values').items():
+            if pin not in pins:
+                raise ValueError(f'{here}.values: pino inexistente: {pin}')
+            kind = pins[pin]['type']
+            if kind in ('exec', 'variavel'):
+                raise ValueError(f'{here}.values.{pin}: pino {kind} não recebe valor')
+            if kind in _REFERENCES:
+                if not isinstance(value, str) or parameters.get(value) != kind:
+                    raise ValueError(f'{here}.values.{pin}: parâmetro inexistente ou de tipo errado: {value}')
+                continue
+            _literal(value, kind, f'{here}.values.{pin}')
+            if name == 'fluxo.esperar' and pin == 'segundos' and value < 0:
+                raise ValueError(f'{here}: espera negativa')
+            if name == 'evento.intervalo' and value <= 0:
+                raise ValueError(f'{here}: intervalo ≤ 0')
+        nodes[identifier] = dict(spec=spec, node=node)
+
+    links, pairs, value_sources = {}, set(), {}
+    for index, edge in enumerate(graph['edges']):
+        location = f'{where}.edges[{index}]'
+        if not isinstance(edge, list) or len(edge) != 2:
+            raise ValueError(f'{location}: esperados dois pinos [origem, destino]')
+        (source, source_pin), (target, target_pin) = _pin(edge[0], location), _pin(edge[1], location)
+        for pin_node in (source, target):
+            if pin_node not in nodes:
+                raise ValueError(f'{where}, nó {pin_node}: nó inexistente')
+        outputs, inputs = nodes[source]['spec']['outputs'], nodes[target]['spec']['inputs']
+        if source_pin not in outputs:
+            raise ValueError(f'{where}, nó {source}: sentido errado: {source_pin} não é saída'
+                             if source_pin in nodes[source]['spec']['inputs']
+                             else f'{where}, nó {source}: pino inexistente: {source_pin}')
+        if target_pin not in inputs:
+            raise ValueError(f'{where}, nó {target}: sentido errado: {target_pin} não é entrada'
+                             if target_pin in nodes[target]['spec']['outputs']
+                             else f'{where}, nó {target}: pino inexistente: {target_pin}')
+        source_type = _pin_type(nodes[source], outputs[source_pin]['type'], variables)
+        target_type = _pin_type(nodes[target], inputs[target_pin]['type'], variables)
+        if 'exec' in (source_type, target_type):
+            if source_type != target_type:
+                raise ValueError(f'{where}, nó {source}: exec não liga a valor')
+        elif source_type != target_type:
+            raise ValueError(f'{where}, nó {target}: tipos incompatíveis: {source_type} não liga a {target_type}')
+        key = (source, source_pin, target, target_pin)
+        if key in pairs:
+            raise ValueError(f'{where}, nó {target}: aresta duplicada')
+        pairs.add(key)
+        if target_type != 'exec':
+            if (target, target_pin) in links:
+                raise ValueError(f'{where}, nó {target}: segunda ligação na entrada de valor {target_pin}')
+            links[(target, target_pin)] = source
+            value_sources.setdefault(target, []).append(source)
+
+    for identifier, entry in nodes.items():
+        for pin, spec in entry['spec']['inputs'].items():
+            if spec['required'] and pin not in entry['node']['values'] and (identifier, pin) not in links:
+                raise ValueError(f'{where}, nó {identifier}: entrada obrigatória vazia: {pin}')
+
+    done = set()
+
+    def visit(identifier, path):
+        if identifier in path:
+            cycle = [*path[path.index(identifier):], identifier]
+            raise ValueError(f'{where}, nó {identifier}: ciclo de valores: {" → ".join(cycle)}')
+        if identifier in done:
+            return
+        for source in value_sources.get(identifier, ()):
+            visit(source, [*path, identifier])
+        done.add(identifier)
+
+    for identifier in nodes:
+        visit(identifier, [])
+    return graph
+
+
+def _legacy_graph(graph, where):
+    """Formato 1 de um grafo válido; recusa o que o runtime atual não executa."""
+    graph = _graph(graph, where)
+    if graph['variables']:
+        raise ValueError(f'{where}: variáveis não existem no runtime atual')
+    types, kinds, nodes = _catalog(), {}, []
+    for node in graph['nodes']:
+        spec = types[node['type']]
+        if not spec['target']:
+            raise ValueError(f"{where}, nó {node['id']}: {node['type']} não executa nesta versão do runtime")
+        kinds[node['id']] = spec['kind']
+        if spec['kind'] == 'action':
+            pin = next(name for name, pin_spec in spec['inputs'].items() if pin_spec['type'] == spec['target'])
+            nodes.append(dict(id=node['id'], type=node['type'], parameter=node['values'][pin]))
+        else:
+            nodes.append(dict(id=node['id'], type=node['type']))
+    edges = []
+    for source, destination in graph['edges']:
+        source_node, destination_node = source.rpartition('.')[0], destination.rpartition('.')[0]
+        if kinds.get(source_node) != 'event' or kinds.get(destination_node) != 'action':
+            raise ValueError(f'{where}, nó {source_node}: ligação {source} → {destination} não existe no runtime atual')
+        edges.append([source_node, destination_node])
+    return dict(nodes=nodes, edges=edges, parameters=dict(graph['parameters']))
+
+
+def _legacy_binding(binding):
+    if isinstance(binding, dict) and binding.get('values') == {}:
+        return {key: value for key, value in binding.items() if key != 'values'}
+    return binding
+
+
+def to_legacy(d, *, strict):
+    """Formato 1 que o runtime atual lê. Sem strict, grafo que ele não executa segue no formato 2."""
+    def graph(identifier, value):
+        try:
+            return _legacy_graph(value, f'Blueprint {identifier}')
+        except ValueError:
+            if strict:
+                raise
+            return value
+
+    graphs = {key: graph(key, value) for key, value in d.get('graphs', {}).items()}
+    bindings = {key: _legacy_binding(value) for key, value in d.get('bindings', {}).items()}
+    return d | {'graphs': graphs, 'bindings': bindings}
 
 
 def _connections(graphs, bindings):
@@ -150,8 +342,12 @@ def _connections(graphs, bindings):
     def targets(identifier, received):
         graph, refs = graphs[bindings[identifier]['graph']], bindings[identifier]['refs']
         nodes = {node['id']: node for node in graph['nodes']}
-        return [refs[nodes[action]['parameter']] for event, action in graph['edges']
-                if (nodes[event]['type'] == _RECEIVED) == received and nodes[action]['type'] == _CONNECT]
+        result = []
+        for source, destination in graph['edges']:
+            event, action = source.rpartition('.')[0], destination.rpartition('.')[0]
+            if (nodes[event]['type'] == _RECEIVED) == received and nodes[action]['type'] == _CONNECT:
+                result.append(refs[nodes[action]['values']['objeto']])
+        return result
 
     def follow(identifier, received, path):
         for target in targets(identifier, received):
@@ -166,6 +362,49 @@ def _connections(graphs, bindings):
     for identifier in bindings:
         for received in (False, True):
             follow(identifier, received, [identifier])
+
+
+def validate(d, entities):
+    """Valida grafos e vínculos contra o mapa de entidades da cena; não altera a autoria."""
+    _object(d, 'autoria')
+    graphs = _object(d.get('graphs'), 'graphs')
+    bindings = _object(d.get('bindings'), 'bindings')
+    _object(entities, 'entities')
+    types = _catalog()
+    canonical = {}
+    for identifier, graph in graphs.items():
+        _id(identifier, 'graphs')
+        canonical[identifier] = _graph(graph, f'Blueprint {identifier}')
+
+    for identifier, binding in bindings.items():
+        where = f'bindings.{identifier}'
+        _shape(binding, where, ('graph', 'refs'), ('values',))
+        graph_name = _id(binding['graph'], f'{where}.graph')
+        if graph_name not in canonical:
+            raise ValueError(f'{where}: grafo desconhecido: {graph_name}')
+        graph = canonical[graph_name]
+        trigger = _entity_kind(entities, identifier, where)
+        kinds = [types[node['type']] for node in graph['nodes']]
+        targets = {spec['target'] for spec in kinds if spec['kind'] == 'event' and spec['target']}
+        if not any(spec['kind'] == 'event' for spec in kinds) or (targets and targets != {trigger}):
+            raise ValueError(f'{where}: o grafo deve ter eventos e todos devem aceitar {trigger}')
+        refs = _object(binding['refs'], f'{where}.refs')
+        parameters = graph['parameters']
+        if refs.keys() != parameters.keys():
+            raise ValueError(f'{where}.refs: informe todos e apenas os parâmetros do grafo')
+        for parameter, target in parameters.items():
+            location = f'{where}.refs.{parameter}'
+            if _entity_kind(entities, refs[parameter], location) != target:
+                raise ValueError(f'{location}: a referência deve apontar para uma entidade do tipo {target}')
+            if refs[parameter].partition('/')[0] != identifier.partition('/')[0]:
+                raise ValueError(f'{location}: escolha uma referência da mesma residência')
+        values = _object(binding.get('values', {}), f'{where}.values')
+        for name, value in values.items():
+            variable = graph['variables'].get(name)
+            if variable is None or not variable['ajustavel']:
+                raise ValueError(f'{where}.values.{name}: variável inexistente ou não ajustável')
+            _literal(value, variable['tipo'], f'{where}.values.{name}')
+    _connections(canonical, {key: value | {'values': value.get('values', {})} for key, value in bindings.items()})
 
 
 def _input(path):
@@ -191,8 +430,13 @@ def _query(d, revision, identifier):
 
 def _replace_action(graph, old, new):
     types = _catalog()
-    if (old == new or old not in types or new not in types or
-            types[old]['kind'] != 'action' or types[old] != types[new]):
+    if old == new or old not in types or new not in types:
+        raise ValueError('--replace exige duas ações distintas com o mesmo tipo de parâmetro')
+
+    def layout(spec):
+        return spec['kind'], spec['target'], spec['inputs']
+
+    if types[old]['kind'] != 'action' or layout(types[old]) != layout(types[new]):
         raise ValueError('--replace exige duas ações distintas com o mesmo tipo de parâmetro')
     if not any(node['type'] == old for node in graph['nodes']):
         raise ValueError(f'O grafo não contém a ação {old}')
@@ -270,7 +514,7 @@ def main(argv=None):
         args = _parser().parse_args(argv)
         command = args.command
         if command == 'catalog':
-            result = catalog()
+            result = _catalog()
         else:
             import studio
 
@@ -299,7 +543,7 @@ def main(argv=None):
         return 0
     except (OSError, ValueError) as error:
         message = str(error)
-        print(json.dumps({'error': message}, ensure_ascii=False) if '--json' in argv else f'Blueprint: {message}',
+        print(json.dumps({'error': message}, ensure_ascii=False) if '--json' in argv else message,
               file=sys.stderr)
         return 1
 

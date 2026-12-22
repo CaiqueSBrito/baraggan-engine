@@ -24,7 +24,8 @@ _EXTERIOR_FIELDS = {'sky': (0, 2), 'sun': (0, 2), 'wetness': (0, 2)}
 
 
 def contents(source):
-    return source.get('studio', {section: {} for section in SECTIONS})
+    # O runtime atual lê o formato 1; grafos que só existem no formato 2 seguem como estão para a validação recusar.
+    return blueprint.to_legacy(source.get('studio', {section: {} for section in SECTIONS}), strict=False)
 
 
 def revision(doc):
@@ -460,7 +461,7 @@ def history(path, neighborhood, redo):
 def _remap(binding, names):
     if any(target not in names for target in binding['refs'].values()):
         raise ValueError('Inclua também os modelos com as luzes vinculadas. Um prefab não guarda IDs de outra casa.')
-    return dict(graph=binding['graph'], refs={k: names[v] for k, v in binding['refs'].items()})
+    return binding | {'refs': {k: names[v] for k, v in binding['refs'].items()}}
 
 
 def arrange(doc, d, root, action):
