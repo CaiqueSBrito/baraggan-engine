@@ -1,6 +1,7 @@
 #include "incident.hpp"
 #include "audio.hpp"
 #include "renderer.hpp"
+#include "trace.hpp"
 #include <nlohmann/json.hpp>
 #include <SDL3/SDL_timer.h>
 #include <cerrno>
@@ -42,6 +43,7 @@ Incident::Incident(int fd, Renderer& target, Audio& audio, const OccurrenceSpec&
 
 void Incident::rebuild(const std::vector<glm::vec3>& impacts, bool restore, const Rubble::Snapshot* saved) {
     const auto start = SDL_GetTicksNS();
+    Span span(Slice::Colliders);
     Room& room = renderer.world();
     if (impacts.empty()) {
         renderer.dynamics(nullptr);
@@ -57,6 +59,7 @@ void Incident::rebuild(const std::vector<glm::vec3>& impacts, bool restore, cons
     }
     // Envie o histórico completo também no F9: o servidor não é dono da partida.
     uint32_t count = uint32_t(impacts.size());
+    std::optional<Span> exchange(std::in_place,Slice::Structure);
     transfer(channel,&count,sizeof count,true);
     uint32_t previous = restore ? 0 : uint32_t(applied);
     transfer(channel,&previous,sizeof previous,true);
@@ -65,6 +68,8 @@ void Incident::rebuild(const std::vector<glm::vec3>& impacts, bool restore, cons
     receive(channel,data,16*1024*1024);
     const auto result = Json::parse(data);
     if (result.contains("error")) throw std::runtime_error(result.at("error").get<std::string>());
+    if (auto* trace = FrameTrace::active) trace->cutMs += result.at("ms").get<double>();
+    exchange.reset();
     if (!original) original.emplace(room);
     // No F9, só publicar após conferir as poses contra as formas refeitas pela planta.
     Room staged;
@@ -73,10 +78,12 @@ void Incident::rebuild(const std::vector<glm::vec3>& impacts, bool restore, cons
     Breach breach;
     result.at("hidden").get_to(breach.hidden);
     for (const auto& id : result.at("removed")) target.removed.at(id.get<size_t>()) = 1;
+    exchange.emplace(Slice::Structure);
     receive(channel,target.slabs,65536);
     receive(channel,target.flights,1024);
     receive(channel,breach.vertices,4000000);
     receive(channel,breach.indices,12000000);
+    exchange.reset();
     for (const auto& row : result.at("bodies")) {
         auto [x,y,z,w,h,d] = row.get<std::array<float,6>>();
         target.bodies.push_back({{x,z},{w*.5f,d*.5f},{1,0},y-h*.5f,y+h*.5f});
@@ -112,7 +119,10 @@ void Incident::advance(Exploration& player, View& view, Audio& audio, Actors* ac
     auto& state = game.state;
     const auto revision = game.loadRevision;
     const int previousSpeaker = state.speaking;
-    game.advance(player,view,audio,*this,dt);
+    {
+        Span span(Slice::Game);
+        game.advance(player,view,audio,*this,dt);
+    }
     const bool restored = revision != game.loadRevision;
     if (applied != game.impacts.size()) rebuild(game.impacts,false);
     if (restored) {
@@ -124,19 +134,26 @@ void Incident::advance(Exploration& player, View& view, Audio& audio, Actors* ac
         if (rubble) {
             auto& room = renderer.world();
             const auto n = room.bodies.size();
-            rubble->advance(step);
+            {
+                Span span(Slice::Physics);
+                rubble->advance(step);
+            }
+            Span span(Slice::Colliders);
             rubble->sync(room);
             if (room.bodies.size() != n && behavior) behavior->rebuild(room);
         }
+        Span span(Slice::Behavior);
         if (behavior) behavior->advance(state,view,step);
     }
     if (state.speaking >= 0 && !game.paused()) {
+        Span span(Slice::Audio);
         auto& actor = state.actors[state.speaking];
         actor.talk = audio.voice(state.speaking,actor.feet+glm::vec3{0,1.45f,0},
                                  game.speech(),game.speechRemaining());
     } else if (previousSpeaker >= 0) {
         audio.voice(-1,{},nullptr,0.f);
     }
+    Span span(Slice::Skinning);
     if (actors) actors->animate(state,view.eye,step);
 }
 } // namespace venn

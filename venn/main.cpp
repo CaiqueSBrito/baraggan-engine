@@ -5,6 +5,7 @@
 #include "editor.hpp"
 #include "replay.hpp"
 #include "profile.hpp"
+#include "trace.hpp"
 #include "incident.hpp"
 #include "occurrence_spec.hpp"
 #include "pilot.hpp"
@@ -422,15 +423,16 @@ struct RouteTimes {
     uint64_t allocated = 0;
     uint32_t late = 0;
     int skip = 120; // Aquecimento.
-    void sample(double ms, bool captured, const Metrics& m) {
+    bool sample(double ms, bool captured, const Metrics& m) { // Verdadeiro se o quadro entra na medição.
         allocated = std::max(allocated, uint64_t(m.allocated));
         if (captured) {
             ++captures;
             skip = std::max(skip, 2);
         }
-        if (skip) { --skip; return; }
+        if (skip) { --skip; return false; }
         times.push_back(ms);
         late += ms > 1000./60.;
+        return true;
     }
     void print() {
         if (times.empty()) return;
@@ -558,6 +560,8 @@ void run(SDL_Window* window, const Options& opts) {
     if (replay.live()) limit.interval = SDL_NS_PER_SECOND / 60;
     if (opts.benchmark) benchmark.times.reserve(16384);
     else monitor.times.reserve(512);
+    std::optional<FrameTrace> trace;
+    if (pilot) trace.emplace(std::filesystem::path(opts.rescue) / (opts.validation ? "quadros-validacao.csv" : "quadros.csv"));
     uint64_t previous = SDL_GetTicksNS();
     double dtMs = 0;
     bool npcVoice = false;
@@ -653,7 +657,10 @@ void run(SDL_Window* window, const Options& opts) {
         bool muted = !(flags & SDL_WINDOW_INPUT_FOCUS) || profile.has_value();
         if (player && !muted && (!show || !ImGui::GetIO().WantCaptureKeyboard))
             controls.movement = movement();
-        if (pilot) controls.movement = pilot->input(*game,*player,renderer.room(),camera.view);
+        if (pilot) {
+            Span span(Slice::Harness);
+            controls.movement = pilot->input(*game,*player,renderer.room(),camera.view);
+        }
         if (replay.active()) {
             controls.forward = camera.view.forward;
             controls = replay.input(controls,camera.view,*player);
@@ -695,6 +702,7 @@ void run(SDL_Window* window, const Options& opts) {
                 game->wallImpacts.erase(game->wallImpacts.begin());
             }
             const auto soundStart = profile ? SDL_GetTicksNS() : 0;
+            Span span(Slice::Audio);
             const auto& v = camera.view;
             const bool silent = muted || (game && game->paused());
             // muted é só o foco da janela; a pausa do jogo entra por setPaused
@@ -723,13 +731,19 @@ void run(SDL_Window* window, const Options& opts) {
             audio->setPaused(game && game->paused());
         }
         auto previousMode = editor ? editor->mode : Editor::Playing;
-        if (game) game->captureDevices(renderer,camera.view);
+        if (game) {
+            Span span(Slice::Feed);
+            game->captureDevices(renderer,camera.view);
+        }
         const Machine* blueprintState = player ? player->blueprintMachine() : nullptr;
         bool speaking = false;
         if (blueprintState) for (const auto& npc : blueprintState->npcs())
             speaking |= npc.speechRemaining > 0.f && npc.speech.has_value();
-        bool overlay = interface(renderer,limit,camera,monitor,show,
-                                 player && !opts.benchmark && (opts.panel || show || game || speaking) ? &*player : nullptr,editor,game);
+        bool overlay = [&] {
+            Span span(Slice::Interface);
+            return interface(renderer,limit,camera,monitor,show,
+                             player && !opts.benchmark && (opts.panel || show || game || speaking) ? &*player : nullptr,editor,game);
+        }();
         if (editor) {
             if (editor->quit) return;
             if (previousMode != editor->mode && camera.looking) {
@@ -798,6 +812,7 @@ void run(SDL_Window* window, const Options& opts) {
             std::printf("Quadro da ruptura até a apresentação: %.2f ms\n",(SDL_GetTicksNS()-frameStart)*1e-6);
         if (pilot && pilot->done()) {
             route.print();
+            renderer.reportMemory();
             std::puts("Roteiro concluído: ocorrência resolvida e pagamento integral confirmado.");
             return;
         }
@@ -818,10 +833,10 @@ void run(SDL_Window* window, const Options& opts) {
         const auto now = limit.finish(previous);
         dtMs = (now - previous) * 1e-6;
         previous = now;
-        if (pilot) route.sample(dtMs, capture, m);
+        if (pilot) trace->finish(now, dtMs, capture, route.sample(dtMs, capture, m), m);
         if (opts.benchmark) {
             if (benchmark.sample(dtMs, m, camera.view.flashlight, profile ? &*profile : nullptr, renderer)) return;
-        } else if ((!editor && show) || opts.capture) monitor.sample(dtMs, renderer);
+        } else if ((!editor && show) || opts.capture || pilot) monitor.sample(dtMs, renderer);
     }
 }
 }

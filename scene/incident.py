@@ -10,6 +10,7 @@ import socket
 import struct
 import subprocess
 import sys
+import time
 
 import architecture
 import bake
@@ -105,6 +106,7 @@ class Structure:
     def rebuild(self, points, applied):
         # Uma fratura por impacto, inclusive no F9: os índices persistidos identificam
         # a ordem de criação, não a diferença entre a planta inteira e o último rombo.
+        start = time.perf_counter()
         points = tuple(points)
         prefix = applied if applied and self.points == points[:applied] else 0
         after = self.previous if prefix else self.base
@@ -148,6 +150,7 @@ class Structure:
             vertices, indices = memoryview(mesh.vertices).cast('B'), memoryview(mesh.indices).cast('B')
         self.previous = after
         self.points = points
+        event['ms'] = 1000 * (time.perf_counter() - start)
         return json.dumps(event, allow_nan=False).encode(), nav[12:slab_end], nav[slab_end:], vertices, indices
 
 

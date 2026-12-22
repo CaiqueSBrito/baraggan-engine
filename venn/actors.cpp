@@ -73,7 +73,8 @@ struct Morph {
 struct Sample { vec3 origin; vec4 rotation; }; // Quaternion xyzw do GLB.
 struct Lod {
     std::vector<MeshVertex> vertices;
-    std::vector<uint32_t> indices;
+    std::vector<uint32_t> indices;    // Agrupados por faixa: opacos | cutout c/ sombra | cutout s/ sombra.
+    std::array<uint32_t, 3> bands{}; // Índices de cada faixa.
     std::vector<Morph> morphs;
 };
 struct Pose { vec3 origin; quat rotation; };
@@ -209,7 +210,24 @@ Pose blendPose(const Pose& a, const Pose& b, float w) {
     return {glm::mix(a.origin, b.origin, w), blend(a.rotation, b.rotation, w)};
 }
 
-void readLod(Reader& input, Lod& lod, uint32_t joints, uint32_t layers) {
+// Agrupa os triângulos por faixa, sem mudar a ordem dentro de cada uma.
+void partition(Lod& lod, std::span<const LayerInfo> layerInfo) {
+    auto band = [&](size_t k) -> size_t {
+        const auto& li = layerInfo[lod.vertices[lod.indices[k]].layer];
+        return li.cutoff == 0 ? 0 : li.shadowCutoff > 0 ? 1 : 2;
+    };
+    for (size_t k = 0; k < lod.indices.size(); k += 3) lod.bands[band(k)] += 3;
+    std::array<size_t, 3> next{0, lod.bands[0], size_t(lod.bands[0]) + lod.bands[1]};
+    std::vector<uint32_t> sorted(lod.indices.size());
+    for (size_t k = 0; k < lod.indices.size(); k += 3) {
+        auto& at = next[band(k)];
+        std::copy_n(lod.indices.begin() + k, 3, sorted.begin() + at);
+        at += 3;
+    }
+    lod.indices = std::move(sorted);
+}
+
+void readLod(Reader& input, Lod& lod, uint32_t joints, std::span<const LayerInfo> layerInfo) {
     const auto [nv, ni, nm] = input.get<std::array<uint32_t, 3>>();
     input.require(nv > 0 && nv <= 260000 && ni >= 3 && ni <= 1500000 && ni % 3 == 0 && nm <= nv,
                   "contagens inválidas no LOD");
@@ -219,7 +237,7 @@ void readLod(Reader& input, Lod& lod, uint32_t joints, uint32_t layers) {
     for (const auto& v : lod.vertices) {
         const float norm = lengthSquared(v.normal);
         input.require(finite(v.position) && finite(v.normal) && finite(v.uv) && norm > .5f && norm < 1.5f &&
-                      v.layer < layers && v.occlusion >= 0.f && v.occlusion <= 1.f, "vértice incompatível");
+                      v.layer < layerInfo.size() && v.occlusion >= 0.f && v.occlusion <= 1.f, "vértice incompatível");
         unsigned weight = 0;
         bool padded = false;
         for (size_t k = 0; k < 4; ++k) {
@@ -230,6 +248,7 @@ void readLod(Reader& input, Lod& lod, uint32_t joints, uint32_t layers) {
         input.require(weight == (joints ? 255u : 0u), "pesos fora da faixa normalizada");
     }
     for (uint32_t i : lod.indices) input.require(i < nv, "índice fora da malha");
+    partition(lod, layerInfo);
     uint32_t previous = 0;
     for (const auto& morph : lod.morphs) {
         input.require(morph.index < nv && (&morph == lod.morphs.data() || morph.index > previous),
@@ -825,12 +844,38 @@ struct Actors::Data {
     std::vector<LayerInfo> layerInfo;
     std::vector<Vertex> vertices;
     std::vector<uint32_t> indices;
-    std::vector<uint32_t> opaqueIndices, cutoutShadowIndices, cutoutNoShadowIndices;
+    std::vector<const Lod*> posed, layout; // Malhas do quadro atual e as que geraram `indices`.
     std::vector<std::byte> tiles;
     uint32_t vertexCount{}, indexCount{}, opaqueCount{}, cutoutShadowCount{};
+    uint64_t indexRevision{};
     size_t capacityBytes{};
     float idleTime{};
+
+    void arrange();
 };
+
+// Os índices só mudam quando alguém aparece, some ou troca de LOD.
+void Actors::Data::arrange() {
+    if (posed == layout) return;
+    layout = posed;
+    ++indexRevision;
+    std::array<uint32_t, 3> ends{};
+    uint32_t* out = indices.data();
+    for (size_t band = 0; band < ends.size(); ++band) {
+        uint32_t base = 0;
+        for (const auto* lod : layout) {
+            const uint32_t* in = lod->indices.data();
+            for (size_t b = 0; b < band; ++b) in += lod->bands[b];
+            for (uint32_t k = 0; k < lod->bands[band]; ++k) out[k] = base + in[k];
+            out += lod->bands[band];
+            base += uint32_t(lod->vertices.size());
+        }
+        ends[band] = uint32_t(out - indices.data());
+    }
+    opaqueCount = ends[0];
+    cutoutShadowCount = ends[1] - ends[0];
+    indexCount = ends[2];
+}
 
 Actors::Actors(const std::filesystem::path& package) : data(std::make_unique<Data>()) {
     Reader input(package);
@@ -867,7 +912,7 @@ Actors::Actors(const std::filesystem::path& package) : data(std::make_unique<Dat
                                                   : model.joints > 0 && model.joints <= MaxBones),
                       "rig do modelo incompatível");
         if (model.joints) readRig(input, model);
-        for (auto& lod : model.lods) readLod(input, lod, model.joints, layers);
+        for (auto& lod : model.lods) readLod(input, lod, model.joints, data->layerInfo);
         const auto& near = model.lods[0];
         const auto& far = model.lods[1];
         input.require(far.vertices.size() <= near.vertices.size() && far.indices.size() <= near.indices.size(),
@@ -897,9 +942,6 @@ Actors::Actors(const std::filesystem::path& package) : data(std::make_unique<Dat
     data->vertices.resize(maxV);
     data->indices.resize(maxI);
     data->capacityBytes = maxV * sizeof(Vertex) + maxI * sizeof(uint32_t);
-    data->opaqueIndices.reserve(maxI);
-    data->cutoutShadowIndices.reserve(maxI / 2);
-    data->cutoutNoShadowIndices.reserve(4096);
 }
 
 Actors::~Actors() = default;
@@ -907,7 +949,7 @@ Actors::~Actors() = default;
 void Actors::animate(const GameState& state, vec3 viewer, float dt, const BanePose& bane,
                      std::span<const ResidentPose> residents) {
     dt = std::isfinite(dt) ? std::max(0.f, dt) : 0.f;
-    bool layoutChanged = false;
+    data->posed.clear();
     uint32_t nv = 0;
     auto slotOf = [&](size_t modelIndex) -> std::pair<bool, size_t> {
         const auto& model = data->models[modelIndex];
@@ -923,7 +965,6 @@ void Actors::animate(const GameState& state, vec3 viewer, float dt, const BanePo
         const auto [isPlayer, slot] = slotOf(i);
         const bool isCreature = model.kind == KindCreature;
         if (!isPlayer && !isCreature && slot >= size_t(Parasite)) {
-            layoutChanged |= model.lod >= 0;
             model.lod = -1;
             continue;
         }
@@ -931,7 +972,6 @@ void Actors::animate(const GameState& state, vec3 viewer, float dt, const BanePo
         const vec3 feet = isPlayer ? (finite(bane.feet) ? bane.feet : vec3{0.f})
                                    : (finite(state.actors[slot].feet) ? state.actors[slot].feet : vec3{0.f});
         if (!visible) {
-            layoutChanged |= model.lod >= 0;
             model.lod = -1;
             continue;
         }
@@ -939,7 +979,6 @@ void Actors::animate(const GameState& state, vec3 viewer, float dt, const BanePo
         const float split = isCreature ? 4.6f : 6.5f;
         const float threshold = split + (model.lod == 1 ? -.4f : .4f);
         const int lod = distance > threshold * threshold ? 1 : 0;
-        layoutChanged |= model.lod != lod;
         const bool snap = model.lod < 0;
         const auto& geometry = model.lods[lod];
         auto out = std::span{data->vertices}.subspan(nv, geometry.vertices.size());
@@ -966,38 +1005,10 @@ void Actors::animate(const GameState& state, vec3 viewer, float dt, const BanePo
                          explicitPose, data->layerInfo);
         }
         nv += uint32_t(geometry.vertices.size());
+        data->posed.push_back(&geometry);
     }
     data->vertexCount = nv;
-    // O layout só muda quando alguém aparece, some ou troca de LOD.
-    // Particiona triângulos em 3 faixas: opacos | cutout c/ sombra | cutout s/ sombra.
-    if (layoutChanged) {
-        data->opaqueIndices.clear();
-        data->cutoutShadowIndices.clear();
-        data->cutoutNoShadowIndices.clear();
-        uint32_t base = 0;
-        for (const auto& model : data->models) {
-            if (model.lod < 0) continue;
-            const auto& lod = model.lods[model.lod];
-            for (size_t k = 0; k < lod.indices.size(); k += 3) {
-                const uint32_t i0 = lod.indices[k], i1 = lod.indices[k + 1], i2 = lod.indices[k + 2];
-                const auto& li = data->layerInfo[lod.vertices[i0].layer];
-                auto& dest = li.cutoff == 0 ? data->opaqueIndices :
-                             li.shadowCutoff > 0 ? data->cutoutShadowIndices : data->cutoutNoShadowIndices;
-                dest.push_back(base + i0);
-                dest.push_back(base + i1);
-                dest.push_back(base + i2);
-            }
-            base += uint32_t(lod.vertices.size());
-        }
-        uint32_t next = 0;
-        for (const auto* bucket : {&data->opaqueIndices, &data->cutoutShadowIndices, &data->cutoutNoShadowIndices}) {
-            std::copy(bucket->begin(), bucket->end(), data->indices.begin() + next);
-            next += uint32_t(bucket->size());
-        }
-        data->opaqueCount = uint32_t(data->opaqueIndices.size());
-        data->cutoutShadowCount = uint32_t(data->cutoutShadowIndices.size());
-        data->indexCount = next;
-    }
+    data->arrange();
 }
 
 void Actors::poseEditor(std::span<const EditorPose> poses, vec3 viewer, float dt) {
@@ -1024,13 +1035,6 @@ void Actors::poseEditor(std::span<const EditorPose> poses, vec3 viewer, float dt
         list.push_back({it->second, feet, std::isfinite(pose.yaw) ? pose.yaw : 0.f,
                         pose.motion, pose.seconds, pose.talk,
                         lengthSquared(feet - viewer), -1});
-    }
-    if (list.empty()) {
-        data->vertexCount = 0;
-        data->indexCount = 0;
-        data->opaqueCount = 0;
-        data->cutoutShadowCount = 0;
-        return;
     }
     std::ranges::sort(list, [](const Candidate& a, const Candidate& b) { return a.dist2 < b.dist2; });
 
@@ -1064,9 +1068,7 @@ void Actors::poseEditor(std::span<const EditorPose> poses, vec3 viewer, float dt
         }
     }
 
-    data->opaqueIndices.clear();
-    data->cutoutShadowIndices.clear();
-    data->cutoutNoShadowIndices.clear();
+    data->posed.clear();
     uint32_t nv = 0;
     for (const auto& c : list) {
         if (c.lod < 0) continue;
@@ -1091,26 +1093,11 @@ void Actors::poseEditor(std::span<const EditorPose> poses, vec3 viewer, float dt
             origin.y -= model.floor;
             deformMesh(mesh, out, {0.f, 0.f, 0.f}, origin, {}, yaw, 1.f, data->layerInfo);
         }
-        for (size_t k = 0; k < mesh.indices.size(); k += 3) {
-            const uint32_t i0 = mesh.indices[k], i1 = mesh.indices[k + 1], i2 = mesh.indices[k + 2];
-            const auto& li = data->layerInfo[mesh.vertices[i0].layer];
-            auto& dest = li.cutoff == 0 ? data->opaqueIndices :
-                         li.shadowCutoff > 0 ? data->cutoutShadowIndices : data->cutoutNoShadowIndices;
-            dest.push_back(nv + i0);
-            dest.push_back(nv + i1);
-            dest.push_back(nv + i2);
-        }
         nv += uint32_t(mesh.vertices.size());
-    }
-    uint32_t next = 0;
-    for (const auto* bucket : {&data->opaqueIndices, &data->cutoutShadowIndices, &data->cutoutNoShadowIndices}) {
-        std::copy(bucket->begin(), bucket->end(), data->indices.begin() + next);
-        next += uint32_t(bucket->size());
+        data->posed.push_back(&mesh);
     }
     data->vertexCount = nv;
-    data->opaqueCount = uint32_t(data->opaqueIndices.size());
-    data->cutoutShadowCount = uint32_t(data->cutoutShadowIndices.size());
-    data->indexCount = next;
+    data->arrange();
 }
 
 std::optional<ResidentMotion> residentMotion(std::string_view name) {
@@ -1128,6 +1115,7 @@ const CharacterInfo* Actors::findCharacter(std::string_view id) const {
 
 std::span<const Vertex> Actors::vertices() const { return std::span{data->vertices}.first(data->vertexCount); }
 std::span<const uint32_t> Actors::indices() const { return std::span{data->indices}.first(data->indexCount); }
+uint64_t Actors::indexRevision() const { return data->indexRevision; }
 uint32_t Actors::opaqueIndexCount() const { return data->opaqueCount; }
 uint32_t Actors::cutoutShadowCount() const { return data->cutoutShadowCount; }
 std::span<const std::byte> Actors::textures() const { return data->tiles; }

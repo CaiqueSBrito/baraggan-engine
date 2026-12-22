@@ -123,7 +123,7 @@ inline void uploadTexture(vk::CommandBuffer cmd, const Image& image, vk::Buffer 
 struct TextureStream {
     static constexpr uint32_t capacity = 12;
     static constexpr size_t pairBytes = 2*1024*1024*4;
-    std::array<Buffer,2> staging;
+    std::array<Buffer,2> staging{Buffer(MemoryKind::Upload),Buffer(MemoryKind::Upload)};
     std::array<uint32_t,capacity> slots{};
     uint32_t resident{}, pending{}, buffer{}, uploads{}, evictions{};
     uint32_t layers{};
@@ -266,11 +266,14 @@ struct WorldMesh {
     size_t capacity{};
     vk::DeviceSize offset{};
     uint32_t count{}, opaqueIndexCount{}, cutoutShadowCount{};
+    uint64_t revision{};
     Bounds bounds{};
 
+    // Índices com a mesma revisão não são reenviados a este buffer; zero sempre envia.
     void upload(const GPU& gpu, std::span<const Vertex> vertices, std::span<const uint32_t> indices,
                 size_t maxVertices, size_t maxIndices,
-                uint32_t explicitOpaque = 0, uint32_t explicitCutoutShadow = 0, bool hasExplicitPartition = false) {
+                uint32_t explicitOpaque = 0, uint32_t explicitCutoutShadow = 0, bool hasExplicitPartition = false,
+                uint64_t indexRevision = 0) {
         count = uint32_t(indices.size());
         opaqueIndexCount = count;
         cutoutShadowCount = 0;
@@ -334,10 +337,12 @@ struct WorldMesh {
             low = glm::min(low,partLow);
             high = glm::max(high,partHigh);
         });
-        frameWorkers().run(indices.size(),131072,[&](size_t begin, size_t end) {
+        const bool sent = indexRevision && indexRevision == revision;
+        if (!sent) frameWorkers().run(indices.size(),131072,[&](size_t begin, size_t end) {
             std::memcpy(dest+offset+begin*sizeof(uint32_t),indices.data()+begin,(end-begin)*sizeof(uint32_t));
         });
-        check(vmaFlushAllocation(buffer.allocator,buffer.memory,0,bytes));
+        revision = indexRevision;
+        check(vmaFlushAllocation(buffer.allocator,buffer.memory,0,sent ? offset : bytes));
         bounds = {(low+high)*.5f,(high-low)*.5f};
     }
 
@@ -360,13 +365,15 @@ struct Scene {
     glm::vec3 probeCenter{};
     std::array<bool,6> lampWind{};
     std::array<bool,6> lampDirty{};
-    Buffer geometry;
-    Buffer exposure;
-    Image albedo, normals, shadow, lampShadow, probe, probeDepth, irradiance, valley;
-    Image smallColor, smallNormal;
+    Buffer geometry{MemoryKind::Geometry};
+    Buffer exposure{MemoryKind::Upload};
+    Image albedo{MemoryKind::SceneTextures}, normals{MemoryKind::SceneTextures}, valley{MemoryKind::SceneTextures};
+    Image smallColor{MemoryKind::SceneTextures}, smallNormal{MemoryKind::SceneTextures};
+    Image shadow{MemoryKind::Shadows}, lampShadow{MemoryKind::Shadows};
+    Image probe{MemoryKind::Lighting}, probeDepth{MemoryKind::Lighting}, irradiance{MemoryKind::Lighting};
     Studio studio;
     std::unique_ptr<Buffer> models;
-    Image modelColor, modelNormal;
+    Image modelColor{MemoryKind::SceneTextures}, modelNormal{MemoryKind::SceneTextures};
     std::array<const WorldMesh*,3> worldMeshes{};
     std::unique_ptr<WorldMesh> remnants;
     std::array<vk::UniqueImageView, 6> lampFaces, probeFaces;
@@ -418,7 +425,7 @@ struct Scene {
         const size_t colors = studio.materials*Studio::tileBytes;
         const auto layers = uint32_t(studio.materials + actors.size()/(2*Studio::tileBytes));
         const size_t size = studio.meshBytes + 2*colors + actors.size();
-        Buffer staging;
+        Buffer staging{MemoryKind::Upload};
         staging.create(gpu,size,vk::BufferUsageFlagBits::eTransferSrc,
             VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
         auto* dst = static_cast<std::byte*>(staging.mapped);
@@ -432,12 +439,17 @@ struct Scene {
         }
         check(vmaFlushAllocation(staging.allocator,staging.memory,0,size));
         if (studio.meshBytes) {
-            models = std::make_unique<Buffer>();
+            models = std::make_unique<Buffer>(MemoryKind::Geometry);
             models->create(gpu,studio.meshBytes,vk::BufferUsageFlagBits::eTransferDst |
                            vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eIndexBuffer);
         }
         constexpr auto usage = Usage::eSampled | Usage::eTransferDst | Usage::eTransferSrc;
         constexpr vk::Extent2D tile{256,256};
+        for (Image* atlas : {&modelColor,&modelNormal}) {
+            atlas->charge.sharedKind = MemoryKind::CharacterTextures;
+            atlas->charge.shared = layers-uint32_t(studio.materials);
+            atlas->charge.parts = layers;
+        }
         modelColor.create(gpu,tile,Format::eR8G8B8A8Srgb,usage,9,layers,false,1,true);
         modelNormal.create(gpu,tile,Format::eR8G8B8A8Unorm,usage,9,layers,false,1,true);
         auto cmd = gpu.allocate();
@@ -782,7 +794,7 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
     }
     if (end != header.opaqueIndices) throw std::runtime_error("Lotes incompletos");
 
-    Buffer staging;
+    Buffer staging{MemoryKind::Upload};
     staging.create(gpu, total, vk::BufferUsageFlagBits::eTransferSrc,
                    VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
     if (!file.read(static_cast<char*>(staging.mapped), total)) throw std::runtime_error("Falha lendo a casa");

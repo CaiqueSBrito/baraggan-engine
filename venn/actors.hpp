@@ -76,6 +76,7 @@ public:
 
     [[nodiscard]] std::span<const Vertex> vertices() const;
     [[nodiscard]] std::span<const uint32_t> indices() const;
+    [[nodiscard]] uint64_t indexRevision() const; // Muda junto com indices() e com o número de vértices.
     [[nodiscard]] uint32_t opaqueIndexCount() const;
     [[nodiscard]] uint32_t cutoutShadowCount() const;
     // RGBA8 de cor/roughness de todas as camadas, seguido de normal/metalness.

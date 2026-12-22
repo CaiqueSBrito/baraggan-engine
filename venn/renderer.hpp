@@ -47,11 +47,13 @@ struct Metrics {
     std::string adapter;
     uint32_t width{}, height{}, triangles{};
     uint32_t visibleTriangles{}, occluded{}, uploads{}, evictions{};
+    uint32_t frame{}, gpuFrame = UINT32_MAX; // Quadro apresentado e quadro a que pertencem os tempos de GPU.
     double fenceMs{}, acquireMs{}, presentMs{};
     double cpuMs{}, gpuMs{};
     double shadowsMs{}, surfacesMs{}, lightingMs{}, resolveMs{};
     std::array<double,EffectCount> effects{};
     uint64_t allocated{}, localUsage{}, localBudget{};
+    uint64_t usagePeak{}, budgetLow{UINT64_MAX};
     bool driverBudget{};
 };
 
@@ -75,6 +77,7 @@ public:
     // Não medir quadros descartados ao recriar a swapchain.
     bool draw(const View& view, bool panel, const char* capturePath);
     void refreshMemory();
+    void reportMemory(); // Imprime residência e pico por classe de recurso.
     void enableProfile();
     void resetWork();
     Resources resources() const;

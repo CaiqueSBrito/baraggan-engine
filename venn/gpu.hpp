@@ -4,6 +4,7 @@
 #include <SDL3/SDL_vulkan.h>
 #include <vulkan/vulkan.hpp>
 #include <vk_mem_alloc.h>
+#include "memory.hpp"
 #include <algorithm>
 #include <memory>
 #include <stdexcept>
@@ -23,6 +24,7 @@ struct GPU {
     bool budget{}, anisotropy{};
     vk::UniqueDevice device;
     vk::Queue queue;
+    mutable MemoryLedger memory; // Precisa sobreviver ao alocador, que ainda avisa ao soltar blocos.
     std::unique_ptr<VmaAllocator_T, decltype(&vmaDestroyAllocator)> allocator{nullptr, vmaDestroyAllocator};
     vk::UniqueCommandPool pool;
 
@@ -79,8 +81,10 @@ struct GPU {
         device = physical.createDeviceUnique({.pNext = &core, .queueCreateInfoCount = 1, .pQueueCreateInfos = &queueInfo,
             .enabledExtensionCount = budget ? 2u : 1u, .ppEnabledExtensionNames = enabled, .pEnabledFeatures = &requested});
         queue = device->getQueue(family, 0);
+        memory.types = physical.getMemoryProperties();
+        const VmaDeviceMemoryCallbacks blocks{MemoryLedger::blockAllocated,MemoryLedger::blockFreed,&memory};
         VmaAllocatorCreateInfo info{.flags = budget ? VmaAllocatorCreateFlags(VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT) : 0u,
-            .physicalDevice = physical, .device = *device, .instance = *instance, .vulkanApiVersion = VK_API_VERSION_1_3};
+            .physicalDevice = physical, .device = *device, .pDeviceMemoryCallbacks = &blocks, .instance = *instance, .vulkanApiVersion = VK_API_VERSION_1_3};
         VmaAllocator result;
         check(vmaCreateAllocator(&info, &result));
         allocator.reset(result);
@@ -98,9 +102,14 @@ struct Buffer {
     VkBuffer handle{};
     VmaAllocation memory{};
     void* mapped{};
-    Buffer() = default;
+    MemoryCharge charge;
+    Buffer(MemoryKind kind = MemoryKind::Other) : charge{kind} {}
     Buffer(const Buffer&) = delete;
-    ~Buffer() { if (handle) vmaDestroyBuffer(allocator, handle, memory); }
+    ~Buffer() {
+        if (!handle) return;
+        vmaDestroyBuffer(allocator, handle, memory);
+        charge.release();
+    }
 
     void create(const GPU& gpu, size_t bytes, vk::BufferUsageFlags usage, VmaAllocationCreateFlags flags = 0) {
         allocator = gpu.allocator.get();
@@ -109,6 +118,7 @@ struct Buffer {
         VmaAllocationInfo result;
         check(vmaCreateBuffer(allocator, &static_cast<const VkBufferCreateInfo&>(info), &alloc, &handle, &memory, &result));
         mapped = result.pMappedData;
+        charge.take(gpu.memory, result);
     }
 };
 
@@ -136,12 +146,16 @@ struct Image {
     VmaAllocation memory{};
     vk::UniqueImageView view;
     vk::ImageSubresourceRange range;
-    Image() = default;
+    MemoryCharge charge;
+    Image(MemoryKind kind = MemoryKind::Targets) : charge{kind} {}
     Image(const Image&) = delete;
     ~Image() { reset(); }
     void reset() {
         view.reset();
-        if (handle) vmaDestroyImage(allocator, handle, memory);
+        if (handle) {
+            vmaDestroyImage(allocator, handle, memory);
+            charge.release();
+        }
         handle = nullptr;
     }
     void create(const GPU& gpu, vk::Extent2D size, Format format, vk::ImageUsageFlags usage,
@@ -154,7 +168,9 @@ struct Image {
             .extent = {size.width, size.height, depth}, .mipLevels = levels, .arrayLayers = layers,
             .samples = vk::SampleCountFlagBits::e1, .usage = usage};
         VmaAllocationCreateInfo alloc{.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-        check(vmaCreateImage(allocator, &static_cast<const VkImageCreateInfo&>(info), &alloc, &handle, &memory, nullptr));
+        VmaAllocationInfo result;
+        check(vmaCreateImage(allocator, &static_cast<const VkImageCreateInfo&>(info), &alloc, &handle, &memory, &result));
+        charge.take(gpu.memory, result);
         range = vk::ImageSubresourceRange{format == depthFormat ? Aspect::eDepth : Aspect::eColor, 0, levels, 0, layers};
         view = gpu.device->createImageViewUnique({.image = handle,
             .viewType = depth > 1 ? vk::ImageViewType::e3D : cube ? vk::ImageViewType::eCube :

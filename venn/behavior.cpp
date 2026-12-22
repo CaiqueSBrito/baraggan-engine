@@ -2,6 +2,7 @@
 #include "exploration.hpp"
 #include "occurrence.hpp"
 #include "renderer.hpp"
+#include "trace.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -236,6 +237,7 @@ struct Behavior::State {
     bool contains(ivec2 i) const { return i.x >= 0 && i.y >= 0 && i.x < dimensions.x && i.y < dimensions.y; }
     ivec2 bucket(vec2 p) const { return glm::clamp(ivec2(glm::floor(p-origin)),ivec2(0),bucketSize-1); }
     void rebuild(const Room& geometry) {
+        Span span(Slice::Navigation);
         room = &geometry;
         bodyCount = room->bodies.size();
         slabCount = room->slabs.size();
@@ -408,6 +410,7 @@ struct Behavior::State {
     }
 
     void plan(Route& route, vec3 from, vec3 goal, int actor) {
+        Span span(Slice::Navigation);
         route.points.clear(); route.next = 0;
         const auto& profile = profiles[actor];
         if (walk(from,goal,profile)) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "scene.hpp"
+#include <exception>
 
 namespace venn {
 struct Sources { const char *first, *fragment; };
@@ -19,6 +20,8 @@ static_assert(std::size(sources) == Pipelines::count);
 inline void Scene::compile(const GPU& gpu, Format output) {
     // Publicação conjunta; os modos de diagnóstico são criados sob demanda.
     Pipelines next;
+    std::array<size_t,Pipelines::count> pending;
+    size_t missing = 0;
     for (size_t i = 0; i < Pipelines::count; ++i) {
         auto [first,fragment] = sources[i];
         auto& times = next.times[i];
@@ -26,8 +29,19 @@ inline void Scene::compile(const GPU& gpu, Format output) {
         if (fragment) times[1] = fs::last_write_time(base / fragment);
         if (pipelines.values[i] && times == pipelines.times[i]) continue;
         if (i < size_t(Pass::Overdraw) || i == size_t(Pass::ShadowsCutout) || pipelines.values[i])
-            next.values[i] = createPipeline(gpu,Pass(i),output);
+            pending[missing++] = i;
     }
+    // Sem o cache de shaders do driver, compilar em série domina a partida.
+    std::array<std::exception_ptr,Pipelines::count> failures;
+    frameWorkers().run(missing,1,[&](size_t begin, size_t end) {
+        for (size_t n = begin; n < end; ++n) {
+            const size_t i = pending[n];
+            try { next.values[i] = createPipeline(gpu,Pass(i),output); }
+            catch (...) { failures[i] = std::current_exception(); }
+        }
+    });
+    for (const auto& failure : failures)
+        if (failure) std::rethrow_exception(failure);
     for (size_t i = 0; i < Pipelines::count; ++i)
         if (!next.values[i]) next.values[i] = std::move(pipelines.values[i]);
     pipelines = std::move(next);

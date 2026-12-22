@@ -1,6 +1,7 @@
 #include "renderer.hpp"
 #include "pipeline.hpp"
 #include "profile.hpp"
+#include "trace.hpp"
 #include "actors.hpp"
 #include "rubble.hpp"
 #include "bloom.hpp"
@@ -57,11 +58,12 @@ struct Frame {
     vk::CommandBuffer cmd;
     vk::UniqueSemaphore acquired;
     vk::UniqueFence submitted;
-    WorldMesh characters, debris;
+    WorldMesh characters{MemoryKind::CharacterGeometry}, debris{MemoryKind::Destruction};
     vk::UniqueQueryPool timestamps;
-    Buffer uniforms;
+    Buffer uniforms{MemoryKind::Upload};
     vk::DescriptorSet set;
-    Image beam, depth, radiance, surfaces, pigments, lit, history;
+    Image beam{MemoryKind::Shadows};
+    Image depth, radiance, surfaces, pigments, lit, history;
     Bloom bloom;
     std::unique_ptr<Buffer> wires;
     size_t wireCapacity = 0;
@@ -149,7 +151,7 @@ struct Feed {
 
 // Textura RGBA8 reutilizável exibida pelo ImGui como ImTextureID.
 struct FeedTexture {
-    Image image;
+    Image image{MemoryKind::Interface};
     vk::DescriptorSet set{};
     vk::Extent2D extent{};
 };
@@ -523,8 +525,9 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     cmd.writeTimestamp2(Stage::eBottomOfPipe, *frame.timestamps, 0);
     if (edit && !edit->uploads.empty()) uploadEdits(cmd);
     if (actors || rubble) {
+        Span span(Slice::Geometry);
         if (actors) frame.characters.upload(gpu,actors->vertices(),actors->indices(),actors->maxVertices(),actors->maxIndices(),
-                                            actors->opaqueIndexCount(),actors->cutoutShadowCount(),true);
+                                            actors->opaqueIndexCount(),actors->cutoutShadowCount(),true,actors->indexRevision());
         if (rubble) frame.debris.upload(gpu,rubble->vertices(),rubble->indices(),Rubble::maxVertices,Rubble::maxIndices);
         auto dirty = [&](const WorldMesh* mesh) {
             if (!mesh || !mesh->count) return;
@@ -577,7 +580,10 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     lastFrame = now;
     auto data = camera(view, dt, vp);
     scene.camera.select(scene.batches,scene.bounds,data.viewProjection,view.eye);
-    scene.stream.update(cmd,data,scene.batches,scene.bounds,scene.camera,scene.albedo,scene.normals);
+    {
+        Span span(Slice::Streaming);
+        scene.stream.update(cmd,data,scene.batches,scene.bounds,scene.camera,scene.albedo,scene.normals);
+    }
     std::memcpy(frame.uniforms.mapped, &data, sizeof(data));
     check(vmaFlushAllocation(frame.uniforms.allocator, frame.uniforms.memory, 0, sizeof(data)));
     mark(Streaming);
@@ -869,10 +875,14 @@ void Renderer::fracture(const Breach& breach) {
         if (!batch.removed()) s.fractured.push_back(i);
         batch.flags |= Batch::Removed;
     }
-    if (scene.remnants) s.gpu.queue.waitIdle();
+    Span span(Slice::Geometry);
+    if (scene.remnants) {
+        Span idle(Slice::Idle);
+        s.gpu.queue.waitIdle();
+    }
     scene.remnants.reset();
     if (!breach.indices.empty()) {
-        scene.remnants = std::make_unique<WorldMesh>();
+        scene.remnants = std::make_unique<WorldMesh>(MemoryKind::Destruction);
         scene.remnants->upload(s.gpu,breach.vertices,breach.indices,breach.vertices.size(),breach.indices.size());
     }
     scene.worldMeshes[2] = scene.remnants.get();
@@ -929,6 +939,7 @@ std::vector<std::uint8_t> Renderer::captureFeed(const View& view, std::uint32_t 
         throw std::runtime_error("Dimensões inválidas para a captura de vigilância");
     auto& s = *state;
     auto& gpu = s.gpu;
+    const MemoryScope accounting(gpu.memory,MemoryKind::Feeds);
     auto& f = s.prepareFeed({width, height});
     // Preserva o histórico temporal e o relógio do quadro principal; a captura
     // offscreen é um passe à parte, sem tocar a swapchain nem o HUD.
@@ -961,6 +972,7 @@ std::vector<std::uint8_t> Renderer::captureFeed(const View& view, std::uint32_t 
     try {
         s.encode(f.frame, f.color.handle, *f.color.view, feedView, false, &f.readback, f.extent, false, true);
         gpu.queue.submit(vk::SubmitInfo{.commandBufferCount = 1, .pCommandBuffers = &f.frame.cmd});
+        Span idle(Slice::Idle);
         gpu.queue.waitIdle();
     } catch (...) {
         gpu.device->waitIdle();
@@ -1001,12 +1013,15 @@ std::uint64_t Renderer::uploadFeedTexture(std::uint32_t slot, std::uint32_t widt
     auto& t = s.uiFeed[slot];
     const vk::Extent2D extent{width, height};
     if (!t.image.handle || t.extent != extent) {
-        gpu.device->waitIdle();
+        {
+            Span idle(Slice::Idle);
+            gpu.device->waitIdle();
+        }
         t.image.create(gpu, extent, Format::eR8G8B8A8Unorm, Usage::eTransferDst | Usage::eSampled);
         t.extent = extent;
     }
     const size_t bytes = size_t(width) * height * 4;
-    Buffer staging;
+    Buffer staging{MemoryKind::Upload};
     staging.create(gpu, bytes, vk::BufferUsageFlagBits::eTransferSrc,
         VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
     std::memcpy(staging.mapped, pixels, bytes);
@@ -1021,7 +1036,10 @@ std::uint64_t Renderer::uploadFeedTexture(std::uint32_t slot, std::uint32_t widt
                Stage::eTransfer, Access::eTransferWrite, Stage::eFragmentShader, Access::eShaderSampledRead);
     cmd.end();
     gpu.queue.submit(vk::SubmitInfo{.commandBufferCount = 1, .pCommandBuffers = &cmd});
-    gpu.queue.waitIdle();
+    {
+        Span idle(Slice::Idle);
+        gpu.queue.waitIdle();
+    }
     vk::DescriptorImageInfo imageInfo{*s.uiFeedSampler, *t.image.view, sampled};
     vk::WriteDescriptorSet write{.dstSet = t.set, .dstBinding = 0, .descriptorCount = 1,
         .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &imageInfo};
@@ -1167,23 +1185,36 @@ const char* Renderer::unlockedMode() const {
 
 void Renderer::refreshMemory() {
     auto& gpu = state->gpu;
-    const auto memory = gpu.physical.getMemoryProperties();
+    const auto& memory = gpu.memory.types;
     VmaBudget heaps[VK_MAX_MEMORY_HEAPS];
     vmaSetCurrentFrameIndex(gpu.allocator.get(), state->serial);
     vmaGetHeapBudgets(gpu.allocator.get(), heaps);
     metrics.localUsage = metrics.localBudget = metrics.allocated = 0;
     metrics.driverBudget = gpu.budget;
     for (uint32_t i = 0; i < memory.memoryHeapCount; ++i) {
-        if (!(memory.memoryHeaps[i].flags & vk::MemoryHeapFlagBits::eDeviceLocal)) continue;
+        if (!(memory.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) continue;
         metrics.allocated += heaps[i].statistics.allocationBytes;
         metrics.localUsage += heaps[i].usage;
         metrics.localBudget += heaps[i].budget;
     }
+    metrics.usagePeak = std::max(metrics.usagePeak,metrics.localUsage);
+    metrics.budgetLow = std::min(metrics.budgetLow,metrics.localBudget);
+}
+
+void Renderer::reportMemory() {
+    refreshMemory();
+    const auto& fonts = *ImGui::GetIO().Fonts;
+    const auto& s = *state;
+    printMemory(s.gpu.memory,s.gpu.allocator.get(),
+                {.budget = s.gpu.budget, .usage = metrics.localUsage, .usagePeak = metrics.usagePeak,
+                 .budgetLow = metrics.budgetLow, .swapchain = uint64_t(s.extent.width)*s.extent.height*4*s.targets.size(),
+                 .interface = uint64_t(fonts.TexWidth)*fonts.TexHeight*4});
 }
 
 bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
     auto& s = *state;
     auto& gpu = s.gpu;
+    metrics.allocated = gpu.memory.local;
     // No Wayland a superfície pode continuar válida mesmo depois de a janela mudar.
     auto size = s.pixelSize();
     if (s.rebuild || size != s.windowSize) {
@@ -1199,7 +1230,10 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
     };
     auto beforeWait = SDL_GetTicksNS();
     if (frame.used) {
-        wait();
+        {
+            Span span(Slice::Fence);
+            wait();
+        }
         uint64_t ticks[EffectCount+1];
         const uint32_t count = s.profiling ? EffectCount+1 : stamps;
         check(vkGetQueryPoolResults(*gpu.device, *frame.timestamps, 0, count, sizeof(ticks), ticks, sizeof(uint64_t),
@@ -1220,6 +1254,7 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
             metrics.resolveMs = span(3,4);
         }
         metrics.gpuMs = span(0,count-1);
+        metrics.gpuFrame = s.serial-uint32_t(s.frames.size());
     }
     auto beforeAcquire = SDL_GetTicksNS();
     auto& scene = *s.active;
@@ -1238,7 +1273,10 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
     }
     metrics.fenceMs = (beforeAcquire-beforeWait)*1e-6;
     uint32_t index;
-    auto acquired = vkAcquireNextImageKHR(*gpu.device, *s.chain, UINT64_MAX, *frame.acquired, nullptr, &index);
+    auto acquired = [&] {
+        Span span(Slice::Acquire);
+        return vkAcquireNextImageKHR(*gpu.device, *s.chain, UINT64_MAX, *frame.acquired, nullptr, &index);
+    }();
     metrics.acquireMs = (SDL_GetTicksNS()-beforeAcquire)*1e-6;
     if (acquired == VK_ERROR_OUT_OF_DATE_KHR) { s.rebuild = true; return false; }
     if (acquired != VK_SUBOPTIMAL_KHR) check(acquired);
@@ -1247,27 +1285,37 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
     if (capturePath) capture.create(gpu, size_t(s.extent.width) * s.extent.height * 4,
         vk::BufferUsageFlagBits::eTransferDst, VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
     const auto start = SDL_GetTicksNS();
-    s.encode(frame, target.image, *target.view, view, panel, capturePath ? &capture : nullptr);
+    {
+        Span span(Slice::Encode);
+        s.encode(frame, target.image, *target.view, view, panel, capturePath ? &capture : nullptr);
+    }
     metrics.visibleTriangles = s.active->camera.triangles;
     metrics.occluded = s.active->camera.hidden;
     metrics.uploads = s.active->stream.uploads;
     metrics.evictions = s.active->stream.evictions;
     gpu.device->resetFences(*frame.submitted);
     vk::PipelineStageFlags waitStage = vk::PipelineStageFlagBits::eColorAttachmentOutput;
-    gpu.queue.submit(vk::SubmitInfo{.waitSemaphoreCount = 1, .pWaitSemaphores = &*frame.acquired,
-        .pWaitDstStageMask = &waitStage, .commandBufferCount = 1, .pCommandBuffers = &frame.cmd,
-        .signalSemaphoreCount = 1, .pSignalSemaphores = &*target.rendered}, *frame.submitted);
+    {
+        Span span(Slice::Submit);
+        gpu.queue.submit(vk::SubmitInfo{.waitSemaphoreCount = 1, .pWaitSemaphores = &*frame.acquired,
+            .pWaitDstStageMask = &waitStage, .commandBufferCount = 1, .pCommandBuffers = &frame.cmd,
+            .signalSemaphoreCount = 1, .pSignalSemaphores = &*target.rendered}, *frame.submitted);
+    }
     metrics.cpuMs = double(SDL_GetTicksNS() - start) * 1e-6;
     frame.used = true;
-    ++s.serial;
+    metrics.frame = s.serial++;
     vk::PresentInfoKHR present{.waitSemaphoreCount = 1, .pWaitSemaphores = &*target.rendered,
         .swapchainCount = 1, .pSwapchains = &*s.chain, .pImageIndices = &index};
     auto beforePresent = SDL_GetTicksNS();
-    auto result = vkQueuePresentKHR(gpu.queue, &static_cast<const VkPresentInfoKHR&>(present));
+    auto result = [&] {
+        Span span(Slice::Present);
+        return vkQueuePresentKHR(gpu.queue, &static_cast<const VkPresentInfoKHR&>(present));
+    }();
     metrics.presentMs = (SDL_GetTicksNS()-beforePresent)*1e-6;
     if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) s.rebuild = true;
     else check(result);
     if (capturePath) {
+        Span span(Slice::Screenshot);
         wait();
         check(vmaInvalidateAllocation(capture.allocator, capture.memory, 0, VK_WHOLE_SIZE));
         auto format = s.format.format == Format::eB8G8R8A8Unorm ? SDL_PIXELFORMAT_BGRA32 : SDL_PIXELFORMAT_RGBA32;

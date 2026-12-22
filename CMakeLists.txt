@@ -149,7 +149,7 @@ add_custom_command(OUTPUT elenco.vig
             "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Source/motion.bin" ${unity_anims} VERBATIM)
 add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/exploration.cpp venn/devices.cpp
                               venn/devices_camera.cpp venn/audio.cpp venn/weather.cpp venn/dust.cpp
-                              venn/bloom.cpp venn/renderer.cpp
+                              venn/bloom.cpp venn/renderer.cpp venn/memory.cpp venn/trace.cpp
                               venn/camera.cpp venn/replay.cpp venn/profile.cpp venn/studio.cpp
                               venn/library_panel.cpp venn/graph_editor.cpp venn/floorplan.cpp venn/blueprint.cpp
                               venn/actors.cpp venn/behavior.cpp venn/navigation.cpp venn/case.cpp venn/case_ui.cpp venn/case_save.cpp venn/case_field.cpp venn/inventory.cpp
