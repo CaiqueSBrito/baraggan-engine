@@ -24,12 +24,17 @@ constexpr vec2 bedPickup{-2.68f, -5.60f};
 constexpr vec2 truckNose{4.35f, -4.20f}, truckCorner{4.35f, -6.35f};
 constexpr vec3 bedroomWall{2.49f,4.62f,10.25f};
 constexpr vec2 laundryArch{3.65f, 9.55f};
+constexpr vec2 livingDoor{2.49f, 3.25f}, livingSide{4.05f, 3.25f}, livingRoom{1.70f, 3.25f};
 constexpr vec2 kitchenArch{.85f, 7.85f};
 constexpr vec2 diningAisle{3.52f, 7.85f};
 constexpr vec2 liaApproach{.85f, 10.38f};
 constexpr vec2 interviewRoute[]{ {3.52f,2.04f}, diningAisle, kitchenArch, {.85f,9.74f},
                                  kitchenArch, diningAisle, {3.52f,2.04f} };
 constexpr vec2 soundPositions[]{ {5.06f,9.83f}, {5.05f,10.37f}, {4.72f,9.50f}, {5.42f,9.42f} };
+constexpr const char* phases[]{"cabine", "desembarque", "caçamba", "estoque", "acesso frontal",
+    "sondagem", "batida", "entrada", "entrevista", "evacuação", "saída de emergência", "escada",
+    "amplificador", "F5", "ruptura", "alteração", "F9", "retorno", "posicionamento da caixa",
+    "microfonia", "disparo", "pagamento", "relatório", "fechamento", "fim"};
 constexpr vec2 bearings[]{ {1,0}, {.7071f,.7071f}, {0,1}, {-.7071f,.7071f},
                             {-1,0}, {-.7071f,-.7071f}, {0,-1}, {.7071f,-.7071f} };
 
@@ -57,6 +62,8 @@ bool walk(vec2 current, vec2 target, View& view, Movement& move, bool sprint = f
 
 bool Pilot::done() const { return stage_ == Stage::End; }
 const char* Pilot::capture() const { return capture_; }
+const char* Pilot::stage() const { return label_; }
+bool Pilot::flashlight() const { return flashlight_; }
 
 void Pilot::next(Stage stage, const char* mark) {
     stage_ = stage;
@@ -67,10 +74,6 @@ void Pilot::next(Stage stage, const char* mark) {
 
 [[noreturn]] void Pilot::fail(const char* reason, const Case& game, const Exploration& player,
                               const View& view) const {
-    constexpr const char* phases[]{"cabine", "desembarque", "caçamba", "estoque", "acesso frontal",
-        "sondagem", "batida", "entrada", "entrevista", "evacuação", "saída de emergência", "escada",
-        "amplificador", "F5", "ruptura", "alteração", "F9", "retorno", "posicionamento da caixa",
-        "microfonia", "disparo", "pagamento", "relatório", "fechamento", "fim"};
     const auto* zone = game.room_.zone(view.eye);
     const auto& host = game.state.actors[Daren].feet;
     const auto& mara = game.state.actors[Mara].feet;
@@ -83,7 +86,7 @@ void Pilot::next(Stage stage, const char* mark) {
         "Daren=(%.2f,%.2f,%.2f), Mara=(%.2f,%.2f,%.2f), VIG-001=(%.2f,%.2f,%.2f); "
         "caixa=(%.2f,%.2f,%.2f), microfonia=%.2f, janela=%.2f, cartuchos=%d/%d, "
         "desfecho=%d, recebido=%d; jogo: %s",
-        phases[int(stage_)],frame_,ticks_,waypoint_,reason,view.eye.x,view.eye.y,view.eye.z,
+        label_,frame_,ticks_,waypoint_,reason,view.eye.x,view.eye.y,view.eye.z,
         player.floor,zone ? zone->name : "Exterior",player.target,int(game.visit_),
         host.x,host.y,host.z,mara.x,mara.y,mara.z,bug.x,bug.y,bug.z,
         box.x,box.y,box.z,game.state.feedback,game.vulnerable_,
@@ -174,6 +177,9 @@ bool Pilot::aimWall(const Case& game, const Exploration& player, View& view, vec
 Movement Pilot::inspect(Case& game, Exploration& player, View& view) {
     const auto require = [&](bool ok, const char* message) { if (!ok) fail(message,game,player,view); };
     const auto& traces = game.spec_.traces;
+    constexpr const char* steps[]{"chegada", "vestígios", "F5", "recebimento", "recebimento", "F9", "F9",
+        "caderno", "relatório", "relatório", "fechamento"};
+    label_ = steps[probe_];
     require(ticks_ <= 1800,"tempo esgotado aguardando a inspeção");
     Movement move{};
     switch (probe_) {
@@ -280,14 +286,16 @@ Movement Pilot::inspect(Case& game, Exploration& player, View& view) {
 
 Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& view) {
     capture_ = nullptr;
+    flashlight_ = false;
     if (done()) return {};
     ++frame_;
     ++ticks_;
     if (!game.vennCast()) return inspect(game,player,view);
+    label_ = phases[int(stage_)];
     const auto require = [&](bool ok, const char* message) { if (!ok) fail(message,game,player,view); };
     const auto carrying = [&] { return game.electronics_.carried(venn::DeviceKind::Amplifier) == speaker_; };
-    require(ticks_ <= (stage_ == Stage::Interview || stage_ == Stage::Evacuate ? 3200 : 1800) &&
-            frame_ <= 9600,"tempo esgotado aguardando a etapa");
+    require(ticks_ <= (stage_ == Stage::Interview || stage_ == Stage::Evacuate || stage_ == Stage::Climb ? 3200 : 1800) &&
+            frame_ <= 12000,"tempo esgotado aguardando a etapa");
     require(game.state.actors[Daren].alive && game.state.actors[Mara].alive,
             "o resgate íntegro ficou impossível");
     require(!game.paused() || stage_ == Stage::Stock ||
@@ -307,6 +315,49 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         return waypoint_ == std::size(points);
     };
     const auto resident = [&](Resident id) { look(view,game.state.actors[id].feet+up*1.2f); };
+    // Conversa pelo teclado, a partir do alcance de E: a primeira fala corre, a seção seguinte responde e ESC encerra.
+    const auto interview = [&](Resident id, const char* mark) {
+        resident(id);
+        switch (talk_++) {
+        case 0:
+            require(game.nearbyResident(view,2.25f) == id,"o morador saiu do alcance antes da conversa");
+            game.key(SDL_SCANCODE_E);
+            game.release(SDL_SCANCODE_E);
+            break;
+        case 1:
+            require(game.interview_ && game.interviewResident_ == id && game.state.speaking == id,
+                    "E não abriu a entrevista com a primeira fala");
+            break;
+        case 45:
+            require(game.state.speaking == id,"a fala da entrevista parou antes do fim");
+            capture_ = mark;
+            std::printf("Etapa %s: concluída.\n",mark);
+            break;
+        case 90:
+            game.key(SDL_SCANCODE_RIGHT);
+            game.key(SDL_SCANCODE_RETURN);
+            break;
+        case 91:
+            require(game.interviewSection_ == int(Case::Section::Matters) && game.state.speaking == id,
+                    "a segunda seção da entrevista não respondeu");
+            break;
+        case 150:
+            game.key(SDL_SCANCODE_ESCAPE);
+            break;
+        case 151:
+            require(!game.interview_ && game.state.speaking < 0,"ESC não encerrou a entrevista");
+            talk_ = 0;
+            return true;
+        default: break;
+        }
+        return false;
+    };
+    // Aproxima-se do morador, que anda pela rotina, e conversa uma única vez.
+    const auto meet = [&](Resident id, const char* mark) {
+        if (talk_ || game.nearbyResident(view,2.25f) == id) return interview(id,mark);
+        go(xz(game.state.actors[id].feet));
+        return false;
+    };
     require(game.frontDoor_ >= 0 && game.frontDoor_ < room.doors,"porta frontal ausente do pacote");
     const int front = game.frontDoor_;
     const auto& leaf = room.bodies[front];
@@ -318,6 +369,16 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
     const vec2 stairBase{stairX,room.stairs.z-.60f};
     const vec2 stairTop{stairX,room.stairs.w+.38f};
     const vec2 upperHall{liaApproach.x,stairTop.y};
+    // Mesma ordem do teclado: o caso recebe a tecla antes de liberar a interação.
+    const auto open = [&] {
+        if (player.target < 0 || player.target >= room.doors || player.doors[player.target].open) return false;
+        require(!player.focused() && player.trigger < 0 && player.evidence < 0,"o alvo de E não é a folha da porta");
+        game.key(SDL_SCANCODE_E);
+        require(game.allowsInteraction(player),"o caso negou E na porta");
+        player.interact();
+        game.release(SDL_SCANCODE_E);
+        return true;
+    };
     using enum Stage;
 
     switch (stage_) {
@@ -667,17 +728,13 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
             break;
         }
         resident(Mara);
-        if (game.interviews_[Mara] > 0) {
-            require(game.state.speaking == Mara && (game.evidence_ & (1u << int(Case::Evidence::Denial))),
+        if (talk_ || game.nearbyResident(view,2.25f) == Mara) {
+            if (!interview(Mara,"06-conversa-mara")) break;
+            require(game.evidence_ & (1u << int(Case::Evidence::Denial)),
                     "a primeira conversa não registrou a denúncia de Mara");
-            game.key(SDL_SCANCODE_ESCAPE);
             const unsigned visited = waypoint_;
-            next(Evacuate,"06-conversa-mara");
+            next(Evacuate);
             waypoint_ = visited;
-        } else if (game.nearbyResident(view,2.25f) == Mara) {
-            require(attempts_++ == 0,"E não iniciou a entrevista com Mara");
-            game.key(SDL_SCANCODE_E);
-            game.release(SDL_SCANCODE_E);
         } else if (path(interviewRoute)) {
             waypoint_ = 0;
         }
@@ -793,21 +850,38 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
             game.key(SDL_SCANCODE_R);
             next(Climb);
         } else if (door.angle < .03f && player.target == front) {
-            require(!player.focused() && player.trigger < 0 && player.evidence < 0,
-                    "o alvo de E não é a folha da porta");
-            // Mesma ordem do teclado: o caso recebe a tecla antes de liberar a interação.
-            game.key(SDL_SCANCODE_E);
-            require(game.allowsInteraction(player),"o caso negou E na porta da frente");
-            ++attempts_;
-            player.interact();
-            game.release(SDL_SCANCODE_E);
+            attempts_ += open();
         }
         break;
     case Climb: {
         const vec2 route[]{stairBase,stairTop};
         if (probe_ == 0) {
             // Antes de subir, a vasilha na bancada da cozinha libera a conversa sobre a janta.
-            const vec2 kitchen[]{interviewRoute[0],interviewRoute[1],interviewRoute[2],{-.60f,10.60f}};
+            // No caminho, entrevista Nilo na sala e Daren na lavanderia.
+            const vec2 workshop[]{livingRoom,livingSide,diningAisle,laundryArch};
+            if (!game.interviews_[Daren] && (talk_ || !game.interviews_[Nilo])) {
+                if (!waypoint_) {
+                    if (!go(livingSide)) break;
+                    look(view,point(livingDoor,1.f));
+                    if (!attempts_) attempts_ = open();
+                    else if (player.target < 0 || player.doors[player.target].angle >= 1.53f) waypoint_ = 1;
+                    break;
+                }
+                attempts_ = 0;
+                if ((talk_ || go(livingRoom)) && meet(Nilo,"06d-conversa-nilo")) waypoint_ = 0;
+                break;
+            }
+            if (talk_ || !game.interviews_[Daren]) {
+                // A lavanderia está às escuras: F acende na chegada e apaga na saída.
+                if (!path(workshop)) break;
+                flashlight_ = !view.flashlight;
+                if (meet(Daren,"06e-conversa-daren")) {
+                    waypoint_ = 0;
+                    flashlight_ = true;
+                }
+                break;
+            }
+            const vec2 kitchen[]{laundryArch,diningAisle,interviewRoute[2],{-.60f,10.60f}};
             if (!path(kitchen)) break;
             look(view,{-2.f,.97f,11.40f});
             if (!attempts_++) {
@@ -838,6 +912,13 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
     }
     case Collect: {
         const vec2 route[]{upperHall,liaApproach};
+        if (!game.interviews_[Lia] || talk_) {
+            if (waypoint_ || go(upperHall)) {
+                waypoint_ = 1;
+                meet(Lia,"07b-conversa-lia");
+            }
+            break;
+        }
         if (speaker_.empty()) speaker_ = game.electronics_.find(venn::DeviceKind::Amplifier,[](vec3) { return true; });
         require(!speaker_.empty(),"a casa não tem amplificador");
         const auto box = game.electronics_.center(speaker_);
@@ -880,17 +961,18 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         }
         break;
     case Breach: {
-        view.flashlight = true;
         look(view,bedroomWall);
         const auto behind = bedroomWall+vec3(.32f,0,0);
         if (ticks_ == 1) {
             const auto hit = game.solidHit(player,view.eye,view.forward,3.f);
             require(hit.body >= 0 && squared(view.eye+view.forward*hit.distance-bedroomWall) < .01f &&
                     !lineOfSight(room,view,view.eye,behind),"a divisória de Lia já estava aberta ou inacessível");
+            flashlight_ = !view.flashlight;
             wall_ = hit.body;
             originalBodies_ = room.bodies.size();
             capture_ = "09a-divisoria";
         } else if (ticks_ == 2) {
+            require(view.flashlight,"F não acendeu a lanterna");
             game.key(SDL_SCANCODE_Z);
             game.key(SDL_SCANCODE_RETURN);
         } else if (ticks_ == 3) {
@@ -935,7 +1017,10 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         }
         break;
     case Return: {
-        if (ticks_ == 1) view.flashlight = true;
+        if (ticks_ == 1) {
+            require(!view.flashlight,"F9 não restaurou a lanterna apagada do F5");
+            flashlight_ = true;
+        } else if (ticks_ == 2) require(view.flashlight,"F não acendeu a lanterna depois do F9");
         const vec2 route[]{upperHall,stairTop,stairBase,{diningAisle.x,stairBase.y},
                            diningAisle,{laundryArch.x,diningAisle.y},laundryArch,soundPositions[0]};
         if (path(route)) {

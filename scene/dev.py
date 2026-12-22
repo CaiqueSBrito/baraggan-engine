@@ -12,6 +12,7 @@ import live
 import profiling
 import render
 import replay
+import route
 import verification
 
 ENGINE = Path(__file__).resolve().parents[1]
@@ -87,6 +88,7 @@ def main():
     rebuild.set_defaults(handler=compile_resources)
     for module in (diagnostics, live, replay, render, profiling, verification, import_unity):
         module.register(commands)
+    route.register(commands)
     args = parser.parse_args([arg for arg in sys.argv[1:] if arg != '--json'])
     args.json = '--json' in sys.argv[1:]
     try:

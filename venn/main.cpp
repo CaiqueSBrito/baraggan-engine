@@ -422,6 +422,10 @@ bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Moni
 
 // Tempos do roteiro automático. Quadros com captura e o seguinte ficam fora: ler e gravar a imagem não ocorre no jogo.
 struct RouteTimes {
+    const char* stage = ""; // Etapa do roteiro no quadro atual.
+    uint32_t frame = 0;
+    struct Slow { uint32_t frame; const char* stage; double ms; };
+    std::vector<Slow> slow;
     std::vector<double> times;
     std::size_t captures = 0;
     uint64_t allocated = 0;
@@ -429,12 +433,14 @@ struct RouteTimes {
     int skip = 120; // Aquecimento.
     bool sample(double ms, bool captured, const Metrics& m) { // Verdadeiro se o quadro entra na medição.
         allocated = std::max(allocated, uint64_t(m.allocated));
+        const uint32_t current = frame++;
         if (captured) {
             ++captures;
             skip = std::max(skip, 2);
         }
         if (skip) { --skip; return false; }
         times.push_back(ms);
+        if (ms > 1000./60.) slow.push_back({current,stage,ms});
         late += ms > 1000./60.;
         return true;
     }
@@ -448,6 +454,7 @@ struct RouteTimes {
                     "máximo %.2f ms | acima de 16,67 ms: %u | capturas excluídas: %zu | VMA pico %.1f MiB | RAM RSS %.1f MiB\n",
                     n, n*1000./total, onePercentLow(times), times[(n-1)/2], times[(95*n-1)/100], times[(99*n-1)/100],
                     times.back(), late, captures, allocated/1048576., residentMiB());
+        for (const auto& s : slow) std::printf("Quadro lento: %u | etapa %s | %.2f ms\n",s.frame,s.stage,s.ms);
     }
 };
 
@@ -668,6 +675,13 @@ void run(SDL_Window* window, const Options& opts) {
         if (replay.active()) {
             controls.forward = camera.view.forward;
             controls = replay.input(controls,camera.view,*player);
+        }
+        if (pilot) route.stage = pilot->stage();
+        if (pilot && pilot->flashlight()) { // O F do roteiro segue o tratamento do teclado.
+            SDL_Event key{};
+            key.type = SDL_EVENT_KEY_DOWN;
+            key.key.scancode = SDL_SCANCODE_F;
+            camera.event(window,key,show,false,false,true);
         }
         if (game && (game->pointerOpen() || game->monitorOpen()) && camera.looking) {
             SDL_SetWindowRelativeMouseMode(window,false);

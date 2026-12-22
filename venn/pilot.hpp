@@ -13,6 +13,8 @@ struct Pilot {
     Movement input(Case&, Exploration&, const Room&, View&);
     bool done() const;
     const char* capture() const;
+    const char* stage() const;  // Etapa em que o último quadro começou.
+    bool flashlight() const;    // O roteiro apertou F neste quadro.
 
 private:
     enum class Stage {
@@ -39,6 +41,9 @@ private:
 
     Stage stage_ = Stage::Cabin;
     const char* capture_ = nullptr;
+    const char* label_ = "";
+    bool flashlight_ = false;
+    unsigned talk_{}; // Quadros da conversa em curso.
     unsigned frame_{}, ticks_{}, waypoint_{}, attempts_{};
     uint64_t revision_{};
     glm::vec2 savedPosition_{};
