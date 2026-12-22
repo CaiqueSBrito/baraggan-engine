@@ -37,7 +37,7 @@ constexpr const char* skies[] = {"Seco", "Chuva", "Tempestade"};
 constexpr float intensity[] = {0.f, .62f, 1.f};
 
 struct Options {
-    bool benchmark{}, validation{}, panel = true, flashlight{}, bloom{}, headless{};
+    bool benchmark{}, validation{}, panel = true, flashlight{}, blackout{}, bloom{}, headless{};
     int period = 0, sky = 1;
     int editorFd = -1, liveFd = -1, debug = 0;
     int caseFd = -1;
@@ -60,6 +60,7 @@ Options parse(int argc, char** argv) {
         else if (arg == "--no-hud") opts.panel = false;
         else if (arg == "--headless") opts.headless = true;
         else if (arg == "--flashlight") opts.flashlight = true;
+        else if (arg == "--blackout") opts.blackout = true;
         else if (arg == "--bloom") opts.bloom = true;
         else if (arg == "--profile" && i+1 < argc) {
             opts.profile = argv[++i];
@@ -110,7 +111,7 @@ Options parse(int argc, char** argv) {
         else if (arg == "--capture" && i + 1 < argc && std::string_view(argv[i+1]).ends_with(".png"))
             opts.capture = argv[++i];
         else throw std::runtime_error("Uso: ./engine/run [--validation] [--benchmark | --capture arquivo.png] "
-                                      "[--headless] [--no-hud] [--flashlight] [--bloom] [--period day|dusk|night] "
+                                      "[--headless] [--no-hud] [--flashlight] [--blackout] [--bloom] [--period day|dusk|night] "
                                       "[--weather dry|rain|storm] [--time segundos]");
     }
     if (int(opts.benchmark) + int(opts.capture != nullptr) + int(!opts.routeMode.empty()) +
@@ -157,6 +158,7 @@ struct Camera {
         view.rain = view.wetness = intensity[sky];
         view.time = std::max(0.,opts.time);
         view.flashlight = opts.flashlight;
+        view.mains = !opts.blackout;
         view.bloom = opts.bloom;
         view.debug = opts.debug;
         view.overlay = opts.overlay;

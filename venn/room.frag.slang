@@ -8,6 +8,7 @@
 [[vk::binding(20)]] Sampler2DArray<float4> smallNormal;
 [[vk::binding(21)]] Sampler2DArray<float4> modelColor;
 [[vk::binding(22)]] Sampler2DArray<float4> modelNormal;
+[[vk::binding(24)]] SamplerCubeArrayShadow fixedMap;
 
 #include "room.slang"
 #include "penumbra.slang"
@@ -183,8 +184,9 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
                 : smallColor.SampleGrad(float3(address.xy,float(-auxPage-1)),dx,dy);
         }
     }
+    float3 relief = float3(0.);
 #ifndef PROBE
-    if (!unitySource) refine(albedo,detail,s,distance(eye,world));
+    if (!unitySource) refine(albedo,detail,s,distance(eye,world),relief);
 #endif
     float unityOcclusion = unitySource ? saturate(detail.b) : 1.;
     if (editedMaterial) {
@@ -220,10 +222,11 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
     exteriorWet(albedo,normalDetail,world,basis.n,diffuse.y,basis.t,basis.b,
                 frame.air.x,frame.weather.x,frame.weather.y);
     float3 N = surfaceNormal(basis,normalDetail);
+    if (any(relief != float3(0.))) N = normalize(N + relief);
     // Cartões de cabelo/barba são dupla-face: inverter normal no verso para não escurecer.
     if (s.cutout > 0. && !frontFace) N = -N;
     float3 bias = .003 * basis.n;
-    float contact = frame.effects.y > 0. ? diffuse.x : 1.;
+    float contact = frame.effects.y > 0. ? pow(diffuse.x,1.4) : 1.;
     float3 ambient = (sky * (.006 + .002*N.y + diffuse.y) + frame.effects.x * s.indirect) * unityOcclusion;
     float3 light = albedo.rgb * (1. - detail.a) * ambient * contact;
     float3 clear = float3(0.);
@@ -251,11 +254,14 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
         light += tungsten * (lamp.w * cloth) * (1. - detail.a) * exp(-9. * delta.y * delta.y) * (.64 + 1.45 * albedo.rgb);
     }
     for (int i = 0; i < frame.debug.y; ++i) {
+        if (frame.lights[i].w <= 0.) continue;
         float3 delta = frame.lights[i].xyz - world;
         float r2 = dot(delta,delta);
-        if (r2 < 16. && dot(N,delta) > 0.) {
-            float power = frame.lights[i].w * (1. - smoothstep(4.,16.,r2)) / (.08 + r2);
-            light += shade(N,V,normalize(delta),albedo.rgb,albedo.a,detail.a,unityOcclusion) * tungsten * power;
+        if (r2 < 49. && dot(N,delta) > 0. && dot(basis.n,delta) > 0.) {
+            float power = 1.6 * frame.lights[i].w * (1. - smoothstep(25.,49.,r2)) / (.16 + r2);
+            power *= fixedVisibility(i,-delta,basis.n,pixel);
+            if (power > 0.)
+                light += shade(N,V,normalize(delta),albedo.rgb,albedo.a,detail.a,unityOcclusion) * tungsten * power;
         }
     }
 #ifndef PROBE
@@ -270,7 +276,21 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
         }
     }
 #endif
-    if (auxCode > 0) light += aux.rgb;
+#ifdef BLEND
+    // O vidro liso quase não espalha luz direta: sobra só a película de sujeira.
+    light *= lerp(.12,1.,saturate(albedo.a * 1.4));
+    // O reflexo direto da fonte ofusca sem apagar o que está atrás do vidro.
+    light /= 1. + 2.5 * luminance(light);
+#endif
+    if (any(aux.rgb > 0.)) {
+        // O bulbo pertence à fonte que está dentro dele e apaga com ela.
+        float glow = 1.;
+        for (int i = 0; i < 32; ++i) {
+            float3 delta = frame.lights[i].xyz - world;
+            if (frame.lights[i].w < 0. && dot(delta,delta) < .2) glow = 0.;
+        }
+        light += aux.rgb * glow;
+    }
 #ifdef BLEND
     float nv = max(dot(N,V),0.);
     float3 f0 = lerp(float3(.04),albedo.rgb,detail.a);

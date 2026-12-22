@@ -155,9 +155,10 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
     }
     room.triggers.clear();
     room.lights.clear();
+    room.lightRadii.clear();
     room.lightIds.clear();
     room.mainLight = -1;
-    room.controlled = room.fixedLights = 0;
+    room.controlled = 0;
     room.blueprints.reset();
     const auto& d = data.at("studio");
     const auto& entities = data.at("entities");
@@ -167,10 +168,9 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         if (room.lights.size() >= 32) throw std::runtime_error("Limite de luzes excedido");
         if (id.starts_with(root) && std::string_view(id).substr(root.size()) == "/light/abajur")
             room.mainLight = int(room.lights.size());
-        if (id.starts_with(root + "/") && id.find("/instance/") == std::string::npos)
-            room.fixedLights |= 1u << room.lights.size();
         room.lightIds.push_back(id);
         room.lights.emplace_back(xyz(item.at("position")),item.at("power").get<float>());
+        room.lightRadii.push_back(item.value("radius",.22f));
     }
     Machine machine;
     if (data.value("playable",true)) {

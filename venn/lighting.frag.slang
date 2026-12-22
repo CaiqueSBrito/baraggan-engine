@@ -181,7 +181,7 @@ float3 atmosphere(float3 p, float3 V, float noise, float3 light) {
             float visibility = frame.sun.w == 0. ? 1. : beamMap.SampleCmpLevelZero(q.xy*.5+.5,q.z);
             scattering += visibility * cone / (1. + c.w*c.w);
         }
-        mist += .0175 * torch * scattering * stepLength;
+        mist += .0045 * torch * scattering * stepLength;
     }
     return mist;
 }

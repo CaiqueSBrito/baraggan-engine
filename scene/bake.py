@@ -602,7 +602,7 @@ def wood_surface(parquet):
         dv = np.abs((v * 8 + .5) % 1 - .5) / 8
         # O miolo plano da junta esconde a descontinuidade entre as réguas.
         face = smoothstep(.0007, .004, du) * smoothstep(.0007, .0032, dv)
-        board_tone = rng.uniform(-.11, .11, (8, 2)).astype(np.float32)[row, board]
+        board_tone = rng.uniform(-.25, .25, (8, 2)).astype(np.float32)[row, board]
         phase = rng.uniform(0, 1, (8, 2)).astype(np.float32)[row, board]
 
     bend = .28 * periodic_field(rng, 4, 11) + .11 * np.sin(math.tau * (2 * u - v))
@@ -632,7 +632,7 @@ def plaster_surface():
     pores *= 1 - .56 * scuff
     variation = 1.025 - .112 * mottling + .047 * scuff + .018 * grit - .11 * pores
     roughness = .018 * mottling - .054 * scuff + .043 * pores + .011 * grit
-    height = (.00053 * np.tanh(trowel) + .00028 * mottling - .00022 * scuff
+    height = (.00085 * np.tanh(trowel) + .00034 * mottling - .00026 * scuff
               + .00017 * (1 - .65 * scuff) * grit - .00063 * pores)
     return variation, roughness, height
 
@@ -655,12 +655,12 @@ def tile_surface(material):
     i, j = np.indices((count, count))
     for lattice, color in zip((i + j, i - j), (colors[2:] * 2)[:2]):
         enamel[lattice % material.get('lattice', 5) == 0] = color
-    enamel *= 1 + rng.uniform(-.10, .10, (count, count, 1)).astype(np.float32)
+    enamel *= 1 + rng.uniform(-.22, .22, (count, count, 1)).astype(np.float32)
     shade = 1 + .035 * glaze - .16 * grime
     color = shade[..., None] * (colors[1] + face[..., None] * (enamel[row, column] - colors[1]))
     roughness = .55 * (1 - face) + face * (.022 * glaze + .17 * grime)
     # Cada peça assenta com uma inclinação própria e quebra o reflexo contínuo.
-    tilt = rng.uniform(-.011, .011, (2, count, count)).astype(np.float32)[:, row, column] / count
+    tilt = rng.uniform(-.018, .018, (2, count, count)).astype(np.float32)[:, row, column] / count
     height = face * (.0011 + tilt[0] * inner[None, :] + tilt[1] * inner[:, None]) + .00005 * glaze
     return color, roughness, height
 

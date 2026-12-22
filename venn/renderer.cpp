@@ -110,6 +110,7 @@ struct Frame {
             {*scene.surfaceSampler,scene.modelColor.handle ? *scene.modelColor.view : *scene.smallColor.view,sampled},
             {*scene.surfaceSampler,scene.modelNormal.handle ? *scene.modelNormal.view : *scene.smallNormal.view,sampled}};
         vk::DescriptorImageInfo bloomImage{*scene.linearSampler, bloom.view(), sampled};
+        vk::DescriptorImageInfo fixedImage{*scene.depthSampler, *scene.fixedShadow.view, sampled};
         vk::WriteDescriptorSet writes[] = {
             {.dstSet = set, .descriptorCount = textureCount,
              .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = images},
@@ -128,7 +129,9 @@ struct Frame {
             {.dstSet = set, .dstBinding = textureCount+6, .descriptorCount = 2,
              .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = models},
             {.dstSet = set, .dstBinding = textureCount+8, .descriptorCount = 1,
-             .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &bloomImage}};
+             .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &bloomImage},
+            {.dstSet = set, .dstBinding = textureCount+9, .descriptorCount = 1,
+             .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &fixedImage}};
         gpu.device->updateDescriptorSets(writes, {});
     }
 };
@@ -407,11 +410,17 @@ Uniforms Renderer::State::camera(const View& view, float dt, vk::Extent2D area) 
     data.debug.z = view.lamp && view.mains;
     data.debug.w = scene.studio.materials;
     if (!view.mains) data.lamp.w = 0;
-    // As fontes da planta não vinculadas conservam a iluminação original.
-    // Uma luminária nova, sem interruptor, começa acesa.
-    uint32_t enabled = view.circuits | ~(room.fixedLights | room.controlled);
-    for (int i = 0; view.mains && i < int(room.lights.size()); ++i)
-        if (i != room.mainLight && (enabled & (1u << i))) data.lights[data.debug.y++] = room.lights[i];
+    // Uma luminária sem interruptor fica acesa enquanto houver energia.
+    uint32_t enabled = view.circuits | ~room.controlled;
+    // O índice também é a camada do mapa de sombras. Potência negativa marca a fonte
+    // apagada, cujo bulbo escurece; zero, a principal acesa, que vem em data.lamp.
+    for (int i = 0; i < int(room.lights.size()); ++i) {
+        data.lights[i] = room.lights[i];
+        const bool main = i == room.mainLight;
+        if (!view.mains || !(main ? view.lamp : (enabled & (1u << i)) != 0)) data.lights[i].w = -1;
+        else if (main) data.lights[i].w = 0;
+        else data.debug.y = i+1;
+    }
     return data;
 }
 
@@ -438,7 +447,8 @@ void Renderer::State::uploadEdits(vk::CommandBuffer cmd) {
         .dstStageMask = Stage::eVertexInput, .dstAccessMask = Access::eVertexAttributeRead};
     cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &ready});
     scene.sunDirection = {};
-    scene.lampTime = probeTime = -1;
+    scene.relight();
+    probeTime = -1;
     for (auto& f : frames) f.beamTime = -1;
     previous.temporal = false;
 }
@@ -556,6 +566,7 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
             if (!mesh || !mesh->count) return;
             scene.sunDirty.include(mesh->bounds,scene.sunVP);
             scene.lampDirty.fill(true);
+            scene.dirtyFixed(mesh->bounds);
         };
         for (auto i : {0,1}) dirty(scene.worldMeshes[i]);
         scene.worldMeshes[0] = actors ? &frame.characters : nullptr;
@@ -610,6 +621,9 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     if (scene.lampTime < 0 || (data.lamp.w > 0 && view.shadows &&
         (moving || view.bulbOffset != scene.cachedBulb || stale(scene.lampTime,30))))
         scene.castLamp(cmd, view.bulbOffset, view.time);
+    if (view.shadows)
+        scene.castFixed(cmd, std::span(data.lights).first(size_t(data.debug.y)), room.lightRadii,
+                        view.eye, data.viewProjection);
     mark(Lamp);
     if (view.flashlight && view.shadows && (frame.cachedBeam != data.flashVP || stale(frame.beamTime,60))) {
         frame.cachedBeam = data.flashVP;
@@ -894,7 +908,8 @@ void Renderer::placeModel(std::string_view id, vec3 position, float yaw, float s
     item->place(position,yaw,scale,studio.models[item->model]);
     if (item->transform.positionScale == before.positionScale && item->transform.rotation == before.rotation) return;
     scene.sunDirection = {};
-    scene.lampTime = s.probeTime = -1;
+    scene.relight();
+    s.probeTime = -1;
     for (auto& f : s.frames) f.beamTime = -1;
     s.historyReady = false;
 }
@@ -917,7 +932,8 @@ void Renderer::fracture(const Breach& breach) {
     }
     scene.worldMeshes[2] = scene.remnants.get();
     scene.sunDirection = {};
-    scene.lampTime = s.probeTime = -1;
+    scene.relight();
+    s.probeTime = -1;
     for (auto& f : s.frames) f.beamTime = -1;
     s.historyReady = false;
 }
@@ -947,7 +963,7 @@ Feed& Renderer::State::prepareFeed(vk::Extent2D size) {
     f.frame.uniforms.create(gpu, sizeof(Uniforms), vk::BufferUsageFlagBits::eUniformBuffer,
         VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
     vk::DescriptorPoolSize sizes[] = {
-        {vk::DescriptorType::eCombinedImageSampler, textureCount + 7},
+        {vk::DescriptorType::eCombinedImageSampler, textureCount + 8},
         {vk::DescriptorType::eUniformBuffer, 1},
         {vk::DescriptorType::eStorageBuffer, 1}};
     f.descriptors = gpu.device->createDescriptorPoolUnique(
@@ -1010,6 +1026,7 @@ bool Renderer::requestFeed(const View& view, std::uint32_t width, std::uint32_t 
                 if (!mesh || !mesh->count) continue;
                 scene.sunDirty.include(mesh->bounds,scene.sunVP);
                 scene.lampDirty.fill(true);
+                scene.dirtyFixed(mesh->bounds);
             }
             scene.worldMeshes = meshes;
             state.previous = previous;
@@ -1119,7 +1136,7 @@ Resources Renderer::resources() const {
     r.thumbnails = bytes(scene.smallColor) + bytes(scene.smallNormal);
     r.panorama = bytes(scene.valley);
     r.indirect = bytes(scene.irradiance);
-    r.shadows = bytes(scene.shadow) + bytes(scene.lampShadow);
+    r.shadows = bytes(scene.shadow) + bytes(scene.lampShadow) + bytes(scene.fixedShadow);
     r.probes = bytes(scene.probe) + bytes(scene.probeDepth);
     for (const auto& f : s.frames) {
         r.frames += bytes(f.depth) + bytes(f.radiance) + bytes(f.surfaces) + bytes(f.pigments)
@@ -1168,7 +1185,8 @@ void Renderer::reloadShaders() {
     for (auto& f : s.frames) f.bloom.reload(s.gpu);
     if (s.feed && s.feed->ready) s.feed->frame.bloom.reload(s.gpu);
     scene.sunDirection = {};
-    scene.lampTime = s.probeTime = -1;
+    scene.relight();
+    s.probeTime = -1;
     for (auto& f : s.frames) f.beamTime = -1;
     s.historyReady = false;
 }
@@ -1323,7 +1341,8 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
         }
         scene.studio.changed = false;
         scene.sunDirection = {};
-        scene.lampTime = s.probeTime = -1;
+        scene.relight();
+        s.probeTime = -1;
         for (auto& f : s.frames) f.beamTime = -1;
         s.historyReady = false;
     }

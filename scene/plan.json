@@ -1238,7 +1238,7 @@
       },
       "south": {
         "window": 0,
-        "material": "sage"
+        "material": "paint_ochre"
       }
     },
     "Lavanderia e oficina": {
@@ -1401,7 +1401,7 @@
       "north": {
         "window": -0.5,
         "curtains": true,
-        "material": "sage"
+        "material": "paint_blue"
       },
       "south": {
         "arch": -0.925,
@@ -1797,7 +1797,8 @@
         "material": "sage"
       },
       "south": {
-        "window": 0
+        "window": 0,
+        "material": "paint_rose"
       }
     },
     "Casal": {
@@ -1890,11 +1891,22 @@
       "south": {
         "window": 4.99,
         "curtains": true,
-        "material": "sage"
+        "material": "paint_ochre"
       }
     }
   },
   "lights": [
+    {
+      "id": "sala-teto",
+      "mount": "room/sala/asset/pendant",
+      "offset": [
+        0,
+        -0.723,
+        0
+      ],
+      "power": 0.45,
+      "radius": 0.38
+    },
     {
       "id": "jantar",
       "mount": "room/entrada/asset/pendant",

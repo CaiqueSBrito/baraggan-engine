@@ -192,7 +192,6 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* i
     auto direct = std::make_unique_for_overwrite<Light[]>(count);
     auto outgoing = std::make_unique_for_overwrite<Light[]>(count);
     auto next = std::make_unique_for_overwrite<Light[]>(count);
-    auto local = std::make_unique_for_overwrite<vec3[]>(count);
     auto links = std::make_unique_for_overwrite<Link[]>(size_t(count)*samples);
     auto buried = std::make_unique_for_overwrite<uint8_t[]>(count);
     #pragma omp parallel for schedule(dynamic,256)
@@ -228,8 +227,8 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* i
                 bulb = tungsten * (lamp->power * transmission * glm::dot(n,l) / (.07f + glm::dot(delta,delta)));
             }
         }
-        // As luminárias fixas compartilham o circuito. Só o abajur da sala
-        // repete o teste de visibilidade por pixel em tempo real.
+        // A chegada direta de todas as luzes é calculada por pixel em tempo real;
+        // aqui ela só alimenta os rebatimentos.
         vec3 fixed(0.f);
         for (uint32_t j = 1; j < lamps; ++j) {
             auto d = p - lamp[j].position;
@@ -243,7 +242,6 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* i
             if (r.tfar < 0) continue;
             fixed += tungsten * (lamp[j].power * -glm::dot(n,d) / (distance * (.16f + d2)));
         }
-        local[i] = fixed;
         direct[i][3] = reflectance[i] * (bulb + fixed);
 
         vec3 u = glm::normalize(glm::cross(std::abs(n.y) < .95f ? vec3(0,1,0) : vec3(1,0,0), n));
@@ -304,7 +302,7 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* i
                 v.day = pack(incoming[0]);
                 v.dusk = pack(incoming[1]);
                 v.night = pack(incoming[2]);
-                v.lamp = pack(incoming[3] + local[i]);
+                v.lamp = pack(incoming[3]);
             }
         }
         if (pass != bounces) outgoing.swap(next);

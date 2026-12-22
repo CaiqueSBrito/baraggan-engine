@@ -54,7 +54,8 @@ struct GPU {
             auto features = candidate.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan13Features>();
             const auto& core = features.get<vk::PhysicalDeviceVulkan13Features>();
             if (!core.dynamicRendering || !core.synchronization2 ||
-                !features.get<vk::PhysicalDeviceFeatures2>().features.textureCompressionBC) continue;
+                !features.get<vk::PhysicalDeviceFeatures2>().features.textureCompressionBC ||
+                !features.get<vk::PhysicalDeviceFeatures2>().features.imageCubeArray) continue;
             const auto supported = candidate.enumerateDeviceExtensionProperties();
             auto has = [&](std::string_view name) {
                 return std::ranges::any_of(supported, [&](auto& ext) { return name == ext.extensionName.data(); });
@@ -87,7 +88,8 @@ struct GPU {
         float priority = 1;
         vk::DeviceQueueCreateInfo queueInfo{.queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority};
         vk::PhysicalDeviceVulkan13Features core{.synchronization2 = true, .dynamicRendering = true};
-        vk::PhysicalDeviceFeatures requested{.samplerAnisotropy = anisotropy, .textureCompressionBC = true};
+        vk::PhysicalDeviceFeatures requested{.imageCubeArray = true, .samplerAnisotropy = anisotropy,
+                                             .textureCompressionBC = true};
         device = physical.createDeviceUnique({.pNext = &core, .queueCreateInfoCount = 1, .pQueueCreateInfos = &queueInfo,
             .enabledExtensionCount = uint32_t(enabled.size()), .ppEnabledExtensionNames = enabled.data(),
             .pEnabledFeatures = &requested});
@@ -184,7 +186,8 @@ struct Image {
         charge.take(gpu.memory, result);
         range = vk::ImageSubresourceRange{format == depthFormat ? Aspect::eDepth : Aspect::eColor, 0, levels, 0, layers};
         view = gpu.device->createImageViewUnique({.image = handle,
-            .viewType = depth > 1 ? vk::ImageViewType::e3D : cube ? vk::ImageViewType::eCube :
+            .viewType = depth > 1 ? vk::ImageViewType::e3D :
+                        cube ? (layers > 6 ? vk::ImageViewType::eCubeArray : vk::ImageViewType::eCube) :
                         layers > 1 || arrayView ? vk::ImageViewType::e2DArray : vk::ImageViewType::e2D,
             .format = format, .subresourceRange = range});
     }

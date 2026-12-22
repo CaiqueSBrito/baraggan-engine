@@ -44,7 +44,7 @@ struct Frame {
     float4 gridOrigin;
     int4 pages[32];  // >= 0: camada residente; < 0: -(miniatura + 1); camadas 0..127.
     int4 debug;      // X: modo diagnóstico; Z: circuito das luzes pré-calculadas.
-    float4 lights[32];  // debug.y fontes ativas, XYZ em metros e potência em W.
+    float4 lights[32];  // Até debug.y há fontes ativas; XYZ em metros, potência em W (< 0: apagada).
     FinishData finish;
     float4 dustFeet;   // XYZ dos pés, W intensidade 0..1.
     float4 dustMotion; // XYZ direção da deriva, W ação (velocidade*0.06).

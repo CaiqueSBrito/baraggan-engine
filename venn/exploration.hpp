@@ -64,8 +64,10 @@ struct Room {
     // Grafos e vínculos desta casa; nulo quando nenhum objeto tem blueprint.
     std::shared_ptr<const nlohmann::json> blueprints;
     std::vector<glm::vec4> lights;
+    // Meia aresta do cubo que contém a própria luminária; ela não faz sombra em si.
+    std::vector<float> lightRadii;
     std::vector<std::string> lightIds;
-    uint32_t controlled = 0, fixedLights = 0;
+    uint32_t controlled = 0;
     int mainLight = -1;
     std::vector<DevicePlacement> devices;
 };

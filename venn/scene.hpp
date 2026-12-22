@@ -70,12 +70,16 @@ constexpr glm::vec3 cubeDirections[] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1
 constexpr glm::vec3 cubeUp[] = {{0,-1,0},{0,-1,0},{0,0,1},{0,0,-1},{0,-1,0},{0,-1,0}};
 constexpr vk::Extent2D lampSize{768, 768}, beamSize{1536, 1536};
 constexpr float lampNear = .42f;
+// Luminárias fixas com sombra: um cubo por luz, todos com a mesma escala de profundidade.
+constexpr uint32_t fixedLimit = 16;
+constexpr vk::Extent2D fixedSize{512, 512};
+constexpr float fixedNear = .05f, fixedFar = 12.f, fixedReach = 7.f; // repetidos em penumbra.slang e room.frag.slang
 constexpr vk::Extent2D shadowSize{4096, 4096};
 constexpr auto pixelStages = vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute;
 constexpr auto depthStages = Stage::eEarlyFragmentTests | Stage::eLateFragmentTests;
 
-inline void viewport(vk::CommandBuffer cmd, vk::Extent2D extent, vk::Rect2D area = {}) {
-    cmd.setViewport(0, vk::Viewport{0, 0, float(extent.width), float(extent.height), 0, 1});
+inline void viewport(vk::CommandBuffer cmd, vk::Extent2D extent, vk::Rect2D area = {}, float nearest = 0) {
+    cmd.setViewport(0, vk::Viewport{0, 0, float(extent.width), float(extent.height), nearest, 1});
     cmd.setScissor(0, area.extent.width ? area : vk::Rect2D{{0, 0}, extent});
 }
 
@@ -409,6 +413,11 @@ struct Scene {
     std::array<const WorldMesh*,3> worldMeshes{};
     std::unique_ptr<WorldMesh> remnants;
     std::array<vk::UniqueImageView, 6> lampFaces, probeFaces;
+    Image fixedShadow{MemoryKind::Shadows};
+    std::array<vk::UniqueImageView, fixedLimit*6> fixedFaces;
+    std::array<glm::vec4,fixedLimit> fixedPlace{}; // xyz e raio desenhados; raio zero: nunca desenhada
+    std::array<uint8_t,fixedLimit> fixedDirty{};   // uma marca por face
+    std::array<std::array<uint32_t,6>,fixedLimit> fixedAge{};
     glm::mat4 sunVP{}, lampProjection;
     glm::vec3 sunDirection{};
     glm::vec4 sunScale{};
@@ -426,7 +435,7 @@ struct Scene {
         constexpr auto type = vk::DescriptorType::eCombinedImageSampler;
         constexpr auto uniform = vk::DescriptorType::eUniformBuffer;
         constexpr auto storage = vk::DescriptorType::eStorageBuffer;
-        vk::DescriptorSetLayoutBinding bindings[textureCount + 9];
+        vk::DescriptorSetLayoutBinding bindings[textureCount + 10];
         for (uint32_t i = 0; i < textureCount; ++i)
             bindings[i] = vk::DescriptorSetLayoutBinding{i, type, 1, pixelStages};
         bindings[textureCount] = {textureCount, uniform, 1, pixelStages | vk::ShaderStageFlagBits::eVertex};
@@ -435,7 +444,7 @@ struct Scene {
         for (uint32_t i = textureCount + 3; i < std::size(bindings); ++i)
             bindings[i] = {i, type, 1, vk::ShaderStageFlagBits::eFragment};
         sets = gpu.device->createDescriptorSetLayoutUnique({.bindingCount = uint32_t(std::size(bindings)), .pBindings = bindings});
-        vk::DescriptorPoolSize sizes[] = {{type, 2 * (textureCount + 7)}, {uniform, 2}, {storage, 2}};
+        vk::DescriptorPoolSize sizes[] = {{type, 2 * (textureCount + 8)}, {uniform, 2}, {storage, 2}};
         descriptors = gpu.device->createDescriptorPoolUnique({.maxSets = 2, .poolSizeCount = 3, .pPoolSizes = sizes});
         vk::PushConstantRange constants{vk::ShaderStageFlagBits::eVertex, 0, sizeof(glm::mat4)+sizeof(Studio::Transform)};
         layout = gpu.device->createPipelineLayoutUnique({.setLayoutCount = 1, .pSetLayouts = &*sets,
@@ -498,6 +507,27 @@ struct Scene {
         gpu.device->freeCommandBuffers(*gpu.pool,cmd);
     }
 
+    // Refazer todas as sombras das luzes da casa após uma mudança de geometria.
+    void relight() {
+        lampTime = -1;
+        fixedDirty.fill(0x3f);
+    }
+
+    // Marca as faces das luminárias fixas cuja pirâmide a caixa pode tocar.
+    void dirtyFixed(const Bounds& b) {
+        for (size_t l = 0; l < fixedLimit; ++l) {
+            if (fixedPlace[l].w == 0.f || fixedDirty[l] == 0x3f) continue;
+            const auto d = b.center - glm::vec3(fixedPlace[l]);
+            const auto gap = glm::max(glm::abs(d) - b.half,glm::vec3(0));
+            if (glm::dot(gap,gap) > fixedReach*fixedReach) continue;
+            for (int face = 0; face < 6; ++face) {
+                const int a = face/2;
+                const float reach = (face & 1 ? -d[a] : d[a]) + b.half[a];
+                if (reach > 0 && gap[(a+1)%3] <= reach && gap[(a+2)%3] <= reach) fixedDirty[l] |= uint8_t(1u << face);
+            }
+        }
+    }
+
     void place(const decltype(View::motion)& motion, const decltype(View::motion)& previous) {
         for (size_t i = 0; i < batches.size(); ++i) {
             const auto& b = batches[i];
@@ -506,6 +536,8 @@ struct Scene {
             bounds[i].place(b, motion[b.motion-1]);
             sunDirty.include(old,sunVP);
             sunDirty.include(bounds[i],sunVP);
+            dirtyFixed(old);
+            dirtyFixed(bounds[i]);
             if (lampTime < 0) continue;
             auto center = header.lamp + glm::vec3(0,cachedBulb,0);
             for (size_t face = 0; face < lampFaces.size(); ++face) {
@@ -623,7 +655,8 @@ struct Scene {
     }
 
     bool cast(vk::CommandBuffer cmd, vk::ImageView face, vk::Extent2D size, const glm::mat4& vp,
-              vk::Rect2D area = {}, const Visibility* from = nullptr) {
+              vk::Rect2D area = {}, const Visibility* from = nullptr,
+              float nearest = 0, const glm::mat4* walls = nullptr) {
         auto cull = vp;
         if (area.extent.width) {
             // O recorte só muda o teste dos lotes, não a projeção usada no desenho.
@@ -636,7 +669,7 @@ struct Scene {
             .loadOp = vk::AttachmentLoadOp::eClear, .storeOp = vk::AttachmentStoreOp::eStore,
             .clearValue = vk::ClearDepthStencilValue{1.f, 0}};
         cmd.beginRendering({.renderArea = area, .layerCount = 1, .pDepthAttachment = &depth});
-        viewport(cmd, size, area);
+        viewport(cmd, size, area, nearest);
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelines[Pass::Shadows]);
         bindGeometry(cmd);
         cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
@@ -651,6 +684,21 @@ struct Scene {
                 cutoutBound = true;
             }
             mesh->draw(cmd, i == 0 ? 3 : 4, mesh->cutoutShadowCount, mesh->opaqueIndexCount);
+        }
+        if (walls) {
+            // O recorte que abre a luminária não pode abrir a parede ou a laje em que ela está presa.
+            if (cutoutBound) {
+                cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelines[Pass::Shadows]);
+                bindGeometry(cmd);
+            }
+            viewport(cmd, size, area);
+            cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(*walls), walls);
+            const Frustum close(*walls);
+            for (size_t i = 0; i < batches.size(); ++i)
+                if ((batches[i].flags & Batch::Occludes) && !batches[i].removed() && close.sees(bounds[i])) {
+                    const uint32_t first = i ? batches[i-1].end : 0;
+                    cmd.drawIndexed(batches[i].end-first, 1, first, 0, 0);
+                }
         }
         cmd.endRendering();
         return wind;
@@ -710,6 +758,68 @@ struct Scene {
             transition(cmd, lampShadow.handle, face, Layout::eDepthStencilAttachmentOptimal, Layout::eShaderReadOnlyOptimal,
                        depthStages, Access::eDepthStencilAttachmentWrite, Stage::eFragmentShader, Access::eShaderSampledRead);
         }
+    }
+
+    // Luz nova ou movida é desenhada inteira na hora. As demais dividem um orçamento de
+    // faces por quadro, só entre as que iluminam algo dentro da visão; ao esperar, uma
+    // face distante ganha prioridade e também é atendida.
+    void castFixed(vk::CommandBuffer cmd, std::span<const glm::vec4> lights, std::span<const float> radii,
+                   glm::vec3 eye, const glm::mat4& viewProjection) {
+        const auto wall = glm::perspective(glm::radians(90.f), 1.f, fixedNear, fixedFar);
+        const size_t count = std::min({lights.size(),radii.size(),size_t(fixedLimit)});
+        auto draw = [&](size_t l, uint32_t selected) {
+            const auto center = glm::vec3(fixedPlace[l]);
+            const float close = fixedPlace[l].w;
+            const auto projection = glm::perspective(glm::radians(90.f), 1.f, close, fixedFar);
+            // Leva a profundidade deste plano próximo à escala comum lida no shader.
+            const float nearest = 1.f - (1.f/close - 1.f/fixedFar) / (1.f/fixedNear - 1.f/fixedFar);
+            light.gather(batches,bounds,center,close);
+            for (uint32_t f = 0; f < 6; ++f) {
+                if (!(selected & (1u << f))) continue;
+                fixedAge[l][f] = 0;
+                const auto layer = uint32_t(l)*6 + f;
+                vk::ImageSubresourceRange face{Aspect::eDepth,0,1,layer,1};
+                transition(cmd, fixedShadow.handle, face, Layout::eUndefined, Layout::eDepthStencilAttachmentOptimal,
+                           Stage::eFragmentShader, Access::eShaderSampledRead, depthStages, Access::eDepthStencilAttachmentWrite);
+                const auto look = glm::lookAt(center, center + cubeDirections[f], cubeUp[f]);
+                const auto walls = wall * look;
+                cast(cmd, *fixedFaces[layer], fixedSize, projection * look, {}, &light, nearest, &walls);
+                transition(cmd, fixedShadow.handle, face, Layout::eDepthStencilAttachmentOptimal, Layout::eShaderReadOnlyOptimal,
+                           depthStages, Access::eDepthStencilAttachmentWrite, Stage::eFragmentShader, Access::eShaderSampledRead);
+            }
+            fixedDirty[l] &= uint8_t(~selected);
+        };
+        for (size_t l = 0; l < count; ++l) {
+            if (lights[l].w <= 0) continue;
+            const glm::vec4 now(glm::vec3(lights[l]),std::max(radii[l],fixedNear));
+            if (fixedPlace[l] == now) continue;
+            fixedPlace[l] = now;
+            draw(l,0x3f);
+        }
+        const Frustum seen(viewProjection);
+        for (int budget = 2; budget > 0; --budget) {
+            size_t best = count;
+            uint32_t face = 0;
+            float score = 0;
+            for (size_t l = 0; l < count; ++l) {
+                if (lights[l].w <= 0 || !fixedDirty[l]) continue;
+                const auto d = glm::vec3(lights[l]) - eye;
+                for (uint32_t f = 0; f < 6; ++f) {
+                    if (!(fixedDirty[l] & (1u << f))) continue;
+                    const auto axis = cubeDirections[f] * (.5f*fixedReach);
+                    const float s = float(fixedAge[l][f]+1) / (1.f + glm::dot(d,d));
+                    if (s <= score || !seen.sees({glm::vec3(lights[l])+axis,
+                        glm::vec3(fixedReach) - glm::abs(axis)})) continue;
+                    score = s;
+                    best = l;
+                    face = f;
+                }
+            }
+            if (best == count) break;
+            draw(best,1u << face);
+        }
+        for (size_t l = 0; l < count; ++l)
+            for (uint32_t f = 0; f < 6; ++f) if (fixedDirty[l] & (1u << f)) ++fixedAge[l][f];
     }
 
     void reflectRoom(vk::CommandBuffer cmd, glm::vec3 sky) {
@@ -899,6 +1009,10 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
                       1, 1, false, grid.z);
     shadow.create(gpu, shadowSize, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled);
     lampShadow.create(gpu, lampSize, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled, 1, 6, true);
+    fixedShadow.create(gpu, fixedSize, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled, 1, fixedLimit*6, true);
+    for (uint32_t i = 0; i < fixedFaces.size(); ++i)
+        fixedFaces[i] = gpu.device->createImageViewUnique({.image = fixedShadow.handle,
+            .viewType = vk::ImageViewType::e2D, .format = depthFormat, .subresourceRange = {Aspect::eDepth,0,1,i,1}});
     probe.create(gpu, probeSize, hdrFormat, usage | Usage::eTransferSrc | Usage::eColorAttachment, std::bit_width(probeSize.width), 6, true);
     probeDepth.create(gpu, probeSize, depthFormat, Usage::eDepthStencilAttachment);
     exposure.create(gpu, sizeof(float), vk::BufferUsageFlagBits::eStorageBuffer);
@@ -936,6 +1050,8 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
         transition(cmd,atlas->handle,empty,Layout::eUndefined,Layout::eShaderReadOnlyOptimal,
                    Stage::eNone,{},Stage::eFragmentShader,Access::eShaderSampledRead);
     }
+    transition(cmd, fixedShadow.handle, fixedShadow.range, Layout::eUndefined, Layout::eShaderReadOnlyOptimal,
+               Stage::eNone, {}, Stage::eFragmentShader, Access::eShaderSampledRead);
     const size_t textures = start + mesh;
     uploadBlocks(cmd, albedo, staging.handle, textures, tile, 0, header.resident);
     uploadBlocks(cmd, normals, staging.handle, textures + maps, tile, 0, header.resident);

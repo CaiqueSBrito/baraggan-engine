@@ -41,6 +41,34 @@ float visibility(float3 shadow, float2 pixel) {
 #endif
 }
 
+// d: da luz ao ponto; n: normal geométrica. Todas as camadas usam near 5 cm e far 12 m.
+float fixedVisibility(int layer, float3 d, float3 n, float2 pixel) {
+    if (frame.sun.w == 0. || layer >= 16) return 1.;
+    float3 a = abs(d);
+    float major = max(max(a.x,a.y),a.z);
+    d += n * (.004 + .004 * major);
+#ifdef PROBE
+    a = abs(d);
+    return fixedMap.SampleCmpLevelZero(float4(d,layer),1.0041841 - .0502092 / max(max(max(a.x,a.y),a.z),.0501));
+#else
+    float3 u = normalize(cross(a.y < .95 * length(d) ? float3(0,1,0) : float3(1,0,0),d));
+    float3 v = cross(normalize(d),u);
+    float2 axis = diskAxis(pixel);
+    float plane = dot(d,n), sum = 0.;
+    int count = frame.meter.w > 0. ? 4 : 10;
+    for (int i=0; i<count; ++i) {
+        float3 q = d + (u*axis.x + v*axis.y) * (.022 * major * sqrt((float(i)+.5)/float(count)));
+        // Cada amostra compara a profundidade do plano iluminado, não a do centro do disco.
+        float t = plane / min(dot(q,n),-1e-4);
+        if (t > .5 && t < 2.) q *= t;
+        a = abs(q);
+        sum += fixedMap.SampleCmpLevelZero(float4(q,layer),1.0041841 - .0502092 / max(max(max(a.x,a.y),a.z),.0501));
+        axis = rotateDisk(axis);
+    }
+    return sum / float(count);
+#endif
+}
+
 float lampVisibility(float3 d, float2 pixel) {
     float major = max(max(abs(d.x),abs(d.y)),abs(d.z));
     float z = frame.projection.z + frame.projection.w / max(major - .004,.001);

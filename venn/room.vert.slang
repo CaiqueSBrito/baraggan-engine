@@ -14,6 +14,9 @@ struct Vertex {
 };
 [[vk::binding(17)]] Sampler3D<float4> irradiance;
 
+// Ganho do rebatimento diurno: sem ele as lâmpadas dominam e o dia parece noite.
+static const float dayBounce = 1.8;
+
 // Seis faces por fonte empilhadas em Z, com interpolação trilinear
 // entre células, nunca entre faces. O alfa diurno mede o céu visível.
 float4 ambientCube(float3 p, float3 n, int source) {
@@ -55,13 +58,13 @@ Surface main(Vertex v, uint instance : SV_VulkanInstanceID) {
         float4 sky = ambientCube(p,bent,0);
         s.diffuse.y = sky.a;
         sunBounce = sky.rgb;
-        s.indirect = sky.rgb * frame.daylight.x;
+        s.indirect = sky.rgb * (dayBounce * frame.daylight.x);
         if (frame.daylight.y > 0.) s.indirect += ambientCube(p,bent,1).rgb * frame.daylight.y;
         if (frame.daylight.z > 0.) s.indirect += ambientCube(p,bent,2).rgb * frame.daylight.z;
         lampBounce = frame.debug.z != 0 ? ambientCube(p,bent,3).rgb : float3(0.);
     } else {
         sunBounce = v.day.rgb * v.day.rgb;
-        s.indirect = sunBounce * frame.daylight.x + v.dusk.rgb * v.dusk.rgb * frame.daylight.y
+        s.indirect = sunBounce * (dayBounce * frame.daylight.x) + v.dusk.rgb * v.dusk.rgb * frame.daylight.y
                  + v.night.rgb * v.night.rgb * frame.daylight.z;
         lampBounce = v.bulb.rgb * v.bulb.rgb;
     }
