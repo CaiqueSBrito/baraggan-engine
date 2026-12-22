@@ -122,8 +122,9 @@ find_program(BLENDER_EXECUTABLE blender HINTS "$ENV{HOME}/.local/opt/blender-5.0
     REQUIRED)
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/blender-config"
     "${CMAKE_CURRENT_BINARY_DIR}/blender-scripts")
+# O Blender traz suas próprias bibliotecas; as do SDK (engine/run) conflitam com elas.
 add_custom_command(OUTPUT duster.npz
-    COMMAND ${CMAKE_COMMAND} -E env
+    COMMAND ${CMAKE_COMMAND} -E env --unset=LD_LIBRARY_PATH
             BLENDER_USER_CONFIG=${CMAKE_CURRENT_BINARY_DIR}/blender-config
             BLENDER_USER_SCRIPTS=${CMAKE_CURRENT_BINARY_DIR}/blender-scripts
             "${BLENDER_EXECUTABLE}" --background --factory-startup --python-exit-code 1
@@ -169,3 +170,19 @@ target_compile_options(vigilia-engine PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang>:-Wa
 target_link_libraries(vigilia-engine PRIVATE venn_support nlohmann_json::nlohmann_json)
 include(physics.cmake)
 include(voices.cmake)
+
+# `cmake --install engine/build --component jogo --prefix PASTA` separa o que o
+# jogo abre ao rodar. engine/run e scene/ esperam encontrar build/ ao lado.
+set(CMAKE_INSTALL_DEFAULT_COMPONENT_NAME jogo)
+install(PROGRAMS run DESTINATION engine)
+install(TARGETS vigilia-engine RUNTIME DESTINATION engine/build)
+list(TRANSFORM shaders PREPEND "${CMAKE_CURRENT_BINARY_DIR}/")
+install(FILES ${shaders} DESTINATION engine/build)
+foreach(file IN ITEMS casa.vig casa.edit.json casa.studio elenco.vig audio.pack audio_credits.txt)
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${file}" DESTINATION engine/build)
+endforeach()
+# Pacotes de ocorrências em outras casas; só existem depois de `works occurrence prepare`.
+install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ocorrencias" DESTINATION engine/build OPTIONAL)
+install(DIRECTORY scene/ DESTINATION engine/scene
+    FILES_MATCHING PATTERN "*.py" PATTERN "*.json" PATTERN "test_*" EXCLUDE
+    PATTERN "__pycache__" EXCLUDE PATTERN "imports" EXCLUDE)
