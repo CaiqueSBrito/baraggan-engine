@@ -585,6 +585,35 @@ def _resize_rgb_f32(rgb_f32, size=(TILE, TILE)):
     return np.asarray(img, dtype=np.float32) / 255.0
 
 
+NYQUIST_BAND_MAX = 0.08
+NYQUIST_KNEE = 124
+
+
+def _nyquist_band(rgb_f32):
+    """Energia espectral em |k| >= NYQUIST_KNEE (alternância de ~1 px) nos canais tangentes."""
+    n = rgb_f32.shape[0]
+    near = np.abs(np.fft.fftfreq(n)) * n >= NYQUIST_KNEE
+    mask = np.zeros((n, n), bool)
+    mask[near, :] = True
+    mask[:, near] = True
+    spec = (np.abs(np.fft.fft2(rgb_f32[..., :2], axes=(0, 1))) ** 2).mean(axis=2)
+    return float(spec[mask].sum()) / (n * n)
+
+
+def _null_nyquist_band(rgb_f32):
+    """Anula a banda de Nyquist com [1 2 1]/4 separável e padding em wrap.
+
+    Trama de tecido com período múltiplo do fator de redução vira alternância de
+    1 px no tile, que mips e anisotropia não representam: aparece como risco/moiré
+    na roupa renderizada. Uma passada zera Nyquist e poupa o resto do espectro.
+    """
+    pad = np.concatenate((rgb_f32[:, -1:], rgb_f32, rgb_f32[:, :1]), axis=1)
+    out = (pad[:, :-2] + 2.0 * pad[:, 1:-1] + pad[:, 2:]) * 0.25
+    pad = np.concatenate((out[-1:, :], out, out[:1, :]), axis=0)
+    out = (pad[:-2, :] + 2.0 * pad[1:-1, :] + pad[2:, :]) * 0.25
+    return out.astype(np.float32)
+
+
 def _resize_channel_box(channel_f32, size=(TILE, TILE)):
     if channel_f32.shape[:2] == size:
         return channel_f32
@@ -776,6 +805,8 @@ class MaterialBank:
             n_raw = self._load_rgb_raw_f32(normal_path)
             n_clean = sanitize_tangent_normal(n_raw)
             n_rgb = _resize_rgb_f32(n_clean, (TILE, TILE))
+            if _nyquist_band(n_rgb) > NYQUIST_BAND_MAX:
+                n_rgb = _null_nyquist_band(n_rgb)
             vec = n_rgb * 2.0 - 1.0
             vec[..., :2] *= float(normal_scale)
             vec[..., 2] = np.maximum(vec[..., 2], 1e-4)
