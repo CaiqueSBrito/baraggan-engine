@@ -1,5 +1,6 @@
 #include "behavior.hpp"
 #include "exploration.hpp"
+#include "navigation.hpp"
 #include "occurrence.hpp"
 #include "renderer.hpp"
 #include <algorithm>
