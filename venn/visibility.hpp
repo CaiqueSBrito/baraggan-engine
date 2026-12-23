@@ -1,5 +1,6 @@
 #pragma once
 
+#include "simplify.hpp"
 #include <glm/glm.hpp>
 #include <array>
 #include <cstdint>
@@ -27,7 +28,16 @@ struct Bounds {
         center = {c.x,b.center.y,c.y};
         half = {r.x,b.half.y,r.y};
     }
+    float distance(glm::vec3 from) const {
+        return glm::length(glm::max(glm::abs(center-from)-half,glm::vec3(0)));
+    }
 };
+
+// Metros cobertos por um pixel a 1 m do olho; em projeção ortográfica, a qualquer distância.
+inline float pixelSize(const glm::mat4& vp, float width, float height) {
+    const auto rows = glm::transpose(vp);
+    return 2.f / std::max(width*glm::length(glm::vec3(rows[0])),height*glm::length(glm::vec3(rows[1])));
+}
 
 struct Frustum {
     std::array<glm::vec4,6> planes;
@@ -70,6 +80,7 @@ struct Visibility {
     glm::vec3 eye{};
     std::vector<Occluder> walls;
     std::vector<Status> status;
+    std::vector<uint8_t> level; // Nível de detalhe de cada lote, igual em todos os passes da câmera.
     uint32_t triangles = 0, hidden = 0;
 
     void add(const Bounds& b, float near) {
@@ -95,16 +106,19 @@ struct Visibility {
             if ((batches[i].flags & Batch::Occludes) && !batches[i].removed()) add(bounds[i],near);
     }
 
+    // `deviation` é o desvio tolerado a 1 m do olho.
     void select(const std::vector<Batch>& batches, const std::vector<Bounds>& bounds,
-                const glm::mat4& vp, glm::vec3 from) {
+                const std::vector<MeshLevels>& levels, const glm::mat4& vp, glm::vec3 from, float deviation) {
         Frustum frustum(vp);
         eye = from;
         walls.clear();
         status.resize(batches.size());
+        level.resize(batches.size());
         for (size_t i = 0; i < batches.size(); ++i) {
             const auto& b = bounds[i];
-            const auto delta = glm::max(glm::abs(b.center-eye)-b.half,glm::vec3(0));
-            const bool distant = (batches[i].flags & Batch::Detail) && glm::dot(delta,delta) > 36.f*36.f;
+            const float away = b.distance(eye);
+            const bool distant = (batches[i].flags & Batch::Detail) && away > 36.f;
+            level[i] = settle(level[i],deviation*away);
             status[i] = !batches[i].removed() && !distant && frustum.sees(b) ? Visible : Outside;
             if (status[i] == Visible && (batches[i].flags & Batch::Occludes)) add(b,.03f);
         }
@@ -114,7 +128,7 @@ struct Visibility {
             if (covers(bounds[i])) {
                 status[i] = Occluded;
                 ++hidden;
-            } else triangles += (batches[i].end - (i ? batches[i-1].end : 0))/3;
+            } else triangles += levels[i][level[i]].count/3;
         }
     }
 };

@@ -301,11 +301,33 @@ struct BatchWork {
     uint32_t visible{}, shadows{}, probes{};
 };
 
+// Desvio aceito na silhueta de um modelo simplificado, em pixels da imagem ou do mapa de sombra.
+constexpr float viewTolerance = 1.f, shadowTolerance = .5f;
+
+// Junta faixas contíguas de índices num só desenho.
+struct Run {
+    vk::CommandBuffer cmd;
+    uint32_t start = 0, end = 0;
+
+    void add(IndexRange range) {
+        if (range.first != end) {
+            flush();
+            start = range.first;
+        }
+        end = range.first+range.count;
+    }
+    void flush() {
+        if (end > start) cmd.drawIndexed(end-start,1,start,0,0);
+        start = end;
+    }
+};
+
 struct Scene {
     TextureStream stream;
     Header header{};
     std::vector<BatchWork> work;
     std::vector<Batch> batches;
+    std::vector<MeshLevels> levels; // Um por lote.
     std::vector<Bounds> bounds;
     Visibility camera, light;
     glm::vec3 probeCenter{};
@@ -375,16 +397,31 @@ struct Scene {
         modelColor.reset();
         modelNormal.reset();
         auto payload = std::move(studio.payload);
+        studio.levels.clear();
         if (studio.models.empty() && actors.empty()) return;
+        std::vector<uint32_t> simpler;
+        if (studio.meshBytes) {
+            const auto* mesh = payload.data()+studio.offset;
+            std::vector<MeshSource> sources;
+            for (const auto& m : studio.models) sources.push_back({{m.first,m.count},false});
+            auto reduced = simplify({reinterpret_cast<const Vertex*>(mesh),studio.vertexBytes/sizeof(Vertex)},
+                {reinterpret_cast<const uint32_t*>(mesh+studio.vertexBytes),
+                 (studio.meshBytes-studio.vertexBytes)/sizeof(uint32_t)},sources);
+            studio.levels = std::move(reduced.levels);
+            simpler = std::move(reduced.indices);
+        }
+        const size_t simplerBytes = simpler.size()*sizeof(uint32_t), meshBytes = studio.meshBytes+simplerBytes;
         const size_t colors = studio.materials*Studio::tileBytes;
         const auto layers = uint32_t(studio.materials + actors.size()/(2*Studio::tileBytes));
-        const size_t size = studio.meshBytes + 2*colors + actors.size();
+        const size_t size = meshBytes + 2*colors + actors.size();
         Buffer staging{MemoryKind::Upload};
         staging.create(gpu,size,vk::BufferUsageFlagBits::eTransferSrc,
             VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
         auto* dst = static_cast<std::byte*>(staging.mapped);
         if (studio.meshBytes) std::memcpy(dst,payload.data()+studio.offset,studio.meshBytes);
         dst += studio.meshBytes;
+        if (simplerBytes) std::memcpy(dst,simpler.data(),simplerBytes);
+        dst += simplerBytes;
         for (size_t i = 0; i < 2; ++i) {
             if (colors) std::memcpy(dst,payload.data()+studio.offset+studio.meshBytes+i*colors,colors);
             dst += colors;
@@ -392,9 +429,9 @@ struct Scene {
             dst += actors.size()/2;
         }
         check(vmaFlushAllocation(staging.allocator,staging.memory,0,size));
-        if (studio.meshBytes) {
+        if (meshBytes) {
             models = std::make_unique<Buffer>(MemoryKind::Geometry);
-            models->create(gpu,studio.meshBytes,vk::BufferUsageFlagBits::eTransferDst |
+            models->create(gpu,meshBytes,vk::BufferUsageFlagBits::eTransferDst |
                            vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eIndexBuffer);
         }
         constexpr auto usage = Usage::eSampled | Usage::eTransferDst | Usage::eTransferSrc;
@@ -408,9 +445,9 @@ struct Scene {
         modelNormal.create(gpu,tile,Format::eR8G8B8A8Unorm,usage,9,layers,false,1,true);
         auto cmd = gpu.allocate();
         cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
-        if (studio.meshBytes) cmd.copyBuffer(staging.handle,models->handle,vk::BufferCopy{0,0,studio.meshBytes});
-        uploadTexture(cmd,modelColor,staging.handle,studio.meshBytes,tile);
-        uploadTexture(cmd,modelNormal,staging.handle,studio.meshBytes+layers*Studio::tileBytes,tile);
+        if (meshBytes) cmd.copyBuffer(staging.handle,models->handle,vk::BufferCopy{0,0,meshBytes});
+        uploadTexture(cmd,modelColor,staging.handle,meshBytes,tile);
+        uploadTexture(cmd,modelNormal,staging.handle,meshBytes+layers*Studio::tileBytes,tile);
         vk::MemoryBarrier2 ready{.srcStageMask = Stage::eTransfer, .srcAccessMask = Access::eTransferWrite,
             .dstStageMask = Stage::eVertexInput, .dstAccessMask = Access::eIndexRead | Access::eVertexAttributeRead};
         cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &ready});
@@ -475,30 +512,37 @@ struct Scene {
         }
     }
 
+    // O que a câmera principal vê, e com que nível de detalhe, vale para todos os seus passes.
+    void select(const glm::mat4& vp, glm::vec3 eye, vk::Extent2D size) {
+        const float deviation = viewTolerance*pixelSize(vp,float(size.width),float(size.height));
+        camera.select(batches,bounds,levels,vp,eye,deviation);
+        for (auto& item : studio.instances)
+            item.level = settle(item.level,deviation*item.bounds.distance(eye)/item.transform.positionScale.w);
+    }
+
     // Unir vizinhos visíveis sem criar uma lista de comandos por câmera.
     // A câmera principal também descarta os lotes cobertos pelas paredes.
     // Lâmpada, lanterna e sonda passam em `from` as paredes vistas do seu próprio centro.
-    bool drawVisible(vk::CommandBuffer cmd, const glm::mat4& vp, Pass pass, const Visibility* from = nullptr) {
+    // `deviation` é o desvio tolerado a 1 m desse centro; no sol, sem `from`, a qualquer distância.
+    bool drawVisible(vk::CommandBuffer cmd, const glm::mat4& vp, Pass pass, float deviation = 0,
+                     const Visibility* from = nullptr) {
         Frustum frustum(vp);
-        uint32_t start = 0, end = 0;
+        auto allowed = [&](const Bounds& b) { return from ? deviation*b.distance(from->eye) : deviation; };
+        Run run{cmd};
         bool wind = false;
         for (size_t i = 0; i < batches.size(); ++i) {
             if (batches[i].glass() || (pass == Pass::Surfaces ? camera.status[i] != Visibility::Visible :
-                batches[i].removed() || !frustum.sees(bounds[i]) || (from && from->covers(bounds[i])))) {
-                if (end > start) cmd.drawIndexed(end-start, 1, start, 0, 0);
-                start = batches[i].end;
-            } else {
-                if (batches[i].motion == header.doors+3) wind = true;
-                if (!work.empty()) {
-                    auto& item = work[i];
-                    if (pass == Pass::Shadows) ++item.shadows;
-                    else if (pass == Pass::Probe) ++item.probes;
-                    else ++item.visible;
-                }
+                batches[i].removed() || !frustum.sees(bounds[i]) || (from && from->covers(bounds[i])))) continue;
+            run.add(levels[i][pass == Pass::Surfaces ? camera.level[i] : coarsest(allowed(bounds[i]))]);
+            if (batches[i].motion == header.doors+3) wind = true;
+            if (!work.empty()) {
+                auto& item = work[i];
+                if (pass == Pass::Shadows) ++item.shadows;
+                else if (pass == Pass::Probe) ++item.probes;
+                else ++item.visible;
             }
-            end = batches[i].end;
         }
-        if (end > start) cmd.drawIndexed(end-start, 1, start, 0, 0);
+        run.flush();
         bool bound = false;
         for (const auto& item : studio.instances) {
             if (!frustum.sees(item.bounds)) continue;
@@ -507,7 +551,8 @@ struct Scene {
                 cmd.bindIndexBuffer(models->handle,studio.vertexBytes,vk::IndexType::eUint32);
                 bound = true;
             }
-            const auto& mesh = studio.models[item.model];
+            const auto mesh = studio.levels[item.model][pass == Pass::Surfaces ? item.level :
+                coarsest(allowed(item.bounds)/item.transform.positionScale.w)];
             cmd.pushConstants(*layout,vk::ShaderStageFlagBits::eVertex,sizeof(glm::mat4),
                               sizeof(item.transform),&item.transform);
             cmd.drawIndexed(mesh.count,1,mesh.first,0,2);
@@ -534,15 +579,10 @@ struct Scene {
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelines[Pass::Shadows]);
         bindGeometry(cmd);
         cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
-        uint32_t start = 0, end = 0;
-        for (size_t i = 0; i < batches.size(); ++i) {
-            if (camera.status[i] != Visibility::Visible || batches[i].glass()) {
-                if (end > start) cmd.drawIndexed(end-start, 1, start, 0, 0);
-                start = batches[i].end;
-            }
-            end = batches[i].end;
-        }
-        if (end > start) cmd.drawIndexed(end-start, 1, start, 0, 0);
+        Run run{cmd};
+        for (size_t i = 0; i < batches.size(); ++i)
+            if (camera.status[i] == Visibility::Visible && !batches[i].glass()) run.add(levels[i][camera.level[i]]);
+        run.flush();
     }
 
     // Há vidro da casa à vista? Evita abrir o passe transparente à toa.
@@ -557,8 +597,7 @@ struct Scene {
         bindGeometry(cmd);
         for (size_t i = 0; i < batches.size(); ++i) {
             if (!batches[i].glass() || camera.status[i] != Visibility::Visible) continue;
-            const uint32_t first = i ? batches[i-1].end : 0;
-            cmd.drawIndexed(batches[i].end-first, 1, first, 0, 1);
+            cmd.drawIndexed(levels[i][0].count, 1, levels[i][0].first, 0, 1);
         }
         if (studio.instances.empty() || !models) return false;
         Frustum frustum(vp);
@@ -570,7 +609,7 @@ struct Scene {
                 cmd.bindIndexBuffer(models->handle,studio.vertexBytes,vk::IndexType::eUint32);
                 bound = true;
             }
-            const auto& mesh = studio.models[item.model];
+            const auto mesh = studio.levels[item.model][item.level];
             cmd.pushConstants(*layout,vk::ShaderStageFlagBits::eVertex,sizeof(glm::mat4),
                               sizeof(item.transform),&item.transform);
             cmd.drawIndexed(mesh.count,1,mesh.first,0,2);
@@ -598,7 +637,8 @@ struct Scene {
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelines[Pass::Shadows]);
         bindGeometry(cmd);
         cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
-        bool wind = drawVisible(cmd, cull, Pass::Shadows, from);
+        bool wind = drawVisible(cmd, cull, Pass::Shadows,
+            shadowTolerance*pixelSize(vp,float(size.width),float(size.height)), from);
         bool cutoutBound = false;
         const Frustum shadowFrustum(cull);
         for (size_t i = 0; i < worldMeshes.size(); ++i) {
@@ -621,10 +661,8 @@ struct Scene {
             cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(*walls), walls);
             const Frustum close(*walls);
             for (size_t i = 0; i < batches.size(); ++i)
-                if ((batches[i].flags & Batch::Occludes) && !batches[i].removed() && close.sees(bounds[i])) {
-                    const uint32_t first = i ? batches[i-1].end : 0;
-                    cmd.drawIndexed(batches[i].end-first, 1, first, 0, 0);
-                }
+                if ((batches[i].flags & Batch::Occludes) && !batches[i].removed() && close.sees(bounds[i]))
+                    cmd.drawIndexed(levels[i][0].count, 1, levels[i][0].first, 0, 0);
         }
         cmd.endRendering();
         return wind;
@@ -776,7 +814,7 @@ struct Scene {
                                 .pColorAttachments = &color, .pDepthAttachment = &depth});
             auto vp = projection * glm::lookAt(probeCenter, probeCenter + cubeDirections[i], cubeUp[i]);
             cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
-            drawVisible(cmd, vp, Pass::Probe, &light);
+            drawVisible(cmd, vp, Pass::Probe, viewTolerance*pixelSize(vp,probeSize.width,probeSize.height), &light);
             cmd.endRendering();
         }
         mipmaps(cmd, probe, probeSize, probe.range, true);
@@ -888,14 +926,19 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
             throw std::runtime_error("Setor inválido");
     readNavigation(file,room,navigationBytes);
     camera.status.resize(header.batches);
+    camera.level.resize(header.batches);
     camera.walls.reserve(std::ranges::count_if(batches, [](const Batch& b) { return b.flags & Batch::Occludes; }));
     light.walls.reserve(camera.walls.capacity());
+    std::vector<MeshSource> sources;
+    sources.reserve(batches.size());
     uint32_t end = 0;
     for (size_t i = 0; i < batches.size(); ++i) {
         auto& b = batches[i];
         if (b.end <= end || b.end % 3 || b.motion > header.doors+3 ||
             b.layer >= header.layers)
             throw std::runtime_error("Lote inválido");
+        // O vento desloca cada vértice: menos vértices mudariam a dobra do tecido.
+        sources.push_back({{end,b.end-end},b.glass() || b.motion == header.doors+3});
         end = b.end;
         bounds[i] = {b.center,b.half};
     }
@@ -904,12 +947,23 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
     Buffer staging{MemoryKind::Upload};
     // As malhas têm múltiplos de 4 bytes; os blocos BC7 exigem deslocamentos múltiplos de 16.
     const size_t start = (16 - mesh%16) % 16;
+    // Memória com cache: a malha também é lida aqui.
     staging.create(gpu, start + total, vk::BufferUsageFlagBits::eTransferSrc,
-                   VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+                   VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
     if (!file.read(static_cast<char*>(staging.mapped) + start, total)) throw std::runtime_error("Falha lendo a casa");
+    auto* points = reinterpret_cast<const Vertex*>(static_cast<const char*>(staging.mapped) + start);
+    auto* indices = reinterpret_cast<const uint32_t*>(points + header.vertices);
+    auto reduced = simplify({points,header.vertices},{indices,header.indices},sources);
+    levels = std::move(reduced.levels);
+    const size_t simplerBytes = reduced.indices.size()*sizeof(uint32_t);
+    Buffer simpler{MemoryKind::Upload};
+    if (simplerBytes) {
+        simpler.create(gpu, simplerBytes, vk::BufferUsageFlagBits::eTransferSrc,
+                       VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+        std::memcpy(simpler.mapped,reduced.indices.data(),simplerBytes);
+        check(vmaFlushAllocation(simpler.allocator, simpler.memory, 0, simplerBytes));
+    }
     if (edit) {
-        auto* points = reinterpret_cast<const Vertex*>(static_cast<const char*>(staging.mapped) + start);
-        auto* indices = reinterpret_cast<const uint32_t*>(points + header.vertices);
         edit->vertices.assign(points,points+header.vertices);
         edit->indices.assign(indices,indices+header.opaqueIndices);
         edit->room = &room;
@@ -923,13 +977,13 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
         uploadModels(gpu,actors);
     }
     check(vmaFlushAllocation(staging.allocator, staging.memory, 0, start + total));
-    geometry.create(gpu, mesh, vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eVertexBuffer |
-                                vk::BufferUsageFlagBits::eIndexBuffer);
+    geometry.create(gpu, mesh + simplerBytes, vk::BufferUsageFlagBits::eTransferDst |
+                    vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eIndexBuffer);
     const auto usage = Usage::eSampled | Usage::eTransferDst;
-    const uint32_t levels = std::bit_width(header.side);
+    const uint32_t mips = std::bit_width(header.side);
     const uint32_t slots = header.resident + TextureStream::capacity;
-    albedo.create(gpu, tile, Format::eBc7SrgbBlock, usage, levels, slots);
-    normals.create(gpu, tile, Format::eBc7UnormBlock, usage, levels, slots);
+    albedo.create(gpu, tile, Format::eBc7SrgbBlock, usage, mips, slots);
+    normals.create(gpu, tile, Format::eBc7UnormBlock, usage, mips, slots);
     smallColor.create(gpu, small, Format::eBc7SrgbBlock, usage, 9, streamed);
     smallNormal.create(gpu, small, Format::eBc7UnormBlock, usage, 9, streamed);
     valley.create(gpu, valleySize, Format::eBc7SrgbBlock, usage, std::bit_width(valleySize.width), 3);
@@ -958,7 +1012,7 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
     for (auto& direction : header.sun) direction = glm::normalize(direction);
     surfaceSampler = gpu.device->createSamplerUnique({.magFilter = vk::Filter::eLinear, .minFilter = vk::Filter::eLinear,
         .mipmapMode = vk::SamplerMipmapMode::eLinear, .anisotropyEnable = gpu.anisotropy,
-        .maxAnisotropy = std::min(8.f, gpu.properties.limits.maxSamplerAnisotropy), .maxLod = float(levels)});
+        .maxAnisotropy = std::min(8.f, gpu.properties.limits.maxSamplerAnisotropy), .maxLod = float(mips)});
     constexpr auto clamp = vk::SamplerAddressMode::eClampToBorder;
     depthSampler = gpu.device->createSamplerUnique({.magFilter = vk::Filter::eLinear, .minFilter = vk::Filter::eLinear,
         .addressModeU = clamp, .addressModeV = clamp, .addressModeW = clamp,
@@ -974,6 +1028,7 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
     auto cmd = gpu.allocate();
     cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
     cmd.copyBuffer(staging.handle, geometry.handle, vk::BufferCopy{start, 0, mesh});
+    if (simplerBytes) cmd.copyBuffer(simpler.handle, geometry.handle, vk::BufferCopy{0, mesh, simplerBytes});
     for (const Image* atlas : {&albedo,&normals}) {
         auto empty = atlas->range;
         empty.baseArrayLayer = header.resident;

@@ -21,6 +21,11 @@ FetchContent_Declare(json
     URL https://codeload.github.com/nlohmann/json/tar.gz/refs/tags/v3.12.0
     URL_HASH SHA256=4b92eb0c06d10683f7447ce9406cb97cd4b453be18d7279320f7b2f025c10187)
 FetchContent_MakeAvailable(json)
+FetchContent_Declare(meshoptimizer
+    URL https://codeload.github.com/zeux/meshoptimizer/tar.gz/refs/tags/v1.3
+    URL_HASH SHA256=ca4f47d451201593904b9e3067fa54b65db94bc34ab5173864950862b748a145)
+set(MESHOPT_INSTALL OFF)
+FetchContent_MakeAvailable(meshoptimizer)
 add_library(venn_support STATIC
     venn/allocator.cpp
     ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp
@@ -152,7 +157,7 @@ add_custom_command(OUTPUT elenco.vig
 add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/exploration.cpp venn/devices.cpp
                               venn/devices_camera.cpp venn/audio.cpp venn/weather.cpp venn/dust.cpp
                               venn/bloom.cpp venn/bounce.cpp venn/deform.cpp venn/acoustics.cpp venn/renderer.cpp venn/memory.cpp venn/trace.cpp
-                              venn/camera.cpp venn/replay.cpp venn/profile.cpp venn/studio.cpp
+                              venn/camera.cpp venn/replay.cpp venn/profile.cpp venn/studio.cpp venn/simplify.cpp
                               venn/library_panel.cpp venn/graph_editor.cpp venn/floorplan.cpp venn/blueprint.cpp
                               venn/actors.cpp venn/avatar.cpp venn/behavior.cpp venn/navigation.cpp venn/case.cpp venn/case_ui.cpp venn/case_save.cpp venn/case_field.cpp venn/inventory.cpp
                               venn/clinic.cpp venn/tutorial.cpp venn/occurrence_spec.cpp venn/dialogue.cpp
@@ -169,7 +174,7 @@ target_compile_features(vigilia-engine PRIVATE cxx_std_23)
 target_compile_definitions(vigilia-engine PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE VULKAN_HPP_NO_STRUCT_CONSTRUCTORS
                                                  VIGILIA_VERSION="${PROJECT_VERSION}")
 target_compile_options(vigilia-engine PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wno-missing-field-initializers>)
-target_link_libraries(vigilia-engine PRIVATE venn_support nlohmann_json::nlohmann_json)
+target_link_libraries(vigilia-engine PRIVATE venn_support nlohmann_json::nlohmann_json meshoptimizer)
 include(physics.cmake)
 include(voices.cmake)
 

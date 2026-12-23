@@ -16,10 +16,12 @@ struct Studio {
         uint32_t model;
         Transform transform;
         Bounds bounds;
+        uint8_t level = 0; // Nível de detalhe na câmera.
         Body place(glm::vec3 position, float yaw, float scale, const Model& mesh);
     };
     static constexpr size_t tileBytes = 256*256*4;
     std::vector<Model> models;
+    std::vector<MeshLevels> levels; // Um por modelo.
     std::vector<Instance> instances;
     std::vector<std::byte> payload;
     size_t offset{}, vertexBytes{}, meshBytes{}, baseBodies{};

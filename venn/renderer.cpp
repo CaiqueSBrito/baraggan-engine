@@ -744,7 +744,7 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     float dt = std::min(.1f, float((now - lastFrame)*1e-9));
     lastFrame = now;
     auto data = camera(view, dt, vp);
-    scene.camera.select(scene.batches,scene.bounds,data.viewProjection,view.eye);
+    scene.select(data.viewProjection,view.eye,vp);
     {
         Span span(Slice::Streaming);
         scene.stream.update(cmd,data,scene.batches,scene.bounds,scene.camera,scene.albedo,scene.normals);
@@ -1282,7 +1282,8 @@ Resources Renderer::resources() const {
     auto storage = [](const auto& v) { return v.capacity()*sizeof(v[0]); };
     r.worldBytes = sizeof(Room) + storage(s.room.bodies) + storage(s.room.zones);
     r.rendererBytes = sizeof(State) - sizeof(Room) + sizeof(Scene) + storage(scene.batches) +
-        storage(scene.bounds) + storage(scene.camera.walls) + storage(scene.light.walls) + storage(scene.camera.status) +
+        storage(scene.levels) + storage(scene.bounds) + storage(scene.camera.walls) + storage(scene.light.walls) +
+        storage(scene.camera.status) + storage(scene.camera.level) +
         storage(scene.work) + storage(s.targets);
     for (auto page : scene.stream.slots) if (page) r.pages.push_back(page);
     r.batches.reserve(scene.batches.size());
