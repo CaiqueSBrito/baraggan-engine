@@ -966,7 +966,7 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
     for (size_t i = 0; i < batches.size(); ++i) {
         auto& b = batches[i];
         if (b.end <= end || b.end % 3 || b.motion > header.doors+3 ||
-            b.layer >= header.layers || b.layer >= nativeLayerLimit)
+            b.layer >= header.layers)
             throw std::runtime_error("Lote inválido");
         end = b.end;
         bounds[i] = {b.center,b.half};

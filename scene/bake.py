@@ -1311,7 +1311,14 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
     files = {}
     pending_parts = []
     records = {}
-    for spec in plan.assets:
+    shared_materials = {}
+    # Modelos de acabamento fixo ficam depois das fontes Unity e não gastam a faixa editável.
+    fixed_finish = tuple(scene.get('fixed_finish_models', ()))
+    sources_appended = False
+    for spec in sorted(plan.assets, key=lambda spec: spec['file'].startswith(fixed_finish)):
+        if not sources_appended and spec['file'].startswith(fixed_finish):
+            unity_finishes.append_layers(layers, layer_names, Layer)
+            sources_appended = True
         authored_role = spec.get('role')
         secondary = neighborhood is not None and not spec['id'].startswith(plan.building.id + '/')
         role = None if secondary else authored_role
@@ -1335,19 +1342,25 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
             glb_code = source(Glb.material, Glb.image, Glb.image_view, Glb.data_image, empty_layer,
                               srgb_to_linear, linear_to_srgb, resize_linear_channel, unorm8, unit_vectors)
 
+            regions = TEXTILE_REGIONS.get(Path(name).stem)
+            if glb.filename in ('sofa.glb', 'armchair.glb'):
+                finish = source(upholstery)
+            elif definition.get('name') == Path(name).stem and regions:
+                finish = source(apply_textile_detail, smoothstep, height_slopes)
+            else:
+                finish = None
+            content = glb.material_key(definition)
+            layer_key = ('glb', name, material)
+            if finish is None and not regions:
+                # Modelos com o mesmo material dividem a camada do primeiro que o usa.
+                layer_key = shared_materials.setdefault(content, layer_key)
+
             def imported_layer():
-                if glb.filename in ('sofa.glb', 'armchair.glb'):
-                    finish = source(upholstery)
-                elif definition.get('name') == Path(name).stem and Path(name).stem in TEXTILE_REGIONS:
-                    finish = source(apply_textile_detail, smoothstep, height_slopes)
-                else:
-                    finish = None
-                dependencies = (glb_code, glb.material_key(definition), finish, TEXTILE_REGIONS.get(Path(name).stem))
-                return cached_layer(cache, 'materials', (name, material), dependencies,
+                return cached_layer(cache, 'materials', (name, material), (glb_code, content, finish, regions),
                                     lambda: glb.material(material), label=label)
 
             index = (procedural_index(replaced[id(primitive)]) if id(primitive) in replaced
-                     else layer_index(('glb', name, material), label, imported_layer))
+                     else layer_index(layer_key, label, imported_layer))
             layer = layers[index]
             mesh_key = digest(glb.mesh_key(primitive, world, layer.uv_set),
                               source(Glb.mesh, Glb.accessor, Glb.read_elements, make_mesh,
@@ -1417,7 +1430,8 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
                 clues[1] = instance[:3] @ (.267, .55, -.062, 1)
             elif role == 'radiogram':
                 clues[2] = instance[:3] @ (-.266, .896, 0, 1)
-    unity_finishes.append_layers(layers, layer_names, Layer)
+    if not sources_appended:
+        unity_finishes.append_layers(layers, layer_names, Layer)
     aux_layers = {}
     for index in sorted({index for _, index in pending_parts}):
         layer = layers[index]

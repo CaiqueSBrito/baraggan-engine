@@ -405,6 +405,114 @@
           "yaw": 0,
           "scale": 0.85,
           "solid": false
+        },
+        {
+          "id": "relogio-pendulo",
+          "file": "Props/Decoracao/relogio-pendulo.glb",
+          "position": [
+            2.77,
+            0,
+            1.85
+          ],
+          "yaw": 90
+        },
+        {
+          "id": "comoda-gotica",
+          "file": "Props/Decoracao/comoda-gotica.glb",
+          "position": [
+            2.87,
+            0,
+            5.0
+          ],
+          "yaw": 90
+        },
+        {
+          "id": "vaso-latao",
+          "file": "Props/Decoracao/vaso-latao.glb",
+          "position": [
+            2.85,
+            1.212,
+            5.4
+          ],
+          "yaw": 0,
+          "solid": false
+        },
+        {
+          "id": "quadro-por-do-sol-no-rio",
+          "file": "Props/Decoracao/quadro-por-do-sol-no-rio.glb",
+          "position": [
+            2.544,
+            1.88,
+            5.0
+          ],
+          "yaw": 90,
+          "solid": false
+        },
+        {
+          "id": "quadro-moinho",
+          "file": "Props/Decoracao/quadro-moinho.glb",
+          "position": [
+            5.796,
+            1.65,
+            4.9
+          ],
+          "yaw": -90,
+          "solid": false
+        },
+        {
+          "id": "mesa-alta",
+          "file": "Props/Decoracao/mesa-alta.glb",
+          "position": [
+            6.5,
+            0,
+            -0.45
+          ],
+          "yaw": 0
+        },
+        {
+          "id": "vaso-ceramica",
+          "file": "Props/Decoracao/vaso-ceramica.glb",
+          "position": [
+            6.5,
+            0.761,
+            -0.45
+          ],
+          "yaw": 0,
+          "solid": false
+        },
+        {
+          "id": "quadro-retrato-antigo",
+          "file": "Props/Decoracao/quadro-retrato-antigo.glb",
+          "position": [
+            6.5,
+            1.7,
+            -0.676
+          ],
+          "yaw": 0,
+          "solid": false
+        },
+        {
+          "id": "espelho-ornado",
+          "file": "Props/Decoracao/espelho-ornado.glb",
+          "position": [
+            5.2,
+            1.6,
+            8.646
+          ],
+          "yaw": 180,
+          "solid": false
+        },
+        {
+          "id": "rug-entrada",
+          "file": "Furniture/LivingRoom/kilim.glb",
+          "position": [
+            4.05,
+            0.002,
+            0.2
+          ],
+          "yaw": 90,
+          "scale": 0.36,
+          "solid": false
         }
       ],
       "boxes": [
@@ -548,6 +656,71 @@
           ],
           "yaw": 180,
           "solid": false
+        },
+        {
+          "id": "quadro-planta-de-roma",
+          "file": "Props/Decoracao/quadro-planta-de-roma.glb",
+          "position": [
+            0.98,
+            1.6,
+            6.104
+          ],
+          "yaw": 0,
+          "solid": false
+        },
+        {
+          "id": "quadro-farol",
+          "file": "Props/Decoracao/quadro-farol.glb",
+          "position": [
+            0.24,
+            1.55,
+            6.104
+          ],
+          "yaw": 0,
+          "solid": false
+        },
+        {
+          "id": "quadro-rosa-silvestre",
+          "file": "Props/Decoracao/quadro-rosa-silvestre.glb",
+          "position": [
+            1.66,
+            1.6,
+            6.104
+          ],
+          "yaw": 0,
+          "solid": false
+        },
+        {
+          "id": "quadro-paisagem-arborizada",
+          "file": "Props/Decoracao/quadro-paisagem-arborizada.glb",
+          "position": [
+            -1.5,
+            1.65,
+            8.646
+          ],
+          "yaw": 180,
+          "solid": false
+        },
+        {
+          "id": "banqueta",
+          "file": "Props/Decoracao/banqueta.glb",
+          "position": [
+            -1.5,
+            0,
+            8.38
+          ],
+          "yaw": 180
+        },
+        {
+          "id": "planta",
+          "file": "Props/Decoracao/planta.glb",
+          "position": [
+            -1.5,
+            0.578,
+            8.38
+          ],
+          "yaw": 0,
+          "solid": false
         }
       ],
       "west": {
@@ -619,6 +792,137 @@
             11.53
           ],
           "yaw": -90
+        },
+        {
+          "id": "chaleira",
+          "file": "Props/Decoracao/chaleira.glb",
+          "position": [
+            -2.11,
+            1.184,
+            10.0
+          ],
+          "yaw": 115,
+          "solid": false
+        },
+        {
+          "id": "panela",
+          "file": "Props/Decoracao/panela.glb",
+          "position": [
+            -2.11,
+            1.184,
+            10.44
+          ],
+          "yaw": 90,
+          "solid": false
+        },
+        {
+          "id": "mantimentos",
+          "file": "Props/Decoracao/mantimentos.glb",
+          "position": [
+            -2.12,
+            0.9,
+            11.35
+          ],
+          "yaw": 90,
+          "solid": false
+        },
+        {
+          "id": "jarra",
+          "file": "Props/Decoracao/jarra.glb",
+          "position": [
+            -1.95,
+            0.9,
+            10.95
+          ],
+          "yaw": 60,
+          "solid": false
+        },
+        {
+          "id": "planta",
+          "file": "Props/Decoracao/planta.glb",
+          "position": [
+            -2.2,
+            0.9,
+            12.7
+          ],
+          "yaw": 0,
+          "solid": false
+        },
+        {
+          "id": "lata-produto",
+          "file": "Props/Decoracao/lata-produto.glb",
+          "position": [
+            -2.25,
+            0.9,
+            9.55
+          ],
+          "yaw": 90,
+          "solid": false
+        },
+        {
+          "id": "quadro-natureza-morta",
+          "file": "Props/Decoracao/quadro-natureza-morta.glb",
+          "position": [
+            2.436,
+            1.65,
+            9.85
+          ],
+          "yaw": -90,
+          "solid": false
+        },
+        {
+          "id": "caixote",
+          "file": "Props/Decoracao/caixote.glb",
+          "position": [
+            2.18,
+            0,
+            9.85
+          ],
+          "yaw": -90
+        },
+        {
+          "id": "balde",
+          "file": "Props/Decoracao/balde.glb",
+          "position": [
+            2.12,
+            0,
+            9.15
+          ],
+          "yaw": 20,
+          "solid": false
+        },
+        {
+          "id": "quadro-ameixas",
+          "file": "Props/Decoracao/quadro-ameixas.glb",
+          "position": [
+            -0.9,
+            1.62,
+            8.754
+          ],
+          "yaw": 0,
+          "solid": false
+        },
+        {
+          "id": "banqueta",
+          "file": "Props/Decoracao/banqueta.glb",
+          "position": [
+            -0.9,
+            0,
+            9.02
+          ],
+          "yaw": 0
+        },
+        {
+          "id": "rug-cozinha",
+          "file": "Furniture/LivingRoom/kilim.glb",
+          "position": [
+            -0.35,
+            0.002,
+            11.1
+          ],
+          "yaw": 0,
+          "scale": 0.42,
+          "solid": false
         }
       ],
       "boxes": [
@@ -1318,6 +1622,125 @@
           ],
           "yaw": 0,
           "scale": 0.85
+        },
+        {
+          "id": "estante-metal",
+          "file": "Props/Decoracao/estante-metal.glb",
+          "position": [
+            5.1,
+            0,
+            9.1
+          ],
+          "yaw": 0
+        },
+        {
+          "id": "caixa-ferramentas",
+          "file": "Props/Decoracao/caixa-ferramentas.glb",
+          "position": [
+            5.2,
+            0.92,
+            9.12
+          ],
+          "yaw": 8,
+          "solid": false
+        },
+        {
+          "id": "lata-enferrujada",
+          "file": "Props/Decoracao/lata-enferrujada.glb",
+          "position": [
+            4.82,
+            1.41,
+            9.12
+          ],
+          "yaw": 40,
+          "solid": false
+        },
+        {
+          "id": "lata-produto",
+          "file": "Props/Decoracao/lata-produto.glb",
+          "position": [
+            5.0,
+            1.41,
+            9.15
+          ],
+          "yaw": 0,
+          "solid": false
+        },
+        {
+          "id": "lata-enferrujada-2",
+          "file": "Props/Decoracao/lata-enferrujada.glb",
+          "position": [
+            4.85,
+            0.92,
+            9.1
+          ],
+          "yaw": 200,
+          "solid": false
+        },
+        {
+          "id": "mantimentos",
+          "file": "Props/Decoracao/mantimentos.glb",
+          "position": [
+            5.3,
+            1.41,
+            9.1
+          ],
+          "yaw": 0,
+          "solid": false
+        },
+        {
+          "id": "balde",
+          "file": "Props/Decoracao/balde.glb",
+          "position": [
+            5.95,
+            0,
+            11.3
+          ],
+          "yaw": 60,
+          "solid": false
+        },
+        {
+          "id": "escada-madeira",
+          "file": "Props/Decoracao/escada-madeira.glb",
+          "position": [
+            6.75,
+            0,
+            12.86
+          ],
+          "yaw": 0
+        },
+        {
+          "id": "morsa",
+          "file": "Props/Decoracao/morsa.glb",
+          "position": [
+            6.69,
+            1.08,
+            9.2
+          ],
+          "yaw": -90,
+          "solid": false
+        },
+        {
+          "id": "serrote",
+          "file": "Props/Decoracao/serrote.glb",
+          "position": [
+            5.95,
+            1.6,
+            8.772
+          ],
+          "yaw": 90,
+          "solid": false
+        },
+        {
+          "id": "luminaria-cano",
+          "file": "Props/Decoracao/luminaria-cano.glb",
+          "position": [
+            7.1,
+            1.08,
+            10.45
+          ],
+          "yaw": -110,
+          "solid": false
         }
       ],
       "north": {
@@ -1396,6 +1819,92 @@
           "yaw": 0,
           "scale": 0.7,
           "solid": false
+        },
+        {
+          "id": "estante-pintada",
+          "file": "Props/Decoracao/estante-pintada.glb",
+          "position": [
+            -2.4,
+            0,
+            1.9
+          ],
+          "yaw": 90
+        },
+        {
+          "id": "pato",
+          "file": "Props/Decoracao/pato.glb",
+          "position": [
+            -2.26,
+            0.004,
+            1.9
+          ],
+          "yaw": 90,
+          "solid": false
+        },
+        {
+          "id": "elefante",
+          "file": "Props/Decoracao/elefante.glb",
+          "position": [
+            -2.27,
+            0.461,
+            1.9
+          ],
+          "yaw": 90,
+          "solid": false
+        },
+        {
+          "id": "despertador",
+          "file": "Props/Decoracao/despertador.glb",
+          "position": [
+            -2.28,
+            0.737,
+            1.86
+          ],
+          "yaw": 90,
+          "solid": false
+        },
+        {
+          "id": "quadro-locomotiva",
+          "file": "Props/Decoracao/quadro-locomotiva.glb",
+          "position": [
+            -2.436,
+            1.6,
+            1.9
+          ],
+          "yaw": 90,
+          "solid": false
+        },
+        {
+          "id": "bola",
+          "file": "Props/Decoracao/bola.glb",
+          "position": [
+            -1.75,
+            0,
+            1.3
+          ],
+          "yaw": 0,
+          "solid": false
+        },
+        {
+          "id": "caixote",
+          "file": "Props/Decoracao/caixote.glb",
+          "position": [
+            -2.18,
+            0,
+            2.75
+          ],
+          "yaw": 90
+        },
+        {
+          "id": "alvo-dardos",
+          "file": "Props/Decoracao/alvo-dardos.glb",
+          "position": [
+            1.436,
+            1.5,
+            2.1
+          ],
+          "yaw": -90,
+          "solid": false
         }
       ],
       "north": {
@@ -1450,6 +1959,59 @@
             2.81
           ],
           "yaw": 180
+        },
+        {
+          "id": "banqueta",
+          "file": "Props/Decoracao/banqueta.glb",
+          "position": [
+            5.45,
+            0,
+            2.9
+          ],
+          "yaw": 180
+        },
+        {
+          "id": "pato",
+          "file": "Props/Decoracao/pato.glb",
+          "position": [
+            5.45,
+            0.578,
+            2.9
+          ],
+          "yaw": 200,
+          "solid": false
+        },
+        {
+          "id": "mesa-alta",
+          "file": "Props/Decoracao/mesa-alta.glb",
+          "position": [
+            1.83,
+            0,
+            2.98
+          ],
+          "yaw": 0
+        },
+        {
+          "id": "planta",
+          "file": "Props/Decoracao/planta.glb",
+          "position": [
+            1.83,
+            0.761,
+            2.98
+          ],
+          "yaw": 0,
+          "solid": false
+        },
+        {
+          "id": "quadro-coelhos",
+          "file": "Props/Decoracao/quadro-coelhos.glb",
+          "position": [
+            4.54,
+            1.72,
+            3.246
+          ],
+          "yaw": 180,
+          "solid": false
         }
       ],
       "boxes": [
@@ -1602,6 +2164,59 @@
             7.65
           ],
           "yaw": 90
+        },
+        {
+          "id": "cadeira-balanco",
+          "file": "Props/Decoracao/cadeira-balanco.glb",
+          "position": [
+            4.6,
+            -0.1,
+            4.05
+          ],
+          "yaw": 20
+        },
+        {
+          "id": "quadro-colheita",
+          "file": "Props/Decoracao/quadro-colheita.glb",
+          "position": [
+            4.6,
+            1.62,
+            3.354
+          ],
+          "yaw": 0,
+          "solid": false
+        },
+        {
+          "id": "mesa-alta",
+          "file": "Props/Decoracao/mesa-alta.glb",
+          "position": [
+            2.25,
+            0,
+            8.42
+          ],
+          "yaw": 180
+        },
+        {
+          "id": "vaso-latao",
+          "file": "Props/Decoracao/vaso-latao.glb",
+          "position": [
+            2.25,
+            0.761,
+            8.42
+          ],
+          "yaw": 0,
+          "solid": false
+        },
+        {
+          "id": "quadro-rosas",
+          "file": "Props/Decoracao/quadro-rosas.glb",
+          "position": [
+            2.25,
+            1.62,
+            8.646
+          ],
+          "yaw": 180,
+          "solid": false
         }
       ],
       "boxes": [
@@ -1757,6 +2372,92 @@
           ],
           "yaw": 90,
           "solid": false
+        },
+        {
+          "id": "estante-pintada",
+          "file": "Props/Decoracao/estante-pintada.glb",
+          "position": [
+            -1.25,
+            0,
+            8.79
+          ],
+          "yaw": 0
+        },
+        {
+          "id": "jarra",
+          "file": "Props/Decoracao/jarra.glb",
+          "position": [
+            -1.25,
+            0.461,
+            8.92
+          ],
+          "yaw": 0,
+          "solid": false
+        },
+        {
+          "id": "vaso-latao",
+          "file": "Props/Decoracao/vaso-latao.glb",
+          "position": [
+            -1.25,
+            0.737,
+            8.91
+          ],
+          "yaw": 0,
+          "solid": false
+        },
+        {
+          "id": "espelho-ornado",
+          "file": "Props/Decoracao/espelho-ornado.glb",
+          "position": [
+            -0.5,
+            1.6,
+            8.754
+          ],
+          "yaw": 0,
+          "solid": false
+        },
+        {
+          "id": "ukulele",
+          "file": "Props/Decoracao/ukulele.glb",
+          "position": [
+            2.41,
+            1.3,
+            9.3
+          ],
+          "yaw": -90,
+          "solid": false
+        },
+        {
+          "id": "banqueta",
+          "file": "Props/Decoracao/banqueta.glb",
+          "position": [
+            2.17,
+            0,
+            9.3
+          ],
+          "yaw": -90
+        },
+        {
+          "id": "quadro-menina",
+          "file": "Props/Decoracao/quadro-menina.glb",
+          "position": [
+            2.02,
+            1.62,
+            8.754
+          ],
+          "yaw": 0,
+          "solid": false
+        },
+        {
+          "id": "almofada",
+          "file": "Props/Decoracao/almofada.glb",
+          "position": [
+            -1.75,
+            0.58,
+            12.1
+          ],
+          "yaw": 170,
+          "solid": false
         }
       ],
       "boxes": [
@@ -1881,6 +2582,60 @@
             10.12
           ],
           "yaw": -90
+        },
+        {
+          "id": "comoda-gotica",
+          "file": "Props/Decoracao/comoda-gotica.glb",
+          "position": [
+            2.87,
+            0,
+            12.5
+          ],
+          "yaw": 90
+        },
+        {
+          "id": "vaso-ceramica",
+          "file": "Props/Decoracao/vaso-ceramica.glb",
+          "position": [
+            2.85,
+            1.212,
+            12.9
+          ],
+          "yaw": 0,
+          "solid": false
+        },
+        {
+          "id": "elefante",
+          "file": "Props/Decoracao/elefante.glb",
+          "position": [
+            2.88,
+            1.212,
+            12.15
+          ],
+          "yaw": 70,
+          "solid": false
+        },
+        {
+          "id": "espelho-ornado",
+          "file": "Props/Decoracao/espelho-ornado.glb",
+          "position": [
+            2.544,
+            1.98,
+            12.5
+          ],
+          "yaw": 90,
+          "solid": false
+        },
+        {
+          "id": "almofada-clara",
+          "file": "Props/Decoracao/almofada-clara.glb",
+          "position": [
+            5.22,
+            0.56,
+            12.3
+          ],
+          "yaw": 185,
+          "solid": false
         }
       ],
       "north": {
