@@ -139,7 +139,7 @@ void Case::draw(glm::vec2 reticle) {
                 }
                 if (active) ImGui::PopStyleColor();
             }
-            hint("Esq./Dir.: trocar seção · Cima/Baixo + Enter ou 1–9: falar · Esc/E: encerrar");
+            hint("Esq./Dir.: trocar seção · Cima/Baixo + Enter ou 1 a 9: falar · Esc/E: encerrar");
             ImGui::Separator();
 
             ImGui::PushID(section);

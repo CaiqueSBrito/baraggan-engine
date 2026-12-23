@@ -390,7 +390,7 @@ def dialogue_include(constants, topics):
     text = ''.join(constants)
     text += 'inline constexpr Topic topics[]{\n'
     for section, title, key in topics:
-        text += f'    {{{quote_cpp(section)}, {quote_cpp(title)}, &{key}}},\n'
+        text += f'    {{{quote_cpp(key)}, {quote_cpp(section)}, {quote_cpp(title)}, &{key}}},\n'
     text += '};\n'
     return text
 

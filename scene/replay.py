@@ -6,6 +6,7 @@ import re
 import subprocess
 import tempfile
 
+import scenario
 
 ENGINE = Path(__file__).resolve().parents[1]
 ROOT = ENGINE / 'build' / 'dev' / 'replay'
@@ -68,7 +69,16 @@ def _run(action, name, route=None):
 
 
 def _scenario(args):
+    if args.nome.endswith('.json'):
+        data = scenario.load(args.nome)
+        output = _output(f'cenario-{data["id"]}')
+        result = scenario.run(data, output)
+        result['relatorio'] = str(output / 'relatorio.json')
+        _write(output / 'relatorio.json', result)
+        return result
     if args.nome != 'all':
+        if args.nome not in SCENARIOS:
+            raise ValueError(f'Cenário desconhecido: {args.nome}. Use um arquivo .json, {", ".join(SCENARIOS)} ou all')
         return _run('scenario', args.nome)
     results = []
     for name in SCENARIOS:
@@ -94,10 +104,9 @@ def _replay(args):
 def register(subparsers):
     test = subparsers.add_parser('test', help='Executar provas de exploração')
     test_commands = test.add_subparsers(dest='teste', required=True, metavar='COMANDO')
-    scenario = test_commands.add_parser('scenario', help='Executar um cenário ou todos em série')
-    scenario.add_argument('nome', choices=(*SCENARIOS, 'all'), metavar='NOME',
-                          help=', '.join((*SCENARIOS, 'all')))
-    scenario.set_defaults(handler=_scenario)
+    command = test_commands.add_parser('scenario', help='Executar um cenário, todos em série ou um arquivo de ocorrência')
+    command.add_argument('nome', metavar='NOME', help=f'{", ".join((*SCENARIOS, "all"))} ou ARQUIVO.json')
+    command.set_defaults(handler=_scenario)
 
     replay = subparsers.add_parser('replay', help='Gravar, reproduzir ou verificar uma rota de exploração')
     replay_commands = replay.add_subparsers(required=True, metavar='COMANDO')

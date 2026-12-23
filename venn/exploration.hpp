@@ -146,6 +146,7 @@ private:
     friend class Profile;
     friend class Live;
     friend class Case;
+    friend class CaseControl;
 
     const Room& room;
     std::vector<Body> moving;

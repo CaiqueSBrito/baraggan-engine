@@ -3,6 +3,7 @@
 #include <array>
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
+#include <span>
 #include <vector>
 
 namespace venn {
@@ -46,6 +47,8 @@ bool active(const Room& room, int i);
 Body posed(const Room& room, const View& view, int i);
 glm::vec2 local(const Body& b, glm::vec3 p);
 bool segmentBox(glm::vec3 a, glm::vec3 b, glm::vec3 low, glm::vec3 high, float enter = 0, float leave = 1);
+// Terreno plano em volta da casa e dos pontos dados, um pouco além do último obstáculo.
+Terrain surroundings(const Room& room, std::span<const glm::vec3> points);
 // Apoio sob p até `maximum`: lances, lajes ou zonas; fora delas, o terreno.
 float support(const Room& room, glm::vec2 p, float maximum, const Terrain& terrain);
 // Altura do piso visível sob p: nos lances quem anda sobe uma rampa, e o pé, o degrau. Fora deles, p.y.

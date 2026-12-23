@@ -5,8 +5,10 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import subprocess
+import sys
 import tempfile
 
 import render
@@ -17,13 +19,17 @@ TOKEN = hashlib.sha256(bytes(BUILD)).hexdigest()[:16]
 RUNTIME = Path(os.environ.get('XDG_RUNTIME_DIR') or tempfile.gettempdir()) / f'vigilia-{os.getuid()}-{TOKEN}'
 ADDRESS = str(RUNTIME / 'control')
 UPSCALE = ('off', 'native', 'quality', 'balanced', 'performance')
+WEATHER = ('dry', 'rain', 'storm')
+SECTIONS = ('residents', 'inventory', 'contract', 'evidence', 'player', 'dialogue', 'doors')
+CASE = ('state', 'act', 'wait', 'why')  # respondem com a falha estruturada em vez de lançar
 
 
-def request(command, *, optional=False, **values):
+def request(command, *, optional=False, address=ADDRESS, wait=0, **values):
+    """Envia um comando. `wait` soma ao limite os segundos de simulação que ele pode consumir."""
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
-        client.settimeout(45)
+        client.settimeout(45 + 4 * wait)
         try:
-            client.connect(ADDRESS)
+            client.connect(address)
         except (FileNotFoundError, ConnectionRefusedError) as exc:
             if optional:
                 return None
@@ -33,45 +39,117 @@ def request(command, *, optional=False, **values):
     if not data:
         raise RuntimeError(f'A janela encerrou a conexão. Consulte {DEV / "last-live.log"}.')
     result = json.loads(data)
-    if not result.get('ok'):
+    if not result.get('ok') and command not in CASE:
         raise ValueError(result['error'])
     return result
 
 
-def start(validation):
+def runtime():
     RUNTIME.mkdir(mode=0o700, exist_ok=True)
     info = RUNTIME.lstat()
     if info.st_uid != os.getuid() or info.st_mode & 0o077 or RUNTIME.is_symlink():
         raise RuntimeError('Diretório do canal local inseguro')
+    return RUNTIME
+
+
+def close(process):
+    """Encerra a janela e, na ocorrência, também o processo que serve a estrutura."""
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    process.wait()
+
+
+def launch(address, log, *, validation=False, case=None, weather=None, headless=False, data=None, first='status'):
+    """Abre uma janela com o canal em `address` e devolve o processo e a resposta ao comando `first`."""
+    Path(address).unlink(missing_ok=True)
+    environment = os.environ.copy()
+    if case:
+        command = [sys.executable, Path(__file__).with_name('incident.py'), '--ocorrencia', case]
+        if weather:
+            command += '--weather', weather
+        if headless:
+            command.append('--headless')
+        environment['XDG_DATA_HOME'] = str(data)
+    else:
+        command = [BUILD / 'vigilia-engine', '--no-hud']
+    if validation:
+        command.append('--validation')
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener, log.open('wb') as output:
+        listener.bind(str(address))
+        listener.listen(8)
+        listener.setblocking(False)
+        fd = listener.fileno()
+        process = subprocess.Popen([*command, '--live-fd', str(fd)], pass_fds=(fd,), stdin=subprocess.DEVNULL,
+                                   stdout=output, stderr=subprocess.STDOUT, start_new_session=True, env=environment)
+    try:
+        return process, request(first, address=str(address))
+    except (OSError, RuntimeError, ValueError) as exc:
+        close(process)
+        raise RuntimeError(f'Falha iniciando o desenvolvimento: {log.read_text(errors="replace")[-1500:]}') from exc
+
+
+def start(validation, case=None, weather=None):
+    if weather and not case:
+        raise ValueError('--weather requer --case. Com a janela aberta, use live weather.')
+    runtime()
     DEV.mkdir(parents=True, exist_ok=True)
     with (RUNTIME / 'start.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if status := request('status', optional=True):
+            if case and status.get('case') != case:
+                current = f'a ocorrência {status["case"]}' if 'case' in status else 'a exploração da casa'
+                raise ValueError(f'A janela aberta mostra {current}. Use ./engine/run live stop antes de abrir {case}.')
             return status
-        Path(ADDRESS).unlink(missing_ok=True)
-        log = DEV / 'last-live.log'
-        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener, log.open('wb') as output:
-            listener.bind(ADDRESS)
-            listener.listen(8)
-            listener.setblocking(False)
-            fd = listener.fileno()
-            command = [BUILD / 'vigilia-engine', '--no-hud', '--live-fd', str(fd)]
-            if validation:
-                command.append('--validation')
-            process = subprocess.Popen(command, pass_fds=(fd,), stdin=subprocess.DEVNULL,
-                                       stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
-        try:
-            return request('status')
-        except (OSError, RuntimeError) as exc:
-            process.terminate()
-            process.wait()
-            raise RuntimeError(f'Falha iniciando o desenvolvimento: {log.read_text(errors="replace")[-1500:]}') from exc
+        data = DEV / 'caso'
+        if case:
+            shutil.rmtree(data, ignore_errors=True)
+        return launch(ADDRESS, DEV / 'last-live.log', validation=validation, case=case, weather=weather, data=data)[1]
+
+
+def literal(text):
+    """Valor de uma condição: JSON quando for um (true, 3, null); senão, o próprio texto."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+def play(args):
+    """Comandos que consultam ou jogam a ocorrência aberta."""
+    action = args.action
+    if action == 'state':
+        return request('state', **({'section': args.section} if args.section else {}))
+    if action == 'why':
+        return request('why', target=args.target)
+    if action == 'wait':
+        kind = next(key for key in ('equals', 'atLeast', 'contains') if getattr(args, key) is not None)
+        value = getattr(args, kind)
+        return request('wait', wait=args.timeout, timeout=args.timeout, path=args.path,
+                       **{kind: value if kind == 'atLeast' else literal(value)})
+    verb = args.verb
+    if verb == 'walk':
+        if len(args.to) not in (2, 3):
+            raise ValueError('--to recebe X Z, no piso atual, ou X Y Z')
+        return request('act', wait=args.timeout, verb=verb, to=args.to, timeout=args.timeout)
+    if verb == 'look':
+        if len(args.at) not in (1, 3):
+            raise ValueError('--at recebe um ID ou X Y Z')
+        return request('act', verb=verb, at=args.at[0] if len(args.at) == 1 else [float(v) for v in args.at])
+    if verb == 'press':
+        return request('act', verb=verb, action=args.name)
+    if verb == 'hold':
+        return request('act', wait=args.seconds, verb=verb, action=args.name, seconds=args.seconds)
+    return request('act', wait=args.timeout, verb=verb, line=args.line, timeout=args.timeout)
 
 
 def handle(args):
     action = args.action
     if action in ('connect', 'start'):
-        return start(args.validation)
+        return start(args.validation, args.case, args.weather)
+    if action in CASE:
+        return play(args)
     values = {}
     if action == 'camera':
         values['room'] = args.room
@@ -112,12 +190,15 @@ def register(commands):
     group = commands.add_parser('live', help='Abrir e controlar uma sessão Vulkan privada')
     group.set_defaults(handler=handle)
     actions = group.add_subparsers(dest='action', required=True)
-    actions.add_parser('connect', aliases=['start']).add_argument('--validation', action='store_true')
+    connect = actions.add_parser('connect', aliases=['start'])
+    connect.add_argument('--validation', action='store_true')
+    connect.add_argument('--case', metavar='ID', help='Abrir uma ocorrência, com partida salva isolada')
+    connect.add_argument('--weather', choices=WEATHER, help='Clima inicial da ocorrência')
     for name in ('status', 'pause', 'resume', 'step', 'reset', 'events', 'stop'):
         actions.add_parser(name)
     actions.add_parser('camera').add_argument('--room', required=True, help='Cômodo ou player para voltar a Bane')
     actions.add_parser('time').add_argument('value', help='HH:MM')
-    actions.add_parser('weather').add_argument('value', choices=('dry', 'rain', 'storm'))
+    actions.add_parser('weather').add_argument('value', choices=WEATHER)
     actions.add_parser('inspect').add_argument('value', help='ID do modelo em A, índice do colisor ou player')
     actions.add_parser('debug').add_argument('value', help='Modo de render debug, número ou off')
     capture = actions.add_parser('capture')
@@ -128,3 +209,27 @@ def register(commands):
     graphics = actions.add_parser('graphics')
     graphics.add_argument('setting', choices=('shadows', 'ao', 'reflections', 'indirect', 'temporal', 'atmosphere', 'autoExposure', 'upscale'))
     graphics.add_argument('value', help=f"on ou off; em upscale, {', '.join(UPSCALE)}")
+
+    actions.add_parser('state', help='Estado da ocorrência aberta').add_argument('--section', choices=SECTIONS)
+    why = actions.add_parser('why', help='O que falta para uma fala, ação ou desfecho')
+    why.add_argument('target', help='line/ID, action/AÇÃO ou outcome/success')
+    wait = actions.add_parser('wait', help='Avançar a simulação até uma condição do estado')
+    wait.add_argument('--path', required=True, help='Caminho em live state, como residents.mara.speaking')
+    wait.add_argument('--timeout', type=float, default=10, help='Limite em segundos de simulação')
+    condition = wait.add_mutually_exclusive_group(required=True)
+    condition.add_argument('--equals', metavar='V')
+    condition.add_argument('--at-least', dest='atLeast', type=float, metavar='N')
+    condition.add_argument('--contains', metavar='V')
+    act = actions.add_parser('act', help='Jogar a ocorrência com as entradas do jogo')
+    verbs = act.add_subparsers(dest='verb', required=True)
+    walk = verbs.add_parser('walk')
+    walk.add_argument('--to', type=float, nargs='+', required=True, metavar='N', help='X Z ou X Y Z')
+    walk.add_argument('--timeout', type=float, default=20)
+    verbs.add_parser('look').add_argument('--at', nargs='+', required=True, help='ID ou X Y Z')
+    verbs.add_parser('press').add_argument('name', metavar='AÇÃO')
+    hold = verbs.add_parser('hold')
+    hold.add_argument('name', metavar='AÇÃO')
+    hold.add_argument('--seconds', type=float, required=True)
+    say = verbs.add_parser('say')
+    say.add_argument('line', metavar='ID_DA_FALA')
+    say.add_argument('--timeout', type=float, default=10)

@@ -11,13 +11,19 @@ namespace venn {
 using json = nlohmann::json;
 namespace {
 json xyz(glm::vec3 v) { return {v.x,v.y,v.z}; }
-json readIndex() {
-    std::ifstream file(std::filesystem::path(SDL_GetBasePath()) / "casa.edit.json");
+json readIndex(const std::filesystem::path& path) {
+    std::ifstream file(path);
+    if (!file) throw std::runtime_error("Índice do pacote ausente: " + path.string());
     return json::parse(file).at("objects");
+}
+glm::vec2 placed(const Room& room, const View& view, uint32_t i) {
+    const auto m = i < uint32_t(room.rug()) ? view.motion[i] : glm::vec4(1,0,0,0);
+    return glm::mat2(m.x,m.y,-m.y,m.x)*room.bodies[i].center + glm::vec2(m.z,m.w);
 }
 }
 
-Live::Live(int socket) : listener(socket), index(readIndex()) {}
+Live::Live(int socket, std::filesystem::path path)
+    : listener(socket), indexPath(std::move(path)), index(readIndex(indexPath)) {}
 Live::~Live() {
     if (client >= 0) close(client);
     close(listener);
@@ -43,25 +49,44 @@ void Live::failed(const char* message) {
     send({{"ok",false},{"error",message}});
 }
 
-void Live::inspect(const View& view, const Room& room, std::string_view id) {
-    if (id == "player") return;
+Live::Span Live::bodies(const Room& room, std::string_view id) const {
     if (id.starts_with("A/")) id.remove_prefix(2);
     uint32_t first{}, count = 1;
+    const json* object = nullptr;
     auto [ptr,ec] = std::from_chars(id.data(),id.data()+id.size(),first);
     if (ec != std::errc{} || ptr != id.data()+id.size()) {
         auto it = std::ranges::find_if(index, [id](const auto& o) { return o.at("path") == id; });
         if (it == index.end()) throw std::runtime_error("Objeto ausente no pacote");
-        result["object"] = *it;
+        object = &*it;
         first = it->at("body");
         count = it->at("bodies");
     }
     if (first > room.bodies.size() || count > room.bodies.size()-first)
         throw std::runtime_error("Colisor inexistente");
-    for (uint32_t i = first; i < first+count; ++i) {
+    for (uint32_t i = first; i < first+count; ++i)
         if (room.removed[i]) throw std::runtime_error("Modelo apagado do mapa");
+    return {first,count,object};
+}
+
+glm::vec3 Live::locate(const View& view, const Room& room, std::string_view id) const {
+    const auto [first,count,object] = bodies(room,id);
+    if (!count) throw std::runtime_error("Objeto sem colisor: " + std::string(id));
+    glm::vec3 sum{};
+    for (uint32_t i = first; i < first+count; ++i) {
+        const auto center = placed(room,view,i);
+        sum += glm::vec3(center.x,(room.bodies[i].bottom+room.bodies[i].top)*.5f,center.y);
+    }
+    return sum/float(count);
+}
+
+void Live::inspect(const View& view, const Room& room, std::string_view id) {
+    if (id == "player") return;
+    const auto [first,count,object] = bodies(room,id);
+    if (object) result["object"] = *object;
+    for (uint32_t i = first; i < first+count; ++i) {
         const auto& b = room.bodies[i];
-        auto m = i < uint32_t(room.rug()) ? view.motion[i] : glm::vec4(1,0,0,0);
-        auto center = glm::mat2(m.x,m.y,-m.y,m.x)*b.center + glm::vec2(m.z,m.w);
+        const auto m = i < uint32_t(room.rug()) ? view.motion[i] : glm::vec4(1,0,0,0);
+        const auto center = placed(room,view,i);
         result["bodies"].push_back({{"index",i},{"xz",{center.x,center.y}},{"half",{b.half.x,b.half.y}},
                                     {"bottom",b.bottom},{"top",b.top},{"motion",{m.x,m.y,m.z,m.w}}});
     }
@@ -88,6 +113,10 @@ void Live::poll(Renderer& renderer, View& v, int& period, int& sky) {
         const auto args = json::parse(packet,packet+bytes);
         command = args.at("command").get<std::string>();
         result = {{"ok",true},{"command",command}};
+        extended = false;
+        if (!incident.empty() && command == "status") result["case"] = incident;
+        if (!incident.empty() && (command == "reset" || command == "time" || command == "reload"))
+            throw std::runtime_error(command + ": indisponível com a ocorrência aberta. Use live stop e live connect --case");
         if (command == "pause") paused = true;
         else if (command == "resume") paused = false;
         else if (command == "step") paused = step = true;
@@ -161,15 +190,16 @@ void Live::poll(Renderer& renderer, View& v, int& period, int& sky) {
             const auto& resource = args.at("resource");
             if (resource == "shaders") renderer.reloadShaders();
             else {
-                auto updated = readIndex();
+                auto updated = readIndex(indexPath);
                 reset = renderer.reloadScene();
                 index.swap(updated);
                 result["reset"] = reset;
                 if (reset) observer.reset();
             }
             result["resource"] = resource;
-        } else if (command != "status") throw std::runtime_error("Comando local desconhecido");
-        if (command != "status" && command != "events" && command != "inspect") event(command);
+        } else if (command != "status" && !(extended = extension && extension(command,args)))
+            throw std::runtime_error("Comando local desconhecido");
+        if (command != "status" && command != "events" && command != "inspect" && !extended) event(command);
         pending = true;
     } catch (const std::exception& error) { failed(error.what()); }
 }
@@ -196,7 +226,7 @@ void Live::presented(const Renderer& renderer, const View& view, const Explorati
         events.back()["body"] = player.held < 0 ? held : player.held;
         held = player.held;
     }
-    for (size_t i = 0; i < player.doors.size(); ++i) {
+    for (size_t i = 0; i < std::min<size_t>(player.doors.size(),32); ++i) {
         const auto mask = uint32_t(1) << i;
         if (bool(openDoors & mask) == player.doors[i].open) continue;
         openDoors ^= mask;
@@ -204,6 +234,13 @@ void Live::presented(const Renderer& renderer, const View& view, const Explorati
         events.back()["door"] = i;
     }
     if (!pending) return;
+    if (extended) {
+        if (!settle(result)) return;
+        result["tick"] = ticks;
+        result["paused"] = paused;
+        send(result);
+        return;
+    }
     const auto& camera = observer ? detached : view;
     const auto* zone = renderer.room().zone(camera.eye);
     const auto& m = renderer.metrics;

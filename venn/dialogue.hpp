@@ -14,7 +14,7 @@ namespace venn::dialogue {
 // Ponte legada até a etapa B: dados gerados por scene/voices.py em dialogue.inc,
 // incluído só por case.cpp.
 struct Line { Resident actor; const char* text; float seconds; };
-struct Topic { const char* section; const char* title; const Line* line; };
+struct Topic { const char* id; const char* section; const char* title; const Line* line; };
 
 // Estruturas genéricas carregadas em tempo de execução a partir de studio.npcs.
 struct SpeechLine {

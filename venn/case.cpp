@@ -542,10 +542,9 @@ const char* Case::interviewSectionName(int section) {
     return section >= 0 && section < int(sectionNames.size()) ? sectionNames[std::size_t(section)] : "";
 }
 
-bool Case::interviewTermsMatch(const char* title) const {
-    if (!title) return false;
+std::span<const char* const> Case::interviewTerms(std::string_view title) {
     // Tabela tópico->termos copiada de Unity OccurrenceCastAuthoring.evidenceTopics.
-    struct Rule { const char* topic; std::array<const char*, 4> terms; int count; };
+    struct Rule { const char* topic; std::array<const char*, 4> terms; std::size_t count; };
     static constexpr Rule rules[] = {
         {"entradas", {"fechadura", "peitoril", "sola"}, 3},
         {"janta", {"Vasilha"}, 1},
@@ -556,35 +555,46 @@ bool Case::interviewTermsMatch(const char* title) const {
         {"resíduo", {"Rodapé", "Piso"}, 2},
         {"membranas", {"Membranas"}, 1},
     };
-    for (const auto& rule : rules) {
-        if (std::string_view(rule.topic) != title) continue;
-        const auto matches = [&](std::string_view text) {
-            for (int i = 0; i < rule.count; ++i)
-                if (text.find(rule.terms[std::size_t(i)]) != std::string_view::npos) return true;
-            return false;
-        };
-        for (int i = 0; i < int(Evidence::Count); ++i) {
-            if (!(evidence_ & (1u << i))) continue;
-            if (matches(evidenceTitles[i]) || matches(evidenceNotes[i])) return true;
-        }
-        const auto sampleMatches = [&](const Sample& frame) {
-            if (matches(deviceNames[int(frame.kind)])) return true;
-            if (frame.actor >= 0 && frame.actor < ActorCount && matches(speakers[frame.actor])) return true;
-            return false;
-        };
-        if (std::ranges::any_of(samples_, sampleMatches) || std::ranges::any_of(album_, sampleMatches)) return true;
-        return matches("Sem movimento identificado nesta leitura.") || matches("Movimento sem identificação");
+    for (const auto& rule : rules)
+        if (title == rule.topic) return {rule.terms.data(),rule.count};
+    return {};
+}
+
+bool Case::interviewTermsMatch(const char* title) const {
+    const auto terms = interviewTerms(title ? title : "");
+    const auto matches = [&](std::string_view text) {
+        return std::ranges::any_of(terms,[&](const char* term) { return text.find(term) != text.npos; });
+    };
+    for (int i = 0; i < int(Evidence::Count); ++i) {
+        if (!(evidence_ & (1u << i))) continue;
+        if (matches(evidenceTitles[i]) || matches(evidenceNotes[i])) return true;
     }
-    return false;
+    const auto sampleMatches = [&](const Sample& frame) {
+        return matches(deviceNames[int(frame.kind)]) ||
+               (frame.actor >= 0 && frame.actor < ActorCount && matches(speakers[frame.actor]));
+    };
+    return std::ranges::any_of(samples_, sampleMatches) || std::ranges::any_of(album_, sampleMatches);
+}
+
+const dialogue::Topic* Case::topic(std::string_view id) {
+    const auto found = std::ranges::find_if(dialogue::topics,[&](const auto& t) { return t.line && id == t.id; });
+    return found == std::ranges::end(dialogue::topics) ? nullptr : &*found;
+}
+
+Case::Gate Case::topicGate(const dialogue::Topic& topic) const {
+    const std::string_view section(topic.section ? topic.section : "");
+    if (section == interviewSectionName(int(Section::Photo)))
+        return {"photo", !album_.empty(), "Guarde uma foto no álbum. [C]"};
+    if (section == interviewSectionName(int(Section::After)))
+        return {"after", interviewAfterUnlocked(), "Disponível depois da morte da criatura, com o hospedeiro vivo."};
+    if (section == interviewSectionName(int(Section::Evidence)))
+        return {"terms", interviewTermsMatch(topic.title), "Registre uma prova com um destes termos"};
+    return {"section", true, ""};
 }
 
 bool Case::interviewTopicVisible(int resident, const dialogue::Topic& topic) const {
     if (!topic.line || int(topic.line->actor) != resident) return false;
-    const std::string_view section(topic.section ? topic.section : "");
-    if (section == interviewSectionName(int(Section::Photo))) return !album_.empty();
-    if (section == interviewSectionName(int(Section::After))) return interviewAfterUnlocked();
-    if (section == interviewSectionName(int(Section::Evidence))) return interviewTermsMatch(topic.title);
-    return true;
+    return topicGate(topic).met;
 }
 
 int Case::interviewTopicCount(int resident, int section) const {
@@ -638,28 +648,24 @@ void Case::closeInterview() {
     inputCount_ = 0;
 }
 
+Case::Gates Case::interviewGates(int resident) const {
+    const auto& care = consequences_.resident(resident);
+    Gates gates;
+    gates.add({"on-foot", !inCab_, "Desembarque para entrevistar os moradores. [E]"});
+    gates.add({"alive", state.actors[resident].alive, "Sem sinais de vida."});
+    gates.add({"conscious", !care.buried && care.physical != Physical::Critical,
+               "Esse morador precisa de socorro, não de perguntas. Segure [E]."});
+    gates.add({"silence", talkRemaining_ <= 0.f, "Aguarde a pessoa terminar de falar."});
+    if (resident == Daren)
+        gates.add({"host", !consequences_.hostCritical(), "Daren mal responde. O estado crítico não é um óbito."});
+    return gates;
+}
+
 bool Case::openInterview(int resident) {
     feedbackHold_ = 6.f;
     if (resident < 0 || resident >= Parasite) return false;
-    if (inCab_) {
-        feedback_ = "Desembarque para entrevistar os moradores. [E]";
-        return false;
-    }
-    if (!state.actors[resident].alive) {
-        feedback_ = "Sem sinais de vida.";
-        return false;
-    }
-    const auto& care = consequences_.resident(resident);
-    if (care.buried || care.physical == Physical::Critical) {
-        feedback_ = "Esse morador precisa de socorro, não de perguntas. Segure [E].";
-        return false;
-    }
-    if (talkRemaining_ > 0.f) {
-        feedback_ = "Aguarde a pessoa terminar de falar.";
-        return false;
-    }
-    if (resident == Daren && consequences_.hostCritical()) {
-        feedback_ = "Daren mal responde. O estado crítico não é um óbito.";
+    if (const auto gates = interviewGates(resident); const Gate* gate = gates.blocked()) {
+        feedback_ = gate->fix;
         return false;
     }
     stopTalking();
@@ -789,6 +795,34 @@ bool Case::atWatchPoint(const View& view, float reach) const {
     return std::ranges::any_of(spec_.watch,[&](glm::vec3 point) { return at(view,point,reach); });
 }
 
+Case::Gates Case::actionGates(SDL_Scancode key, const View& view) const {
+    Gates gates;
+    if (key != SDL_SCANCODE_E && key != SDL_SCANCODE_X && key != SDL_SCANCODE_V &&
+        key != SDL_SCANCODE_LEFTBRACKET && key != SDL_SCANCODE_RIGHTBRACKET)
+        gates.add({"on-foot", !inCab_, "Desembarque para usar o equipamento ou abordar a família. [E]"});
+    switch (key) {
+    case SDL_SCANCODE_J:
+        gates.add({"available", !supplied_, "O equipamento do contrato já foi retirado."});
+        gates.add({"near-cargo", nearCargo(view), "O equipamento está na caçamba, do outro lado da rua."});
+        break;
+    case SDL_SCANCODE_0:
+        gates.add({"supplied", supplied_, "Retire o equipamento junto à caçamba. [J]"});
+        break;
+    case SDL_SCANCODE_P: {
+        const auto equipped = inventory_.equipped();
+        gates.add({"equipped", equipped == Tool::Camera || equipped == Tool::Sensor,
+                   "Equipe uma câmera ou um sensor antes de instalar."});
+        break;
+    }
+    case SDL_SCANCODE_B:
+        gates.add({"near-breaker", at(view,breaker_,1.85f),
+                   "O disjuntor fica na entrada da lavanderia, à direita de quem entra."});
+        break;
+    default: break;
+    }
+    return gates;
+}
+
 void Case::act(Exploration& player, View& view, Audio& audio, SDL_Scancode key) {
     feedbackHold_ = 6.f;
     const bool byCab = spec_.cab && lengthSquared(view.eye-(cabStep+up)) < 2.2f &&
@@ -814,27 +848,21 @@ void Case::act(Exploration& player, View& view, Audio& audio, SDL_Scancode key) 
                            : "Na calçada, contorne o canteiro. A caçamba fica na outra ponta da F-1000.";
         return;
     }
-    if (inCab_ && key != SDL_SCANCODE_X && key != SDL_SCANCODE_V &&
-        key != SDL_SCANCODE_LEFTBRACKET && key != SDL_SCANCODE_RIGHTBRACKET) {
-        feedback_ = "Desembarque para usar o equipamento ou abordar a família. [E]";
+    if (const auto gates = actionGates(key,view); const Gate* gate = gates.blocked()) {
+        feedback_ = gate->fix;
         return;
     }
     switch (key) {
     case SDL_SCANCODE_J:
-        if (supplied_) feedback_ = "O equipamento do contrato já foi retirado.";
-        else if (!nearCargo(view)) feedback_ = "O equipamento está na caçamba, do outro lado da rua.";
-        else {
-            supplied_ = true;
-            reserve_ = 12;
-            // Câmeras e sensores da caçamba vão para a mão até o limite; a armadilha fica na caçamba.
-            for (const Tool tool : {Tool::Camera, Tool::Sensor})
-                while (inventory_.inDepot(tool) > 0 && inventory_.withdraw(tool) == Refusal::None) {}
-            settleRecorder();
-            feedback_ = "Espingarda descarregada, cartuchos, material de socorro, câmeras e sensores na mão. A armadilha segue na caçamba.";
-        }
+        supplied_ = true;
+        reserve_ = 12;
+        // Câmeras e sensores da caçamba vão para a mão até o limite; a armadilha fica na caçamba.
+        for (const Tool tool : {Tool::Camera, Tool::Sensor})
+            while (inventory_.inDepot(tool) > 0 && inventory_.withdraw(tool) == Refusal::None) {}
+        settleRecorder();
+        feedback_ = "Espingarda descarregada, cartuchos, material de socorro, câmeras e sensores na mão. A armadilha segue na caçamba.";
         break;
     case SDL_SCANCODE_0: {
-        if (!supplied_) { feedback_ = "Retire o equipamento junto à caçamba. [J]"; break; }
         const Refusal refusal = inventory_.equip(Tool::Shotgun);
         if (refusal != Refusal::None) { feedback_ = std::string(refusalText(refusal)); break; }
         feedback_ = std::string(toolSpec(Tool::Shotgun).name);
@@ -877,9 +905,7 @@ void Case::act(Exploration& player, View& view, Audio& audio, SDL_Scancode key) 
     }
     case SDL_SCANCODE_P: {
         // P instala ou recolhe a câmera ou o sensor equipado; a armadilha fica com Y.
-        const std::optional<Tool> equipped = inventory_.equipped();
-        if (equipped != Tool::Camera && equipped != Tool::Sensor) { feedback_ = "Equipe uma câmera ou um sensor antes de instalar."; break; }
-        const Tool tool = *equipped;
+        const Tool tool = *inventory_.equipped();
         const DeviceKind kind = tool == Tool::Camera ? DeviceKind::Camera : DeviceKind::Sensor;
         const auto existing = std::ranges::find_if(devices_,[&](const Device& d) {
             return d.kind == kind && aiming(view,d.position,2.f,.89f) && at(view,d.position,2.f);
@@ -920,11 +946,8 @@ void Case::act(Exploration& player, View& view, Audio& audio, SDL_Scancode key) 
         break;
     }
     case SDL_SCANCODE_B:
-        if (!at(view,breaker_,1.85f)) feedback_ = "O disjuntor fica na entrada da lavanderia, à direita de quem entra.";
-        else {
-            breakerOn_ = !breakerOn_;
-            feedback_ = breakerOn_ ? "Rede da casa religada." : "Disjuntor desligado. A lanterna continua disponível.";
-        }
+        breakerOn_ = !breakerOn_;
+        feedback_ = breakerOn_ ? "Rede da casa religada." : "Disjuntor desligado. A lanterna continua disponível.";
         break;
     case SDL_SCANCODE_H: {
         // H equipa o martelo em campo; ainda não há ação de uso para ele.

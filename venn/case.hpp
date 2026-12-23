@@ -12,12 +12,15 @@
 #include <SDL3/SDL_scancode.h>
 #include <array>
 #include <cstdint>
+#include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace venn {
 class Audio;
+class CaseControl;
 class Exploration;
 class Incident;
 class Renderer;
@@ -68,6 +71,7 @@ public:
 
 private:
     friend struct Pilot;
+    friend class CaseControl;
     friend struct CaseSnapshot;
     template<class Archive, class Player>
     static void explorationSnapshot(Archive&, Player&);
@@ -126,16 +130,23 @@ private:
         "Daren sentiu algo tocar sua nuca ao retirar um revestimento úmido na obra da Rua do Curtume, 118.",
         "Membranas imóveis. O corpo do VIG-001 continua no local onde morreu, separado do hospedeiro.",
         "Restam arroz e um risco de molho no fundo. A tampa está solta na bancada, ao lado da pia."};
-    static constexpr const char* controls =
-        "N Caderno · Tab Inventário · I Clínica · F1 Guia · F6 Relatório · F7 Sair da propriedade · F5 Salvar · F9 Carregar\n"
-        "E Bater / conversar / receber · O Coletar vestígio · J Kit na caçamba\n"
-        "0 Espingarda · P Instalar / recolher câmera ou sensor\n"
-        "L Trancar / destrancar porta mirada · Y Vedar fresta / armar armadilha na parede · B Disjuntor · Q Microfonia\n"
-        "K Pedir evacuação · M Monitor de câmeras · C Foto\n"
-        "R Recarregar · Z Firmar mira · Enter Disparar\n"
-        "X Vigília até o horário escolhido · V Velocidade · [ / ] Ajustar horário\n"
-        "Segure E para socorrer · Shift+E Carregar vítima · G Acomodar onde mira · Shift+G F-1000\n"
-        "E Entrar / sair da cabine · E Interagir · E apoia a caixa onde mirar · E retira escombro em repouso · T Painel do amplificador · H Equipar martelo · F Lanterna · segure G para arrastar";
+
+    // Condição de uma ação ou conversa e o que fazer para cumpri-la. O jogo e a consulta "why" leem as mesmas.
+    struct Gate { const char* id; bool met; const char* fix; };
+    struct Gates {
+        std::array<Gate, 6> items{};
+        std::size_t count{};
+        void add(Gate gate) { items[count++] = gate; }
+        const Gate* blocked() const {
+            for (std::size_t i = 0; i < count; ++i) if (!items[i].met) return &items[i];
+            return nullptr;
+        }
+    };
+    Gates interviewGates(int resident) const;
+    Gates actionGates(SDL_Scancode, const View&) const;
+    Gate topicGate(const dialogue::Topic&) const;
+    static std::span<const char* const> interviewTerms(std::string_view title);
+    static const dialogue::Topic* topic(std::string_view id);
 
     // Personagem mais próximo no raio, até limit; -1 quando não há.
     std::pair<int,float> figure(glm::vec3 origin, glm::vec3 direction, float limit) const;

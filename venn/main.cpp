@@ -17,6 +17,7 @@
 #include <filesystem>
 #ifdef VIGILIA_DEVELOPMENT
 #include "live.hpp"
+#include "case_control.hpp"
 #endif
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -125,7 +126,7 @@ Options parse(int argc, char** argv) {
                                       "[--weather dry|rain|storm] [--time segundos]");
     }
     if (int(opts.benchmark) + int(opts.capture != nullptr) + int(!opts.routeMode.empty()) +
-        int(opts.liveFd >= 0) + int(opts.editorFd >= 0) + int(opts.caseFd >= 0) > 1)
+        int(opts.editorFd >= 0) + int(opts.liveFd >= 0 || opts.caseFd >= 0) > 1 || (opts.rescue && opts.liveFd >= 0))
         throw std::runtime_error("Modos de execução incompatíveis");
     if ((opts.debug || !opts.room.empty() || opts.overlay) && !opts.capture)
         throw std::runtime_error("Câmera e inspeção gráfica requerem --capture");
@@ -553,7 +554,9 @@ void run(SDL_Window* window, const Options& opts) {
     if (opts.profile) profile.emplace(renderer, opts.profile, (SDL_GetTicksNS()-load)*1e-6);
 #ifdef VIGILIA_DEVELOPMENT
     std::optional<Live> live;
-    if (opts.liveFd >= 0) live.emplace(opts.liveFd);
+    if (opts.liveFd >= 0)
+        live.emplace(opts.liveFd,opts.package ? std::filesystem::path(opts.package).replace_extension(".edit.json")
+                                              : std::filesystem::path(SDL_GetBasePath()) / "casa.edit.json");
 #endif
     if (editor) {
         editor->open(renderer);
@@ -595,6 +598,16 @@ void run(SDL_Window* window, const Options& opts) {
     std::optional<Incident> incident;
     if (occurrenceSpec) incident.emplace(opts.caseFd,renderer,*acoustics,*audio,*occurrenceSpec);
     Case* game = incident ? &incident->game : nullptr;
+#ifdef VIGILIA_DEVELOPMENT
+    std::optional<CaseControl> control;
+    if (live && game) {
+        control.emplace(*game,*player,renderer.room(),camera.view,
+                        [&](std::string_view id) { return live->locate(camera.view,renderer.room(),id); });
+        live->incident = occurrenceSpec->id;
+        live->extension = [&](const std::string& name, const nlohmann::json& args) { return control->command(name,args); };
+        live->settle = [&](nlohmann::json& result) { return control->settle(result); };
+    }
+#endif
     std::optional<Avatar> avatar;
     DustEffects dust;
     std::optional<Pilot> pilot;
@@ -618,10 +631,13 @@ void run(SDL_Window* window, const Options& opts) {
         const auto previousImpacts = pilot ? game->impacts.size() : 0;
         ReplayInput controls{};
         bool paused = false, single = false;
+        bool driven = pilot.has_value(); // Roteiro ou ação pedida pelo canal local: o teclado não entra.
         if (profile && !benchmark.warmup && benchmark.times.empty()) profile->begin(renderer,*player,*audio);
 #ifdef VIGILIA_DEVELOPMENT
         if (live) {
             live->poll(renderer,camera.view,camera.period,camera.sky);
+            // A ação pedida corre em passo fixo mesmo com a janela pausada.
+            if (control && control->busy()) live->step = driven = true;
             paused = live->paused;
             single = live->step;
             controls.reset = live->reset;
@@ -638,7 +654,7 @@ void run(SDL_Window* window, const Options& opts) {
                 (game && (game->pointerOpen() || game->monitorOpen() || game->photoMode()));
             if (gui) ImGui_ImplSDL3_ProcessEvent(&event);
             // A soltura chega sempre, mesmo com painel aberto: senão a ação segurada ficaria presa.
-            if (game && !pilot) {
+            if (game && !driven) {
                 if (event.type == SDL_EVENT_KEY_UP) game->release(event.key.scancode);
                 else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) game->release(SDL_SCANCODE_E);
             }
@@ -671,7 +687,7 @@ void run(SDL_Window* window, const Options& opts) {
                     camera.event(window,event,show,false,false,false);
                 continue;
             }
-            if (!player || paused || profile || pilot || (replay.active() && !replay.live())) continue;
+            if (!player || paused || profile || driven || (replay.active() && !replay.live())) continue;
             if (editor && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F1) continue;
             if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
                 if (game) {
@@ -709,12 +725,16 @@ void run(SDL_Window* window, const Options& opts) {
             Span span(Slice::Harness);
             controls.movement = pilot->input(*game,*player,renderer.room(),camera.view);
         }
+        bool flashlight = pilot && pilot->flashlight();
+#ifdef VIGILIA_DEVELOPMENT
+        if (control && control->busy()) control->input(controls,flashlight);
+#endif
         if (replay.active()) {
             controls.forward = camera.view.forward;
             controls = replay.input(controls,camera.view,*player);
         }
         if (pilot) route.stage = pilot->stage();
-        if (pilot && pilot->flashlight()) { // O F do roteiro segue o tratamento do teclado.
+        if (flashlight) { // O F do roteiro segue o tratamento do teclado.
             SDL_Event key{};
             key.type = SDL_EVENT_KEY_DOWN;
             key.key.scancode = SDL_SCANCODE_F;

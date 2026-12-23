@@ -173,7 +173,7 @@ add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/exploration.cpp
                               casa.studio casa.vig casa.edit.json ${shaders})
 if(VIGILIA_DEVELOPMENT)
     target_compile_definitions(vigilia-engine PRIVATE VIGILIA_DEVELOPMENT)
-    target_sources(vigilia-engine PRIVATE venn/live.cpp)
+    target_sources(vigilia-engine PRIVATE venn/live.cpp venn/case_control.cpp)
     # Contar apenas as chamadas de new do próprio executável no perfil Linux.
     target_link_options(vigilia-engine PRIVATE -Wl,--wrap=_Znwm,--wrap=_Znam)
 endif()

@@ -193,8 +193,9 @@ def main():
     parser.add_argument('--dlss', choices=live.UPSCALE, help='Reconstrução DLSS desta partida')
     parser.add_argument('--resgate', type=Path, help='Executar resgate automático em diretório novo, com save isolado')
     parser.add_argument('--headless', action='store_true', help='Rodar o resgate sem tela nem servidor gráfico')
+    parser.add_argument('--live-fd', type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if args.headless and not args.resgate:
+    if args.headless and not args.resgate and args.live_fd is None:
         parser.error('--headless requer --resgate')
     try:
         resolved = occurrence.resolve(args.ocorrencia)
@@ -250,8 +251,14 @@ def main():
                 directory.mkdir(parents=True)
                 env['XDG_DATA_HOME'] = str(directory / 'dados')
                 command.extend(('--resgate', directory))
-            with subprocess.Popen(command, env=env, pass_fds=(fd,)) as window:
+            channels = [fd]
+            if args.live_fd is not None:
+                channels.append(args.live_fd)
+                command.extend(('--live-fd', str(args.live_fd)))
+            with subprocess.Popen(command, env=env, pass_fds=channels) as window:
                 child.close()
+                if args.live_fd is not None:
+                    os.close(args.live_fd)
                 try:
                     serve(parent, structure)
                 finally:

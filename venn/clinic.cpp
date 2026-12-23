@@ -1151,7 +1151,7 @@ void Clinic::draw()
         }
         ImGui::EndTable();
     }
-    ImGui::TextDisabled("↑/↓ Selecionar · E Examinar · 1–5 Procedimentos · Esc Interromper · F5 Salvar");
+    ImGui::TextDisabled("Cima/Baixo Selecionar · E Examinar · 1 a 5 Procedimentos · Esc Interromper · F5 Salvar");
     ImGui::End();
     ImGui::PopStyleColor(7);
 }

@@ -1630,7 +1630,7 @@ void Editor::draw(View& view) {
             else if (panel == Lots) ImGui::TextUnformatted("Lotes em metros, vistos de cima.");
             else if (selected < 0) ImGui::TextUnformatted("Selecione um modelo na lista ou na cena.");
             else ImGui::TextUnformatted("Arraste o modelo na cena ou ajuste as medidas no inspetor.");
-            if (pending && !message.empty()) ImGui::TextDisabled("Preparando geometria e luz indireta…");
+            if (pending && !message.empty()) ImGui::TextDisabled("Preparando geometria e luz indireta...");
             else if (panel == Blueprints) ImGui::TextDisabled("%sCtrl+Z/Y histórico    Esc cancelar ligação ou voltar à cena",shaderHint);
             else if (panel == Plan || panel == Lots) ImGui::TextDisabled("%sRoda: zoom    Botão central: deslocar    Ctrl+Z/Y: histórico    Esc: cancelar ou voltar",shaderHint);
             else ImGui::TextDisabled("%sWASD voar    Q/E altura    Mouse direito olhar    F focar    Esc voltar ou sair",shaderHint);

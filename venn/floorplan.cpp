@@ -697,7 +697,7 @@ void FloorPlan::inspector(const Json& damage, const Element* chosen, Json& actio
             properties(newWall);
             if (!(minThickness <= newWall.thickness && newWall.thickness <= maxThickness &&
                   minHeight <= newWall.height && newWall.height <= maxHeight))
-                ImGui::TextColored(warning,"Esp. 0,04–1 m · Alt. 0,15–3 m");
+                ImGui::TextColored(warning,"Esp. 0,04 a 1 m · Alt. 0,15 a 3 m");
             break;
         case Tool::Pillar:
             ImGui::TextWrapped("Clique na planta para marcar o eixo do pilar.");

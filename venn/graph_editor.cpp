@@ -860,7 +860,7 @@ void GraphEditor::nodePanel(Json& graph, const Json& catalog, Json& d) {
                     const auto& id = text(*lines[i],"id");
                     const auto& title = text(*lines[i],"title");
                     const std::string query = !id.empty() ? id : title;
-                    const std::string label = (!title.empty() ? title : query) + " — " + text(*lines[i],"text");
+                    const std::string label = (!title.empty() ? title : query) + " - " + text(*lines[i],"text");
                     pushKey(query + "#" + std::to_string(i));
                     if (choice(label,query == current)) chosen = query;
                     ImGui::PopID();

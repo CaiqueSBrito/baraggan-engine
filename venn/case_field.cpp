@@ -1,4 +1,5 @@
 #include "case.hpp"
+#include "case_actions.hpp"
 #include "audio.hpp"
 #include "exploration.hpp"
 #include "renderer.hpp"
@@ -319,7 +320,18 @@ void Case::drawGuide() {
         ImGui::Dummy({0.f, 58.f});
         if (changed && audio_) audio_->ui("ui_move", .35f);
         ImGui::SeparatorText("Controles");
-        ImGui::TextWrapped("%s", controls);
+        static const std::string controls = [] {
+            std::string text;
+            int line = caseActions[0].line;
+            for (const auto& action : caseActions) {
+                if (!action.label) continue;
+                if (!text.empty()) text += action.line == line ? " · " : "\n";
+                text += action.label;
+                line = action.line;
+            }
+            return text;
+        }();
+        ImGui::TextWrapped("%s", controls.c_str());
         ImGui::TextWrapped("%s", electronics_.controlsHelp());
         ImGui::Spacing();
         ImGui::TextDisabled("Setas esquerda/direita trocam a dificuldade · F2 pula a rota guiada");

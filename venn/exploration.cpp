@@ -75,22 +75,6 @@ float hit(const Body& b, const View& view) {
     return cast(b,view.eye,view.forward,reach).distance;
 }
 
-// O terreno plano em volta da casa vai um pouco além do último obstáculo.
-Terrain surroundings(const Room& room, std::span<const NpcState> npcs) {
-    Terrain t{vec2(std::numeric_limits<float>::max()),vec2(std::numeric_limits<float>::lowest())};
-    auto extend = [&](vec2 low, vec2 high) {
-        t.low = glm::min(t.low,low-1.f);
-        t.high = glm::max(t.high,high+1.f);
-    };
-    for (const auto& zone : room.zones) extend(zone.low,zone.high);
-    for (const auto& slab : room.slabs) extend(slab.low,slab.high);
-    for (const auto& b : room.bodies) {
-        const vec2 half = glm::abs(b.axis)*b.half.x + glm::abs(across(b.axis))*b.half.y;
-        extend(b.center-half,b.center+half);
-    }
-    for (const auto& npc : npcs) extend(xz(npc.feet),xz(npc.feet));
-    return t;
-}
 } // namespace
 
 RayHit rayBox(vec3 from, vec3 direction, vec3 low, vec3 high, float limit) {
@@ -138,7 +122,9 @@ void Exploration::restart() {
     machine = room.blueprints ? std::make_shared<Machine>(*room.blueprints,room.lightIds) : nullptr;
     navigation.reset();
     if (machine && !machine->npcs().empty()) {
-        const auto terrain = surroundings(room,machine->npcs());
+        std::vector<vec3> feet;
+        for (const auto& npc : machine->npcs()) feet.push_back(npc.feet);
+        const auto terrain = surroundings(room,feet);
         navigation = std::make_shared<Navigator>(terrain,terrain.low,terrain.high);
         navigation->rebuild(room);
     }

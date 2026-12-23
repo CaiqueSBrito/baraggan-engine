@@ -1,0 +1,457 @@
+#include "case_control.hpp"
+#include "case.hpp"
+#include "case_actions.hpp"
+#include "dialogue.hpp"
+#include "navigation.hpp"
+#include "replay.hpp"
+#include "renderer.hpp"
+#include <SDL3/SDL_keyboard.h>
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <format>
+#include <numbers>
+#include <set>
+
+namespace venn {
+namespace {
+using glm::vec2;
+using glm::vec3;
+using nlohmann::json;
+
+constexpr const char* residents[]{"mara","daren","lia","nilo","parasite"};
+constexpr const char* outcomes[]{"open","success","partial","failure"};
+constexpr const char* sections[]{"residents","inventory","contract","evidence","player","dialogue"};
+constexpr const char* evidence[]{"denial","appetite","fever","television","party","clock","laundry","bed",
+                                 "seal","trail","work","darenRecovered","body","meal"};
+constexpr Traveler walker{.25f,Exploration::standing,.5f,true};
+constexpr float arrival = .071f;     // raio de chegada a cada ponto da rota
+constexpr float advance = .01f;      // menos que isto não conta como avanço
+constexpr unsigned stalled = 60;     // quadros sem avanço até declarar bloqueio
+
+// Teclas que `Case::key` atende mesmo com um painel aberto.
+constexpr bool anytime(SDL_Scancode key) {
+    switch (key) {
+    case SDL_SCANCODE_N: case SDL_SCANCODE_TAB: case SDL_SCANCODE_I: case SDL_SCANCODE_F1: case SDL_SCANCODE_F6:
+    case SDL_SCANCODE_F7: case SDL_SCANCODE_F5: case SDL_SCANCODE_F9: case SDL_SCANCODE_F: return true;
+    default: return false;
+    }
+}
+
+json xyz(vec3 p) {
+    auto round = [](float x) { return std::round(double(x)*1000)/1000; };
+    return {round(p.x),round(p.y),round(p.z)};
+}
+
+vec3 vector(const json& value) { return {value.at(0).get<float>(),value.at(1).get<float>(),value.at(2).get<float>()}; }
+
+const json* find(const json& root, std::string_view path) {
+    const json* at = &root;
+    while (!path.empty()) {
+        const auto dot = path.find('.');
+        const std::string key(path.substr(0,dot));
+        path = dot == path.npos ? std::string_view{} : path.substr(dot+1);
+        if (at->is_array()) {
+            size_t index = 0;
+            const auto [end,error] = std::from_chars(key.data(),key.data()+key.size(),index);
+            if (error != std::errc{} || end != key.data()+key.size() || index >= at->size()) return nullptr;
+            at = &(*at)[index];
+        } else {
+            const auto it = at->is_object() ? at->find(key) : at->end();
+            if (!at->is_object() || it == at->end()) return nullptr;
+            at = &*it;
+        }
+    }
+    return at;
+}
+
+// Campos que mudaram, sem índice de lista: "/player/position/0" vira "player.position".
+json changes(const json& before, const json& after) {
+    const json a = before.flatten(), b = after.flatten();
+    std::set<std::string> paths;
+    auto add = [&](std::string_view pointer) {
+        std::string path;
+        for (size_t at = 1; at <= pointer.size();) {
+            const auto end = std::min(pointer.find('/',at),pointer.size());
+            const auto key = pointer.substr(at,end-at);
+            if (!key.empty() && std::ranges::all_of(key,[](char c) { return c >= '0' && c <= '9'; })) break;
+            if (!path.empty()) path += '.';
+            path += key;
+            at = end+1;
+        }
+        if (path != "clock" && path != "message") paths.insert(std::move(path));
+    };
+    for (const auto& [key,value] : b.items()) if (!a.contains(key) || a[key] != value) add(key);
+    for (const auto& [key,value] : a.items()) if (!b.contains(key)) add(key);
+    return paths;
+}
+}
+
+CaseControl::CaseControl(Case& game, Exploration& player, const Room& room, View& view,
+                         std::function<vec3(std::string_view)> locate)
+    : game(game), player(player), room(room), view(view), locate(std::move(locate)) {}
+
+CaseControl::~CaseControl() = default;
+
+bool CaseControl::command(const std::string& name, const json& args) {
+    if (name != "state" && name != "act" && name != "wait" && name != "why") return false;
+    reply = nullptr;
+    action = name;
+    if (name == "state") {
+        json full = state();
+        if (args.contains("section")) {
+            const auto section = args["section"].get<std::string>();
+            if (std::ranges::find(sections,section) == std::end(sections)) {
+                fail("state","section","seção desconhecida: "+section,
+                     "Use residents, inventory, contract, evidence, player ou dialogue");
+                return true;
+            }
+            if (!full.contains(section)) {
+                fail("state","section",section+" não existe nesta ocorrência","Consulte live state sem --section");
+                return true;
+            }
+            full = json{{section,std::move(full[section])}};
+        }
+        finish({{"ok",true},{"state",std::move(full)}});
+    } else if (name == "why") finish(why(args.at("target")));
+    else {
+        before = state();
+        if (name == "act") act(args); else expect(args);
+    }
+    return true;
+}
+
+json CaseControl::state() const {
+    const auto place = [&](vec3 eye) {
+        const auto* zone = room.zone(eye);
+        return zone ? zone->name : "Exterior";
+    };
+    const int minutes = int(std::fmod(game.startSeconds+game.state.elapsed*Case::clockScale,86400.f))/60;
+    json s{{"clock",std::format("{:02}:{:02}",minutes/60,minutes%60)},{"message",game.feedback_}};
+    s["player"] = {{"position",xyz(player.feet())},{"room",place(view.eye)},{"seated",game.inCab_},
+        {"target",player.target >= 0 && player.target < room.doors ? json("door/"+std::to_string(player.target)) : json()}};
+    s["doors"] = json::array();
+    for (int i = 0; i < room.doors; ++i) {
+        const auto& door = player.doors[i];
+        const float goal = door.open ? std::numbers::pi_v<float>*.5f : 0.f;
+        s["doors"].push_back({{"state",door.blocked ? "blocked" : std::abs(door.angle-goal) > .01f ? "moving" : door.open ? "open" : "closed"},
+                              {"locked",bool(game.locked_[i])}});
+    }
+    if (game.vennCast()) for (int i = 0; i < ActorCount; ++i) {
+        const auto& actor = game.state.actors[i];
+        json one{{"alive",actor.alive},{"visible",actor.visible},{"position",xyz(actor.feet)},
+                 {"room",place(actor.feet+vec3(0,1,0))}};
+        if (i < Parasite) one.update({{"speaking",game.state.speaking == i},{"interviews",game.interviews_[i]}});
+        s["residents"][residents[i]] = std::move(one);
+    }
+    s["inventory"] = game.inventory_.toJson();
+    s["inventory"].update({{"loaded",game.loaded_},{"reserve",game.reserve_},
+                           {"medical",game.clinic_.bandages()+game.clinic_.antiseptic()}});
+    const int payout = !game.finished() ? 0 : game.vennCast()
+        ? game.agreedPayment*game.consequences_.evaluateOutcome().paidPercent/100 : game.spec_.payout(game.state.damaged);
+    s["contract"] = {{"outcome",outcomes[int(game.outcome_)]},{"payment",game.agreedPayment},
+                     {"payout",payout},{"received",game.received_}};
+    s["evidence"] = json::array();
+    if (game.vennCast()) {
+        static_assert(std::size(evidence) == size_t(Case::Evidence::Count));
+        for (size_t i = 0; i < std::size(evidence); ++i)
+            if (game.evidence_ & (1u << i)) s["evidence"].push_back(evidence[i]);
+        json topics = json::array();
+        if (game.interview_) for (int i = 0;; ++i) {
+            const auto* t = game.interviewTopicAt(game.interviewResident_,game.interviewSection_,i);
+            if (!t) break;
+            topics.push_back({{"id",t->id},{"title",t->title}});
+        }
+        s["dialogue"] = {{"open",game.interview_},
+            {"resident",game.interview_ ? json(residents[game.interviewResident_]) : json()},
+            {"section",game.interview_ ? json(Case::interviewSectionName(game.interviewSection_)) : json()},
+            {"topics",std::move(topics)}};
+    } else for (size_t i = 0; i < game.spec_.traces.size(); ++i)
+        if (game.traceCollected_[i]) s["evidence"].push_back(game.spec_.traces[i].id);
+    return s;
+}
+
+json CaseControl::why(const std::string& target) const {
+    const auto refuse = [&](std::string cause, std::string_view fix) {
+        return json{{"ok",false},{"error",{{"entity",target},{"field","target"},{"cause",std::move(cause)},{"fix",fix}}}};
+    };
+    json conditions = json::array();
+    const auto add = [&](std::string_view id, bool met, json expected, json actual, std::string_view fix) {
+        conditions.push_back({{"id",id},{"met",met},{"expected",std::move(expected)},{"actual",std::move(actual)},{"fix",fix}});
+    };
+    const auto gates = [&](const Case::Gates& list) {
+        for (size_t i = 0; i < list.count; ++i) add(list.items[i].id,list.items[i].met,true,list.items[i].met,list.items[i].fix);
+    };
+    const auto slash = target.find('/');
+    const auto kind = target.substr(0,slash), id = slash == target.npos ? std::string() : target.substr(slash+1);
+    if (kind == "line") {
+        const auto* t = game.vennCast() ? Case::topic(id) : nullptr;
+        if (!t) return refuse("fala inexistente nesta ocorrência: "+id,"Consulte os IDs em live state --section dialogue");
+        gates(game.interviewGates(t->line->actor));
+        const auto gate = game.topicGate(*t);
+        const auto terms = Case::interviewTerms(t->title);
+        if (std::string_view(gate.id) == "terms") {
+            json actual = json::array();
+            for (int i = 0; i < int(Case::Evidence::Count); ++i)
+                if (game.evidence_ & (1u << i) && std::ranges::any_of(terms,[&](const char* term) {
+                        return std::string_view(Case::evidenceTitles[i]).find(term) != std::string_view::npos ||
+                               std::string_view(Case::evidenceNotes[i]).find(term) != std::string_view::npos; }))
+                    actual.push_back(Case::evidenceTitles[i]);
+            add(gate.id,gate.met,json(std::vector<std::string>(terms.begin(),terms.end())),std::move(actual),gate.fix);
+        } else if (*gate.fix) add(gate.id,gate.met,true,gate.met,gate.fix);
+    } else if (kind == "action") {
+        const auto* found = findAction(id);
+        if (!found) return refuse("ação inexistente: "+id,"Consulte os IDs em venn/case_actions.hpp");
+        if (!anytime(found->key)) {
+            const bool free = !game.paused() && !game.pointerOpen();
+            add("free",free,true,free,"Feche o painel ou o inventário aberto.");
+        }
+        gates(game.actionGates(found->key,view));
+    } else if (kind == "outcome" && id == "success") {
+        if (game.vennCast()) {
+            const auto now = game.consequences_.evaluateOutcome();
+            const bool host = game.state.actors[Daren].alive;
+            add("host",host,true,host,"Mantenha o hospedeiro vivo.");
+            add("escaped",!now.escaped,false,now.escaped,"Impeça a fuga da criatura.");
+            add("killed",now.killed,true,now.killed,"Mate a criatura fora do hospedeiro.");
+            add("living",now.living == Parasite,int(Parasite),now.living,"Mantenha os quatro moradores vivos.");
+        } else {
+            const auto found = game.tracesCollected(), total = game.spec_.traces.size();
+            add("traces",found == total,total,found,"Colete os vestígios que faltam. [O]");
+        }
+    } else return refuse("alvo desconhecido","Use line/ID, action/AÇÃO ou outcome/success");
+    const bool available = std::ranges::all_of(conditions,[](const json& c) { return c["met"].get<bool>(); });
+    return {{"ok",true},{"target",target},{"available",available},{"conditions",std::move(conditions)}};
+}
+
+void CaseControl::begin(Job next, float seconds) {
+    job = next;
+    ticks = moved = 0;
+    limit = unsigned(std::ceil(std::max(seconds,0.f)/float(Replay::step)));
+}
+
+void CaseControl::finish(json value) {
+    job = Job::None;
+    reply = std::move(value);
+}
+
+void CaseControl::fail(std::string_view entity, std::string_view field, std::string cause, std::string_view fix) {
+    finish({{"ok",false},{"error",{{"entity",entity},{"field",field},{"cause",std::move(cause)},{"fix",fix}}}});
+}
+
+void CaseControl::act(const json& args) {
+    action = args.at("verb").get<std::string>();
+    if (action == "walk") return walk(args);
+    if (action == "look") return look(args);
+    if (action == "say") return say(args);
+    if (action != "press" && action != "hold")
+        return fail("act","verb","ação desconhecida: "+action,"Use walk, look, press, hold ou say");
+    const auto id = args.at("action").get<std::string>();
+    pressed = findAction(id);
+    if (!pressed) return fail(action,"action","ação inexistente: "+id,"Consulte os IDs em venn/case_actions.hpp");
+    if (action == "press") {
+        if (pressed->hold) return fail(id,"action","a ação precisa ficar segurada","Use act hold "+id+" --seconds S");
+        return begin(Job::Press,0);
+    }
+    if (!pressed->hold) return fail(id,"action","a ação é de um toque","Use act press "+id);
+    const float seconds = args.at("seconds");
+    if (!(seconds > 0)) return fail(id,"seconds","o tempo precisa ser maior que zero","Informe --seconds em segundos");
+    begin(Job::Hold,seconds);
+}
+
+void CaseControl::walk(const json& args) {
+    if (game.seated()) return fail("walk","to","o jogador está na cabine","Desembarque primeiro com press cab");
+    if (game.pointerOpen() || game.paused()) return fail("walk","to","há um painel aberto","Feche o painel antes de andar");
+    const auto& to = args.at("to");
+    const vec3 feet = player.feet();
+    vec3 goal = to.size() == 3 ? vector(to) : vec3(to.at(0).get<float>(),feet.y,to.at(1).get<float>());
+    const vec3 points[]{feet,goal};
+    const auto terrain = surroundings(room,points);
+    // Com dois números, o destino assenta no piso alcançável a partir de onde o jogador está.
+    if (to.size() == 2) goal.y = support(room,xz(goal),feet.y+.5f,terrain);
+    navigator = std::make_unique<Navigator>(terrain,terrain.low,terrain.high);
+    navigator->rebuild(room);
+    navigator->updateGeometry(view);
+    route = std::make_unique<Route>();
+    navigator->plan(*route,feet,goal,walker);
+    if (route->points.empty() || norm2(xz(route->points.back().p)-xz(goal)) > .3f*.3f)
+        return fail("walk","to",std::format("sem caminho até [{:.2f}, {:.2f}]",goal.x,goal.z),
+                    "Abra as portas do caminho ou escolha um ponto livre");
+    last = feet;
+    begin(Job::Walk,args.value("timeout",20.f));
+}
+
+void CaseControl::step(ReplayInput& controls) {
+    const vec3 feet = player.feet();
+    while (route->next < route->points.size() &&
+           norm2(xz(route->points[route->next].p)-xz(feet)) <= arrival*arrival) ++route->next;
+    if (route->next >= route->points.size()) return;
+    const vec2 delta = xz(route->points[route->next].p)-xz(feet);
+    view.forward = glm::normalize(vec3(delta.x,0,delta.y));
+    controls.movement = {.direction = {0,1}};
+}
+
+vec3 CaseControl::target(const std::string& id) const {
+    if (game.vennCast()) for (int i = 0; i < ActorCount; ++i)
+        if (id == residents[i]) return game.state.actors[i].feet+vec3(0,i == Parasite ? .12f : 1.1f,0);
+    for (const auto& trace : game.spec_.traces) if (id == trace.id) return trace.position;
+    if (id.starts_with("door/")) {
+        int door = -1;
+        const auto [end,error] = std::from_chars(id.data()+5,id.data()+id.size(),door);
+        if (error != std::errc{} || end != id.data()+id.size() || door < 0 || door >= room.doors)
+            throw std::runtime_error("Porta inexistente: "+id);
+        const auto& body = player.body(door);
+        return point(body.center,(body.bottom+body.top)*.5f);
+    }
+    return locate(id);
+}
+
+void CaseControl::look(const json& args) {
+    vec3 at;
+    try {
+        at = args.at("at").is_string() ? target(args["at"]) : vector(args["at"]);
+    } catch (const std::runtime_error& error) {
+        return fail("look","at",error.what(),"Use um morador, um vestígio, door/N, um objeto do editor ou X Y Z");
+    }
+    vec3 delta = at-view.eye;
+    if (norm2(delta) < 1e-6f) return fail("look","at","o ponto coincide com o olho","Escolha um ponto à frente");
+    if (norm2(xz(delta)) < 1e-6f) delta.z = .002f;
+    view.forward = glm::normalize(delta);
+    begin(Job::Look,0);
+}
+
+void CaseControl::say(const json& args) {
+    const auto id = args.at("line").get<std::string>();
+    topic = game.vennCast() ? Case::topic(id) : nullptr;
+    if (!topic) return fail("say","line","fala inexistente nesta ocorrência: "+id,"Consulte live state --section dialogue");
+    const char* resident = residents[topic->line->actor];
+    if (!game.interview_ || game.interviewResident_ != topic->line->actor)
+        return fail(id,"line",std::string("a conversa com ")+resident+" não está aberta",
+                    std::string("Aproxime-se, use look --at ")+resident+" e press talk");
+    if (const auto gate = game.topicGate(*topic); !gate.met) return fail(id,"line","assunto indisponível",gate.fix);
+    spoken = false;
+    begin(Job::Say,args.value("timeout",10.f));
+}
+
+// Uma tecla por quadro, como quem navega pela entrevista: seção pelas setas, assunto pelo número.
+void CaseControl::speak() {
+    if (!game.interview_) return;
+    if (std::string_view(topic->section) != Case::interviewSectionName(game.interviewSection_))
+        return game.key(SDL_SCANCODE_RIGHT);
+    int index = 0;
+    while (const auto* t = game.interviewTopicAt(game.interviewResident_,game.interviewSection_,index)) {
+        if (t == topic) break;
+        ++index;
+    }
+    if (index > 8 && game.interviewFocus_ != index) return game.key(SDL_SCANCODE_DOWN);
+    game.key(index > 8 ? SDL_SCANCODE_RETURN : SDL_Scancode(SDL_SCANCODE_1+index));
+    spoken = true;
+}
+
+void CaseControl::expect(const json& args) {
+    condition = args;
+    const auto path = args.at("path").get<std::string>();
+    const auto* value = find(before,path);
+    if (!value) return fail("wait","path","caminho inexistente: "+path,"Consulte os caminhos com live state");
+    if (args.contains("atLeast") && !args["atLeast"].is_number())
+        return fail("wait","at-least","o mínimo não é um número","Informe um número em --at-least");
+    if (args.contains("atLeast") && !value->is_number())
+        return fail("wait","at-least",path+" não é um número","Use --equals ou --contains");
+    if (args.contains("contains") && !value->is_array() && !value->is_string())
+        return fail("wait","contains",path+" não é uma lista nem um texto","Use --equals ou --at-least");
+    begin(Job::Wait,args.value("timeout",10.f));
+    met();
+}
+
+bool CaseControl::met() {
+    const json now = state();
+    const auto* value = find(now,condition["path"].get<std::string>());
+    const char* kind = condition.contains("atLeast") ? "atLeast" : condition.contains("contains") ? "contains" : "equals";
+    const json& wanted = condition.at(kind);
+    const auto holds = [&] {
+        if (!value) return false;
+        if (*kind == 'e') return *value == wanted;
+        if (*kind == 'a') return value->is_number() && value->get<double>() >= wanted.get<double>();
+        if (value->is_string())
+            return wanted.is_string() && value->get_ref<const std::string&>().find(wanted.get<std::string>()) != std::string::npos;
+        return value->is_array() && std::ranges::find(*value,wanted) != value->end();
+    };
+    const double elapsed = std::round(ticks*Replay::step*1000)/1000;
+    const json actual = value ? *value : json();
+    if (holds()) {
+        finish({{"ok",true},{"elapsed",elapsed},{"actual",actual}});
+        return true;
+    }
+    if (ticks >= limit)
+        finish({{"ok",false},{"timeout",true},{"elapsed",elapsed},{"path",condition["path"]},
+                {"expected",{{kind,wanted}}},{"actual",actual}});
+    else if (game.paused())
+        fail("wait","path","o inventário aberto pausa a simulação","Feche o inventário com press inventory");
+    return false;
+}
+
+void CaseControl::input(ReplayInput& controls, bool& flashlight) {
+    const bool first = ticks++ == 0;
+    controls.movement = {};
+    switch (job) {
+    case Job::Press: {
+        if (!first) break;
+        if (pressed->key == SDL_SCANCODE_F) { flashlight = true; break; }
+        // Mesma ordem do teclado: a casa só recebe o E quando nenhum painel o consumiu.
+        if (pressed->shift) SDL_SetModState(SDL_KMOD_LSHIFT);
+        game.key(pressed->key);
+        controls.interact = pressed->key == SDL_SCANCODE_E && !game.pointerOpen();
+        break;
+    }
+    case Job::Hold:
+        if (first) game.key(pressed->key);
+        controls.movement.grab = pressed->key == SDL_SCANCODE_G;
+        break;
+    case Job::Walk: step(controls); break;
+    case Job::Say: if (!spoken) speak(); break;
+    case Job::None: case Job::Look: case Job::Wait: break;
+    }
+}
+
+bool CaseControl::settle(json& result) {
+    if (job != Job::None && ticks) {
+        const auto done = [&] {
+            json after = state();
+            const std::string message = game.feedback_;
+            finish({{"ok",true},{"action",action},{"ticks",ticks},{"message",message},{"changed",changes(before,after)}});
+        };
+        switch (job) {
+        case Job::Press:
+            game.release(pressed->key);
+            if (pressed->shift) SDL_SetModState(SDL_KMOD_NONE);
+            done();
+            break;
+        case Job::Hold:
+            if (ticks < limit) break;
+            game.release(pressed->key);
+            done();
+            break;
+        case Job::Look: done(); break;
+        case Job::Say:
+            if (spoken && game.interviewAnswer_ == topic->line->text) done();
+            else if (!game.interview_) fail(topic->id,"line","a conversa foi encerrada","Abra a conversa outra vez");
+            else if (ticks >= limit) fail(topic->id,"timeout","a fala não começou a tempo","Aumente --timeout");
+            break;
+        case Job::Walk: {
+            const vec3 feet = player.feet();
+            const auto at = std::format("[{:.2f}, {:.2f}]",feet.x,feet.z);
+            if (norm2(feet-last) > advance*advance) { last = feet; moved = ticks; }
+            if (norm2(xz(route->points.back().p)-xz(feet)) <= arrival*arrival) done();
+            else if (ticks-moved >= stalled) fail("walk","to","bloqueado em "+at,"Abra a porta ou contorne o obstáculo");
+            else if (ticks >= limit) fail("walk","timeout","o tempo acabou em "+at,"Aumente --timeout");
+            break;
+        }
+        case Job::Wait: met(); break;
+        case Job::None: break;
+        }
+    }
+    if (job != Job::None) return false;
+    result = std::move(reply);
+    return true;
+}
+} // namespace venn

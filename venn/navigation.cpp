@@ -84,6 +84,21 @@ float support(const Room& room, vec2 p, float maximum, const Terrain& terrain) {
     if (y < 0 && maximum >= 0 && inside(p,terrain.low,terrain.high) && !room.zone(point(p,0))) y = 0;
     return y;
 }
+Terrain surroundings(const Room& room, std::span<const vec3> points) {
+    Terrain t{vec2(std::numeric_limits<float>::max()),vec2(std::numeric_limits<float>::lowest())};
+    const auto extend = [&](vec2 low, vec2 high) {
+        t.low = glm::min(t.low,low-1.f);
+        t.high = glm::max(t.high,high+1.f);
+    };
+    for (const auto& zone : room.zones) extend(zone.low,zone.high);
+    for (const auto& slab : room.slabs) extend(slab.low,slab.high);
+    for (const auto& body : room.bodies) {
+        const vec2 half = glm::abs(body.axis)*body.half.x+glm::abs(across(body.axis))*body.half.y;
+        extend(body.center-half,body.center+half);
+    }
+    for (const auto& p : points) extend(xz(p),xz(p));
+    return t;
+}
 void turn(float& yaw, float target, float dt) {
     const float delta = std::remainder(target-yaw,2*pi);
     yaw += std::clamp(delta,-5.f*dt,5.f*dt);
