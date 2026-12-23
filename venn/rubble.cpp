@@ -86,6 +86,9 @@ JPH::ShapeRefC shardShape(vec3 half) {
     return boxShape(half - glm::min(vec3(.002f), half * .1f));
 }
 
+// Reboco, rodapé e moldura são mais finos que o miolo de paredes e lajes.
+bool core(vec3 half) { return std::min({half.x,half.y,half.z}) >= .025f; }
+
 struct Rect { vec2 low, high; };
 struct FixedBox { vec3 center, half; float yaw; };
 
@@ -421,8 +424,12 @@ void Rubble::collapse(const Json& fracture, const Snapshot* saved) {
         if (fragment.boxes.size() == 1) {
             shape = shardShape(fragment.boxes.front().half);
         } else {
+            // Os acabamentos avançam sobre o miolo que ficou na parede e prendem a peça no
+            // vão. Eles seguem na malha; só colidem quando o fragmento não tem miolo.
+            const bool solid = std::ranges::any_of(fragment.boxes,[](const Box& box) { return core(box.half); });
             JPH::StaticCompoundShapeSettings compound;
             for (const auto& box : fragment.boxes) {
+                if (solid && !core(box.half)) continue;
                 const auto child = shardShape(box.half);
                 compound.AddShape(toJolt(box.center),JPH::Quat::sIdentity(),child.GetPtr());
             }
