@@ -4,6 +4,7 @@
 #include "overlay.hpp"
 #include "renderer.hpp"
 #include <imgui.h>
+#include <imgui_internal.h> // Encerrar o campo em edição e fechar só o último menu.
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -822,16 +823,20 @@ bool Editor::spawnPoint(const View& view, vec3& out) const {
     return false;
 }
 
+void Editor::fly(View& view) {
+    const auto& io = ImGui::GetIO();
+    if (io.WantCaptureKeyboard || io.KeyCtrl || dragging || occurrences.interacting()) return;
+    auto axis = [](ImGuiKey a, ImGuiKey b) { return float(ImGui::IsKeyDown(a)-ImGui::IsKeyDown(b)); };
+    const vec3 right = normalize(cross(view.forward,vec3(0,1,0)));
+    auto delta = right*axis(ImGuiKey_D,ImGuiKey_A) + view.forward*axis(ImGuiKey_W,ImGuiKey_S);
+    delta.y += axis(ImGuiKey_E,ImGuiKey_Q);
+    view.eye += delta*((io.KeyShift ? 6.f : 2.f)*std::min(io.DeltaTime,.1f)/std::max(1.f,length(delta)));
+    if (panel != Occurrences && selected >= 0 && ImGui::IsKeyPressed(ImGuiKey_F,false)) focus(view);
+}
+
 void Editor::viewport(View& view) {
     auto& io = ImGui::GetIO();
-    if (!io.WantCaptureKeyboard && !io.KeyCtrl && !dragging && !occurrences.interacting()) {
-        auto axis = [](ImGuiKey a, ImGuiKey b) { return float(ImGui::IsKeyDown(a)-ImGui::IsKeyDown(b)); };
-        const vec3 right = normalize(cross(view.forward,vec3(0,1,0)));
-        auto delta = right*axis(ImGuiKey_D,ImGuiKey_A) + view.forward*axis(ImGuiKey_W,ImGuiKey_S);
-        delta.y += axis(ImGuiKey_E,ImGuiKey_Q);
-        view.eye += delta*((io.KeyShift ? 6.f : 2.f)*std::min(io.DeltaTime,.1f)/std::max(1.f,length(delta)));
-        if (panel != Occurrences && selected >= 0 && ImGui::IsKeyPressed(ImGuiKey_F,false)) focus(view);
-    }
+    fly(view);
     const Overlay overlay(view.eye,view.forward,mesh.fov);
     if (panel == Occurrences) {
         occurrences.viewport(overlay,view.eye);
@@ -1339,7 +1344,23 @@ void Editor::draw(View& view) {
     auto pressed = [&](ImGuiKey key) {
         return !io.WantCaptureKeyboard && !dragging && ImGui::IsKeyPressed(key,false);
     };
-    const bool escape = pressed(ImGuiKey_Escape);
+    // Cada Esc desfaz um só passo; um campo em edição consome o seu.
+    bool escape = !ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Escape,false);
+    if (escape && ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopup)) {
+        ImGui::ClosePopupToLevel(ImGui::GetCurrentContext()->OpenPopupStack.Size-1,true);
+        escape = false;
+    } else if (escape && dragging) {
+        transform(objects[selected],start);
+        dragging = escape = false;
+    }
+    if (mode == Editing && io.KeyCtrl && !dragging && !occurrences.interacting() && !ImGui::GetTopMostPopupModal()) {
+        const bool leaving = ImGui::IsKeyPressed(ImGuiKey_Q,false);
+        if (leaving || ImGui::IsKeyPressed(ImGuiKey_S,false)) {
+            command = leaving ? Command::Quit : Command::Save;
+            settling = 2;
+            ImGui::ClearActiveID();
+        }
+    }
     if (pending && ImGui::GetTime() >= nextCheck && !dragging && !ImGui::IsAnyItemActive()) {
         nextCheck = ImGui::GetTime()+.25;
         if (request("ready",house)) {
@@ -1368,41 +1389,66 @@ void Editor::draw(View& view) {
     ImGui::SetNextWindowSize({size.x,52});
     ImGui::Begin("##toolbar",nullptr,fixed);
     ImGui::AlignTextToFramePadding();
-    // O título cede lugar aos botões quando a janela é estreita.
-    const float titled = district.empty() ? 1235.f : 1315.f;
-    if (size.x >= titled || mode != Editing)
-        ImGui::TextColored(amber,"UmbraCore  /  %s",mode == Editing ? "EDITOR 3D" : mode == Paused ? "PAUSA" : "EM JOGO");
     if (mode == Editing) {
-        if (size.x >= titled) ImGui::SameLine(232);
         ImGui::BeginDisabled(dragging || occurrences.interacting());
         const bool own = panel == Occurrences; // O rascunho da ocorrência tem histórico próprio.
         const bool undo = own ? occurrences.canUndo() : cursor || (!modified && undos);
         const bool redo = own ? occurrences.canRedo() : cursor < edits.size() || (!modified && redos);
         auto step = [&](bool forward) { own ? occurrences.history(forward) : history(forward); };
-        ImGui::BeginDisabled(!undo);
-        if (ImGui::Button("Desfazer") || (undo && io.KeyCtrl && pressed(ImGuiKey_Z))) step(false);
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        ImGui::BeginDisabled(!redo);
-        if (ImGui::Button("Refazer") || (redo && io.KeyCtrl && pressed(ImGuiKey_Y))) step(true);
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        if (ImGui::Button("Reabrir")) reload = true;
-        ImGui::SameLine();
-        if (ImGui::Button(panel == Library || panel == Blueprints ? "Cena 3D" : "Biblioteca"))
-            panel = panel == Library || panel == Blueprints ? SceneList : Library;
-        ImGui::SameLine();
-        if (ImGui::Button(panel == Plan ? "Cena 3D" : "Planta")) panel = panel == Plan ? SceneList : Plan;
-        ImGui::SameLine();
-        if (ImGui::Button(panel == Surface ? "Cena 3D" : "Materiais")) panel = panel == Surface ? SceneList : Surface;
-        if (!district.empty()) {
-            ImGui::SameLine();
-            if (ImGui::Button(panel == Lots ? "Cena 3D" : "Bairro")) panel = panel == Lots ? SceneList : Lots;
+        const bool resources = panel == Library || panel == Blueprints;
+        enum Tool { Undo, Redo, Reopen, Resources, Drawing, Materials, District, Occurrence, Create, None };
+        const struct { const char* label; bool enabled, shown = true; } tools[] = {
+            {"Desfazer",undo},{"Refazer",redo},{"Reabrir",true},{resources ? "Cena 3D" : "Biblioteca",true},
+            {panel == Plan ? "Cena 3D" : "Planta",true},{panel == Surface ? "Cena 3D" : "Materiais",true},
+            {panel == Lots ? "Cena 3D" : "Bairro",true,!district.empty()},{own ? "Cena 3D" : "Ocorrência",true},
+            {"Criar objeto",true},
+        };
+        constexpr const char *title = "UmbraCore  /  EDITOR 3D", *more = "Mais", *validateLabel = "Validar",
+                             *saveLabel = "Salvar  Ctrl+S", *playLabel = "Jogar  F5";
+        const auto& style = ImGui::GetStyle();
+        const float gap = style.ItemSpacing.x, inset = style.WindowPadding.x;
+        auto width = [&](const char* label) { return ImGui::CalcTextSize(label).x+2*style.FramePadding.x; };
+        const float right = size.x-inset-width(validateLabel)-width(saveLabel)-width(playLabel)-2*gap;
+        float total = 0;
+        for (const auto& tool : tools) if (tool.shown) total += width(tool.label)+gap;
+        // O título cede lugar aos botões, e os que ainda não couberem vão para "Mais".
+        const float heading = ImGui::CalcTextSize(title).x+3*gap;
+        if (inset+heading+total <= right) {
+            ImGui::TextColored(amber,"%s",title);
+            ImGui::SameLine(0,3*gap);
         }
-        ImGui::SameLine();
-        if (ImGui::Button(own ? "Cena 3D" : "Ocorrência")) panel = own ? SceneList : Occurrences;
-        ImGui::SameLine();
-        if (ImGui::Button("Criar objeto")) {
+        const bool all = ImGui::GetCursorPosX()+total <= right;
+        int used = None;
+        size_t next = 0;
+        for (; next < std::size(tools); ++next) {
+            const auto& tool = tools[next];
+            if (!tool.shown) continue;
+            if (!all && ImGui::GetCursorPosX()+width(tool.label)+gap+width(more)+gap > right) break;
+            ImGui::BeginDisabled(!tool.enabled);
+            if (ImGui::Button(tool.label)) used = int(next);
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+        }
+        if (next < std::size(tools)) {
+            if (ImGui::Button(more)) ImGui::OpenPopup("##mais");
+            if (ImGui::BeginPopup("##mais")) {
+                for (; next < std::size(tools); ++next)
+                    if (tools[next].shown && ImGui::MenuItem(tools[next].label,nullptr,false,tools[next].enabled))
+                        used = int(next);
+                ImGui::EndPopup();
+            }
+            ImGui::SameLine();
+        }
+        auto toggle = [&](Panel target, bool open) { panel = open ? SceneList : target; };
+        if (used == Undo || (undo && io.KeyCtrl && pressed(ImGuiKey_Z))) step(false);
+        if (used == Redo || (redo && io.KeyCtrl && pressed(ImGuiKey_Y))) step(true);
+        if (used == Reopen) reload = true;
+        if (used == Resources) toggle(Library,resources);
+        if (used == Drawing) toggle(Plan,panel == Plan);
+        if (used == Materials) toggle(Surface,panel == Surface);
+        if (used == District) toggle(Lots,panel == Lots);
+        if (used == Occurrence) toggle(Occurrences,own);
+        if (used == Create) {
             vec3 p;
             if (spawnPoint(view,p)) {
                 vec3 dir(view.forward.x,0.f,view.forward.z);
@@ -1413,19 +1459,19 @@ void Editor::draw(View& view) {
                 panel = SceneList;
             } else message = "Nenhum piso visível dentro de um cômodo à frente da câmera; gire ou aproxime a câmera.";
         }
-        ImGui::SameLine(size.x-345);
+        ImGui::SameLine(right);
         ImGui::BeginDisabled(!modified);
-        if (ImGui::Button("Validar")) request("preview",house);
+        if (ImGui::Button(validateLabel)) request("preview",house);
         ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::BeginDisabled(!unsaved);
-        if (ImGui::Button("Salvar  Ctrl+S") || (unsaved && io.KeyCtrl && pressed(ImGuiKey_S))) save();
+        if (ImGui::Button(saveLabel)) save();
         ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::PushStyleColor(ImGuiCol_Button,amber);
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered,{1,.83f,.57f,1});
         ImGui::PushStyleColor(ImGuiCol_Text,{.06f,.09f,.1f,1});
-        if ((ImGui::Button("Jogar  F5",{-1,0}) || pressed(ImGuiKey_F5)) &&
+        if ((ImGui::Button(playLabel) || pressed(ImGuiKey_F5)) &&
             request("preview",house)) mode = Playing;
         ImGui::PopStyleColor(3);
         ImGui::EndDisabled();
@@ -1433,9 +1479,10 @@ void Editor::draw(View& view) {
             !(panel == Plan && plan.cancelInteraction()) && !(panel == Lots && lots.cancelInteraction()) &&
             !occurrences.cancelInteraction()) {
             if (panel != SceneList) panel = SceneList;
-            else closing = true;
+            else select(-1);
         }
     } else {
+        ImGui::TextColored(amber,"UmbraCore  /  %s",mode == Paused ? "PAUSA" : "EM JOGO");
         ImGui::SameLine(234);
         ImGui::Text("Casa %s   /   Teste sem gravação",houses[house].c_str());
         ImGui::SameLine(size.x-330);
@@ -1590,8 +1637,14 @@ void Editor::draw(View& view) {
             viewport(view);
             if (selected >= 0 && panel != Occurrences) inspector(view);
             if (panel == Occurrences && !error && occurrences.dirty()) message.clear();
-        }
+        } else if (panel == Surface) fly(view);
         if (ImGui::IsMouseReleased(0) || ImGui::IsKeyPressed(ImGuiKey_Enter,false)) recordStudio();
+        if (command != Command::None && --settling == 0) {
+            recordStudio();
+            if (command == Command::Quit) closing = true;
+            else if (dirty() || occurrences.dirty()) save();
+            command = Command::None;
+        }
 
         ImGui::SetNextWindowPos({0,size.y-66});
         ImGui::SetNextWindowSize({size.x,66});
@@ -1610,12 +1663,14 @@ void Editor::draw(View& view) {
             else if (panel == Surface) ImGui::TextUnformatted("O acabamento não altera a resistência estrutural.");
             else if (panel == Lots) ImGui::TextUnformatted("Lotes em metros, vistos de cima.");
             else if (panel == Occurrences) ImGui::TextUnformatted("Arraste os marcadores na cena ou coloque-os na mira.");
+            else if (panel == Blueprints) ImGui::TextUnformatted("Ligue a saída de um nó à entrada de outro.");
             else if (selected < 0) ImGui::TextUnformatted("Selecione um modelo na lista ou na cena.");
             else ImGui::TextUnformatted("Arraste o modelo na cena ou ajuste as medidas no inspetor.");
             if (pending && !message.empty()) ImGui::TextDisabled("Preparando geometria e luz indireta...");
             else if (panel == Blueprints) ImGui::TextDisabled("%sCtrl+Z/Y histórico    Esc cancelar ligação ou voltar à cena",shaderHint);
             else if (panel == Plan || panel == Lots) ImGui::TextDisabled("%sRoda: zoom    Botão central: deslocar    Ctrl+Z/Y: histórico    Esc: cancelar ou voltar",shaderHint);
-            else ImGui::TextDisabled("%sWASD voar    Q/E altura    Mouse direito olhar    F focar    Esc voltar ou sair",shaderHint);
+            else ImGui::TextDisabled("%sWASD e Q/E voar    Mouse direito olhar    F focar    %sCtrl+Q sair",shaderHint,
+                                     panel != SceneList ? "Esc voltar    " : selected >= 0 ? "Esc soltar    " : "");
         }
         ImGui::End();
     }

@@ -61,6 +61,8 @@ private:
     Json district; // Vazio fora de um bairro.
     bool pending = false;
     double nextCheck = 0;
+    enum class Command { None, Save, Quit } command = Command::None; // Espera o campo aberto entregar o texto.
+    int settling = 0;
     Json sheet, layers, clips;
     struct Object {
         std::string path, room, resource, id;
@@ -147,6 +149,7 @@ private:
     Bounds extent(const Object& object) const;
     void history(bool redo);
     void select(int index, bool extend = false);
+    void fly(View& view);
     void viewport(View& view);
     void focus(View& view) const;
     bool spawnPoint(const View& view, glm::vec3& out) const;

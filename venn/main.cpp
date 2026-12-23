@@ -997,6 +997,10 @@ int main(int argc, char** argv) {
         colors[ImGuiCol_FrameBgActive] = {.4f,.27f,.19f,1};
         colors[ImGuiCol_CheckMark] = colors[ImGuiCol_SliderGrab] = {.95f,.74f,.47f,1};
         colors[ImGuiCol_SliderGrabActive] = colors[ImGuiCol_Text];
+        colors[ImGuiCol_Tab] = colors[ImGuiCol_TabDimmed] = {.13f,.18f,.2f,1};
+        colors[ImGuiCol_TabHovered] = colors[ImGuiCol_FrameBgHovered];
+        colors[ImGuiCol_TabSelected] = colors[ImGuiCol_TabDimmedSelected] = colors[ImGuiCol_FrameBgActive];
+        colors[ImGuiCol_TabSelectedOverline] = colors[ImGuiCol_CheckMark];
         if (!ImGui_ImplSDL3_InitForVulkan(window)) throw std::runtime_error(SDL_GetError());
         venn::run(window, opts);
     } catch (const std::exception& error) {
