@@ -4,6 +4,7 @@ from pathlib import Path
 import struct
 import sys
 
+import acoustics
 import bake
 import blueprint
 import editing
@@ -36,6 +37,8 @@ def prepare(doc, d, root, entities, index, previous=None, *, ready=True):
             file = bake.ASSET_DIR / item['resource']
             center, half = editing._shape(item['resource'], file.stat().st_mtime_ns)
             item.update(center=center.tolist(), half=half.tolist())
+    for name in d['instances'].keys() & local.keys():
+        local[name]['sound'] = acoustics.instance(d, name)
     removed = d.get('removed', {})
     ranges = [[obj['batch'], obj['count'], obj['body'], obj['bodies']] for obj in index['objects']
               if root+'/'+obj['path'] in removed] if removed else []
@@ -62,7 +65,7 @@ def prepare(doc, d, root, entities, index, previous=None, *, ready=True):
                 'scale': scale,
             })
     return dict(entities=local, names=names, removed=ranges, layers=index['layers'], lamps=index['lamps'],
-                root=root, devices=exported_devices), payload, (key, names)
+                root=root, devices=exported_devices, sound=acoustics.resolve(d, index, root)), payload, (key, names)
 
 
 def build(source, output, root='A', neighborhood=False):

@@ -1,5 +1,5 @@
 #include "finishes.hpp"
-#include "exploration.hpp"
+#include "acoustics.hpp"
 #include <imgui.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -260,6 +260,12 @@ void drawMaterials(DraftEdit& edit, const Json& layers) {
     inheritedScalar(material,"roughness","Sobrescrever rugosidade",.5);
     inheritedScalar(material,"metallic","Sobrescrever metalicidade",0);
     scalar(material,"scale","Escala UV",1,.01f,minScale,maxScale);
+    fieldLabel(material,"sound","Som");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("De que a superfície é feita para o som: o quanto ela abafa e como soam os passos.");
+    if (const auto value = Finishes::soundMaterial(field(material.data(),"sound"))) {
+        if (value->empty()) material.reset("sound");
+        else material.set("sound",*value);
+    }
 }
 
 void drawDecals(DraftEdit& edit) {
@@ -333,6 +339,27 @@ bool Finishes::draw(Json& draft, const Json& layers, const std::string& root) {
     ImGui::PopID();
     ImGui::PopID();
     return edit.changed;
+}
+
+std::optional<std::string> Finishes::soundMaterial(const Json& current) {
+    constexpr auto automatic = "Automático";
+    // O valor gravado é o nome em minúsculas, como em MATERIALS de scene/acoustics.py.
+    const auto key = [](const SoundMaterial& material) {
+        std::string value = material.name;
+        value[0] = char(value[0]+('a'-'A'));
+        return value;
+    };
+    const char* shown = automatic;
+    for (const auto& material : soundMaterials) if (current == key(material)) shown = material.name;
+    std::optional<std::string> chosen;
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::BeginCombo("##material do som",shown)) {
+        if (ImGui::Selectable(automatic,shown == automatic) && shown != automatic) chosen.emplace();
+        for (const auto& material : soundMaterials)
+            if (ImGui::Selectable(material.name,shown == material.name) && shown != material.name) chosen = key(material);
+        ImGui::EndCombo();
+    }
+    return chosen;
 }
 
 bool Finishes::light(Json& settings, const Json& base, bool shaped) {

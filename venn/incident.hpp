@@ -9,11 +9,12 @@
 #include <optional>
 
 namespace venn {
+class Acoustics;
 class Renderer;
 
 class Incident {
 public:
-    Incident(int channel, Renderer& renderer, Audio& audio, const OccurrenceSpec& spec);
+    Incident(int channel, Renderer& renderer, Acoustics& acoustics, Audio& audio, const OccurrenceSpec& spec);
     void advance(Exploration&, View&, Audio&, float dt);
     bool clear(const View&); // true se retirou escombro
     Case game;
@@ -21,6 +22,7 @@ private:
     friend class Case;
     void rebuild(const std::vector<glm::vec3>& impacts, bool restore, const Rubble::Snapshot* saved = nullptr);
     Renderer& renderer;
+    Acoustics& acoustics;
     int channel;
     std::optional<Behavior> behavior;
     std::optional<Room> original;

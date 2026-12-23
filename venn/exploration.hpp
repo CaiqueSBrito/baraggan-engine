@@ -40,6 +40,12 @@ struct StairFlight {
     bool operator==(const StairFlight&) const = default;
 };
 static_assert(sizeof(NavSlab) == 24 && sizeof(StairFlight) == 20);
+// Som contínuo que sai de um ponto da casa; `clip` é um efeito do pacote de áudio.
+struct SoundSource {
+    std::string clip;
+    glm::vec3 position;
+    float volume, range;
+};
 // Fonte de luz presente na luz pré-calculada do pacote.
 struct BakedLamp {
     glm::vec3 position;
@@ -63,6 +69,12 @@ struct Room {
     std::vector<StairFlight> flights;
     std::vector<Body> bodies;
     std::vector<uint8_t> removed;
+    std::vector<uint8_t> layerSounds;    // SoundMaterialId de cada camada do atlas.
+    std::vector<uint8_t> soundMaterials; // SoundMaterialId por corpo; os que faltam são alvenaria.
+    std::vector<Body> panes;             // Vidros das janelas; o som não os atravessa inteiro. Vazio: quebrado.
+    std::vector<uint8_t> floorMaterials; // SoundMaterialId do piso, um por cômodo.
+    static constexpr size_t maxSounds = 32;
+    std::vector<SoundSource> sounds;
     bool collides(int i) const { return i != rug() && !removed[i]; }
     // Pose da folha da porta aberta em `angle` radianos: cosseno, seno e deslocamento em XZ.
     glm::vec4 swung(int door, float angle) const;

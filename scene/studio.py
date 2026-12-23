@@ -3,6 +3,7 @@ from copy import deepcopy
 from math import cos, isfinite, radians, sin
 from pathlib import Path
 
+import acoustics
 import blueprint
 import editing
 import unity_finishes
@@ -16,7 +17,7 @@ DEVICE_KINDS = ('tv', 'amplificador', 'gravador')
 _RESERVED_LAYERS = {'vidro', 'linho', 'atlas de evidências',
                     'microdetalhe de madeira', 'microdetalhe de cal', 'microdetalhe de tecido'}
 _MATERIAL_FIELDS = {'color': (0, 1), 'texture': None, 'relief': (0, 2),
-                    'roughness': (0, 1), 'metallic': (0, 1), 'scale': (.1, 10)}
+                    'roughness': (0, 1), 'metallic': (0, 1), 'scale': (.1, 10), 'sound': None}
 _DECAL_FIELDS = {'position': (-1000, 1000), 'normal': (-1, 1), 'radius': (.02, 3),
                  'color': (0, 1), 'opacity': (0, 1)}
 # Campos opcionais de qualquer luz. `color` é RGB linear, `range` vai em metros,
@@ -26,6 +27,8 @@ _DECAL_FIELDS = {'position': (-1000, 1000), 'normal': (-1, 1), 'radius': (.02, 3
 _LAMP_FIELDS = {'color': (0, 1), 'range': (.5, 12), 'radius': (.05, 1),
                 'direction': (-1, 1), 'angle': (5, 170), 'bounce': (0, 4)}
 _LIGHT_FIELDS = {'position': (-1000, 1000), 'power': (0, 1000)} | _LAMP_FIELDS
+# `range` é a distância em metros, pelo caminho que o som percorre.
+_SOUND_FIELDS = {'position': (-1000, 1000), 'volume': (0, 1), 'range': (.5, 32)}
 _EXTERIOR_FIELDS = {'sky': (0, 2), 'sun': (0, 2), 'wetness': (0, 2)}
 
 
@@ -192,6 +195,28 @@ def _validate_lights(doc, lights, planted):
     return result
 
 
+def _validate_sounds(doc, sounds):
+    """Sons contínuos criados no editor."""
+    result, count = {}, {}
+    for name, sound in sounds.items():
+        root, sep, local = name.partition('/sound/')
+        if (not sep or root not in doc.buildings or
+                doc.buildings[root].entities[root].components['classification'] != 'playable'):
+            raise ValueError(f'{name}: som fora de casa jogável')
+        key(local, name)
+        _finish_object(sound, name, 'sound', ('name', 'clip', *_SOUND_FIELDS), required=True)
+        if not _is_valid_text(sound['name']):
+            raise ValueError(f'{name}: nome de som inválido')
+        if sound['clip'] not in acoustics.clips():
+            raise Invalid(name, 'sound.clip', 'som contínuo desconhecido', f'Use {", ".join(acoustics.clips())}')
+        _finish_controls({k: sound[k] for k in _SOUND_FIELDS}, name, 'sound', _SOUND_FIELDS)
+        count[root] = count.get(root, 0) + 1
+        if count[root] > 32:
+            raise ValueError(f'{root}: máximo de 32 sons por residência')
+        result[name] = dict(sound, kind='sound')
+    return result
+
+
 def _validate_npcs(doc, npcs):
     if not isinstance(npcs, dict):
         raise ValueError('Bloco de NPCs inválido')
@@ -282,6 +307,14 @@ def _validate_devices(doc, d, items):
             raise ValueError(f'Tipo de aparelho inválido para {obj_id}: {kind!r} (use tv, amplificador ou gravador)')
 
 
+def _validate_acoustics(chosen, items):
+    for owner, material in chosen.items():
+        if items.get(owner, {}).get('kind') != 'asset':
+            raise ValueError(f'{owner}: material acústico em objeto inexistente ou sem modelo')
+        if material not in acoustics.MATERIALS:
+            raise Invalid(owner, 'acoustics', 'material acústico desconhecido', f'Use {acoustics.NAMES}')
+
+
 def _next_instance_id(root, instances, number=1):
     while (owner := f'{root}/instance/item-{number:03}') in instances:
         number += 1
@@ -294,11 +327,15 @@ def _next_scoped_id(root, container, scope, stem, number=1):
     return owner, number
 
 
+def _remove_entry(d, section, owner):
+    if section in d:
+        d[section].pop(owner, None)
+        if not d[section]:
+            del d[section]
+
+
 def _remove_device(d, owner):
-    if 'devices' in d and isinstance(d['devices'], dict):
-        d['devices'].pop(owner, None)
-        if not d['devices']:
-            d.pop('devices', None)
+    _remove_entry(d, 'devices', owner)
 
 
 def _copy_lines(lines):
@@ -322,7 +359,8 @@ def _validate_position_yaw(action, owner):
 
 def entities(doc, d):
     if (not isinstance(d, dict) or
-            set(d) - {'removed', 'finishes', 'npcs', 'devices', 'objects', 'lights'} != set(SECTIONS) or
+            set(d) - {'removed', 'finishes', 'npcs', 'devices', 'objects',
+                      'lights', 'sounds', 'acoustics'} != set(SECTIONS) or
             not all(isinstance(v, dict) for k, v in d.items() if k != 'finishes')):
         raise ValueError('Estrutura de biblioteca inválida')
     result = originals(doc)
@@ -356,6 +394,8 @@ def entities(doc, d):
         _add(result, name, item)
     if 'lights' in d:
         result.update(_validate_lights(doc, d['lights'], planted))
+    if 'sounds' in d:
+        result.update(_validate_sounds(doc, d['sounds']))
     for name, item in result.items():
         if item['kind'] == 'light':
             root = name.partition('/')[0]
@@ -396,6 +436,10 @@ def _finish_controls(value, owner, field, fields, *, required=False, editable=No
         path = f'{field}.{name}'
         if name == 'texture':
             _finish_layer(control, owner, path, sources if sources is not None else editable)
+            continue
+        if name == 'sound':
+            if control not in acoustics.MATERIALS:
+                raise Invalid(owner, path, 'material acústico desconhecido', f'Use {acoustics.NAMES}')
             continue
         lo, hi = fields[name]
         fix = f'Use valores de {lo:g} a {hi:g}'
@@ -456,13 +500,14 @@ def validate_finishes(doc, d, items, *, layers=None, root=None):
 def validate(doc, d, *, layers=None):
     items = entities(doc, d)
     _validate_devices(doc, d, items)
+    _validate_acoustics(d.get('acoustics', {}), items)
     validate_finishes(doc, d, items, layers=layers)
     blueprint.validate(d, items)
     resources = {e['resource'] for e in originals(doc).values() if e['kind'] == 'asset'} | d['imports'].keys()
     for name, prefab in d['prefabs'].items():
         key(name, 'prefabs')
         if (not isinstance(prefab, dict) or
-                not ({'parts', 'bindings'} <= set(prefab) <= {'parts', 'bindings', 'devices'}) or
+                not ({'parts', 'bindings'} <= set(prefab) <= {'parts', 'bindings', 'devices', 'acoustics'}) or
                 not isinstance(prefab['parts'], dict) or not prefab['parts'] or not isinstance(prefab['bindings'], dict)):
             raise ValueError(f'{name}: prefab vazio ou inválido')
         local = {}
@@ -479,6 +524,8 @@ def validate(doc, d, *, layers=None):
                     raise ValueError(f'{name}: aparelho referencia peça inexistente no prefab: {part}')
                 if not isinstance(kind, str) or kind not in DEVICE_KINDS:
                     raise ValueError(f'{name}: tipo de aparelho inválido no prefab para {part}: {kind!r}')
+        chosen = _finish_object(prefab.get('acoustics', {}), name, 'acoustics')
+        _validate_acoustics({'local/'+part: material for part, material in chosen.items()}, local)
         blueprint.validate(dict(d, bindings=prefab['bindings']), local)
     return items
 
@@ -500,6 +547,8 @@ def affected(old, new):
     targets.update(changed('devices'))
     targets.update(changed('objects'))
     targets.update(changed('lights'))
+    targets.update(changed('sounds'))
+    targets.update(changed('acoustics'))
     for d in (old, new):
         targets.update(k for k, v in d['bindings'].items() if v['graph'] in graphs)
         targets.update(k for k, v in d['instances'].items() if v['resource'] in models)
@@ -543,6 +592,12 @@ def arrange(doc, d, root, action):
         new_id, number = _next_scoped_id(root, lights.keys() | originals(doc).keys(), 'light', 'luz')
         pos, _ = _validate_position_yaw(action, new_id)
         lights[new_id] = dict(name=f'Luz {number}', position=pos, power=1.0)
+        return [new_id]
+    if op == 'create_sound':
+        sounds = d.setdefault('sounds', {})
+        new_id, number = _next_scoped_id(root, sounds, 'sound', 'som')
+        pos, _ = _validate_position_yaw(action, new_id)
+        sounds[new_id] = dict(name=f'Som {number}', clip=acoustics.DEFAULT_CLIP, position=pos, volume=.3, range=8.0)
         return [new_id]
     if op == 'create_object':
         pos, yaw = _validate_position_yaw(action, f'{root}/object')
@@ -630,6 +685,11 @@ def arrange(doc, d, root, action):
                 d.pop('npcs', None)
             _remove_device(d, owner)
             return []
+        if owner in d.get('sounds', {}):
+            if not owner.startswith(root + '/'):
+                raise ValueError(f'{owner}: escolha um som da casa atual')
+            _remove_entry(d, 'sounds', owner)
+            return []
         items = entities(doc, d)
         if owner.startswith(root+'/') and items.get(owner, {}).get('kind') == 'light':
             mount = owner.removesuffix('/light')
@@ -654,6 +714,7 @@ def arrange(doc, d, root, action):
         _release_lights(doc, d, root, items, lights, owner)
         d['bindings'].pop(owner, None)
         _remove_device(d, owner)
+        _remove_entry(d, 'acoustics', owner)
         if instance:
             del d['instances'][owner]
         else:
@@ -717,6 +778,12 @@ def arrange(doc, d, root, action):
                 copied['uncategorized'] = _copy_lines(src['uncategorized'])
             d['npcs'][new_id] = copied
             return [new_id]
+        if owner in d.get('sounds', {}):
+            src = d['sounds'][owner]
+            new_id, _ = _next_scoped_id(root, d['sounds'], 'sound', 'som')
+            d['sounds'][new_id] = src | dict(name=src['name'] + ' (cópia)',
+                                             position=[a+b for a, b in zip(src['position'], (dx, dy, dz))])
+            return [new_id]
         items = entities(doc, d)
         if items.get(owner, {}).get('kind') == 'light':
             light = items[owner] | _override(d, owner)
@@ -748,6 +815,8 @@ def arrange(doc, d, root, action):
         copy['position'] = [copy['position'][0] + dx, copy['position'][1] + dy, copy['position'][2] + dz]
         new_id, _ = _next_instance_id(root, d['instances'])
         d['instances'][new_id] = copy
+        if owner in d.get('acoustics', {}):
+            d['acoustics'][new_id] = d['acoustics'][owner]
         if isinstance(d.get('devices'), dict) and owner in d['devices']:
             d['devices'][new_id] = d['devices'][owner]
         return [new_id]
@@ -792,6 +861,9 @@ def arrange(doc, d, root, action):
                 prefab_devices[part] = devices[owner]
         bindings = {names[k]: _remap(d['bindings'][k], names) for k in selected if k in d['bindings']}
         entry = dict(parts=parts, bindings=bindings)
+        chosen = d.get('acoustics', {})
+        if chosen := {str(i+1): chosen[owner] for i, owner in enumerate(selected) if owner in chosen}:
+            entry['acoustics'] = chosen
         if prefab_devices:
             entry['devices'] = prefab_devices
         d['prefabs'][name] = entry
@@ -800,11 +872,12 @@ def arrange(doc, d, root, action):
         raise ValueError('Operação de biblioteca desconhecida')
     if op == 'place':
         parts = {'1': dict(resource=action['name'], position=[0, 0, 0], yaw=0, scale=1, solid=True)}
-        bindings, prefab_devices = {}, {}
+        bindings, prefab_devices, prefab_acoustics = {}, {}, {}
     else:
         prefab = d['prefabs'][action['name']]
         parts, bindings = prefab['parts'], prefab['bindings']
         prefab_devices = prefab.get('devices', {})
+        prefab_acoustics = prefab.get('acoustics', {})
     names, created = {}, []
     number = 1
     for part, original in parts.items():
@@ -814,6 +887,8 @@ def arrange(doc, d, root, action):
         d['instances'][owner] = item
         if part in prefab_devices:
             d.setdefault('devices', {})[owner] = prefab_devices[part]
+        if part in prefab_acoustics:
+            d.setdefault('acoustics', {})[owner] = prefab_acoustics[part]
         created.append(owner)
         names['local/'+part] = owner
         names['local/'+part+'/light'] = owner+'/light'

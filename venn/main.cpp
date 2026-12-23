@@ -1,4 +1,5 @@
 #include "renderer.hpp"
+#include "acoustics.hpp"
 #include "audio.hpp"
 #include "avatar.hpp"
 #include "exploration.hpp"
@@ -557,13 +558,17 @@ void run(SDL_Window* window, const Options& opts) {
                 periods[opts.period], skies[opts.sky], (SDL_GetTicksNS() - load)*1e-6);
     bool show = opts.panel && !opts.benchmark && !replay.active();
     std::optional<Exploration> player;
+    std::optional<Acoustics> acoustics;
     std::optional<Audio> audio;
-    if (!editor && (!opts.benchmark || profile) && !opts.capture) {
+    auto play = [&] {
         player.emplace(renderer.room(),camera.view);
+        acoustics.emplace(renderer.room());
         audio.emplace();
-    }
+        audio->setRoom(renderer.room(),*acoustics);
+    };
+    if (!editor && (!opts.benchmark || profile) && !opts.capture) play();
     std::optional<Incident> incident;
-    if (occurrenceSpec) incident.emplace(opts.caseFd,renderer,*audio,*occurrenceSpec);
+    if (occurrenceSpec) incident.emplace(opts.caseFd,renderer,*acoustics,*audio,*occurrenceSpec);
     Case* game = incident ? &incident->game : nullptr;
     std::optional<Avatar> avatar;
     DustEffects dust;
@@ -720,6 +725,7 @@ void run(SDL_Window* window, const Options& opts) {
                 if (!game || !game->seated()) player->advance(camera.view,controls.movement,float(dt),*audio);
             }
             if (incident) incident->advance(*player,camera.view,*audio,float(dt));
+            else acoustics->update(camera.view);
             dust.advance(player->feet(), float(dt));
             if (game) while (!game->wallImpacts.empty()) {
                 const auto& impact = game->wallImpacts.front();
@@ -745,7 +751,7 @@ void run(SDL_Window* window, const Options& opts) {
                 if (!dialog && !voiced && npcVoice) audio->voice(-1,{},nullptr,0.f);
                 npcVoice = voiced;
             }
-            audio->update(v.eye,v.forward,v.rain,muted,&v);
+            audio->update(v.eye,v.forward,v.rain,muted);
             audio->setPaused(game && game->paused());
             if (camera.thunder.due && !silent)
                 audio->thunder(std::max(0.f, float(camera.thunder.at - v.time)), camera.thunder.volume);
@@ -792,6 +798,7 @@ void run(SDL_Window* window, const Options& opts) {
                 player.reset();
                 avatar.reset();
                 audio.reset();
+                acoustics.reset();
                 dust.reset();
                 camera = *workbench;
                 workbench.reset();
@@ -801,8 +808,7 @@ void run(SDL_Window* window, const Options& opts) {
                 opening.period = editor->preview.period;
                 opening.sky = editor->preview.sky;
                 camera = Camera(renderer.initial,opening);
-                player.emplace(renderer.room(),camera.view);
-                audio.emplace();
+                play();
                 dust.reset();
             } else if (editor->mode == Editor::Paused) {
                 audio->update(camera.view.eye,camera.view.forward,0,muted);

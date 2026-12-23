@@ -1,4 +1,5 @@
 #include "devices.hpp"
+#include "acoustics.hpp"
 #include "audio.hpp"
 #include "exploration.hpp"
 #include "occurrence.hpp"
@@ -10,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <stdexcept>
 #include <string_view>
 #include <unordered_set>
@@ -72,45 +74,7 @@ std::string displayLabel(const std::string& id, bool portable) {
     return id.substr(id.rfind('/') + 1);
 }
 
-// Interseção segmento/caixa orientada no plano XZ, com intervalo vertical.
-bool segmentHitsBody(const Body& body, glm::vec3 a, glm::vec3 b) {
-    const glm::vec2 perp{-body.axis.y, body.axis.x};
-    const glm::vec2 la{glm::dot(glm::vec2(a.x, a.z) - body.center, body.axis),
-                       glm::dot(glm::vec2(a.x, a.z) - body.center, perp)};
-    const glm::vec2 lb{glm::dot(glm::vec2(b.x, b.z) - body.center, body.axis),
-                       glm::dot(glm::vec2(b.x, b.z) - body.center, perp)};
-    const glm::vec3 start{la.x, a.y, la.y};
-    const glm::vec3 end{lb.x, b.y, lb.y};
-    const glm::vec3 dir = end - start;
-    const glm::vec3 half{body.half.x, (body.top - body.bottom) * .5f, body.half.y};
-    const glm::vec3 center{0.f, (body.top + body.bottom) * .5f, 0.f};
-    float tmin = 0.f, tmax = 1.f;
-    for (int axis = 0; axis < 3; ++axis) {
-        const float o = start[axis] - center[axis];
-        const float d = dir[axis];
-        if (std::abs(d) < 1e-6f) {
-            if (o < -half[axis] || o > half[axis]) return false;
-            continue;
-        }
-        float t1 = (-half[axis] - o) / d;
-        float t2 = (half[axis] - o) / d;
-        if (t1 > t2) std::swap(t1, t2);
-        tmin = std::max(tmin, t1);
-        tmax = std::min(tmax, t2);
-        if (tmin > tmax) return false;
-    }
-    return tmax > .02f && tmin < .98f;
-}
-
-bool occluded(const Room& room, glm::vec3 a, glm::vec3 b) {
-    for (int i = 0; i < int(room.bodies.size()); ++i) {
-        if (i == room.rug() || !room.collides(i)) continue;
-        const auto& body = room.bodies[i];
-        if (body.top - body.bottom < .08f) continue;
-        if (segmentHitsBody(body, a, b)) return true;
-    }
-    return false;
-}
+constexpr float recorderRange = 16.f; // O maior alcance de cueRange.
 
 float cueRange(Devices::CueKind kind) {
     using K = Devices::CueKind;
@@ -222,6 +186,7 @@ struct RecorderData {
     double playbackFiredTime = -1.0;
     glm::vec3 lastPlayerPos{};
     bool hasLastPlayer = false;
+    Acoustics::Field field; // O que chega ao microfone.
 };
 
 struct Item : DevicePlacement {
@@ -456,7 +421,7 @@ struct Devices::State {
 
     bool panelOpen = false;
     int tab = 0;
-    const Room* room = nullptr;
+    const Acoustics* acoustics = nullptr;
     bool inCab = true;
     bool notebook = false;
     bool help = false;
@@ -523,6 +488,15 @@ struct Devices::State {
         for (int handle : orphanLoops) if (handle != 0) audio.stopLoop(handle);
         orphanLoops.clear();
     }
+    // Quanto do som chega ao microfone.
+    float reach(Acoustics::Field& field, glm::vec3 microphone, glm::vec3 source) const {
+        if (!acoustics) return 1.f;
+        if (!field.complete || field.revision != acoustics->revision() || glm::distance(field.origin, microphone) > .25f) {
+            acoustics->start(field, microphone, recorderRange);
+            acoustics->expand(field, std::numeric_limits<int>::max());
+        }
+        return acoustics->hear(field, microphone, source).gain;
+    }
     bool recordOn(Item& item, CueKind kind, glm::vec3 position, float strength, const char* label) {
         auto& rec = item.recorder;
         if (!rec.recording || rec.tape.cues.size() >= std::size_t(maxTapeCues)) return false;
@@ -530,8 +504,7 @@ struct Devices::State {
         const glm::vec3 microphone = centerOf(item);
         const float distance = glm::length(position - microphone);
         if (distance > cueRange(kind)) return false;
-        const float path = room && occluded(*room, microphone, position) ? .35f : 1.f;
-        const float attenuated = clamp01(strength) * path / (1.f + .18f * distance);
+        const float attenuated = clamp01(strength) * reach(rec.field, microphone, position) / (1.f + .18f * distance);
         if (attenuated < .06f) return false;
         if (rec.tape.cues.size() >= std::size_t(maxTapeCues)) return false;
         Cue cue;
@@ -876,11 +849,11 @@ bool Devices::recordEvent(CueKind kind, glm::vec3 position, float strength, cons
     return recorded;
 }
 
-void Devices::advance(const Room& room, const View& view, GameState& state, Audio& audio, float dt, bool mains) {
+void Devices::advance(const Acoustics& acoustics, const View& view, GameState& state, Audio& audio, float dt, bool mains) {
     if (!(dt > 0.f) || !std::isfinite(dt)) dt = 0.f;
     dt = std::min(dt, .25f);
     state_->mains = mains;
-    state_->room = &room;
+    state_->acoustics = &acoustics;
     state_->uiTime += dt;
     if (state_->messageHold > 0.0) state_->messageHold = std::max(0.0, state_->messageHold - dt);
     state_->flushOrphans(audio);

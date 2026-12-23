@@ -23,6 +23,7 @@ import numpy as np
 import PIL
 from PIL import Image, ImageFont
 
+import acoustics
 import architecture
 import case_pickup
 import drapery
@@ -1210,6 +1211,8 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
     table = len(bodies)
     moving = [[] for _ in range(table + 2)]
     bodies.extend([None] * 4)
+    # Camada de cada corpo no atlas, ou o material do som de quem não tem uma só.
+    sounds = [None] * len(bodies)
     clues = np.empty((3, 3), dtype='<f4')
     extra_flags = {}
 
@@ -1254,12 +1257,15 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
             slabs.add(id(part))
         if 'motion' in box:
             moving[box['motion'] - 1].append(part)
+            if sounds[box['motion'] - 1] is None:
+                sounds[box['motion'] - 1] = index
         else:
             meshes.append(part)
         if box.get('solid'):
             x, y, z = box['center']
             w, h, d = box['size']
             bodies.append((x, z, w/2, d/2, 1, 0, y-h/2, y+h/2))
+            sounds.append(index)
     box_count = len(meshes)
     ground_layers = {key: procedural_index(key) for key in (
         *grounds.MATERIALS, grounds._WOOD, grounds._PLASTER, grounds._BARK, grounds._IVORY)}
@@ -1288,6 +1294,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
     skipped.update(map(id, pickup))
     px, py, pz = primary
     bodies.append((px+1.18, pz-5.575, 2.58, .94, 1, 0, py+.04, py+1.90))
+    sounds.append(acoustics.body('metal'))
     for i, (group, door) in enumerate(zip(moving, plan.doors)):
         brass = layer_by_key['brass']
         group.extend(cached_meshes(cache, ('door', i), (source(architecture, make_mesh), asdict(door), brass),
@@ -1400,9 +1407,11 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
                     plan.building.check_footprint(spec['id'], bounds)
             if slot is not None:
                 bodies[slot] = bounds
+                sounds[slot] = acoustics.body(acoustics.model(name))
             elif solids:
                 slot = len(bodies)
                 bodies.append(bounds)
+                sounds.append(acoustics.body(acoustics.model(name)))
             # Malhas de acabamento e colisores contíguos pertencem ao mesmo modelo.
             body_count = int(slot is not None)
             for i, box in enumerate(plan.attachments.get(spec['id'], ())):
@@ -1414,6 +1423,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
                     if slot is None:
                         slot = len(bodies)
                     bodies.append(box['footprint'])
+                    sounds.append(layer_by_key[material])
                     body_count += 1
             if role in ('table', 'chair'):
                 moving[slot].extend(parts)
@@ -1602,7 +1612,13 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
             affected = dict(vertices=len(solid.vertices), cells=cells,
                             sections=['geometria', 'materiais', 'luz dos vértices', 'grade de luz', 'panorama'])
         layout = house.layout(plan.building) if neighborhood is None else digest(neighborhood.layouts)
-        index.update(layout=layout, layers=layer_names, rooms=rooms, lamps=lamps)
+        # No bairro cada setor leva a casa e o ID local do cômodo; na casa isolada, o nome.
+        flooring = {entity.id.replace('/room/', '/') if neighborhood is not None else entity.components['name']:
+                    procedural_index(entity.components['flooring'])
+                    for entity in entities.values() if entity.kind == 'room'}
+        index.update(layout=layout, layers=layer_names, rooms=rooms, lamps=lamps, sound=dict(
+            bodies=sounds, floors=[flooring[zone[0]] for zone in plan.zones],
+            panes=[acoustics.pane(*pane) for pane in plan.panes]))
         if out.tell() != size:
             raise ValueError('tamanho inesperado ao gravar o pacote VIG9')
         report = dict(mode='room' if zone is not None else 'full', room=zone[0] if zone is not None else None,

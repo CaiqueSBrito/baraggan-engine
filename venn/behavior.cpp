@@ -1,4 +1,5 @@
 #include "behavior.hpp"
+#include "acoustics.hpp"
 #include "exploration.hpp"
 #include "occurrence.hpp"
 #include "renderer.hpp"
@@ -127,11 +128,6 @@ void face(Actor& actor, vec3 target, float dt) {
     if (glm::dot(d,d) > .0004f) turn(actor,std::atan2(d.x,d.y),dt);
 }
 bool asleepAt(const Agenda& a, float minute) { return minute >= a.bedtime || minute < a.wakes; }
-float audible(const Room& room, const View& view, vec3 ears, vec3 origin, float strength) {
-    const float distance = glm::length(ears-origin);
-    if (distance >= 10.f) return 0;
-    return strength*(lineOfSight(room,view,ears,origin) ? 1.f : .38f)/(1.f+.19f*distance);
-}
 vec3 pipePosition(float progress) {
     if (progress <= pipeBendDistance) return pipeTop+(pipeLowerBend-pipeTop)*(progress/pipeBendDistance);
     return {pipeBottom.x,pipeLength-progress,pipeBottom.z};
@@ -202,6 +198,17 @@ struct Behavior::State {
         bool emptyGoal{};
     };
     enum class Phase { Host, Leaving, ToPipe, DownPipe, Forage, Retreat, UpPipe, Returning, Free, Hidden, Gone };
+    // Um ruído se espalha uma vez e serve a todos os ouvidos.
+    struct Heard {
+        static constexpr float range = 10.f;
+        Acoustics::Field field;
+        vec3 origin{};
+        float strength{};
+        bool due{}, fresh{};
+    };
+    explicit State(const Acoustics& paths) : acoustics(paths) {}
+    const Acoustics& acoustics;
+    Heard noise, squeal;
     const Room* room{};
     std::array<Route,ActorCount> routes;
     std::array<Memory,4> memory{};
@@ -236,6 +243,24 @@ struct Behavior::State {
     ivec2 index(vec2 p) const { return ivec2(glm::floor((p-origin)/cell)); }
     bool contains(ivec2 i) const { return i.x >= 0 && i.y >= 0 && i.x < dimensions.x && i.y < dimensions.y; }
     ivec2 bucket(vec2 p) const { return glm::clamp(ivec2(glm::floor(p-origin)),ivec2(0),bucketSize-1); }
+    // O ruído chega no quadro seguinte ao que o causou, já com os caminhos que ele abriu.
+    void spread(Heard& heard) const {
+        if (!heard.due) return;
+        acoustics.start(heard.field,heard.origin,Heard::range);
+        acoustics.expand(heard.field,std::numeric_limits<int>::max());
+        heard.due = false;
+        heard.fresh = true;
+    }
+    void emit(Heard& heard, vec3 origin, float strength) const {
+        heard.origin = origin;
+        heard.strength = strength;
+        heard.due = true;
+    }
+    float audible(Heard& heard, vec3 ears) const {
+        const float distance = glm::length(ears-heard.field.origin);
+        if (!heard.fresh || distance >= Heard::range) return 0;
+        return heard.strength*acoustics.hear(heard.field,heard.field.origin,ears).gain/(1.f+.19f*distance);
+    }
     void rebuild(const Room& geometry) {
         Span span(Slice::Navigation);
         room = &geometry;
@@ -288,9 +313,14 @@ struct Behavior::State {
         }
         heap.reserve(nodes.size());
         reverse.reserve(nodes.size());
+        // Quem estava a caminho refaz a rota nos quadros seguintes, um por vez.
+        float wait = .03f;
         for (auto& route : routes) {
             route.points.reserve(nodes.size()*2+1);
-            route.clear();
+            route.points.clear();
+            route.next = 0;
+            route.retry = wait;
+            wait += .02f;
         }
     }
 
@@ -732,7 +762,13 @@ struct Behavior::State {
         }
         return .68f;
     }
-    void resident(GameState& game, const View& view, int id, float minute, float dt, bool freshNoise, bool freshFeedback) {
+    // O caso publica a microfonia medida na criatura ou no hospedeiro.
+    // Sem posição da caixa no estado compartilhado, esse ponto é o foco audível.
+    static vec3 resonance(const GameState& game) {
+        const auto& bug = game.actors[Parasite];
+        return bug.visible ? bug.feet+vec3(0,.05f,0) : game.actors[Daren].feet+vec3(0,.70f,0);
+    }
+    void resident(GameState& game, const View& view, int id, float minute, float dt) {
         auto& actor = game.actors[id];
         if (!actor.alive || !actor.visible) return;
         actor.speed = 0;
@@ -772,10 +808,8 @@ struct Behavior::State {
         const float range = norm2(direction);
         const bool saw = bug.alive && bug.visible && range < 25.f &&
             glm::dot(look,direction) > .34f*std::sqrt(range) && lineOfSight(*room,view,eyes,bugPoint);
-        // O caso publica a microfonia medida na criatura ou no hospedeiro.
-        // Sem posição da caixa no estado compartilhado, esse ponto é o foco audível.
-        const vec3 resonance = bug.visible ? bugPoint : game.actors[Daren].feet+vec3(0,.70f,0);
-        const bool heardFeedback = freshFeedback && audible(*room,view,eyes,resonance,game.feedback) > p.hearing;
+        const bool heardFeedback = audible(squeal,eyes) > p.hearing;
+        const bool heardNoise = audible(noise,eyes) > p.hearing;
         // VennFamilyReactions.cs: criatura a até 7 m com linha de visão gera alerta/urgência.
         if (saw && bug.visible) {
             const float d = std::sqrt(range);
@@ -784,8 +818,7 @@ struct Behavior::State {
                 m.urgency = std::max(m.urgency,d < 2.5f ? .92f : .68f);
             }
         }
-        if ((heardFeedback || (freshNoise && game.noise >= .5f)) && audible(*room,view,eyes,
-                heardFeedback ? resonance : view.eye,heardFeedback ? game.feedback : game.noise) > p.hearing)
+        if (heardFeedback || (heardNoise && noise.strength >= .5f))
             m.alert = std::max(m.alert,heardFeedback ? .55f : .40f);
         // Tiros/ferimentos recentes de outro morador aumentam a desconfiança de quem vê.
         for (int other = Mara; other < Parasite; ++other) {
@@ -796,12 +829,12 @@ struct Behavior::State {
                 lineOfSight(*room,view,eyes,game.actors[other].feet+vec3(0,.9f,0)))
                 m.distrust = std::min(1.f,m.distrust+.25f*dt);
         }
-        if (saw || heardFeedback || (freshNoise && audible(*room,view,eyes,view.eye,game.noise) > p.hearing)) {
+        if (saw || heardFeedback || heardNoise) {
             if (m.heard == 0) {
                 m.startled = id == Daren ? .65f : .32f;
                 m.hide = id == Nilo && std::abs(actor.feet.y-a.rest.y) > 1.f ? agendas[Daren].activity : a.rest;
             }
-            m.cue = saw ? bugPoint : heardFeedback ? resonance : view.eye;
+            m.cue = saw ? bugPoint : heardFeedback ? squeal.field.origin : noise.field.origin;
             m.heard = p.memory;
         }
         const bool lying = asleepAt(a,minute);
@@ -968,7 +1001,7 @@ struct Behavior::State {
         return from;
     }
 
-    void parasite(GameState& game, const View& view, float minute, float dt, bool freshNoise) {
+    void parasite(GameState& game, const View& view, float minute, float dt) {
         auto& bug = game.actors[Parasite];
         const auto& host = game.actors[Daren];
         if (!bug.alive) return;
@@ -1024,7 +1057,7 @@ struct Behavior::State {
             creatureMemory = 4.f;
             if (!shotNotified) startFlight(view.eye,grave ? 8.f : 1.15f);
             if (phase == Phase::Free) refuge = chooseRefuge(bug.feet,view.eye);
-        } else if (freshNoise && !fleeing && audible(*room,view,ears,view.eye,game.noise) > .16f) {
+        } else if (!fleeing && audible(noise,ears) > .16f) {
             creatureCue = {view.eye.x,bug.feet.y,view.eye.z};
             creatureMemory = 3.5f;
         }
@@ -1230,7 +1263,8 @@ struct Behavior::State {
     }
 };
 
-Behavior::Behavior(const Room& room, GameState& game) : state(std::make_unique<State>()) {
+Behavior::Behavior(const Room& room, const Acoustics& acoustics, GameState& game)
+    : state(std::make_unique<State>(acoustics)) {
     rebuild(room);
     for (int id = Mara; id < Parasite; ++id) {
         auto& a = game.actors[id];
@@ -1277,19 +1311,22 @@ void Behavior::advance(GameState& game, const View& view, float dt) {
     const int substeps = std::max(1,int(std::ceil(seconds/.25f)));
     const float interval = seconds > 0 ? seconds/substeps : std::min(dt,.25f);
     const float start = s.elapsed;
+    s.spread(s.noise);
+    s.spread(s.squeal);
     const bool noise = game.noise >= .10f, feedback = game.feedback > 0;
-    const bool freshNoise = noise && !s.noiseHigh;
-    const bool freshFeedback = feedback && !s.feedbackHigh;
+    if (noise && !s.noiseHigh) s.emit(s.noise,view.eye,game.noise);
+    if (feedback && !s.feedbackHigh) s.emit(s.squeal,s.resonance(game),game.feedback);
     s.noiseHigh = noise;
     s.feedbackHigh = feedback;
     for (int i = 0; i < substeps; ++i) {
         s.elapsed = std::min(deadline,start+interval*(i+1));
         const float minute = std::fmod(startMinute+s.elapsed*clockRate/60,24.f*60);
         for (int id = Mara; id < Parasite; ++id) {
-            s.resident(game,view,id,minute,interval,freshNoise && i == 0,freshFeedback && i == 0);
+            s.resident(game,view,id,minute,interval);
             s.lastPhysical[id] = game.physical[id];
         }
-        if (!justExpelled) s.parasite(game,view,minute,interval,freshNoise && i == 0);
+        if (!justExpelled) s.parasite(game,view,minute,interval);
+        s.noise.fresh = s.squeal.fresh = false;
     }
     const auto& bug = game.actors[Parasite];
     // Unity: exposed = p03Impact > 0 (janela após a queda), nunca em voo.

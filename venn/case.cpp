@@ -1531,7 +1531,7 @@ void Case::advance(Exploration& player, View& view, Audio& audio, Incident& inci
         feedbackHold_ = 6.f;
     }
     advanceSound(player,view,audio,dt);
-    electronics_.advance(room_, view, state, audio, dt, breakerOn_);
+    electronics_.advance(incident.acoustics, view, state, audio, dt, breakerOn_);
     if (state.feedback > 0.f)
         electronics_.recordEvent(Devices::CueKind::Microphone, loudest_, state.feedback, "Microfonia");
     electronics_.recordEvent(Devices::CueKind::Breath, view.eye,

@@ -14,6 +14,7 @@
 #include <vector>
 
 namespace venn {
+class Acoustics;
 class Audio;
 struct Exploration;
 struct GameState;
@@ -114,7 +115,7 @@ public:
     bool recordEvent(CueKind kind, glm::vec3 position, float strength, const char* label = nullptr);
 
     // Tick da simulação. Deve ser chamado uma vez por avanço do Case.
-    void advance(const Room& room, const View& view, GameState& state, Audio& audio, float dt, bool mains);
+    void advance(const Acoustics& acoustics, const View& view, GameState& state, Audio& audio, float dt, bool mains);
     // Fecha o painel quando o jogador muda de contexto (cabine/caderno/ajuda).
     void setContext(bool inCab, bool notebook, bool help);
 

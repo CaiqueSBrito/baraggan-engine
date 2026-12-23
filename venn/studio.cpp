@@ -1,4 +1,5 @@
 #include "studio.hpp"
+#include "acoustics.hpp"
 #include "blueprint.hpp"
 #include "../scene/vertex.hpp"
 #include <cstring>
@@ -169,6 +170,24 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         const auto [x,y,z,power,radius] = lamp.get<std::array<float,5>>();
         room.bakedLamps.push_back({{x,y,z},power,radius});
     }
+    if (!data.contains("sound")) throw std::runtime_error("Pacote anterior ao som reativo. Execute ./engine/run build "
+        "ou, em outra ocorrência, ./engine/run works occurrence prepare <id>");
+    const auto& sound = data.at("sound");
+    const auto materialsOf = [&](const char* key, size_t count) {
+        auto list = sound.at(key).get<std::vector<uint8_t>>();
+        if (list.size() != count || std::ranges::any_of(list,[](uint8_t m) { return m >= std::size(soundMaterials); }))
+            throw std::runtime_error(std::string("Materiais do som incompatíveis com casa.vig: ")+key);
+        return list;
+    };
+    room.layerSounds = materialsOf("layers",data.at("layers").size());
+    room.soundMaterials = materialsOf("bodies",baseBodies);
+    room.floorMaterials = materialsOf("floors",room.zones.size());
+    room.panes.clear();
+    for (const auto& pane : sound.at("panes")) {
+        const auto v = pane.get<std::array<float,8>>();
+        room.panes.push_back({{v[0],v[1]},{v[2],v[3]},{v[4],v[5]},v[6],v[7]});
+    }
+    room.sounds.clear();
     room.blueprints.reset();
     const auto& d = data.at("studio");
     const auto& entities = data.at("entities");
@@ -203,6 +222,11 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
     for (const auto& [id,item] : entities.items()) {
         if (item.at("kind") == "light") continue;
         vec3 p = xyz(item.at("position"));
+        if (item.at("kind") == "sound") {
+            if (room.sounds.size() >= Room::maxSounds) throw std::runtime_error("Limite de sons excedido");
+            room.sounds.push_back({item.at("clip").get<std::string>(),p,item.at("volume").get<float>(),item.at("range").get<float>()});
+            continue;
+        }
         const auto instance = machine.find(id);
         const bool bound = machine.playable(instance);
         Body box{};
@@ -211,7 +235,10 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
             auto model = data.at("names").at(item.at("resource").get_ref<const std::string&>()).get<uint32_t>();
             auto& instance = instances.emplace_back(id,model);
             box = instance.place(p,item.at("yaw"),item.at("scale"),models.at(model));
-            if (item.at("solid")) room.bodies.push_back(box);
+            if (item.at("solid")) {
+                room.bodies.push_back(box);
+                room.soundMaterials.push_back(item.at("sound").get<uint8_t>());
+            }
         } else if (bound) {
             if (item.at("kind") == "switch") {
                 box = volume(p,glm::max(xyz(item.at("half")),vec3(.065f)));

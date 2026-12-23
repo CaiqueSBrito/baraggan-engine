@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 
 from numpy.linalg import LinAlgError
 
+import acoustics
 import authoring
 import bake
 import blueprint
@@ -163,7 +164,8 @@ class Session:
         if path:
             data.update(package=str(path), ranges=index['objects'])
         data.update(studio=dict(d, construction=construction.design(construction.source(doc, root)[0])),
-                    sheet=construction.sheet(plan), created=created, playable=playable, pending=not render)
+                    sheet=construction.sheet(plan), clips=acoustics.clips(),
+                    created=created, playable=playable, pending=not render)
         response = stage.block(data) + struct.pack('<I', len(payload)) + payload
         # Só avançar os caches do protocolo quando a resposta toda estiver pronta.
         if path:
@@ -306,7 +308,7 @@ def main():
     args = parser.parse_args()
     try:
         index = house.read_json(BUILD / 'casa.edit.json')
-        if 'lamps' not in index or index['bytes'] != (BUILD / 'casa.vig').stat().st_size:
+        if not {'lamps', 'sound'} <= index.keys() or index['bytes'] != (BUILD / 'casa.vig').stat().st_size:
             raise ValueError('Índice de edição desatualizado. Execute ./engine/run build.')
         (BUILD / 'dev').mkdir(exist_ok=True)
         with TemporaryDirectory(dir=BUILD / 'dev', prefix='planta-') as directory:

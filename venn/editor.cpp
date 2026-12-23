@@ -239,6 +239,7 @@ void Editor::resources(bool reset) {
     pending = data.at("pending");
     sheet = std::move(data.at("sheet"));
     layers = data.at("layers");
+    clips = data.at("clips");
     auto& studio = *mesh.studio;
     studio.payload.resize(integer());
     if (!studio.payload.empty()) read(studio.payload.data(),studio.payload.size());
@@ -352,6 +353,27 @@ void Editor::resources(bool reset) {
         } else if (saved.contains(stored)) original(saved.at(stored.parent_pointer()));
         else original(entities.at(id));
     }
+    // Mesma ordem de Studio::update, que preenche Room::sounds.
+    int sound = 0;
+    for (const auto& [id,item] : entities.items()) {
+        if (item.at("kind") != "sound") continue;
+        const int index = sound++;
+        if (!id.starts_with(houses[house]+"/")) continue;
+        auto& o = objects.emplace_back();
+        o.id = id;
+        o.isSound = true;
+        o.sound = index;
+        o.path = id.substr(prefix);
+        o.room = "Sons";
+        o.resource = item.at("name").get<std::string>();
+        const auto place = [&](const Json& source) {
+            const auto p = xyz(source.at("position"));
+            return Pose{p.x,p.y,p.z,0.f,1.f};
+        };
+        o.pose = o.saved = place(item);
+        const auto stored = Json::json_pointer("/sounds")/id;
+        if (saved.contains(stored)) o.saved = place(saved.at(stored));
+    }
     auto find = [&](const std::string& id) {
         auto it = std::ranges::find(objects,id,&Object::id);
         return it == objects.end() ? -1 : int(it-objects.begin());
@@ -369,7 +391,7 @@ void Editor::resources(bool reset) {
     }
     auto nonGroupable = [&](const std::string& id) {
         const int idx = find(id);
-        return idx < 0 || objects[idx].isSwitch || objects[idx].isNpc || objects[idx].isEmpty || objects[idx].isLight;
+        return idx < 0 || objects[idx].isSwitch || objects[idx].loose();
     };
     std::erase_if(selection,nonGroupable);
     if (!data.at("created").empty()) {
@@ -409,6 +431,8 @@ void Editor::arrange(Json action, vec3 p) {
             message = "Objeto vazio criado. Escolha uma categoria no inspetor.";
         } else if (op == "create_light") {
             message = "Luz criada. Ajuste potência, cor e facho no inspetor.";
+        } else if (op == "create_sound") {
+            message = "Som criado. Escolha o som, o volume e o alcance no inspetor.";
         } else if (op == "category") {
             message = "Categoria atualizada. Ctrl+Z para desfazer; Ctrl+S publica.";
         } else {
@@ -519,6 +543,11 @@ void Editor::transform(Object& o, const Pose& pose) {
     if (o.isEmpty) {
         o.pose = pose;
         o.pose[4] = 1.f;
+        return;
+    }
+    if (o.isSound) {
+        o.pose = {pose[0],pose[1],pose[2],0.f,1.f};
+        mesh.room->sounds[o.sound].position = {pose[0],pose[1],pose[2]};
         return;
     }
     if (o.isLight) {
@@ -645,6 +674,11 @@ void Editor::carryLight(const Object& o) {
 void Editor::finishEdit() {
     const auto& o = objects[selected];
     if (start == o.pose) return;
+    if (o.isSound) {
+        draft.at("sounds").at(o.id)["position"] = {o.pose[0],o.pose[1],o.pose[2]};
+        recordStudio();
+        return;
+    }
     if (o.isLight) {
         const vec3 p(o.pose[0],o.pose[1],o.pose[2]);
         auto* own = ownLight(o.id);
@@ -718,8 +752,7 @@ void Editor::history(bool redo) {
 
 void Editor::select(int index, bool extend) {
     if (!extend) selection.clear();
-    if (index >= 0 && !objects[index].isSwitch && !objects[index].isNpc && !objects[index].isEmpty &&
-        !objects[index].isLight) {
+    if (index >= 0 && !objects[index].isSwitch && !objects[index].loose()) {
         const auto& id = objects[index].id;
         auto it = std::ranges::find(selection,id);
         if (it == selection.end()) selection.push_back(id);
@@ -731,7 +764,7 @@ void Editor::select(int index, bool extend) {
 }
 
 Bounds Editor::extent(const Object& o) const {
-    if (o.isLight) return {{o.pose[0],o.pose[1],o.pose[2]},vec3(.12f)};
+    if (o.point()) return {{o.pose[0],o.pose[1],o.pose[2]},vec3(.12f)};
     if (o.isEmpty) return {{o.pose[0],o.pose[1]+.35f,o.pose[2]},{.25f,.35f,.25f}};
     if (o.isNpc) return {{o.pose[0],o.pose[1]+o.npcHeight*.5f,o.pose[2]},{o.npcRadius,o.npcHeight*.5f,o.npcRadius}};
     if (o.instance >= 0) return mesh.studio->instances[o.instance].bounds;
@@ -812,8 +845,8 @@ void Editor::viewport(View& view) {
         int batch = pick(mesh,view.eye,ray,depth);
         int hit = batch < 0 ? -1 : owners[batch];
         for (size_t i = bakedCount; i < objects.size(); ++i) {
-            // A lâmpada fica dentro da luminária: vale o clique até 30 cm atrás da superfície.
-            float reach = depth+(objects[i].isLight ? .3f : 0.f);
+            // Lâmpada e som ficam dentro do objeto que os emite: vale o clique até 30 cm atrás da superfície.
+            float reach = depth+(objects[i].point() ? .3f : 0.f);
             if (!intersects(extent(objects[i]),view.eye,ray,reach)) continue;
             hit = int(i);
             depth = reach;
@@ -844,9 +877,40 @@ void Editor::viewport(View& view) {
             draw->AddLine(corners[k],corners[k|bit],color,thickness);
         }
     };
+    auto stroke = [&](vec3 from, vec3 to, ImU32 color) {
+        ImVec2 a,b;
+        if (!project(from,a) || !project(to,b)) return;
+        draw->AddLine(a,b,IM_COL32(8,16,23,150),3.f);
+        draw->AddLine(a,b,color,1.6f);
+    };
+    auto ring = [&](vec3 middle, vec3 u, vec3 v, ImU32 color) {
+        constexpr int segments = 40;
+        auto rim = [&](int k) {
+            const float a = 6.2831853f*float(k)/float(segments);
+            return middle+std::cos(a)*u+std::sin(a)*v;
+        };
+        for (int k = 0; k < segments; ++k) stroke(rim(k),rim(k+1),color);
+    };
     for (size_t i = bakedCount; i < objects.size(); ++i) {
         const auto& obj = objects[i];
         const bool isSelected = int(i) == selected;
+        if (obj.isSound) {
+            const vec3 p(obj.pose[0],obj.pose[1],obj.pose[2]);
+            const ImU32 line = isSelected ? ImGui::GetColorU32(error ? warning : amber) : IM_COL32(150,200,240,220);
+            ImVec2 at;
+            if (project(p,at)) {
+                draw->AddCircleFilled(at,isSelected ? 11.f : 9.f,IM_COL32(8,16,23,190));
+                draw->AddCircle(at,isSelected ? 11.f : 9.f,line,0,isSelected ? 2.f : 1.2f);
+                // Alto-falante com uma onda.
+                draw->AddRectFilled({at.x-5,at.y-2},{at.x-2,at.y+2},line);
+                draw->AddTriangleFilled({at.x-4,at.y},{at.x+1,at.y-5},{at.x+1,at.y+5},line);
+                draw->PathArcTo(at,5.f,-.8f,.8f,6);
+                draw->PathStroke(line,0,1.4f);
+            }
+            const float range = mesh.room->sounds[obj.sound].range;
+            if (isSelected) ring(p,vec3(range,0,0),vec3(0,0,range),line);
+            continue;
+        }
         if (obj.isLight) {
             const auto& room = *mesh.room;
             const vec3 p(obj.pose[0],obj.pose[1],obj.pose[2]);
@@ -868,19 +932,8 @@ void Editor::viewport(View& view) {
             const vec3 u = normalize(cross(axis,std::abs(axis.y) > .9f ? vec3(1,0,0) : vec3(0,1,0))), v = cross(axis,u);
             const vec3 middle = spot ? p+axis*tone.w*cone.w : p;
             const float radius = spot ? tone.w*std::sqrt(std::max(0.f,1.f-cone.w*cone.w)) : tone.w;
-            constexpr int segments = 40;
-            auto rim = [&](int k) {
-                const float a = 6.2831853f*float(k)/float(segments);
-                return middle+radius*(std::cos(a)*u+std::sin(a)*v);
-            };
-            auto stroke = [&](vec3 from, vec3 to) {
-                ImVec2 a,b;
-                if (!project(from,a) || !project(to,b)) return;
-                draw->AddLine(a,b,IM_COL32(8,16,23,150),3.f);
-                draw->AddLine(a,b,line,1.6f);
-            };
-            for (int k = 0; k < segments; ++k) stroke(rim(k),rim(k+1));
-            if (spot) for (int k = 0; k < segments; k += segments/4) stroke(p,rim(k));
+            ring(middle,radius*u,radius*v,line);
+            if (spot) for (vec3 side : {u,v,-u,-v}) stroke(p,middle+radius*side,line);
             continue;
         }
         if (!obj.isNpc && !obj.isEmpty) continue;
@@ -949,15 +1002,15 @@ void Editor::viewport(View& view) {
         if (!ImGui::IsMouseDown(0)) {
             dragging = false;
             finishEdit();
-        } else if (ImGui::IsMouseDragging(0) && (o.isLight || std::abs(ray.y) > .02f)) {
-            // Móvel anda no piso. A luz fica no ar, perto da altura do olho, onde o plano do piso
-            // foge para longe: ela anda no plano da tela e acompanha o cursor.
-            float t = o.isLight ? dot(anchor-view.eye,view.forward) : (anchor.y-view.eye.y)/ray.y;
+        } else if (ImGui::IsMouseDragging(0) && (o.point() || std::abs(ray.y) > .02f)) {
+            // Móvel anda no piso. Luz e som ficam no ar, perto da altura do olho, onde o plano do
+            // piso foge para longe: andam no plano da tela e acompanham o cursor.
+            float t = o.point() ? dot(anchor-view.eye,view.forward) : (anchor.y-view.eye.y)/ray.y;
             if (t > 0 && t < 80) {
                 auto d = view.eye+ray*t-anchor;
                 auto pose = start;
                 for (int axis : {0,1,2}) {
-                    if (axis == 1 && !o.isLight) continue;
+                    if (axis == 1 && !o.point()) continue;
                     pose[axis] += d[axis];
                     if (snap) pose[axis] = std::round(pose[axis]*10.f)*.1f;
                 }
@@ -965,7 +1018,7 @@ void Editor::viewport(View& view) {
             }
         }
     }
-    if (!o.isNpc && !o.isEmpty && !o.isLight) drawWireBox(extent(o),ImGui::GetColorU32(error ? warning : amber),1.4f);
+    if (!o.loose()) drawWireBox(extent(o),ImGui::GetColorU32(error ? warning : amber),1.4f);
 }
 
 void Editor::inspector(View& view) {
@@ -975,7 +1028,7 @@ void Editor::inspector(View& view) {
     ImGui::SetNextWindowSizeConstraints({284,0},{284,size.y-142});
     ImGui::Begin("##inspector",nullptr,(fixed & ~ImGuiWindowFlags_NoScrollbar) | ImGuiWindowFlags_AlwaysAutoResize);
     auto& o = objects[selected];
-    ImGui::TextColored(amber,"INSPETOR   /   %s",o.isSwitch ? "Interruptor" : (o.isNpc || o.isEmpty || o.isLight) ? o.resource.c_str() : o.name());
+    ImGui::TextColored(amber,"INSPETOR   /   %s",o.isSwitch ? "Interruptor" : o.loose() ? o.resource.c_str() : o.name());
     ImGui::TextWrapped("%s",o.id.c_str());
     ImGui::TextDisabled("%s",o.room.c_str());
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s",o.resource.c_str());
@@ -985,7 +1038,7 @@ void Editor::inspector(View& view) {
     ImGui::Spacing();
     const auto* ownedLight = o.isLight ? ownLight(o.id) : nullptr;
     const bool freeLight = ownedLight && ownedLight->contains("name");
-    if (o.isNpc || o.isEmpty || freeLight) {
+    if (o.isNpc || o.isEmpty || o.isSound || freeLight) {
         if (renameTargetId != o.id || renameSyncedName != o.resource) {
             renameTargetId = o.id;
             renameSyncedName = o.resource;
@@ -1010,7 +1063,7 @@ void Editor::inspector(View& view) {
             } else {
                 trimmed = trimmed.substr(first,last-first+1);
                 if (trimmed != o.resource) {
-                    const char* section = o.isNpc ? "npcs" : o.isLight ? "lights" : "objects";
+                    const char* section = o.isNpc ? "npcs" : o.isLight ? "lights" : o.isSound ? "sounds" : "objects";
                     draft.at(section).at(o.id)["name"] = trimmed;
                     o.resource = trimmed;
                     renameSyncedName = trimmed;
@@ -1020,7 +1073,7 @@ void Editor::inspector(View& view) {
         }
         ImGui::Spacing();
     }
-    if (!o.isLight) {
+    if (!o.point()) {
     constexpr struct { const char* key; const char* label; } categoryOptions[] = {
         {"", "Nenhuma"},
         {"npc", "NPC"},
@@ -1112,7 +1165,7 @@ void Editor::inspector(View& view) {
     ImGui::PushID(selected);
     for (const auto& f : fields) {
         if ((o.isNpc || o.isEmpty) && f.unit != "deg" && f.count != 3) continue;
-        if (o.isLight && f.count != 3) continue;
+        if (o.point() && f.count != 3) continue;
         ImGui::PushID(f.name.c_str());
         bool angle = f.unit == "deg";
         if (f.count == 3) ImGui::TextUnformatted("Posição na casa");
@@ -1159,7 +1212,7 @@ void Editor::inspector(View& view) {
     ImGui::PushStyleColor(ImGuiCol_Button,{.36f,.17f,.14f,1});
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered,{.50f,.21f,.16f,1});
     ImGui::PushStyleColor(ImGuiCol_ButtonActive,{.29f,.12f,.10f,1});
-    const char* removeLabel = (o.isNpc || o.isEmpty || o.isLight) ? "Apagar" : "Apagar do mapa";
+    const char* removeLabel = o.loose() ? "Apagar" : "Apagar do mapa";
     const bool planted = o.isLight && !ownedLight;
     ImGui::BeginDisabled(planted);
     bool remove = ImGui::Button(removeLabel,{-1,28});
@@ -1167,7 +1220,7 @@ void Editor::inspector(View& view) {
     ImGui::PopStyleColor(3);
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         ImGui::SetTooltip("%s",planted ? "Esta luz pertence à planta. Para apagá-la, use potência 0." :
-                               (o.isNpc || o.isEmpty || o.isLight) ? "Remove este objeto da cena." :
+                               o.loose() ? "Remove este objeto da cena." :
                                "Remove só este modelo da cena. A biblioteca mantém o recurso.");
     }
     if (remove) {
@@ -1179,6 +1232,42 @@ void Editor::inspector(View& view) {
     ImGui::Separator();
     }
     if (o.isEmpty) {
+        ImGui::End();
+        return;
+    }
+    if (o.isSound) {
+        auto& item = draft.at("sounds").at(o.id);
+        bool changed = false;
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Som");
+        ImGui::SameLine(96);
+        ImGui::SetNextItemWidth(-1);
+        const auto current = item.at("clip").get<std::string>();
+        if (ImGui::BeginCombo("##clipe",clips.value(current,current).c_str())) {
+            for (const auto& [clip,label] : clips.items())
+                if (ImGui::Selectable(label.get_ref<const std::string&>().c_str(),clip == current) && clip != current) {
+                    item["clip"] = clip;
+                    changed = true;
+                }
+            ImGui::EndCombo();
+        }
+        auto drag = [&](const char* key, const char* label, const char* format, float step, float low, float high) {
+            ImGui::PushID(key);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(label);
+            ImGui::SameLine(96);
+            ImGui::SetNextItemWidth(-1);
+            float value = item.at(key);
+            if (ImGui::DragFloat("##valor",&value,step,low,high,format,ImGuiSliderFlags_AlwaysClamp) && std::isfinite(value)) {
+                item[key] = value;
+                changed = true;
+            }
+            ImGui::PopID();
+        };
+        drag("volume","Volume","%.2f",.005f,0,1);
+        drag("range","Alcance","%.1f m",.05f,.5f,32);
+        ImGui::TextWrapped("Paredes e portas fechadas abafam o som. O círculo mostra até onde ele chega sem obstáculo.");
+        if (changed) request("show",house);
         ImGui::End();
         return;
     }
@@ -1216,6 +1305,23 @@ void Editor::inspector(View& view) {
             if (light) item["light"] = {{"offset",{0,1,0}},{"power",1.2}};
             else item.erase("light");
             if (!request("restore",house)) draft = checkpoint;
+            ImGui::End();
+            return;
+        }
+    }
+    if (!o.isSwitch && !o.isLight) {
+        const auto chosen = Json::json_pointer("/acoustics")/o.id;
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Som");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("De que o objeto é feito para o som: o quanto ele abafa.");
+        ImGui::SameLine(96);
+        if (const auto material = Finishes::soundMaterial(draft.contains(chosen) ? draft.at(chosen) : Json{})) {
+            if (!material->empty()) draft[chosen] = *material;
+            else {
+                draft.at("acoustics").erase(o.id);
+                if (draft.at("acoustics").empty()) draft.erase("acoustics");
+            }
+            request("show",house);
             ImGui::End();
             return;
         }
@@ -1381,11 +1487,15 @@ void Editor::draw(View& view) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Só para olhar a cena. Desligado, mostra as luzes como o jogo começa.");
         ImGui::Checkbox("Abrir portas",&preview.doors);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Só para olhar a cena e a luz que passa. O jogo começa com as portas fechadas.");
-        if (ImGui::Button("Criar luz",{-1,0})) {
+        auto create = [&](const char* label, const char* op, float height, float width) {
+            if (!ImGui::Button(label,{width,0})) return;
             vec3 p;
-            if (spawnPoint(view,p)) arrange({{"op","create_light"},{"position",{p.x,p.y+2.2f,p.z}}},p);
+            if (spawnPoint(view,p)) arrange({{"op",op},{"position",{p.x,p.y+height,p.z}}},p);
             else message = "Nenhum piso visível dentro de um cômodo à frente da câmera; gire ou aproxime a câmera.";
-        }
+        };
+        create("Criar luz","create_light",2.2f,(ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ItemSpacing.x)*.5f);
+        ImGui::SameLine();
+        create("Criar som","create_sound",1.f,-1);
         // Dica curta: a versão longa só entra se couber na largura disponível do campo.
         constexpr const char* longHint = "Objeto, modelo ou NPC";
         const float fieldWidth = ImGui::GetContentRegionAvail().x-2*ImGui::GetStyle().FramePadding.x;
@@ -1410,8 +1520,8 @@ void Editor::draw(View& view) {
                 ImGui::Separator();
             }
             ImGui::PushID(int(i));
-            bool chosen = (o.isSwitch || o.isNpc || o.isEmpty || o.isLight) ? int(i) == selected : std::ranges::find(selection,o.id) != selection.end();
-            const char* label = o.isSwitch ? o.path.c_str() : (o.isNpc || o.isEmpty || o.isLight) ? o.resource.c_str() : o.name();
+            bool chosen = o.isSwitch || o.loose() ? int(i) == selected : std::ranges::find(selection,o.id) != selection.end();
+            const char* label = o.isSwitch ? o.path.c_str() : o.loose() ? o.resource.c_str() : o.name();
             if (ImGui::Selectable(label,chosen,ImGuiSelectableFlags_AllowDoubleClick)) {
                 select(int(i),io.KeyCtrl);
                 reveal = false;

@@ -3,6 +3,7 @@
 #include <glm/glm.hpp>
 #include <nlohmann/json_fwd.hpp>
 #include <cstddef>
+#include <optional>
 #include <string>
 
 namespace venn {
@@ -48,6 +49,8 @@ public:
     // Controles de uma luz. `settings` guarda só o que difere de `base`; `position` e `power`
     // sempre vêm de `base`, e os demais campos podem faltar nos dois.
     static bool light(nlohmann::json& settings, const nlohmann::json& base, bool shaped);
+    // Escolha do material do som na largura restante. Devolve o novo valor; vazio é automático.
+    static std::optional<std::string> soundMaterial(const nlohmann::json& current);
     // Copia para a sala cor, alcance, raio e cone presentes no item.
     static void lamp(Room&, std::size_t index, const nlohmann::json& item);
     // A iluminação da sala deve ter acabado de ser reconstruída por Studio::update.

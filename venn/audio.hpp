@@ -5,16 +5,17 @@
 
 namespace venn {
 struct Room;
-struct View;
+class Acoustics;
 class Audio {
 public:
     Audio();
     ~Audio();
     Audio(const Audio&) = delete;
     Audio& operator=(const Audio&) = delete;
-    void update(glm::vec3 eye, glm::vec3 forward, float rain, bool muted, const View* view = nullptr);
+    void update(glm::vec3 eye, glm::vec3 forward, float rain, bool muted);
     void thunder(float delay, float volume);
-    void setRoom(const Room& room);
+    // Liga as fontes de som da casa e o caminho do som até o ouvinte.
+    void setRoom(const Room& room, const Acoustics& acoustics);
     void effect(int kind, glm::vec3 position);
     void feedback(glm::vec3 position, float strength);
     // Segue a legenda da simulação; devolve a amplitude para a mandíbula.

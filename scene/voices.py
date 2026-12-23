@@ -4,7 +4,6 @@ from array import array
 import ctypes as C
 import hashlib
 import json
-import math
 import os
 from pathlib import Path
 import struct
@@ -12,11 +11,9 @@ import sys
 from tempfile import NamedTemporaryFile
 
 
-MAGIC = b'VAUDIO01'
-STREAM_HEADER = struct.Struct('<8sII')
+MAGIC = b'VAUDIO02'
+STREAM_HEADER = struct.Struct('<8sI')
 CLIP_HEADER = struct.Struct('<BBHIIHHI')
-LOOP_NAME = struct.Struct('<H')
-LOOP_MIX = struct.Struct('<ffff')
 
 SFM_READ = 0x10
 SFM_WRITE = 0x20
@@ -330,12 +327,11 @@ def load_sounds(sounds_path, root):
         raise ValueError(f'{sounds_path}: manifesto sonoro deve ser um objeto')
     licenses = manifest.get('licenses')
     raw_effects = manifest.get('effects')
-    raw_loops = manifest.get('loops')
     if not isinstance(licenses, dict) or not all(isinstance(k, str) and isinstance(v, str)
                                                  for k, v in licenses.items()):
         raise ValueError(f'{sounds_path}: licenses inválido')
-    if not isinstance(raw_effects, list) or not isinstance(raw_loops, list):
-        raise ValueError(f'{sounds_path}: effects/loops inválidos')
+    if not isinstance(raw_effects, list):
+        raise ValueError(f'{sounds_path}: effects inválido')
 
     effects = []
     names = set()
@@ -374,48 +370,7 @@ def load_sounds(sounds_path, root):
             'loop': loop,
             'license': license_key,
         })
-
-    room_path = root / 'unity/Source/room.json'
-    try:
-        room = json.loads(room_path.read_text(encoding='utf-8'))
-    except OSError as error:
-        raise ValueError(f'falta a sala de origem para os laços {room_path}: {error}') from error
-    nodes = room.get('nodes')
-    if not isinstance(nodes, list):
-        raise ValueError(f'{room_path}: nodes invalid')
-
-    loops = []
-    for item in raw_loops:
-        if not isinstance(item, dict):
-            raise ValueError(f'{sounds_path}: laço inválido')
-        clip = item.get('clip')
-        node_name = item.get('node')
-        volume = item.get('volume')
-        if not isinstance(clip, str) or not clip.isascii() or clip not in names:
-            raise ValueError(f'{sounds_path}: laço com clipe desconhecido {clip!r}')
-        if not isinstance(node_name, str) or not node_name:
-            raise ValueError(f'{sounds_path}: laço sem nó: {clip}')
-        if (not isinstance(volume, (int, float)) or isinstance(volume, bool)
-                or not math.isfinite(volume) or volume < 0):
-            raise ValueError(f'{sounds_path}: volume inválido (deve ser >= 0) no laço {clip}')
-        node = next((entry for entry in nodes if entry.get('id') == node_name), None)
-        if node is None:
-            matches = [entry for entry in nodes if entry.get('clue') == node_name]
-            if len(matches) != 1:
-                raise ValueError(f'{clip}: nó {node_name!r} ausente ou ambíguo em {room_path}')
-            node = matches[0]
-        position = node.get('position')
-        if not isinstance(position, dict) or not all(
-                isinstance(position.get(axis), (int, float)) and not isinstance(position.get(axis), bool)
-                and math.isfinite(position.get(axis)) for axis in ('x', 'y', 'z')):
-            raise ValueError(f'{clip}: posição inválida no nó {node_name!r}')
-        loops.append({
-            'clip': clip,
-            'node': node_name,
-            'position': (float(position['x']), float(position['y']), float(position['z'])),
-            'volume': float(volume),
-        })
-    return licenses, effects, loops
+    return licenses, effects
 
 
 def trim_pcm(label, pcm, sample_rate, trim_ms):
@@ -440,7 +395,7 @@ def dialogue_include(constants, topics):
     return text
 
 
-def audio_credits(licenses, effects, loops, ogg_used):
+def audio_credits(licenses, effects, ogg_used):
     lines = [
         'Créditos de áudio do VIGÍLIA',
         '============================',
@@ -452,16 +407,6 @@ def audio_credits(licenses, effects, loops, ogg_used):
         lines.append(f'- {effect["name"]}')
         lines.append(f'  origem: {effect["source_path"]}')
         lines.append(f'  licença [{effect["license"]}]: {licenses[effect["license"]]}')
-    lines.append('')
-    lines.append('Laços de ambiente')
-    lines.append('-----------------')
-    if loops:
-        for loop in loops:
-            x, y, z = loop['position']
-            lines.append(f'- {loop["clip"]} no nó "{loop["node"]}" '
-                         f'(posição {x:.3f}, {y:.3f}, {z:.3f}; volume {loop["volume"]:.3f})')
-    else:
-        lines.append('- nenhum')
     lines.append('')
     lines.append('Falas')
     lines.append('-----')
@@ -499,7 +444,7 @@ def build_pack(catalog, dubbing, output, *, sounds_path=None, root=None):
     root = root.resolve() if root is not None else catalog.parents[2]
     sounds_path = sounds_path.resolve() if sounds_path is not None else catalog.with_name('sounds.json')
     interviews = recordings(catalog, dubbing, engine_dir)
-    licenses, effects, loops = load_sounds(sounds_path, root)
+    licenses, effects = load_sounds(sounds_path, root)
     voiced = [line for line in interviews if line['has_audio'] and line['actor_index'] is not None]
 
     codec = Codec()
@@ -513,7 +458,7 @@ def build_pack(catalog, dubbing, output, *, sounds_path=None, root=None):
     credits_path = None
     try:
         with pack_temp as pack:
-            pack.write(STREAM_HEADER.pack(MAGIC, len(effects) + len(voiced), len(loops)))
+            pack.write(STREAM_HEADER.pack(MAGIC, len(effects) + len(voiced)))
             for effect in effects:
                 label = f'efeito {effect["name"]}'
                 sample_rate, pcm = codec.decode(effect['clip'], label)
@@ -550,13 +495,7 @@ def build_pack(catalog, dubbing, output, *, sounds_path=None, root=None):
                     if line['section'] is not None:
                         topic_title = line['title'] if line['title'] is not None else line_label(line['text_str'])
                         topics.append((line['section'], topic_title, cpp_id))
-            for loop in loops:
-                name = loop['clip'].encode('ascii')
-                pack.write(LOOP_NAME.pack(len(name)))
-                pack.write(name)
-                x, y, z = loop['position']
-                pack.write(LOOP_MIX.pack(x, y, z, loop['volume']))
-        credits = audio_credits(licenses, effects, loops, ogg_used)
+        credits = audio_credits(licenses, effects, ogg_used)
         dialogue_path = write_temporary_text(output.with_name('dialogue.inc'),
                                              dialogue_include(constants, topics))
         credits_path = write_temporary_text(output.with_name('audio_credits.txt'), credits)

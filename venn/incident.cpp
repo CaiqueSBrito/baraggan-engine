@@ -1,4 +1,5 @@
 #include "incident.hpp"
+#include "acoustics.hpp"
 #include "audio.hpp"
 #include "renderer.hpp"
 #include "trace.hpp"
@@ -34,11 +35,10 @@ void receive(int fd, std::vector<T>& items, size_t limit) {
 }
 } // namespace
 
-Incident::Incident(int fd, Renderer& target, Audio& audio, const OccurrenceSpec& spec)
-    : game(target.room(), spec), renderer(target), channel(fd) {
+Incident::Incident(int fd, Renderer& target, Acoustics& paths, Audio& audio, const OccurrenceSpec& spec)
+    : game(target.room(), spec), renderer(target), acoustics(paths), channel(fd) {
     game.attachMedia(target, audio);
-    if (spec.venn()) behavior.emplace(target.room(), game.state);
-    audio.setRoom(target.room());
+    if (spec.venn()) behavior.emplace(target.room(), acoustics, game.state);
 }
 
 void Incident::rebuild(const std::vector<glm::vec3>& impacts, bool restore, const Rubble::Snapshot* saved) {
@@ -89,6 +89,8 @@ void Incident::rebuild(const std::vector<glm::vec3>& impacts, bool restore, cons
         target.bodies.push_back({{x,z},{w*.5f,d*.5f},{1,0},y-h*.5f,y+h*.5f});
         target.removed.push_back(0);
     }
+    for (const auto& layer : result.at("layers")) target.soundMaterials.push_back(target.layerSounds.at(layer.get<size_t>()));
+    for (const auto& id : result.at("broken_panes")) target.panes.at(id.get<size_t>()) = {};
     std::unique_ptr<Rubble> replacement;
     auto& simulation = restore ? replacement : rubble;
     if (!simulation) simulation = std::make_unique<Rubble>(target);
@@ -124,9 +126,10 @@ void Incident::advance(Exploration& player, View& view, Audio& audio, float dt) 
         game.advance(player,view,audio,*this,dt);
     }
     const bool restored = revision != game.loadRevision;
-    if (applied != game.impacts.size()) rebuild(game.impacts,false);
+    const bool ruptured = applied != game.impacts.size();
+    if (ruptured) rebuild(game.impacts,false);
     if (restored) {
-        if (game.vennCast()) behavior.emplace(renderer.room(),state);
+        if (game.vennCast()) behavior.emplace(renderer.room(),acoustics,state);
         audio.reset();
     }
     const float step = game.paused() || restored ? 0.f : dt;
@@ -142,8 +145,15 @@ void Incident::advance(Exploration& player, View& view, Audio& audio, float dt) 
             rubble->sync(room);
             if (room.bodies.size() != n && behavior) behavior->rebuild(room);
         }
+    }
+    // O quadro da ruptura já paga o recorte; o som passa pelo rombo no seguinte.
+    if (!ruptured) {
+        Span span(Slice::Audio);
+        acoustics.update(view);
+    }
+    if (step > 0 && behavior) {
         Span span(Slice::Behavior);
-        if (behavior) behavior->advance(state,view,step);
+        behavior->advance(state,view,step);
     }
     if (state.speaking >= 0 && !game.paused()) {
         Span span(Slice::Audio);

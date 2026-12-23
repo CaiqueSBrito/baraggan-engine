@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 import struct
 
+import acoustics
 import bake
 import construction
 import editing
@@ -223,6 +224,8 @@ class _Neighborhood:
         self.entities = studio.validate(self.doc, self.studio)
         if sum(item['kind'] == 'light' for item in self.entities.values()) > 32:
             raise ValueError('O pacote Studio do bairro comporta até 32 luzes somadas nas casas jogáveis')
+        if sum(item['kind'] == 'sound' for item in self.entities.values()) > 32:
+            raise ValueError('O pacote Studio do bairro comporta até 32 sons somados nas casas jogáveis')
 
     def compose(self, layer_names, procedural_index):
         # Registre a planta sem dano no mesmo atlas que renderiza a geometria final.
@@ -329,6 +332,8 @@ class _Neighborhood:
                 path = bake.ASSET_DIR / item['resource']
                 center, half = editing._shape(item['resource'], path.stat().st_mtime_ns)
                 item.update(center=center.tolist(), half=half.tolist())
+            if name in d['instances']:
+                item['sound'] = acoustics.instance(d, name)
             world[name] = item
         instances = {name: dict(item, position=world[name]['position']) for name, item in d['instances'].items()}
         # O empacotador precisa de um único prefixo para indexar os recursos.
@@ -345,7 +350,7 @@ class _Neighborhood:
                    if obj['path'] in d.get('removed', {})]
         bindings = {name: graph for name, graph in d['bindings'].items() if name in world}
         data = dict(entities=world, names=names, removed=removed, layers=index['layers'],
-                    lamps=index['lamps'], root=_PRIMARY,
+                    lamps=index['lamps'], root=_PRIMARY, sound=acoustics.resolve(d, index, _PRIMARY),
                     fragments=self.fragments, studio=dict(instances=instances, graphs=d['graphs'],
                                                           bindings=bindings, finishes=finishes))
         with bake.staged(output) as file:

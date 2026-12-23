@@ -122,10 +122,13 @@ class Structure:
             before, after = after, self._damage_plan(hits)
             damage.apply(after, hits)
             pieces = fracture.fracture(before, after, self.index)
+            # Cada impacto recompõe a planta; o vidro já quebrado continua quebrado.
+            kept = {id(pane) for pane in before.panes}
+            after.panes = [pane for pane in after.panes if id(pane) in kept]
             if i >= applied:
                 event['fragments'].extend(pieces['fragments'])
         remaining = {k: list(v) for k, v in self.static.items()}
-        parts, bodies = [], []
+        parts, bodies, layers = [], [], []
         for box in after.boxes:
             if 'motion' in box:
                 continue
@@ -140,8 +143,11 @@ class Structure:
             parts.append(mesh)
             if box.get('solid'):
                 bodies.append([*box['center'], *box['size']])
+                layers.append(self.layers[material])
         lost = [pair for group in remaining.values() for pair in group]
-        event.update(hidden=[b for b, _ in lost], removed=[i for _, i in lost if i is not None], bodies=bodies)
+        panes = {id(pane) for pane in after.panes}
+        event.update(hidden=[b for b, _ in lost], removed=[i for _, i in lost if i is not None], bodies=bodies,
+                     layers=layers, broken_panes=[i for i, pane in enumerate(self.base.panes) if id(pane) not in panes])
         nav = memoryview(bake.navigation(after))
         slab_end = 12 + 24 * WORD.unpack_from(nav, 4)[0]
         vertices = indices = b''

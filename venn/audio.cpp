@@ -1,6 +1,5 @@
 #include "audio.hpp"
-#include "exploration.hpp"
-#include "renderer.hpp"
+#include "acoustics.hpp"
 
 #include <SDL3/SDL.h>
 #include <glm/geometric.hpp>
@@ -11,6 +10,7 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -28,18 +28,18 @@ constexpr float oneShotNear = 1.3f;
 constexpr float oneShotFar = 15.f;
 constexpr float loopNear = 1.f;
 constexpr float loopFar = 500.f;
-constexpr float rainNear = 1.2f;
-constexpr float rainFar = 7.5f;
 constexpr float rainBase = .55f;
-constexpr float rainVolume = .11f;
+constexpr float rainVolume = .3f;
 constexpr float thunderBlend = .45f;
 constexpr float rugCutoff = 900.f;
 constexpr glm::vec3 up{0, 1, 0};
-constexpr glm::vec3 thunderPosition{-8.f, 3.5f, -12.f};
-const std::array<glm::vec3, 2> rainPositions{{
-    {.14f, 1.9f, -.68f},
-    {-2.44f, 1.9f, 1.42f},
-}};
+constexpr float hearingRange = 16.f;    // Além disso só chega o que atravessa em linha reta.
+constexpr float hearingStep = .25f;     // Quanto o ouvinte anda antes de refazer o caminho do som.
+constexpr float hearingJump = 2.f;      // Daí em diante é outro lugar, não um passo.
+constexpr int hearingBudget = 8192;     // Células por quadro.
+constexpr float rainSpacing = 2.f;
+constexpr float rainMargin = .6f;
+constexpr std::size_t rainBudget = 2;   // Pontos de chuva revistos por quadro.
 
 constexpr std::size_t shotPool = 16;
 constexpr std::size_t uiPool = 8;
@@ -50,15 +50,6 @@ struct Stereo {
     float left = 0;
     float right = 0;
 };
-
-Stereo spatial(glm::vec3 source, glm::vec3 eye, glm::vec3 right, float falloff)
-{
-    const auto d = source - eye;
-    const float horizontal = std::sqrt(d.x * d.x + d.z * d.z);
-    const float pan = .85f * std::clamp(glm::dot(d, right) / std::max(horizontal, .22f), -1.f, 1.f);
-    const float gain = 1.f / (1.f + falloff * glm::dot(d, d));
-    return {gain * std::sqrt(.5f * (1.f - pan)), gain * std::sqrt(.5f * (1.f + pan))};
-}
 
 float noise(std::uint32_t& seed)
 {
@@ -107,13 +98,6 @@ Stereo panGains(float pan)
     return {std::sqrt(.5f * (1.f - pan)), std::sqrt(.5f * (1.f + pan))};
 }
 
-float linearRolloff(float distance, float nearDistance, float farDistance)
-{
-    if (!(distance > nearDistance)) return 1.f;
-    if (distance >= farDistance) return 0.f;
-    return std::clamp(1.f - (distance - nearDistance) / (farDistance - nearDistance), 0.f, 1.f);
-}
-
 float logRolloff(float distance, float nearDistance, float farDistance)
 {
     if (!(distance > nearDistance)) return 1.f;
@@ -159,58 +143,6 @@ bool validUtf8(const unsigned char* bytes, std::size_t size)
     return true;
 }
 
-// A geometria é consultada apenas na thread de jogo, nunca pelo mixer.
-bool segmentBox(glm::vec3 a, glm::vec3 b, glm::vec3 half)
-{
-    float enter = .015f, leave = .985f;
-    const auto d = b - a;
-    for (int i = 0; i < 3; ++i) {
-        if (std::abs(d[i]) < 1e-6f) {
-            if (a[i] < -half[i] || a[i] > half[i]) return false;
-        } else {
-            const float t = (-half[i] - a[i]) / d[i];
-            const float u = (half[i] - a[i]) / d[i];
-            enter = std::max(enter, std::min(t, u));
-            leave = std::min(leave, std::max(t, u));
-            if (enter > leave) return false;
-        }
-    }
-    return true;
-}
-
-float obstruction(const Room& room, const View* view, glm::vec3 from, glm::vec3 to)
-{
-    int hits = 0;
-    for (std::size_t i = 0; i < room.bodies.size(); ++i) {
-        if (i == static_cast<std::size_t>(room.rug()) ||
-            (i < room.removed.size() && room.removed[i])) continue;
-        auto body = room.bodies[i];
-        if (view && i < static_cast<std::size_t>(room.rug()) && i < view->motion.size()) {
-            auto m = view->motion[i];
-            if (m.x == 0.f && m.y == 0.f) m.x = 1.f;
-            const float length = std::sqrt(m.x*m.x + m.y*m.y);
-            m.x /= length;
-            m.y /= length;
-            const auto rotate = [m](glm::vec2 v) { return glm::vec2(m.x*v.x-m.y*v.y, m.y*v.x+m.x*v.y); };
-            body.center = rotate(body.center) + glm::vec2(m.z, m.w);
-            body.axis = rotate(body.axis);
-        }
-        const glm::vec2 across{-body.axis.y, body.axis.x};
-        const auto local = [&](glm::vec3 p) {
-            const glm::vec2 d{p.x-body.center.x, p.z-body.center.y};
-            return glm::vec3(glm::dot(d, body.axis), p.y-(body.bottom+body.top)*.5f, glm::dot(d, across));
-        };
-        if (segmentBox(local(from), local(to), {body.half.x, (body.top-body.bottom)*.5f, body.half.y})) ++hits;
-        if (hits >= 6) return 6.f;
-    }
-    for (const auto& slab : room.slabs) {
-        const glm::vec3 center{(slab.low.x+slab.high.x)*.5f, (slab.bottom+slab.top)*.5f, (slab.low.y+slab.high.y)*.5f};
-        const glm::vec3 half{(slab.high.x-slab.low.x)*.5f, (slab.top-slab.bottom)*.5f, (slab.high.y-slab.low.y)*.5f};
-        if (segmentBox(from-center, to-center, half) && ++hits >= 6) return 6.f;
-    }
-    return static_cast<float>(hits);
-}
-
 struct Listener {
     glm::vec3 eye{0};
     glm::vec3 right{1, 0, 0};
@@ -223,75 +155,10 @@ struct SpatialResult {
     float cutoffTarget = 1.f;
 };
 
-SpatialResult computeCaseSpatial(const Room* room, const View* view, const Listener& listener,
-                                 glm::vec3 position, float falloff)
+SpatialResult spread(const Listener& listener, const Acoustics::Sound& sound, float gain)
 {
-    SpatialResult result{};
-    result.target = spatial(position, listener.eye, listener.right, falloff);
-    if (room) {
-        const float walls = obstruction(*room, view, position, listener.eye);
-        const float transmission = std::pow(.57f, walls);
-        result.target.left *= transmission;
-        result.target.right *= transmission;
-        result.cutoffTarget = std::pow(.52f, walls);
-    }
-    return result;
-}
-
-SpatialResult computeShotSpatial(const Room* room, const View* view, const Listener& listener,
-                                 glm::vec3 position, float level, float nearDistance,
-                                 float farDistance, float spatialBlend, bool linear, bool occlude)
-{
-    SpatialResult result{};
-    const float blend = std::clamp(spatialBlend, 0.f, 1.f);
-    float transmission = 1.f, cutoffFactor = 1.f;
-    if (blend > 0.f && occlude && room) {
-        const float walls = obstruction(*room, view, position, listener.eye);
-        transmission = std::pow(.57f, walls);
-        cutoffFactor = std::pow(.52f, walls);
-    }
-    const float distance = glm::length(position - listener.eye);
-    const float rolloff = linear ? linearRolloff(distance, nearDistance, farDistance)
-                                 : logRolloff(distance, nearDistance, farDistance);
-    const float distanceGain = rolloff * transmission;
-    const Stereo panned = panGains(panFactor(position, listener.eye, listener.right));
-    if (blend >= .999f) {
-        result.target.left = panned.left * distanceGain * level;
-        result.target.right = panned.right * distanceGain * level;
-    } else {
-        result.target.left = (1.f - blend) * level + blend * panned.left * distanceGain * level;
-        result.target.right = (1.f - blend) * level + blend * panned.right * distanceGain * level;
-    }
-    result.cutoffTarget = cutoffFactor;
-    return result;
-}
-
-SpatialResult computeLoopSpatial(const Room* room, const View* view, const Listener& listener,
-                                 glm::vec3 position, float level, float nearDistance,
-                                 float farDistance, bool linear, bool isSpatial, bool occlude,
-                                 bool active, bool release)
-{
-    SpatialResult result{};
-    if (!active || release || level <= 0.f) return result;
-    if (!isSpatial) {
-        result.target = {level, level};
-        return result;
-    }
-    const float distance = glm::length(position - listener.eye);
-    float transmission = 1.f, cutoffFactor = 1.f;
-    if (occlude && room) {
-        const float walls = obstruction(*room, view, position, listener.eye);
-        transmission = std::pow(.57f, walls);
-        cutoffFactor = std::pow(.52f, walls);
-    }
-    const float rolloff = linear ? linearRolloff(distance, nearDistance, farDistance)
-                                 : logRolloff(distance, nearDistance, farDistance);
-    const float gain = level * rolloff * transmission;
-    const Stereo panned = panGains(panFactor(position, listener.eye, listener.right));
-    result.target.left = panned.left * gain;
-    result.target.right = panned.right * gain;
-    result.cutoffTarget = cutoffFactor;
-    return result;
+    const Stereo panned = panGains(panFactor(sound.position, listener.eye, listener.right));
+    return {{panned.left * gain, panned.right * gain}, sound.cutoff};
 }
 
 void outputCase(float* frame, int channels, float sample, Stereo& gain, Stereo target,
@@ -323,23 +190,15 @@ struct PackClip {
     std::string name;
 };
 
-struct PackLoop {
-    std::size_t clipIndex = 0;
-    glm::vec3 position{};
-    float volume = 0.f;
-    std::string name;
-};
-
 struct Pack {
     std::vector<unsigned char> bytes;
     std::vector<PackClip> clips;
-    std::vector<PackLoop> loops;
 
     bool parse(std::vector<unsigned char>&& raw)
     {
         bytes = std::move(raw);
         const std::size_t size = bytes.size();
-        if (size < 16 || std::memcmp(bytes.data(), "VAUDIO01", 8) != 0) return false;
+        if (size < 16 || std::memcmp(bytes.data(), "VAUDIO02", 8) != 0) return false;
         std::size_t pos = 8;
         const auto u8 = [&](std::uint8_t& value) -> bool {
             if (pos >= size) return false;
@@ -359,15 +218,9 @@ struct Pack {
             pos += 4;
             return true;
         };
-        const auto f32 = [&](float& value) -> bool {
-            std::uint32_t rawValue = 0;
-            if (!u32(rawValue)) return false;
-            std::memcpy(&value, &rawValue, sizeof(value));
-            return true;
-        };
 
-        std::uint32_t clipCount = 0, loopCount = 0;
-        if (!u32(clipCount) || !u32(loopCount)) return false;
+        std::uint32_t clipCount = 0;
+        if (!u32(clipCount)) return false;
         if (clipCount > (size - pos) / 20) return false;
         clips.reserve(clipCount);
         for (std::uint32_t i = 0; i < clipCount; ++i) {
@@ -415,28 +268,6 @@ struct Pack {
             }
             pos += dataBytes;
             clips.push_back(std::move(clip));
-        }
-        if (loopCount > (size - pos) / 18) return false;
-        loops.reserve(loopCount);
-        for (std::uint32_t i = 0; i < loopCount; ++i) {
-            std::uint16_t nameBytes = 0;
-            if (!u16(nameBytes) || nameBytes > size - pos) return false;
-            std::string name;
-            if (nameBytes) name.assign(reinterpret_cast<const char*>(bytes.data() + pos), nameBytes);
-            pos += nameBytes;
-            float x = 0, y = 0, z = 0, volume = 0;
-            if (!f32(x) || !f32(y) || !f32(z) || !f32(volume)) return false;
-            if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) ||
-                !std::isfinite(volume) || volume < 0.f) return false;
-            std::size_t clipIndex = clips.size();
-            for (std::size_t j = 0; j < clips.size(); ++j) {
-                if (clips[j].name == name) {
-                    clipIndex = j;
-                    break;
-                }
-            }
-            if (clipIndex == clips.size()) return false;
-            loops.push_back(PackLoop{clipIndex, {x, y, z}, volume, std::move(name)});
         }
         return pos == size;
     }
@@ -672,12 +503,7 @@ struct ShotInbox {
     float pitch = 1.f;
     float delay = 0.f;
     float extraCutoff = 0.f;
-    float spatialBlend = 1.f;
-    float nearDistance = oneShotNear;
-    float farDistance = oneShotFar;
     float cutoffTarget = 1.f;
-    bool linear = false;
-    bool occlude = true;
     bool active = false;
     std::uint32_t serial = 0;
 };
@@ -715,13 +541,9 @@ struct LoopInbox {
     float level = 0.f;
     float pitch = 1.f;
     float cutoffTarget = 1.f;
-    float nearDistance = loopNear;
     float farDistance = loopFar;
-    bool linear = false;
     bool spatial = true;
-    bool occlude = true;
     bool release = false;
-    bool snapGain = false;
     bool active = false;
     std::uint32_t id = 0;
 };
@@ -787,9 +609,8 @@ struct InboxSnapshot {
     Listener listener{};
     bool paused = false;
     std::uint64_t generation = 1;
-    std::array<LoopInbox, 2> rain{};
-    std::vector<LoopInbox> environmentLoops;
-    std::size_t environmentLoopCount = 0;
+    std::array<LoopInbox, 2> rain{}; // Um por ouvido.
+    std::array<LoopInbox, Room::maxSounds> environmentLoops{};
     std::array<LoopInbox, loopPool> loops{};
     std::array<ShotInbox, shotPool> shots{};
     ShotInbox thunderShot{};
@@ -799,101 +620,78 @@ struct InboxSnapshot {
     VoiceInbox voice{};
 };
 
-struct CaseUpdateItem {
-    std::size_t slot = 0;
-    std::uint32_t serial = 0;
+// Fonte cujo caminho é recalculado no quadro; os ponteiros são de vagas fixas da caixa de entrada.
+struct Pending {
+    enum class Kind : std::uint8_t { Case, Shot, Loop };
+    Stereo* target = nullptr;
+    float* cutoffTarget = nullptr;
     glm::vec3 position{0};
-    SpatialResult result{};
-};
-
-struct LoopUpdateItem {
-    std::size_t slot = 0;
-    std::uint32_t id = 0;
-    glm::vec3 position{0};
-    float level = 0.f;
-    float nearDistance = loopNear;
-    float farDistance = loopFar;
-    bool linear = false;
+    float level = 0.f, farDistance = loopFar;
+    Kind kind = Kind::Case;
     bool spatial = true;
-    bool occlude = true;
-    bool active = false;
-    bool release = false;
     SpatialResult result{};
 };
 
-struct ShotUpdateItem {
-    std::size_t slot = 0;
-    std::uint32_t serial = 0;
-    glm::vec3 position{0};
-    float level = 0.f;
-    float nearDistance = oneShotNear;
-    float farDistance = oneShotFar;
-    float spatialBlend = 1.f;
-    bool linear = false;
-    bool occlude = true;
-    SpatialResult result{};
-};
+// O som de fora chega de todos os lados da casa: portas, janelas e rombos o deixam entrar.
+struct Exterior {
+    struct Point {
+        glm::vec3 position;
+        Acoustics::Sound sound;
+    };
+    std::vector<Point> points;
+    std::size_t next = 0;
+    SpatialResult result{{.7071f, .7071f}, 1.f};
 
-struct UpdateScratch {
-    Listener listener{};
-    const Room* room = nullptr;
-    std::uint64_t generation = 0;
-    std::uint64_t roomEpoch = 0;
-
-    std::array<CaseUpdateItem, effectPool> effects{};
-    std::size_t effectCount = 0;
-
-    CaseUpdateItem voice{};
-    bool hasVoice = false;
-
-    LoopUpdateItem feedbackLoop{};
-    bool hasFeedback = false;
-
-    std::array<LoopUpdateItem, loopPool> loops{};
-    std::size_t loopCount = 0;
-
-    std::vector<LoopUpdateItem> environmentLoops;
-    std::size_t environmentLoopCount = 0;
-
-    std::array<LoopUpdateItem, 2> rain{};
-    std::size_t rainCount = 0;
-
-    std::array<ShotUpdateItem, shotPool> shots{};
-    std::size_t shotCount = 0;
-
-    ShotUpdateItem thunderShot{};
-    bool hasThunder = false;
-
-    void clearCounts()
+    void place(const Room& room)
     {
-        effectCount = 0;
-        hasVoice = false;
-        hasFeedback = false;
-        loopCount = 0;
-        environmentLoopCount = 0;
-        rainCount = 0;
-        shotCount = 0;
-        hasThunder = false;
+        points.clear();
+        next = 0;
+        if (room.zones.empty()) return;
+        glm::vec2 low = room.zones[0].low, high = room.zones[0].high;
+        std::vector<float> floors;
+        for (const auto& zone : room.zones) {
+            low = glm::min(low, zone.low);
+            high = glm::max(high, zone.high);
+            if (std::ranges::find(floors, zone.floor) == floors.end()) floors.push_back(zone.floor);
+        }
+        low -= rainMargin;
+        high += rainMargin;
+        const auto along = [&](glm::vec2 a, glm::vec2 b, float height) {
+            const int count = std::max(1, static_cast<int>(glm::distance(a, b) / rainSpacing));
+            for (int i = 0; i < count; ++i) {
+                const glm::vec2 p = a + (b - a) * (static_cast<float>(i) / static_cast<float>(count));
+                points.push_back({{p.x, height, p.y}, {}});
+            }
+        };
+        for (const float floor : floors) {
+            const float height = floor + 1.5f;
+            along(low, {high.x, low.y}, height);
+            along({high.x, low.y}, high, height);
+            along(high, {low.x, high.y}, height);
+            along({low.x, high.y}, low, height);
+        }
+    }
+
+    void combine(const Listener& listener)
+    {
+        if (points.empty()) return;
+        float left = 0.f, right = 0.f, bright = 0.f, total = 0.f;
+        for (const auto& point : points) {
+            const auto d = point.position - listener.eye;
+            const float weight = 1.f / (1.f + glm::dot(d, d));
+            const auto heard = spread(listener, point.sound, point.sound.gain);
+            const float l = weight * heard.target.left * heard.target.left;
+            const float r = weight * heard.target.right * heard.target.right;
+            left += l;
+            right += r;
+            bright += (l + r) * point.sound.cutoff;
+            total += weight;
+        }
+        const float energy = left + right;
+        result = {{std::sqrt(left / total), std::sqrt(right / total)},
+                  energy > 1e-9f ? bright / energy : 1.f};
     }
 };
-
-LoopUpdateItem captureLoop(std::size_t slot, const LoopInbox& loop)
-{
-    return LoopUpdateItem{
-        slot, loop.id, loop.position, loop.level,
-        loop.nearDistance, loop.farDistance, loop.linear,
-        loop.spatial, loop.occlude, loop.active, loop.release, {}
-    };
-}
-
-ShotUpdateItem captureShot(std::size_t slot, const ShotInbox& shot)
-{
-    return ShotUpdateItem{
-        slot, shot.serial, shot.position, shot.level,
-        shot.nearDistance, shot.farDistance, shot.spatialBlend,
-        shot.linear, shot.occlude, {}
-    };
-}
 
 } // namespace
 
@@ -907,12 +705,21 @@ struct Audio::State {
     const PackClip* stepGroundClip = nullptr;
     const PackClip* feedbackClip = nullptr;
 
+    // A casa e o caminho do som pertencem à thread principal; o mixer só recebe ganhos prontos.
+    const Room* room = nullptr;
+    const Acoustics* acoustics = nullptr;
+    std::array<Acoustics::Field, 2> fields;
+    std::size_t heard = 0;   // Campo em uso; o outro é o que está em construção.
+    bool building = false;
+    glm::vec3 ear{0};
+    Exterior exterior;
+    std::array<Pending, effectPool + shotPool + loopPool + Room::maxSounds + 2> pending{};
+    std::size_t pendingCount = 0;
+
     // Caixa de entrada compartilhada sob trava curta; nunca segura trava durante oclusão ou mixagem.
     std::mutex inboxMutex;
     struct Inbox {
         InboxSnapshot data;
-        const Room* room = nullptr;
-        std::uint64_t roomEpoch = 1;
         std::uint32_t seed = 0x589d34e1u;
         std::uint32_t effectSeed = 0x638d153bu;
         std::uint32_t shotSerial = 0;
@@ -929,7 +736,7 @@ struct Audio::State {
     struct Mixer {
         InboxSnapshot snap;
         std::array<LoopMixer, 2> rain{};
-        std::vector<LoopMixer> environmentLoops;
+        std::array<LoopMixer, Room::maxSounds> environmentLoops{};
         std::array<LoopMixer, loopPool> loops{};
         std::array<ShotMixer, shotPool> shots{};
         ShotMixer thunderShot{};
@@ -938,9 +745,6 @@ struct Audio::State {
         LoopMixer feedbackLoop{};
         VoiceMixer voice{};
     } mixer;
-
-    // Buffers reutilizados somente na thread principal para calcular oclusão fora da trava.
-    UpdateScratch updateScratch;
 
     SDL_AudioStream* stream = nullptr;
     SDL_AudioDeviceID device = 0;
@@ -976,18 +780,110 @@ struct Audio::State {
         stepWoodClip = pack->findEffect("step_wood");
         stepGroundClip = pack->findEffect("step_ground");
         feedbackClip = pack->findEffect("feedback_squeal");
-        // Pré-aloca todos os vetores antes de registrar o callback para zero alocação em postmix/update.
-        const std::size_t envCount = pack->loops.size();
-        inbox.data.environmentLoops.resize(envCount);
-        inbox.data.environmentLoopCount = 0;
-        mixer.snap.environmentLoops.resize(envCount);
-        mixer.snap.environmentLoopCount = 0;
-        mixer.environmentLoops.resize(envCount);
-        updateScratch.environmentLoops.resize(envCount);
-        setupRainLocked(std::array<SpatialResult, 2>{});
+        setupRainLocked();
     }
 
-    void setupRainLocked(const std::array<SpatialResult, 2>& spatials)
+    // Mantém o caminho do som até o ouvinte. O primeiro sai inteiro; os seguintes, aos poucos.
+    void listen(const Listener& listener)
+    {
+        ear = listener.eye;
+        if (!acoustics) return;
+        auto& current = fields[heard];
+        const float moved = glm::distance(current.origin, ear);
+        if (!current.complete || moved > hearingJump) {
+            building = false;
+            acoustics->start(current, ear, hearingRange);
+            acoustics->expand(current, std::numeric_limits<int>::max());
+            for (auto& point : exterior.points) point.sound = hear(point.position);
+        } else {
+            auto& next = fields[1 - heard];
+            if (!building && (moved > hearingStep || current.revision != acoustics->revision())) {
+                acoustics->start(next, ear, hearingRange);
+                building = true;
+            }
+            if (building && acoustics->expand(next, hearingBudget)) {
+                heard = 1 - heard;
+                building = false;
+            }
+            for (std::size_t i = 0; i < std::min(rainBudget, exterior.points.size()); ++i) {
+                auto& point = exterior.points[exterior.next];
+                point.sound = hear(point.position);
+                exterior.next = (exterior.next + 1) % exterior.points.size();
+            }
+        }
+        exterior.combine(listener);
+    }
+
+    Acoustics::Sound hear(glm::vec3 source)
+    {
+        if (!acoustics || !fields[heard].complete) return {1, 1, source};
+        return acoustics->hear(fields[heard], ear, source);
+    }
+
+    SpatialResult caseSpatial(const Listener& listener, glm::vec3 position)
+    {
+        const auto sound = hear(position);
+        const auto d = sound.position - listener.eye;
+        return spread(listener, sound, sound.gain / (1.f + .20f * glm::dot(d, d)));
+    }
+
+    SpatialResult pointSpatial(const Listener& listener, glm::vec3 position, float level,
+                               float nearDistance, float farDistance)
+    {
+        const float gain = level * logRolloff(glm::distance(position, listener.eye), nearDistance, farDistance);
+        if (gain <= 0.f) return {};
+        const auto sound = hear(position);
+        return spread(listener, sound, gain * sound.gain);
+    }
+
+    SpatialResult shotSpatial(const Listener& listener, glm::vec3 position, float level)
+    {
+        return pointSpatial(listener, position, level, oneShotNear, oneShotFar);
+    }
+
+    SpatialResult loopSpatial(const Listener& listener, glm::vec3 position, float level,
+                              float farDistance, bool isSpatial)
+    {
+        if (!isSpatial) return {{level, level}, 1.f};
+        return pointSpatial(listener, position, level, loopNear, farDistance);
+    }
+
+    // O trovão vem de longe: parte sempre chega, e o resto entra pelos mesmos lugares que a chuva.
+    SpatialResult thunderSpatial(float level) const
+    {
+        const auto& e = exterior.result;
+        return {{level * (1.f - thunderBlend + thunderBlend * e.target.left),
+                 level * (1.f - thunderBlend + thunderBlend * e.target.right)}, e.cutoffTarget};
+    }
+
+    void aimRainLocked()
+    {
+        const float level = rainVolume * inbox.data.listener.rain / rainBase;
+        auto& rain = inbox.data.rain;
+        rain[0].target = {level * exterior.result.target.left, 0.f};
+        rain[1].target = {0.f, level * exterior.result.target.right};
+        for (auto& loop : rain) loop.cutoffTarget = exterior.result.cutoffTarget;
+    }
+
+    void placeSoundsLocked()
+    {
+        for (auto& loop : inbox.data.environmentLoops) loop = LoopInbox{};
+        if (!room || !pack) return;
+        std::size_t count = 0;
+        for (const auto& source : room->sounds) {
+            const PackClip* clip = pack->findEffect(source.clip);
+            if (!clip || clip->sampleCount == 0 || count == Room::maxSounds) continue;
+            auto& loop = inbox.data.environmentLoops[count++];
+            loop.clip = clip;
+            loop.position = source.position;
+            loop.level = source.volume;
+            loop.farDistance = source.range;
+            loop.active = true;
+            loop.id = nextSerial(inbox.envSerial);
+        }
+    }
+
+    void setupRainLocked()
     {
         for (std::size_t i = 0; i < inbox.data.rain.size(); ++i) {
             inbox.data.rain[i] = LoopInbox{};
@@ -998,25 +894,14 @@ struct Audio::State {
             if (start >= rainClip->sampleCount) start = rainClip->sampleCount - 1u;
             r.clip = rainClip;
             r.startSample = static_cast<double>(start);
-            r.position = rainPositions[i];
-            r.level = rainVolume * inbox.data.listener.rain / rainBase;
-            r.pitch = 1.f;
-            r.spatial = true;
-            r.linear = true;
-            r.nearDistance = rainNear;
-            r.farDistance = rainFar;
-            r.occlude = true;
-            r.snapGain = false;
             r.active = true;
             r.id = nextSerial(inbox.rainSerial);
-            r.target = spatials[i].target;
-            r.cutoffTarget = spatials[i].cutoffTarget;
         }
+        aimRainLocked();
     }
 
     void fillShotInbox(ShotInbox& shot, const PackClip& clip, glm::vec3 position, float level,
-                       float pitch, float spatialBlend, float delay, float extraCutoff, bool occlude,
-                       float nearDistance, float farDistance, bool linear, SpatialResult spatialResult)
+                       float pitch, float delay, float extraCutoff, SpatialResult spatialResult)
     {
         shot = ShotInbox{};
         shot.clip = &clip;
@@ -1025,11 +910,6 @@ struct Audio::State {
         shot.pitch = std::isfinite(pitch) && pitch > 0.f ? pitch : 1.f;
         shot.delay = std::isfinite(delay) ? std::max(0.f, delay) : 0.f;
         shot.extraCutoff = extraCutoff;
-        shot.spatialBlend = spatialBlend;
-        shot.nearDistance = nearDistance;
-        shot.farDistance = farDistance;
-        shot.linear = linear;
-        shot.occlude = occlude;
         shot.active = true;
         shot.serial = nextSerial(inbox.shotSerial);
         shot.target = spatialResult.target;
@@ -1083,121 +963,63 @@ struct Audio::State {
         inbox.data.feedbackLoop = LoopInbox{};
     }
 
-    void computeScratchSpatial(const View* view)
+    void collectLocked()
     {
-        auto& u = updateScratch;
-        for (std::size_t i = 0; i < u.effectCount; ++i) {
-            auto& item = u.effects[i];
-            item.result = computeCaseSpatial(u.room, view, u.listener, item.position, .20f);
-        }
-        if (u.hasVoice)
-            u.voice.result = computeCaseSpatial(u.room, view, u.listener, u.voice.position, .20f);
-        if (u.hasFeedback) {
-            const auto& f = u.feedbackLoop;
-            u.feedbackLoop.result = computeLoopSpatial(u.room, view, u.listener, f.position, f.level,
-                                                       f.nearDistance, f.farDistance, f.linear,
-                                                       f.spatial, f.occlude, f.active, f.release);
-        }
-        for (std::size_t i = 0; i < u.loopCount; ++i) {
-            auto& item = u.loops[i];
-            item.result = computeLoopSpatial(u.room, view, u.listener, item.position, item.level,
-                                             item.nearDistance, item.farDistance, item.linear,
-                                             item.spatial, item.occlude, item.active, item.release);
-        }
-        for (std::size_t i = 0; i < u.environmentLoopCount; ++i) {
-            auto& item = u.environmentLoops[i];
-            item.result = computeLoopSpatial(u.room, view, u.listener, item.position, item.level,
-                                             item.nearDistance, item.farDistance, item.linear,
-                                             item.spatial, item.occlude, item.active, item.release);
-        }
-        for (std::size_t i = 0; i < u.rainCount; ++i) {
-            auto& item = u.rain[i];
-            item.result = computeLoopSpatial(u.room, view, u.listener, item.position, item.level,
-                                             item.nearDistance, item.farDistance, item.linear,
-                                             item.spatial, item.occlude, item.active, item.release);
-        }
-        for (std::size_t i = 0; i < u.shotCount; ++i) {
-            auto& item = u.shots[i];
-            item.result = computeShotSpatial(u.room, view, u.listener, item.position, item.level,
-                                             item.nearDistance, item.farDistance, item.spatialBlend,
-                                             item.linear, item.occlude);
-        }
-        if (u.hasThunder) {
-            const auto& t = u.thunderShot;
-            u.thunderShot.result = computeShotSpatial(u.room, view, u.listener, t.position, t.level,
-                                                      t.nearDistance, t.farDistance, t.spatialBlend,
-                                                      t.linear, t.occlude);
+        auto& data = inbox.data;
+        pendingCount = 0;
+        const auto add = [&](auto& slot, Pending::Kind kind) -> Pending& {
+            auto& item = pending[pendingCount++];
+            item = Pending{};
+            item.target = &slot.target;
+            item.cutoffTarget = &slot.cutoffTarget;
+            item.position = slot.position;
+            item.kind = kind;
+            return item;
+        };
+        const auto addLoop = [&](LoopInbox& loop) {
+            if (!loop.active) return;
+            auto& item = add(loop, Pending::Kind::Loop);
+            item.level = loop.release ? 0.f : loop.level;
+            item.farDistance = loop.farDistance;
+            item.spatial = loop.spatial;
+        };
+        for (auto& effect : data.effects)
+            if (effect.active) add(effect, Pending::Kind::Case);
+        if (data.voice.playing) add(data.voice, Pending::Kind::Case);
+        addLoop(data.feedbackLoop);
+        for (auto& loop : data.loops) addLoop(loop);
+        for (auto& loop : data.environmentLoops) addLoop(loop);
+        for (auto& shot : data.shots)
+            if (shot.active) add(shot, Pending::Kind::Shot).level = shot.level;
+    }
+
+    void computePending(const Listener& listener)
+    {
+        for (std::size_t i = 0; i < pendingCount; ++i) {
+            auto& item = pending[i];
+            switch (item.kind) {
+            case Pending::Kind::Case: item.result = caseSpatial(listener, item.position); break;
+            case Pending::Kind::Shot: item.result = shotSpatial(listener, item.position, item.level); break;
+            case Pending::Kind::Loop:
+                item.result = loopSpatial(listener, item.position, item.level, item.farDistance, item.spatial);
+                break;
+            }
         }
     }
 
-    void publishScratchSpatialLocked()
+    // Só a thread principal reocupa vagas: uma que o mixer liberou no meio-tempo continua livre.
+    void publishLocked()
     {
-        auto& u = updateScratch;
-        if (inbox.data.generation != u.generation || inbox.data.listener.muted) return;
-        for (std::size_t i = 0; i < u.effectCount; ++i) {
-            const auto& item = u.effects[i];
-            auto& dst = inbox.data.effects[item.slot];
-            if (dst.active && dst.serial == item.serial) {
-                dst.target = item.result.target;
-                dst.cutoffTarget = item.result.cutoffTarget;
-            }
+        for (std::size_t i = 0; i < pendingCount; ++i) {
+            const auto& item = pending[i];
+            *item.target = item.result.target;
+            *item.cutoffTarget = item.result.cutoffTarget;
         }
-        if (u.hasVoice) {
-            auto& dst = inbox.data.voice;
-            if (dst.playing && dst.serial == u.voice.serial) {
-                dst.target = u.voice.result.target;
-                dst.cutoffTarget = u.voice.result.cutoffTarget;
-            }
-        }
-        if (u.hasFeedback) {
-            auto& dst = inbox.data.feedbackLoop;
-            if (dst.active && dst.id == u.feedbackLoop.id && dst.release == u.feedbackLoop.release) {
-                dst.target = u.feedbackLoop.result.target;
-                dst.cutoffTarget = u.feedbackLoop.result.cutoffTarget;
-            }
-        }
-        for (std::size_t i = 0; i < u.loopCount; ++i) {
-            const auto& item = u.loops[i];
-            auto& dst = inbox.data.loops[item.slot];
-            if (dst.active && dst.id == item.id && dst.release == item.release) {
-                dst.target = item.result.target;
-                dst.cutoffTarget = item.result.cutoffTarget;
-            }
-        }
-        if (inbox.roomEpoch == u.roomEpoch) {
-            for (std::size_t i = 0; i < u.environmentLoopCount; ++i) {
-                const auto& item = u.environmentLoops[i];
-                if (item.slot >= inbox.data.environmentLoopCount) continue;
-                auto& dst = inbox.data.environmentLoops[item.slot];
-                if (dst.active && dst.id == item.id && dst.release == item.release) {
-                    dst.target = item.result.target;
-                    dst.cutoffTarget = item.result.cutoffTarget;
-                }
-            }
-        }
-        for (std::size_t i = 0; i < u.rainCount; ++i) {
-            const auto& item = u.rain[i];
-            auto& dst = inbox.data.rain[item.slot];
-            if (dst.active && dst.id == item.id && dst.release == item.release) {
-                dst.target = item.result.target;
-                dst.cutoffTarget = item.result.cutoffTarget;
-            }
-        }
-        for (std::size_t i = 0; i < u.shotCount; ++i) {
-            const auto& item = u.shots[i];
-            auto& dst = inbox.data.shots[item.slot];
-            if (dst.active && dst.serial == item.serial) {
-                dst.target = item.result.target;
-                dst.cutoffTarget = item.result.cutoffTarget;
-            }
-        }
-        if (u.hasThunder) {
-            auto& dst = inbox.data.thunderShot;
-            if (dst.active && dst.serial == u.thunderShot.serial) {
-                dst.target = u.thunderShot.result.target;
-                dst.cutoffTarget = u.thunderShot.result.cutoffTarget;
-            }
-        }
+        auto& thunder = inbox.data.thunderShot;
+        const auto result = thunderSpatial(thunder.level);
+        thunder.target = result.target;
+        thunder.cutoffTarget = result.cutoffTarget;
+        aimRainLocked();
     }
 
     void syncLoopSlot(LoopMixer& mix, const LoopInbox& in)
@@ -1210,8 +1032,8 @@ struct Audio::State {
         }
         if (in.id != mix.id) {
             mix.resampler.init(pack.get(), in.clip, in.startSample, true);
-            mix.gain = in.snapGain ? in.target : Stereo{};
-            mix.cutoff = in.snapGain ? in.cutoffTarget : 1.f;
+            mix.gain = {};
+            mix.cutoff = 1.f;
             mix.filter = 0.f;
             mix.id = in.id;
             mix.active = true;
@@ -1310,14 +1132,8 @@ struct Audio::State {
         const auto& snap = mixer.snap;
         for (std::size_t i = 0; i < mixer.rain.size(); ++i)
             syncLoopSlot(mixer.rain[i], snap.rain[i]);
-        const std::size_t envCount = std::min(snap.environmentLoopCount, mixer.environmentLoops.size());
-        for (std::size_t i = 0; i < envCount; ++i)
+        for (std::size_t i = 0; i < mixer.environmentLoops.size(); ++i)
             syncLoopSlot(mixer.environmentLoops[i], snap.environmentLoops[i]);
-        for (std::size_t i = envCount; i < mixer.environmentLoops.size(); ++i) {
-            mixer.environmentLoops[i].active = false;
-            mixer.environmentLoops[i].id = 0;
-            mixer.environmentLoops[i].finished = false;
-        }
         for (std::size_t i = 0; i < mixer.loops.size(); ++i)
             syncLoopSlot(mixer.loops[i], snap.loops[i]);
         syncLoopSlot(mixer.feedbackLoop, snap.feedbackLoop);
@@ -1435,8 +1251,7 @@ struct Audio::State {
             }
         }
 
-        const std::size_t envCount = std::min(snap.environmentLoopCount, mixer.environmentLoops.size());
-        for (std::size_t i = 0; i < envCount; ++i)
+        for (std::size_t i = 0; i < mixer.environmentLoops.size(); ++i)
             if (mixer.environmentLoops[i].active)
                 renderLoop(mixer.environmentLoops[i], snap.environmentLoops[i], buffer, frames, channels, dt, attack, release, invFreq);
         for (std::size_t i = 0; i < mixer.loops.size(); ++i)
@@ -1516,12 +1331,7 @@ struct Audio::State {
             s.mixer.snap.paused = s.inbox.data.paused;
             s.mixer.snap.generation = s.inbox.data.generation;
             s.mixer.snap.rain = s.inbox.data.rain;
-            const std::size_t count = std::min(s.inbox.data.environmentLoopCount,
-                                               s.mixer.snap.environmentLoops.size());
-            s.mixer.snap.environmentLoopCount = count;
-            if (count > 0)
-                std::copy_n(s.inbox.data.environmentLoops.data(), count,
-                            s.mixer.snap.environmentLoops.data());
+            s.mixer.snap.environmentLoops = s.inbox.data.environmentLoops;
             s.mixer.snap.loops = s.inbox.data.loops;
             s.mixer.snap.shots = s.inbox.data.shots;
             s.mixer.snap.thunderShot = s.inbox.data.thunderShot;
@@ -1642,7 +1452,7 @@ Audio::~Audio()
     delete state_;
 }
 
-void Audio::update(glm::vec3 eye, glm::vec3 forward, float rain, bool muted, const View* view)
+void Audio::update(glm::vec3 eye, glm::vec3 forward, float rain, bool muted)
 {
     if (!state_) return;
     auto& s = *state_;
@@ -1652,8 +1462,7 @@ void Audio::update(glm::vec3 eye, glm::vec3 forward, float rain, bool muted, con
     const glm::vec3 rightUnit = hasRight ? right / std::sqrt(length2) : glm::vec3{1, 0, 0};
     const float clampedRain = std::isfinite(rain) ? std::clamp(rain, 0.f, 1.f) : 0.f;
 
-    auto& u = s.updateScratch;
-    u.clearCounts();
+    Listener listener;
     {
         const std::lock_guard lock(s.inboxMutex);
         auto& data = s.inbox.data;
@@ -1667,57 +1476,17 @@ void Audio::update(glm::vec3 eye, glm::vec3 forward, float rain, bool muted, con
         data.listener.muted = muted;
         if (muted) return;
 
-        for (auto& loop : data.rain) {
-            if (!loop.active) continue;
-            loop.level = rainVolume * data.listener.rain / rainBase;
-        }
-
-        u.listener = data.listener;
-        u.room = s.inbox.room;
-        u.generation = data.generation;
-        u.roomEpoch = s.inbox.roomEpoch;
-
-        for (std::size_t i = 0; i < data.effects.size(); ++i) {
-            const auto& e = data.effects[i];
-            if (e.active) u.effects[u.effectCount++] = CaseUpdateItem{i, e.serial, e.position, {}};
-        }
-        if (data.voice.playing) {
-            u.voice = CaseUpdateItem{0, data.voice.serial, data.voice.position, {}};
-            u.hasVoice = true;
-        }
-        if (data.feedbackLoop.active) {
-            u.feedbackLoop = captureLoop(0, data.feedbackLoop);
-            u.hasFeedback = true;
-        }
-        for (std::size_t i = 0; i < data.loops.size(); ++i) {
-            if (data.loops[i].active)
-                u.loops[u.loopCount++] = captureLoop(i, data.loops[i]);
-        }
-        const std::size_t envCount = std::min(data.environmentLoopCount, u.environmentLoops.size());
-        for (std::size_t i = 0; i < envCount; ++i) {
-            if (data.environmentLoops[i].active)
-                u.environmentLoops[u.environmentLoopCount++] = captureLoop(i, data.environmentLoops[i]);
-        }
-        for (std::size_t i = 0; i < data.rain.size(); ++i) {
-            if (data.rain[i].active)
-                u.rain[u.rainCount++] = captureLoop(i, data.rain[i]);
-        }
-        for (std::size_t i = 0; i < data.shots.size(); ++i) {
-            if (data.shots[i].active)
-                u.shots[u.shotCount++] = captureShot(i, data.shots[i]);
-        }
-        if (data.thunderShot.active) {
-            u.thunderShot = captureShot(0, data.thunderShot);
-            u.hasThunder = true;
-        }
+        listener = data.listener;
+        s.collectLocked();
     }
 
-    // Toda a oclusão é calculada fora da trava.
-    s.computeScratchSpatial(view);
+    // O caminho do som é calculado fora da trava.
+    s.listen(listener);
+    s.computePending(listener);
 
     {
         const std::lock_guard lock(s.inboxMutex);
-        s.publishScratchSpatialLocked();
+        s.publishLocked();
     }
 }
 
@@ -1728,92 +1497,28 @@ void Audio::thunder(float delay, float volume)
     if (!s.pack || !s.thunderClip || s.thunderClip->sampleCount == 0) return;
     if (!std::isfinite(volume) || !(volume > 0.f) || !std::isfinite(delay)) return;
 
-    Listener listener;
-    {
-        const std::lock_guard lock(s.inboxMutex);
-        if (s.inbox.data.listener.muted || s.inbox.data.paused) return;
-        listener = s.inbox.data.listener;
-    }
-    const SpatialResult spatialResult = computeShotSpatial(
-        nullptr, nullptr, listener, thunderPosition, std::max(0.f, volume),
-        loopNear, loopFar, thunderBlend, false, false);
-    {
-        const std::lock_guard lock(s.inboxMutex);
-        if (s.inbox.data.listener.muted || s.inbox.data.paused) return;
-        s.fillShotInbox(s.inbox.data.thunderShot, *s.thunderClip, thunderPosition, volume, 1.f,
-                        thunderBlend, delay, 3200.f, false, loopNear, loopFar, false, spatialResult);
-    }
+    const std::lock_guard lock(s.inboxMutex);
+    if (s.inbox.data.listener.muted || s.inbox.data.paused) return;
+    s.fillShotInbox(s.inbox.data.thunderShot, *s.thunderClip, {}, volume, 1.f, delay, 3200.f,
+                    s.thunderSpatial(volume));
 }
 
-void Audio::setRoom(const Room& room)
+void Audio::setRoom(const Room& room, const Acoustics& acoustics)
 {
     if (!state_) return;
     auto& s = *state_;
-    auto& u = s.updateScratch;
-    u.clearCounts();
-    {
-        const std::lock_guard lock(s.inboxMutex);
-        auto& data = s.inbox.data;
-        s.inbox.room = &room;
-        ++s.inbox.roomEpoch;
-        s.inbox.effectSeed = 0x638d153bu;
-        for (auto& effect : data.effects) effect = EffectInbox{};
-        data.voice = VoiceInbox{};
-        data.feedbackLoop = LoopInbox{};
-        std::size_t envCount = 0;
-        if (s.pack) {
-            for (const auto& definition : s.pack->loops) {
-                if (envCount >= data.environmentLoops.size()) break;
-                if (definition.clipIndex >= s.pack->clips.size()) continue;
-                const auto& clip = s.pack->clips[definition.clipIndex];
-                if (clip.sampleCount == 0) continue;
-                auto& loop = data.environmentLoops[envCount];
-                loop = LoopInbox{};
-                loop.clip = &clip;
-                loop.startSample = 0.;
-                loop.position = definition.position;
-                loop.level = definition.volume;
-                loop.pitch = 1.f;
-                loop.spatial = true;
-                loop.linear = false;
-                loop.nearDistance = loopNear;
-                loop.farDistance = loopFar;
-                loop.occlude = true;
-                loop.snapGain = false;
-                loop.active = true;
-                loop.id = nextSerial(s.inbox.envSerial);
-                ++envCount;
-            }
-        }
-        data.environmentLoopCount = envCount;
-
-        u.listener = data.listener;
-        u.room = &room;
-        u.generation = data.generation;
-        u.roomEpoch = s.inbox.roomEpoch;
-        for (std::size_t i = 0; i < envCount && i < u.environmentLoops.size(); ++i)
-            u.environmentLoops[u.environmentLoopCount++] = captureLoop(i, data.environmentLoops[i]);
-        for (std::size_t i = 0; i < data.loops.size(); ++i)
-            if (data.loops[i].active)
-                u.loops[u.loopCount++] = captureLoop(i, data.loops[i]);
-        for (std::size_t i = 0; i < data.rain.size(); ++i)
-            if (data.rain[i].active)
-                u.rain[u.rainCount++] = captureLoop(i, data.rain[i]);
-        for (std::size_t i = 0; i < data.shots.size(); ++i)
-            if (data.shots[i].active)
-                u.shots[u.shotCount++] = captureShot(i, data.shots[i]);
-        if (data.thunderShot.active) {
-            u.thunderShot = captureShot(0, data.thunderShot);
-            u.hasThunder = true;
-        }
-    }
-
-    s.computeScratchSpatial(nullptr);
-
-    {
-        const std::lock_guard lock(s.inboxMutex);
-        s.publishScratchSpatialLocked();
-    }
+    s.room = &room;
+    s.acoustics = &acoustics;
+    s.building = false;
+    for (auto& field : s.fields) field.complete = false;
+    s.exterior.place(room);
+    const std::lock_guard lock(s.inboxMutex);
+    auto& data = s.inbox.data;
+    s.inbox.effectSeed = 0x638d153bu;
+    for (auto& effect : data.effects) effect = EffectInbox{};
+    data.voice = VoiceInbox{};
+    data.feedbackLoop = LoopInbox{};
+    s.placeSoundsLocked();
 }
 
 void Audio::effect(int kind, glm::vec3 position)
@@ -1821,14 +1526,12 @@ void Audio::effect(int kind, glm::vec3 position)
     if (!state_ || kind < 0 || kind > 3) return;
     auto& s = *state_;
     Listener listener;
-    const Room* room = nullptr;
     {
         const std::lock_guard lock(s.inboxMutex);
         if (s.inbox.data.listener.muted || s.inbox.data.paused) return;
         listener = s.inbox.data.listener;
-        room = s.inbox.room;
     }
-    const SpatialResult spatialResult = computeCaseSpatial(room, nullptr, listener, position, .20f);
+    const SpatialResult spatialResult = s.caseSpatial(listener, position);
     {
         const std::lock_guard lock(s.inboxMutex);
         if (s.inbox.data.listener.muted || s.inbox.data.paused) return;
@@ -1865,17 +1568,13 @@ void Audio::feedback(glm::vec3 position, float strength)
         return;
     }
     Listener listener;
-    const Room* room = nullptr;
     {
         const std::lock_guard lock(s.inboxMutex);
         if (s.inbox.data.listener.muted || s.inbox.data.paused) return;
         listener = s.inbox.data.listener;
-        room = s.inbox.room;
     }
     const float level = std::clamp(strength, 0.f, 1.f);
-    const SpatialResult spatialResult = computeLoopSpatial(
-        room, nullptr, listener, position, level, loopNear, loopFar,
-        false, true, true, true, false);
+    const SpatialResult spatialResult = s.loopSpatial(listener, position, level, loopFar, true);
     {
         const std::lock_guard lock(s.inboxMutex);
         if (s.inbox.data.listener.muted || s.inbox.data.paused) return;
@@ -1883,13 +1582,6 @@ void Audio::feedback(glm::vec3 position, float strength)
         if (!loop.active) {
             loop = LoopInbox{};
             loop.clip = s.feedbackClip;
-            loop.startSample = 0.;
-            loop.spatial = true;
-            loop.linear = false;
-            loop.nearDistance = loopNear;
-            loop.farDistance = loopFar;
-            loop.occlude = true;
-            loop.snapGain = false;
             loop.active = true;
             loop.id = nextSerial(s.inbox.feedbackSerial);
         }
@@ -1913,7 +1605,6 @@ float Audio::voice(int actor, glm::vec3 position, const char* text, float remain
     }
 
     Listener listener;
-    const Room* room = nullptr;
     {
         const std::lock_guard lock(s.inboxMutex);
         if (s.inbox.data.listener.muted || s.inbox.data.paused) return 0.f;
@@ -1928,14 +1619,13 @@ float Audio::voice(int actor, glm::vec3 position, const char* text, float remain
             return 0.f;
         }
         listener = s.inbox.data.listener;
-        room = s.inbox.room;
     }
 
     const double rem = std::isfinite(remaining) ? static_cast<double>(remaining) : 0.;
     const double start = std::clamp(
         static_cast<double>(clip->sampleCount) - rem * static_cast<double>(clip->sampleRate),
         0., static_cast<double>(clip->sampleCount));
-    const SpatialResult spatialResult = computeCaseSpatial(room, nullptr, listener, position, .20f);
+    const SpatialResult spatialResult = s.caseSpatial(listener, position);
     {
         const std::lock_guard lock(s.inboxMutex);
         if (s.inbox.data.listener.muted || s.inbox.data.paused) return 0.f;
@@ -1959,35 +1649,30 @@ void Audio::step(glm::vec3 foot, bool rug, float strength)
     if (!state_ || !std::isfinite(strength) || strength <= 0.f) return;
     auto& s = *state_;
     Listener listener;
-    const Room* room = nullptr;
     float variation = 1.f;
     {
         const std::lock_guard lock(s.inboxMutex);
         if (s.inbox.data.listener.muted || s.inbox.data.paused) return;
         listener = s.inbox.data.listener;
-        room = s.inbox.room;
         variation = 1.f + .06f * noise(s.inbox.seed);
     }
     const PackClip* clip = s.stepGroundClip;
-    if (room) {
-        if (const Zone* zone = room->zone(foot)) {
-            std::size_t length = 0;
-            while (length < sizeof(zone->name) && zone->name[length] != '\0') ++length;
-            const std::string_view name(zone->name, length);
-            const bool tile = name.find("Cozinha") != std::string_view::npos ||
-                              name.find("Lavanderia") != std::string_view::npos;
-            clip = tile ? s.stepTileClip : s.stepWoodClip;
+    if (s.room) {
+        if (const Zone* zone = s.room->zone(foot)) {
+            const auto floor = s.room->floorMaterials.at(static_cast<std::size_t>(zone - s.room->zones.data()));
+            const bool soft = floor == static_cast<std::uint8_t>(SoundMaterialId::Timber) ||
+                              floor == static_cast<std::uint8_t>(SoundMaterialId::Cloth);
+            clip = soft ? s.stepWoodClip : s.stepTileClip;
         }
     }
     if (!clip || clip->sampleCount == 0) return;
     const float level = std::clamp(strength, 0.f, 1.f) * (rug ? .54f : .68f);
-    const SpatialResult spatialResult = computeShotSpatial(
-        room, nullptr, listener, foot, level, oneShotNear, oneShotFar, 1.f, false, true);
+    const SpatialResult spatialResult = s.shotSpatial(listener, foot, level);
     {
         const std::lock_guard lock(s.inboxMutex);
         if (s.inbox.data.listener.muted || s.inbox.data.paused) return;
-        s.fillShotInbox(s.pickShotLocked(), *clip, foot, level, variation, 1.f, 0.f,
-                        rug ? rugCutoff : 0.f, true, oneShotNear, oneShotFar, false, spatialResult);
+        s.fillShotInbox(s.pickShotLocked(), *clip, foot, level, variation, 0.f,
+                        rug ? rugCutoff : 0.f, spatialResult);
     }
 }
 
@@ -2000,20 +1685,16 @@ bool Audio::play(std::string_view clip, glm::vec3 position, float level, float p
     if (!found || found->sampleCount == 0) return false;
     const float safeLevel = std::isfinite(level) ? std::max(0.f, level) : 0.f;
     Listener listener;
-    const Room* room = nullptr;
     {
         const std::lock_guard lock(s.inboxMutex);
         if (s.inbox.data.listener.muted || s.inbox.data.paused) return false;
         listener = s.inbox.data.listener;
-        room = s.inbox.room;
     }
-    const SpatialResult spatialResult = computeShotSpatial(
-        room, nullptr, listener, position, safeLevel, oneShotNear, oneShotFar, 1.f, false, true);
+    const SpatialResult spatialResult = s.shotSpatial(listener, position, safeLevel);
     {
         const std::lock_guard lock(s.inboxMutex);
         if (s.inbox.data.listener.muted || s.inbox.data.paused) return false;
-        s.fillShotInbox(s.pickShotLocked(), *found, position, safeLevel, pitch, 1.f, 0.f, 0.f,
-                        true, oneShotNear, oneShotFar, false, spatialResult);
+        s.fillShotInbox(s.pickShotLocked(), *found, position, safeLevel, pitch, 0.f, 0.f, spatialResult);
         return true;
     }
 }
@@ -2050,20 +1731,10 @@ int Audio::loop(std::string_view clip, glm::vec3 position, bool spatial)
         auto& slot = s.inbox.data.loops[i];
         slot = LoopInbox{};
         slot.clip = found;
-        slot.startSample = 0.;
         slot.position = position;
-        slot.level = 0.f;
-        slot.pitch = 1.f;
         slot.spatial = spatial;
-        slot.linear = false;
-        slot.nearDistance = loopNear;
-        slot.farDistance = loopFar;
-        slot.occlude = true;
-        slot.snapGain = false;
         slot.active = true;
         slot.id = static_cast<std::uint32_t>(s.newLoopIdLocked(i));
-        slot.target = {};
-        slot.cutoffTarget = 1.f;
         return static_cast<int>(slot.id);
     }
     return 0;
@@ -2076,26 +1747,17 @@ bool Audio::setLoop(int id, float level, float pitch, glm::vec3 position)
     const float safeLevel = std::max(0.f, level);
     const float safePitch = std::isfinite(pitch) && pitch > 0.f ? pitch : 1.f;
     Listener listener;
-    const Room* room = nullptr;
-    LoopUpdateItem entry{};
+    float farDistance = loopFar;
+    bool spatial = true;
     {
         const std::lock_guard lock(s.inboxMutex);
-        auto* found = s.findLoopLocked(static_cast<std::uint32_t>(id));
+        const auto* found = s.findLoopLocked(static_cast<std::uint32_t>(id));
         if (!found) return false;
         listener = s.inbox.data.listener;
-        room = s.inbox.room;
-        entry.id = found->id;
-        entry.nearDistance = found->nearDistance;
-        entry.farDistance = found->farDistance;
-        entry.linear = found->linear;
-        entry.spatial = found->spatial;
-        entry.occlude = found->occlude;
-        entry.active = found->active;
-        entry.release = found->release;
+        farDistance = found->farDistance;
+        spatial = found->spatial;
     }
-    const SpatialResult spatialResult = computeLoopSpatial(
-        room, nullptr, listener, position, safeLevel, entry.nearDistance, entry.farDistance,
-        entry.linear, entry.spatial, entry.occlude, entry.active, entry.release);
+    const SpatialResult spatialResult = s.loopSpatial(listener, position, safeLevel, farDistance, spatial);
     {
         const std::lock_guard lock(s.inboxMutex);
         auto* found = s.findLoopLocked(static_cast<std::uint32_t>(id));
@@ -2132,15 +1794,11 @@ std::size_t Audio::ownedBytes() const
     std::size_t bytes = sizeof(*this) + sizeof(State);
     if (s.pack) {
         bytes += sizeof(Pack) + s.pack->bytes.capacity() +
-                 s.pack->clips.capacity() * sizeof(PackClip) +
-                 s.pack->loops.capacity() * sizeof(PackLoop);
+                 s.pack->clips.capacity() * sizeof(PackClip);
         for (const auto& clip : s.pack->clips) bytes += clip.name.capacity() + 1;
-        for (const auto& loop : s.pack->loops) bytes += loop.name.capacity() + 1;
     }
-    bytes += s.inbox.data.environmentLoops.capacity() * sizeof(LoopInbox);
-    bytes += s.mixer.snap.environmentLoops.capacity() * sizeof(LoopInbox);
-    bytes += s.mixer.environmentLoops.capacity() * sizeof(LoopMixer);
-    bytes += s.updateScratch.environmentLoops.capacity() * sizeof(LoopUpdateItem);
+    bytes += s.exterior.points.capacity() * sizeof(Exterior::Point);
+    for (const auto& field : s.fields) bytes += field.bytes();
     return bytes;
 }
 
@@ -2148,37 +1806,13 @@ void Audio::reset()
 {
     if (!state_) return;
     auto& s = *state_;
-    Listener listener;
-    const Room* room = nullptr;
-    {
-        const std::lock_guard lock(s.inboxMutex);
-        listener = s.inbox.data.listener;
-        room = s.inbox.room;
-    }
-    std::array<SpatialResult, 2> rainSpatials{};
-    if (s.rainClip && s.rainClip->sampleCount > 0) {
-        const float level = rainVolume * listener.rain / rainBase;
-        for (std::size_t i = 0; i < rainSpatials.size(); ++i) {
-            rainSpatials[i] = computeLoopSpatial(room, nullptr, listener, rainPositions[i], level,
-                                                 rainNear, rainFar, true, true, true, true, false);
-        }
-    }
-    {
-        const std::lock_guard lock(s.inboxMutex);
-        auto& data = s.inbox.data;
-        for (auto& effect : data.effects) effect = EffectInbox{};
-        for (auto& shot : data.shots) shot = ShotInbox{};
-        data.thunderShot = ShotInbox{};
-        for (auto& shot : data.uiShots) shot = UiInbox{};
-        for (auto& loop : data.loops) loop = LoopInbox{};
-        data.environmentLoopCount = 0;
-        data.feedbackLoop = LoopInbox{};
-        data.voice = VoiceInbox{};
-        ++s.inbox.loopEpoch;
-        ++s.inbox.roomEpoch;
-        ++data.generation;
-        s.setupRainLocked(rainSpatials);
-    }
+    const std::lock_guard lock(s.inboxMutex);
+    s.clearTransientInboxLocked();
+    for (auto& loop : s.inbox.data.loops) loop = LoopInbox{};
+    ++s.inbox.loopEpoch;
+    ++s.inbox.data.generation;
+    s.placeSoundsLocked();
+    s.setupRainLocked();
 }
 
 } // namespace venn

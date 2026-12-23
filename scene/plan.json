@@ -4956,6 +4956,30 @@
     "devices": {
       "A/instance/item-002": "tv",
       "A/instance/item-003": "amplificador"
+    },
+    "sounds": {
+      "A/sound/geladeira": {
+        "name": "Motor da geladeira",
+        "clip": "fridge_hum",
+        "position": [
+          -2.0,
+          0.95,
+          11.45
+        ],
+        "volume": 0.15,
+        "range": 8.0
+      },
+      "A/sound/cano": {
+        "name": "Cano do banheiro",
+        "clip": "pipe_drip",
+        "position": [
+          4.6,
+          2.5,
+          2.9
+        ],
+        "volume": 0.22,
+        "range": 8.0
+      }
     }
   }
 }

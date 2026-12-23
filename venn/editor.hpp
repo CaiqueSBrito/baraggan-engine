@@ -56,7 +56,7 @@ private:
     FloorPlan plan;
     bool pending = false;
     double nextCheck = 0;
-    Json sheet, layers;
+    Json sheet, layers, clips;
     struct Object {
         std::string path, room, resource, id;
         int instance = -1;
@@ -65,6 +65,10 @@ private:
         bool isEmpty = false;
         bool isLight = false;
         int light = -1; // índice em Room::lights
+        bool isSound = false;
+        int sound = -1; // índice em Room::sounds
+        bool point() const { return isLight || isSound; }
+        bool loose() const { return isNpc || isEmpty || point(); } // sem malha própria
         std::string npcModel;
         float npcHeight = 1.7f, npcRadius = .25f;
         Bounds switchBox{};
