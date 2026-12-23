@@ -2,6 +2,7 @@
 
 #include "gpu.hpp"
 #include "exploration.hpp"
+#include "bounce.hpp"
 #include "visibility.hpp"
 #include "editor.hpp"
 #include "dust.hpp"
@@ -51,9 +52,10 @@ struct Uniforms {
     glm::vec4 bloom{};
     std::array<glm::vec4,32> lightColors, lightCones;
     glm::vec4 lampColor;
+    glm::vec4 bounce; // Luz mínima do dia e das lâmpadas, peso do segundo campo.
 };
 static_assert(std::endian::native == std::endian::little);
-static_assert(sizeof(Header) == 144 && offsetof(Uniforms,finish) == 2112 && sizeof(Uniforms) == 6448);
+static_assert(sizeof(Header) == 144 && offsetof(Uniforms,finish) == 2112 && sizeof(Uniforms) == 6464);
 static_assert(offsetof(Uniforms, lightColors) == 5408 && offsetof(Uniforms, lampColor) == 6432);
 static_assert(offsetof(Uniforms, dustFeet) == 5104);
 static_assert(offsetof(Uniforms, eyeExposure) == 320 && offsetof(Uniforms, meter) == 448 &&
@@ -447,6 +449,7 @@ struct Scene {
     Image smallColor{MemoryKind::SceneTextures}, smallNormal{MemoryKind::SceneTextures};
     Image shadow{MemoryKind::Shadows}, lampShadow{MemoryKind::Shadows};
     Image probe{MemoryKind::Lighting}, probeDepth{MemoryKind::Lighting}, irradiance{MemoryKind::Lighting};
+    std::array<Image,2> bounce{Image{MemoryKind::Lighting},Image{MemoryKind::Lighting}}; // Campo exibido e o próximo.
     Studio studio;
     std::unique_ptr<Buffer> models;
     Image modelColor{MemoryKind::SceneTextures}, modelNormal{MemoryKind::SceneTextures};
@@ -476,16 +479,17 @@ struct Scene {
         constexpr auto type = vk::DescriptorType::eCombinedImageSampler;
         constexpr auto uniform = vk::DescriptorType::eUniformBuffer;
         constexpr auto storage = vk::DescriptorType::eStorageBuffer;
-        vk::DescriptorSetLayoutBinding bindings[textureCount + 10];
+        vk::DescriptorSetLayoutBinding bindings[textureCount + 12];
         for (uint32_t i = 0; i < textureCount; ++i)
             bindings[i] = vk::DescriptorSetLayoutBinding{i, type, 1, pixelStages};
         bindings[textureCount] = {textureCount, uniform, 1, pixelStages | vk::ShaderStageFlagBits::eVertex};
         bindings[textureCount + 1] = {textureCount + 1, storage, 1, pixelStages};
         bindings[textureCount + 2] = {textureCount + 2, type, 1, vk::ShaderStageFlagBits::eVertex};
         for (uint32_t i = textureCount + 3; i < std::size(bindings); ++i)
-            bindings[i] = {i, type, 1, vk::ShaderStageFlagBits::eFragment};
+            bindings[i] = {i, type, 1, i < textureCount + 10 ? vk::ShaderStageFlagBits::eFragment
+                                                         : vk::ShaderStageFlagBits::eVertex};
         sets = gpu.device->createDescriptorSetLayoutUnique({.bindingCount = uint32_t(std::size(bindings)), .pBindings = bindings});
-        vk::DescriptorPoolSize sizes[] = {{type, 2 * (textureCount + 8)}, {uniform, 2}, {storage, 2}};
+        vk::DescriptorPoolSize sizes[] = {{type, 2 * (textureCount + 10)}, {uniform, 2}, {storage, 2}};
         descriptors = gpu.device->createDescriptorPoolUnique({.maxSets = 2, .poolSizeCount = 3, .pPoolSizes = sizes});
         vk::PushConstantRange constants{vk::ShaderStageFlagBits::eVertex, 0, sizeof(glm::mat4)+sizeof(Studio::Transform)};
         layout = gpu.device->createPipelineLayoutUnique({.setLayoutCount = 1, .pSetLayouts = &*sets,
@@ -1063,6 +1067,9 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
     valley.create(gpu, valleySize, Format::eBc7SrgbBlock, usage, std::bit_width(valleySize.width), 3);
     irradiance.create(gpu, {grid.x,grid.y}, Format::eR8G8B8A8Unorm, Usage::eSampled | Usage::eTransferDst,
                       1, 1, false, grid.z);
+    for (auto& image : bounce)
+        image.create(gpu, {grid.x,grid.y}, Format::eR16G16B16A16Sfloat, Usage::eSampled | Usage::eTransferDst,
+                     1, 1, false, header.grid.z*Bounce::slices);
     shadow.create(gpu, shadowSize, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled);
     lampShadow.create(gpu, lampSize, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled, 1, 6, true);
     fixedShadow.create(gpu, fixedSize, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled, 1, fixedLimit*6, true);
@@ -1121,6 +1128,14 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
     cmd.copyBufferToImage(staging.handle, irradiance.handle, Layout::eTransferDstOptimal, volume);
     transition(cmd, irradiance.handle, irradiance.range, Layout::eTransferDstOptimal, Layout::eShaderReadOnlyOptimal,
                Stage::eTransfer, Access::eTransferWrite, Stage::eVertexShader, Access::eShaderSampledRead);
+    for (const auto& image : bounce) {
+        transition(cmd, image.handle, image.range, Layout::eUndefined, Layout::eTransferDstOptimal,
+                   Stage::eNone, {}, Stage::eTransfer, Access::eTransferWrite);
+        cmd.clearColorImage(image.handle, Layout::eTransferDstOptimal,
+                            vk::ClearColorValue{std::array{1.f,1.f,1.f,1.f}}, image.range);
+        transition(cmd, image.handle, image.range, Layout::eTransferDstOptimal, Layout::eShaderReadOnlyOptimal,
+                   Stage::eTransfer, Access::eTransferWrite, Stage::eVertexShader, Access::eShaderSampledRead);
+    }
     vk::MemoryBarrier2 vertices{.srcStageMask = Stage::eTransfer, .srcAccessMask = Access::eTransferWrite,
         .dstStageMask = Stage::eVertexInput, .dstAccessMask = Access::eIndexRead | Access::eVertexAttributeRead};
     cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &vertices});

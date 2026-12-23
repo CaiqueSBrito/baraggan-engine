@@ -14,7 +14,7 @@ using Json = nlohmann::json;
 constexpr int firstLayer = 6, targetLimit = 80, layerLimit = 128, decalLimit = 8;
 constexpr std::string_view unityPrefix = "Unity: ";
 constexpr double positionLimit = 1000, powerLimit = 1000, minRadius = .02, maxRadius = 3, minScale = .1, maxScale = 10;
-constexpr double minRange = .5, maxRange = 12, minLampRadius = .05, minAngle = 5, maxAngle = 170;
+constexpr double minRange = .5, maxRange = 12, minLampRadius = .05, minAngle = 5, maxAngle = 170, maxBounce = 4;
 
 const Json& field(const Json& object, std::string_view key) {
     static const Json absent;
@@ -372,6 +372,8 @@ bool Finishes::light(Json& settings, const Json& base, bool shaped) {
     label("color","Cor linear");
     auto color = vector("color",tungsten,0);
     if (editColor("##cor",color)) set("color",array(color));
+    scalar("bounce","Luz rebatida",1,.01f,0,maxBounce);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Quanto esta luz rebate nas superfícies. A luz direta não muda.");
     if (shaped) {
         scalar("range","Alcance (m)",7,.02f,minRange,maxRange);
         scalar("radius","Raio da luminária (m)",.22,.005f,minLampRadius,1);
@@ -402,6 +404,7 @@ void Finishes::lamp(Room& room, std::size_t i, const Json& item) {
     if (const auto color = xyz(field(item,"color"),0,1)) room.lightColors[i] = {*color,room.lightColors[i].w};
     if (const auto range = number(field(item,"range"),minRange,maxRange)) room.lightColors[i].w = float(*range);
     if (const auto radius = number(field(item,"radius"),minLampRadius,1)) room.lightRadii[i] = float(*radius);
+    if (const auto bounce = number(field(item,"bounce"),0,maxBounce)) room.lightBounce[i] = float(*bounce);
     if (const auto direction = xyz(field(item,"direction"),-1,1); direction && *direction != glm::vec3(0))
         room.lightCones[i] = {glm::normalize(*direction),room.lightCones[i].w};
     if (const auto angle = number(field(item,"angle"),minAngle,maxAngle))

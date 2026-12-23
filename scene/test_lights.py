@@ -119,7 +119,7 @@ class LightTests(unittest.TestCase):
         lamp, = self.arrange(op='duplicate', id=LAMP, offset=[0, 0, 0])
         name = self.create()
         clean = deepcopy(self.draft)
-        cases = [dict(color=[1, 2, 0]), dict(range=0.0), dict(range=50.0), dict(radius=0.0), dict(angle=180.0),
+        cases = [dict(color=[1, 2, 0]), dict(range=0.0), dict(range=50.0), dict(radius=0.0), dict(angle=180.0), dict(bounce=5.0),
                  dict(direction=[0, 0, 0]), dict(power=-1), dict(power=float('nan')), dict(brilho=1)]
         places = [lambda f: self.draft['lights'][name].update(f),
                   lambda f: self.draft['instances'][lamp]['light'].update(f),

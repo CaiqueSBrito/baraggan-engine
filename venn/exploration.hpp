@@ -40,6 +40,11 @@ struct StairFlight {
     bool operator==(const StairFlight&) const = default;
 };
 static_assert(sizeof(NavSlab) == 24 && sizeof(StairFlight) == 20);
+// Fonte de luz presente na luz pré-calculada do pacote.
+struct BakedLamp {
+    glm::vec3 position;
+    float power, radius;
+};
 struct Room {
     int doors{};
     uint32_t reversed{};
@@ -47,6 +52,7 @@ struct Room {
     int chair() const { return doors+1; }
     int rug() const { return doors+2; }
     int radiogram() const { return doors+3; }
+    std::vector<BakedLamp> bakedLamps; // A principal primeiro.
     std::vector<Zone> zones;
     const Zone* zone(glm::vec3 eye) const;
     std::array<glm::vec3,3> clues;
@@ -58,6 +64,8 @@ struct Room {
     std::vector<Body> bodies;
     std::vector<uint8_t> removed;
     bool collides(int i) const { return i != rug() && !removed[i]; }
+    // Pose da folha da porta aberta em `angle` radianos: cosseno, seno e deslocamento em XZ.
+    glm::vec4 swung(int door, float angle) const;
     // `instance` é o blueprint do objeto na máquina montada com `blueprints` e `lightIds`.
     struct Trigger { Body volume; int body; uint32_t instance; };
     std::vector<Trigger> triggers;
@@ -66,6 +74,7 @@ struct Room {
     std::vector<glm::vec4> lights;
     // Meia aresta do cubo que contém a própria luminária; ela não faz sombra em si.
     std::vector<float> lightRadii;
+    std::vector<float> lightBounce;     // multiplica só a luz que rebate nas superfícies
     std::vector<glm::vec4> lightColors; // RGB linear e alcance em metros
     std::vector<glm::vec4> lightCones;  // direção e cosseno da borda do cone; -2 ilumina em volta
     std::vector<std::string> lightIds;

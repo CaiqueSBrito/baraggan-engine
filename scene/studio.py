@@ -22,8 +22,9 @@ _DECAL_FIELDS = {'position': (-1000, 1000), 'normal': (-1, 1), 'radius': (.02, 3
 # Campos opcionais de qualquer luz. `color` é RGB linear, `range` vai em metros,
 # `radius` é a meia aresta da luminária, que não faz sombra em si, e `angle` é a
 # abertura total do cone em graus; sem ele a luz sai em todas as direções.
+# `bounce` multiplica só o que a luz rebate nas superfícies.
 _LAMP_FIELDS = {'color': (0, 1), 'range': (.5, 12), 'radius': (.05, 1),
-                'direction': (-1, 1), 'angle': (5, 170)}
+                'direction': (-1, 1), 'angle': (5, 170), 'bounce': (0, 4)}
 _LIGHT_FIELDS = {'position': (-1000, 1000), 'power': (0, 1000)} | _LAMP_FIELDS
 _EXTERIOR_FIELDS = {'sky': (0, 2), 'sun': (0, 2), 'wetness': (0, 2)}
 

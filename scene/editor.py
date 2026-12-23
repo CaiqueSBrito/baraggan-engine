@@ -306,7 +306,7 @@ def main():
     args = parser.parse_args()
     try:
         index = house.read_json(BUILD / 'casa.edit.json')
-        if index['bytes'] != (BUILD / 'casa.vig').stat().st_size:
+        if 'lamps' not in index or index['bytes'] != (BUILD / 'casa.vig').stat().st_size:
             raise ValueError('Índice de edição desatualizado. Execute ./engine/run build.')
         (BUILD / 'dev').mkdir(exist_ok=True)
         with TemporaryDirectory(dir=BUILD / 'dev', prefix='planta-') as directory:

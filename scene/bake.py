@@ -842,13 +842,17 @@ def light_grid(plan):
     return grid, limits
 
 
-def prepare_light(cache, library, mesh, shadow_indices, panes, lighting, lamp, layers, plan, grid, limits,
-                  vertex_mask, cell_mask, removed):
+def baked_lamps(lamp, plan, removed):
+    """Fontes do pré-cálculo: posição, potência e raio, a principal primeiro."""
+    return [[*lamp['position'], 0 if lamp.get('mount') in removed else lamp['power'], lamp['radius']],
+            *[[*l['position'], l.get('power', .78), l.get('radius', .22)] for l in plan.lights
+              if l.get('mount') not in removed]]
+
+
+def prepare_light(cache, library, mesh, shadow_indices, panes, lighting, lamps, layers, grid, limits,
+                  vertex_mask, cell_mask):
     reflectance = diffuse_reflectance(mesh, layers)
-    lamps = np.array([[*lamp['position'], 0 if lamp.get('mount') in removed else lamp['power'], lamp['radius']],
-                      *[(*l['position'], l.get('power', .78), l.get('radius', .22)) for l in plan.lights
-                        if l.get('mount') not in removed]],
-                     dtype='<f4')
+    lamps = np.array(lamps, dtype='<f4')
     vertices = mesh.vertices.view(np.uint8)
 
     def calculate():
@@ -1475,7 +1479,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
         offset += size
     meshes.extend(removed_meshes)
     batches = draw_batches(meshes, moving, box_count, extra_flags)
-    start = sum(len(part.vertices) for part in meshes)
+    moving_vertices = sum(len(part.vertices) for part in meshes)
     for group in moving:
         meshes.extend(group)
     vertex = 0
@@ -1501,6 +1505,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
     lighting = scene['lighting']
     directions = np.asarray(lighting['directional_toward_source'], dtype='<f4').reshape(3, 3)
     motion = solid.vertices.view(np.uint8)[:, 55]
+    start = moving_vertices
     for slot, group in enumerate(moving, 1):
         end = start + sum(len(part.vertices) for part in group)
         motion[start:end] = slot
@@ -1579,8 +1584,9 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
                 raise ValueError('tamanho da base VIG9 incompatível; execute a preparação completa, sem --room')
             with mmap.mmap(base.fileno(), 0, access=mmap.ACCESS_READ) as data:
                 validate_base(data, prefix, solid, windows, base_index, objects, layer_names, rooms, size)
-        field = prepare_light(cache, library, solid, shadow_indices, panes, directions, lamp,
-                              layers, plan, grid, limits, vertex_mask, cell_mask, removed)
+        lamps = baked_lamps(lamp, plan, removed)
+        field = prepare_light(cache, library, solid, shadow_indices, panes, directions, lamps,
+                              layers, grid, limits, vertex_mask, cell_mask)
         out = stack.enter_context(staged(output))
         if base is not None:
             shutil.copyfileobj(base, out, length=1024 * 1024)
@@ -1596,7 +1602,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
             affected = dict(vertices=len(solid.vertices), cells=cells,
                             sections=['geometria', 'materiais', 'luz dos vértices', 'grade de luz', 'panorama'])
         layout = house.layout(plan.building) if neighborhood is None else digest(neighborhood.layouts)
-        index.update(layout=layout, layers=layer_names, rooms=rooms)
+        index.update(layout=layout, layers=layer_names, rooms=rooms, lamps=lamps)
         if out.tell() != size:
             raise ValueError('tamanho inesperado ao gravar o pacote VIG9')
         report = dict(mode='room' if zone is not None else 'full', room=zone[0] if zone is not None else None,

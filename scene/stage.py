@@ -61,7 +61,7 @@ def prepare(doc, d, root, entities, index, previous=None, *, ready=True):
                 'yaw': yaw,
                 'scale': scale,
             })
-    return dict(entities=local, names=names, removed=ranges, layers=index['layers'],
+    return dict(entities=local, names=names, removed=ranges, layers=index['layers'], lamps=index['lamps'],
                 root=root, devices=exported_devices), payload, (key, names)
 
 

@@ -25,6 +25,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <numbers>
 #include <numeric>
 #include <optional>
 #include <stdexcept>
@@ -818,6 +819,10 @@ void run(SDL_Window* window, const Options& opts) {
                 view.rain = view.wetness = intensity[preview.sky];
                 view.circuits = preview.lights ? ~0u : 0;
                 view.lamp = preview.lights || renderer.initial.lamp;
+                view.motion = renderer.initial.motion;
+                const auto& room = renderer.room();
+                if (preview.doors) for (int i = 0; i < room.doors; ++i)
+                    view.motion[i] = room.swung(i,std::numbers::pi_v<float>*.5f);
             }
         }
         const char* capture = monitor.fps > 0 ? opts.capture : nullptr;

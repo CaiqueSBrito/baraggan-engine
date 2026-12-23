@@ -13,6 +13,8 @@ struct Vertex {
     [[vk::location(7)]] float4 bulb;
 };
 [[vk::binding(17)]] Sampler3D<float4> irradiance;
+[[vk::binding(25)]] Sampler3D<float4> bounceFrom;
+[[vk::binding(26)]] Sampler3D<float4> bounceTo;
 
 // Ganho do rebatimento diurno: sem ele as lâmpadas dominam e o dia parece noite.
 static const float dayBounce = 1.8;
@@ -32,6 +34,24 @@ float4 ambientCube(float3 p, float3 n, int source) {
     return sum;
 }
 
+// Razão entre a luz indireta de agora e a pré-calculada, nas mesmas faces.
+float4 changed(float3 p, float3 n, int source) {
+    float4 sum = float4(0.);
+    for (int axis = 0; axis < 3; ++axis) {
+        float weight = n[axis] * n[axis];
+        if (weight == 0.) continue;
+        int face = 2*axis + int(n[axis] < 0.);
+        float3 uv = float3(p.xy, (p.z + float(6*source + face)) / 12.);
+        if (frame.bounce.z < 1.) sum += weight * (1. - frame.bounce.z) * bounceFrom.SampleLevel(uv,0.);
+        if (frame.bounce.z > 0.) sum += weight * frame.bounce.z * bounceTo.SampleLevel(uv,0.);
+    }
+    return sum;
+}
+// A luz mínima mantém a razão finita onde o pré-cálculo não tinha luz.
+float3 relit(float3 light, float3 ratio, float least) {
+    return max((light + least) * ratio - least, float3(0.));
+}
+
 [shader("vertex")]
 Surface main(Vertex v, uint instance : SV_VulkanInstanceID) {
     Surface s;
@@ -49,11 +69,11 @@ Surface main(Vertex v, uint instance : SV_VulkanInstanceID) {
     s.cutout = instance == 3 ? v.bulb.g : 0.;
     s.cutoutRoughness = instance == 3 ? v.bulb.r : 0.;
     float3 sunBounce, lampBounce;
+    uint width, height, depth;
+    irradiance.GetDimensions(width,height,depth);
+    float3 size = float3(width,height,depth) / float3(1,1,24);
+    float3 cell = (s.world - frame.gridOrigin.xyz) * 4.;
     if (v.night.a > 0. || instance >= 2) {
-        uint width, height, depth;
-        irradiance.GetDimensions(width,height,depth);
-        float3 size = float3(width,height,depth) / float3(1,1,24);
-        float3 cell = (s.world - frame.gridOrigin.xyz) * 4.;
         float3 p = clamp(cell,float3(.5),size-.5) / size;
         float4 sky = ambientCube(p,bent,0);
         s.diffuse.y = sky.a;
@@ -61,16 +81,23 @@ Surface main(Vertex v, uint instance : SV_VulkanInstanceID) {
         s.indirect = sky.rgb * (dayBounce * frame.daylight.x);
         if (frame.daylight.y > 0.) s.indirect += ambientCube(p,bent,1).rgb * frame.daylight.y;
         if (frame.daylight.z > 0.) s.indirect += ambientCube(p,bent,2).rgb * frame.daylight.z;
-        lampBounce = frame.debug.z != 0 ? ambientCube(p,bent,3).rgb : float3(0.);
+        lampBounce = ambientCube(p,bent,3).rgb;
     } else {
         sunBounce = v.day.rgb * v.day.rgb;
         s.indirect = sunBounce * (dayBounce * frame.daylight.x) + v.dusk.rgb * v.dusk.rgb * frame.daylight.y
                  + v.night.rgb * v.night.rgb * frame.daylight.z;
         lampBounce = v.bulb.rgb * v.bulb.rgb;
     }
-    s.indirect = s.indirect * lerp(float3(1.),float3(.37,.48,.61),frame.weather.x)
-             + sunBounce * float3(.76,1.14,1.74) * frame.daylight.w
-             + float(frame.debug.z) * lampBounce;
+    // Meia célula para fora da superfície: a parede não mistura os dois lados.
+    float3 front = clamp(cell + .5*bent,float3(.5),size-.5) / size;
+    // Fora da grade não há cálculo: em um metro, vale o pré-cálculo, com as lâmpadas seguindo a principal.
+    float away = saturate(.25*length(cell - clamp(cell,float3(0.),size)));
+    float4 day = lerp(changed(front,bent,0),float4(1.),away);
+    float3 lamps = lerp(changed(front,bent,1).rgb,float3(frame.debug.z),away);
+    s.diffuse.y = saturate(s.diffuse.y * day.a);
+    s.indirect = relit(s.indirect,day.rgb,frame.bounce.x) * lerp(float3(1.),float3(.37,.48,.61),frame.weather.x)
+             + relit(sunBounce,day.rgb,frame.bounce.x) * float3(.76,1.14,1.74) * frame.daylight.w
+             + relit(lampBounce,lamps,frame.bounce.y);
     s.shadow = sunCoord(s.world + .004 * bent);
 #ifdef PROBE
     s.position = mul(placement.vp, float4(s.world,1.));

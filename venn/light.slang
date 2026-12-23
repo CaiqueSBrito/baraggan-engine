@@ -53,6 +53,7 @@ struct Frame {
     float4 lightColors[32]; // RGB linear, alcance em metros.
     float4 lightCones[32];  // Direção e cosseno da borda do cone; -2 ilumina em volta.
     float4 lampColor;       // RGB linear do abajur.
+    float4 bounce;          // Luz mínima do dia e das lâmpadas, peso do segundo campo.
 };
 [[vk::binding(15)]] ConstantBuffer<Frame> frame;
 

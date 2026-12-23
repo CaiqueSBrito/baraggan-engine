@@ -156,11 +156,19 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
     room.triggers.clear();
     room.lights.clear();
     room.lightRadii.clear();
+    room.lightBounce.clear();
     room.lightColors.clear();
     room.lightCones.clear();
     room.lightIds.clear();
     room.mainLight = -1;
     room.controlled = 0;
+    room.bakedLamps.clear();
+    if (!data.contains("lamps")) throw std::runtime_error("Pacote anterior à luz reativa. Execute ./engine/run build "
+        "ou, em outra ocorrência, ./engine/run works occurrence prepare <id>");
+    for (const auto& lamp : data.at("lamps")) {
+        const auto [x,y,z,power,radius] = lamp.get<std::array<float,5>>();
+        room.bakedLamps.push_back({{x,y,z},power,radius});
+    }
     room.blueprints.reset();
     const auto& d = data.at("studio");
     const auto& entities = data.at("entities");
@@ -173,6 +181,7 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         room.lightIds.push_back(id);
         room.lights.emplace_back(xyz(item.at("position")),item.at("power").get<float>());
         room.lightRadii.push_back(.22f);
+        room.lightBounce.push_back(1);
         room.lightColors.emplace_back(tungsten,7.f);
         room.lightCones.emplace_back(0,-1,0,-2);
         Finishes::lamp(room,room.lights.size()-1,item);

@@ -215,28 +215,34 @@ bool Exploration::clear(int index, const Body& candidate, vec2 player) const {
     return true;
 }
 
+glm::vec4 Room::swung(int door, float angle) const {
+    const auto& closed = bodies[door];
+    const float sign = reversed & (1u << door) ? -1.f : 1.f;
+    const vec2 hinge = closed.center - closed.axis*closed.half.x + across(closed.axis)*(sign*closed.half.y);
+    const vec2 axis(std::cos(angle),sign*std::sin(angle));
+    return {axis,hinge - glm::mat2(axis,across(axis))*hinge};
+}
+
 void Exploration::swing(View& view, int index, float dt) {
     auto& door = doors[index];
     float goal = door.open ? pi*.5f : 0.f;
     if (door.angle == goal) return;
     const auto& closed = room.bodies[index];
-    const float sign = room.reversed & (1u << index) ? -1.f : 1.f;
-    const vec2 hinge = closed.center - closed.axis*closed.half.x + across(closed.axis)*(sign*closed.half.y);
     // Nunca saltar o jogador ou um móvel, mesmo no limite manual de 10 FPS.
     float end = door.angle + std::clamp(goal-door.angle,-2.3f*dt,2.3f*dt);
     while (door.angle != end) {
         float angle = std::clamp(end,door.angle-.014f,door.angle+.014f);
-        vec2 axis(std::cos(angle),sign*std::sin(angle));
-        glm::mat2 rotation(axis,across(axis));
-        vec2 offset = hinge - rotation*hinge;
+        const auto pose = room.swung(index,angle);
+        const vec2 axis(pose);
+        const glm::mat2 rotation(axis,across(axis));
         auto leaf = closed;
-        leaf.center = rotation*closed.center + offset;
+        leaf.center = rotation*closed.center + vec2(pose.z,pose.w);
         leaf.axis = rotation*closed.axis;
         door.blocked = !clear(index,leaf,position);
         if (door.blocked) break;
         door.angle = angle;
         moving[index] = leaf;
-        view.motion[index] = {axis,offset};
+        view.motion[index] = pose;
     }
 }
 

@@ -344,7 +344,8 @@ class _Neighborhood:
         removed = [[obj['batch'], obj['count'], obj['body'], obj['bodies']] for obj in index['objects']
                    if obj['path'] in d.get('removed', {})]
         bindings = {name: graph for name, graph in d['bindings'].items() if name in world}
-        data = dict(entities=world, names=names, removed=removed, layers=index['layers'], root=_PRIMARY,
+        data = dict(entities=world, names=names, removed=removed, layers=index['layers'],
+                    lamps=index['lamps'], root=_PRIMARY,
                     fragments=self.fragments, studio=dict(instances=instances, graphs=d['graphs'],
                                                           bindings=bindings, finishes=finishes))
         with bake.staged(output) as file:

@@ -1379,6 +1379,8 @@ void Editor::draw(View& view) {
         choose("Clima","##clima",preview.sky,skies);
         ImGui::Checkbox("Acender todas",&preview.lights);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Só para olhar a cena. Desligado, mostra as luzes como o jogo começa.");
+        ImGui::Checkbox("Abrir portas",&preview.doors);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Só para olhar a cena e a luz que passa. O jogo começa com as portas fechadas.");
         if (ImGui::Button("Criar luz",{-1,0})) {
             vec3 p;
             if (spawnPoint(view,p)) arrange({{"op","create_light"},{"position",{p.x,p.y+2.2f,p.z}}},p);
