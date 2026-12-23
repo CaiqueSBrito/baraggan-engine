@@ -9,7 +9,7 @@ Cada Layer resultante usa o layout nativo:
   A = metalness. occlusion permanece None porque o shader lê detail.b.
 
 Os crops de paredes e reboco foram derivados dos atlas reais de
-unity/Assets/Source; as variantes seguem color/roughness de unity/Source/room.json.
+engine/assets/Source; as variantes guardam cor e rugosidade dos materiais da Casa.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-SOURCE_DIR = Path(__file__).resolve().parents[2] / 'unity' / 'Assets' / 'Source'
+SOURCE_DIR = Path(__file__).resolve().parents[1] / 'assets' / 'Source'
 
 # Geometria e edição nativas ocupam 6..79; fontes Unity ocupam 80..127.
 NATIVE_LAYER_LIMIT = 80

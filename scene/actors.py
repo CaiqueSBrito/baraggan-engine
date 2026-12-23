@@ -950,10 +950,10 @@ def hierarchy(glb):
     return result
 
 
-def build_character_guid_map(unity_assets):
-    """Indexa GUID -> Path em unity/Assets/Characters para resolver materiais .mat."""
+def build_character_guid_map(assets):
+    """Indexa GUID -> Path em Characters para resolver materiais .mat."""
     guid_map = {}
-    root = unity_assets / 'Characters'
+    root = assets / 'Characters'
     pat = re.compile(r'^guid:\s*([0-9a-f]{32})\s*$', re.MULTILINE)
     if root.exists():
         for meta in root.rglob('*.meta'):
@@ -1039,13 +1039,13 @@ def _find_shared_mat(chars_dir, filename):
     return matches[0] if matches else None
 
 
-def resolve_character_material(char_id, glb, mat_idx, mat_name, source_dir, unity_assets, guid_map,
+def resolve_character_material(char_id, glb, mat_idx, mat_name, source_dir, assets, guid_map,
                                bank, deps, *, materials_hint='', file_stem=''):
     """Resolve material de um personagem sem nomes fixos, com fallback PBR embutido no GLB."""
     prefix, sep, part = mat_name.partition('_')
     if not sep:
         prefix, part = '', mat_name
-    chars_dir = unity_assets / 'Characters'
+    chars_dir = assets / 'Characters'
     res_dir = (_find_char_dir(chars_dir, materials_hint)
                or _find_char_dir(chars_dir, file_stem)
                or _find_char_dir(chars_dir, char_id)
@@ -1139,17 +1139,17 @@ def compute_soles(vertices, legs, bind):
 
 
 def _has_all_resident_clips(directory, prefix):
-    return bool(prefix) and all((directory / f'{prefix}_{clip}.anim').is_file()
+    return bool(prefix) and all((directory / f'{prefix}_{clip}{actor_motion.SUFFIX}').is_file()
                                 for clip in actor_motion.RESIDENT_CLIPS)
 
 
 def discover_animation_prefix(directory, candidates):
-    """Descobre um prefixo .anim com o conjunto completo de clipes de personagem."""
+    """Descobre um prefixo com o conjunto completo de clipes de personagem."""
     for prefix in candidates:
         if _has_all_resident_clips(directory, prefix):
             return prefix
     first_clip = actor_motion.RESIDENT_CLIPS[0]
-    suffix = f'_{first_clip}.anim'
+    suffix = f'_{first_clip}{actor_motion.SUFFIX}'
     if directory.is_dir():
         for path in sorted(directory.glob(f'*{suffix}')):
             prefix = path.name[:-len(suffix)]
@@ -1158,17 +1158,18 @@ def discover_animation_prefix(directory, candidates):
     return ''
 
 
-def sample_resident_clips(char_id, glb_path, anim_prefix, generated_dir, motion_bin,
+def sample_resident_clips(char_id, glb_path, anim_prefix, motion_dir, motion_bin,
                           joint_names, parents, rest_unscaled, legs, rig_scale, rig_trans,
                           rescale_clips, deps):
     """Amostra clipes do personagem e converte traduções para o espaço rígido em metros."""
-    directory = Path(generated_dir).resolve()
+    directory = Path(motion_dir).resolve()
     if not anim_prefix or not _has_all_resident_clips(directory, anim_prefix):
         raise ValueError(
             f"Modelo incompatível para '{char_id}' ({glb_path}): não foram encontrados "
             f"todos os clipes de animação obrigatórios em {directory}."
         )
-    deps.update((directory / f'{anim_prefix}_{clip}.anim').resolve() for clip in actor_motion.RESIDENT_CLIPS)
+    deps.update((directory / f'{anim_prefix}_{clip}{actor_motion.SUFFIX}').resolve()
+                for clip in actor_motion.RESIDENT_CLIPS)
 
     if rescale_clips and 0.2 < rig_scale < 5.0:
         raw_clips = actor_motion.clips(anim_prefix, directory, motion_bin, joint_names, parents, rest_unscaled, legs)
@@ -1181,7 +1182,7 @@ def sample_resident_clips(char_id, glb_path, anim_prefix, generated_dir, motion_
                     scaled[:, j, :3] += rig_trans
             if idx == 1:
                 stride, contact = actor_motion._contact_and_stride(
-                    scaled, parents, legs, duration, f'{anim_prefix}_walk.anim')
+                    scaled, parents, legs, duration, f'{anim_prefix}_walk')
             out.append((duration, stride, np.ascontiguousarray(scaled, dtype='<f4'), contact, loop))
         return out
 
@@ -1189,7 +1190,7 @@ def sample_resident_clips(char_id, glb_path, anim_prefix, generated_dir, motion_
     names, parent_list, rest_array, joint_index = actor_motion._prepare_rig(joint_names, parents, rest_unscaled)
     out = []
     for clip_name in actor_motion.RESIDENT_CLIPS:
-        anim_path = directory / f'{anim_prefix}_{clip_name}.anim'
+        anim_path = directory / f'{anim_prefix}_{clip_name}{actor_motion.SUFFIX}'
         animation = actor_motion._parse_animation(anim_path, names, parent_list, joint_index)
         duration = animation.duration
         rate = max(actor_motion._OUTPUT_RATE, animation.rate)
@@ -1389,7 +1390,7 @@ def load_catalog(catalog_path, source_dir):
     return catalog_path, characters, extras
 
 
-def resident(entry, source_dir, unity_assets, guid_map, generated_dir, motion_bin, bank, deps):
+def resident(entry, source_dir, assets, guid_map, motion_dir, motion_bin, bank, deps):
     char_id = entry['id']
     char_name = entry['name']
     glb_path = entry['file']
@@ -1499,7 +1500,7 @@ def resident(entry, source_dir, unity_assets, guid_map, generated_dir, motion_bi
                 if pref and pref not in mat_prefixes:
                     mat_prefixes.append(pref)
             layer, ao_img, part_kind = resolve_character_material(
-                char_id, glb, mat_idx, mat_name, source_dir, unity_assets, guid_map, bank, deps,
+                char_id, glb, mat_idx, mat_name, source_dir, assets, guid_map, bank, deps,
                 materials_hint=entry['materials'], file_stem=glb_path.stem)
             pos = glb.accessor(prim['attributes']['POSITION']).astype(np.float32)
             faces = primitive_faces(glb, prim)
@@ -1530,9 +1531,9 @@ def resident(entry, source_dir, unity_assets, guid_map, generated_dir, motion_bi
     default_radius = entry['radius'] if entry['radius'] is not None else auto_radius
     joint_names = [nodes[nid]['name'] for nid in joints]
     anim_candidates = [entry['animations'], glb_path.stem, *mat_prefixes]
-    anim_prefix = discover_animation_prefix(Path(generated_dir).resolve(), anim_candidates)
+    anim_prefix = discover_animation_prefix(Path(motion_dir).resolve(), anim_candidates)
     clips = sample_resident_clips(
-        char_id, glb_path, anim_prefix, generated_dir, motion_bin,
+        char_id, glb_path, anim_prefix, motion_dir, motion_bin,
         joint_names, parents, rest_unscaled, legs, rig_scale, rig_trans, entry['rescale_clips'], deps)
     return (KIND_CHARACTER, char_id, char_name, default_height, default_radius,
             floor, (roles, legs, soles, parents, bind, clips), (near, far))
@@ -1542,7 +1543,7 @@ def palette(glb, material, colors, core_marker):
     mat = glb.data['materials'][material]
     spec = mat.get('pbrMetallicRoughness')
     if spec is None:
-        # unity/Assets/Source/parasite.glb omite pbrMetallicRoughness;
+        # parasite.glb omite pbrMetallicRoughness;
         # seguir VennRoom.cs:484-487 para não cair no padrão metálico 1.0 do glTF.
         core = bool(core_marker) and core_marker in mat.get('name', '')
         spec = {'roughnessFactor': 0.34 if core else 0.76, 'metallicFactor': 0.0}
@@ -1618,7 +1619,7 @@ def parasite(entry, bank, deps):
             floor, None, (original, reduced))
 
 
-def bane_duster(entry, duster_npz, source_dir, generated_dir, motion_bin, bank, deps):
+def bane_duster(entry, duster_npz, source_dir, motion_dir, motion_bin, bank, deps):
     """Monta o personagem jogador vestido (duster.npz) + arma (GLB) + junta PumpSlide."""
     duster_path = Path(duster_npz).resolve()
     glb_path = entry['file']
@@ -1626,8 +1627,8 @@ def bane_duster(entry, duster_npz, source_dir, generated_dir, motion_bin, bank, 
     deps.add(glb_path.resolve())
     deps.add(Path(motion_bin).resolve())
     for clip in actor_motion.BANE_CLIPS:
-        fname = f'{clip}.anim'
-        deps.add((Path(generated_dir) / fname).resolve())
+        fname = f'{clip}{actor_motion.SUFFIX}'
+        deps.add((Path(motion_dir) / fname).resolve())
 
     glb = SourceGlb(glb_path)
     nodes, tree = glb.data['nodes'], hierarchy(glb)
@@ -1830,7 +1831,7 @@ def bane_duster(entry, duster_npz, source_dir, generated_dir, motion_bin, bank, 
     auto_height, auto_radius = compute_default_dimensions(near.vertices, floor)
     default_height = entry['height'] if entry['height'] is not None else auto_height
     default_radius = entry['radius'] if entry['radius'] is not None else auto_radius
-    clips = actor_motion.clips(entry['animations'], generated_dir, motion_bin, joint_names, parents, rest, legs)
+    clips = actor_motion.clips(entry['animations'], motion_dir, motion_bin, joint_names, parents, rest, legs)
     return (KIND_PLAYER, entry['id'], entry['name'], default_height, default_radius,
             floor, (roles, legs, soles, parents, bind, clips), (near, far))
 
@@ -1915,8 +1916,7 @@ def main():
     parser.add_argument('--output', dest='output_opt', type=Path)
     parser.add_argument('--catalog', type=Path, default=DEFAULT_CATALOG)
     parser.add_argument('--duster', type=Path, required=True)
-    parser.add_argument('--generated-dir', type=Path, required=True)
-    parser.add_argument('--motion-bin', type=Path, required=True)
+    parser.add_argument('--assets', type=Path, required=True)
     parser.add_argument('--depfile', type=Path)
     args = parser.parse_args()
 
@@ -1925,25 +1925,26 @@ def main():
         parser.error('Informe o caminho de saída (posicional ou --output).')
 
     try:
-        generated_dir = args.generated_dir.resolve()
-        unity_assets = generated_dir.parent
-        source_dir = unity_assets / 'Source'
+        assets = args.assets.resolve()
+        source_dir = assets / 'Source'
+        motion_dir = assets / 'Motion'
+        motion_bin = motion_dir / 'motion.bin'
         deps = set()
         catalog_path, characters, extras = load_catalog(args.catalog, source_dir)
         deps.add(catalog_path)
         bank = MaterialBank(deps)
-        guid_map = build_character_guid_map(unity_assets)
+        guid_map = build_character_guid_map(assets)
 
         models = [
-            resident(entry, source_dir, unity_assets, guid_map, generated_dir, args.motion_bin, bank, deps)
+            resident(entry, source_dir, assets, guid_map, motion_dir, motion_bin, bank, deps)
             for entry in characters
         ]
         for entry in extras:
             if entry['kind'] == KIND_CREATURE:
                 models.append(parasite(entry, bank, deps))
             elif entry['kind'] == KIND_PLAYER:
-                models.append(bane_duster(entry, args.duster, source_dir, generated_dir,
-                                          args.motion_bin, bank, deps))
+                models.append(bane_duster(entry, args.duster, source_dir, motion_dir,
+                                          motion_bin, bank, deps))
 
         size = write_package(output, models, bank.tiles, bank.layer_info)
         if args.depfile:

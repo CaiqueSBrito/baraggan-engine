@@ -92,9 +92,9 @@ def _inputs():
                              for part in p.relative_to(directory).parts) and p.suffix != '.pyc')
     # Os padrões também servem se um arquivo de fonte ou o manifesto forem removidos.
     globs = ['game/Furniture/*/*.glb', 'game/Props/Service/*.glb',
-             'unity/Dublagem/fala_*.mp3', 'engine/voices/fala_*.ogg',
-             'unity/Assets/SoundEffects/*.mp3', 'unity/Assets/SoundEffects/P04/*.wav',
-             'unity/Assets/Source/*.wav', 'unity/Assets/Source/*.mp3',
+             'engine/voices/fala_*.mp3', 'engine/voices/fala_*.ogg',
+             'engine/assets/Sounds/*.mp3', 'engine/assets/Sounds/*.wav',
+             'engine/assets/Sounds/P04/*.wav',
              'engine/scene/sounds.json']
     if MANIFEST.is_file():
         try:

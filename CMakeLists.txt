@@ -45,20 +45,15 @@ set(inputs "${scene}/bake.py" "${scene}/engraving.py" "${scene}/scene.json"
            "${scene}/upholstery.py" "${scene}/evidence.py" "${scene}/house.py"
            "${scene}/partitions.py" "${scene}/damage.py" "${scene}/unity_finishes.py"
            "${scene}/structure.py" "${scene}/grounds.py" "${scene}/case_pickup.py" "${scene}/plan.json")
-file(GLOB unity_finishes CONFIGURE_DEPENDS
-     "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Assets/Source/paredes_*.png"
-     "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Assets/Source/reboco_*.png"
-     "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Assets/Source/plaster_*.png"
-     "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Assets/Source/verniz_*.png"
-     "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Assets/Source/wood_*.png"
-     "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Assets/Source/ladrilho_*.png"
-     "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Assets/Source/granilite_*.png"
-     "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Assets/Source/esmalte_*.png"
-     "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Assets/Source/linho_*.png"
-     "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Assets/Source/calcamento_*.png"
-     "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Assets/Source/terra_*.png")
-list(FILTER unity_finishes EXCLUDE REGEX "_height\\.png$")
-list(APPEND inputs ${unity_finishes})
+set(assets "${CMAKE_CURRENT_SOURCE_DIR}/assets")
+file(GLOB finish_textures CONFIGURE_DEPENDS
+     "${assets}/Source/paredes_*.png" "${assets}/Source/reboco_*.png"
+     "${assets}/Source/plaster_*.png" "${assets}/Source/verniz_*.png"
+     "${assets}/Source/wood_*.png" "${assets}/Source/ladrilho_*.png"
+     "${assets}/Source/granilite_*.png" "${assets}/Source/esmalte_*.png"
+     "${assets}/Source/linho_*.png" "${assets}/Source/calcamento_*.png"
+     "${assets}/Source/terra_*.png")
+list(APPEND inputs ${finish_textures})
 file(GLOB models CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../game/Furniture/*/*.glb"
      "${CMAKE_CURRENT_SOURCE_DIR}/../game/Props/*/*.glb"
      "${CMAKE_CURRENT_SOURCE_DIR}/../game/Architecture/*/*.glb")
@@ -128,8 +123,7 @@ foreach(stage IN ITEMS vertex fragment)
 endforeach()
 add_custom_target(shaders DEPENDS ${shaders})
 add_custom_target(residence DEPENDS casa.vig casa.edit.json casa.studio)
-set(unity_assets "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Assets")
-file(GLOB unity_anims CONFIGURE_DEPENDS "${unity_assets}/Generated/*.anim")
+file(GLOB animations CONFIGURE_DEPENDS "${assets}/Motion/*.anim.xz")
 # O Blender do sistema (3.14, sem numpy) falha em import_scene.fbx; prefira a
 # versão do usuário (numpy embutido) e isole o config sujo (~/.config/blender).
 find_program(BLENDER_EXECUTABLE blender HINTS "$ENV{HOME}/.local/opt/blender-5.0.1-linux-x64"
@@ -142,25 +136,24 @@ add_custom_command(OUTPUT duster.npz
             BLENDER_USER_CONFIG=${CMAKE_CURRENT_BINARY_DIR}/blender-config
             BLENDER_USER_SCRIPTS=${CMAKE_CURRENT_BINARY_DIR}/blender-scripts
             "${BLENDER_EXECUTABLE}" --background --factory-startup --python-exit-code 1
-            --python "${scene}/actor_duster.py" -- "${unity_assets}"
+            --python "${scene}/actor_duster.py" -- "${assets}"
             "${CMAKE_CURRENT_BINARY_DIR}/duster.npz"
-    DEPENDS "${scene}/actor_duster.py" "${unity_assets}/Source/Bane.glb"
-            "${unity_assets}/Characters/Duster/HeroDuster.prefab"
-            "${unity_assets}/Characters/Duster/Duster.fbx" "${unity_assets}/Characters/Duster/Duster.fbx.meta"
-            "${unity_assets}/Characters/Duster/Hat.fbx" "${unity_assets}/Characters/Duster/Hat.fbx.meta"
+    DEPENDS "${scene}/actor_duster.py" "${assets}/Source/Bane.glb"
+            "${assets}/Characters/Duster/HeroDuster.prefab"
+            "${assets}/Characters/Duster/Duster.fbx" "${assets}/Characters/Duster/Duster.fbx.meta"
+            "${assets}/Characters/Duster/Hat.fbx" "${assets}/Characters/Duster/Hat.fbx.meta"
     VERBATIM)
 add_custom_command(OUTPUT elenco.vig
     COMMAND Python3::Interpreter "${scene}/actors.py" "${CMAKE_CURRENT_BINARY_DIR}/elenco.vig"
             --duster "${CMAKE_CURRENT_BINARY_DIR}/duster.npz"
-            --generated-dir "${unity_assets}/Generated"
-            --motion-bin "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Source/motion.bin"
+            --assets "${assets}"
             --depfile "${CMAKE_CURRENT_BINARY_DIR}/elenco.vig.d"
     DEPFILE "${CMAKE_CURRENT_BINARY_DIR}/elenco.vig.d"
     DEPENDS duster.npz "${scene}/actors.py" "${scene}/actor_motion.py" "${scene}/bake.py"
-            "${unity_assets}/Source/Bane.glb" "${unity_assets}/Source/Daren.glb"
-            "${unity_assets}/Source/Lia.glb" "${unity_assets}/Source/Mara.glb"
-            "${unity_assets}/Source/Nilo.glb" "${unity_assets}/Source/parasite.glb"
-            "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Source/motion.bin" ${unity_anims} VERBATIM)
+            "${assets}/Source/Bane.glb" "${assets}/Source/Daren.glb"
+            "${assets}/Source/Lia.glb" "${assets}/Source/Mara.glb"
+            "${assets}/Source/Nilo.glb" "${assets}/Source/parasite.glb"
+            "${assets}/Motion/motion.bin" ${animations} VERBATIM)
 add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/exploration.cpp venn/devices.cpp
                               venn/devices_camera.cpp venn/audio.cpp venn/weather.cpp venn/dust.cpp
                               venn/bloom.cpp venn/bounce.cpp venn/deform.cpp venn/acoustics.cpp venn/renderer.cpp venn/upscale.cpp venn/memory.cpp venn/trace.cpp

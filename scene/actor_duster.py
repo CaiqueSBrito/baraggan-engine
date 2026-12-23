@@ -2,7 +2,7 @@
 
 Invocado pelo CMake dentro do Blender 5.0.1:
     blender --background --factory-startup --python-exit-code 1 \
-        --python engine/scene/actor_duster.py -- <unity_assets_dir> <output_npz>
+        --python engine/scene/actor_duster.py -- <engine/assets> <output_npz>
 
 Não importa Pillow nem usa bpy.ops.import_scene.gltf: o GLB de referência é
 lido diretamente em JSON+BIN e as texturas PNG são apenas referenciadas por
@@ -181,13 +181,13 @@ def load_bane_rig(glb_path):
     return driver_index, driver_world
 
 
-def build_guid_map(unity_assets, source_files):
+def build_guid_map(assets, source_files):
     """Indexa GUID -> Path apenas nas pastas relevantes ao Duster/Hero."""
     guid_map = {}
     folders = (
-        unity_assets / 'Characters' / 'Duster',
-        unity_assets / 'Characters' / 'Hero',
-        unity_assets / 'Characters' / 'HeroHead',
+        assets / 'Characters' / 'Duster',
+        assets / 'Characters' / 'Hero',
+        assets / 'Characters' / 'HeroHead',
     )
     pattern = re.compile(r'^guid:\s*([0-9a-f]{32})\s*$', re.MULTILINE)
     for folder in folders:
@@ -711,20 +711,20 @@ def record_excluded(obj, reason, excluded_list):
 
 def main():
     if '--' not in sys.argv:
-        raise SystemExit('uso: actor_duster.py -- <unity_assets_dir> <output_npz>')
+        raise SystemExit('uso: actor_duster.py -- <engine/assets> <output_npz>')
     args = sys.argv[sys.argv.index('--') + 1:]
     if len(args) != 2:
-        raise SystemExit('uso: actor_duster.py -- <unity_assets_dir> <output_npz>')
+        raise SystemExit('uso: actor_duster.py -- <engine/assets> <output_npz>')
 
-    unity_assets = Path(args[0]).resolve()
+    assets = Path(args[0]).resolve()
     output_path = Path(args[1]).resolve()
     source_files = set()
 
-    bane_glb = unity_assets / 'Source' / 'Bane.glb'
-    duster_fbx = unity_assets / 'Characters' / 'Duster' / 'Duster.fbx'
-    hat_fbx = unity_assets / 'Characters' / 'Duster' / 'Hat.fbx'
-    hero_fbx = unity_assets / 'Characters' / 'Hero' / 'hero_base.fbx'
-    prefab_path = unity_assets / 'Characters' / 'Duster' / 'HeroDuster.prefab'
+    bane_glb = assets / 'Source' / 'Bane.glb'
+    duster_fbx = assets / 'Characters' / 'Duster' / 'Duster.fbx'
+    hat_fbx = assets / 'Characters' / 'Duster' / 'Hat.fbx'
+    hero_fbx = assets / 'Characters' / 'Hero' / 'hero_base.fbx'
+    prefab_path = assets / 'Characters' / 'Duster' / 'HeroDuster.prefab'
 
     for path in (bane_glb, duster_fbx, hat_fbx, hero_fbx, prefab_path):
         source_files.add(path.resolve())
@@ -733,14 +733,14 @@ def main():
             source_files.add(meta.resolve())
 
     driver_index, driver_world = load_bane_rig(bane_glb)
-    guid_map = build_guid_map(unity_assets, source_files)
+    guid_map = build_guid_map(assets, source_files)
     prefab_info = parse_hero_duster_prefab(prefab_path, source_files)
 
     # Tabela de materiais usada por todas as peças incluídas.
     mat_specs = []
     mat_lookup = {}
     for fbx_mat, rel_path in MATERIAL_FILES.items():
-        mat_file = unity_assets / rel_path
+        mat_file = assets / rel_path
         spec = parse_unity_material(mat_file, guid_map, source_files)
         mat_lookup[fbx_mat] = len(mat_specs)
         mat_specs.append(spec)

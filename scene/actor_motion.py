@@ -1,18 +1,20 @@
 """Amostra o movimento do elenco a partir dos .anim exportados pelo Unity.
 
-Os clipes dos residentes são lidos dos .anim em unity/Assets/Generated. Os
+Os clipes dos residentes são lidos de engine/assets/Motion, em .anim.xz. Os
 clipes do Bane usam motion.bin como pose base e sobrepõem as curvas específicas
 exportadas pelo Unity. As poses devolvidas estão em coordenadas nativas do GLB
 (Y para cima, +Z para frente), na ordem de juntas do rig.
 """
 
 from pathlib import Path
+import lzma
 import math
 import struct
 
 import numpy as np
 
 
+SUFFIX = '.anim.xz'
 RESIDENT_CLIPS = (
     'idle', 'walk', 'Carried', 'Clean', 'Die', 'Drink', 'Eat', 'Fall', 'Fear',
     'Lie', 'Limp', 'Pain', 'Shock', 'Sit', 'Sleep', 'Stand', 'Talk', 'Turn', 'Wake',
@@ -208,7 +210,7 @@ def _parse_animation(path, names, parents, joint_index):
     key = None
     in_settings = False
 
-    with path.open('r', encoding='utf-8') as handle:
+    with lzma.open(path, 'rt', encoding='utf-8') as handle:
         for lineno, raw in enumerate(handle, 1):
             line = raw.rstrip('\r\n')
             if not line.strip():
@@ -849,11 +851,11 @@ def _ease_contact(contact, share=0.12):
     return np.concatenate((eased, eased[:1])).astype('<f4')
 
 
-def clips(name, generated_dir, motion_bin, joint_names, parents, rest, legs):
+def clips(name, motion_dir, motion_bin, joint_names, parents, rest, legs):
     """Amostra os clipes de um residente ou do Bane em coordenadas nativas."""
     if name not in _RESIDENTS and name != 'Bane':
         raise ValueError(f'ator desconhecido: {name}')
-    directory = Path(generated_dir)
+    directory = Path(motion_dir)
     names, parent_list, rest_array, joint_index = _prepare_rig(joint_names, parents, rest)
     n = len(names)
     result = []
@@ -862,9 +864,8 @@ def clips(name, generated_dir, motion_bin, joint_names, parents, rest, legs):
         _require_bane_pump(parent_list, joint_index)
         _, bin_clips = _load_motion_bin(motion_bin)
         for clip_name in BANE_CLIPS:
-            filename = 'Bane_Carry.anim' if clip_name == 'Bane_Carry' else f'{clip_name}.anim'
-            # Os clipes base do Bane são gravados sem prefixo; Carry usa Bane_Carry.anim.
-            anim_path = directory / filename
+            # Os clipes do Bane são gravados sem prefixo; Bane_Carry já traz o seu no nome.
+            anim_path = directory / f'{clip_name}{SUFFIX}'
             animation = _parse_animation(anim_path, names, parent_list, joint_index)
             duration = animation.duration
             rate = max(_OUTPUT_RATE, animation.rate)
@@ -892,7 +893,7 @@ def clips(name, generated_dir, motion_bin, joint_names, parents, rest, legs):
         return result
 
     for clip_name in RESIDENT_CLIPS:
-        anim_path = directory / f'{name}_{clip_name}.anim'
+        anim_path = directory / f'{name}_{clip_name}{SUFFIX}'
         animation = _parse_animation(anim_path, names, parent_list, joint_index)
         duration = animation.duration
         rate = max(_OUTPUT_RATE, animation.rate)

@@ -270,7 +270,7 @@ def _collect_npc_lines(npcs):
     return ordered
 
 
-def recordings(catalog, dubbing, engine_dir):
+def recordings(catalog, voices):
     data = load_catalog(catalog)
     if not isinstance(data, dict):
         raise ValueError(f'{catalog}: catálogo de falas deve ser um objeto')
@@ -286,8 +286,8 @@ def recordings(catalog, dubbing, engine_dir):
             raise ValueError(f'{label}: legenda longa demais para o pacote')
         digest = hashlib.sha256(text).hexdigest()
         stem = f'fala_{line["actor"]}_{digest}'
-        clip = dubbing / f'{stem}.mp3'
-        ogg = engine_dir / 'voices' / f'{stem}.ogg'
+        clip = voices / f'{stem}.mp3'
+        ogg = voices / f'{stem}.ogg'
         if clip.is_file():
             source = clip
             fallback = False
@@ -438,12 +438,11 @@ def write_temporary_text(destination, content):
         raise
 
 
-def build_pack(catalog, dubbing, output, *, sounds_path=None, root=None):
+def build_pack(catalog, output, *, sounds_path=None, root=None):
     catalog = catalog.resolve()
-    engine_dir = (root / 'engine') if root is not None else catalog.parents[1]
     root = root.resolve() if root is not None else catalog.parents[2]
     sounds_path = sounds_path.resolve() if sounds_path is not None else catalog.with_name('sounds.json')
-    interviews = recordings(catalog, dubbing, engine_dir)
+    interviews = recordings(catalog, root / 'engine' / 'voices')
     licenses, effects = load_sounds(sounds_path, root)
     voiced = [line for line in interviews if line['has_audio'] and line['actor_index'] is not None]
 
@@ -517,13 +516,12 @@ def build_pack(catalog, dubbing, output, *, sounds_path=None, root=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('catalog', type=Path, help='planta ou catálogo de falas com studio.npcs')
-    parser.add_argument('dubbing', type=Path, help='diretório dos MP3 de origem')
     parser.add_argument('output', type=Path, help='caminho de audio.pack')
     parser.add_argument('--sounds', type=Path, default=None, help='caminho opcional para sounds.json')
     parser.add_argument('--root', type=Path, default=None, help='raiz opcional do repositório')
     args = parser.parse_args()
     try:
-        build_pack(args.catalog, args.dubbing, args.output, sounds_path=args.sounds, root=args.root)
+        build_pack(args.catalog, args.output, sounds_path=args.sounds, root=args.root)
     except (OSError, ValueError, struct.error) as error:
         parser.exit(1, f'{parser.prog}: {error}\n')
 

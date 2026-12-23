@@ -1,12 +1,12 @@
 {
   "characters": [
-    {"id": "mara",  "name": "Mara",  "file": "unity/Assets/Source/Mara.glb",  "rescale_clips": true},
-    {"id": "daren", "name": "Daren", "file": "unity/Assets/Source/Daren.glb", "rescale_clips": true},
-    {"id": "lia",   "name": "Lia",   "file": "unity/Assets/Source/Lia.glb",   "rescale_clips": true},
-    {"id": "nilo",  "name": "Nilo",  "file": "unity/Assets/Source/Nilo.glb",  "rescale_clips": true}
+    {"id": "mara",  "name": "Mara",  "file": "engine/assets/Source/Mara.glb",  "rescale_clips": true},
+    {"id": "daren", "name": "Daren", "file": "engine/assets/Source/Daren.glb", "rescale_clips": true},
+    {"id": "lia",   "name": "Lia",   "file": "engine/assets/Source/Lia.glb",   "rescale_clips": true},
+    {"id": "nilo",  "name": "Nilo",  "file": "engine/assets/Source/Nilo.glb",  "rescale_clips": true}
   ],
   "extras": [
-    {"id": "parasite", "name": "Parasita", "file": "unity/Assets/Source/parasite.glb", "kind": "creature", "core_material": "Nódulo"},
-    {"id": "bane",     "name": "Bane",     "file": "unity/Assets/Source/Bane.glb",     "kind": "player", "animations": "Bane"}
+    {"id": "parasite", "name": "Parasita", "file": "engine/assets/Source/parasite.glb", "kind": "creature", "core_material": "Nódulo"},
+    {"id": "bane",     "name": "Bane",     "file": "engine/assets/Source/Bane.glb",     "kind": "player", "animations": "Bane"}
   ]
 }
