@@ -204,7 +204,7 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
     const auto& root = data.at("root").get_ref<const std::string&>();
     for (const auto& [id,item] : entities.items()) {
         if (item.at("kind") != "light") continue;
-        if (room.lights.size() >= 32) throw std::runtime_error("Limite de luzes excedido");
+        if (room.lights.size() >= maxLights) throw std::runtime_error("Limite de luzes excedido");
         if (id.starts_with(root) && std::string_view(id).substr(root.size()) == "/light/abajur")
             room.mainLight = int(room.lights.size());
         room.lightIds.push_back(id);
@@ -227,7 +227,7 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         if (!entities.contains(id) || refs == binding.end() || !refs->is_object()) continue;
         for (const auto& ref : *refs)
             for (size_t i = 0; i < room.lightIds.size(); ++i)
-                if (ref == room.lightIds[i]) room.controlled |= 1u << i;
+                if (ref == room.lightIds[i]) room.controlled |= lightBit(i);
     }
     for (const auto& [id,item] : entities.items()) {
         if (item.at("kind") == "light") continue;
@@ -268,8 +268,10 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         if (bound) room.triggers.push_back({box,body,instance});
     }
     room.removed.resize(room.bodies.size());
-    if (auto it = d.find("finishes"); it != d.end())
+    distances = {};
+    if (auto it = d.find("finishes"); it != d.end()) {
         Finishes::apply(finish,room,*it,data.at("layers"),root);
-    else finish = {};
+        distances = Finishes::distances(*it,root);
+    } else finish = {};
 }
 }

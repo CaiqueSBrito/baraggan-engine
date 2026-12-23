@@ -23,6 +23,7 @@ import editing
 import house
 import library
 import models
+import neighborhood
 import stage
 import studio
 
@@ -64,8 +65,8 @@ class Session:
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='iluminacao')
         self.pending = None
         self.models = self.catalog = None
+        self.houses, self.active = [], 0
         self.reload()
-        self.houses = list(self.objects)
         if not self.houses or active and active not in self.houses:
             raise ValueError('Casa sem planta compatível com casa.vig. Confira --house e execute ./engine/run build.')
         self.active = self.houses.index(active) if active else 0
@@ -80,19 +81,18 @@ class Session:
                 if by_id.keys() != {key+'/'+item['path'] for item in self.base['objects']}:
                     raise ValueError(f'{key}: os modelos da planta não correspondem ao pacote. Recompile a cena.')
                 objects[key] = [by_id[key+'/'+item['path']] for item in self.base['objects']]
-        if hasattr(self, 'houses') and objects.keys() != self.objects.keys():
-            raise ValueError('A composição das casas mudou. Reabra o editor.')
         # Fixar o histórico que a janela exibe para não desfazer uma publicação concorrente.
         document.stacks
         studio.validate(document, studio.contents(document.data))
         self.hits = []
         self.document, self.objects = document, objects
+        # O bairro pode ganhar ou perder casas; a vista segue na mesma, se ela ainda existir.
+        root = self.houses[self.active] if self.houses else None
+        self.houses = list(objects)
+        self.active = self.houses.index(root) if root in objects else 0
 
     def header(self):
         data = bytearray(text(self.document.path.name))
-        data.extend(struct.pack('<I', len(self.houses)))
-        for key in self.houses:
-            data.extend(text(key))
         catalog = authoring.execute('catalog')
         fields = catalog['editable']['asset']
         data.extend(struct.pack('<I', len(fields)))
@@ -166,6 +166,8 @@ class Session:
         data.update(studio=dict(d, construction=construction.design(construction.source(doc, root)[0])),
                     sheet=construction.sheet(plan), clips=acoustics.clips(),
                     created=created, playable=playable, pending=not render)
+        if self.neighborhood:
+            data['district'] = neighborhood.sheet(doc)
         response = stage.block(data) + struct.pack('<I', len(payload)) + payload
         # Só avançar os caches do protocolo quando a resposta toda estiver pronta.
         if path:
@@ -194,7 +196,9 @@ class Session:
 
     def snapshot(self):
         stacks = self.document.stacks
-        data = bytearray(struct.pack('<3I', self.active, len(stacks['undo']), len(stacks['redo'])))
+        data = bytearray(struct.pack('<4I', self.active, len(stacks['undo']), len(stacks['redo']), len(self.houses)))
+        for key in self.houses:
+            data.extend(text(key))
         for item in self.objects[self.houses[self.active]]:
             data.extend(struct.pack('<5f', *pose(item['components'])))
         data.extend(self.resources(self.document, studio.contents(self.document.data)))
@@ -202,8 +206,8 @@ class Session:
 
     def request(self, command, active, rows):
         if command == 'reload':
-            self.reload()
             self.active = active
+            self.reload()
         elif command in ('undo', 'redo'):
             report = self.document.publish(command)
             self.reload()
@@ -213,6 +217,12 @@ class Session:
                     self.active = self.houses.index(key)
             elif 'construction' in report:
                 self.active = self.houses.index(report['construction']['house'])
+        elif command == 'district':
+            doc = self.document
+            buildings, d = district.edit(doc.data['buildings'], studio.contents(doc.data), json.loads(rows.pop()))
+            proposal = doc.preview([], studio=d, token=studio.revision(doc), buildings=buildings)
+            doc.publish('apply', proposal)
+            self.reload()
         elif command == 'ready':
             return struct.pack('<I', self.pending is None or self.pending[1].done())
         elif command == 'shaders':

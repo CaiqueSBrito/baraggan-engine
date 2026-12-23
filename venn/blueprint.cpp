@@ -1023,7 +1023,7 @@ struct Machine::Impl {
     std::vector<Program> programs;
     std::vector<Instance> instances;
     std::unordered_map<std::string, std::uint32_t> byObject;
-    std::uint32_t controlledMask = 0;
+    LightMask controlledMask = 0;
     std::optional<std::string> failure;
     std::vector<NpcDef> npcDefs;
     std::vector<LugarDef> lugarDefs;
@@ -1258,7 +1258,7 @@ struct Machine::Impl {
                 if (node.op == Op::LightOn || node.op == Op::LightOff || node.op == Op::LightToggle) {
                     if (node.a.kind == Input::Kind::Parameter) {
                         const std::uint32_t light = instance.refs[node.a.source];
-                        if (light < 32) controlledMask |= 1u << light;
+                        if (light < maxLights) controlledMask |= lightBit(light);
                     }
                 } else if (node.op == Op::Connect && node.a.kind == Input::Kind::Parameter) {
                     const std::uint32_t target = instance.refs[node.a.source];
@@ -1854,7 +1854,7 @@ bool Machine::playable(std::uint32_t instance) const {
 
 bool Machine::playable(std::string_view object) const { return playable(find(object)); }
 
-std::uint32_t Machine::controlled() const { return impl_->controlledMask; }
+LightMask Machine::controlled() const { return impl_->controlledMask; }
 
 std::span<const NpcState> Machine::npcs() const { return impl_->npcViews; }
 

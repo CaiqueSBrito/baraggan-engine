@@ -43,19 +43,19 @@ struct Uniforms {
     glm::vec4 sunScale, probeExtent, gridOrigin;
     std::array<glm::ivec4,32> pages;
     glm::ivec4 debug{};
-    std::array<glm::vec4,32> lights;
+    std::array<glm::vec4,maxLights> lights;
     FinishData finish;
     glm::vec4 dustFeet{}, dustMotion{};
     std::array<glm::vec4, dust::breachFloats> dustBreach{};
     glm::vec4 bloom{};
-    std::array<glm::vec4,32> lightColors, lightCones;
+    std::array<glm::vec4,maxLights> lightColors, lightCones;
     glm::vec4 lampColor;
     glm::vec4 bounce; // Luz mínima do dia e das lâmpadas, peso do segundo campo.
 };
 static_assert(std::endian::native == std::endian::little);
-static_assert(sizeof(Header) == 144 && offsetof(Uniforms,finish) == 2112 && sizeof(Uniforms) == 6464);
-static_assert(offsetof(Uniforms, lightColors) == 5408 && offsetof(Uniforms, lampColor) == 6432);
-static_assert(offsetof(Uniforms, dustFeet) == 5104);
+static_assert(sizeof(Header) == 144 && offsetof(Uniforms,finish) == 2624 && sizeof(Uniforms) == 8000);
+static_assert(offsetof(Uniforms, lightColors) == 5920 && offsetof(Uniforms, lampColor) == 7968);
+static_assert(offsetof(Uniforms, dustFeet) == 5616);
 static_assert(offsetof(Uniforms, eyeExposure) == 320 && offsetof(Uniforms, meter) == 448 &&
               offsetof(Uniforms, motion) == 512 && offsetof(Uniforms, pages) == 1072 &&
               offsetof(Uniforms, debug) == 1584 && offsetof(Uniforms, lights) == 1600);
@@ -76,7 +76,7 @@ constexpr glm::vec3 cubeUp[] = {{0,-1,0},{0,-1,0},{0,0,1},{0,0,-1},{0,-1,0},{0,-
 constexpr vk::Extent2D lampSize{768, 768}, beamSize{1536, 1536};
 constexpr float lampNear = .42f;
 // Luminárias fixas com sombra: um cubo por luz, todos com a mesma escala de profundidade.
-constexpr uint32_t fixedLimit = 32;
+// O jogo reserva só os cubos das luzes do pacote; o editor, todos, porque nele surgem luzes novas.
 constexpr vk::Extent2D fixedSize{512, 512};
 constexpr float fixedNear = .05f, fixedFar = 12.f; // repetidos em penumbra.slang; 12 m é o maior alcance de uma luz
 constexpr vk::Extent2D shadowSize{4096, 4096};
@@ -300,9 +300,6 @@ struct BatchWork {
     uint32_t visible{}, shadows{}, probes{};
 };
 
-// Desvio aceito na silhueta de um modelo simplificado, em pixels da imagem ou do mapa de sombra.
-constexpr float viewTolerance = 1.f, shadowTolerance = .5f;
-
 // Junta faixas contíguas de índices num só desenho.
 struct Run {
     vk::CommandBuffer cmd;
@@ -346,11 +343,11 @@ struct Scene {
     std::unique_ptr<WorldMesh> remnants;
     std::array<vk::UniqueImageView, 6> lampFaces, probeFaces;
     Image fixedShadow{MemoryKind::Shadows};
-    std::array<vk::UniqueImageView, fixedLimit*6> fixedFaces;
-    std::array<glm::vec4,fixedLimit> fixedPlace{}; // xyz e raio desenhados; raio zero: nunca desenhada
-    std::array<float,fixedLimit> fixedRange{};     // mudanças além deste alcance não marcam faces
-    std::array<uint8_t,fixedLimit> fixedDirty{};   // uma marca por face
-    std::array<std::array<uint32_t,6>,fixedLimit> fixedAge{};
+    std::vector<vk::UniqueImageView> fixedFaces;
+    std::array<glm::vec4,maxLights> fixedPlace{}; // xyz e raio desenhados; raio zero: nunca desenhada
+    std::array<float,maxLights> fixedRange{};     // mudanças além deste alcance não marcam faces
+    std::array<uint8_t,maxLights> fixedDirty{};   // uma marca por face
+    std::array<std::array<uint32_t,6>,maxLights> fixedAge{};
     glm::mat4 sunVP{}, lampProjection;
     glm::vec3 sunDirection{};
     glm::vec4 sunScale{};
@@ -464,7 +461,7 @@ struct Scene {
 
     // Marca as faces das luminárias fixas cuja pirâmide a caixa pode tocar.
     void dirtyFixed(const Bounds& b) {
-        for (size_t l = 0; l < fixedLimit; ++l) {
+        for (size_t l = 0; l < maxLights; ++l) {
             if (fixedPlace[l].w == 0.f || fixedDirty[l] == 0x3f) continue;
             const auto d = b.center - glm::vec3(fixedPlace[l]);
             const auto gap = glm::max(glm::abs(d) - b.half,glm::vec3(0));
@@ -513,8 +510,8 @@ struct Scene {
 
     // O que a câmera principal vê, e com que nível de detalhe, vale para todos os seus passes.
     void select(const glm::mat4& vp, glm::vec3 eye, vk::Extent2D size) {
-        const float deviation = viewTolerance*pixelSize(vp,float(size.width),float(size.height));
-        camera.select(batches,bounds,levels,vp,eye,deviation);
+        const float deviation = studio.distances.detail*pixelSize(vp,float(size.width),float(size.height));
+        camera.select(batches,bounds,levels,vp,eye,deviation,studio.distances.facade);
         for (auto& item : studio.instances)
             item.level = settle(item.level,deviation*item.bounds.distance(eye)/item.transform.positionScale.w);
     }
@@ -637,7 +634,7 @@ struct Scene {
         bindGeometry(cmd);
         cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
         bool wind = drawVisible(cmd, cull, Pass::Shadows,
-            shadowTolerance*pixelSize(vp,float(size.width),float(size.height)), from);
+            studio.distances.shadow()*pixelSize(vp,float(size.width),float(size.height)), from);
         bool cutoutBound = false;
         const Frustum shadowFrustum(cull);
         for (size_t i = 0; i < worldMeshes.size(); ++i) {
@@ -727,7 +724,7 @@ struct Scene {
     void castFixed(vk::CommandBuffer cmd, std::span<const glm::vec4> lights, std::span<const float> radii,
                    std::span<const glm::vec4> colors, glm::vec3 eye, const glm::mat4& viewProjection) {
         const auto wall = glm::perspective(glm::radians(90.f), 1.f, fixedNear, fixedFar);
-        const size_t count = std::min({lights.size(),radii.size(),size_t(fixedLimit)});
+        const size_t count = std::min({lights.size(),radii.size(),fixedFaces.size()/6});
         auto draw = [&](size_t l, uint32_t selected) {
             const auto center = glm::vec3(fixedPlace[l]);
             const float close = fixedPlace[l].w;
@@ -811,7 +808,7 @@ struct Scene {
                                 .pColorAttachments = &color, .pDepthAttachment = &depth});
             auto vp = projection * glm::lookAt(probeCenter, probeCenter + cubeDirections[i], cubeUp[i]);
             cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
-            drawVisible(cmd, vp, Pass::Probe, viewTolerance*pixelSize(vp,probeSize.width,probeSize.height), &light);
+            drawVisible(cmd, vp, Pass::Probe, studio.distances.detail*pixelSize(vp,probeSize.width,probeSize.height), &light);
             cmd.endRendering();
         }
         mipmaps(cmd, probe, probeSize, probe.range, true);
@@ -991,7 +988,8 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
                      1, 1, false, header.grid.z*Bounce::slices);
     shadow.create(gpu, shadowSize, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled);
     lampShadow.create(gpu, lampSize, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled, 1, 6, true);
-    fixedShadow.create(gpu, fixedSize, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled, 1, fixedLimit*6, true);
+    fixedFaces.resize(6 * (edit ? maxLights : std::max(room.lights.size(),size_t(1))));
+    fixedShadow.create(gpu, fixedSize, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled, 1, uint32_t(fixedFaces.size()), true);
     for (uint32_t i = 0; i < fixedFaces.size(); ++i)
         fixedFaces[i] = gpu.device->createImageViewUnique({.image = fixedShadow.handle,
             .viewType = vk::ImageViewType::e2D, .format = depthFormat, .subresourceRange = {Aspect::eDepth,0,1,i,1}});

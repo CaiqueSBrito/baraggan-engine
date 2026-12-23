@@ -30,6 +30,9 @@ _LIGHT_FIELDS = {'position': (-1000, 1000), 'power': (0, 1000)} | _LAMP_FIELDS
 # `range` é a distância em metros, pelo caminho que o som percorre.
 _SOUND_FIELDS = {'position': (-1000, 1000), 'volume': (0, 1), 'range': (.5, 32)}
 _EXTERIOR_FIELDS = {'sky': (0, 2), 'sun': (0, 2), 'wetness': (0, 2)}
+# `facade` é até onde aparece o detalhe das fachadas de cenário, em metros; `detail` é o
+# desvio aceito na silhueta dos modelos simplificados, em pixels.
+_DISTANCE_FIELDS = {'facade': (8, 500), 'detail': (.25, 8)}
 
 
 def contents(source):
@@ -477,7 +480,7 @@ def validate_finishes(doc, d, items, *, layers=None, root=None):
         building = doc.buildings.get(owner)
         if building is None or building.entities[owner].components['classification'] != 'playable':
             raise Invalid(owner, 'finishes', 'casa jogável não encontrada', 'Escolha o ID de uma casa jogável')
-        _finish_object(item, owner, 'finishes', ('materials', 'decals', 'lights', 'exterior'))
+        _finish_object(item, owner, 'finishes', ('materials', 'decals', 'lights', 'exterior', 'distances'))
         if 'materials' in item:
             materials = _finish_object(item['materials'], owner, 'finishes.materials')
             if len(materials) > 58:
@@ -505,6 +508,8 @@ def validate_finishes(doc, d, items, *, layers=None, root=None):
                 _finish_controls(light, owner, path, _LIGHT_FIELDS)
         if 'exterior' in item:
             _finish_controls(item['exterior'], owner, 'finishes.exterior', _EXTERIOR_FIELDS)
+        if 'distances' in item:
+            _finish_controls(item['distances'], owner, 'finishes.distances', _DISTANCE_FIELDS)
 
 
 def validate(doc, d, *, layers=None):

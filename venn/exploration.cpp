@@ -18,11 +18,11 @@ constexpr float pi = std::numbers::pi_v<float>;
 constexpr float stepUp = .17f, stepDown = .07f;
 
 struct Lights final : Host {
-    std::array<uint8_t,32>& states;
+    std::array<uint8_t,maxLights>& states;
     vec3 feet;
     Navigator* map;
     const std::function<bool(std::string_view)>& reserved;
-    Lights(std::array<uint8_t,32>& target, vec3 player, Navigator* navigation,
+    Lights(std::array<uint8_t,maxLights>& target, vec3 player, Navigator* navigation,
            const std::function<bool(std::string_view)>& cast)
         : states(target), feet(player), map(navigation), reserved(cast) {}
     std::optional<vec3> player() override { return feet; }
@@ -227,8 +227,8 @@ void Exploration::circuits(View& view, float dt) {
     if (!room.controlled) return;
     view.circuits = 0;
     for (size_t i = 0; i < room.lights.size(); ++i)
-        view.circuits |= uint32_t(states[i]) << i;
-    if (room.mainLight >= 0 && (room.controlled & (1u << room.mainLight)))
+        view.circuits |= LightMask(states[i]) << i;
+    if (room.mainLight >= 0 && (room.controlled & lightBit(room.mainLight)))
         view.lamp = states[room.mainLight];
 }
 

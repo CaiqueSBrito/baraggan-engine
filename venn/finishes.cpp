@@ -336,6 +336,14 @@ bool Finishes::draw(Json& draft, const Json& layers, const std::string& root) {
         scalar(exterior,"wetness","Umidade",1,.01f,0,2);
         ImGui::TreePop();
     }
+    if (ImGui::TreeNode("Distâncias")) {
+        const Fields distances{edit,"distances"};
+        constexpr Distances original;
+        restoreButton(distances,"Restaurar distâncias");
+        scalar(distances,"facade","Detalhe das fachadas (m)",original.facade,1.f,8,500);
+        scalar(distances,"detail","Simplificação dos modelos (px)",original.detail,.05f,.25,8);
+        ImGui::TreePop();
+    }
     ImGui::PopID();
     ImGui::PopID();
     return edit.changed;
@@ -506,5 +514,13 @@ void Finishes::apply(FinishData& snapshot, Room& room, const Json& finishes, con
         snapshot.flags.w = 1;
         snapshot.exterior = {float(sky.value_or(1)),float(sun.value_or(1)),float(wetness.value_or(1)),0.f};
     }
+}
+
+Distances Finishes::distances(const Json& finishes, const std::string& root) {
+    const auto& chosen = field(field(finishes,root),"distances");
+    Distances result;
+    result.facade = float(number(field(chosen,"facade"),8,500).value_or(result.facade));
+    result.detail = float(number(field(chosen,"detail"),.25,8).value_or(result.detail));
+    return result;
 }
 } // namespace venn

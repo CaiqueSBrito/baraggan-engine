@@ -829,7 +829,7 @@ void run(SDL_Window* window, const Options& opts) {
                 view.daylight = glm::vec3(0);
                 view.daylight[preview.period] = 1;
                 view.rain = view.wetness = intensity[preview.sky];
-                view.circuits = preview.lights ? ~0u : 0;
+                view.circuits = preview.lights ? ~venn::LightMask(0) : 0;
                 view.lamp = preview.lights || renderer.initial.lamp;
                 view.motion = renderer.initial.motion;
                 const auto& room = renderer.room();

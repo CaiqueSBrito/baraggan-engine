@@ -1,5 +1,6 @@
 // Lâmpada incandescente da lanterna, com luminância próxima de 0,9.
 static const float3 torch = float3(1.,.86,.66);
+static const int lightLimit = 64; // maxLights em lights.hpp.
 
 struct FinishMaterial {
     float4 tint;    // RGB linear; W é a camada substituta + 1 (positivo nativo, negativo Unity), ou zero.
@@ -44,14 +45,14 @@ struct Frame {
     float4 gridOrigin;
     int4 pages[32];  // >= 0: camada residente; < 0: -(miniatura + 1); camadas 0..127.
     int4 debug;      // X: modo diagnóstico; Z: circuito das luzes pré-calculadas.
-    float4 lights[32];  // Até debug.y há fontes ativas; XYZ em metros, potência em W (< 0: apagada).
+    float4 lights[lightLimit]; // Até debug.y há fontes ativas; XYZ em metros, potência em W (< 0: apagada).
     FinishData finish;
     float4 dustFeet;   // XYZ dos pés, W intensidade 0..1.
     float4 dustMotion; // XYZ direção da deriva, W ação (velocidade*0.06).
     float4 dustBreach[16]; // 8 eventos × (centro+início, eixo+semente/flags).
     float4 bloom; // Intensidade, bit ligado, limiar, espalhamento.
-    float4 lightColors[32]; // RGB linear, alcance em metros.
-    float4 lightCones[32];  // Direção e cosseno da borda do cone; -2 ilumina em volta.
+    float4 lightColors[lightLimit]; // RGB linear, alcance em metros.
+    float4 lightCones[lightLimit]; // Direção e cosseno da borda do cone; -2 ilumina em volta.
     float4 lampColor;       // RGB linear do abajur.
     float4 bounce;          // Luz mínima do dia e das lâmpadas, peso do segundo campo.
 };

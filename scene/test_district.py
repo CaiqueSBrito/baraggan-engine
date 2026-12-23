@@ -1,0 +1,138 @@
+"""Bairro editado pelo mapa: mover, criar, duplicar, remover, limites e histórico."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+import district
+import editing
+import house
+import neighborhood
+import studio
+
+LAMP = 'A/light/varanda'
+
+
+class DistrictTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / 'district.json'
+        self.path.write_bytes(district.DEFAULT_PLAN.with_name('district.json').read_bytes())
+        self.path.with_name('plan.json').write_bytes(district.DEFAULT_PLAN.read_bytes())
+        self.path.with_name('imports').symlink_to(district.DEFAULT_PLAN.with_name('imports'), target_is_directory=True)
+        self.doc = editing.Document(self.path, neighborhood=True)
+
+    def commit(self, buildings=None, content=None):
+        proposal = self.doc.preview([], studio=content or studio.contents(self.doc.data),
+                                    token=studio.revision(self.doc), buildings=buildings)
+        self.doc.publish('apply', proposal)
+        self.doc = editing.Document(self.path, neighborhood=True)
+
+    def edit(self, **action):
+        self.commit(*district.edit(self.doc.data['buildings'], studio.contents(self.doc.data), action))
+
+    def undo(self):
+        self.doc.publish('undo')
+        self.doc = editing.Document(self.path, neighborhood=True)
+
+    def row(self, identifier):
+        return next(row for row in house.read_json(self.path)['buildings'] if row['id'] == identifier)
+
+    def furnish(self):
+        """Dá conteúdo próprio à casa A: luz, distâncias e ajuste de fábrica."""
+        content = studio.contents(self.doc.data)
+        content.setdefault('lights', {})[LAMP] = dict(name='Varanda', position=[1, 2.2, 3], color=[1, .8, .6], power=1.0,
+                                                      range=5.0, radius=.1)
+        content.setdefault('finishes', {})['A'] = dict(distances=dict(facade=60, detail=.5),
+                                                       lights={LAMP: dict(power=2.0)})
+        self.commit(content=content)
+
+    def test_every_operation_undoes_to_the_same_bytes(self):
+        for action in (dict(op='place', id='C', position=[49.25, 6]),
+                       dict(op='place', id='C', position=[48, 6], size=[9.5, 6, 14]),
+                       dict(op='place', id='B', position=[25, 0]),
+                       dict(op='create', position=[96, 6], size=[10, 6, 12]),
+                       dict(op='duplicate', id='C', position=[96, 6]),
+                       dict(op='duplicate', id='A', position=[-24, 0]),
+                       dict(op='remove', id='H'), dict(op='remove', id='D'), dict(op='remove', id='B')):
+            with self.subTest(action):
+                before = self.path.read_bytes()
+                self.edit(**action)
+                self.assertNotEqual(self.path.read_bytes(), before)
+                self.undo()
+                self.assertEqual(self.path.read_bytes(), before)
+
+    def test_new_lot_keeps_the_other_lines(self):
+        before = self.path.read_text(encoding='utf-8').splitlines()
+        self.edit(op='create', position=[96, 6], size=[10, 6, 12])
+        after = self.path.read_text(encoding='utf-8').splitlines()
+        self.assertEqual(len(after), len(before)+1)
+        self.assertEqual(self.row('I'), dict(id='I', classification='scenery', position=[96, 0, 6], size=[10, 6, 12]))
+        self.assertLessEqual(len(set(before)-set(after)), 1)  # Só a vírgula do antigo último lote.
+
+    def test_duplicated_house_owns_a_copy_of_the_content(self):
+        self.furnish()
+        original = studio.contents(self.doc.data)
+        self.edit(op='duplicate', id='A', position=[-24, 0])
+        content = studio.contents(self.doc.data)
+        copy = LAMP.replace('A/', 'I/')
+        self.assertEqual(content['lights'][copy], original['lights'][LAMP])
+        self.assertEqual(content['finishes']['I'], dict(distances=dict(facade=60, detail=.5), lights={copy: dict(power=2.0)}))
+        self.assertEqual(content['finishes']['A'], original['finishes']['A'])
+        self.assertEqual(self.row('I')['plan'], self.row('A')['plan'])
+
+    def test_removed_house_takes_its_content_and_undo_restores_it(self):
+        self.furnish()
+        before = self.path.read_bytes()
+        self.edit(op='remove', id='A')
+        content = studio.contents(self.doc.data)
+        self.assertNotIn('A/', str(content))
+        self.assertNotIn('lights', content)
+        self.undo()
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_refusals_leave_the_file_alone(self):
+        self.edit(op='remove', id='B')
+        before = self.path.read_bytes()
+        for action in (dict(op='place', id='C', position=[0, 6]),
+                       dict(op='place', id='G', position=[48, -9]),  # Sobre a pista.
+                       dict(op='duplicate', id='A', position=[-12, 0]),  # Terreno sobre o de A.
+                       dict(op='place', id='A', position=[0, -12]),  # Leva a rua até o cenário do outro lado.
+                       dict(op='place', id='C', position=[48, float('nan')]),
+                       dict(op='place', id='A', position=[0, 0], size=[1, 1, 1]),
+                       dict(op='create', position=[96, 6], size=[10, 0, 12]),
+                       dict(op='remove', id='A'), dict(op='remove', id='Z')):
+            with self.subTest(action):
+                with self.assertRaises(ValueError):
+                    self.edit(**action)
+                self.assertEqual(self.path.read_bytes(), before)
+
+    def test_package_limits_are_refused_while_editing(self):
+        with self.assertRaisesRegex(ValueError, 'portas|grade'):
+            for x in (-24, -48, -72, -96):
+                self.edit(op='duplicate', id='A', position=[x, 0])
+
+    def test_map_describes_lots_and_road(self):
+        sheet = neighborhood.sheet(self.doc)
+        lots = {row['id']: row for row in sheet['lots']}
+        self.assertEqual(lots['C']['rect'], (43, -1, 53, 13))
+        self.assertEqual([key for key, row in lots.items() if row['playable']], ['A', 'B'])
+        self.assertTrue(lots['A']['rooms'])
+        self.assertLess(sheet['road'][3], lots['A']['rect'][1])
+
+    def test_distances_are_optional_and_bounded(self):
+        content = studio.contents(self.doc.data)
+        self.assertNotIn('distances', str(content))
+        for values, accepted in ((dict(facade=80, detail=2), True), (dict(facade=80), True), (dict(facade=7), False),
+                                 (dict(detail=9), False), (dict(shadow=1), False)):
+            with self.subTest(values):
+                content.setdefault('finishes', {})['A'] = dict(distances=values)
+                if accepted:
+                    studio.validate(self.doc, content)
+                else:
+                    with self.assertRaises(ValueError):
+                        studio.validate(self.doc, content)
+
+
+if __name__ == '__main__':
+    unittest.main()

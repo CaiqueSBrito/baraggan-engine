@@ -1,24 +1,14 @@
 #include "floorplan.hpp"
-#include <imgui.h>
-#include <nlohmann/json.hpp>
-#include <algorithm>
-#include <cmath>
-#include <cstdio>
+#include "canvas.hpp"
 #include <iterator>
 #include <limits>
 #include <span>
 
 namespace venn {
 namespace {
-using Json = FloorPlan::Json;
-using Point = glm::dvec2;
-constexpr ImVec4 amber{.95f,.74f,.47f,1};
+using namespace mapview;
 constexpr ImVec4 warning{1,.59f,.46f,1};
-constexpr ImU32 mapBg = IM_COL32(19,25,27,255), grid = IM_COL32(45,54,56,255);
-constexpr ImU32 axes = IM_COL32(73,89,90,255), outline = IM_COL32(103,125,125,255);
-constexpr ImU32 ink = IM_COL32(222,229,222,255), selected = IM_COL32(242,189,120,255);
-constexpr ImU32 support = IM_COL32(147,206,199,255), damageColor = IM_COL32(255,150,117,255);
-constexpr double step = .25;
+constexpr ImU32 support = IM_COL32(147,206,199,255);
 constexpr int topFloor = 4;
 constexpr double minSegment = .10, minRoom = .65, minStairs = 3.;
 constexpr double minThickness = .04, maxThickness = 1., minHeight = .15, maxHeight = 3.;
@@ -28,19 +18,6 @@ constexpr Choice cores[]{{"wood","Madeira"},{"concrete","Concreto"},{"metal","Me
 constexpr Choice finishes[]{{"parquet","Parquet"},{"limewash","Cal"},{"sage","Verde sálvia"},{"frame_walnut","Nogueira"}};
 constexpr Choice openings[]{{"none","Sem vão"},{"door","Porta"},{"window","Janela"},{"arch","Arco"},{"open","Vão total"}};
 
-const Json& field(const Json& row, const char* key) {
-    static const Json missing;
-    const auto at = row.find(key);
-    return at == row.end() ? missing : *at;
-}
-std::string_view text(const Json& value) {
-    if (const auto* s = value.get_ptr<const std::string*>()) return *s;
-    return {};
-}
-double number(const Json& row, const char* key) {
-    const auto& value = field(row,key);
-    return value.is_number() ? value.get<double>() : 0.;
-}
 bool flag(const Json& row, const char* key) {
     const auto& value = field(row,key);
     return value.is_boolean() && value.get<bool>();
@@ -61,24 +38,6 @@ void combo(const char* label, std::span<const Choice> choices, int& index) {
         ImGui::EndCombo();
     }
 }
-void meters(const char* label, double& value) {
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * .49f);
-    ImGui::InputDouble(label,&value,0.,0.,"%.3f m");
-}
-void heading(const char* label) {
-    ImGui::Spacing();
-    ImGui::SeparatorText(label);
-}
-bool commit(const char* label, bool valid, const char* help = nullptr) {
-    ImGui::BeginDisabled(!valid);
-    const bool clicked = ImGui::Button(label,{-1,0});
-    ImGui::EndDisabled();
-    if (!valid && help && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s",help);
-    return clicked;
-}
-
-Point minPoint(Point a, Point b) { return {std::min(a.x,b.x),std::min(a.y,b.y)}; }
-Point maxPoint(Point a, Point b) { return {std::max(a.x,b.x),std::max(a.y,b.y)}; }
 int dominantAxis(Point a, Point b) { return std::abs(b.x-a.x) >= std::abs(b.y-a.y) ? 0 : 1; }
 int varying(Point a, Point b) { return a.x == b.x ? 1 : 0; }
 Point atAxis(int axis, double u, double normal) {
@@ -88,85 +47,16 @@ Point project(Point p, Point a, Point b) {
     const int axis = varying(a,b);
     return atAxis(axis,std::clamp(p[axis],a[axis],b[axis]),a[1-axis]);
 }
-bool contains(Point p, Point a, Point b) {
-    return a.x <= p.x && p.x <= b.x && a.y <= p.y && p.y <= b.y;
-}
-double distance(Point a, Point b) { return std::hypot(b.x-a.x,b.y-a.y); }
-bool finite(Point p) { return std::isfinite(p.x) && std::isfinite(p.y); }
-Json coordinates(Point p) { return Json::array({p.x,p.y}); }
 Json rectangle(Point a, Point b) { return Json::array({a.x,a.y,b.x,b.y}); }
 Json focus(Point p, int floor) { return {{"op","focus"},{"x",p.x},{"z",p.y},{"floor",floor}}; }
 
-void dash(ImDrawList& list, ImVec2 a, ImVec2 b, ImU32 color, float width = 1.f) {
-    const double length = std::hypot(double(b.x)-a.x,double(b.y)-a.y);
-    if (length <= 0. || !std::isfinite(length)) return;
-    const double dx = (double(b.x)-a.x)/length, dy = (double(b.y)-a.y)/length;
-    const ImVec2 lo = list.GetClipRectMin(), hi = list.GetClipRectMax();
-    double first = 0., last = length;
-    const auto clip = [&](double origin, double slope, double min, double max) {
-        if (!slope) return min <= origin && origin <= max;
-        const double t0 = (min-origin)/slope, t1 = (max-origin)/slope;
-        first = std::max(first,std::min(t0,t1));
-        last = std::min(last,std::max(t0,t1));
-        return first <= last;
-    };
-    if (!clip(a.x,dx,lo.x-width,hi.x+width) || !clip(a.y,dy,lo.y-width,hi.y+width)) return;
-    const auto point = [&](double d) { return ImVec2{float(a.x+dx*d),float(a.y+dy*d)}; };
-    for (double d = std::floor(first/10.)*10.; d < last && d+10. > d; d += 10.)
-        list.AddLine(point(d),point(std::min(d+5.,length)),color,width);
-}
-void label(ImDrawList& list, ImVec2 middle, ImU32 color, const char* message) {
-    const ImVec2 size = ImGui::CalcTextSize(message);
-    const ImVec2 p{middle.x-size.x*.5f,middle.y-size.y*.5f};
-    list.AddRectFilled({p.x-4,p.y-2},{p.x+size.x+4,p.y+size.y+2},mapBg,2);
-    list.AddText(p,color,message);
-}
 void floorLabel(char (&buffer)[40], int floor, bool fresh = false) {
     if (!floor) std::snprintf(buffer,sizeof(buffer),"Térreo");
     else std::snprintf(buffer,sizeof(buffer),"%dº pavimento%s",floor,fresh ? " (novo)" : "");
 }
 } // namespace
 
-struct FloorPlan::Canvas {
-    ImDrawList& list;
-    ImVec2 lo, hi;
-    Point& center;
-    double& scale;
-
-    Point half() const { return {(hi.x-lo.x)*.5,(hi.y-lo.y)*.5}; }
-    Point world(ImVec2 px) const { return center+(Point{px.x-lo.x,px.y-lo.y}-half())/scale; }
-    ImVec2 pixel(Point p) const {
-        const Point relative = (p-center)*scale+half();
-        return {lo.x+float(relative.x),lo.y+float(relative.y)};
-    }
-    void line(Point a, Point b, ImU32 color, float width = 1.f) const {
-        list.AddLine(pixel(a),pixel(b),color,width);
-    }
-    void dashed(Point a, Point b, ImU32 color, float width = 1.f) const {
-        dash(list,pixel(a),pixel(b),color,width);
-    }
-    void rect(Point a, Point b, ImU32 color, float width = 1.f) const {
-        list.AddRect(pixel(a),pixel(b),color,0,0,width);
-    }
-    void fill(Point a, Point b, ImU32 color) const { list.AddRectFilled(pixel(a),pixel(b),color); }
-    void measure(Point a, Point b, ImU32 color) const {
-        const auto pa = pixel(a), pb = pixel(b);
-        const float dx = pb.x-pa.x, dy = pb.y-pa.y;
-        const float length = std::hypot(dx,dy);
-        if (length < 5) return;
-        const ImVec2 n{-dy/length*11.f,dx/length*11.f};
-        const ImVec2 l{pa.x+n.x,pa.y+n.y}, r{pb.x+n.x,pb.y+n.y};
-        list.AddLine(l,r,color);
-        list.AddLine({l.x-n.x*.35f,l.y-n.y*.35f},{l.x+n.x*.35f,l.y+n.y*.35f},color);
-        list.AddLine({r.x-n.x*.35f,r.y-n.y*.35f},{r.x+n.x*.35f,r.y+n.y*.35f},color);
-        char dimension[32];
-        std::snprintf(dimension,sizeof(dimension),"%.2f m",distance(a,b));
-        label(list,{(l.x+r.x)*.5f,(l.y+r.y)*.5f},color,dimension);
-    }
-    void dimensions(Point a, Point b, ImU32 color) const {
-        measure({a.x,b.y},b,color);
-        measure({b.x,a.y},b,color);
-    }
+struct FloorPlan::Canvas : mapview::Canvas {
     void stairs(Point a, Point b, ImU32 color, bool upper) const {
         rect(a,b,color,1.4f);
         const int treads = std::clamp(int((b.y-a.y)*scale/8.),1,18);
@@ -295,7 +185,7 @@ const FloorPlan::Element* FloorPlan::pick(Point p, bool impact, const Element* i
 
 FloorPlan::Point FloorPlan::snap(Point p, bool guides, const Element* ignored) const {
     if (!snapping) return p;
-    Point result{std::round(p.x/step)*step,std::round(p.y/step)*step};
+    Point result = snapped(p);
     if (!guides) return result;
     const double radius = 9./scale;
     Point nearest{radius,radius};
@@ -425,9 +315,7 @@ void FloorPlan::canvas(const Canvas& map, const Json& damage, const Element* cho
             b = maxPoint(b,e.b);
         }
         if (!finite(a)) { a = {-5,-5}; b = {5,5}; }
-        center = (a+b)*.5;
-        scale = std::clamp(std::min((map.hi.x-map.lo.x-86.)/std::max(.5,b.x-a.x),
-                                    (map.hi.y-map.lo.y-110.)/std::max(.5,b.y-a.y)),8.,160.);
+        map.frame(a,b,8.,160.);
         fit = false;
     }
     const auto& io = ImGui::GetIO();
@@ -443,11 +331,7 @@ void FloorPlan::canvas(const Canvas& map, const Json& damage, const Element* cho
     if (gesture == Gesture::Pan) {
         if (middle) center += panStart-map.world(io.MousePos);
         else gesture = Gesture::None;
-    } else if (hovered && !left && gesture == Gesture::None && io.MouseWheel != 0.f) {
-        const auto cursor = map.world(io.MousePos);
-        scale = std::clamp(scale*std::pow(1.18,io.MouseWheel),8.,480.);
-        center += cursor-map.world(io.MousePos);
-    }
+    } else if (hovered && !left && gesture == Gesture::None && io.MouseWheel != 0.f) map.zoom(io,8.,480.);
 
     const Point p = map.world(io.MousePos);
     const bool probing = !cancelled && hovered && gesture == Gesture::None && !middle;
@@ -537,12 +421,7 @@ void FloorPlan::canvas(const Canvas& map, const Json& damage, const Element* cho
     }
 
     list.PushClipRect(map.lo,map.hi,true);
-    list.AddRectFilled(map.lo,map.hi,mapBg);
-    double spacing = step;
-    while (scale*spacing < 22.) spacing *= 2.;
-    const Point lo = map.world(map.lo), hi = map.world(map.hi);
-    for (double x = std::ceil(lo.x/spacing)*spacing; x <= hi.x; x += spacing) map.line({x,lo.y},{x,hi.y},x == 0. ? axes : grid);
-    for (double z = std::ceil(lo.y/spacing)*spacing; z <= hi.y; z += spacing) map.line({lo.x,z},{hi.x,z},z == 0. ? axes : grid);
+    const double spacing = map.backdrop();
 
     for (const auto& e : elements) {
         const bool below = e.floor == floor-1;
@@ -970,7 +849,7 @@ FloorPlan::Json FloorPlan::draw(const Json& sheet, View&) {
         if (size.x > 0.f && size.y > 0.f) {
             ImGui::InvisibleButton("##mapa_xz",size,ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonMiddle);
             if (ImGui::IsItemHovered()) ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
-            const Canvas map{*ImGui::GetWindowDrawList(),ImGui::GetItemRectMin(),ImGui::GetItemRectMax(),center,scale};
+            const Canvas map{{*ImGui::GetWindowDrawList(),ImGui::GetItemRectMin(),ImGui::GetItemRectMax(),center,scale}};
             canvas(map,damage,chosen,action);
         }
     }

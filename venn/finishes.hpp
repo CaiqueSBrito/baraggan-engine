@@ -40,6 +40,12 @@ static_assert(offsetof(FinishData,flags) == 0 && offsetof(FinishData,materials) 
               offsetof(FinishData,decals) == 2576 && offsetof(FinishData,exterior) == 2960 &&
               offsetof(FinishData,lamp) == 2976);
 
+struct Distances {
+    float facade = 36.f; // m até onde aparece o detalhe das fachadas de cenário
+    float detail = 1.f;  // px de desvio aceitos na silhueta de um modelo simplificado
+    float shadow() const { return detail*.5f; } // px do mapa de sombra
+};
+
 // Cor das luzes sem cor própria; repetida em daylight.slang.
 constexpr glm::vec3 tungsten{1.f,.58f,.28f};
 
@@ -56,5 +62,6 @@ public:
     // A iluminação da sala deve ter acabado de ser reconstruída por Studio::update.
     static void apply(FinishData&, Room&, const nlohmann::json& finishes,
                       const nlohmann::json& layers, const std::string& root);
+    static Distances distances(const nlohmann::json& finishes, const std::string& root);
 };
 } // namespace venn

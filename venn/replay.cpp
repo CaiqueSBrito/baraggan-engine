@@ -145,7 +145,7 @@ struct Replay::State {
     int yardDoor = -1;
     const Zone* kitchen = nullptr;
     glm::vec3 evidenceEye{}, evidenceForward{};
-    unsigned yardLight = 0, initialCircuits = 0;
+    LightMask yardLight = 0, initialCircuits = 0;
     bool crossedYardDoor = false;
     int neighborDoor = -1;
     const Zone* neighborEntrance = nullptr;
@@ -259,7 +259,7 @@ struct Replay::State {
         const auto light = std::ranges::find_if(room.lightIds, [](std::string_view id) { return id == kitchenLight; });
         if (light == room.lightIds.end()) throw std::runtime_error("Use o pacote da casa B com a arandela do quintal");
         const auto lightIndex = light - room.lightIds.begin();
-        yardLight = 1u << lightIndex;
+        yardLight = lightBit(lightIndex);
         if (!(room.controlled & yardLight)) throw std::runtime_error("A arandela da casa B não está vinculada");
         const auto lamp = glm::vec3(room.lights[lightIndex]);
         for (int i = 0; i < room.doors; ++i) {

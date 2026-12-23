@@ -106,9 +106,10 @@ struct Visibility {
             if ((batches[i].flags & Batch::Occludes) && !batches[i].removed()) add(bounds[i],near);
     }
 
-    // `deviation` é o desvio tolerado a 1 m do olho.
+    // `deviation` é o desvio tolerado a 1 m do olho; `facade`, o alcance dos lotes de detalhe.
     void select(const std::vector<Batch>& batches, const std::vector<Bounds>& bounds,
-                const std::vector<MeshLevels>& levels, const glm::mat4& vp, glm::vec3 from, float deviation) {
+                const std::vector<MeshLevels>& levels, const glm::mat4& vp, glm::vec3 from, float deviation,
+                float facade) {
         Frustum frustum(vp);
         eye = from;
         walls.clear();
@@ -117,7 +118,7 @@ struct Visibility {
         for (size_t i = 0; i < batches.size(); ++i) {
             const auto& b = bounds[i];
             const float away = b.distance(eye);
-            const bool distant = (batches[i].flags & Batch::Detail) && away > 36.f;
+            const bool distant = (batches[i].flags & Batch::Detail) && away > facade;
             level[i] = settle(level[i],deviation*away);
             status[i] = !batches[i].removed() && !distant && frustum.sees(b) ? Visible : Outside;
             if (status[i] == Visible && (batches[i].flags & Batch::Occludes)) add(b,.03f);

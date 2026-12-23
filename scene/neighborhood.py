@@ -2,6 +2,7 @@
 from collections import defaultdict
 from copy import deepcopy
 from dataclasses import replace
+from itertools import combinations
 from pathlib import Path
 import struct
 
@@ -100,10 +101,14 @@ def _world(plan, offset, door_base):
         plan.stairs = left+x, right+x, first+z, last+z
 
 
+def _homes(doc):
+    return [key for key, building in doc.buildings.items()
+            if building.entities[key].components['classification'] == 'playable']
+
+
 def _playable(doc, primary):
     """Casas jogáveis do bairro, com a primária na frente: a ordem das peças no pacote."""
-    keys = [key for key, building in doc.buildings.items()
-            if building.entities[key].components['classification'] == 'playable']
+    keys = _homes(doc)
     if primary not in keys:
         raise Invalid(primary, 'classification', 'casa primária jogável ausente',
                       f'Declare {primary} com uma planta jogável')
@@ -114,6 +119,86 @@ def _playable(doc, primary):
             raise Invalid(key, 'position', 'casa jogável fora do nível da rua',
                           'Use Y = 0 para que a grade de luz e a rua tenham a mesma origem vertical')
     return keys
+
+
+def _capacity(plans, items):
+    doors = sum(len(plan.doors) for plan in plans.values())
+    if doors > 30:
+        raise ValueError(f'O bairro tem {doors} portas articuladas; o máximo do pacote é 30')
+    for kind, name, limit in (('light', 'luzes', 64), ('sound', 'sons', 32)):
+        total = sum(item['kind'] == kind for item in items.values())
+        if total > limit:
+            raise ValueError(f'O bairro soma {total} {name} nas casas jogáveis; o máximo do pacote é {limit}')
+
+
+def check(doc, items):
+    """Recusa na edição o que o preparo do pacote recusaria depois."""
+    homes = _homes(doc)
+    if not homes:
+        raise Invalid('buildings', 'classification', 'bairro sem casa jogável', 'Mantenha ao menos uma casa com planta')
+    plans = {key: construction.plan(doc, key, []) for key in _playable(doc, homes[0])}
+    _capacity(plans, items)
+    combined = _CombinedPlan(doc.buildings[homes[0]])
+    for key, plan in plans.items():
+        x, y, z = doc.buildings[key].entities[key].components['position']
+        combined.zones.extend((name, a+x, b+z, c+x, d+z, floor+y) for name, a, b, c, d, floor in plan.zones)
+    bake.light_grid(combined)
+    lots = {key: _lot(doc.buildings[key].entities[key].components['position']) for key in homes}
+    for a, b in combinations(lots, 2):
+        if _overlaps(lots[a], lots[b]):
+            raise Invalid(b, 'position', f'terreno sobre o de {a}', 'Afaste os terrenos das casas')
+    scenery = {key: _footprint(building) for key, building in doc.buildings.items() if key not in lots}
+    _, road, sidewalk = _street(lots.values(), scenery.values())
+    for key, rect in scenery.items():
+        if _overlaps(rect, road) or _overlaps(rect, sidewalk):
+            raise Invalid(key, 'position', 'construção sobre a rua', 'Deixe livres a pista e a calçada')
+
+
+def _overlaps(a, b):
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def _street(lots, volumes):
+    """Limites do terreno, da pista e da calçada, alinhados ao lote mais à frente."""
+    left, front, right, back = zip(*lots, *volumes)
+    margin = _TERRAIN_MARGIN
+    outer = min(left)-margin, min(front)-margin, max(right)+margin, max(back)+margin
+    street = min(lot[1] for lot in lots)
+    return outer, (outer[0], street-5.6, outer[2], street-1.2), (outer[0], street-1.2, outer[2], street)
+
+
+def _lot(position):
+    return _rect((grounds._LOT_LEFT, grounds._STREET, grounds._LOT_RIGHT, grounds._BACK), position)
+
+
+def _footprint(building):
+    root = building.entities[building.id]
+    x, _, z = root.components['position']
+    w, _, d = root.boxes[0]['size']
+    return x-w/2, z-d/2, x+w/2, z+d/2
+
+
+def sheet(doc):
+    """Planta do bairro para o editor: lotes, cômodos do térreo, pista e calçada."""
+    rows, lots, volumes = [], [], []
+    for key, building in doc.buildings.items():
+        root = building.entities[key]
+        playable = root.components['classification'] == 'playable'
+        position = root.components['position']
+        row = dict(id=key, playable=playable, position=[position[0], position[2]])
+        if playable:
+            rooms = [e.components for e in building.entities.values() if e.kind == 'room']
+            rect = _lot(position)
+            lots.append(rect)
+            row.update(plan=root.components['resource'], floors=1+max(room['floor'] for room in rooms),
+                       rooms=[_rect(room['rect'], position) for room in rooms if room['floor'] == 0])
+        else:
+            rect = _footprint(building)
+            volumes.append(rect)
+            row['size'] = root.boxes[0]['size']
+        rows.append(dict(row, rect=rect))
+    _, road, sidewalk = _street(lots, volumes)
+    return dict(lots=rows, road=road, sidewalk=sidewalk)
 
 
 def houses(doc, primary):
@@ -233,18 +318,12 @@ class _Neighborhood:
                 raise Invalid(str(target), 'id', 'impacto fora de uma casa jogável', 'Use o ID completo da peça da casa')
             self.hits[root].append(hit)
         self.before = {key: construction.plan(self.doc, key, []) for key in playable}
-        doors = sum(len(plan.doors) for plan in self.before.values())
-        if doors > 30:
-            raise ValueError(f'O bairro tem {doors} portas articuladas; o máximo do pacote é 30')
         self.fragments = []
         self.layouts = {}
         self.lost_switches = set()
         self.studio = studio.contents(self.doc.data)
         self.entities = studio.validate(self.doc, self.studio)
-        if sum(item['kind'] == 'light' for item in self.entities.values()) > 32:
-            raise ValueError('O pacote Studio do bairro comporta até 32 luzes somadas nas casas jogáveis')
-        if sum(item['kind'] == 'sound' for item in self.entities.values()) > 32:
-            raise ValueError('O pacote Studio do bairro comporta até 32 sons somados nas casas jogáveis')
+        _capacity(self.before, self.entities)
 
     def compose(self, layer_names, procedural_index):
         # Registre a planta sem dano no mesmo atlas que renderiza a geometria final.
@@ -307,21 +386,9 @@ class _Neighborhood:
                 vertices[:, :3] += offset
 
     def terrain(self, make_mesh, procedural_index):
-        lots = [_rect((grounds._LOT_LEFT, grounds._STREET, grounds._LOT_RIGHT, grounds._BACK), self.positions[key])
-                for key in self.before]
-        volumes = list(lots)
-        for building in self.scenery:
-            root = building.entities[building.id]
-            x, _, z = root.components['position']
-            w, _, d = root.boxes[0]['size']
-            volumes.append((x-w/2, z-d/2, x+w/2, z+d/2))
-        left, front, right, back = zip(*volumes)
-        margin = _TERRAIN_MARGIN
-        outer = min(left)-margin, min(front)-margin, max(right)+margin, max(back)+margin
-        street = min(lot[1] for lot in lots)
-        road_z = street-3.
-        road = outer[0], street-5.6, outer[2], street-1.2
-        sidewalk = outer[0], street-1.2, outer[2], street
+        lots = [_lot(self.positions[key]) for key in self.before]
+        outer, road, sidewalk = _street(lots, [_footprint(building) for building in self.scenery])
+        road_z = sidewalk[3]-3.
         terrain = defaultdict(grounds._Surface)
         for material, area, masks, y in (
                 (grounds._EARTH, outer, (*lots, road, sidewalk), -.016),

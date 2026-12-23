@@ -1,6 +1,7 @@
 #pragma once
 
 #include "actors.hpp"
+#include "lights.hpp"
 #include "placement.hpp"
 #include <nlohmann/json_fwd.hpp>
 #include <array>
@@ -94,7 +95,7 @@ struct Room {
     std::vector<glm::vec4> lightColors; // RGB linear e alcance em metros
     std::vector<glm::vec4> lightCones;  // direção e cosseno da borda do cone; -2 ilumina em volta
     std::vector<std::string> lightIds;
-    uint32_t controlled = 0;
+    LightMask controlled = 0;
     int mainLight = -1;
     std::vector<DevicePlacement> devices;
 };
@@ -171,7 +172,7 @@ private:
     std::vector<Door> doors;
     int target = -1, evidence = -1, held = -1, inspection = -1;
     int trigger = -1;
-    std::array<uint8_t,32> states{};
+    std::array<uint8_t,maxLights> states{};
     // Copiar a exploração compartilha a máquina; a cópia chama restart() antes de alterá-la.
     std::shared_ptr<Machine> machine;
     std::vector<PlacedActor> bodies;

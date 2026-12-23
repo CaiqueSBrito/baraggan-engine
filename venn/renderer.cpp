@@ -574,7 +574,7 @@ uint32_t Renderer::State::prepareWires(Frame& frame, const View& view) {
 bool Renderer::State::powered(const View& view, int light) const {
     if (!view.mains || room.lights[light].w <= 0) return false;
     // Uma luminária sem interruptor fica acesa enquanto houver energia.
-    return light == room.mainLight ? view.lamp : ((view.circuits | ~room.controlled) & (1u << light)) != 0;
+    return light == room.mainLight ? view.lamp : ((view.circuits | ~room.controlled) & lightBit(light)) != 0;
 }
 
 // Folhas, mesa e poltrona se movem e não entraram na luz pré-calculada; tapete e acabamentos sem volume, também não.

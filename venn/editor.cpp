@@ -125,8 +125,6 @@ void Editor::poseActors(vec3 viewer, float dt) {
 void Editor::open(Renderer& target) {
     renderer = &target;
     source = text();
-    houses.resize(integer());
-    for (auto& h : houses) h = text();
     fields.resize(integer());
     uint32_t offset = 0;
     for (auto& field : fields) {
@@ -170,10 +168,12 @@ void Editor::open(Renderer& target) {
 }
 
 void Editor::snapshot() {
-    if (house != 0 && houses.size() == 1) throw std::runtime_error("Casa inválida");
     house = integer();
     undos = integer();
     redos = integer();
+    houses.resize(integer());
+    for (auto& h : houses) h = text();
+    if (house >= houses.size()) throw std::runtime_error("Casa inválida");
     edits.clear();
     cursor = 0;
     // resources recupera a seleção por ID antes de substituir as instâncias.
@@ -216,6 +216,7 @@ void Editor::resources(bool reset) {
     sheet = std::move(data.at("sheet"));
     layers = data.at("layers");
     clips = data.at("clips");
+    district = data.contains("district") ? std::move(data.at("district")) : Json{};
     auto& studio = *mesh.studio;
     studio.payload.resize(integer());
     if (!studio.payload.empty()) read(studio.payload.data(),studio.payload.size());
@@ -432,6 +433,7 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
                 action == "construct" || action == "show";
     if (send) count = 1+std::ranges::count_if(std::span(objects).first(bakedCount),
         [&](const Object& o) { return o.pose != o.saved && !mesh.batches[o.range.batch].removed(); });
+    else if (action == "district") count = 1;
     std::fprintf(out,"%s %u %td\n",command,active,count);
     if (send) for (size_t i = 0; i < bakedCount; ++i) {
         const auto& o = objects[i];
@@ -457,6 +459,9 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
             std::fputs(operation.dump().c_str(),out);
         }
         std::fputs("}\n",out);
+    } else if (action == "district") {
+        std::fputs(operation.dump().c_str(),out);
+        std::fputc('\n',out);
     }
     std::fflush(out);
     if (auto status = text(); !status.empty()) {
@@ -501,7 +506,8 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
         return true;
     }
     message = action == "preview" ? "Prévia válida. Nada foi gravado." : action == "apply" ? "Alterações salvas." :
-              action == "undo" ? "Gravação desfeita." : action == "redo" ? "Gravação refeita." : "Cena recarregada.";
+              action == "undo" ? "Gravação desfeita." : action == "redo" ? "Gravação refeita." :
+              action == "district" ? "Bairro gravado." : "Cena recarregada.";
     return true;
 }
 
@@ -1405,10 +1411,12 @@ void Editor::draw(View& view) {
     ImGui::SetNextWindowSize({size.x,52});
     ImGui::Begin("##toolbar",nullptr,fixed);
     ImGui::AlignTextToFramePadding();
-    if (size.x >= 1130 || mode != Editing)
+    // O título cede lugar aos botões quando a janela é estreita.
+    const float titled = district.empty() ? 1130.f : 1210.f;
+    if (size.x >= titled || mode != Editing)
         ImGui::TextColored(amber,"UmbraCore  /  %s",mode == Editing ? "EDITOR 3D" : mode == Paused ? "PAUSA" : "EM JOGO");
     if (mode == Editing) {
-        if (size.x >= 1130) ImGui::SameLine(232);
+        if (size.x >= titled) ImGui::SameLine(232);
         ImGui::BeginDisabled(dragging);
         bool undo = cursor || (!modified && undos);
         bool redo = cursor < edits.size() || (!modified && redos);
@@ -1428,6 +1436,10 @@ void Editor::draw(View& view) {
         if (ImGui::Button(panel == Plan ? "Cena 3D" : "Planta")) panel = panel == Plan ? SceneList : Plan;
         ImGui::SameLine();
         if (ImGui::Button(panel == Surface ? "Cena 3D" : "Materiais")) panel = panel == Surface ? SceneList : Surface;
+        if (!district.empty()) {
+            ImGui::SameLine();
+            if (ImGui::Button(panel == Lots ? "Cena 3D" : "Bairro")) panel = panel == Lots ? SceneList : Lots;
+        }
         ImGui::SameLine();
         if (ImGui::Button("Criar objeto")) {
             vec3 p;
@@ -1455,7 +1467,7 @@ void Editor::draw(View& view) {
         ImGui::PopStyleColor(3);
         ImGui::EndDisabled();
         if (escape && !(panel == Blueprints && graph.cancelConnection()) &&
-            !(panel == Plan && plan.cancelInteraction())) {
+            !(panel == Plan && plan.cancelInteraction()) && !(panel == Lots && lots.cancelInteraction())) {
             if (panel != SceneList) panel = SceneList;
             else closing = true;
         }
@@ -1484,6 +1496,14 @@ void Editor::draw(View& view) {
             if (!action.is_null() && request("construct",house,action)) recordStudio();
         } else if (panel == Surface) {
             if (Finishes::draw(draft,layers,houses[house])) request("show",house);
+        } else if (panel == Lots) {
+            const auto action = lots.draw(district,!modified);
+            if (!action.is_null()) {
+                if (action.at("op") == "open") {
+                    const auto at = std::ranges::find(houses,action.at("id").get_ref<const std::string&>());
+                    if (request("reload",uint32_t(at-houses.begin()))) panel = SceneList;
+                } else request("district",house,action);
+            }
         } else if (panel != SceneList) {
             ImGui::TextColored(amber,"BIBLIOTECA");
             ImGui::SameLine();
@@ -1600,11 +1620,12 @@ void Editor::draw(View& view) {
             else if (pending) ImGui::TextUnformatted("Preparando geometria e luz indireta. A vista 3D ainda mostra a versão anterior.");
             else if (panel == Plan) ImGui::TextUnformatted("Planta em metros. O teste de dano não é salvo.");
             else if (panel == Surface) ImGui::TextUnformatted("O acabamento não altera a resistência estrutural.");
+            else if (panel == Lots) ImGui::TextUnformatted("Lotes em metros, vistos de cima.");
             else if (selected < 0) ImGui::TextUnformatted("Selecione um modelo na lista ou na cena.");
             else ImGui::TextUnformatted("Arraste o modelo na cena ou ajuste as medidas no inspetor.");
             if (pending && !message.empty()) ImGui::TextDisabled("Preparando geometria e luz indireta…");
             else if (panel == Blueprints) ImGui::TextDisabled("%sCtrl+Z/Y histórico    Esc cancelar ligação ou voltar à cena",shaderHint);
-            else if (panel == Plan) ImGui::TextDisabled("%sRoda: zoom    Botão central: deslocar    Ctrl+Z/Y: histórico    Esc: cancelar ou voltar",shaderHint);
+            else if (panel == Plan || panel == Lots) ImGui::TextDisabled("%sRoda: zoom    Botão central: deslocar    Ctrl+Z/Y: histórico    Esc: cancelar ou voltar",shaderHint);
             else ImGui::TextDisabled("%sWASD voar    Q/E altura    Mouse direito olhar    F focar    Esc voltar ou sair",shaderHint);
         }
         ImGui::End();

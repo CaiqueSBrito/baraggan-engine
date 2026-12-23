@@ -1,5 +1,9 @@
 """Composição de plantas jogáveis e volumes de cenário. Coordenadas Y para cima."""
+from copy import deepcopy
+from itertools import count
+import math
 from pathlib import Path
+from string import ascii_uppercase
 
 import house
 from architecture import _WALL_DEPTH
@@ -90,3 +94,80 @@ def load(path, *, data=None):
         occupied.extend(volumes)
         buildings[identifier] = building
     return buildings
+
+
+def _measures(values, size, owner, field):
+    """Medidas em milímetros inteiros; valores redondos seguem como inteiros no arquivo."""
+    if not isinstance(values, list) or len(values) != size or any(
+            type(v) not in (int, float) or not math.isfinite(v) for v in values):
+        raise Invalid(owner, field, 'medida inválida', f'Informe {size} números em metros')
+    return [int(v) if v == int(v) else v for v in (round(v, 3) for v in values)]
+
+
+def _free_id(taken):
+    for turn in count():
+        for letter in ascii_uppercase:
+            identifier = f'{letter}{turn}' if turn else letter
+            if identifier not in taken:
+                return identifier
+
+
+def _owned(identifier, root):
+    return identifier == root or identifier.startswith(root+'/')
+
+
+def _rename(value, old, new):
+    """Copia o valor trocando a casa nas referências por ID completo."""
+    if isinstance(value, dict):
+        return {_rename(k, old, new): _rename(v, old, new) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_rename(v, old, new) for v in value]
+    if isinstance(value, str) and value.startswith(old+'/'):
+        return new+value[len(old):]
+    return value
+
+
+def edit(buildings, content, action):
+    """Aplica uma operação do editor a cópias da lista de lotes e do conteúdo de autoria."""
+    buildings, content = deepcopy(buildings), deepcopy(content)
+    rows = {row['id']: row for row in buildings}
+    op = action['op']
+    if op == 'create':
+        identifier = _free_id(rows)
+        x, z = _measures(action.get('position'), 2, identifier, 'position')
+        buildings.append(dict(id=identifier, classification='scenery', position=[x, 0, z],
+                              size=_measures(action.get('size'), 3, identifier, 'size')))
+        return buildings, content
+    target = action.get('id')
+    row = rows.get(target)
+    if row is None:
+        raise Invalid(str(target), 'id', 'lote não encontrado', 'Atualize o bairro e selecione de novo')
+    playable = row['classification'] == 'playable'
+    # Recursos compartilhados não têm dono; as demais seções usam o ID completo da casa.
+    owned = [section for section in content if section not in ('imports', 'prefabs', 'graphs')]
+    if op == 'place':
+        x, z = _measures(action.get('position'), 2, target, 'position')
+        row['position'] = [x, row['position'][1], z]
+        if 'size' in action:
+            if playable:
+                raise Invalid(target, 'size', 'casa jogável não é um volume', 'Mude o tamanho na Planta')
+            row['size'] = _measures(action['size'], 3, target, 'size')
+    elif op == 'duplicate':
+        identifier = _free_id(rows)
+        x, z = _measures(action.get('position'), 2, identifier, 'position')
+        buildings.append(dict(row, id=identifier, position=[x, row['position'][1], z]))
+        for section in owned if playable else ():
+            copies = {_rename(k, target, identifier) if k != target else identifier: _rename(v, target, identifier)
+                      for k, v in content[section].items() if _owned(k, target)}
+            content[section].update(copies)
+    elif op == 'remove':
+        if playable and sum(r['classification'] == 'playable' for r in buildings) == 1:
+            raise Invalid(target, 'id', 'última casa jogável do bairro', 'Duplique a casa antes de remover esta')
+        buildings.remove(row)
+        for section in owned if playable else ():
+            content[section] = {k: v for k, v in content[section].items() if not _owned(k, target)}
+            if not content[section] and section not in ('instances', 'bindings'):
+                del content[section]
+    else:
+        raise ValueError('Operação de bairro desconhecida')
+    return buildings, content

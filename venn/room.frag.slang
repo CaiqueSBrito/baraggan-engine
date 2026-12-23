@@ -291,7 +291,7 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
     if (any(aux.rgb > 0.)) {
         // O bulbo pertence à fonte que está dentro dele e apaga com ela.
         float glow = 1.;
-        for (int i = 0; i < 32; ++i) {
+        for (int i = 0; i < lightLimit; ++i) {
             float3 delta = frame.lights[i].xyz - world;
             if (frame.lights[i].w < 0. && dot(delta,delta) < .2) glow = 0.;
         }

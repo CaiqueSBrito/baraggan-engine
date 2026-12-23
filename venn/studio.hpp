@@ -27,6 +27,7 @@ struct Studio {
     size_t offset{}, vertexBytes{}, meshBytes{}, baseBodies{};
     uint32_t materials{};
     FinishData finish;
+    Distances distances;
     bool changed = false;
     void load(Room& room, std::span<Batch> batches, const std::filesystem::path& path);
     void update(Room& room, std::span<Batch> batches, const nlohmann::json& data);

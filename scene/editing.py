@@ -93,11 +93,30 @@ def _replace(path, text):
             Path(file.name).unlink(missing_ok=True)
 
 
+def _lot_lines(lines, rows):
+    """Acrescenta ou retira linhas de lotes; as que ficam conservam o texto original."""
+    at = [i for i, line in enumerate(lines) if line.lstrip().startswith('{"id":') and '"classification":' in line]
+    if len(at) == len(rows) or not at or at[-1]-at[0]+1 != len(at):
+        return lines
+    first = lines[at[0]]
+    indent, ending = first[:first.index('{')], first[len(first.rstrip('\r\n')):]
+    known = {}
+    for i in at:
+        row = lines[i].strip().removesuffix(',')
+        try:
+            known[json.loads(row)['id']] = row
+        except ValueError:
+            return lines
+    block = [known.get(row['id']) or json.dumps(row, ensure_ascii=False, allow_nan=False) for row in rows]
+    return [*lines[:at[0]], *(indent+row+','+ending for row in block[:-1]), indent+block[-1]+ending, *lines[at[-1]+1:]]
+
+
 def _encode(path, data):
     # As plantas e bairros do projeto usam uma linha por modelo ou construção.
     # Conservar os demais bytes, inclusive a precisão das medidas do projeto.
     lines = path.read_text(encoding='utf-8').splitlines(keepends=True)
     if 'buildings' in data:
+        lines = _lot_lines(lines, data['buildings'])
         rows = iter(data['buildings'])
         field = 'classification'
     else:
@@ -216,9 +235,9 @@ class Document:
                       source=str(self.path), neighborhood=self.neighborhood)
         return report, data, inverse
 
-    def _transaction(self, edits, studio, token, *, layout=None, restore=False, require_revision=False):
+    def _transaction(self, edits, studio, token, *, layout=None, buildings=None, restore=False, require_revision=False):
         if studio is None:
-            if layout is not None:
+            if layout is not None or buildings is not None:
                 raise ValueError('Planta sem revisão de autoria')
             return self._stage(edits, restore=restore, require_revision=require_revision)
         import construction
@@ -229,7 +248,7 @@ class Document:
         if edits:
             report, data, inverse = self._stage(edits, restore=restore, require_revision=require_revision)
         else:
-            if studio == before and layout is None:
+            if studio == before and layout is None and buildings in (None, self.data.get('buildings')):
                 raise ValueError('Nenhuma alteração de autoria')
             report = dict(changes=[], source=str(self.path), neighborhood=self.neighborhood, regenerate=['studio'])
             data, inverse = deepcopy(self.data) if layout is not None else self.data.copy(), []
@@ -239,14 +258,24 @@ class Document:
             previous = dict(house=root, design=construction.design(construction.source(self, root)[0]))
             construction.stage(self, data, root, layout['design'])
             report.update(construction=layout, regenerate=['geometry', 'colliders', 'lighting', 'studio'])
+        if buildings is not None:
+            if not self.neighborhood:
+                raise ValueError('Uma residência isolada não tem lotes')
+            data['buildings'] = buildings
+            report.update(buildings=buildings, regenerate=['geometry', 'colliders', 'lighting', 'studio'])
         if studio == library.contents({}):
             data.pop('studio', None)
         else:
             data['studio'] = studio
         candidate = self._candidate(data)
-        library.validate(candidate, studio)
+        items = library.validate(candidate, studio)
+        if buildings is not None:
+            import neighborhood
+            neighborhood.check(candidate, items)
         report.update(data=studio, revision=token, affected=library.affected(before, studio))
         undo = dict(changes=inverse, data=before, revision=library.revision(candidate))
+        if buildings is not None:
+            undo['buildings'] = self.data['buildings']
         if previous is not None:
             undo['construction'] = previous
             for change in inverse:
@@ -260,8 +289,8 @@ class Document:
         candidate.buildings = self._build(data)
         return candidate
 
-    def preview(self, edits, *, studio=None, token=None, layout=None):
-        return self._transaction(edits, studio, token, layout=layout)[0]
+    def preview(self, edits, *, studio=None, token=None, layout=None, buildings=None):
+        return self._transaction(edits, studio, token, layout=layout, buildings=buildings)[0]
 
     @cached_property
     def stacks(self):
@@ -297,6 +326,7 @@ class Document:
                 entry = dict(changes=entry)
             report, data, inverse = current._transaction(entry['changes'], entry.get('data'), entry.get('revision'),
                                                         layout=entry.get('construction'),
+                                                        buildings=entry.get('buildings'),
                                                         restore=command != 'apply', require_revision=True)
             new['redo' if command == 'undo' else 'undo'].append(inverse)
             text = _encode(self.path, data)

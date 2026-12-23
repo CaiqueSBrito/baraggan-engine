@@ -1,5 +1,6 @@
 #pragma once
 
+#include "lights.hpp"
 #include <nlohmann/json.hpp>
 #include <glm/vec3.hpp>
 
@@ -63,7 +64,7 @@ public:
     std::string_view object(std::uint32_t instance) const;
     bool playable(std::uint32_t instance) const;
     bool playable(std::string_view object) const;
-    std::uint32_t controlled() const;
+    LightMask controlled() const;
     std::span<const NpcState> npcs() const;
 
     // Avança um quadro (tempo do jogo) e devolve o primeiro erro; a instância que falhou para.

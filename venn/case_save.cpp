@@ -404,7 +404,7 @@ void Case::explorationSnapshot(A& ar, P& p) {
     field("objeto_seguro", &Exploration::held);
     field("inspecao", &Exploration::inspection);
     field("interruptor", &Exploration::trigger);
-    field("estados_dos_circuitos", &Exploration::states, arrayOf(32));
+    field("estados_dos_circuitos", &Exploration::states, arrayOf(maxLights));
 }
 
 std::string Case::newOccurrenceId() {
@@ -549,6 +549,9 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
                 return;
             }
         }
+        // Sessões anteriores guardavam 32 circuitos.
+        if (auto& circuits = document.at("exploracao").at("estados_dos_circuitos"); circuits.is_array() && circuits.size() == 32)
+            for (std::size_t i = circuits.size(); i < maxLights; ++i) circuits.push_back(0);
         Archive<true> exploration{document.at("exploracao")};
         explorationSnapshot(exploration, restored);
         restored.restart();
