@@ -921,7 +921,7 @@ int main(int argc, char** argv) {
         if (opts.headless) SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "offscreen", SDL_HINT_OVERRIDE);
         if (!SDL_Init(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
         const bool fixed = opts.capture || opts.benchmark || opts.routeMode == "scenario" || opts.rescue;
-        window = SDL_CreateWindow("UmbraCore Engine " VIGILIA_VERSION " | Casa dos Venn", fixed ? 1920 : 1280, fixed ? 1080 : 720,
+        window = SDL_CreateWindow("UmbraCore Engine " VIGILIA_VERSION, fixed ? 1920 : 1280, fixed ? 1080 : 720,
                                   (opts.headless ? 0 : SDL_WINDOW_VULKAN) |
                                   (fixed ? SDL_WINDOW_BORDERLESS : SDL_WINDOW_RESIZABLE));
         if (!window) throw std::runtime_error(SDL_GetError());

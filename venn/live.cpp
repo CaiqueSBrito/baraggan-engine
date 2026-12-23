@@ -50,7 +50,7 @@ void Live::inspect(const View& view, const Room& room, std::string_view id) {
     auto [ptr,ec] = std::from_chars(id.data(),id.data()+id.size(),first);
     if (ec != std::errc{} || ptr != id.data()+id.size()) {
         auto it = std::ranges::find_if(index, [id](const auto& o) { return o.at("path") == id; });
-        if (it == index.end()) throw std::runtime_error("Objeto ausente na Casa dos Venn");
+        if (it == index.end()) throw std::runtime_error("Objeto ausente no pacote");
         result["object"] = *it;
         first = it->at("body");
         count = it->at("bodies");

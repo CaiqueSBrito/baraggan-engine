@@ -22,7 +22,7 @@ float filterDisk(Sampler2DShadow map, float3 coord, float2 radius, float2 axis) 
 
 float visibility(float3 shadow, float2 pixel) {
     if (frame.sun.w == 0.) return 1.;
-    float3 coord = shadow - float3(0,0,.0004);
+    float3 coord = shadow - float3(0,0,.0176/frame.sunScale.z);
 #ifdef PROBE
     return depthMap.SampleCmpLevelZero(coord.xy,coord.z);
 #else

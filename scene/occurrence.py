@@ -532,8 +532,11 @@ def show(identifier):
 
 def _base_defaults():
     base = load(VIG_ID)
+    opening = base['abertura']
+    # A ocorrência criada começa a pé: ao lado da picape, não no banco dela.
+    x, _, z = opening['degrau']
     return {
-        'olho': list(base['abertura']['olho']),
+        'olho': [x, opening['olho'][1], z],
         'frente': list(base['abertura']['frente']),
         'disjuntor': None if base['disjuntor'] is None else list(base['disjuntor']),
         'vigilia': [list(p) for p in base['vigilia']],
@@ -675,7 +678,7 @@ def create(
 
 
 def prepare(identifier, *, district=None):
-    """Prepara casa.vig, casa.edit.json e casa.studio em engine/build/ocorrencias/<id>/ e grava revisao."""
+    """Prepara o bairro da ocorrência em engine/build/ocorrencias/<id>/, com a casa dela como primária, e grava revisao."""
     occ_id = _check_id(identifier)
     owner = f'occurrence/{occ_id}'
     manifest_path = _manifest_path(occ_id)
@@ -694,32 +697,12 @@ def prepare(identifier, *, district=None):
                       'Confira o caminho do bairro.')
     doc = editing.Document(district_path, neighborhood=True)
     casa = residence['casa']
-    building = _playable_building(doc, casa, owner)
-    data = studio.contents(doc.data)
-    studio.validate(doc, data)
+    _playable_building(doc, casa, owner)
     token = studio.revision(doc)
-    offset = tuple(float(v) for v in building.entities[casa].components['position'])
+    package = (PACKAGE_ROOT / occ_id).resolve() / 'casa.vig'
 
-    plan = construction.plan(doc, casa, [])
-    shift_plan(plan, offset)
-
-    scene = house.read_json(SCENE_DIR / 'scene.json')
-    if any(offset):
-        scene = deepcopy(scene)
-        scene['camera'] = _shift_point(scene['camera'], offset)
-        scene['target'] = _shift_point(scene['target'], offset)
-
-    output_dir = (PACKAGE_ROOT / occ_id).resolve()
-    output_dir.mkdir(parents=True, exist_ok=True)
-    package = output_dir / 'casa.vig'
-    index_path = package.with_suffix('.edit.json')
-    studio_path = package.with_suffix('.studio')
-    report_path = output_dir / 'bake-report.json'
-
-    import bake
-    import stage
-    bake.bake(scene, plan, LIBRARY, package, removed=data.get('removed', {}), report_path=report_path)
-    stage.build(doc.path, studio_path, root=casa, neighborhood=True)
+    import neighborhood
+    neighborhood.build(doc.path, [], package, LIBRARY, primary=casa)
 
     token_after = studio.revision(editing.Document(doc.path, neighborhood=True))
     if token_after != token:
@@ -734,8 +717,8 @@ def prepare(identifier, *, district=None):
         'casa': casa,
         'revisao': token_after,
         'pacote': str(package),
-        'indice': str(index_path),
-        'studio': str(studio_path),
-        'relatorio': str(report_path),
+        'indice': str(package.with_suffix('.edit.json')),
+        'studio': str(package.with_suffix('.studio')),
+        'relatorio': str(package.with_suffix('.report.json')),
         'manifesto': str(manifest_path.resolve()),
     }

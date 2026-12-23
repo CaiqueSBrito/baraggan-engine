@@ -201,9 +201,9 @@ Movement Pilot::inspect(Case& game, Exploration& player, View& view) {
         // O tique seguinte ao O confere o registro; só então segue ao próximo vestígio.
         const auto& trace = traces[waypoint_];
         // As casas do bairro repetem a planta: o desvio da VIG-001 até a porta vale a partir do ponto de chegada.
-        if (attempts_ == 0 && detour_ < 3) {
-            const vec2 plot = xz(game.spec_.eye-Case::cabEye);
-            const vec2 route[]{xz(Case::cabStep)+plot, gardenCorner+plot, {traces.front().position.x,gardenCorner.y+plot.y}};
+        if (attempts_ == 0 && detour_ < 2) {
+            const vec2 plot = xz(game.spec_.eye-Case::cabStep);
+            const vec2 route[]{gardenCorner+plot, {traces.front().position.x,gardenCorner.y+plot.y}};
             if (walk(player.position,route[detour_],view,move)) ++detour_;
             break;
         }

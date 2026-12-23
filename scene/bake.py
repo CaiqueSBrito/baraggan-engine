@@ -1611,7 +1611,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
             index = dict(objects=objects, bytes=size)
             affected = dict(vertices=len(solid.vertices), cells=cells,
                             sections=['geometria', 'materiais', 'luz dos vértices', 'grade de luz', 'panorama'])
-        layout = house.layout(plan.building) if neighborhood is None else digest(neighborhood.layouts)
+        layout = house.layout(plan.building) if neighborhood is None else digest(list(neighborhood.layouts.items()))
         # No bairro cada setor leva a casa e o ID local do cômodo; na casa isolada, o nome.
         flooring = {entity.id.replace('/room/', '/') if neighborhood is not None else entity.components['name']:
                     procedural_index(entity.components['flooring'])

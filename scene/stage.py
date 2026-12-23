@@ -22,6 +22,20 @@ def model_key(d, root):
     return sorted((name, d['imports'].get(name, {}).get('digest')) for name in used)
 
 
+def devices(d, entities):
+    """Aparelhos ligados aos objetos presentes em `entities`, com a pose que eles têm ali."""
+    exported = []
+    for name, kind in sorted(d.get('devices', {}).items()):
+        if name not in entities:
+            continue
+        item = entities[name]
+        scale = item.get('scale', 1.0)
+        scale = [float(v) for v in scale] if isinstance(scale, (list, tuple)) else [float(scale)] * 3
+        exported.append(dict(id=name, kind=kind, position=[float(v) for v in item['position']],
+                             yaw=float(item.get('yaw', 0.0)), scale=scale))
+    return exported
+
+
 def prepare(doc, d, root, entities, index, previous=None, *, ready=True):
     if ready:
         studio.validate_finishes(doc, d, entities, layers=index['layers'], root=root)
@@ -42,30 +56,8 @@ def prepare(doc, d, root, entities, index, previous=None, *, ready=True):
     removed = d.get('removed', {})
     ranges = [[obj['batch'], obj['count'], obj['body'], obj['bodies']] for obj in index['objects']
               if root+'/'+obj['path'] in removed] if removed else []
-    exported_devices = []
-    raw_devices = d.get('devices', {})
-    if isinstance(raw_devices, dict):
-        for obj_id in sorted(raw_devices):
-            if not obj_id.startswith(root+'/') or obj_id not in local:
-                continue
-            item = local[obj_id]
-            pos = item['position']
-            yaw = float(item.get('yaw', 0.0))
-            raw_scale = item.get('scale', 1.0)
-            if isinstance(raw_scale, (list, tuple)):
-                scale = [float(raw_scale[0]), float(raw_scale[1]), float(raw_scale[2])]
-            else:
-                s = float(raw_scale)
-                scale = [s, s, s]
-            exported_devices.append({
-                'id': obj_id,
-                'kind': raw_devices[obj_id],
-                'position': [float(pos[0]), float(pos[1]), float(pos[2])],
-                'yaw': yaw,
-                'scale': scale,
-            })
     return dict(entities=local, names=names, removed=ranges, layers=index['layers'], lamps=index['lamps'],
-                root=root, devices=exported_devices, sound=acoustics.resolve(d, index, root)), payload, (key, names)
+                root=root, devices=devices(d, local), sound=acoustics.resolve(d, index, root)), payload, (key, names)
 
 
 def build(source, output, root='A', neighborhood=False):

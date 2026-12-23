@@ -18,7 +18,6 @@ import studio
 from structure import Building, Invalid
 
 
-_PRIMARY = 'A'
 _DETAIL = 4
 _TERRAIN_MARGIN = 12.
 _GATE_HINGE = 3.10, grounds._STREET+.09
@@ -99,6 +98,34 @@ def _world(plan, offset, door_base):
     if plan.stairs is not None:
         left, right, first, last = plan.stairs
         plan.stairs = left+x, right+x, first+z, last+z
+
+
+def _playable(doc, primary):
+    """Casas jogáveis do bairro, com a primária na frente: a ordem das peças no pacote."""
+    keys = [key for key, building in doc.buildings.items()
+            if building.entities[key].components['classification'] == 'playable']
+    if primary not in keys:
+        raise Invalid(primary, 'classification', 'casa primária jogável ausente',
+                      f'Declare {primary} com uma planta jogável')
+    keys.remove(primary)
+    keys.insert(0, primary)
+    for key in keys:
+        if doc.buildings[key].entities[key].components['position'][1] != 0:
+            raise Invalid(key, 'position', 'casa jogável fora do nível da rua',
+                          'Use Y = 0 para que a grade de luz e a rua tenham a mesma origem vertical')
+    return keys
+
+
+def houses(doc, primary):
+    """Plantas inteiras em coordenadas do bairro, na ordem do pacote, e a identidade do conjunto."""
+    plans, layouts, doors = {}, {}, 0
+    for key in _playable(doc, primary):
+        plan = construction.plan(doc, key, [])
+        layouts[key] = house.layout(plan.building)
+        _world(plan, plan.building.entities[key].components['position'], doors)
+        plans[key] = plan
+        doors += len(plan.doors)
+    return plans, bake.digest(list(layouts.items()))
 
 
 def _subtract(rect, cut):
@@ -189,20 +216,12 @@ class _CombinedPlan(house.Plan):
 
 
 class _Neighborhood:
-    def __init__(self, path, impacts):
+    def __init__(self, path, impacts, primary):
+        self.primary = primary
         self.doc = editing.Document(path, neighborhood=True)
         self.positions = {key: building.entities[key].components['position']
                           for key, building in self.doc.buildings.items()}
-        playable = [key for key, building in self.doc.buildings.items()
-                    if building.entities[key].components['classification'] == 'playable']
-        if _PRIMARY not in playable:
-            raise Invalid(_PRIMARY, 'classification', 'casa primária jogável ausente', 'Declare A com uma planta jogável')
-        playable.remove(_PRIMARY)
-        playable.insert(0, _PRIMARY)
-        for key in playable:
-            if self.positions[key][1] != 0:
-                raise Invalid(key, 'position', 'casa jogável fora do nível da rua',
-                              'Use Y = 0 para que a grade de luz e a rua tenham a mesma origem vertical')
+        playable = _playable(self.doc, primary)
         self.scenery = [building for key, building in self.doc.buildings.items() if key not in playable]
         self.hits = defaultdict(list)
         if not isinstance(impacts, (list, tuple)):
@@ -237,8 +256,7 @@ class _Neighborhood:
                 for box in boxes:
                     procedural_index(box['material'])
         index = dict(layers=layer_names)
-        primary = self.positions[_PRIMARY]
-        combined = _CombinedPlan(Building(_PRIMARY, 'playable', primary))
+        combined = _CombinedPlan(Building(self.primary, 'playable', self.positions[self.primary]))
         for key, before in self.before.items():
             offset = self.positions[key]
             if self.hits[key]:
@@ -262,7 +280,7 @@ class _Neighborhood:
             for attr in ('boxes', 'doors', 'panes', 'curtains', 'lights', 'assets'):
                 getattr(combined, attr).extend(getattr(after, attr))
             combined.attachments.update(after.attachments)
-            if key == _PRIMARY:
+            if key == self.primary:
                 combined.stairs = after.stairs
                 combined.entrances = after.entrances
             else:
@@ -326,7 +344,7 @@ class _Neighborhood:
                 continue
             root = name.partition('/')[0]
             item = dict(entity, position=_point(entity['position'], self.positions[root]))
-            if item.get('role') in ('table', 'chair', 'rug', 'radiogram') and root != _PRIMARY:
+            if item.get('role') in ('table', 'chair', 'rug', 'radiogram') and root != self.primary:
                 item['role'] = None
             if item['kind'] == 'asset' and name in d['bindings'] and name not in d['instances']:
                 path = bake.ASSET_DIR / item['resource']
@@ -349,10 +367,12 @@ class _Neighborhood:
         removed = [[obj['batch'], obj['count'], obj['body'], obj['bodies']] for obj in index['objects']
                    if obj['path'] in d.get('removed', {})]
         bindings = {name: graph for name, graph in d['bindings'].items() if name in world}
+        npcs = {name: dict(npc, position=world[name]['position']) for name, npc in d.get('npcs', {}).items()}
         data = dict(entities=world, names=names, removed=removed, layers=index['layers'],
-                    lamps=index['lamps'], root=_PRIMARY, sound=acoustics.resolve(d, index, _PRIMARY),
-                    fragments=self.fragments, studio=dict(instances=instances, graphs=d['graphs'],
-                                                          bindings=bindings, finishes=finishes))
+                    lamps=index['lamps'], root=self.primary, sound=acoustics.resolve(d, index, self.primary),
+                    devices=stage.devices(d, world), fragments=self.fragments,
+                    studio=dict(instances=instances, graphs=d['graphs'], bindings=bindings, finishes=finishes,
+                                npcs=npcs))
         with bake.staged(output) as file:
             file.write(stage.block(data))
             file.write(struct.pack('<I', len(payload)))
@@ -360,14 +380,16 @@ class _Neighborhood:
             bake.replace(file, output)
 
 
-def build(path, impacts, output, library):
-    """Prepara o VIG9, seu índice, o Studio e o relatório isolado do bairro."""
-    neighborhood = _Neighborhood(path, impacts)
+def build(path, impacts, output, library, primary='A'):
+    """Prepara o VIG9, seu índice, o Studio e o relatório isolado do bairro.
+
+    A casa primária dá a câmera inicial, o abajur, os objetos interativos e os acabamentos."""
+    neighborhood = _Neighborhood(path, impacts, primary)
     output, library = Path(output), Path(library)
     output.parent.mkdir(parents=True, exist_ok=True)
     scene = house.read_json(bake.SCENE_DIR / 'scene.json')
     for field in ('camera', 'target'):
-        scene[field] = _point(scene[field], neighborhood.positions[_PRIMARY])
+        scene[field] = _point(scene[field], neighborhood.positions[primary])
     report = bake.bake(scene, neighborhood, library, output, removed=neighborhood.studio.get('removed', {}),
                        report_path=output.with_suffix('.report.json'))
     neighborhood.write_studio(output.with_suffix('.studio'), house.read_json(output.with_suffix('.edit.json')))

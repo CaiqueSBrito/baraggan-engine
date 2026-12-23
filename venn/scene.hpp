@@ -71,7 +71,6 @@ constexpr uint32_t atlasLayerLimit = 128;
 constexpr uint32_t nativeLayerLimit = std::extent_v<decltype(FinishData::materials)>;
 constexpr vk::Extent2D probeSize{256,256};
 constexpr vk::Extent2D valleySize{4096,1536};
-constexpr glm::vec3 lotCenter{2.5f,4.f,6.5f};
 constexpr glm::vec3 cubeDirections[] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
 constexpr glm::vec3 cubeUp[] = {{0,-1,0},{0,-1,0},{0,0,1},{0,0,-1},{0,-1,0},{0,-1,0}};
 constexpr vk::Extent2D lampSize{768, 768}, beamSize{1536, 1536};
@@ -674,19 +673,17 @@ struct Scene {
         vk::Rect2D area{};
         if (full) {
             sunDirection = direction;
-            const auto view = glm::lookAt(lotCenter + direction*22.f, lotCenter, glm::vec3(0,1,0));
+            const auto view = glm::lookAt(direction, glm::vec3(0), glm::vec3(0,1,0));
             const glm::mat3 extent{glm::abs(glm::vec3(view[0])),glm::abs(glm::vec3(view[1])),
                                    glm::abs(glm::vec3(view[2]))};
-            glm::vec2 low(0), high(0);
+            glm::vec3 low(FLT_MAX), high(-FLT_MAX);
             for (const auto& box : bounds) {
-                auto center = glm::vec2(view * glm::vec4(box.center,1));
-                auto half = glm::vec2(extent * box.half) + .20f;
+                const glm::vec3 center = view * glm::vec4(box.center,1), half = extent*box.half + .20f;
                 low = glm::min(low,center-half);
                 high = glm::max(high,center+half);
             }
-            constexpr float depth = 44.f;
-            sunVP = glm::ortho(low.x,high.x,low.y,high.y,0.f,depth) * view;
-            sunScale = {1.f/(high-low), depth, 0.f};
+            sunVP = glm::ortho(low.x,high.x,low.y,high.y,-high.z,-low.z) * view;
+            sunScale = {1.f/glm::vec2(high-low), high.z-low.z, 0.f};
             sunWind = {};
             for (size_t i = 0; i < batches.size(); ++i)
                 if (batches[i].motion == header.doors+3) sunWind.include(bounds[i],sunVP);

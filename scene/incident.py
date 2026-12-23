@@ -1,8 +1,9 @@
 """Lança uma ocorrência e converte contatos em deltas do pacote da casa."""
 import argparse
 from collections import defaultdict
-from copy import copy, deepcopy
+from copy import copy
 from dataclasses import replace
+from itertools import chain
 import json
 import os
 from pathlib import Path
@@ -11,14 +12,15 @@ import struct
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import architecture
 import bake
-import construction
 import damage
 import editing
 import fracture
 import house
+import neighborhood
 import occurrence
 import studio
 from structure import bounds
@@ -32,7 +34,7 @@ POINT = struct.Struct('<3f')
 def impact(plan, point):
     # O contato está alguns milímetros dentro do colisor. Use o núcleo,
     # não a moldura, para decidir se existe parede atrás do acabamento.
-    # `plan` já está no espaço de mundo do prédio (Structure desloca antes).
+    # `plan` e `point` estão nas coordenadas do pacote.
     local = tuple(point)
     x, y, z = local
     for entity in plan.building.entities.values():
@@ -60,48 +62,50 @@ def key(box):
 
 
 class Structure:
-    def __init__(self, plan=None, index_path=None, offset=(0.0, 0.0, 0.0), *, occurrence_id=None):
-        base = house.load(SCENE / 'plan.json') if plan is None else plan
-        self.offset = tuple(float(v) for v in offset)
-        # Se o pacote foi assado em coordenadas de mundo, deslocamos uma cópia da planta
-        # para manter layout, impactos, fratura e navegação no mesmo referencial.
-        self.base = occurrence.shift_plan(deepcopy(base), self.offset) if any(self.offset) else base
-        self.index = house.read_json(BUILD / 'casa.edit.json' if index_path is None else index_path)
-        if house.layout(self.base.building) != self.index['layout']:
-            if occurrence_id and occurrence_id != occurrence.VIG_ID:
-                raise ValueError(
-                    f'A planta mudou. Atualize o pacote com ./engine/run works occurrence prepare {occurrence_id}'
-                )
-            raise ValueError('A planta mudou. Atualize o pacote com ./engine/run build --affected')
+    """Estrutura das casas do pacote. Cada uma guarda o próprio dano."""
+
+    def __init__(self, plans, index):
+        # Casas em coordenadas do pacote e na ordem em que ele foi montado.
+        self.base = plans
+        self.index = index
         self.layers = fracture._layers(self.index)
         self.materials = house.read_json(SCENE / 'scene.json')['materials'] | architecture.MATERIALS
         # Mesma ordem de bake: folhas e quatro objetos interativos precedem os sólidos;
         # apenas as caixas sem movimento ocupam o início da tabela de lotes.
         self.static = defaultdict(list)
-        batch, body = 0, len(self.base.doors) + 4
-        for box in self.base.boxes:
-            solid = box.get('solid')
-            if 'motion' not in box:
-                self.static[key(box)].append((batch, body if solid else None))
-                batch += 1
-            if solid:
-                body += 1
+        batch, body = 0, sum(len(plan.doors) for plan in plans.values()) + 4
+        for plan in plans.values():
+            for box in plan.boxes:
+                solid = box.get('solid')
+                if 'motion' not in box:
+                    self.static[key(box)].append((batch, body if solid else None))
+                    batch += 1
+                if solid:
+                    body += 1
         self.previous = self.base
         self.points = ()
 
-    def _damage_plan(self, hits):
+    def _impact(self, point):
+        for name, plan in self.base.items():
+            hit = impact(plan, point)
+            if hit:
+                return name, hit
+        return None
+
+    def _damage_plan(self, name, hits):
         # O recorte substitui caixas, sem alterar seus dados. Preserve a identidade
         # entre a lista da planta e as entidades, mas isole listas e registros de dano.
-        building = copy(self.base.building)
+        plan = self.base[name]
+        building = copy(plan.building)
         building.entities = {}
         targets = {hit['id'] for hit in hits}
-        for identifier, entity in self.base.building.entities.items():
+        for identifier, entity in plan.building.entities.items():
             components = entity.components
             if identifier in targets:
                 damage_state = components['damage']
                 components = dict(components, damage=dict(damage_state, hits=damage_state['hits'].copy()))
             building.entities[identifier] = replace(entity, boxes=entity.boxes.copy(), components=components)
-        return replace(self.base, building=building, boxes=self.base.boxes.copy())
+        return replace(plan, building=building, boxes=plan.boxes.copy())
 
     def rebuild(self, points, applied):
         # Uma fratura por impacto, inclusive no F9: os índices persistidos identificam
@@ -109,27 +113,29 @@ class Structure:
         start = time.perf_counter()
         points = tuple(points)
         prefix = applied if applied and self.points == points[:applied] else 0
-        after = self.previous if prefix else self.base
-        hits = []
+        plans = dict(self.previous if prefix else self.base)
+        hits = defaultdict(list)
         event = dict(fragments=[])
         for i, point in enumerate(points):
-            hit = impact(self.base, point)
-            if hit is None:
+            found = self._impact(point)
+            if found is None:
                 continue
-            hits.append(hit)
+            name, hit = found
+            hits[name].append(hit)
             if i < prefix:
                 continue
-            before, after = after, self._damage_plan(hits)
-            damage.apply(after, hits)
+            before, after = plans[name], self._damage_plan(name, hits[name])
+            damage.apply(after, hits[name])
             pieces = fracture.fracture(before, after, self.index)
             # Cada impacto recompõe a planta; o vidro já quebrado continua quebrado.
             kept = {id(pane) for pane in before.panes}
             after.panes = [pane for pane in after.panes if id(pane) in kept]
+            plans[name] = after
             if i >= applied:
                 event['fragments'].extend(pieces['fragments'])
         remaining = {k: list(v) for k, v in self.static.items()}
         parts, bodies, layers = [], [], []
-        for box in after.boxes:
+        for box in chain.from_iterable(plan.boxes for plan in plans.values()):
             if 'motion' in box:
                 continue
             original = remaining.get(key(box))
@@ -145,16 +151,18 @@ class Structure:
                 bodies.append([*box['center'], *box['size']])
                 layers.append(self.layers[material])
         lost = [pair for group in remaining.values() for pair in group]
-        panes = {id(pane) for pane in after.panes}
+        panes = {id(pane) for plan in plans.values() for pane in plan.panes}
+        glass = chain.from_iterable(plan.panes for plan in self.base.values())
         event.update(hidden=[b for b, _ in lost], removed=[i for _, i in lost if i is not None], bodies=bodies,
-                     layers=layers, broken_panes=[i for i, pane in enumerate(self.base.panes) if id(pane) not in panes])
-        nav = memoryview(bake.navigation(after))
+                     layers=layers, broken_panes=[i for i, pane in enumerate(glass) if id(pane) not in panes])
+        entities = dict(chain.from_iterable(plan.building.entities.items() for plan in plans.values()))
+        nav = memoryview(bake.navigation(SimpleNamespace(building=SimpleNamespace(entities=entities))))
         slab_end = 12 + 24 * WORD.unpack_from(nav, 4)[0]
         vertices = indices = b''
         if parts:
             mesh = bake.join_meshes(parts)
             vertices, indices = memoryview(mesh.vertices).cast('B'), memoryview(mesh.indices).cast('B')
-        self.previous = after
+        self.previous = plans
         self.points = points
         event['ms'] = 1000 * (time.perf_counter() - start)
         return json.dumps(event, allow_nan=False).encode(), nav[12:slab_end], nav[slab_end:], vertices, indices
@@ -197,7 +205,8 @@ def main():
                              f'Execute ./engine/run {prepare}') from error
         if resolved['is_legacy']:
             plan = house.load(resolved['plan_path'])
-            structure = Structure(plan, resolved['index'], resolved['offset'], occurrence_id=occ_id)
+            plans, layout = {plan.building.id: plan}, house.layout(plan.building)
+            update = 'build --affected'
         else:
             if not resolved['studio'].is_file():
                 raise ValueError(
@@ -211,8 +220,12 @@ def main():
                     f'O bairro mudou após o preparo de "{occ_id}". '
                     f'Execute ./engine/run works occurrence prepare {occ_id}'
                 )
-            plan = construction.plan(doc, resolved['casa'], [])
-            structure = Structure(plan, resolved['index'], resolved['offset'], occurrence_id=occ_id)
+            plans, layout = neighborhood.houses(doc, resolved['casa'])
+            update = f'works occurrence prepare {occ_id}'
+        index = house.read_json(resolved['index'])
+        if layout != index['layout']:
+            raise ValueError(f'A planta mudou. Atualize o pacote com ./engine/run {update}')
+        structure = Structure(plans, index)
         parent, child = socket.socketpair()
         with parent, child:
             fd = child.fileno()
