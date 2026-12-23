@@ -1,22 +1,9 @@
 #include "bloom.hpp"
-#include <filesystem>
-#include <fstream>
 #include <vector>
 
 namespace venn {
 namespace {
 constexpr auto bloomFormat = Format::eR16G16B16A16Sfloat;
-
-vk::UniqueShaderModule loadShader(const GPU& gpu, const char* name) {
-    namespace fs = std::filesystem;
-    std::ifstream file(fs::path(SDL_GetBasePath()) / name, std::ios::binary | std::ios::ate);
-    const std::streamoff bytes = file.tellg();
-    if (bytes <= 0 || bytes % 4) throw std::runtime_error(std::string("SPIR-V inválido: ") + name);
-    auto code = std::make_unique_for_overwrite<uint32_t[]>(bytes / 4);
-    file.seekg(0);
-    if (!file.read(reinterpret_cast<char*>(code.get()), bytes)) throw std::runtime_error(name);
-    return gpu.device->createShaderModuleUnique({.codeSize = size_t(bytes), .pCode = code.get()});
-}
 }
 
 void Bloom::compilePipelines(const GPU& device) {

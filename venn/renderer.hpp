@@ -44,7 +44,7 @@ struct View {
     std::optional<Torch> torch; // Lanterna longe da câmera; vazio a prende ao olho.
 };
 
-enum Effect { Sun, Streaming, Lamp, Beam, Probe, Materials, Glass, Lighting, Dust, Meter, BloomPass, Resolve, EffectCount };
+enum Effect { Characters, Sun, Streaming, Lamp, Beam, Probe, Materials, Glass, Lighting, Dust, Meter, BloomPass, Resolve, EffectCount };
 
 struct Metrics {
     std::string adapter;

@@ -3,10 +3,10 @@
 #include "gpu.hpp"
 #include "exploration.hpp"
 #include "bounce.hpp"
+#include "mesh.hpp"
 #include "visibility.hpp"
 #include "editor.hpp"
 #include "dust.hpp"
-#include "parallel.hpp"
 #include "../scene/vertex.hpp"
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -15,8 +15,6 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
-#include <limits>
-#include <mutex>
 #include <algorithm>
 #include <atomic>
 #include <semaphore>
@@ -301,136 +299,6 @@ struct Pipelines {
 
 struct BatchWork {
     uint32_t visible{}, shadows{}, probes{};
-};
-
-// Um buffer por quadro em voo para malhas animadas. Os remanescentes de
-// uma fratura são enviados apenas na troca da geometria estática.
-// Cada corpo tem a própria caixa: uma sombra só redesenha quem ela alcança.
-struct WorldMesh {
-    enum Band : size_t { Opaque, Cutout, Loose, Bands }; // Loose: recorte que não projeta sombra.
-    struct Part {
-        std::array<uint32_t,Bands> first{}, count{};
-        Bounds bounds{};
-    };
-    Buffer buffer;
-    size_t capacity{};
-    vk::DeviceSize offset{};
-    std::vector<Part> parts;
-    uint64_t revision{};
-
-    // Malha sem divisão: um corpo só, com os índices na ordem das faixas.
-    // Busca binária O(log N) evita varrer centenas de milhares de triângulos.
-    static MeshPart whole(std::span<const Vertex> vertices, std::span<const uint32_t> indices) {
-        const size_t tris = indices.size()/3;
-        auto lampAt = [&](size_t t) { return vertices[indices[3*t]].lamp; };
-        auto cutout = [&](size_t t) { return ((lampAt(t) >> 8u) & 0xFFu) > 0u; };
-        auto shadowless = [&](size_t t) { return ((lampAt(t) >> 16u) & 0xFFu) == 0u; };
-        auto first = [](size_t lo, size_t hi, auto test) {
-            while (lo < hi) {
-                const size_t mid = (lo+hi)/2;
-                if (test(mid)) hi = mid;
-                else lo = mid+1;
-            }
-            return lo;
-        };
-        if (!tris || !cutout(tris-1)) return {uint32_t(vertices.size()),{uint32_t(indices.size()),0,0}};
-        const size_t firstCutout = first(0,tris,cutout), firstLoose = first(firstCutout,tris,shadowless);
-        // Valida fronteiras para não aceitar partição silenciosamente fora de ordem.
-        if ((firstCutout > 0 && cutout(firstCutout-1)) || (firstLoose > firstCutout && shadowless(firstLoose-1)) ||
-            (firstLoose < tris && !shadowless(firstLoose)))
-            throw std::runtime_error("Índices cutout fora de ordem em WorldMesh::upload");
-        return {uint32_t(vertices.size()),{uint32_t(firstCutout*3),uint32_t((firstLoose-firstCutout)*3),
-                                          uint32_t((tris-firstLoose)*3)}};
-    }
-
-    // Índices com a mesma revisão não são reenviados a este buffer; zero sempre envia.
-    void upload(const GPU& gpu, std::span<const Vertex> vertices, std::span<const uint32_t> indices,
-                size_t maxVertices, size_t maxIndices,
-                std::span<const MeshPart> bodies = {}, uint64_t indexRevision = 0) {
-        parts.clear();
-        if (indices.empty()) return;
-        MeshPart single;
-        if (bodies.empty()) {
-            single = whole(vertices,indices);
-            bodies = {&single,1};
-        }
-        parts.resize(bodies.size());
-        uint32_t next = 0;
-        for (size_t band = 0; band < Bands; ++band)
-            for (size_t i = 0; i < bodies.size(); ++i) {
-                parts[i].first[band] = next;
-                next += parts[i].count[band] = bodies[i].bands[band];
-            }
-        size_t total = 0;
-        for (const auto& body : bodies) total += body.vertices;
-        if (next != indices.size() || total != vertices.size())
-            throw std::runtime_error("Divisão da malha dinâmica incompatível");
-        if (!buffer.handle) {
-            capacity = maxVertices*sizeof(Vertex)+maxIndices*sizeof(uint32_t);
-            buffer.create(gpu,capacity,vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eIndexBuffer,
-                          VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
-        }
-        offset = vertices.size_bytes();
-        const auto bytes = offset+indices.size_bytes();
-        if (bytes > capacity || vertices.empty()) throw std::runtime_error("Malha dinâmica incompatível");
-        auto* dest = static_cast<std::byte*>(buffer.mapped);
-        std::vector<std::pair<glm::vec3,glm::vec3>> limits(bodies.size(),
-            {glm::vec3(std::numeric_limits<float>::max()),glm::vec3(std::numeric_limits<float>::lowest())});
-        std::mutex merging;
-        frameWorkers().run(vertices.size(),8192,[&](size_t begin, size_t end) {
-            std::memcpy(dest+begin*sizeof(Vertex),vertices.data()+begin,(end-begin)*sizeof(Vertex));
-            size_t start = 0;
-            for (size_t i = 0; i < bodies.size() && start < end; ++i) {
-                const size_t from = std::max(start,begin), to = std::min(start+bodies[i].vertices,end);
-                start += bodies[i].vertices;
-                if (from >= to) continue;
-                auto low = vertices[from].position, high = low;
-                for (const auto& v : vertices.subspan(from,to-from)) {
-                    low = glm::min(low,v.position);
-                    high = glm::max(high,v.position);
-                }
-                std::scoped_lock lock(merging);
-                limits[i] = {glm::min(limits[i].first,low),glm::max(limits[i].second,high)};
-            }
-        });
-        const bool sent = indexRevision && indexRevision == revision;
-        if (!sent) frameWorkers().run(indices.size(),131072,[&](size_t begin, size_t end) {
-            std::memcpy(dest+offset+begin*sizeof(uint32_t),indices.data()+begin,(end-begin)*sizeof(uint32_t));
-        });
-        revision = indexRevision;
-        check(vmaFlushAllocation(buffer.allocator,buffer.memory,0,sent ? offset : bytes));
-        for (size_t i = 0; i < parts.size(); ++i) {
-            const auto [low,high] = limits[i];
-            parts[i].bounds = {(low+high)*.5f,(high-low)*.5f};
-        }
-    }
-
-    // Desenha as faixas [low, high) dos corpos dentro da visão e não cobertos pelas paredes
-    // de `from`, unindo os trechos vizinhos. Devolve quantos índices desenhou.
-    uint32_t draw(vk::CommandBuffer cmd, uint32_t instance, size_t low, size_t high,
-                  const Frustum& frustum, const Visibility* from) const {
-        uint32_t start = 0, end = 0, drawn = 0;
-        auto flush = [&] {
-            if (end == start) return;
-            if (!drawn) {
-                cmd.bindVertexBuffers(0,vk::Buffer(buffer.handle),vk::DeviceSize(0));
-                cmd.bindIndexBuffer(buffer.handle,offset,vk::IndexType::eUint32);
-            }
-            cmd.drawIndexed(end-start,1,start,0,instance);
-            drawn += end-start;
-        };
-        for (size_t band = low; band < high; ++band)
-            for (const auto& part : parts) {
-                if (!part.count[band] || !frustum.sees(part.bounds) || (from && from->covers(part.bounds))) continue;
-                if (part.first[band] != end) {
-                    flush();
-                    start = part.first[band];
-                }
-                end = part.first[band]+part.count[band];
-            }
-        flush();
-        return drawn;
-    }
 };
 
 struct Scene {

@@ -70,7 +70,7 @@ add_custom_command(OUTPUT casa.studio
             "${scene}/blueprint.py" venn/blueprint.inc VERBATIM)
 foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert shadow_cutout.vert shadow_cutout.frag
                         screen.vert lighting.frag blend.frag glass.vert glass.frag dust.vert dust.frag meter.comp
-                        resolve.frag bloom.frag)
+                        resolve.frag bloom.frag deform.comp)
     set(source "${shader}.slang")
     set(defines)
     set(extra venn/light.slang scene/daylight.slang)
@@ -92,7 +92,7 @@ foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert sh
         list(APPEND extra venn/room.slang venn/wind.slang)
     elseif(source MATCHES "^(shadow|shadow_cutout|glass)\\.vert")
         list(APPEND extra venn/wind.slang)
-    elseif(source STREQUAL "screen.vert.slang" OR source STREQUAL "shadow_cutout.frag.slang")
+    elseif(source MATCHES "^(screen\\.vert|shadow_cutout\\.frag|deform\\.comp)")
         set(extra)
     endif()
     list(APPEND shaders "${shader}.spv")
@@ -151,7 +151,7 @@ add_custom_command(OUTPUT elenco.vig
             "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Source/motion.bin" ${unity_anims} VERBATIM)
 add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/exploration.cpp venn/devices.cpp
                               venn/devices_camera.cpp venn/audio.cpp venn/weather.cpp venn/dust.cpp
-                              venn/bloom.cpp venn/bounce.cpp venn/acoustics.cpp venn/renderer.cpp venn/memory.cpp venn/trace.cpp
+                              venn/bloom.cpp venn/bounce.cpp venn/deform.cpp venn/acoustics.cpp venn/renderer.cpp venn/memory.cpp venn/trace.cpp
                               venn/camera.cpp venn/replay.cpp venn/profile.cpp venn/studio.cpp
                               venn/library_panel.cpp venn/graph_editor.cpp venn/floorplan.cpp venn/blueprint.cpp
                               venn/actors.cpp venn/avatar.cpp venn/behavior.cpp venn/navigation.cpp venn/case.cpp venn/case_ui.cpp venn/case_save.cpp venn/case_field.cpp venn/inventory.cpp

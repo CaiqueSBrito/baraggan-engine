@@ -1,8 +1,10 @@
 #pragma once
 
-#include "../scene/vertex.hpp"
+#include "visibility.hpp"
+#include <glm/mat3x4.hpp>
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
+#include <array>
 #include <cstddef>
 #include <filesystem>
 #include <memory>
@@ -60,6 +62,22 @@ struct EditorPose {
     float seconds = 0.f;
     float talk = 0.f;
 };
+// Constantes de deform.comp.slang para um corpo.
+struct Deformation {
+    uint32_t source, count; // Vértices em repouso, em meshes().
+    uint32_t target;        // Primeiro vértice na saída do quadro.
+    uint32_t palette;       // Primeira junta em palette().
+    glm::vec3 origin;
+    float collapse;         // Altura relativa, aplicada antes das juntas.
+    glm::vec3 expression;   // 0 a 1.
+    uint32_t morphs;        // Onde as expressões começam em meshes(), em palavras de 32 bits.
+};
+static_assert(sizeof(Deformation) == 48);
+struct ActorBody {
+    Deformation deformation;
+    std::array<uint32_t, 3> bands; // Índices opacos, de recorte e de recorte sem sombra.
+    Bounds bounds{};               // Contém o corpo em qualquer mistura das juntas.
+};
 // Nome em português da pose para o movimento; vazio quando não existe.
 std::optional<ResidentMotion> residentMotion(std::string_view name);
 
@@ -76,10 +94,11 @@ public:
     [[nodiscard]] std::span<const CharacterInfo> characters() const;
     [[nodiscard]] const CharacterInfo* findCharacter(std::string_view id) const;
 
-    [[nodiscard]] std::span<const Vertex> vertices() const;
+    [[nodiscard]] std::span<const std::byte> meshes() const; // Tudo em repouso, como a GPU lê; não muda.
+    [[nodiscard]] std::span<const ActorBody> bodies() const; // Um por personagem à vista.
+    [[nodiscard]] std::span<const glm::mat3x4> palette() const; // Linhas da transformação de cada junta.
     [[nodiscard]] std::span<const uint32_t> indices() const;
-    [[nodiscard]] uint64_t indexRevision() const; // Muda junto com indices() e com o número de vértices.
-    [[nodiscard]] std::span<const MeshPart> parts() const; // um por personagem à vista
+    [[nodiscard]] uint64_t indexRevision() const; // Muda junto com indices(); nunca zero com corpos.
     // RGBA8 de cor/roughness de todas as camadas, seguido de normal/metalness.
     [[nodiscard]] std::span<const std::byte> textures() const;
     [[nodiscard]] uint32_t maxVertices() const;

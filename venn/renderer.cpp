@@ -5,6 +5,7 @@
 #include "actors.hpp"
 #include "rubble.hpp"
 #include "bloom.hpp"
+#include "deform.hpp"
 #include <cmath>
 #include <cstring>
 #include <imgui.h>
@@ -58,7 +59,8 @@ struct Frame {
     vk::CommandBuffer cmd;
     vk::UniqueSemaphore acquired;
     vk::UniqueFence submitted;
-    WorldMesh characters{MemoryKind::CharacterGeometry}, debris{MemoryKind::Destruction};
+    Deform::Target characters;
+    WorldMesh debris{MemoryKind::Destruction};
     vk::UniqueQueryPool timestamps;
     Buffer uniforms{MemoryKind::Upload};
     vk::DescriptorSet set;
@@ -214,6 +216,7 @@ struct Renderer::State {
     uint32_t structureVertices = 0;
     // Recursos de vigilância criados só no primeiro uso, sem custo sem câmera.
     std::unique_ptr<Feed> feed;
+    std::optional<Deform> deform; // Só existe com elenco.
     vk::UniqueDescriptorSetLayout uiFeedLayout;
     vk::UniqueDescriptorPool uiFeedPool;
     vk::UniqueSampler uiFeedSampler;
@@ -250,6 +253,7 @@ struct Renderer::State {
 #ifdef VIGILIA_DEVELOPMENT
         packageTime = fs::last_write_time(package ? fs::path(package) : scene.base / "casa.vig");
 #endif
+        if (actors) deform.emplace(gpu,*actors);
         if (!edit) prepareReaction();
         for (auto& f : frames) {
             f.cmd = gpu.allocate();
@@ -694,14 +698,14 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     if (edit && !edit->uploads.empty()) uploadEdits(cmd);
     if (actors || rubble) {
         Span span(Slice::Geometry);
-        if (actors) frame.characters.upload(gpu,actors->vertices(),actors->indices(),actors->maxVertices(),actors->maxIndices(),
-                                            actors->parts(),actors->indexRevision());
+        if (deform) deform->record(gpu,cmd,*actors,frame.characters);
         if (rubble) frame.debris.upload(gpu,rubble->vertices(),rubble->indices(),Rubble::maxVertices,Rubble::maxIndices);
         for (auto i : {0,1}) scene.dirty(scene.worldMeshes[i]);
-        scene.worldMeshes[0] = actors ? &frame.characters : nullptr;
+        scene.worldMeshes[0] = deform ? &frame.characters.mesh : nullptr;
         scene.worldMeshes[1] = rubble ? &frame.debris : nullptr;
         for (auto i : {0,1}) scene.dirty(scene.worldMeshes[i]);
     }
+    mark(Characters);
     frame.bloom.prepare(cmd);
     if (!feedFrame) uploadFeeds(cmd);
     if (!feedFrame && !historyReady) {
@@ -1315,6 +1319,7 @@ void Renderer::reloadShaders() {
     scene.compile(s.gpu,s.format.format);
     for (auto& f : s.frames) f.bloom.reload(s.gpu);
     if (s.feed && s.feed->ready) s.feed->frame.bloom.reload(s.gpu);
+    if (s.deform) s.deform->reload(s.gpu);
     scene.sunDirection = {};
     scene.relight();
     s.probeTime = -1;

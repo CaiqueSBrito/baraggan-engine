@@ -49,15 +49,7 @@ inline void Scene::compile(const GPU& gpu, Format output) {
 
 inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Format output) const {
     const auto& source = sources[size_t(pass)];
-    auto shader = [&](const char* path) {
-        std::ifstream file(base / path, std::ios::binary | std::ios::ate);
-        const std::streamoff bytes = file.tellg();
-        if (bytes <= 0 || bytes % 4) throw std::runtime_error(std::string("SPIR-V inválido: ") + path);
-        auto code = std::make_unique_for_overwrite<uint32_t[]>(bytes / 4);
-        file.seekg(0);
-        if (!file.read(reinterpret_cast<char*>(code.get()), bytes)) throw std::runtime_error(path);
-        return gpu.device->createShaderModuleUnique({.codeSize = size_t(bytes), .pCode = code.get()});
-    };
+    auto shader = [&](const char* path) { return loadShader(gpu,path); };
     if (pass == Pass::Meter) {
         auto compute = shader(source.first);
         vk::ComputePipelineCreateInfo info{.stage = {.stage = vk::ShaderStageFlagBits::eCompute,
