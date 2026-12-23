@@ -66,6 +66,8 @@ struct Room {
     std::vector<glm::vec4> lights;
     // Meia aresta do cubo que contém a própria luminária; ela não faz sombra em si.
     std::vector<float> lightRadii;
+    std::vector<glm::vec4> lightColors; // RGB linear e alcance em metros
+    std::vector<glm::vec4> lightCones;  // direção e cosseno da borda do cone; -2 ilumina em volta
     std::vector<std::string> lightIds;
     uint32_t controlled = 0;
     int mainLight = -1;
@@ -75,6 +77,10 @@ struct Room {
 // Primeiro contato de um raio: distância, normal da face e corpo de Room (-2 laje, -3 terreno, -1 nenhum).
 struct RayHit { float distance; glm::vec3 normal{}; int body = -1; };
 RayHit rayBox(glm::vec3 from, glm::vec3 direction, glm::vec3 low, glm::vec3 high, float limit);
+
+// Hora e clima de abertura; a ordem é a dos canais de luz pré-calculada.
+constexpr const char* periods[] = {"Dia", "Entardecer", "Noite"};
+constexpr const char* skies[] = {"Seco", "Chuva", "Tempestade"};
 
 struct Movement {
     glm::vec2 direction{};

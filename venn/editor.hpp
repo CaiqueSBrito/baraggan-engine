@@ -39,6 +39,8 @@ public:
     enum Mode { Editing, Playing, Paused } mode = Editing;
     EditMesh mesh;
     bool closing = false, quit = false;
+    // Hora, clima e luzes acesas só para olhar a cena; não são gravados.
+    struct Preview { int period = 0, sky = 1; bool lights = false; } preview;
     explicit Editor(int fd);
     void open(Renderer& renderer);
     void setActors(Actors* target);
@@ -61,6 +63,8 @@ private:
         bool isSwitch = false;
         bool isNpc = false;
         bool isEmpty = false;
+        bool isLight = false;
+        int light = -1; // índice em Room::lights
         std::string npcModel;
         float npcHeight = 1.7f, npcRadius = .25f;
         Bounds switchBox{};
@@ -125,6 +129,10 @@ private:
     bool dirty() const;
     void transform(Object& object, const Pose& pose);
     void finishEdit();
+    Json* ownLight(const std::string& id);
+    const Json* lightOverride(const std::string& id) const;
+    void overrideLight(const std::string& id, Json settings);
+    void carryLight(const Object& instance);
     Bounds extent(const Object& object) const;
     void history(bool redo);
     void select(int index, bool extend = false);

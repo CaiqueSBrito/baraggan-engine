@@ -49,9 +49,12 @@ struct Uniforms {
     glm::vec4 dustFeet{}, dustMotion{};
     std::array<glm::vec4, dust::breachFloats> dustBreach{};
     glm::vec4 bloom{};
+    std::array<glm::vec4,32> lightColors, lightCones;
+    glm::vec4 lampColor;
 };
 static_assert(std::endian::native == std::endian::little);
-static_assert(sizeof(Header) == 144 && offsetof(Uniforms,finish) == 2112 && sizeof(Uniforms) == 5408);
+static_assert(sizeof(Header) == 144 && offsetof(Uniforms,finish) == 2112 && sizeof(Uniforms) == 6448);
+static_assert(offsetof(Uniforms, lightColors) == 5408 && offsetof(Uniforms, lampColor) == 6432);
 static_assert(offsetof(Uniforms, dustFeet) == 5104);
 static_assert(offsetof(Uniforms, eyeExposure) == 320 && offsetof(Uniforms, meter) == 448 &&
               offsetof(Uniforms, motion) == 512 && offsetof(Uniforms, pages) == 1072 &&
@@ -74,9 +77,9 @@ constexpr glm::vec3 cubeUp[] = {{0,-1,0},{0,-1,0},{0,0,1},{0,0,-1},{0,-1,0},{0,-
 constexpr vk::Extent2D lampSize{768, 768}, beamSize{1536, 1536};
 constexpr float lampNear = .42f;
 // Luminárias fixas com sombra: um cubo por luz, todos com a mesma escala de profundidade.
-constexpr uint32_t fixedLimit = 16;
+constexpr uint32_t fixedLimit = 32;
 constexpr vk::Extent2D fixedSize{512, 512};
-constexpr float fixedNear = .05f, fixedFar = 12.f, fixedReach = 7.f; // repetidos em penumbra.slang e room.frag.slang
+constexpr float fixedNear = .05f, fixedFar = 12.f; // repetidos em penumbra.slang; 12 m é o maior alcance de uma luz
 constexpr vk::Extent2D shadowSize{4096, 4096};
 constexpr auto pixelStages = vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute;
 constexpr auto depthStages = Stage::eEarlyFragmentTests | Stage::eLateFragmentTests;
@@ -453,6 +456,7 @@ struct Scene {
     Image fixedShadow{MemoryKind::Shadows};
     std::array<vk::UniqueImageView, fixedLimit*6> fixedFaces;
     std::array<glm::vec4,fixedLimit> fixedPlace{}; // xyz e raio desenhados; raio zero: nunca desenhada
+    std::array<float,fixedLimit> fixedRange{};     // mudanças além deste alcance não marcam faces
     std::array<uint8_t,fixedLimit> fixedDirty{};   // uma marca por face
     std::array<std::array<uint32_t,6>,fixedLimit> fixedAge{};
     glm::mat4 sunVP{}, lampProjection;
@@ -556,7 +560,7 @@ struct Scene {
             if (fixedPlace[l].w == 0.f || fixedDirty[l] == 0x3f) continue;
             const auto d = b.center - glm::vec3(fixedPlace[l]);
             const auto gap = glm::max(glm::abs(d) - b.half,glm::vec3(0));
-            if (glm::dot(gap,gap) > fixedReach*fixedReach) continue;
+            if (glm::dot(gap,gap) > fixedRange[l]*fixedRange[l]) continue;
             for (int face = 0; face < 6; ++face) {
                 const int a = face/2;
                 const float reach = (face & 1 ? -d[a] : d[a]) + b.half[a];
@@ -814,7 +818,7 @@ struct Scene {
     // faces por quadro, só entre as que iluminam algo dentro da visão; ao esperar, uma
     // face distante ganha prioridade e também é atendida.
     void castFixed(vk::CommandBuffer cmd, std::span<const glm::vec4> lights, std::span<const float> radii,
-                   glm::vec3 eye, const glm::mat4& viewProjection) {
+                   std::span<const glm::vec4> colors, glm::vec3 eye, const glm::mat4& viewProjection) {
         const auto wall = glm::perspective(glm::radians(90.f), 1.f, fixedNear, fixedFar);
         const size_t count = std::min({lights.size(),radii.size(),size_t(fixedLimit)});
         auto draw = [&](size_t l, uint32_t selected) {
@@ -842,8 +846,10 @@ struct Scene {
         for (size_t l = 0; l < count; ++l) {
             if (lights[l].w <= 0) continue;
             const glm::vec4 now(glm::vec3(lights[l]),std::max(radii[l],fixedNear));
-            if (fixedPlace[l] == now) continue;
+            // Alcance maior inclui geometria cujas mudanças foram ignoradas até aqui.
+            if (fixedPlace[l] == now && colors[l].w <= fixedRange[l]) continue;
             fixedPlace[l] = now;
+            fixedRange[l] = colors[l].w;
             draw(l,0x3f);
         }
         const Frustum seen(viewProjection);
@@ -856,10 +862,10 @@ struct Scene {
                 const auto d = glm::vec3(lights[l]) - eye;
                 for (uint32_t f = 0; f < 6; ++f) {
                     if (!(fixedDirty[l] & (1u << f))) continue;
-                    const auto axis = cubeDirections[f] * (.5f*fixedReach);
+                    const auto axis = cubeDirections[f] * (.5f*colors[l].w);
                     const float s = float(fixedAge[l][f]+1) / (1.f + glm::dot(d,d));
                     if (s <= score || !seen.sees({glm::vec3(lights[l])+axis,
-                        glm::vec3(fixedReach) - glm::abs(axis)})) continue;
+                        glm::vec3(colors[l].w) - glm::abs(axis)})) continue;
                     score = s;
                     best = l;
                     face = f;

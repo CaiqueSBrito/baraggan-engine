@@ -39,10 +39,17 @@ static_assert(offsetof(FinishData,flags) == 0 && offsetof(FinishData,materials) 
               offsetof(FinishData,decals) == 2576 && offsetof(FinishData,exterior) == 2960 &&
               offsetof(FinishData,lamp) == 2976);
 
+// Cor das luzes sem cor própria; repetida em daylight.slang.
+constexpr glm::vec3 tungsten{1.f,.58f,.28f};
+
 class Finishes {
 public:
-    static bool draw(nlohmann::json& draft, const nlohmann::json& entities,
-                     const nlohmann::json& layers, const std::string& root);
+    static bool draw(nlohmann::json& draft, const nlohmann::json& layers, const std::string& root);
+    // Controles de uma luz. `settings` guarda só o que difere de `base`; `position` e `power`
+    // sempre vêm de `base`, e os demais campos podem faltar nos dois.
+    static bool light(nlohmann::json& settings, const nlohmann::json& base, bool shaped);
+    // Copia para a sala cor, alcance, raio e cone presentes no item.
+    static void lamp(Room&, std::size_t index, const nlohmann::json& item);
     // A iluminação da sala deve ter acabado de ser reconstruída por Studio::update.
     static void apply(FinishData&, Room&, const nlohmann::json& finishes,
                       const nlohmann::json& layers, const std::string& root);

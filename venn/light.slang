@@ -50,6 +50,9 @@ struct Frame {
     float4 dustMotion; // XYZ direção da deriva, W ação (velocidade*0.06).
     float4 dustBreach[16]; // 8 eventos × (centro+início, eixo+semente/flags).
     float4 bloom; // Intensidade, bit ligado, limiar, espalhamento.
+    float4 lightColors[32]; // RGB linear, alcance em metros.
+    float4 lightCones[32];  // Direção e cosseno da borda do cone; -2 ilumina em volta.
+    float4 lampColor;       // RGB linear do abajur.
 };
 [[vk::binding(15)]] ConstantBuffer<Frame> frame;
 

@@ -43,7 +43,7 @@ float visibility(float3 shadow, float2 pixel) {
 
 // d: da luz ao ponto; n: normal geométrica. Todas as camadas usam near 5 cm e far 12 m.
 float fixedVisibility(int layer, float3 d, float3 n, float2 pixel) {
-    if (frame.sun.w == 0. || layer >= 16) return 1.;
+    if (frame.sun.w == 0.) return 1.;
     float3 a = abs(d);
     float major = max(max(a.x,a.y),a.z);
     d += n * (.004 + .004 * major);

@@ -14,6 +14,7 @@ using Json = nlohmann::json;
 constexpr int firstLayer = 6, targetLimit = 80, layerLimit = 128, decalLimit = 8;
 constexpr std::string_view unityPrefix = "Unity: ";
 constexpr double positionLimit = 1000, powerLimit = 1000, minRadius = .02, maxRadius = 3, minScale = .1, maxScale = 10;
+constexpr double minRange = .5, maxRange = 12, minLampRadius = .05, minAngle = 5, maxAngle = 170;
 
 const Json& field(const Json& object, std::string_view key) {
     static const Json absent;
@@ -261,32 +262,6 @@ void drawMaterials(DraftEdit& edit, const Json& layers) {
     scalar(material,"scale","Escala UV",1,.01f,minScale,maxScale);
 }
 
-void drawLights(DraftEdit& edit, const Json& entities) {
-    ImGui::TextWrapped("A luz indireta original permanece pré-calculada. Os ajustes afetam a iluminação direta.");
-    bool any = false;
-    if (entities.is_object()) for (auto it = entities.begin(); it != entities.end(); ++it) {
-        const auto& id = it.key();
-        if (!localId(id,edit.root) || field(*it,"kind") != "light") continue;
-        any = true;
-        ImGui::PushID(id.c_str());
-        const bool open = ImGui::TreeNode("##luz","%s",id.c_str()+edit.root.size()+1);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s",id.c_str());
-        if (open) {
-            const Fields light{edit,"lights",&id};
-            restoreButton(light,"Restaurar luz");
-            fieldLabel(light,"position","Posição (m)");
-            const auto& base = it->at("position");
-            const glm::vec3 original{base[0].get<float>(),base[1].get<float>(),base[2].get<float>()};
-            auto position = xyz(field(light.data(),"position"),-positionLimit,positionLimit).value_or(original);
-            if (dragVector("##posicao",position,.01f,-positionLimit,positionLimit)) light.set("position",array(position));
-            scalar(light,"power","Potência (W)",it->at("power").get<double>(),.01f,0,powerLimit);
-            ImGui::TreePop();
-        }
-        ImGui::PopID();
-    }
-    if (!any) ImGui::TextDisabled("Nenhuma luz nesta casa.");
-}
-
 void drawDecals(DraftEdit& edit) {
     constexpr glm::vec3 defaultPosition(0), defaultNormal(0,1,0), defaultColor(.12f,.09f,.07f);
     constexpr double defaultRadius = .25, defaultOpacity = .65;
@@ -335,7 +310,7 @@ void drawDecals(DraftEdit& edit) {
 }
 } // namespace
 
-bool Finishes::draw(Json& draft, const Json& entities, const Json& layers, const std::string& root) {
+bool Finishes::draw(Json& draft, const Json& layers, const std::string& root) {
     DraftEdit edit{draft,root};
     ImGui::PushID("Acabamentos");
     ImGui::PushID(root.c_str());
@@ -345,10 +320,6 @@ bool Finishes::draw(Json& draft, const Json& entities, const Json& layers, const
     }
     if (ImGui::TreeNode("Decalques")) {
         drawDecals(edit);
-        ImGui::TreePop();
-    }
-    if (ImGui::TreeNode("Iluminação direta")) {
-        drawLights(edit,entities);
         ImGui::TreePop();
     }
     if (ImGui::TreeNode("Exterior")) {
@@ -362,6 +333,79 @@ bool Finishes::draw(Json& draft, const Json& entities, const Json& layers, const
     ImGui::PopID();
     ImGui::PopID();
     return edit.changed;
+}
+
+bool Finishes::light(Json& settings, const Json& base, bool shaped) {
+    bool changed = false;
+    auto label = [&](const char* key, const char* text) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(text);
+        const auto own = settings.find(key);
+        if (own == settings.end() || *own == field(base,key)) return;
+        ImGui::SameLine();
+        ImGui::PushID(key);
+        if (ImGui::SmallButton("Restaurar")) {
+            settings.erase(own);
+            changed = true;
+        }
+        ImGui::PopID();
+    };
+    auto set = [&](const char* key, Json value) {
+        if (value == field(base,key)) settings.erase(key);
+        else settings[key] = std::move(value);
+        changed = true;
+    };
+    auto scalar = [&](const char* key, const char* text, double fallback, float step, double low, double high) {
+        label(key,text);
+        const double old = number(field(settings,key),low,high)
+            .value_or(number(field(base,key),low,high).value_or(fallback));
+        ImGui::PushID(key);
+        if (const auto value = drag("##valor",old,step,low,high)) set(key,*value);
+        ImGui::PopID();
+    };
+    auto vector = [&](const char* key, glm::vec3 fallback, double low) {
+        return xyz(field(settings,key),low,1).value_or(xyz(field(base,key),low,1).value_or(fallback));
+    };
+
+    ImGui::PushID("Luz");
+    scalar("power","Potência (W)",1,.01f,0,powerLimit);
+    label("color","Cor linear");
+    auto color = vector("color",tungsten,0);
+    if (editColor("##cor",color)) set("color",array(color));
+    if (shaped) {
+        scalar("range","Alcance (m)",7,.02f,minRange,maxRange);
+        scalar("radius","Raio da luminária (m)",.22,.005f,minLampRadius,1);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Até esta distância, a própria luminária não faz sombra.");
+        // Um facho herdado não pode ser desligado aqui: o ajuste só acrescenta campos à luz original.
+        const bool inherited = !field(base,"angle").is_null();
+        bool spot = inherited || settings.contains("angle");
+        ImGui::BeginDisabled(inherited);
+        if (ImGui::Checkbox("Facho dirigido",&spot)) {
+            if (spot) settings["angle"] = 60.;
+            else for (const char* key : {"angle","direction"}) settings.erase(key);
+            changed = true;
+        }
+        ImGui::EndDisabled();
+        if (spot) {
+            scalar("angle","Abertura (°)",60,.5f,minAngle,maxAngle);
+            label("direction","Direção");
+            auto direction = vector("direction",{0,-1,0},-1);
+            if (dragVector("##direcao",direction,.01f,-1,1) && direction != glm::vec3(0))
+                set("direction",array(direction));
+        }
+    }
+    ImGui::PopID();
+    return changed;
+}
+
+void Finishes::lamp(Room& room, std::size_t i, const Json& item) {
+    if (const auto color = xyz(field(item,"color"),0,1)) room.lightColors[i] = {*color,room.lightColors[i].w};
+    if (const auto range = number(field(item,"range"),minRange,maxRange)) room.lightColors[i].w = float(*range);
+    if (const auto radius = number(field(item,"radius"),minLampRadius,1)) room.lightRadii[i] = float(*radius);
+    if (const auto direction = xyz(field(item,"direction"),-1,1); direction && *direction != glm::vec3(0))
+        room.lightCones[i] = {glm::normalize(*direction),room.lightCones[i].w};
+    if (const auto angle = number(field(item,"angle"),minAngle,maxAngle))
+        room.lightCones[i].w = float(std::cos(glm::radians(*angle*.5)));
 }
 
 void Finishes::apply(FinishData& snapshot, Room& room, const Json& finishes, const Json& layers, const std::string& root) {
@@ -412,6 +456,7 @@ void Finishes::apply(FinishData& snapshot, Room& room, const Json& finishes, con
         if (!light.is_object() || light.empty()) continue;
         const auto position = xyz(field(light,"position"),-positionLimit,positionLimit);
         const auto power = number(field(light,"power"),0,powerLimit);
+        lamp(room,i,light);
         if (!position && !power) continue;
         auto& source = room.lights[i];
         const auto p = position.value_or(glm::vec3(source));

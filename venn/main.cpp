@@ -33,8 +33,6 @@
 
 namespace venn {
 namespace {
-constexpr const char* periods[] = {"Dia", "Entardecer", "Noite"};
-constexpr const char* skies[] = {"Seco", "Chuva", "Tempestade"};
 constexpr float intensity[] = {0.f, .62f, 1.f};
 
 struct Options {
@@ -537,6 +535,7 @@ void run(SDL_Window* window, const Options& opts) {
 #endif
     if (editor) {
         editor->open(renderer);
+        editor->preview = {opts.period,opts.sky};
         if (actors) editor->setActors(&*actors);
     }
     Replay replay(opts.routeMode,opts.routePath,renderer.room(),renderer.initial);
@@ -797,13 +796,28 @@ void run(SDL_Window* window, const Options& opts) {
                 workbench.reset();
             } else if (editor->mode == Editor::Playing && !player) {
                 workbench = camera;
-                camera = Camera(renderer.initial,opts);
+                auto opening = opts;
+                opening.period = editor->preview.period;
+                opening.sky = editor->preview.sky;
+                camera = Camera(renderer.initial,opening);
                 player.emplace(renderer.room(),camera.view);
                 audio.emplace();
                 dust.reset();
             } else if (editor->mode == Editor::Paused) {
                 audio->update(camera.view.eye,camera.view.forward,0,muted);
                 audio->setPaused(game && game->paused());
+            }
+            if (editor->mode == Editor::Editing) {
+                const auto& preview = editor->preview;
+                auto& view = camera.view;
+                camera.period = camera.destination = preview.period;
+                camera.progress = 1;
+                camera.sky = preview.sky;
+                view.daylight = glm::vec3(0);
+                view.daylight[preview.period] = 1;
+                view.rain = view.wetness = intensity[preview.sky];
+                view.circuits = preview.lights ? ~0u : 0;
+                view.lamp = preview.lights || renderer.initial.lamp;
             }
         }
         const char* capture = monitor.fps > 0 ? opts.capture : nullptr;

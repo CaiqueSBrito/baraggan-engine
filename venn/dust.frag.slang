@@ -19,8 +19,9 @@ float4 main(Geometry g) : SV_Target0 {
     }
     float gap = linearDepth(z) - 1./g.position.w;
     float edge = max(0.,1.-dot(g.uv,g.uv));
-    float3 lamp = frame.lamp.xyz - world;
-    float3 light = tungsten * (.046 * frame.lamp.w / (.23 + dot(lamp,lamp)));
+    float4 source = effectiveLamp();
+    float3 lamp = source.xyz - world;
+    float3 light = frame.lampColor.rgb * (.046 * source.w / (.23 + dot(lamp,lamp)));
     if (frame.sun.w > 0.) {
         float3 coord = sunCoord(world);
         light += directLight() * (.115*sunMap.SampleCmp(coord.xy,coord.z));

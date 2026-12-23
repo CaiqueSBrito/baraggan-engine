@@ -188,6 +188,7 @@ struct Renderer::State {
     uint64_t lastFrame = 0;
     View previous{};
     double probeTime = -1;
+    Uniforms probed{}; // Luzes e acabamento no último reflexo do editor.
     double packageMs{}, pipelinesMs{};
     std::unique_ptr<Buffer> structure;
     std::string structurePath;
@@ -415,14 +416,18 @@ Uniforms Renderer::State::camera(const View& view, float dt, vk::Extent2D area) 
     data.debug.z = view.lamp && view.mains;
     data.debug.w = scene.studio.materials;
     if (!view.mains) data.lamp.w = 0;
+    data.lampColor = room.mainLight < 0 ? glm::vec4(venn::tungsten,0) : room.lightColors[room.mainLight];
     // Uma luminária sem interruptor fica acesa enquanto houver energia.
     uint32_t enabled = view.circuits | ~room.controlled;
     // O índice também é a camada do mapa de sombras. Potência negativa marca a fonte
     // apagada, cujo bulbo escurece; zero, a principal acesa, que vem em data.lamp.
     for (int i = 0; i < int(room.lights.size()); ++i) {
         data.lights[i] = room.lights[i];
+        data.lightColors[i] = room.lightColors[i];
+        data.lightCones[i] = room.lightCones[i];
         const bool main = i == room.mainLight;
-        if (!view.mains || !(main ? view.lamp : (enabled & (1u << i)) != 0)) data.lights[i].w = -1;
+        if (!view.mains || !(main ? view.lamp : (enabled & (1u << i)) != 0) || room.lights[i].w <= 0)
+            data.lights[i].w = -1;
         else if (main) data.lights[i].w = 0;
         else data.debug.y = i+1;
     }
@@ -447,7 +452,6 @@ void Renderer::State::uploadEdits(vk::CommandBuffer cmd) {
         }
     }
     edit->uploads.clear();
-    scene.header.lamp = edit->lamp;
     vk::MemoryBarrier2 ready{.srcStageMask = Stage::eTransfer, .srcAccessMask = Access::eTransferWrite,
         .dstStageMask = Stage::eVertexInput, .dstAccessMask = Access::eVertexAttributeRead};
     cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &ready});
@@ -592,12 +596,12 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
         scene.place(view.motion,previous.motion);
         for (auto& f : frames) f.beamTime = -1;
     }
-    if (scene.studio.finish.flags.z & 2) {
-        const vec3 lamp(scene.studio.finish.lamp);
-        if (scene.header.lamp != lamp) {
-            scene.header.lamp = lamp;
-            scene.lampTime = -1;
-        }
+    // No editor, tirar o ajuste de posição devolve o abajur ao lugar do modelo.
+    const vec3 bulb = scene.studio.finish.flags.z & 2 ? vec3(scene.studio.finish.lamp) :
+        edit ? edit->lamp : scene.header.lamp;
+    if (scene.header.lamp != bulb) {
+        scene.header.lamp = bulb;
+        scene.lampTime = -1;
     }
     auto weights = view.daylight;
     auto direction = glm::normalize(weights.x*scene.header.sun[0] + weights.y*scene.header.sun[1] +
@@ -622,7 +626,7 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
         scene.castLamp(cmd, view.bulbOffset, view.time);
     if (view.shadows)
         scene.castFixed(cmd, std::span(data.lights).first(size_t(data.debug.y)), room.lightRadii,
-                        view.eye, data.viewProjection);
+                        room.lightColors, view.eye, data.viewProjection);
     mark(Lamp);
     if (view.flashlight && view.shadows && (frame.cachedBeam != data.flashVP || stale(frame.beamTime,60))) {
         frame.cachedBeam = data.flashVP;
@@ -644,7 +648,14 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     bool flash = view.lightning != previous.lightning;
     bool changedRoom = glm::vec3(data.probeExtent) != glm::vec3(0) ?
         glm::vec3(data.probeCenter) != scene.probeCenter : glm::distance(view.eye,scene.probeCenter) > 1.f;
-    if (probeTime < 0 || (view.reflections && (changedRoom || !previous.reflections || view.lamp != previous.lamp ||
+    // No editor o relógio fica parado: corte de hora ou clima e edição de luz ou acabamento refazem o reflexo.
+    bool cut = glm::distance(view.daylight,previous.daylight) > .1f || std::abs(view.rain-previous.rain) > .1f;
+    if (edit && (data.lights != probed.lights || data.lightColors != probed.lightColors || data.lightCones != probed.lightCones ||
+                 data.lampColor != probed.lampColor || std::memcmp(&data.finish,&probed.finish,sizeof(data.finish)) != 0)) {
+        probed = data;
+        cut = true;
+    }
+    if (probeTime < 0 || (view.reflections && (changedRoom || cut || !previous.reflections || view.lamp != previous.lamp ||
         view.circuits != previous.circuits || view.shadows != previous.shadows || view.indirect != previous.indirect || view.ao != previous.ao ||
         (view.lamp && view.bulbOffset != previous.bulbOffset) || stale(probeTime,moving ? 16 : 8) ||
         (flash && (view.lightning == 0 || stale(probeTime,30)))))) {

@@ -165,7 +165,7 @@ float3 atmosphere(float3 p, float3 V, float noise, float3 light) {
     float along = dot(d,-V);
     float h = sqrt(max(.09,.09 + dot(d,d) - along*along));
     float haze = (atan((distanceToEye-along)/h) + atan(along/h)) / h;
-    mist += tungsten * (.0018 * lamp.w * haze);
+    mist += frame.lampColor.rgb * (.0018 * lamp.w * haze);
     if (frame.beam.w > 0.) {
         float scattering = 0.;
         int count = frame.meter.w > 0. ? 6 : 10;

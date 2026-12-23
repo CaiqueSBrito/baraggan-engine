@@ -156,6 +156,8 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
     room.triggers.clear();
     room.lights.clear();
     room.lightRadii.clear();
+    room.lightColors.clear();
+    room.lightCones.clear();
     room.lightIds.clear();
     room.mainLight = -1;
     room.controlled = 0;
@@ -170,7 +172,10 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
             room.mainLight = int(room.lights.size());
         room.lightIds.push_back(id);
         room.lights.emplace_back(xyz(item.at("position")),item.at("power").get<float>());
-        room.lightRadii.push_back(item.value("radius",.22f));
+        room.lightRadii.push_back(.22f);
+        room.lightColors.emplace_back(tungsten,7.f);
+        room.lightCones.emplace_back(0,-1,0,-2);
+        Finishes::lamp(room,room.lights.size()-1,item);
     }
     Machine machine;
     if (data.value("playable",true)) {
@@ -178,6 +183,13 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         machine = Machine(scoped,room.lightIds);
         room.controlled = machine.controlled();
         if (!machine.empty()) room.blueprints = std::make_shared<const Json>(std::move(scoped));
+    } else for (const auto& [id,binding] : d.at("bindings").items()) {
+        // Rascunho em edição pode ter grafo incompleto: basta saber quais luzes algum objeto comanda.
+        const auto refs = binding.find("refs");
+        if (!entities.contains(id) || refs == binding.end() || !refs->is_object()) continue;
+        for (const auto& ref : *refs)
+            for (size_t i = 0; i < room.lightIds.size(); ++i)
+                if (ref == room.lightIds[i]) room.controlled |= 1u << i;
     }
     for (const auto& [id,item] : entities.items()) {
         if (item.at("kind") == "light") continue;

@@ -19,7 +19,12 @@ _MATERIAL_FIELDS = {'color': (0, 1), 'texture': None, 'relief': (0, 2),
                     'roughness': (0, 1), 'metallic': (0, 1), 'scale': (.1, 10)}
 _DECAL_FIELDS = {'position': (-1000, 1000), 'normal': (-1, 1), 'radius': (.02, 3),
                  'color': (0, 1), 'opacity': (0, 1)}
-_LIGHT_FIELDS = {'position': (-1000, 1000), 'power': (0, 1000)}
+# Campos opcionais de qualquer luz. `color` é RGB linear, `range` vai em metros,
+# `radius` é a meia aresta da luminária, que não faz sombra em si, e `angle` é a
+# abertura total do cone em graus; sem ele a luz sai em todas as direções.
+_LAMP_FIELDS = {'color': (0, 1), 'range': (.5, 12), 'radius': (.05, 1),
+                'direction': (-1, 1), 'angle': (5, 170)}
+_LIGHT_FIELDS = {'position': (-1000, 1000), 'power': (0, 1000)} | _LAMP_FIELDS
 _EXTERIOR_FIELDS = {'sky': (0, 2), 'sun': (0, 2), 'wetness': (0, 2)}
 
 
@@ -59,22 +64,53 @@ def _model(item, owner, resources):
         raise ValueError(f'{owner}: confira a transformação e a colisão')
     if 'light' in item:
         light = item['light']
-        if not isinstance(light, dict) or set(light) != {'offset', 'power'} or number(light['power'], owner, 'power') <= 0:
+        if not isinstance(light, dict) or not {'offset', 'power'} <= set(light):
             raise ValueError(f'{owner}: componente de luz inválido')
         vector(light['offset'], owner, 'offset')
+        _finish_controls({k: v for k, v in light.items() if k != 'offset'}, owner, 'light',
+                         {k: v for k, v in _LIGHT_FIELDS.items() if k != 'position'})
+
+
+def _turn(v, yaw):
+    x, y, z = v
+    a = radians(yaw)
+    return [x*cos(a)+z*sin(a), y, z*cos(a)-x*sin(a)]
 
 
 def _offset(item, offset):
-    x, y, z = offset
-    a = radians(item['yaw'])
-    return [v + item['scale'] * d for v, d in zip(item['position'], (x*cos(a)+z*sin(a), y, z*cos(a)-x*sin(a)))]
+    return [v + item['scale'] * d for v, d in zip(item['position'], _turn(offset, item['yaw']))]
+
+
+def _optional(light):
+    return {k: deepcopy(light[k]) for k in _LAMP_FIELDS if k in light}
 
 
 def _add(result, name, item):
     result[name] = dict(item, kind='asset')
     if 'light' in item:
         light = item['light']
-        result[name+'/light'] = dict(kind='light', position=_offset(item, light['offset']), power=light['power'])
+        placed = _optional(light)
+        if 'direction' in placed:
+            placed['direction'] = _turn(placed['direction'], item['yaw'])
+        result[name+'/light'] = dict(kind='light', position=_offset(item, light['offset']),
+                                     power=light['power'], **placed)
+
+
+def _override(d, name):
+    return d.get('finishes', {}).get(name.partition('/')[0], {}).get('lights', {}).get(name, {})
+
+
+def _component(d, owner, name, light):
+    """Luz montada em `owner` como componente local, com os ajustes feitos no editor."""
+    changed = _override(d, name)
+    result = dict(offset=list(light['offset']), power=changed.get('power', light['power']))
+    if 'position' in changed:
+        gap = [a-b for a, b in zip(changed['position'], owner['position'])]
+        result['offset'] = [v/owner['scale'] for v in _turn(gap, -owner['yaw'])]
+    result |= _optional(light) | _optional(changed)
+    if 'direction' in changed:
+        result['direction'] = _turn(changed['direction'], -owner['yaw'])
+    return result
 
 
 def _finite_number(value, owner, field):
@@ -133,6 +169,25 @@ def _validate_objects(doc, objects):
         yaw = float(_finite_number(obj.get('yaw', 0.0), obj_id, 'rotação'))
         result[obj_id] = dict(kind='object', name=name, position=pos, yaw=yaw,
                               rotation=[0.0, 0.0, 0.0], scale=1.0)
+    return result
+
+
+def _validate_lights(doc, lights, planted):
+    """Luzes criadas no editor, sem modelo que as carregue."""
+    result = {}
+    for name, light in lights.items():
+        root, sep, local = name.partition('/light/')
+        if (not sep or root not in doc.buildings or
+                doc.buildings[root].entities[root].components['classification'] != 'playable'):
+            raise ValueError(f'{name}: luz fora de casa jogável')
+        key(local, name)
+        if name in planted:
+            raise ValueError(f'{name}: ID já usado por uma luz da planta')
+        _finish_object(light, name, 'light', ('name', *_LIGHT_FIELDS))
+        if not {'name', 'position', 'power'} <= set(light) or not _is_valid_text(light['name']):
+            raise ValueError(f'{name}: informe nome, posição e potência da luz')
+        _finish_controls({k: v for k, v in light.items() if k != 'name'}, name, 'light', _LIGHT_FIELDS)
+        result[name] = dict(light, kind='light')
     return result
 
 
@@ -265,10 +320,12 @@ def _validate_position_yaw(action, owner):
 
 
 def entities(doc, d):
-    if (not isinstance(d, dict) or set(d) - {'removed', 'finishes', 'npcs', 'devices', 'objects'} != set(SECTIONS) or
+    if (not isinstance(d, dict) or
+            set(d) - {'removed', 'finishes', 'npcs', 'devices', 'objects', 'lights'} != set(SECTIONS) or
             not all(isinstance(v, dict) for k, v in d.items() if k != 'finishes')):
         raise ValueError('Estrutura de biblioteca inválida')
     result = originals(doc)
+    planted = set(result)
     resources = {e['resource'] for e in result.values() if e['kind'] == 'asset'}
     # A planta continua sendo a fonte dos recursos e dos índices de edição.
     # Só a ocorrência indicada sai do mapa, inclusive no bairro.
@@ -296,6 +353,8 @@ def entities(doc, d):
         key(local, name)
         _model(item, name, resources)
         _add(result, name, item)
+    if 'lights' in d:
+        result.update(_validate_lights(doc, d['lights'], planted))
     for name, item in result.items():
         if item['kind'] == 'light':
             root = name.partition('/')[0]
@@ -340,14 +399,14 @@ def _finish_controls(value, owner, field, fields, *, required=False, editable=No
         lo, hi = fields[name]
         fix = f'Use valores de {lo:g} a {hi:g}'
         try:
-            values = (vector(control, owner, path) if name in ('color', 'position', 'normal')
+            values = (vector(control, owner, path) if name in ('color', 'position', 'normal', 'direction')
                       else (number(control, owner, path),))
         except OverflowError:
             raise Invalid(owner, path, 'medida fora do intervalo', fix) from None
         if any(not lo <= v <= hi for v in values):
             raise Invalid(owner, path, 'medida fora do intervalo', fix)
-        if name == 'normal' and sum(v*v for v in values) <= 1e-8:
-            raise Invalid(owner, path, 'normal nula ou quase nula', 'Informe a direção da superfície')
+        if name in ('normal', 'direction') and sum(v*v for v in values) <= 1e-8:
+            raise Invalid(owner, path, 'direção nula ou quase nula', 'Informe para onde ela aponta')
 
 
 def validate_finishes(doc, d, items, *, layers=None, root=None):
@@ -439,6 +498,7 @@ def affected(old, new):
     targets.update(changed('npcs'))
     targets.update(changed('devices'))
     targets.update(changed('objects'))
+    targets.update(changed('lights'))
     for d in (old, new):
         targets.update(k for k, v in d['bindings'].items() if v['graph'] in graphs)
         targets.update(k for k, v in d['instances'].items() if v['resource'] in models)
@@ -463,8 +523,26 @@ def _remap(binding, names):
     return binding | {'refs': {k: names[v] for k, v in binding['refs'].items()}}
 
 
+def _release_lights(doc, d, root, items, lights, owner):
+    """Recusa apagar luz usada por outro vínculo e descarta os ajustes das que saem."""
+    for trigger, binding in d['bindings'].items():
+        if trigger != owner and not lights.isdisjoint(binding['refs'].values()):
+            raise ValueError(f'Troque a luz ou remova o vínculo de {trigger} antes de apagar {owner}.')
+    if lights:
+        validate_finishes(doc, d, items, root=root)
+        overrides = d.get('finishes', {}).get(root, {}).get('lights', {})
+        for name in lights:
+            overrides.pop(name, None)
+
+
 def arrange(doc, d, root, action):
     op = action['op']
+    if op == 'create_light':
+        lights = d.setdefault('lights', {})
+        new_id, number = _next_scoped_id(root, lights.keys() | originals(doc).keys(), 'light', 'luz')
+        pos, _ = _validate_position_yaw(action, new_id)
+        lights[new_id] = dict(name=f'Luz {number}', position=pos, power=1.0)
+        return [new_id]
     if op == 'create_object':
         pos, yaw = _validate_position_yaw(action, f'{root}/object')
         objects = d.setdefault('objects', {})
@@ -552,6 +630,19 @@ def arrange(doc, d, root, action):
             _remove_device(d, owner)
             return []
         items = entities(doc, d)
+        if owner.startswith(root+'/') and items.get(owner, {}).get('kind') == 'light':
+            mount = owner.removesuffix('/light')
+            if owner in d.get('lights', {}):
+                _release_lights(doc, d, root, items, {owner}, owner)
+                del d['lights'][owner]
+                if not d['lights']:
+                    del d['lights']
+            elif mount in d['instances']:
+                _release_lights(doc, d, root, items, {owner}, owner)
+                del d['instances'][mount]['light']
+            else:
+                raise ValueError('Esta luz pertence à planta. Para apagá-la, use potência 0.')
+            return []
         if not owner.startswith(root+'/') or items.get(owner, {}).get('kind') != 'asset':
             raise ValueError(f'{owner}: escolha um modelo da casa atual')
         instance = owner in d['instances']
@@ -559,14 +650,7 @@ def arrange(doc, d, root, action):
             lights = {owner+'/light'} if 'light' in items[owner] else set()
         else:
             lights = {name for name, item in items.items() if item['kind'] == 'light' and item.get('mount') == owner}
-        for trigger, binding in d['bindings'].items():
-            if trigger != owner and not lights.isdisjoint(binding['refs'].values()):
-                raise ValueError(f'Troque a luz ou remova o vínculo de {trigger} antes de apagar este modelo.')
-        if lights:
-            validate_finishes(doc, d, items, root=root)
-            overrides = d.get('finishes', {}).get(root, {}).get('lights', {})
-            for name in lights:
-                overrides.pop(name, None)
+        _release_lights(doc, d, root, items, lights, owner)
         d['bindings'].pop(owner, None)
         _remove_device(d, owner)
         if instance:
@@ -633,10 +717,20 @@ def arrange(doc, d, root, action):
             d['npcs'][new_id] = copied
             return [new_id]
         items = entities(doc, d)
+        if items.get(owner, {}).get('kind') == 'light':
+            light = items[owner] | _override(d, owner)
+            lights = d.setdefault('lights', {})
+            new_id, number = _next_scoped_id(root, lights.keys() | originals(doc).keys(), 'light', 'luz')
+            name = light['name'] + ' (cópia)' if owner in lights else f'Luz {number}'
+            lights[new_id] = dict(name=name, position=[a+b for a, b in zip(light['position'], (dx, dy, dz))],
+                                  power=light['power'], **_optional(light))
+            return [new_id]
         if items.get(owner, {}).get('kind') != 'asset':
             raise ValueError(f'Objeto inválido para duplicação: {owner}')
         if owner in d['instances']:
             copy = deepcopy(d['instances'][owner])
+            if 'light' in copy:
+                copy['light'] = _component(d, copy, owner+'/light', copy['light'])
         else:
             source_item = items[owner]
             copy = dict(
@@ -648,7 +742,7 @@ def arrange(doc, d, root, action):
             )
             for target, light in items.items():
                 if light['kind'] == 'light' and light.get('mount') == owner:
-                    copy['light'] = dict(offset=list(light['offset']), power=light['power'])
+                    copy['light'] = _component(d, source_item, target, light)
                     break
         copy['position'] = [copy['position'][0] + dx, copy['position'][1] + dy, copy['position'][2] + dz]
         new_id, _ = _next_instance_id(root, d['instances'])
@@ -686,11 +780,11 @@ def arrange(doc, d, root, action):
                          solid=item.get('solid', item.get('collider') == 'footprint'),
                          position=[a-b for a, b in zip(item['position'], origin)])
             if 'light' in item:
-                model['light'] = item['light']
+                model['light'] = _component(d, item, owner+'/light', item['light'])
                 names[owner+'/light'] = names[owner]+'/light'
             for target, light in items.items():
                 if light['kind'] == 'light' and light.get('mount') == owner:
-                    model['light'] = dict(offset=light['offset'], power=light['power'])
+                    model['light'] = _component(d, item, target, light)
                     names[target] = names[owner]+'/light'
             parts[part] = model
             if owner in devices:

@@ -246,22 +246,28 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
         float transmission = .32 + .68 * smoothstep(.32,.78,abs(L.y));
         if (dot(N,L) > 0.) {
             clear.g = lampVisibility(bias - delta,pixel);
-            light += shade(N,V,L,albedo.rgb,albedo.a,detail.a,unityOcclusion) * tungsten *
+            light += shade(N,V,L,albedo.rgb,albedo.a,detail.a,unityOcclusion) * frame.lampColor.rgb *
                      (1.21 * transmission * clear.g * lamp.w / (.07 + r2));
         }
         // O tecido da cúpula difunde a luz por dentro, sem acender a haste de metal.
         float cloth = smoothstep(.12,.22,length(delta.xz)) * (1. - smoothstep(.375,.40,length(delta.xz)));
-        light += tungsten * (lamp.w * cloth) * (1. - detail.a) * exp(-9. * delta.y * delta.y) * (.64 + 1.45 * albedo.rgb);
+        light += frame.lampColor.rgb * (lamp.w * cloth) * (1. - detail.a) * exp(-9. * delta.y * delta.y) * (.64 + 1.45 * albedo.rgb);
     }
     for (int i = 0; i < frame.debug.y; ++i) {
         if (frame.lights[i].w <= 0.) continue;
         float3 delta = frame.lights[i].xyz - world;
         float r2 = dot(delta,delta);
-        if (r2 < 49. && dot(N,delta) > 0. && dot(basis.n,delta) > 0.) {
-            float power = 1.6 * frame.lights[i].w * (1. - smoothstep(25.,49.,r2)) / (.16 + r2);
-            power *= fixedVisibility(i,-delta,basis.n,pixel);
+        float4 color = frame.lightColors[i];
+        float reach = color.w * color.w;
+        if (r2 < reach && dot(N,delta) > 0. && dot(basis.n,delta) > 0.) {
+            // O brilho cheio termina em 5/7 do alcance.
+            float power = 1.6 * frame.lights[i].w * (1. - smoothstep(reach * (25./49.),reach,r2)) / (.16 + r2);
+            float4 cone = frame.lightCones[i];
+            float3 L = normalize(delta);
+            power *= smoothstep(cone.w,lerp(cone.w,1.,.25),-dot(L,cone.xyz));
+            if (power > 0.) power *= fixedVisibility(i,-delta,basis.n,pixel);
             if (power > 0.)
-                light += shade(N,V,normalize(delta),albedo.rgb,albedo.a,detail.a,unityOcclusion) * tungsten * power;
+                light += shade(N,V,L,albedo.rgb,albedo.a,detail.a,unityOcclusion) * color.rgb * power;
         }
     }
 #ifndef PROBE

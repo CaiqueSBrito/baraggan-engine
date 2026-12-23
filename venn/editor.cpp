@@ -21,6 +21,16 @@ constexpr ImVec4 warning{1,.59f,.46f,1};
 constexpr ImGuiWindowFlags fixed = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing;
 
+// Mesma convenção de studio.py: graus em torno de Y.
+vec3 turn(vec3 v, float degrees) {
+    const float a = glm::radians(degrees), c = std::cos(a), s = std::sin(a);
+    return {v.x*c+v.z*s,v.y,v.z*c-v.x*s};
+}
+
+vec3 vector(const nlohmann::json& v) {
+    return {v.at(0).get<float>(),v.at(1).get<float>(),v.at(2).get<float>()};
+}
+
 // Inclui os lotes da arquitetura. A parede mais próxima também ganha o teste,
 // mas não tem dono editável: não selecionar móveis através dela.
 int pick(const EditMesh& mesh, vec3 eye, vec3 ray, float& depth) {
@@ -317,6 +327,31 @@ void Editor::resources(bool reset) {
             o.saved = hasSavedObjects && saved.at("objects").contains(id) ? objPose(saved.at("objects").at(id)) : o.pose;
         }
     }
+    const auto& room = *mesh.room;
+    for (size_t i = 0; i < room.lightIds.size(); ++i) {
+        const auto& id = room.lightIds[i];
+        if (!id.starts_with(houses[house]+"/")) continue;
+        auto& o = objects.emplace_back();
+        o.id = id;
+        o.isLight = true;
+        o.light = int(i);
+        o.path = id.substr(prefix);
+        o.room = "Luzes";
+        o.resource = o.path;
+        o.pose = {room.lights[i].x,room.lights[i].y,room.lights[i].z,0.f,1.f};
+        o.saved = o.pose;
+        auto original = [&](const Json& item) {
+            const auto p = xyz(item.at("position"));
+            o.saved = {p.x,p.y,p.z,0.f,1.f};
+        };
+        const auto stored = Json::json_pointer("/finishes")/houses[house]/"lights"/id/"position";
+        const auto free = Json::json_pointer("/lights")/id;
+        if (const auto* own = ownLight(id)) {
+            o.resource = own->value("name",o.path);
+            if (saved.contains(free)) original(saved.at(free));
+        } else if (saved.contains(stored)) original(saved.at(stored.parent_pointer()));
+        else original(entities.at(id));
+    }
     auto find = [&](const std::string& id) {
         auto it = std::ranges::find(objects,id,&Object::id);
         return it == objects.end() ? -1 : int(it-objects.begin());
@@ -334,7 +369,7 @@ void Editor::resources(bool reset) {
     }
     auto nonGroupable = [&](const std::string& id) {
         const int idx = find(id);
-        return idx < 0 || objects[idx].isSwitch || objects[idx].isNpc || objects[idx].isEmpty;
+        return idx < 0 || objects[idx].isSwitch || objects[idx].isNpc || objects[idx].isEmpty || objects[idx].isLight;
     };
     std::erase_if(selection,nonGroupable);
     if (!data.at("created").empty()) {
@@ -372,6 +407,8 @@ void Editor::arrange(Json action, vec3 p) {
             message = "Objeto duplicado. Ctrl+Z para desfazer; Ctrl+S publica.";
         } else if (op == "create_object") {
             message = "Objeto vazio criado. Escolha uma categoria no inspetor.";
+        } else if (op == "create_light") {
+            message = "Luz criada. Ajuste potência, cor e facho no inspetor.";
         } else if (op == "category") {
             message = "Categoria atualizada. Ctrl+Z para desfazer; Ctrl+S publica.";
         } else {
@@ -484,12 +521,24 @@ void Editor::transform(Object& o, const Pose& pose) {
         o.pose[4] = 1.f;
         return;
     }
+    if (o.isLight) {
+        o.pose = {pose[0],pose[1],pose[2],0.f,1.f};
+        auto& light = mesh.room->lights[o.light];
+        light = {pose[0],pose[1],pose[2],light.w};
+        if (o.light == mesh.room->mainLight) {
+            auto& finish = mesh.studio->finish;
+            finish.lamp = {pose[0],pose[1],pose[2],finish.flags.z ? finish.lamp.w : 1.f};
+            finish.flags.z = 3;
+        }
+        return;
+    }
     if (o.instance >= 0) {
         auto& studio = *mesh.studio;
         auto& instance = studio.instances[o.instance];
         instance.place({pose[0],pose[1],pose[2]},pose[3],pose[4],studio.models[instance.model]);
         studio.changed = true;
         o.pose = pose;
+        carryLight(o);
         return;
     }
     const auto r = o.range;
@@ -523,7 +572,14 @@ void Editor::transform(Object& o, const Pose& pose) {
     }
     if (std::ranges::find(mesh.uploads,r.vertex,&EditMesh::Range::vertex) == mesh.uploads.end())
         mesh.uploads.push_back(r);
-    if (o.lamp) mesh.lamp = place(bakedLamp);
+    if (o.lamp) {
+        mesh.lamp = place(bakedLamp);
+        const auto light = std::ranges::find(objects,mesh.room->mainLight,&Object::light);
+        if (mesh.room->mainLight >= 0 && light != objects.end() && !(mesh.studio->finish.flags.z & 2)) {
+            light->pose = light->saved = {mesh.lamp.x,mesh.lamp.y,mesh.lamp.z,0.f,1.f};
+            mesh.room->lights[light->light] = {mesh.lamp,mesh.room->lights[light->light].w};
+        }
+    }
     if (!o.bodies) return;
     auto& room = *mesh.room;
     for (uint32_t i = o.body; i < o.body+o.bodies; ++i) {
@@ -542,9 +598,73 @@ void Editor::transform(Object& o, const Pose& pose) {
     } else if (o.body == uint32_t(room.radiogram())) room.clues[2] = place(clues[2]);
 }
 
+// Registro da própria luz: criada no editor ou presa a uma instância. A luz da planta não tem.
+Editor::Json* Editor::ownLight(const std::string& id) {
+    if (auto lights = draft.find("lights"); lights != draft.end())
+        if (auto it = lights->find(id); it != lights->end()) return &*it;
+    constexpr std::string_view suffix = "/light";
+    if (!id.ends_with(suffix)) return nullptr;
+    auto& instances = draft.at("instances");
+    const auto owner = instances.find(id.substr(0,id.size()-suffix.size()));
+    return owner != instances.end() && owner->contains("light") ? &owner->at("light") : nullptr;
+}
+
+// O ajuste da casa prevalece sobre o registro da luz.
+const Editor::Json* Editor::lightOverride(const std::string& id) const {
+    const auto path = Json::json_pointer("/finishes")/houses[house]/"lights"/id;
+    return draft.contains(path) ? &draft.at(path) : nullptr;
+}
+
+void Editor::overrideLight(const std::string& id, Json settings) {
+    auto& homes = draft["finishes"];
+    auto& home = homes[houses[house]];
+    auto& lights = home["lights"];
+    if (settings.empty()) lights.erase(id);
+    else lights[id] = std::move(settings);
+    if (lights.empty()) home.erase("lights");
+    if (home.empty()) homes.erase(houses[house]);
+}
+
+// A luz presa a uma instância acompanha o modelo enquanto ele é arrastado.
+void Editor::carryLight(const Object& o) {
+    const auto light = std::ranges::find(objects,o.id+"/light",&Object::id);
+    const auto* own = light == objects.end() ? nullptr : ownLight(light->id);
+    if (!own) return;
+    const auto* fixed = lightOverride(light->id);
+    if (!fixed || !fixed->contains("position")) {
+        const auto p = vec3(o.pose[0],o.pose[1],o.pose[2])+o.pose[4]*turn(vector(own->at("offset")),o.pose[3]);
+        transform(*light,{p.x,p.y,p.z,0.f,1.f});
+        light->saved = light->pose;
+    }
+    if (own->contains("direction") && (!fixed || !fixed->contains("direction"))) {
+        auto& cone = mesh.room->lightCones[light->light];
+        cone = {glm::normalize(turn(vector(own->at("direction")),o.pose[3])),cone.w};
+    }
+}
+
 void Editor::finishEdit() {
     const auto& o = objects[selected];
     if (start == o.pose) return;
+    if (o.isLight) {
+        const vec3 p(o.pose[0],o.pose[1],o.pose[2]);
+        auto* own = ownLight(o.id);
+        const auto* fixed = lightOverride(o.id);
+        if (own && !(fixed && fixed->contains("position"))) {
+            if (own->contains("offset")) {
+                const auto& owner = draft.at("instances").at(o.id.substr(0,o.id.rfind('/')));
+                const auto offset = turn(p-vector(owner.at("position")),-owner.at("yaw").get<float>())/
+                                    owner.at("scale").get<float>();
+                (*own)["offset"] = {offset.x,offset.y,offset.z};
+            } else (*own)["position"] = {p.x,p.y,p.z};
+        } else {
+            Json settings = fixed ? *fixed : Json::object();
+            if (p == vector(entities.at(o.id).at("position"))) settings.erase("position");
+            else settings["position"] = {p.x,p.y,p.z};
+            overrideLight(o.id,std::move(settings));
+        }
+        recordStudio();
+        return;
+    }
     if (o.isNpc) {
         auto& item = draft.at("npcs").at(o.id);
         item["position"] = {o.pose[0],o.pose[1],o.pose[2]};
@@ -598,7 +718,8 @@ void Editor::history(bool redo) {
 
 void Editor::select(int index, bool extend) {
     if (!extend) selection.clear();
-    if (index >= 0 && !objects[index].isSwitch && !objects[index].isNpc && !objects[index].isEmpty) {
+    if (index >= 0 && !objects[index].isSwitch && !objects[index].isNpc && !objects[index].isEmpty &&
+        !objects[index].isLight) {
         const auto& id = objects[index].id;
         auto it = std::ranges::find(selection,id);
         if (it == selection.end()) selection.push_back(id);
@@ -610,6 +731,7 @@ void Editor::select(int index, bool extend) {
 }
 
 Bounds Editor::extent(const Object& o) const {
+    if (o.isLight) return {{o.pose[0],o.pose[1],o.pose[2]},vec3(.12f)};
     if (o.isEmpty) return {{o.pose[0],o.pose[1]+.35f,o.pose[2]},{.25f,.35f,.25f}};
     if (o.isNpc) return {{o.pose[0],o.pose[1]+o.npcHeight*.5f,o.pose[2]},{o.npcRadius,o.npcHeight*.5f,o.npcRadius}};
     if (o.instance >= 0) return mesh.studio->instances[o.instance].bounds;
@@ -689,8 +811,13 @@ void Editor::viewport(View& view) {
         float depth = 80.f;
         int batch = pick(mesh,view.eye,ray,depth);
         int hit = batch < 0 ? -1 : owners[batch];
-        for (size_t i = bakedCount; i < objects.size(); ++i)
-            if (intersects(extent(objects[i]),view.eye,ray,depth)) hit = int(i);
+        for (size_t i = bakedCount; i < objects.size(); ++i) {
+            // A lâmpada fica dentro da luminária: vale o clique até 30 cm atrás da superfície.
+            float reach = depth+(objects[i].isLight ? .3f : 0.f);
+            if (!intersects(extent(objects[i]),view.eye,ray,reach)) continue;
+            hit = int(i);
+            depth = reach;
+        }
         select(hit,io.KeyCtrl);
         if (selected >= 0 && !objects[selected].isSwitch && !io.KeyCtrl) {
             dragging = true;
@@ -719,8 +846,44 @@ void Editor::viewport(View& view) {
     };
     for (size_t i = bakedCount; i < objects.size(); ++i) {
         const auto& obj = objects[i];
-        if (!obj.isNpc && !obj.isEmpty) continue;
         const bool isSelected = int(i) == selected;
+        if (obj.isLight) {
+            const auto& room = *mesh.room;
+            const vec3 p(obj.pose[0],obj.pose[1],obj.pose[2]);
+            const auto tone = room.lightColors[obj.light];
+            const auto cone = room.lightCones[obj.light];
+            const ImU32 line = isSelected ? ImGui::GetColorU32(error ? warning : amber) : IM_COL32(235,225,200,200);
+            ImVec2 at;
+            if (project(p,at)) {
+                const auto shine = glm::pow(vec3(tone),vec3(1.f/2.2f));
+                draw->AddCircleFilled(at,isSelected ? 8.f : 6.f,IM_COL32(8,16,23,190));
+                draw->AddCircleFilled(at,isSelected ? 5.f : 3.5f,ImGui::GetColorU32({shine.r,shine.g,shine.b,
+                                      room.lights[obj.light].w > 0 ? 1.f : .25f}));
+                draw->AddCircle(at,isSelected ? 8.f : 6.f,line,0,isSelected ? 2.f : 1.2f);
+            }
+            // O abajur principal não usa alcance nem facho.
+            if (!isSelected || obj.light == room.mainLight) continue;
+            const bool spot = cone.w > -1.f;
+            const vec3 axis = spot ? vec3(cone) : vec3(0,1,0);
+            const vec3 u = normalize(cross(axis,std::abs(axis.y) > .9f ? vec3(1,0,0) : vec3(0,1,0))), v = cross(axis,u);
+            const vec3 middle = spot ? p+axis*tone.w*cone.w : p;
+            const float radius = spot ? tone.w*std::sqrt(std::max(0.f,1.f-cone.w*cone.w)) : tone.w;
+            constexpr int segments = 40;
+            auto rim = [&](int k) {
+                const float a = 6.2831853f*float(k)/float(segments);
+                return middle+radius*(std::cos(a)*u+std::sin(a)*v);
+            };
+            auto stroke = [&](vec3 from, vec3 to) {
+                ImVec2 a,b;
+                if (!project(from,a) || !project(to,b)) return;
+                draw->AddLine(a,b,IM_COL32(8,16,23,150),3.f);
+                draw->AddLine(a,b,line,1.6f);
+            };
+            for (int k = 0; k < segments; ++k) stroke(rim(k),rim(k+1));
+            if (spot) for (int k = 0; k < segments; k += segments/4) stroke(p,rim(k));
+            continue;
+        }
+        if (!obj.isNpc && !obj.isEmpty) continue;
         const float angle = glm::radians(obj.pose[3]);
         const vec3 facing(std::sin(angle),0.f,std::cos(angle));
         const vec3 side(std::cos(angle),0.f,-std::sin(angle));
@@ -786,22 +949,23 @@ void Editor::viewport(View& view) {
         if (!ImGui::IsMouseDown(0)) {
             dragging = false;
             finishEdit();
-        } else if (ImGui::IsMouseDragging(0) && std::abs(ray.y) > .02f) {
-            float t = (anchor.y-view.eye.y)/ray.y;
+        } else if (ImGui::IsMouseDragging(0) && (o.isLight || std::abs(ray.y) > .02f)) {
+            // Móvel anda no piso. A luz fica no ar, perto da altura do olho, onde o plano do piso
+            // foge para longe: ela anda no plano da tela e acompanha o cursor.
+            float t = o.isLight ? dot(anchor-view.eye,view.forward) : (anchor.y-view.eye.y)/ray.y;
             if (t > 0 && t < 80) {
                 auto d = view.eye+ray*t-anchor;
                 auto pose = start;
-                pose[0] += d.x;
-                pose[2] += d.z;
-                if (snap) {
-                    pose[0] = std::round(pose[0]*10.f)*.1f;
-                    pose[2] = std::round(pose[2]*10.f)*.1f;
+                for (int axis : {0,1,2}) {
+                    if (axis == 1 && !o.isLight) continue;
+                    pose[axis] += d[axis];
+                    if (snap) pose[axis] = std::round(pose[axis]*10.f)*.1f;
                 }
                 transform(o,pose);
             }
         }
     }
-    if (!o.isNpc && !o.isEmpty) drawWireBox(extent(o),ImGui::GetColorU32(error ? warning : amber),1.4f);
+    if (!o.isNpc && !o.isEmpty && !o.isLight) drawWireBox(extent(o),ImGui::GetColorU32(error ? warning : amber),1.4f);
 }
 
 void Editor::inspector(View& view) {
@@ -811,7 +975,7 @@ void Editor::inspector(View& view) {
     ImGui::SetNextWindowSizeConstraints({284,0},{284,size.y-142});
     ImGui::Begin("##inspector",nullptr,(fixed & ~ImGuiWindowFlags_NoScrollbar) | ImGuiWindowFlags_AlwaysAutoResize);
     auto& o = objects[selected];
-    ImGui::TextColored(amber,"INSPETOR   /   %s",o.isSwitch ? "Interruptor" : (o.isNpc || o.isEmpty) ? o.resource.c_str() : o.name());
+    ImGui::TextColored(amber,"INSPETOR   /   %s",o.isSwitch ? "Interruptor" : (o.isNpc || o.isEmpty || o.isLight) ? o.resource.c_str() : o.name());
     ImGui::TextWrapped("%s",o.id.c_str());
     ImGui::TextDisabled("%s",o.room.c_str());
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s",o.resource.c_str());
@@ -819,7 +983,9 @@ void Editor::inspector(View& view) {
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
-    if (o.isNpc || o.isEmpty) {
+    const auto* ownedLight = o.isLight ? ownLight(o.id) : nullptr;
+    const bool freeLight = ownedLight && ownedLight->contains("name");
+    if (o.isNpc || o.isEmpty || freeLight) {
         if (renameTargetId != o.id || renameSyncedName != o.resource) {
             renameTargetId = o.id;
             renameSyncedName = o.resource;
@@ -844,7 +1010,7 @@ void Editor::inspector(View& view) {
             } else {
                 trimmed = trimmed.substr(first,last-first+1);
                 if (trimmed != o.resource) {
-                    const char* section = o.isNpc ? "npcs" : "objects";
+                    const char* section = o.isNpc ? "npcs" : o.isLight ? "lights" : "objects";
                     draft.at(section).at(o.id)["name"] = trimmed;
                     o.resource = trimmed;
                     renameSyncedName = trimmed;
@@ -854,6 +1020,7 @@ void Editor::inspector(View& view) {
         }
         ImGui::Spacing();
     }
+    if (!o.isLight) {
     constexpr struct { const char* key; const char* label; } categoryOptions[] = {
         {"", "Nenhuma"},
         {"npc", "NPC"},
@@ -897,6 +1064,7 @@ void Editor::inspector(View& view) {
             }
         }
         ImGui::EndCombo();
+    }
     }
     if (o.isNpc) {
         ImGui::Spacing();
@@ -944,6 +1112,7 @@ void Editor::inspector(View& view) {
     ImGui::PushID(selected);
     for (const auto& f : fields) {
         if ((o.isNpc || o.isEmpty) && f.unit != "deg" && f.count != 3) continue;
+        if (o.isLight && f.count != 3) continue;
         ImGui::PushID(f.name.c_str());
         bool angle = f.unit == "deg";
         if (f.count == 3) ImGui::TextUnformatted("Posição na casa");
@@ -990,12 +1159,16 @@ void Editor::inspector(View& view) {
     ImGui::PushStyleColor(ImGuiCol_Button,{.36f,.17f,.14f,1});
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered,{.50f,.21f,.16f,1});
     ImGui::PushStyleColor(ImGuiCol_ButtonActive,{.29f,.12f,.10f,1});
-    const char* removeLabel = (o.isNpc || o.isEmpty) ? "Apagar" : "Apagar do mapa";
+    const char* removeLabel = (o.isNpc || o.isEmpty || o.isLight) ? "Apagar" : "Apagar do mapa";
+    const bool planted = o.isLight && !ownedLight;
+    ImGui::BeginDisabled(planted);
     bool remove = ImGui::Button(removeLabel,{-1,28});
+    ImGui::EndDisabled();
     ImGui::PopStyleColor(3);
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s",(o.isNpc || o.isEmpty) ? "Remove este objeto da cena."
-                                                      : "Remove só este modelo da cena. A biblioteca mantém o recurso.");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s",planted ? "Esta luz pertence à planta. Para apagá-la, use potência 0." :
+                               (o.isNpc || o.isEmpty || o.isLight) ? "Remove este objeto da cena." :
+                               "Remove só este modelo da cena. A biblioteca mantém o recurso.");
     }
     if (remove) {
         arrange({{"op","remove"},{"id",o.id}},{});
@@ -1008,6 +1181,25 @@ void Editor::inspector(View& view) {
     if (o.isEmpty) {
         ImGui::End();
         return;
+    }
+    if (o.isLight) {
+        auto* own = ownLight(o.id);
+        const auto* fixed = lightOverride(o.id);
+        const bool direct = own && !fixed;
+        Json settings = direct ? *own : fixed ? *fixed : Json::object();
+        // Potência é obrigatória no registro próprio: restaurar volta ao valor de criação.
+        const Json created{{"power",1.0}};
+        if (Finishes::light(settings,direct ? created : entities.at(o.id),o.light != mesh.room->mainLight)) {
+            if (direct) {
+                if (!settings.contains("power")) settings["power"] = created.at("power");
+                *own = std::move(settings);
+            } else overrideLight(o.id,std::move(settings));
+            request("show",house);
+            ImGui::End();
+            return;
+        }
+        ImGui::Spacing();
+        ImGui::Separator();
     }
     if (o.isNpc) {
         graph.inspector(draft,entities,o.id);
@@ -1145,7 +1337,7 @@ void Editor::draw(View& view) {
             auto action = plan.draw(sheet,view);
             if (!action.is_null() && request("construct",house,action)) recordStudio();
         } else if (panel == Surface) {
-            if (Finishes::draw(draft,entities,layers,houses[house])) request("show",house);
+            if (Finishes::draw(draft,layers,houses[house])) request("show",house);
         } else if (panel != SceneList) {
             ImGui::TextColored(amber,"BIBLIOTECA");
             ImGui::SameLine();
@@ -1176,6 +1368,22 @@ void Editor::draw(View& view) {
         ImGui::EndDisabled();
         if (modified && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("Salve ou descarte as alterações antes de trocar de casa.");
+        auto choose = [](const char* text, const char* id, int& value, std::span<const char* const> options) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(text);
+            ImGui::SameLine(64);
+            ImGui::SetNextItemWidth(-1);
+            ImGui::Combo(id,&value,options.data(),int(options.size()));
+        };
+        choose("Hora","##hora",preview.period,periods);
+        choose("Clima","##clima",preview.sky,skies);
+        ImGui::Checkbox("Acender todas",&preview.lights);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Só para olhar a cena. Desligado, mostra as luzes como o jogo começa.");
+        if (ImGui::Button("Criar luz",{-1,0})) {
+            vec3 p;
+            if (spawnPoint(view,p)) arrange({{"op","create_light"},{"position",{p.x,p.y+2.2f,p.z}}},p);
+            else message = "Nenhum piso visível dentro de um cômodo à frente da câmera; gire ou aproxime a câmera.";
+        }
         // Dica curta: a versão longa só entra se couber na largura disponível do campo.
         constexpr const char* longHint = "Objeto, modelo ou NPC";
         const float fieldWidth = ImGui::GetContentRegionAvail().x-2*ImGui::GetStyle().FramePadding.x;
@@ -1200,8 +1408,8 @@ void Editor::draw(View& view) {
                 ImGui::Separator();
             }
             ImGui::PushID(int(i));
-            bool chosen = (o.isSwitch || o.isNpc || o.isEmpty) ? int(i) == selected : std::ranges::find(selection,o.id) != selection.end();
-            const char* label = o.isSwitch ? o.path.c_str() : (o.isNpc || o.isEmpty) ? o.resource.c_str() : o.name();
+            bool chosen = (o.isSwitch || o.isNpc || o.isEmpty || o.isLight) ? int(i) == selected : std::ranges::find(selection,o.id) != selection.end();
+            const char* label = o.isSwitch ? o.path.c_str() : (o.isNpc || o.isEmpty || o.isLight) ? o.resource.c_str() : o.name();
             if (ImGui::Selectable(label,chosen,ImGuiSelectableFlags_AllowDoubleClick)) {
                 select(int(i),io.KeyCtrl);
                 reveal = false;
