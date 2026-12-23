@@ -11,6 +11,8 @@ from grounds import _Baker, _Mesh, _Surface, _Surfaces, _depth, _tube
 
 
 _AXIS_Z = -5.575
+# Volume sólido, no referencial da casa: centro x/z, meias medidas x/z, base e topo.
+BODY = 1.18, _AXIS_Z, 2.58, .94, .04, 1.90
 _PAINT = 'pickup_enamel'
 _BLACK = 'pickup_rubber'
 _STEEL = 'pickup_steel'

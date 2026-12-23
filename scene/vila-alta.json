@@ -1,0 +1,794 @@
+{
+  "format": 1,
+  "buildings": [
+    {
+      "id": "A",
+      "classification": "playable",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "plan": "plan.json"
+    }
+  ],
+  "studio": {
+    "imports": {},
+    "instances": {
+      "A/instance/item-001": {
+        "resource": "Props/Decoracao/cadeira-balanco.glb",
+        "position": [
+          0.1,
+          0,
+          3.7
+        ],
+        "yaw": 0,
+        "scale": 1,
+        "solid": true
+      },
+      "A/instance/item-002": {
+        "resource": "Props/Decoracao/mesa-alta.glb",
+        "position": [
+          -1.1,
+          0,
+          3.9
+        ],
+        "yaw": 0,
+        "scale": 1,
+        "solid": true
+      },
+      "A/instance/item-003": {
+        "resource": "Props/Decoracao/vaso-latao.glb",
+        "position": [
+          -1.1,
+          0.76,
+          3.9
+        ],
+        "yaw": 30,
+        "scale": 1,
+        "solid": true
+      },
+      "A/instance/item-004": {
+        "resource": "Furniture/LivingRoom/kilim.glb",
+        "position": [
+          0.1,
+          0,
+          4.2
+        ],
+        "yaw": 0,
+        "scale": 1,
+        "solid": true
+      },
+      "A/instance/item-005": {
+        "resource": "Furniture/Bedroom/trunk.glb",
+        "position": [
+          0.3,
+          0,
+          0.1
+        ],
+        "yaw": 0,
+        "scale": 1,
+        "solid": true
+      },
+      "A/instance/item-006": {
+        "resource": "Props/Decoracao/caixote.glb",
+        "position": [
+          -2.1,
+          0,
+          3.6
+        ],
+        "yaw": 90,
+        "scale": 1,
+        "solid": true
+      },
+      "A/instance/item-007": {
+        "resource": "Props/Decoracao/caixote.glb",
+        "position": [
+          -2.05,
+          0,
+          2.9
+        ],
+        "yaw": 75,
+        "scale": 1,
+        "solid": true
+      },
+      "A/instance/item-008": {
+        "resource": "Furniture/Bedroom/trunk.glb",
+        "position": [
+          -1.6,
+          3,
+          0.1
+        ],
+        "yaw": 0,
+        "scale": 1,
+        "solid": true
+      },
+      "A/instance/item-009": {
+        "resource": "Props/Decoracao/caixote.glb",
+        "position": [
+          -2.1,
+          3,
+          1.4
+        ],
+        "yaw": 90,
+        "scale": 1,
+        "solid": true
+      },
+      "A/instance/item-010": {
+        "resource": "Props/Decoracao/caixote.glb",
+        "position": [
+          -2.1,
+          3,
+          2.0
+        ],
+        "yaw": 70,
+        "scale": 1,
+        "solid": true
+      },
+      "A/instance/item-011": {
+        "resource": "Props/Decoracao/escada-madeira.glb",
+        "position": [
+          1.2,
+          3,
+          1.7
+        ],
+        "yaw": -90,
+        "scale": 1,
+        "solid": true
+      },
+      "A/instance/item-012": {
+        "resource": "Furniture/LivingRoom/sewing.glb",
+        "position": [
+          0.9,
+          3,
+          0.3
+        ],
+        "yaw": -90,
+        "scale": 1,
+        "solid": true
+      }
+    },
+    "prefabs": {},
+    "graphs": {
+      "conversa-em-ordem": {
+        "formato": 2,
+        "parameters": {
+          "npc": "npc"
+        },
+        "variables": {
+          "vez": {
+            "tipo": "number",
+            "valor": 0,
+            "ajustavel": false
+          }
+        },
+        "nodes": [
+          {
+            "id": "chegou-perto",
+            "type": "npc.perto",
+            "values": {
+              "distancia": 2.6
+            },
+            "x": 0,
+            "y": 0
+          },
+          {
+            "id": "primeira",
+            "type": "fluxo.uma_vez",
+            "values": {},
+            "x": 220,
+            "y": 0
+          },
+          {
+            "id": "olha",
+            "type": "npc.olhar_jogador",
+            "values": {
+              "npc": "npc"
+            },
+            "x": 440,
+            "y": 0
+          },
+          {
+            "id": "recebe",
+            "type": "npc.falar",
+            "values": {
+              "npc": "npc",
+              "fala": "celinaChegada"
+            },
+            "x": 660,
+            "y": 0
+          },
+          {
+            "id": "falou-com-ela",
+            "type": "npc.acionado",
+            "values": {},
+            "x": 0,
+            "y": 220
+          },
+          {
+            "id": "vira",
+            "type": "npc.olhar_jogador",
+            "values": {
+              "npc": "npc"
+            },
+            "x": 220,
+            "y": 220
+          },
+          {
+            "id": "vez-a",
+            "type": "variavel.ler",
+            "values": {},
+            "x": 220,
+            "y": 380,
+            "variavel": "vez"
+          },
+          {
+            "id": "no-inicio",
+            "type": "valor.comparar",
+            "values": {
+              "b": 0
+            },
+            "x": 440,
+            "y": 380,
+            "operacao": "="
+          },
+          {
+            "id": "se-inicio",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 440,
+            "y": 220
+          },
+          {
+            "id": "conta-radio",
+            "type": "npc.falar",
+            "values": {
+              "npc": "npc",
+              "fala": "celinaRadio"
+            },
+            "x": 660,
+            "y": 180
+          },
+          {
+            "id": "passo-1",
+            "type": "variavel.gravar",
+            "values": {},
+            "x": 880,
+            "y": 180,
+            "variavel": "vez"
+          },
+          {
+            "id": "soma-1",
+            "type": "valor.somar",
+            "values": {
+              "b": 1
+            },
+            "x": 880,
+            "y": 280
+          },
+          {
+            "id": "vez-b",
+            "type": "variavel.ler",
+            "values": {},
+            "x": 440,
+            "y": 560,
+            "variavel": "vez"
+          },
+          {
+            "id": "no-meio",
+            "type": "valor.comparar",
+            "values": {
+              "b": 1
+            },
+            "x": 660,
+            "y": 560,
+            "operacao": "="
+          },
+          {
+            "id": "se-meio",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 660,
+            "y": 340
+          },
+          {
+            "id": "conta-mesa",
+            "type": "npc.falar",
+            "values": {
+              "npc": "npc",
+              "fala": "celinaMesa"
+            },
+            "x": 880,
+            "y": 320
+          },
+          {
+            "id": "passo-2",
+            "type": "variavel.gravar",
+            "values": {},
+            "x": 1100,
+            "y": 320,
+            "variavel": "vez"
+          },
+          {
+            "id": "soma-2",
+            "type": "valor.somar",
+            "values": {
+              "b": 1
+            },
+            "x": 1100,
+            "y": 420
+          },
+          {
+            "id": "conta-andar",
+            "type": "npc.falar",
+            "values": {
+              "npc": "npc",
+              "fala": "celinaSubir"
+            },
+            "x": 880,
+            "y": 480
+          },
+          {
+            "id": "passo-0",
+            "type": "variavel.gravar",
+            "values": {},
+            "x": 1100,
+            "y": 480,
+            "variavel": "vez"
+          },
+          {
+            "id": "soma-0",
+            "type": "valor.somar",
+            "values": {
+              "b": -2
+            },
+            "x": 1100,
+            "y": 580
+          }
+        ],
+        "edges": [
+          [
+            "chegou-perto.saida",
+            "primeira.entrada"
+          ],
+          [
+            "primeira.saida",
+            "olha.entrada"
+          ],
+          [
+            "olha.saida",
+            "recebe.entrada"
+          ],
+          [
+            "falou-com-ela.saida",
+            "vira.entrada"
+          ],
+          [
+            "vira.saida",
+            "se-inicio.entrada"
+          ],
+          [
+            "vez-a.valor",
+            "no-inicio.a"
+          ],
+          [
+            "vez-a.valor",
+            "soma-1.a"
+          ],
+          [
+            "soma-1.resultado",
+            "passo-1.valor"
+          ],
+          [
+            "vez-b.valor",
+            "soma-2.a"
+          ],
+          [
+            "soma-2.resultado",
+            "passo-2.valor"
+          ],
+          [
+            "vez-b.valor",
+            "soma-0.a"
+          ],
+          [
+            "soma-0.resultado",
+            "passo-0.valor"
+          ],
+          [
+            "no-inicio.resultado",
+            "se-inicio.teste"
+          ],
+          [
+            "se-inicio.verdadeiro",
+            "conta-radio.entrada"
+          ],
+          [
+            "conta-radio.saida",
+            "passo-1.entrada"
+          ],
+          [
+            "se-inicio.falso",
+            "se-meio.entrada"
+          ],
+          [
+            "vez-b.valor",
+            "no-meio.a"
+          ],
+          [
+            "no-meio.resultado",
+            "se-meio.teste"
+          ],
+          [
+            "se-meio.verdadeiro",
+            "conta-mesa.entrada"
+          ],
+          [
+            "conta-mesa.saida",
+            "passo-2.entrada"
+          ],
+          [
+            "se-meio.falso",
+            "conta-andar.entrada"
+          ],
+          [
+            "conta-andar.saida",
+            "passo-0.entrada"
+          ]
+        ]
+      },
+      "volta-sozinho": {
+        "formato": 2,
+        "parameters": {
+          "luz": "light",
+          "testemunha": "npc"
+        },
+        "variables": {},
+        "nodes": [
+          {
+            "id": "mexeram",
+            "type": "objeto.acionado",
+            "values": {},
+            "x": 0,
+            "y": 0
+          },
+          {
+            "id": "apaga",
+            "type": "luz.apagar",
+            "values": {
+              "luz": "luz"
+            },
+            "x": 220,
+            "y": 0
+          },
+          {
+            "id": "espera",
+            "type": "fluxo.esperar",
+            "values": {
+              "segundos": 4
+            },
+            "x": 440,
+            "y": 0
+          },
+          {
+            "id": "volta",
+            "type": "luz.acender",
+            "values": {
+              "luz": "luz"
+            },
+            "x": 660,
+            "y": 0
+          },
+          {
+            "id": "comenta",
+            "type": "npc.falar",
+            "values": {
+              "npc": "testemunha",
+              "fala": "celinaMexeu"
+            },
+            "x": 880,
+            "y": 0
+          },
+          {
+            "id": "pulso",
+            "type": "evento.intervalo",
+            "values": {
+              "segundos": 9
+            },
+            "x": 0,
+            "y": 200
+          },
+          {
+            "id": "pisca",
+            "type": "luz.apagar",
+            "values": {
+              "luz": "luz"
+            },
+            "x": 220,
+            "y": 200
+          },
+          {
+            "id": "instante",
+            "type": "fluxo.esperar",
+            "values": {
+              "segundos": 0.2
+            },
+            "x": 440,
+            "y": 200
+          },
+          {
+            "id": "firma",
+            "type": "luz.acender",
+            "values": {
+              "luz": "luz"
+            },
+            "x": 660,
+            "y": 200
+          }
+        ],
+        "edges": [
+          [
+            "mexeram.saida",
+            "apaga.entrada"
+          ],
+          [
+            "apaga.saida",
+            "espera.entrada"
+          ],
+          [
+            "espera.saida",
+            "volta.entrada"
+          ],
+          [
+            "volta.saida",
+            "comenta.entrada"
+          ],
+          [
+            "pulso.saida",
+            "pisca.entrada"
+          ],
+          [
+            "pisca.saida",
+            "instante.entrada"
+          ],
+          [
+            "instante.saida",
+            "firma.entrada"
+          ]
+        ]
+      }
+    },
+    "bindings": {
+      "A/npc/npc-001": {
+        "graph": "conversa-em-ordem",
+        "refs": {
+          "npc": "A/npc/npc-001"
+        }
+      },
+      "A/room/sala/asset/radiogram": {
+        "graph": "volta-sozinho",
+        "refs": {
+          "luz": "A/light/luz-001",
+          "testemunha": "A/npc/npc-001"
+        }
+      }
+    },
+    "removed": {
+      "A/room/sala/asset/sewing": true,
+      "A/room/sala/asset/kilim": true,
+      "A/room/sala/asset/sofa": true,
+      "A/room/sala/asset/armchair": true,
+      "A/room/entrada/asset/comoda-gotica": true,
+      "A/room/entrada/asset/vaso-latao": true,
+      "A/room/entrada/asset/quadro-por-do-sol-no-rio": true,
+      "A/room/nilo/asset/junior": true,
+      "A/room/nilo/asset/mobile": true,
+      "A/room/nilo/asset/toys": true,
+      "A/room/nilo/asset/railway": true,
+      "A/room/nilo/asset/pato": true,
+      "A/room/nilo/asset/elefante": true,
+      "A/room/nilo/asset/despertador": true,
+      "A/room/nilo/asset/quadro-locomotiva": true,
+      "A/room/nilo/asset/bola": true,
+      "A/room/nilo/asset/alvo-dardos": true,
+      "A/room/nilo/asset/estante-pintada": true,
+      "A/room/banheiro/asset/pato": true,
+      "A/room/lia/asset/ukulele": true,
+      "A/room/lia/asset/quadro-menina": true,
+      "A/room/lia/asset/almofada": true,
+      "A/room/lia/asset/herbarium": true,
+      "A/room/casal/asset/elefante": true
+    },
+    "lights": {
+      "A/light/luz-001": {
+        "name": "Mostrador do rádio",
+        "position": [
+          0.32,
+          0.95,
+          5.15
+        ],
+        "power": 3.5,
+        "color": [
+          1,
+          0.42,
+          0.1
+        ],
+        "range": 3.2,
+        "radius": 0.09,
+        "bounce": 1.4
+      },
+      "A/light/luz-002": {
+        "name": "Vela da entrada",
+        "position": [
+          6.5,
+          1.2,
+          -0.35
+        ],
+        "power": 7,
+        "color": [
+          1,
+          0.52,
+          0.2
+        ],
+        "range": 4,
+        "radius": 0.05
+      },
+      "A/light/luz-003": {
+        "name": "Lamparina do depósito",
+        "position": [
+          -2.05,
+          3.75,
+          1.4
+        ],
+        "power": 4,
+        "color": [
+          1,
+          0.55,
+          0.24
+        ],
+        "range": 5,
+        "radius": 0.05
+      }
+    },
+    "sounds": {
+      "A/sound/som-001": {
+        "name": "Rádio fora de estação",
+        "clip": "radio_static",
+        "position": [
+          0.32,
+          0.8,
+          5.5
+        ],
+        "volume": 0.32,
+        "range": 11
+      },
+      "A/sound/som-002": {
+        "name": "Torneira do banheiro",
+        "clip": "pipe_drip",
+        "position": [
+          4.4,
+          3.8,
+          2.6
+        ],
+        "volume": 0.2,
+        "range": 7
+      }
+    },
+    "npcs": {
+      "A/npc/npc-001": {
+        "name": "Celina",
+        "position": [
+          5.6,
+          0.0,
+          1.5
+        ],
+        "yaw": 215.0,
+        "model": "mara",
+        "height": 1.7,
+        "radius": 0.25,
+        "categories": [
+          {
+            "name": "Chegada",
+            "lines": [
+              {
+                "id": "celinaChegada",
+                "title": "Você veio",
+                "text": "Entre. Sou a Celina, da casa ao lado. Fiquei com a chave quando levaram o seu Anselmo."
+              }
+            ]
+          },
+          {
+            "name": "Relato",
+            "lines": [
+              {
+                "id": "celinaRadio",
+                "title": "O rádio",
+                "text": "O rádio liga às três e pouco. Toda noite. Eu mesma tirei da tomada na terça."
+              },
+              {
+                "id": "celinaMesa",
+                "title": "A mesa posta",
+                "text": "Ele morava sozinho desde oitenta e um. Agora vá olhar a mesa e me diga para quem é o outro prato."
+              },
+              {
+                "id": "celinaSubir",
+                "title": "Lá em cima",
+                "text": "Eu não subo mais. Do meu quarto dá para ouvir alguém arrastando o baú."
+              }
+            ]
+          },
+          {
+            "name": "Reação",
+            "lines": [
+              {
+                "id": "celinaMexeu",
+                "title": "Mexeram no rádio",
+                "text": "Não adianta desligar. Ele volta quando a gente vira as costas."
+              }
+            ]
+          }
+        ],
+        "pose": "Em pé",
+        "speed": 1
+      }
+    },
+    "finishes": {
+      "A": {
+        "materials": {
+          "procedural: limewash": {
+            "color": [
+              0.62,
+              0.52,
+              0.42
+            ]
+          },
+          "procedural: wainscot_petrol": {
+            "color": [
+              0.17,
+              0.055,
+              0.04
+            ]
+          },
+          "procedural: sage": {
+            "color": [
+              0.3,
+              0.25,
+              0.16
+            ]
+          },
+          "procedural: paint_moss": {
+            "color": [
+              0.36,
+              0.17,
+              0.11
+            ]
+          },
+          "procedural: paint_ochre": {
+            "color": [
+              0.16,
+              0.22,
+              0.24
+            ]
+          }
+        },
+        "exterior": {
+          "wetness": 1.4
+        },
+        "lights": {
+          "A/light/sala-teto": {
+            "power": 0.0
+          },
+          "A/light/lavanderia": {
+            "power": 0.0
+          },
+          "A/light/nilo": {
+            "power": 0.0
+          },
+          "A/light/lia-teto": {
+            "power": 0.0
+          }
+        }
+      }
+    }
+  }
+}

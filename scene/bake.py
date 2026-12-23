@@ -1293,7 +1293,8 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
     meshes.extend(pickup)
     skipped.update(map(id, pickup))
     px, py, pz = primary
-    bodies.append((px+1.18, pz-5.575, 2.58, .94, 1, 0, py+.04, py+1.90))
+    x, z, half_x, half_z, bottom, top = case_pickup.BODY
+    bodies.append((px+x, pz+z, half_x, half_z, 1, 0, py+bottom, py+top))
     sounds.append(acoustics.body('metal'))
     for i, (group, door) in enumerate(zip(moving, plan.doors)):
         brass = layer_by_key['brass']

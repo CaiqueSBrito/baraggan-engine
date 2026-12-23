@@ -1,4 +1,5 @@
 #include "case_control.hpp"
+#include "blueprint.hpp"
 #include "case.hpp"
 #include "case_actions.hpp"
 #include "dialogue.hpp"
@@ -21,7 +22,7 @@ using nlohmann::json;
 
 constexpr const char* residents[]{"mara","daren","lia","nilo","parasite"};
 constexpr const char* outcomes[]{"open","success","partial","failure"};
-constexpr const char* sections[]{"residents","inventory","contract","evidence","player","dialogue"};
+constexpr const char* sections[]{"residents","inventory","contract","evidence","player","dialogue","doors","npcs"};
 constexpr const char* evidence[]{"denial","appetite","fever","television","party","clock","laundry","bed",
                                  "seal","trail","work","darenRecovered","body","meal"};
 constexpr Traveler walker{.25f,Exploration::standing,.5f,true};
@@ -76,7 +77,8 @@ json changes(const json& before, const json& after) {
             const auto key = pointer.substr(at,end-at);
             if (!key.empty() && std::ranges::all_of(key,[](char c) { return c >= '0' && c <= '9'; })) break;
             if (!path.empty()) path += '.';
-            path += key;
+            for (size_t i = 0; i < key.size(); ++i) // desfaz ~1 e ~0 do JSON Pointer
+                path += key[i] != '~' ? key[i] : key[++i] == '1' ? '/' : '~';
             at = end+1;
         }
         if (path != "clock" && path != "message") paths.insert(std::move(path));
@@ -103,7 +105,7 @@ bool CaseControl::command(const std::string& name, const json& args) {
             const auto section = args["section"].get<std::string>();
             if (std::ranges::find(sections,section) == std::end(sections)) {
                 fail("state","section","seção desconhecida: "+section,
-                     "Use residents, inventory, contract, evidence, player ou dialogue");
+                     "Use residents, inventory, contract, evidence, player, dialogue, doors ou npcs");
                 return true;
             }
             if (!full.contains(section)) {
@@ -130,6 +132,12 @@ json CaseControl::state() const {
     json s{{"clock",std::format("{:02}:{:02}",minutes/60,minutes%60)},{"message",game.feedback_}};
     s["player"] = {{"position",xyz(player.feet())},{"room",place(view.eye)},{"seated",game.inCab_},
         {"target",player.target >= 0 && player.target < room.doors ? json("door/"+std::to_string(player.target)) : json()}};
+    const auto* machine = player.blueprintMachine();
+    if (machine && player.trigger >= 0) s["player"]["target"] = machine->object(room.triggers[player.trigger].instance);
+    // Personagens criados no editor e controlados por blueprint.
+    if (machine) for (const auto& npc : machine->npcs())
+        s["npcs"][npc.id] = {{"position",xyz(npc.feet)},{"room",place(npc.feet+vec3(0,1,0))},{"walking",npc.walking},
+                             {"speech",npc.speechRemaining > 0.f && npc.speech ? json(*npc.speech) : json()}};
     s["doors"] = json::array();
     for (int i = 0; i < room.doors; ++i) {
         const auto& door = player.doors[i];
@@ -303,6 +311,10 @@ vec3 CaseControl::target(const std::string& id) const {
         const auto& body = player.body(door);
         return point(body.center,(body.bottom+body.top)*.5f);
     }
+    constexpr vec3 chest{0,1.1f,0};
+    if (const auto* machine = player.blueprintMachine())
+        for (const auto& npc : machine->npcs()) if (id == npc.id) return npc.feet+chest;
+    for (const auto& npc : room.npcs) if (id == npc.id) return npc.feet+chest;
     return locate(id);
 }
 
@@ -311,7 +323,7 @@ void CaseControl::look(const json& args) {
     try {
         at = args.at("at").is_string() ? target(args["at"]) : vector(args["at"]);
     } catch (const std::runtime_error& error) {
-        return fail("look","at",error.what(),"Use um morador, um vestígio, door/N, um objeto do editor ou X Y Z");
+        return fail("look","at",error.what(),"Use um morador, um vestígio, door/N, um personagem ou objeto do editor ou X Y Z");
     }
     vec3 delta = at-view.eye;
     if (norm2(delta) < 1e-6f) return fail("look","at","o ponto coincide com o olho","Escolha um ponto à frente");

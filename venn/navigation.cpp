@@ -185,10 +185,10 @@ bool Navigator::clear(vec3 a, vec3 b, const Traveler& traveler, bool stairs) con
     auto hits = [&](int i, const Body& box) {
         // Só o viajante que se comprime (climbs) usa a folga física sob as folhas.
         const float clearance = i < room->doors && traveler.doorClearance > 0 ? traveler.doorClearance : height;
-        if (box.top <= y0+.026f || box.bottom >= y1+clearance || !active(*room,i)) return false;
+        if (box.top <= y0+underfoot || box.bottom >= y1+clearance || !active(*room,i)) return false;
         const vec2 half = box.half+radius;
         if (!segmentBox({local(box,a),a.y},{local(box,b),b.y},
-                        {-half,box.bottom-clearance},{half,box.top-.026f})) return false;
+                        {-half,box.bottom-clearance},{half,box.top-underfoot})) return false;
         // Espelho final: o raio alcança sua borda antes do centro do pé.
         return !stairs || std::ranges::none_of(room->flights,[&](const auto& f) {
             if (box.top >= f.floor+3 || box.top < f.floor+2.55f ||

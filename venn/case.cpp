@@ -6,6 +6,7 @@
 #include "dialogue.hpp"
 #include "exploration.hpp"
 #include "incident.hpp"
+#include "navigation.hpp"
 #include "renderer.hpp"
 
 #include <SDL3/SDL_keyboard.h>
@@ -32,7 +33,6 @@ constexpr float reloadTime = 1.6f;
 constexpr float aimCone = .92f; // Cone de mira (~23°) para TV, amplificador e gravador.
 
 float lengthSquared(glm::vec3 v) { return glm::dot(v,v); }
-glm::vec2 xz(glm::vec3 v) { return {v.x,v.z}; }
 glm::vec3 normal(glm::vec3 v, glm::vec3 fallback = glm::vec3(0,0,1)) {
     const float squared = lengthSquared(v);
     return squared > 1e-8f ? v/std::sqrt(squared) : fallback;
@@ -99,8 +99,11 @@ Case::Case(const Room& room, const OccurrenceSpec& spec)
         }
         return index;
     };
-    frontDoor_ = nearestDoor({4.03f,1,-.73f});
-    backDoor_ = nearestDoor({3.65f,1,13.25f});
+    // Só a casa dos Venn tem quem receba à porta; nas outras ocorrências o acesso começa destrancado.
+    if (spec_.venn()) {
+        frontDoor_ = nearestDoor({4.03f,1,-.73f});
+        backDoor_ = nearestDoor({3.65f,1,13.25f});
+    }
     for (int i : {frontDoor_,backDoor_}) if (i >= 0) locked_[i] = 1;
     rebuild();
     devices_.reserve(5);
@@ -112,6 +115,7 @@ Case::Case(const Room& room, const OccurrenceSpec& spec)
 void Case::rebuild() {
     const auto& room = room_;
     weakBody_ = -1;
+    if (!spec_.venn()) return;
     float span = .6f;
     for (int i = room.radiogram()+1; i < int(room.bodies.size()); ++i) {
         const auto& b = room.bodies[i];
@@ -348,7 +352,8 @@ void Case::key(SDL_Scancode key) {
         return;
     case SDL_SCANCODE_F7:
         if (clinic_.atHome()) clinic_.returnProperty();
-        else if (clinic_.leaveProperty() && finished()) tutorial_.complete(Tutorial::Lesson::Departure);
+        else if (clinic_.leaveProperty(finished()) && finished()) tutorial_.complete(Tutorial::Lesson::Departure);
+        if (!clinic_.notice().empty()) feedbackHold_ = 0.f; // a resposta à tecla substitui a legenda na tela
         return;
     case SDL_SCANCODE_F5: request_ = Request::Save; return;
     case SDL_SCANCODE_F9: request_ = Request::Load; return;
@@ -756,8 +761,18 @@ int Case::shelteredResident() const {
 int Case::uncollectedTrace(const View& view) const {
     for (std::size_t i = 0; i < spec_.traces.size(); ++i) {
         const auto& trace = spec_.traces[i];
-        if (!traceCollected_[i] && aiming(view,trace.position,trace.reach,.82f) &&
-            at(view,trace.position,trace.reach)) return int(i);
+        if (traceCollected_[i] || !aiming(view,trace.position,trace.reach,.82f)) continue;
+        // A caixa de colisão cobre reentrâncias do móvel (tampo sob a tampa
+        // aberta, prateleira): um vestígio pousado ali é visto por cima dela.
+        auto seen = trace.position;
+        for (int b = room_.doors; b < int(room_.bodies.size()); ++b) {
+            if (!active(room_,b)) continue;
+            const auto body = posed(room_,view,b);
+            const auto offset = glm::abs(local(body,seen));
+            if (offset.x <= body.half.x && offset.y <= body.half.y && body.bottom <= seen.y &&
+                body.top > seen.y && body.top < trace.position.y+.6f) seen.y = body.top+.01f;
+        }
+        if (lineOfSight(room_,view,view.eye,seen)) return int(i);
     }
     return -1;
 }

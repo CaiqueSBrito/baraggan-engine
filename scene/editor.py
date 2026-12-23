@@ -158,10 +158,12 @@ class Session:
         plan = construction.plan(doc, root, hits)
         if items is None:
             items = studio.entities(doc, d)
+        self.prepare(plan, d)
+        # Sem geometria a refazer, a resposta já sai completa.
+        render = render or self.pending is None
         if render:
             index, path, key = self.package_for(plan, d)
         else:
-            self.prepare(plan, d)
             index, path, key = self.index, None, self.current
         data, payload, model_key = stage.prepare(doc, d, root, items, index, None if path else self.models, ready=render)
         if self.catalog != d['imports']:
@@ -277,7 +279,7 @@ class Session:
                 if action['op'] == 'reimport':
                     return self.reimport(draft, d, root, action)
                 created = studio.arrange(draft, d, root, action)
-                return self.resources(draft, d, created, playable=False)
+                return self.resources(draft, d, created, render=False, playable=False)
             if command in ('restore', 'show'):
                 return self.resources(draft, d, playable=False, hits=[] if command == 'restore' else self.hits,
                                       render=not body.get('defer', False))

@@ -77,7 +77,7 @@ float hudCaption(ImDrawList& list, float center, float bottom, float width, cons
 
 } // namespace
 
-void Case::draw(glm::vec2 reticle) {
+float Case::draw(glm::vec2 reticle) {
     electronics_.draw();
     settleRecorder(); // o painel do gravador apoia e recolhe
     cameras_.draw();
@@ -172,7 +172,7 @@ void Case::draw(glm::vec2 reticle) {
         ImGui::PopStyleVar();
         ImGui::PopStyleColor(7);
         if (closeRequested) closeInterview();
-        return;
+        return viewport->WorkPos.y + viewport->WorkSize.y;
     }
     const auto time = clockAt(startSeconds + double(state.elapsed) * clockScale);
     const auto until = clockAt(watchTarget_);
@@ -184,7 +184,8 @@ void Case::draw(glm::vec2 reticle) {
     if (reportOpen_) drawReport();
     if (guideOpen_) drawGuide();
     tutorial_.draw(*ImGui::GetForegroundDrawList(), viewport->Pos, viewport->Size);
-    if (inventoryOpen_ || notebook_.visible() || clinicOpen_ || reportOpen_ || guideOpen_) return;
+    if (inventoryOpen_ || notebook_.visible() || clinicOpen_ || reportOpen_ || guideOpen_)
+        return viewport->WorkPos.y + viewport->WorkSize.y;
 
     auto& list = *ImGui::GetForegroundDrawList();
     const ImVec2 top = viewport->Pos;
@@ -231,20 +232,21 @@ void Case::draw(glm::vec2 reticle) {
     } else if (clinic_.stamina() < .25f) {
         hudText(list, {top.x + gutter, top.y + size.y - line * 2.f}, "Fôlego curto.", hudAmber, textWidth);
     }
-    const float captionWidth = std::min(560.f, textWidth);
+    const float captionWidth = std::min(560.f, textWidth), middle = top.x + size.x * .5f;
     float bottom = top.y + size.y - line;
     if (!subtitle_.empty() && state.speaking >= 0 && state.speaking < Parasite) {
         char lineText[1152];
         std::snprintf(lineText, sizeof lineText, "%s: %s", speakers[state.speaking], subtitle_.c_str());
-        bottom = hudCaption(list, center.x, bottom, captionWidth, lineText, hudInk);
+        bottom = hudCaption(list, middle, bottom, captionWidth, lineText, hudInk);
     }
     const char* action = prompt_.c_str();
     if (finished() && collapseGrace_ <= 0.f && (inCab_ || prompt_.empty()))
         action = inCab_ ? "E Desembarcar · F6 Relatório" : "Ocorrência encerrada · F6 para consultar o relatório";
     else if (prompt_.empty() && inCab_) action = "E Desembarcar · X Vigiar";
-    if (action && *action) bottom = hudCaption(list, center.x, bottom, captionWidth, action, hudInk);
+    if (action && *action) bottom = hudCaption(list, middle, bottom, captionWidth, action, hudInk);
     if (feedbackHold_ > 0.f && !feedback_.empty())
-        hudCaption(list, center.x, bottom, captionWidth, feedback_.c_str(), hudAmber);
+        bottom = hudCaption(list, middle, bottom, captionWidth, feedback_.c_str(), hudAmber);
+    return bottom;
 }
 
 void Case::drawInventory() {

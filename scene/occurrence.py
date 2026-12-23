@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
 
+import case_pickup
 import construction
 import editing
 import house
@@ -30,6 +31,7 @@ LIBRARY = BUILD_DIR / 'libdaylight.so'
 ID_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,31}$')
 TRACE_RE = re.compile(r'^[a-z0-9-]{1,32}$')
 CLOCK_RE = re.compile(r'^(\d{2}):(\d{2})$')
+PLAYER_RADIUS = .25
 
 TOP_KEYS = (
     'formato', 'id', 'rotulo', 'titulo', 'contrato', 'relogio', 'residencia',
@@ -243,6 +245,15 @@ def _require_inside(limits, point, owner, field):
             f'Z [{limits[2][0]:.2f}, {limits[2][1]:.2f}])',
             'Escolha coordenadas dentro dos limites do prédio desta ocorrência.',
         )
+
+
+def _require_free_start(eye, offset, owner):
+    """Quem começa a pé não pode nascer dentro da picape, que fica estacionada diante da casa."""
+    x, z, half_x, half_z, *_ = case_pickup.BODY
+    if abs(eye[0]-offset[0]-x) < half_x+PLAYER_RADIUS and abs(eye[2]-offset[2]-z) < half_z+PLAYER_RADIUS:
+        raise Invalid(owner, 'abertura.olho', 'o jogador começaria preso dentro da picape',
+                      f'Afaste o ponto inicial: a picape ocupa X [{x-half_x:.2f}, {x+half_x:.2f}] e '
+                      f'Z [{z-half_z:.2f}, {z+half_z:.2f}] em relação à casa.')
 
 
 def _check_relative_path(value, owner, field):
@@ -596,6 +607,7 @@ def create(
     else:
         raise Invalid(owner, 'abertura.olho', '--olho obrigatório para planta diferente da VIG-001',
                       'Informe --olho x,y,z.')
+    _require_free_start(eye, offset, owner)
 
     if frente is not None:
         forward = _require_vec3(frente, owner, 'abertura.frente', normalize=True)

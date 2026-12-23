@@ -25,6 +25,8 @@ struct Body {
     float bottom, top;
 };
 static_assert(sizeof(Body) == 32);
+// Tapetes e outros objetos até esta altura do piso não seguram pessoas nem portas.
+constexpr float underfoot = .04f;
 struct Zone {
     glm::vec2 low, high;
     float floor;

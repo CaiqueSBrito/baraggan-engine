@@ -222,8 +222,10 @@ bool Exploration::clear(int index, const Body& candidate, vec2 player) const {
     vec2 d = separation(candidate,player);
     if (candidate.top > floor && candidate.bottom < floor + standing + .12f &&
         dot(d,d) < radius*radius - 1e-6f) return false;
+    auto raised = candidate;
+    raised.bottom += underfoot;
     for (int i = 0; i < int(room.bodies.size()); ++i)
-        if (i != index && room.collides(i) && overlap(candidate,body(i))) return false;
+        if (i != index && room.collides(i) && overlap(raised,body(i))) return false;
     return true;
 }
 
@@ -315,7 +317,7 @@ void Exploration::walk(View& view, vec2 delta) {
             for (int i = 0; i < int(room.bodies.size()); ++i) {
                 if (i == held || !room.collides(i)) continue;
                 const auto& obstacle = body(i);
-                if (obstacle.top <= floor + .025f || obstacle.bottom >= floor + height) continue;
+                if (obstacle.top <= floor + underfoot || obstacle.bottom >= floor + height) continue;
                 vec2 d = separation(obstacle,next);
                 float d2 = dot(d,d);
                 if (d2 >= radius*radius - 1e-6f) continue;

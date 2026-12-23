@@ -397,7 +397,9 @@ bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Moni
     ImGui::NewFrame();
     if (editor) editor->draw(camera.view);
     else if (show) panel(renderer,limit,camera,stats);
-    if (game) game->draw(reticle);
+    // As janelas de ação e de fala empilham sobre as legendas do caso.
+    float bottom = ImGui::GetIO().DisplaySize.y*.92f;
+    if (game) bottom = std::min(bottom,game->draw(reticle)-4.f);
     if (failed) {
         const auto size = ImGui::GetIO().DisplaySize;
         ImGui::SetNextWindowPos({16.f,size.y-16.f},ImGuiCond_Always,{0.f,1.f});
@@ -417,7 +419,7 @@ bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Moni
             draw->AddCircleFilled(center,3.5f,IM_COL32(8,16,23,200));
             draw->AddCircleFilled(center,2.f,IM_COL32(243,189,121,255));
         }
-        ImGui::SetNextWindowPos({size.x*.5f,size.y*.92f}, ImGuiCond_Always, {.5f,1.f});
+        ImGui::SetNextWindowPos({size.x*.5f,bottom}, ImGuiCond_Always, {.5f,1.f});
         ImGui::SetNextWindowBgAlpha(.93f);
         ImGui::Begin("##ação",nullptr,ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                      ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoFocusOnAppearing);
@@ -427,11 +429,12 @@ bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Moni
             ImGui::PopTextWrapPos();
         }
         ImGui::TextColored({.95f,.74f,.47f,1},"%s",action);
+        bottom = ImGui::GetWindowPos().y-8.f;
         ImGui::End();
     }
     if (speaking && (!game || !game->paused())) {
         const auto size = ImGui::GetIO().DisplaySize;
-        ImGui::SetNextWindowPos({size.x*.5f,size.y*.82f}, ImGuiCond_Always, {.5f,1.f});
+        ImGui::SetNextWindowPos({size.x*.5f,std::min(bottom,size.y*.82f)}, ImGuiCond_Always, {.5f,1.f});
         ImGui::SetNextWindowBgAlpha(.93f);
         ImGui::Begin("##fala",nullptr,ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                      ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoFocusOnAppearing);

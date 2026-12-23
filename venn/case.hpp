@@ -48,7 +48,8 @@ public:
     void release(SDL_Scancode scancode);
     bool escape();
     void advance(Exploration&, View&, Audio&, Incident&, float dt);
-    void draw(glm::vec2 reticle = glm::vec2(.5f)); // posição da mira na tela, de 0 a 1
+    // `reticle`: posição da mira na tela, de 0 a 1. Devolve o topo das legendas, em pixels.
+    float draw(glm::vec2 reticle = glm::vec2(.5f));
     // O que o corpo do jogador e a câmera precisam saber do caso neste quadro.
     Stance stance(const View&) const;
     bool paused() const { return inventoryOpen_; }

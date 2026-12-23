@@ -186,6 +186,8 @@ class Desk:
             occurrence._require_inside(limits, manifest['disjuntor'], owner, 'disjuntor')
         for i, trace in enumerate(manifest['vestigios']):
             occurrence._require_inside(limits, trace['posicao'], owner, f'vestigios[{i}].posicao')
+        if not manifest['abertura']['cabine']:
+            occurrence._require_free_start(manifest['abertura']['olho'], (0, 0, 0), owner)
         manifest = globalize(manifest, self._offset(doc, neighborhood, casa), previous)
         occurrence._save_manifest(path, _ordered(manifest, occurrence.validate(manifest, expected_id=identifier)))
         return identifier

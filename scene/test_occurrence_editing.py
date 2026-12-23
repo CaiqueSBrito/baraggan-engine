@@ -81,6 +81,9 @@ class DeskTests(unittest.TestCase):
         self.refuse('disjuntor', manifest=self.draft(disjuntor=[0, 30, 0]), token=None)
         self.refuse('vestigios', manifest=self.draft(vestigios=[]), token=None)
         self.refuse('id', manifest=self.draft('../fora'), token=None)
+        stuck = self.draft()
+        stuck['abertura']['olho'] = [3.4, 1.48, -5.2]
+        self.refuse('abertura.olho', manifest=stuck, token=None)
         self.assertEqual(list(self.cases.iterdir()), [])
 
     def test_refuses_to_overwrite_other_work(self):

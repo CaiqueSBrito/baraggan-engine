@@ -592,11 +592,11 @@ void Clinic::goHome()
     atHome_ = true;
 }
 
-bool Clinic::leaveProperty()
+bool Clinic::leaveProperty(bool resolved)
 {
     if (atHome_ || busy() || externalBusy_) return false;
     goHome();
-    notice_ = "Saí da propriedade. O caso continua em andamento.";
+    notice_ = resolved ? "Saí da propriedade." : "Saí da propriedade. O caso continua em andamento.";
     return true;
 }
 

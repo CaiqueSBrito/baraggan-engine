@@ -78,7 +78,7 @@ public:
                  bool moving = false, bool usingArms = false);
     void defeat();
     void goHome();
-    bool leaveProperty();
+    bool leaveProperty(bool resolved);
     bool returnProperty();
     void interrupt();
     void restoreBane();

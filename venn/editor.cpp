@@ -520,7 +520,7 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
         return true;
     }
     error = false;
-    if (action == "construct") {
+    if (action == "construct" || (action == "arrange" && pending)) {
         message = pending ? "" : "Cena 3D atualizada.";
         return true;
     }

@@ -1,0 +1,103 @@
+{
+  "formato": 1,
+  "id": "vig-003",
+  "rotulo": "OCORRÊNCIA VIG-003",
+  "titulo": "O rádio da Vila Alta",
+  "contrato": {
+    "contratante": "Imobiliária Vila Alta",
+    "cliente": "Espólio de Anselmo Prado",
+    "endereco": "Ladeira do Mirante, 41 · Vila Alta",
+    "pedido": "A casa está fechada há três semanas e o rádio toca toda madrugada. Descubra quem ainda está usando a casa.",
+    "valor": 750,
+    "desconto_dano": 15
+  },
+  "relogio": 10200,
+  "residencia": {
+    "bairro": "vila-alta.json",
+    "casa": "A",
+    "revisao": "915a2b9c2d9abae48e570dd365c7af52b1f5ded55f6bc76b51aa18924fab6d7a"
+  },
+  "elenco": "",
+  "abertura": {
+    "olho": [
+      3.2,
+      1.48,
+      -4.2
+    ],
+    "frente": [
+      0.180424496939163,
+      -0.05011791581643417,
+      0.9823111500021096
+    ],
+    "cabine": false,
+    "degrau": null,
+    "aviso": "Contrato ativo: a vizinha espera na entrada com a chave. Registre os vestígios da casa."
+  },
+  "kit": {
+    "socorro": 1
+  },
+  "deposito": null,
+  "disjuntor": [
+    6.1,
+    1.48,
+    8.89
+  ],
+  "vigilia": [
+    [
+      0.65,
+      1.1,
+      0.89
+    ],
+    [
+      4.0,
+      1.1,
+      1.2
+    ]
+  ],
+  "vestigios": [
+    {
+      "id": "radio-quente",
+      "titulo": "Rádio quente",
+      "nota": "As válvulas estão quentes e o fio da tomada está enrolado em cima do móvel.",
+      "posicao": [
+        0.32,
+        0.95,
+        5.45
+      ],
+      "alcance": 1.7
+    },
+    {
+      "id": "mesa-para-dois",
+      "titulo": "Mesa para dois",
+      "nota": "Dois pratos usados. O pão de um deles ainda está mole.",
+      "posicao": [
+        4.65,
+        0.8,
+        4.76
+      ],
+      "alcance": 1.9
+    },
+    {
+      "id": "chaleira-morna",
+      "titulo": "Chaleira morna",
+      "nota": "Água morna no fogão de uma casa sem gás há vinte dias.",
+      "posicao": [
+        -2.05,
+        1.2,
+        10.0
+      ],
+      "alcance": 1.7
+    },
+    {
+      "id": "bau-arrastado",
+      "titulo": "Baú arrastado",
+      "nota": "Riscos novos no assoalho, da parede até a porta. O baú foi puxado por dentro.",
+      "posicao": [
+        -1.6,
+        3.45,
+        0.2
+      ],
+      "alcance": 2.2
+    }
+  ]
+}
