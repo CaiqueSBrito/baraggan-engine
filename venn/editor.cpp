@@ -1,6 +1,7 @@
 #include "editor.hpp"
 #include "actors.hpp"
 #include "blueprint.hpp"
+#include "overlay.hpp"
 #include "renderer.hpp"
 #include <imgui.h>
 #include <algorithm>
@@ -21,6 +22,8 @@ constexpr ImVec4 amber{.95f,.74f,.47f,1};
 constexpr ImVec4 warning{1,.59f,.46f,1};
 constexpr ImGuiWindowFlags fixed = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing;
+
+constexpr float standingEye = 1.48f;
 
 // Mesma convenção de studio.py: graus em torno de Y.
 vec3 turn(vec3 v, float degrees) {
@@ -176,6 +179,7 @@ void Editor::snapshot() {
     if (house >= houses.size()) throw std::runtime_error("Casa inválida");
     edits.clear();
     cursor = 0;
+    occurrences.expire();
     // resources recupera a seleção por ID antes de substituir as instâncias.
     for (auto& o : std::span(objects).first(bakedCount)) {
         o.id = houses[house]+"/"+o.path;
@@ -425,6 +429,12 @@ bool Editor::dirty() const {
                                              [](const Object& o) { return o.pose != o.saved; });
 }
 
+bool Editor::save() {
+    // A cena primeiro: uma ocorrência nova guarda a revisão dela.
+    return (!dirty() || request("apply",house)) &&
+           (!occurrences.dirty() || request("occurrence",house,occurrences.save()));
+}
+
 bool Editor::request(const char* command, uint32_t active, const Json& operation) {
     std::string_view action(command);
     auto out = output.get();
@@ -433,7 +443,7 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
                 action == "construct" || action == "show";
     if (send) count = 1+std::ranges::count_if(std::span(objects).first(bakedCount),
         [&](const Object& o) { return o.pose != o.saved && !mesh.batches[o.range.batch].removed(); });
-    else if (action == "district") count = 1;
+    else if (action == "district" || action == "occurrence") count = 1;
     std::fprintf(out,"%s %u %td\n",command,active,count);
     if (send) for (size_t i = 0; i < bakedCount; ++i) {
         const auto& o = objects[i];
@@ -459,7 +469,7 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
             std::fputs(operation.dump().c_str(),out);
         }
         std::fputs("}\n",out);
-    } else if (action == "district") {
+    } else if (count) {
         std::fputs(operation.dump().c_str(),out);
         std::fputc('\n',out);
     }
@@ -467,7 +477,7 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
     if (auto status = text(); !status.empty()) {
         error = true;
         message = std::move(status);
-        if (action != "shaders" && action != "ready" && action != "show" &&
+        if (action != "shaders" && action != "ready" && action != "show" && action != "occurrence" &&
             !(action == "arrange" && operation.at("op") == "reimport")) {
             for (size_t i = 0; i < objects.size(); ++i)
                 if (entities.contains(objects[i].id) && message.find(objects[i].path) != std::string::npos) {
@@ -478,6 +488,15 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
         return false;
     }
     if (action == "ready") return integer() != 0;
+    if (action == "occurrence") {
+        occurrences.receive(Json::parse(text()));
+        // As consultas automáticas não apagam o diagnóstico do autor.
+        if (const auto& op = operation.at("op"); op != "list" && op != "status") {
+            error = false;
+            message = op == "save" ? "Ocorrência salva." : "";
+        }
+        return true;
+    }
 #ifdef VIGILIA_DEVELOPMENT
     if (action == "shaders") {
         try {
@@ -805,17 +824,20 @@ bool Editor::spawnPoint(const View& view, vec3& out) const {
 
 void Editor::viewport(View& view) {
     auto& io = ImGui::GetIO();
-    vec3 right = normalize(cross(view.forward,vec3(0,1,0))), up = cross(right,view.forward);
-    if (!io.WantCaptureKeyboard && !io.KeyCtrl && !dragging) {
+    if (!io.WantCaptureKeyboard && !io.KeyCtrl && !dragging && !occurrences.interacting()) {
         auto axis = [](ImGuiKey a, ImGuiKey b) { return float(ImGui::IsKeyDown(a)-ImGui::IsKeyDown(b)); };
+        const vec3 right = normalize(cross(view.forward,vec3(0,1,0)));
         auto delta = right*axis(ImGuiKey_D,ImGuiKey_A) + view.forward*axis(ImGuiKey_W,ImGuiKey_S);
         delta.y += axis(ImGuiKey_E,ImGuiKey_Q);
         view.eye += delta*((io.KeyShift ? 6.f : 2.f)*std::min(io.DeltaTime,.1f)/std::max(1.f,length(delta)));
-        if (selected >= 0 && ImGui::IsKeyPressed(ImGuiKey_F,false)) focus(view);
+        if (panel != Occurrences && selected >= 0 && ImGui::IsKeyPressed(ImGuiKey_F,false)) focus(view);
     }
-    ImVec2 center(io.DisplaySize.x*.5f,io.DisplaySize.y*.5f);
-    float focal = center.y/std::tan(glm::radians(mesh.fov)*.5f);
-    vec3 ray = view.forward + (right*(io.MousePos.x-center.x)-up*(io.MousePos.y-center.y))/focal;
+    const Overlay overlay(view.eye,view.forward,mesh.fov);
+    if (panel == Occurrences) {
+        occurrences.viewport(overlay,view.eye);
+        return;
+    }
+    const vec3 ray = overlay.ray(io.MousePos);
     if (const auto* drop = ImGui::GetDragDropPayload(); drop && ImGui::IsMouseReleased(0) &&
         !ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow) &&
         (drop->IsDataType("VENN_MODEL") || drop->IsDataType("VENN_PREFAB"))) {
@@ -841,39 +863,7 @@ void Editor::viewport(View& view) {
             start = objects[selected].pose;
         }
     }
-    auto* draw = ImGui::GetBackgroundDrawList();
-    auto project = [&](vec3 world, ImVec2& out) {
-        vec3 p = world-view.eye;
-        float z = dot(p,view.forward);
-        if (z <= .025f) return false;
-        out = {center.x+dot(p,right)*focal/z,center.y-dot(p,up)*focal/z};
-        return true;
-    };
-    auto drawWireBox = [&](const Bounds& box, ImU32 color, float thickness) {
-        ImVec2 corners[8];
-        for (int k = 0; k < 8; ++k) {
-            vec3 corner = box.center+box.half*vec3(k&1 ? 1:-1,k&2 ? 1:-1,k&4 ? 1:-1);
-            if (!project(corner,corners[k])) return;
-        }
-        for (int k = 0; k < 8; ++k) for (int bit : {1,2,4}) if (!(k&bit)) {
-            draw->AddLine(corners[k],corners[k|bit],IM_COL32(8,16,23,145),thickness+1.6f);
-            draw->AddLine(corners[k],corners[k|bit],color,thickness);
-        }
-    };
-    auto stroke = [&](vec3 from, vec3 to, ImU32 color) {
-        ImVec2 a,b;
-        if (!project(from,a) || !project(to,b)) return;
-        draw->AddLine(a,b,IM_COL32(8,16,23,150),3.f);
-        draw->AddLine(a,b,color,1.6f);
-    };
-    auto ring = [&](vec3 middle, vec3 u, vec3 v, ImU32 color) {
-        constexpr int segments = 40;
-        auto rim = [&](int k) {
-            const float a = 6.2831853f*float(k)/float(segments);
-            return middle+std::cos(a)*u+std::sin(a)*v;
-        };
-        for (int k = 0; k < segments; ++k) stroke(rim(k),rim(k+1),color);
-    };
+    auto* draw = &overlay.list;
     for (size_t i = bakedCount; i < objects.size(); ++i) {
         const auto& obj = objects[i];
         const bool isSelected = int(i) == selected;
@@ -881,7 +871,7 @@ void Editor::viewport(View& view) {
             const vec3 p(obj.pose[0],obj.pose[1],obj.pose[2]);
             const ImU32 line = isSelected ? ImGui::GetColorU32(error ? warning : amber) : IM_COL32(150,200,240,220);
             ImVec2 at;
-            if (project(p,at)) {
+            if (overlay.project(p,at)) {
                 draw->AddCircleFilled(at,isSelected ? 11.f : 9.f,IM_COL32(8,16,23,190));
                 draw->AddCircle(at,isSelected ? 11.f : 9.f,line,0,isSelected ? 2.f : 1.2f);
                 // Alto-falante com uma onda.
@@ -891,7 +881,7 @@ void Editor::viewport(View& view) {
                 draw->PathStroke(line,0,1.4f);
             }
             const float range = mesh.room->sounds[obj.sound].range;
-            if (isSelected) ring(p,vec3(range,0,0),vec3(0,0,range),line);
+            if (isSelected) overlay.ring(p,vec3(range,0,0),vec3(0,0,range),line);
             continue;
         }
         if (obj.isLight) {
@@ -901,7 +891,7 @@ void Editor::viewport(View& view) {
             const auto cone = room.lightCones[obj.light];
             const ImU32 line = isSelected ? ImGui::GetColorU32(error ? warning : amber) : IM_COL32(235,225,200,200);
             ImVec2 at;
-            if (project(p,at)) {
+            if (overlay.project(p,at)) {
                 const auto shine = glm::pow(vec3(tone),vec3(1.f/2.2f));
                 draw->AddCircleFilled(at,isSelected ? 8.f : 6.f,IM_COL32(8,16,23,190));
                 draw->AddCircleFilled(at,isSelected ? 5.f : 3.5f,ImGui::GetColorU32({shine.r,shine.g,shine.b,
@@ -915,68 +905,35 @@ void Editor::viewport(View& view) {
             const vec3 u = normalize(cross(axis,std::abs(axis.y) > .9f ? vec3(1,0,0) : vec3(0,1,0))), v = cross(axis,u);
             const vec3 middle = spot ? p+axis*tone.w*cone.w : p;
             const float radius = spot ? tone.w*std::sqrt(std::max(0.f,1.f-cone.w*cone.w)) : tone.w;
-            ring(middle,radius*u,radius*v,line);
-            if (spot) for (vec3 side : {u,v,-u,-v}) stroke(p,middle+radius*side,line);
+            overlay.ring(middle,radius*u,radius*v,line);
+            if (spot) for (vec3 side : {u,v,-u,-v}) overlay.stroke(p,middle+radius*side,line);
             continue;
         }
         if (!obj.isNpc && !obj.isEmpty) continue;
         const float angle = glm::radians(obj.pose[3]);
         const vec3 facing(std::sin(angle),0.f,std::cos(angle));
-        const vec3 side(std::cos(angle),0.f,-std::sin(angle));
-        auto drawArrow = [&](vec3 origin, float length, ImU32 color) {
-            const vec3 tip = origin+facing*length;
-            const vec3 leftWing = tip-facing*.16f+side*.1f;
-            const vec3 rightWing = tip-facing*.16f-side*.1f;
-            ImVec2 a,b,c,d;
-            if (project(origin,a) && project(tip,b)) {
-                draw->AddLine(a,b,IM_COL32(8,16,23,155),3.2f);
-                draw->AddLine(a,b,color,1.8f);
-                if (project(leftWing,c)) draw->AddLine(b,c,color,1.6f);
-                if (project(rightWing,d)) draw->AddLine(b,d,color,1.6f);
-            }
-        };
         if (obj.isEmpty) {
             const ImU32 color = isSelected ? ImGui::GetColorU32(error ? warning : amber) : IM_COL32(150,210,165,220);
             const vec3 p(obj.pose[0],obj.pose[1],obj.pose[2]);
             const vec3 center(p.x,p.y+.35f,p.z);
             const vec3 axes[3] = {{.22f,0,0},{0,.22f,0},{0,0,.22f}};
-            for (const auto& ax : axes) {
-                ImVec2 a,b;
-                if (project(center-ax,a) && project(center+ax,b)) {
-                    draw->AddLine(a,b,IM_COL32(8,16,23,150),3.2f);
-                    draw->AddLine(a,b,color,isSelected ? 2.0f : 1.5f);
-                }
-            }
+            for (const auto& ax : axes) overlay.stroke(center-ax,center+ax,color,isSelected ? 2.f : 1.5f);
             const vec3 base[4] = {p+vec3(-.22f,.02f,-.22f),p+vec3(.22f,.02f,-.22f),
                                   p+vec3(.22f,.02f,.22f),p+vec3(-.22f,.02f,.22f)};
-            for (int k = 0; k < 4; ++k) {
-                ImVec2 a,b;
-                if (project(base[k],a) && project(base[(k+1)%4],b))
-                    draw->AddLine(a,b,color,isSelected ? 1.8f : 1.2f);
-            }
-            drawArrow(p+vec3(0,.02f,0),.55f,color);
+            for (int k = 0; k < 4; ++k) overlay.stroke(base[k],base[(k+1)%4],color,isSelected ? 1.8f : 1.2f);
+            overlay.arrow(p+vec3(0,.02f,0),facing,.55f,color);
             continue;
         }
         const bool hasModel = actors && !obj.npcModel.empty() && actors->findCharacter(obj.npcModel) != nullptr;
         const ImU32 color = isSelected ? ImGui::GetColorU32(error ? warning : amber) : IM_COL32(115,212,218,220);
         if (!hasModel) {
-            drawWireBox(extent(obj),color,isSelected ? 1.8f : 1.2f);
-            drawArrow({obj.pose[0],obj.pose[1]+obj.npcHeight*.65f,obj.pose[2]},obj.npcRadius+.45f,color);
+            overlay.box(extent(obj),color,isSelected ? 1.8f : 1.2f);
+            overlay.arrow({obj.pose[0],obj.pose[1]+obj.npcHeight*.65f,obj.pose[2]},facing,obj.npcRadius+.45f,color);
         } else if (isSelected) {
-            constexpr int segments = 20;
             const vec3 base(obj.pose[0],obj.pose[1]+.02f,obj.pose[2]);
             const float r = obj.npcRadius+.08f;
-            for (int k = 0; k < segments; ++k) {
-                const float a0 = 6.2831853f*float(k)/float(segments);
-                const float a1 = 6.2831853f*float(k+1)/float(segments);
-                ImVec2 p0,p1;
-                if (project(base+vec3(std::cos(a0)*r,0.f,std::sin(a0)*r),p0) &&
-                    project(base+vec3(std::cos(a1)*r,0.f,std::sin(a1)*r),p1)) {
-                    draw->AddLine(p0,p1,IM_COL32(8,16,23,150),3.f);
-                    draw->AddLine(p0,p1,color,1.8f);
-                }
-            }
-            drawArrow(base,r+.40f,color);
+            overlay.ring(base,vec3(r,0,0),vec3(0,0,r),color);
+            overlay.arrow(base,facing,r+.40f,color);
         }
     }
     if (selected < 0) return;
@@ -1001,7 +958,7 @@ void Editor::viewport(View& view) {
             }
         }
     }
-    if (!o.loose()) drawWireBox(extent(o),ImGui::GetColorU32(error ? warning : amber),1.4f);
+    if (!o.loose()) overlay.box(extent(o),ImGui::GetColorU32(error ? warning : amber),1.4f);
 }
 
 void Editor::inspector(View& view) {
@@ -1396,7 +1353,7 @@ void Editor::draw(View& view) {
 #else
     constexpr auto shaderHint = "";
 #endif
-    const bool modified = dirty();
+    const bool modified = dirty(), unsaved = modified || occurrences.dirty();
     bool reload = false;
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{9,6});
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{14,12});
@@ -1412,20 +1369,22 @@ void Editor::draw(View& view) {
     ImGui::Begin("##toolbar",nullptr,fixed);
     ImGui::AlignTextToFramePadding();
     // O título cede lugar aos botões quando a janela é estreita.
-    const float titled = district.empty() ? 1130.f : 1210.f;
+    const float titled = district.empty() ? 1235.f : 1315.f;
     if (size.x >= titled || mode != Editing)
         ImGui::TextColored(amber,"UmbraCore  /  %s",mode == Editing ? "EDITOR 3D" : mode == Paused ? "PAUSA" : "EM JOGO");
     if (mode == Editing) {
         if (size.x >= titled) ImGui::SameLine(232);
-        ImGui::BeginDisabled(dragging);
-        bool undo = cursor || (!modified && undos);
-        bool redo = cursor < edits.size() || (!modified && redos);
+        ImGui::BeginDisabled(dragging || occurrences.interacting());
+        const bool own = panel == Occurrences; // O rascunho da ocorrência tem histórico próprio.
+        const bool undo = own ? occurrences.canUndo() : cursor || (!modified && undos);
+        const bool redo = own ? occurrences.canRedo() : cursor < edits.size() || (!modified && redos);
+        auto step = [&](bool forward) { own ? occurrences.history(forward) : history(forward); };
         ImGui::BeginDisabled(!undo);
-        if (ImGui::Button("Desfazer") || (undo && io.KeyCtrl && pressed(ImGuiKey_Z))) history(false);
+        if (ImGui::Button("Desfazer") || (undo && io.KeyCtrl && pressed(ImGuiKey_Z))) step(false);
         ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::BeginDisabled(!redo);
-        if (ImGui::Button("Refazer") || (redo && io.KeyCtrl && pressed(ImGuiKey_Y))) history(true);
+        if (ImGui::Button("Refazer") || (redo && io.KeyCtrl && pressed(ImGuiKey_Y))) step(true);
         ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button("Reabrir")) reload = true;
@@ -1441,6 +1400,8 @@ void Editor::draw(View& view) {
             if (ImGui::Button(panel == Lots ? "Cena 3D" : "Bairro")) panel = panel == Lots ? SceneList : Lots;
         }
         ImGui::SameLine();
+        if (ImGui::Button(own ? "Cena 3D" : "Ocorrência")) panel = own ? SceneList : Occurrences;
+        ImGui::SameLine();
         if (ImGui::Button("Criar objeto")) {
             vec3 p;
             if (spawnPoint(view,p)) {
@@ -1455,8 +1416,10 @@ void Editor::draw(View& view) {
         ImGui::SameLine(size.x-345);
         ImGui::BeginDisabled(!modified);
         if (ImGui::Button("Validar")) request("preview",house);
+        ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::Button("Salvar  Ctrl+S") || (modified && io.KeyCtrl && pressed(ImGuiKey_S))) request("apply",house);
+        ImGui::BeginDisabled(!unsaved);
+        if (ImGui::Button("Salvar  Ctrl+S") || (unsaved && io.KeyCtrl && pressed(ImGuiKey_S))) save();
         ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::PushStyleColor(ImGuiCol_Button,amber);
@@ -1467,7 +1430,8 @@ void Editor::draw(View& view) {
         ImGui::PopStyleColor(3);
         ImGui::EndDisabled();
         if (escape && !(panel == Blueprints && graph.cancelConnection()) &&
-            !(panel == Plan && plan.cancelInteraction()) && !(panel == Lots && lots.cancelInteraction())) {
+            !(panel == Plan && plan.cancelInteraction()) && !(panel == Lots && lots.cancelInteraction()) &&
+            !occurrences.cancelInteraction()) {
             if (panel != SceneList) panel = SceneList;
             else closing = true;
         }
@@ -1488,7 +1452,8 @@ void Editor::draw(View& view) {
 
     if (mode == Editing) {
         ImGui::SetNextWindowPos({12,64});
-        float width = panel == SceneList ? 248.f : panel == Library ? 360.f : panel == Surface ? 400.f : size.x-24;
+        float width = panel == SceneList ? 248.f : panel == Library || panel == Occurrences ? 360.f :
+                      panel == Surface ? 400.f : size.x-24;
         ImGui::SetNextWindowSize({width,size.y-142});
         ImGui::Begin("##hierarchy",nullptr,fixed);
         if (panel == Plan) {
@@ -1497,13 +1462,28 @@ void Editor::draw(View& view) {
         } else if (panel == Surface) {
             if (Finishes::draw(draft,layers,houses[house])) request("show",house);
         } else if (panel == Lots) {
-            const auto action = lots.draw(district,!modified);
+            const auto action = lots.draw(district,!unsaved);
             if (!action.is_null()) {
                 if (action.at("op") == "open") {
                     const auto at = std::ranges::find(houses,action.at("id").get_ref<const std::string&>());
                     if (request("reload",uint32_t(at-houses.begin()))) panel = SceneList;
                 } else request("district",house,action);
             }
+        } else if (panel == Occurrences) {
+            auto stand = [&] {
+                const auto* zone = mesh.room->zone(view.eye);
+                float depth = 80.f;
+                const float floor = zone ? zone->floor :
+                    pick(mesh,view.eye,vec3(0,-1,0),depth) < 0 ? 0.f : view.eye.y-depth;
+                return vec3(view.eye.x,floor+standingEye,view.eye.z);
+            };
+            auto aim = [&] {
+                float depth = 80.f;
+                if (pick(mesh,view.eye,view.forward,depth) < 0) depth = 2.f;
+                return view.eye+view.forward*(depth-.02f); // À frente da superfície, sem ficar dentro dela.
+            };
+            const auto action = occurrences.draw({view.eye,view.forward,stand,aim},modified);
+            if (!action.is_null()) request("occurrence",house,action);
         } else if (panel != SceneList) {
             ImGui::TextColored(amber,"BIBLIOTECA");
             ImGui::SameLine();
@@ -1525,14 +1505,14 @@ void Editor::draw(View& view) {
         ImGui::TextUnformatted("Casa");
         ImGui::SameLine();
         ImGui::SetNextItemWidth(-1);
-        ImGui::BeginDisabled(modified || houses.size() < 2);
+        ImGui::BeginDisabled(unsaved || houses.size() < 2);
         if (ImGui::BeginCombo("##casa",houses[house].c_str())) {
             for (uint32_t i = 0; i < houses.size(); ++i)
                 if (ImGui::Selectable(houses[i].c_str(),house == i) && i != house) request("reload",i);
             ImGui::EndCombo();
         }
         ImGui::EndDisabled();
-        if (modified && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        if (unsaved && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("Salve ou descarte as alterações antes de trocar de casa.");
         auto choose = [](const char* text, const char* id, int& value, std::span<const char* const> options) {
             ImGui::AlignTextToFramePadding();
@@ -1606,16 +1586,17 @@ void Editor::draw(View& view) {
         ImGui::EndChild();
         }
         ImGui::End();
-        if (panel == SceneList || panel == Library) {
+        if (panel == SceneList || panel == Library || panel == Occurrences) {
             viewport(view);
-            if (selected >= 0) inspector(view);
+            if (selected >= 0 && panel != Occurrences) inspector(view);
+            if (panel == Occurrences && !error && occurrences.dirty()) message.clear();
         }
         if (ImGui::IsMouseReleased(0) || ImGui::IsKeyPressed(ImGuiKey_Enter,false)) recordStudio();
 
         ImGui::SetNextWindowPos({0,size.y-66});
         ImGui::SetNextWindowSize({size.x,66});
         ImGui::Begin("##status",nullptr,fixed);
-        ImGui::TextColored(error ? warning : amber,"%s",dirty() ? "Não salvo" : "Em disco");
+        ImGui::TextColored(error ? warning : amber,"%s",dirty() || occurrences.dirty() ? "Não salvo" : "Em disco");
         ImGui::SameLine(132);
         if (error) {
             ImGui::PushStyleColor(ImGuiCol_Text,warning);
@@ -1628,6 +1609,7 @@ void Editor::draw(View& view) {
             else if (panel == Plan) ImGui::TextUnformatted("Planta em metros. O teste de dano não é salvo.");
             else if (panel == Surface) ImGui::TextUnformatted("O acabamento não altera a resistência estrutural.");
             else if (panel == Lots) ImGui::TextUnformatted("Lotes em metros, vistos de cima.");
+            else if (panel == Occurrences) ImGui::TextUnformatted("Arraste os marcadores na cena ou coloque-os na mira.");
             else if (selected < 0) ImGui::TextUnformatted("Selecione um modelo na lista ou na cena.");
             else ImGui::TextUnformatted("Arraste o modelo na cena ou ajuste as medidas no inspetor.");
             if (pending && !message.empty()) ImGui::TextDisabled("Preparando geometria e luz indireta...");
@@ -1668,7 +1650,7 @@ void Editor::draw(View& view) {
         ImGui::EndPopup();
     }
     if (closing || reload) {
-        if (dirty()) ImGui::OpenPopup(closing ? leave : discard);
+        if (dirty() || occurrences.dirty()) ImGui::OpenPopup(closing ? leave : discard);
         else if (closing) quit = true;
         else request("reload",house);
         closing = false;
@@ -1676,20 +1658,25 @@ void Editor::draw(View& view) {
     for (auto title : {leave,discard}) {
         ImGui::SetNextWindowPos({size.x*.5f,size.y*.5f},ImGuiCond_Appearing,{.5f,.5f});
         if (ImGui::BeginPopupModal(title,nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
-            ImGui::TextUnformatted("Há alterações não salvas nesta casa.");
+            ImGui::TextUnformatted(!occurrences.dirty() ? "Há alterações não salvas nesta casa." :
+                                   dirty() ? "Há alterações não salvas nesta casa e na ocorrência." :
+                                             "Há alterações não salvas na ocorrência.");
             ImGui::Spacing();
             if (ImGui::Button("Cancelar")) ImGui::CloseCurrentPopup();
             ImGui::SameLine();
             if (ImGui::Button("Descartar")) {
                 ImGui::CloseCurrentPopup();
                 if (title == leave) quit = true;
-                else request("reload",house);
+                else {
+                    occurrences.reset();
+                    request("reload",house);
+                }
             }
             if (title == leave) {
                 ImGui::SameLine();
                 if (ImGui::Button("Salvar e sair")) {
                     ImGui::CloseCurrentPopup();
-                    quit = request("apply",house);
+                    quit = save();
                 }
             }
             ImGui::EndPopup();

@@ -8,6 +8,7 @@
 #include "dialogue_panel.hpp"
 #include "floorplan.hpp"
 #include "district_panel.hpp"
+#include "occurrence_panel.hpp"
 #include <nlohmann/json.hpp>
 #include "../scene/vertex.hpp"
 #include <array>
@@ -51,11 +52,12 @@ public:
 private:
     using Pose = std::array<float,5>; // XYZ, graus Y, escala uniforme
     using Json = nlohmann::json;
-    enum Panel { SceneList, Library, Blueprints, Plan, Surface, Lots } panel = SceneList;
+    enum Panel { SceneList, Library, Blueprints, Plan, Surface, Lots, Occurrences } panel = SceneList;
     Renderer* renderer{};
     Actors* actors{};
     FloorPlan plan;
     DistrictPanel lots;
+    OccurrencePanel occurrences;
     Json district; // Vazio fora de um bairro.
     bool pending = false;
     double nextCheck = 0;
@@ -135,6 +137,7 @@ private:
     void arrange(Json action, glm::vec3 position);
     bool request(const char* command, uint32_t active, const Json& action = {});
     bool dirty() const;
+    bool save(); // A cena e a ocorrência aberta.
     void transform(Object& object, const Pose& pose);
     void finishEdit();
     Json* ownLight(const std::string& id);

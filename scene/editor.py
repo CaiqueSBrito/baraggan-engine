@@ -24,6 +24,7 @@ import house
 import library
 import models
 import neighborhood
+import occurrence_editing
 import stage
 import studio
 
@@ -61,6 +62,10 @@ class Session:
         self.base = self.index = index
         self.current = (index['layout'], ())
         self.package = directory / 'casa.vig'
+        # Preparar uma ocorrência pode trocar casa.vig; a janela segue no pacote com que abriu.
+        self.source = directory / 'partida.vig'
+        self.source.hardlink_to(BUILD / 'casa.vig')
+        self.desk = occurrence_editing.Desk(directory)
         self.hits = []
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='iluminacao')
         self.pending = None
@@ -144,7 +149,7 @@ class Session:
                 raise
             return index, self.package, key
         if self.current != (self.base['layout'], ()) and house.layout(plan.building) == self.base['layout'] and not d.get('removed'):
-            return self.base, BUILD / 'casa.vig', (self.base['layout'], ())
+            return self.base, self.source, (self.base['layout'], ())
         return self.index, None, self.current
 
     def resources(self, doc, d, created=(), playable=True, *, hits=None, render=True, items=None):
@@ -223,6 +228,9 @@ class Session:
             proposal = doc.preview([], studio=d, token=studio.revision(doc), buildings=buildings)
             doc.publish('apply', proposal)
             self.reload()
+        elif command == 'occurrence':
+            return stage.block(self.desk.request(self.document, self.neighborhood, self.houses[active],
+                                                 json.loads(rows.pop())))
         elif command == 'ready':
             return struct.pack('<I', self.pending is None or self.pending[1].done())
         elif command == 'shaders':
@@ -313,6 +321,7 @@ def main():
     source = parser.add_mutually_exclusive_group()
     source.add_argument('--plan', type=Path, default=district.DEFAULT_PLAN)
     source.add_argument('--district', type=Path)
+    source.add_argument('--new', type=Path, metavar='ARQUIVO', help='Criar um bairro com uma casa jogável e abri-lo')
     parser.add_argument('--house', help=authoring.OPTIONS['house'][1])
     parser.add_argument('--validation', action='store_true', help='Ativar validação Vulkan')
     args = parser.parse_args()
@@ -320,6 +329,9 @@ def main():
         index = house.read_json(BUILD / 'casa.edit.json')
         if not {'lamps', 'sound'} <= index.keys() or index['bytes'] != (BUILD / 'casa.vig').stat().st_size:
             raise ValueError('Índice de edição desatualizado. Execute ./engine/run build.')
+        if args.new:
+            district.start(args.new)
+            args.district = args.new
         (BUILD / 'dev').mkdir(exist_ok=True)
         with TemporaryDirectory(dir=BUILD / 'dev', prefix='planta-') as directory:
             session = Session(args.district or args.plan, args.district is not None, args.house, index, Path(directory))

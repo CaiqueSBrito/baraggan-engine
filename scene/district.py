@@ -1,7 +1,9 @@
 """Composição de plantas jogáveis e volumes de cenário. Coordenadas Y para cima."""
 from copy import deepcopy
 from itertools import count
+import json
 import math
+import os
 from pathlib import Path
 from string import ascii_uppercase
 
@@ -94,6 +96,18 @@ def load(path, *, data=None):
         occupied.extend(volumes)
         buildings[identifier] = building
     return buildings
+
+
+def start(path):
+    """Grava um bairro novo com uma casa jogável; os demais lotes nascem no editor."""
+    path = Path(path).resolve()
+    row = dict(id='A', classification='playable', position=[0, 0, 0],
+               plan=Path(os.path.relpath(DEFAULT_PLAN, path.parent)).as_posix())
+    try:
+        with path.open('x', encoding='utf-8') as file:
+            file.write(f'{{\n  "format": {FORMAT},\n  "buildings": [\n    {json.dumps(row, ensure_ascii=False)}\n  ]\n}}\n')
+    except FileExistsError as error:
+        raise Invalid(str(path), 'arquivo', 'o bairro já existe', 'Abra-o com --district') from error
 
 
 def _measures(values, size, owner, field):

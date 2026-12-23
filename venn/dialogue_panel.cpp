@@ -1,5 +1,6 @@
 #include "dialogue_panel.hpp"
 #include "dialogue.hpp"
+#include "text_input.hpp"
 
 #include <imgui.h>
 #include <nlohmann/json.hpp>
@@ -24,27 +25,6 @@ std::string trim(std::string_view text) {
            text[last - 1] == '\r' || text[last - 1] == '\n' || text[last - 1] == '\f' || text[last - 1] == '\v'))
         --last;
     return std::string(text.substr(first, last - first));
-}
-
-int resizeCallback(ImGuiInputTextCallbackData* data) {
-    if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
-        auto& buffer = *static_cast<std::string*>(data->UserData);
-        buffer.resize(static_cast<std::size_t>(data->BufTextLen));
-        data->Buf = buffer.data();
-    }
-    return 0;
-}
-
-bool inputText(const char* label, const char* hint, std::string& value, float width = -FLT_MIN,
-               ImGuiInputTextFlags flags = 0) {
-    ImGui::SetNextItemWidth(width);
-    return ImGui::InputTextWithHint(label, hint, value.data(), value.capacity() + 1,
-                                    flags | ImGuiInputTextFlags_CallbackResize, resizeCallback, &value);
-}
-
-bool inputMultiline(const char* label, std::string& value, ImVec2 size, ImGuiInputTextFlags flags = 0) {
-    return ImGui::InputTextMultiline(label, value.data(), value.capacity() + 1, size,
-                                     flags | ImGuiInputTextFlags_CallbackResize, resizeCallback, &value);
 }
 
 bool categoryExists(const Json& categories, const std::string& name, int ignoreIndex = -1) {

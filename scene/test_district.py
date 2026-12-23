@@ -22,6 +22,18 @@ class DistrictTests(unittest.TestCase):
         self.path.with_name('imports').symlink_to(district.DEFAULT_PLAN.with_name('imports'), target_is_directory=True)
         self.doc = editing.Document(self.path, neighborhood=True)
 
+    def test_new_district_opens_with_one_house_and_never_overwrites(self):
+        path = self.path.with_name('novo.json')
+        path.with_name('plan.json').unlink()
+        district.start(path)
+        doc = editing.Document(path, neighborhood=True)
+        self.assertEqual(list(doc.buildings), ['A'])
+        self.assertEqual(doc.buildings['A'].entities['A'].components['classification'], 'playable')
+        written = path.read_bytes()
+        with self.assertRaisesRegex(ValueError, 'já existe'):
+            district.start(path)
+        self.assertEqual(path.read_bytes(), written)
+
     def commit(self, buildings=None, content=None):
         proposal = self.doc.preview([], studio=content or studio.contents(self.doc.data),
                                     token=studio.revision(self.doc), buildings=buildings)
