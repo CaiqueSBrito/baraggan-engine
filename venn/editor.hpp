@@ -9,6 +9,8 @@
 #include "floorplan.hpp"
 #include "district_panel.hpp"
 #include "occurrence_panel.hpp"
+#include "problems.hpp"
+#include "workspace.hpp"
 #include <nlohmann/json.hpp>
 #include "../scene/vertex.hpp"
 #include <array>
@@ -35,12 +37,15 @@ struct EditMesh {
     glm::vec3 lamp{};
     float fov{};
 };
+// Lote mais próximo no raio, ou -1; `depth` entra com o alcance e sai com a distância.
+int pick(const EditMesh& mesh, glm::vec3 eye, glm::vec3 ray, float& depth);
 
 class Editor {
 public:
     enum Mode { Editing, Playing, Paused } mode = Editing;
     EditMesh mesh;
     bool closing = false, quit = false;
+    Workspace workspace;
     // Hora, clima, luzes acesas e portas abertas só para olhar a cena; não são gravados.
     struct Preview { int period = 0, sky = 1, upscale = 0; bool lights = false, doors = false; } preview;
     explicit Editor(int fd);
@@ -59,6 +64,8 @@ private:
     DistrictPanel lots;
     OccurrencePanel occurrences;
     Json district; // Vazio fora de um bairro.
+    Problems problems;
+    Tasks tasks;
     bool pending = false;
     double nextCheck = 0;
     enum class Command { None, Save, Quit } command = Command::None; // Espera o campo aberto entregar o texto.

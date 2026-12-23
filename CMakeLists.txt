@@ -154,7 +154,8 @@ add_custom_command(OUTPUT elenco.vig
             "${assets}/Source/Lia.glb" "${assets}/Source/Mara.glb"
             "${assets}/Source/Nilo.glb" "${assets}/Source/parasite.glb"
             "${assets}/Motion/motion.bin" ${animations} VERBATIM)
-add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/exploration.cpp venn/devices.cpp
+add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/editor_frame.cpp venn/editor_scene.cpp
+                              venn/editor_inspector.cpp venn/workspace.cpp venn/exploration.cpp venn/devices.cpp
                               venn/devices_camera.cpp venn/audio.cpp venn/weather.cpp venn/dust.cpp
                               venn/bloom.cpp venn/bounce.cpp venn/deform.cpp venn/acoustics.cpp venn/renderer.cpp venn/upscale.cpp venn/memory.cpp venn/trace.cpp
                               venn/camera.cpp venn/replay.cpp venn/profile.cpp venn/studio.cpp venn/simplify.cpp
