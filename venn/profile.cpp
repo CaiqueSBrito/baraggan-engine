@@ -96,6 +96,7 @@ void Profile::complete(Renderer& renderer, bool flashlight, const std::vector<do
 #endif
     json run = {
         {"version",VIGILIA_VERSION},{"adapter",m.adapter},{"width",m.width},{"height",m.height},
+        {"inner_width",m.innerWidth},{"inner_height",m.innerHeight},
         {"present_mode",renderer.vsync() ? "FIFO" : renderer.unlockedMode()},
         {"flashlight",flashlight},{"frames",n},{"fps",1000.*n/elapsed},{"low",low},{"gpu_ms",sums.gpu/n},
         {"vram_mib",m.allocated/1048576.},{"rss_mib",rss},{"effects_ms",std::move(effects)},

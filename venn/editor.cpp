@@ -1547,6 +1547,13 @@ void Editor::draw(View& view) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Só para olhar a cena. Desligado, mostra as luzes como o jogo começa.");
         ImGui::Checkbox("Abrir portas",&preview.doors);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Só para olhar a cena e a luz que passa. O jogo começa com as portas fechadas.");
+        const auto& unavailable = renderer->upscaleUnavailable();
+        if (!unavailable.empty()) preview.upscale = 0;
+        ImGui::BeginDisabled(!unavailable.empty());
+        choose("DLSS","##dlss",preview.upscale,upscaleNames);
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s",unavailable.empty() ? upscaleCredit : unavailable.c_str());
         auto create = [&](const char* label, const char* op, float height, float width) {
             if (!ImGui::Button(label,{width,0})) return;
             vec3 p;

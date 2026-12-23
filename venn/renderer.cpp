@@ -6,6 +6,7 @@
 #include "rubble.hpp"
 #include "bloom.hpp"
 #include "deform.hpp"
+#include "upscale.hpp"
 #include <cmath>
 #include <cstring>
 #include <imgui.h>
@@ -22,6 +23,20 @@ constexpr auto render = Stage::eColorAttachmentOutput;
 constexpr auto write = Access::eColorAttachmentWrite;
 constexpr auto sampled = Layout::eShaderReadOnlyOptimal;
 constexpr uint32_t stamps = 5;
+
+float halton(uint32_t i, uint32_t base) {
+    float step = 1, value = 0;
+    for (; i; i /= base) {
+        step /= float(base);
+        value += step*float(i%base);
+    }
+    return value;
+}
+
+float gust(float t, float rain) {
+    return (.16f + .84f*rain) * (.55f*std::sin(1.61f*t) +
+        .29f*std::sin(2.73f*t + .7f) + .16f*std::sin(.59f*t - .42f));
+}
 
 void readable(vk::CommandBuffer cmd, const Image& image, vk::PipelineStageFlags2 readers = Stage::eFragmentShader) {
     const bool depth = image.range.aspectMask == Aspect::eDepth;
@@ -66,6 +81,7 @@ struct Frame {
     vk::DescriptorSet set;
     Image beam{MemoryKind::Shadows};
     Image depth, radiance, surfaces, pigments, lit, history;
+    Image motion; // Só com DLSS.
     Bloom bloom;
     std::unique_ptr<Buffer> wires;
     size_t wireCapacity = 0;
@@ -73,14 +89,16 @@ struct Frame {
     glm::mat4 cachedBeam{0.f};
     double beamTime = -1;
 
-    void resize(const GPU& gpu, vk::Extent2D extent) {
+    void resize(const GPU& gpu, vk::Extent2D extent, vk::Extent2D output, bool reconstruct) {
         constexpr auto usage = Usage::eColorAttachment | Usage::eSampled;
         depth.create(gpu, extent, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled);
         radiance.create(gpu, extent, hdrFormat, usage);
         surfaces.create(gpu, extent, materialFormat, usage);
         pigments.create(gpu, extent, materialFormat, usage);
         lit.create(gpu, extent, hdrFormat, usage);
-        history.create(gpu, extent, historyFormat, usage);
+        history.create(gpu, output, historyFormat, reconstruct ? usage | Usage::eStorage | Usage::eTransferDst : usage);
+        if (reconstruct) motion.create(gpu, extent, Format::eR16G16Sfloat, usage);
+        else motion.reset();
         bloom.resize(gpu, extent);
     }
 
@@ -170,6 +188,7 @@ struct FeedTexture {
 struct Renderer::State {
     SDL_Window* window;
     GPU gpu;
+    Upscaler upscaler{gpu};
     // A referência de Exploration continua válida quando só o pacote gráfico muda.
     Room room;
     std::unique_ptr<Scene> active = std::make_unique<Scene>();
@@ -188,6 +207,9 @@ struct Renderer::State {
     vk::SurfaceFormatKHR format;
     vk::PresentModeKHR mode = vk::PresentModeKHR::eFifo, unlocked = vk::PresentModeKHR::eFifo;
     vk::Extent2D extent{}, windowSize{};
+    vk::Extent2D inner{}; // Tamanho em que a cena é desenhada; igual a extent sem DLSS.
+    Upscale upscale = Upscale::Off;
+    bool edited = false; // A geometria mudou neste quadro.
     uint32_t serial = 0;
     bool readback, rebuild = true, gui = false;
     bool historyReady = false;
@@ -274,6 +296,9 @@ struct Renderer::State {
     }
     vk::Extent2D pixelSize() const;
     bool resize(vk::Extent2D size);
+    void retarget();
+    void describeFrames();
+    void reconstruct(Frame& frame, const View& view, const Uniforms& data, float dt);
     Uniforms camera(const View& view, float dt, vk::Extent2D area = {}) const;
     void uploadEdits(vk::CommandBuffer cmd);
     uint32_t prepareWires(Frame& frame, const View& view);
@@ -340,10 +365,7 @@ bool Renderer::State::resize(vk::Extent2D size) {
                 gpu.surface ? vk::to_string(mode).c_str() : "Sem tela");
     // Mudar só a apresentação preserva os alvos da cena e o histórico do TAA.
     if (extent != oldExtent) {
-        for (auto& frame : frames) frame.resize(gpu, extent);
-        frames[0].describe(gpu, *active, frames[1].history);
-        frames[1].describe(gpu, *active, frames[0].history);
-        historyReady = false;
+        retarget();
     }
     if (gui && targets.size() == oldCount) return true;
     if (gui) {
@@ -370,23 +392,51 @@ bool Renderer::State::resize(vk::Extent2D size) {
     return true;
 }
 
+// Recria os alvos da cena no tamanho pedido pelo modo de reconstrução. Exige GPU ociosa.
+void Renderer::State::retarget() {
+    upscaler.release();
+    inner = upscaler.inner(upscale,extent);
+    if (!inner.width) {
+        upscale = Upscale::Off;
+        inner = extent;
+    }
+    for (auto& f : frames) f.resize(gpu,inner,extent,upscale != Upscale::Off);
+    describeFrames();
+    historyReady = false;
+}
+
+void Renderer::State::describeFrames() {
+    // Com menos pixels internos, as texturas precisam da nitidez da saída.
+    const bool rebuilt = upscale != Upscale::Off;
+    active->createSurfaceSampler(gpu,rebuilt ? std::log2(float(inner.width)/extent.width) : 0.f);
+    for (size_t i = 0; i < frames.size(); ++i)
+        frames[i].describe(gpu,*active,frames[rebuilt ? i : 1-i].history);
+}
+
 Uniforms Renderer::State::camera(const View& view, float dt, vk::Extent2D area) const {
     const auto& scene = *active;
-    const auto size = area.width ? area : extent;
+    const auto size = area.width ? area : inner;
+    const auto output = area.width ? area : extent;
+    const bool rebuilt = !area.width && upscale != Upscale::Off;
     constexpr glm::vec3 up(0,1,0);
     // Halton (2,3) centrado no pixel.
-    constexpr glm::vec2 jitter[] = {
+    constexpr glm::vec2 steps[] = {
         {0,-1.f/6}, {-.25f,1.f/6}, {.25f,-7.f/18}, {-.375f,-1.f/18},
         {.125f,5.f/18}, {-.125f,-5.f/18}, {.375f,1.f/18}, {-.4375f,7.f/18}};
-    bool temporal = view.temporal && view.debug == 0;
-    uint32_t phase = temporal ? serial % std::size(jitter) : 0;
+    const bool temporal = (view.temporal || rebuilt) && view.debug == 0;
+    // Quanto menos pixels internos, mais posições cobrem cada pixel da saída.
+    const float ratio = float(output.width)/size.width;
+    const uint32_t phases = rebuilt ? uint32_t(std::ceil(8*ratio*ratio)) : uint32_t(std::size(steps));
+    const uint32_t phase = temporal ? serial % phases : 0;
+    const glm::vec2 jitter = !temporal ? glm::vec2(0) :
+        rebuilt ? glm::vec2(halton(phase+1,2),halton(phase+1,3)) - .5f : steps[phase];
     auto projection = glm::perspective(glm::radians(scene.header.fov), float(size.width)/size.height, .025f, 80.f);
     projection[0][0] *= view.zoom;
     projection[1][1] *= view.zoom;
     projection[1][1] *= -1;
     if (temporal) {
-        projection[2][0] += 2.f * jitter[phase].x / size.width;
-        projection[2][1] += 2.f * jitter[phase].y / size.height;
+        projection[2][0] += 2.f * jitter.x / size.width;
+        projection[2][1] += 2.f * jitter.y / size.height;
     }
     auto vp = projection * glm::lookAt(view.eye, view.eye + view.forward, up);
     bool reuse = historyReady && temporal && previous.temporal && previous.debug == 0 && view.lamp == previous.lamp &&
@@ -402,8 +452,11 @@ Uniforms Renderer::State::camera(const View& view, float dt, vk::Extent2D area) 
     auto before = projection;
     before[0][0] *= previous.zoom/view.zoom;
     before[1][1] *= previous.zoom/view.zoom;
-    auto previousVP = reuse && !still
-        ? before * glm::lookAt(previous.eye, previous.eye + previous.forward, up) : glm::mat4(1.f);
+    const auto back = before * glm::lookAt(previous.eye, previous.eye + previous.forward, up);
+    // Corte de câmera ou geometria trocada recomeça a reconstrução.
+    const bool continuous = rebuilt && historyReady && !edited && previous.debug == 0 &&
+        glm::distance(view.eye, previous.eye) < .45f && glm::dot(view.forward,previous.forward) > .95f;
+    const auto previousVP = rebuilt ? (continuous ? back : vp) : reuse && !still ? back : glm::mat4(1.f);
     // Manter a mão dentro do raio de colisão, mesmo encostado à parede.
     auto right = glm::normalize(glm::cross(view.forward,up));
     const auto torch = view.torch.value_or(View::Torch{view.eye + .16f*right - .18f*up,
@@ -415,8 +468,7 @@ Uniforms Renderer::State::camera(const View& view, float dt, vk::Extent2D area) 
                   glm::lookAt(beam, torch.to, up);
     }
     float t = float(view.time);
-    float wind = (.16f + .84f*view.rain) * (.55f*std::sin(1.61f*t) +
-        .29f*std::sin(2.73f*t + .7f) + .16f*std::sin(.59f*t - .42f));
+    float wind = gust(t,view.rain);
     const auto* zone = room.zone(view.eye);
     glm::vec3 center = view.eye, half(0);
     if (zone) {
@@ -436,6 +488,11 @@ Uniforms Renderer::State::camera(const View& view, float dt, vk::Extent2D area) 
         {view.rain, view.wetness, float(view.time != previous.time), std::abs(view.lightning - previous.lightning)},
         view.motion, scene.sunScale, {half,0.f}, {scene.header.origin.x,0,scene.header.origin.y,0}};
     data.finish = scene.studio.finish;
+    const float earlier = float(previous.time);
+    data.previousMotion = continuous ? previous.motion : view.motion;
+    data.previousAir = continuous ? glm::vec4(earlier,gust(earlier,previous.rain),previous.rain,0)
+                                  : glm::vec4(t,wind,view.rain,1);
+    data.output = {output.width,output.height,jitter};
     data.dustFeet = view.dustFeet;
     data.dustMotion = view.dustMotion;
     data.dustBreach = view.dustBreach;
@@ -486,6 +543,7 @@ void Renderer::State::uploadEdits(vk::CommandBuffer cmd) {
     probeTime = -1;
     for (auto& f : frames) f.beamTime = -1;
     previous.temporal = false;
+    edited = true;
 }
 
 void Renderer::State::prepareStructure(const char* path) {
@@ -675,16 +733,87 @@ void Renderer::State::react(vk::CommandBuffer cmd, const View& view) {
     if (first) probeTime = -1;
 }
 
+// Vetores de movimento e DLSS. Os corpos que se movem sozinhos cobrem o movimento da câmera.
+void Renderer::State::reconstruct(Frame& frame, const View& view, const Uniforms& data, float dt) {
+    auto& scene = *active;
+    auto cmd = frame.cmd;
+    if (view.debug != 0) {
+        transition(cmd, frame.history.handle, frame.history.range, Layout::eUndefined, sampled,
+                   Stage::eFragmentShader, {}, Stage::eFragmentShader, Access::eShaderSampledRead);
+        return;
+    }
+    static constexpr std::array<float,24> placement{};
+    auto bind = [&] {
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *scene.layout, 0, frame.set, {});
+        cmd.pushConstants(*scene.layout,vk::ShaderStageFlagBits::eVertex,0,sizeof(placement),placement.data());
+    };
+    auto moved = colorTarget(cmd, frame.motion);
+    cmd.beginRendering({.renderArea = {{0,0}, inner}, .layerCount = 1,
+                        .colorAttachmentCount = 1, .pColorAttachments = &moved});
+    viewport(cmd, inner);
+    bind();
+    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, scene.pipelines[Pass::Motion]);
+    cmd.draw(3,1,0,0);
+    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, scene.pipelines[Pass::Moving]);
+    scene.bindGeometry(cmd);
+    Run run{cmd};
+    for (size_t i = 0; i < scene.batches.size(); ++i) {
+        const auto& batch = scene.batches[i];
+        if (scene.camera.status[i] == Visibility::Visible && !batch.glass() && batch.motion > 0)
+            run.add(scene.levels[i][scene.camera.level[i]]);
+    }
+    run.flush();
+    const auto& now = frame.characters;
+    const auto& old = frames[(serial + 1) % 2].characters;
+    const Frustum frustum(data.viewProjection);
+    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, scene.pipelines[Pass::MovingActors]);
+    for (size_t i = 0; i < now.bodies.size(); ++i) {
+        const auto& body = now.bodies[i];
+        const auto& part = now.mesh.parts[i];
+        if (!body.id || !frustum.sees(part.bounds) || scene.camera.covers(part.bounds)) continue;
+        const auto match = std::ranges::find_if(old.bodies, [&](const auto& b) {
+            return b.id == body.id && b.source == body.source && b.count == body.count;
+        });
+        if (match == old.bodies.end()) continue;
+        cmd.bindVertexBuffers(0,{vk::Buffer(now.posed.handle),vk::Buffer(old.posed.handle)},
+            {vk::DeviceSize(body.target*sizeof(Vertex)),vk::DeviceSize(match->target*sizeof(Vertex))});
+        cmd.bindIndexBuffer(now.mesh.buffer.handle,0,vk::IndexType::eUint32);
+        // Os índices contam a partir da saída do quadro inteiro.
+        for (size_t band = 0; band < WorldMesh::Bands; ++band)
+            if (part.count[band]) cmd.drawIndexed(part.count[band],1,part.first[band],-int(body.target),0);
+    }
+    cmd.endRendering();
+    readable(cmd, frame.motion, Stage::eFragmentShader | Stage::eComputeShader);
+    vk::MemoryBarrier2 depthReady{.srcStageMask = depthStages, .srcAccessMask = Access::eDepthStencilAttachmentWrite,
+        .dstStageMask = Stage::eComputeShader, .dstAccessMask = Access::eShaderSampledRead};
+    cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &depthReady});
+    transition(cmd, frame.history.handle, frame.history.range, Layout::eUndefined, Layout::eGeneral,
+               Stage::eFragmentShader, {}, Stage::eComputeShader, Access::eShaderStorageWrite);
+    upscaler.evaluate(cmd, {{frame.lit,hdrFormat,inner}, {frame.depth,depthFormat,inner},
+        {frame.motion,Format::eR16G16Sfloat,inner}, {frame.history,historyFormat,extent},
+        -glm::vec2(data.output.z,data.output.w), data.previousAir.w > 0, dt*1000});
+    transition(cmd, frame.history.handle, frame.history.range, Layout::eGeneral, sampled,
+               Stage::eComputeShader, Access::eShaderStorageWrite, Stage::eFragmentShader, Access::eShaderSampledRead);
+    // O DLSS troca descritores e constantes.
+    bind();
+}
+
 void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targetView, const View& view,
                              bool panel, Buffer* capture, vk::Extent2D area, bool present, bool feedFrame) {
     auto& scene = *active;
-    const auto vp = area.width ? area : extent;
+    const auto vp = area.width ? area : inner;
+    const auto output = area.width ? area : extent;
+    const bool rebuilt = !feedFrame && upscale != Upscale::Off;
     auto& overdraw = scene.pipelines.values[size_t(Pass::Overdraw)];
     auto& debugLines = scene.pipelines.values[size_t(Pass::DebugLines)];
     const bool countOverdraw = view.debug == 8;
     if (countOverdraw && !overdraw) overdraw = scene.createPipeline(gpu,Pass::Overdraw);
     if ((view.debug == 9 || view.debug == 11 || view.debug == 12) && !debugLines)
         debugLines = scene.createPipeline(gpu,Pass::DebugLines);
+    if (rebuilt)
+        for (auto pass : {Pass::Motion,Pass::Moving,Pass::MovingActors,Pass::Reconstructed})
+            if (auto& pipeline = scene.pipelines.values[size_t(pass)]; !pipeline)
+                pipeline = scene.createPipeline(gpu,pass,format.format);
     if (view.debug == 12) prepareStructure(view.overlay);
     auto cmd = frame.cmd;
     cmd.reset();
@@ -708,7 +837,7 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     mark(Characters);
     frame.bloom.prepare(cmd);
     if (!feedFrame) uploadFeeds(cmd);
-    if (!feedFrame && !historyReady) {
+    if (!feedFrame && !rebuilt && !historyReady) {
         auto& previousImage = frames[(serial + 1) % 2].history;
         transition(cmd, previousImage.handle, previousImage.range, Layout::eUndefined, sampled,
                    Stage::eNone, {}, Stage::eFragmentShader, Access::eShaderSampledRead);
@@ -743,8 +872,8 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     const auto now = SDL_GetTicksNS();
     float dt = std::min(.1f, float((now - lastFrame)*1e-9));
     lastFrame = now;
-    auto data = camera(view, dt, vp);
-    scene.select(data.viewProjection,view.eye,vp);
+    auto data = camera(view, dt, area);
+    scene.select(data.viewProjection,view.eye,output);
     {
         Span span(Slice::Streaming);
         scene.stream.update(cmd,data,scene.batches,scene.bounds,scene.camera,scene.albedo,scene.normals);
@@ -973,22 +1102,26 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
         viewport(cmd, vp);
     }
     mark(BloomPass);
+    if (rebuilt) reconstruct(frame,view,data,dt);
 
     transition(cmd, target, colorRange, Layout::eUndefined, Layout::eColorAttachmentOptimal,
                render, {}, render, write);
-    vk::RenderingAttachmentInfo outputs[] = {
+    vk::RenderingAttachmentInfo outputs[2] = {
         {.imageView = targetView, .imageLayout = Layout::eColorAttachmentOptimal,
-         .loadOp = vk::AttachmentLoadOp::eDontCare, .storeOp = vk::AttachmentStoreOp::eStore},
-        colorTarget(cmd, frame.history)};
+         .loadOp = vk::AttachmentLoadOp::eDontCare, .storeOp = vk::AttachmentStoreOp::eStore}};
+    if (!rebuilt) outputs[1] = colorTarget(cmd, frame.history);
+    info.renderArea = vk::Rect2D{{0,0}, output};
     info.pColorAttachments = outputs;
-    info.colorAttachmentCount = 2;
+    info.colorAttachmentCount = rebuilt ? 1 : 2;
     cmd.beginRendering(info);
-    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, scene.pipelines[Pass::Resolve]);
+    viewport(cmd, output);
+    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, scene.pipelines[rebuilt ? Pass::Reconstructed : Pass::Resolve]);
     cmd.draw(3,1,0,0);
     cmd.endRendering();
-    readable(cmd, frame.history);
+    if (!rebuilt) readable(cmd, frame.history);
     previous = view;
     historyReady = true;
+    if (!feedFrame) edited = false;
     if (panel) {
         transition(cmd, target, colorRange, Layout::eColorAttachmentOptimal, Layout::eColorAttachmentOptimal,
                    render, write, render, write | Access::eColorAttachmentRead);
@@ -1002,7 +1135,7 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     if (capture) {
         transition(cmd, target, colorRange, Layout::eColorAttachmentOptimal, Layout::eTransferSrcOptimal,
                    render, write, Stage::eTransfer, Access::eTransferRead);
-        vk::BufferImageCopy region{.imageSubresource = {Aspect::eColor,0,0,1}, .imageExtent = {vp.width,vp.height,1}};
+        vk::BufferImageCopy region{.imageSubresource = {Aspect::eColor,0,0,1}, .imageExtent = {output.width,output.height,1}};
         cmd.copyImageToBuffer(target, Layout::eTransferSrcOptimal, capture->handle, region);
         vk::MemoryBarrier2 host{.srcStageMask = Stage::eTransfer, .srcAccessMask = Access::eTransferWrite,
             .dstStageMask = Stage::eHost, .dstAccessMask = Access::eHostRead};
@@ -1026,9 +1159,13 @@ Renderer::Renderer(SDL_Window* window, bool validation, bool capture, EditMesh* 
     metrics.triangles = data.indices / 3;
     metrics.width = state->extent.width;
     metrics.height = state->extent.height;
+    metrics.innerWidth = state->inner.width;
+    metrics.innerHeight = state->inner.height;
     refreshMemory();
 }
 Renderer::~Renderer() = default;
+
+const std::string& Renderer::upscaleUnavailable() const { return state->upscaler.unavailable(); }
 
 const Room& Renderer::room() const { return state->room; }
 
@@ -1112,7 +1249,7 @@ Feed& Renderer::State::prepareFeed(vk::Extent2D size) {
     f.frame.set = gpu.device->allocateDescriptorSets({.descriptorPool = *f.descriptors,
         .descriptorSetCount = 1, .pSetLayouts = &*active->sets}).front();
     f.frame.beam.create(gpu, {1, 1}, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled);
-    f.frame.resize(gpu, size);
+    f.frame.resize(gpu, size, size, false);
     f.color.create(gpu, size, format.format, Usage::eColorAttachment | Usage::eTransferSrc);
     f.readback.create(gpu, size_t(size.width) * size.height * 4, vk::BufferUsageFlagBits::eTransferDst,
         VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
@@ -1276,6 +1413,7 @@ Resources Renderer::resources() const {
     for (const auto& f : s.frames) {
         r.frames += bytes(f.depth) + bytes(f.radiance) + bytes(f.surfaces) + bytes(f.pigments)
                   + bytes(f.lit) + bytes(f.history);
+        if (f.motion.handle) r.frames += bytes(f.motion);
         r.shadows += bytes(f.beam);
     }
     for (const auto& b : scene.stream.staging) r.stagingBytes += bytes(b);
@@ -1360,11 +1498,8 @@ bool Renderer::loadPackage(const char* path) {
     if (s.edit) s.edit->room = &s.room;
     else s.prepareReaction();
     s.fractured.clear();
-    for (size_t i = 0; i < s.frames.size(); ++i) {
-        auto& f = s.frames[i];
-        f.describe(s.gpu,*s.active,s.frames[1-i].history);
-        f.beamTime = -1;
-    }
+    for (auto& f : s.frames) f.beamTime = -1;
+    s.describeFrames();
     const auto& h = s.active->header;
     initial.eye = h.eye;
     initial.forward = glm::normalize(h.target-h.eye);
@@ -1435,6 +1570,14 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
         metrics.height = s.extent.height;
         return false;
     }
+    const auto wanted = s.upscaler.unavailable().empty() ? view.upscale : Upscale::Off;
+    if (wanted != s.upscale) {
+        gpu.device->waitIdle();
+        s.upscale = wanted;
+        s.retarget();
+    }
+    metrics.innerWidth = s.inner.width;
+    metrics.innerHeight = s.inner.height;
     auto& frame = s.frames[s.serial % s.frames.size()];
     auto wait = [&] {
         if (gpu.device->waitForFences(*frame.submitted, true, UINT64_MAX) != vk::Result::eSuccess)
@@ -1475,8 +1618,7 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
     if (s.edit && scene.studio.changed) {
         if (!scene.studio.payload.empty()) {
             scene.uploadModels(gpu, s.actors ? s.actors->textures() : std::span<const std::byte>{});
-            for (size_t i = 0; i < s.frames.size(); ++i)
-                s.frames[i].describe(gpu,scene,s.frames[1-i].history);
+            s.describeFrames();
         }
         scene.studio.changed = false;
         s.prepareReaction();

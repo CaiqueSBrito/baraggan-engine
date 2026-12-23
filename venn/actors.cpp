@@ -821,7 +821,7 @@ struct Crowd {
         palette.clear();
         vertices = 0;
     }
-    void add(const Lod& mesh, vec3 expression, vec3 origin, std::span<const Transform> skin, float collapse = 1.f) {
+    void add(const void* id, const Lod& mesh, vec3 expression, vec3 origin, std::span<const Transform> skin, float collapse = 1.f) {
         ActorBody body{{mesh.source, mesh.count, vertices, uint32_t(palette.size()), origin, collapse, expression, morphs},
                        mesh.bands};
         vec3 low{std::numeric_limits<float>::max()}, high{std::numeric_limits<float>::lowest()};
@@ -841,6 +841,7 @@ struct Crowd {
             high = glm::max(high, center + half);
         }
         body.bounds = {origin + (low + high) * .5f, (high - low) * .5f};
+        body.id = id;
         bodies.push_back(body);
         vertices += mesh.count;
     }
@@ -855,7 +856,7 @@ void drawParasite(const Model& model, const Motion& m, const Actor& actor, const
     const float pull = actor.alive ? std::lerp(std::max(0.f, -stroke), .94f, retraction) : .72f;
     const float height = actor.alive ? 1.f : .28f;
     origin.y -= model.floor * height;
-    out.add(mesh, {reach, pull, 0.f}, origin, std::array{Transform{yaw, vec3{0.f}}}, height);
+    out.add(&m, mesh, {reach, pull, 0.f}, origin, std::array{Transform{yaw, vec3{0.f}}}, height);
 }
 
 // Sentar, deitar e levantar trazem só a pose, sem mover a pelve: o corpo desce até o que o sustenta.
@@ -902,7 +903,7 @@ void drawResident(const Model& model, Motion& m, const Cue& cue, const Ground& g
     } else {
         expression = {0.f, .88f, 0.f};
     }
-    out.add(mesh, expression, feet - Up * model.floor, std::span{transforms}.first(model.joints));
+    out.add(&m, mesh, expression, feet - Up * model.floor, std::span{transforms}.first(model.joints));
 }
 
 void drawBane(const Model& model, Motion& m, const BanePose& bane, const Ground& ground, const Lod& mesh, Crowd& out,
@@ -959,7 +960,7 @@ void drawBane(const Model& model, Motion& m, const BanePose& bane, const Ground&
         if (model.weaponMask[j])
             transforms[j] = {transforms[j].basis * m.armed, glm::mix(chest, transforms[j].origin, m.armed)};
     }
-    out.add(mesh, {0.f, m.blink, 0.f}, feet - Up * model.floor, std::span{transforms}.first(model.joints));
+    out.add(&m, mesh, {0.f, m.blink, 0.f}, feet - Up * model.floor, std::span{transforms}.first(model.joints));
 }
 // Cada corpo respira, fala e pisca fora de compasso com os outros.
 Motion enter(const Model& model, size_t index) {
@@ -1249,7 +1250,7 @@ void Actors::Data::perform(std::span<const PlacedActor> poses, vec3 viewer, floa
             const mat3 yaw = glm::mat3_cast(glm::angleAxis(yawAngle, Up));
             vec3 origin = c.feet;
             origin.y -= model.floor;
-            crowd.add(mesh, vec3{0.f}, origin, std::array{Transform{yaw, vec3{0.f}}});
+            crowd.add(nullptr, mesh, vec3{0.f}, origin, std::array{Transform{yaw, vec3{0.f}}});
         }
         posed.push_back(&mesh);
     }

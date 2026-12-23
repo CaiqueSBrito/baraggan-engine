@@ -47,8 +47,12 @@ void Deform::record(const GPU& gpu, vk::CommandBuffer cmd, const Actors& actors,
     const auto bodies = actors.bodies();
     auto& mesh = target.mesh;
     mesh.parts.clear();
+    target.bodies.clear();
     if (bodies.empty()) return;
-    for (const auto& body : bodies) mesh.parts.push_back({{}, body.bands, body.bounds});
+    for (const auto& body : bodies) {
+        mesh.parts.push_back({{}, body.bands, body.bounds});
+        target.bodies.push_back({body.id, body.deformation.source, body.deformation.count, body.deformation.target});
+    }
     const auto indices = actors.indices();
     if (mesh.order() != indices.size()) throw std::runtime_error("Índices dos personagens incompatíveis");
 
@@ -81,6 +85,10 @@ void Deform::record(const GPU& gpu, vk::CommandBuffer cmd, const Actors& actors,
         target.revision = actors.indexRevision();
     }
 
+    // O quadro seguinte a este alvo também o lê, para saber de onde cada corpo veio.
+    vk::MemoryBarrier2 read{.srcStageMask = Stage::eVertexInput, .srcAccessMask = Access::eVertexAttributeRead,
+        .dstStageMask = Stage::eComputeShader, .dstAccessMask = Access::eShaderStorageWrite};
+    cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &read});
     cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *pipeline);
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *layout, 0, target.set, {});
     for (const auto& body : bodies) {

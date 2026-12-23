@@ -9,7 +9,8 @@ float2 rotateXZ(float2 v, float2 axis) {
     return axis * v.x + float2(-axis.y,axis.x) * v.y;
 }
 
-float3 deform(float3 p, float layer, float motion, uint instance, inout float3 normal) {
+// O ar é tempo, rajada e chuva; a pose vale para portas e móveis (motion > 0).
+float3 deformAt(float3 p, float layer, float motion, uint instance, float4 pose, float3 air, inout float3 normal) {
     if (instance >= 3) return p;
     if (instance == 2) {
         float2 axis = placement.rotation.xy;
@@ -18,7 +19,6 @@ float3 deform(float3 p, float layer, float motion, uint instance, inout float3 n
         return placement.positionScale.xyz + p * placement.positionScale.w;
     }
     if (motion > 0.) {
-        float4 pose = frame.motion[int(round(motion * 255.)) - 1];
         normal.xz = rotateXZ(normal.xz,pose.xy);
         p.xz = rotateXZ(p.xz,pose.xy) + pose.zw;
         return p;
@@ -36,12 +36,27 @@ float3 deform(float3 p, float layer, float motion, uint instance, inout float3 n
     float arch = high * (1. - high);
     float weight = .059 * low * low + .43 * arch * arch;
     float slope = -.295 * low + (.86 / .91) * arch * (1. - 2. * high);
-    float phase = 3.7 * frame.air.x - 3.2 * p.y + 2.8 * u;
-    float ripple = .23 * (.16 + .84 * frame.weather.x);
-    float gust = frame.air.w + ripple * sin(phase);
+    float phase = 3.7 * air.x - 3.2 * p.y + 2.8 * u;
+    float ripple = .23 * (.16 + .84 * air.z);
+    float gust = air.y + ripple * sin(phase);
     float3 bend = inward * (.23 * abs(gust) + .77 * gust) + along * (.42 * gust);
     float3 derivative = (inward * (.23 * sign(gust) + .77) + .42 * along) * (ripple * cos(phase));
     normal.y -= dot(normal,slope * bend - 3.2 * weight * derivative);
     normal -= along * (2.8 * weight * dot(normal,derivative));
     return p + weight * bend;
+}
+
+int poseIndex(float motion) {
+    return max(int(round(motion * 255.)) - 1,0);
+}
+
+float3 deform(float3 p, float layer, float motion, uint instance, inout float3 normal) {
+    return deformAt(p,layer,motion,instance,frame.motion[poseIndex(motion)],
+                    float3(frame.air.x,frame.air.w,frame.weather.x),normal);
+}
+
+// Onde o mesmo ponto estava no quadro anterior.
+float3 deformBefore(float3 p, float layer, float motion, uint instance) {
+    float3 normal = float3(0.);
+    return deformAt(p,layer,motion,instance,frame.previousMotion[poseIndex(motion)],frame.previousAir.xyz,normal);
 }

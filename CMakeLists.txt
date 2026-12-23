@@ -75,13 +75,20 @@ add_custom_command(OUTPUT casa.studio
             "${scene}/blueprint.py" venn/blueprint.inc VERBATIM)
 foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert shadow_cutout.vert shadow_cutout.frag
                         screen.vert lighting.frag blend.frag glass.vert glass.frag dust.vert dust.frag meter.comp
-                        resolve.frag bloom.frag deform.comp)
+                        resolve.frag bloom.frag deform.comp
+                        motion.frag moving.vert moving_actor.vert moving.frag reconstructed.frag)
     set(source "${shader}.slang")
     set(defines)
     set(extra venn/light.slang scene/daylight.slang)
     if(shader MATCHES "^probe\\.")
         string(REPLACE "probe." "room." source "${source}")
         set(defines -DPROBE)
+    elseif(shader STREQUAL "moving_actor.vert")
+        set(source moving.vert.slang)
+        set(defines -DACTOR)
+    elseif(shader STREQUAL "reconstructed.frag")
+        set(source resolve.frag.slang)
+        set(defines -DRECONSTRUCTED)
     endif()
     if(source MATCHES "^(glass|dust)\\.")
         list(APPEND extra venn/geometry.slang)
@@ -95,7 +102,7 @@ foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert sh
         list(APPEND extra venn/rain.slang)
     elseif(source STREQUAL "room.vert.slang")
         list(APPEND extra venn/room.slang venn/wind.slang)
-    elseif(source MATCHES "^(shadow|shadow_cutout|glass)\\.vert")
+    elseif(source MATCHES "^(shadow|shadow_cutout|glass|moving)\\.vert")
         list(APPEND extra venn/wind.slang)
     elseif(source MATCHES "^(screen\\.vert|shadow_cutout\\.frag|deform\\.comp)")
         set(extra)
@@ -156,7 +163,7 @@ add_custom_command(OUTPUT elenco.vig
             "${CMAKE_CURRENT_SOURCE_DIR}/../unity/Source/motion.bin" ${unity_anims} VERBATIM)
 add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/exploration.cpp venn/devices.cpp
                               venn/devices_camera.cpp venn/audio.cpp venn/weather.cpp venn/dust.cpp
-                              venn/bloom.cpp venn/bounce.cpp venn/deform.cpp venn/acoustics.cpp venn/renderer.cpp venn/memory.cpp venn/trace.cpp
+                              venn/bloom.cpp venn/bounce.cpp venn/deform.cpp venn/acoustics.cpp venn/renderer.cpp venn/upscale.cpp venn/memory.cpp venn/trace.cpp
                               venn/camera.cpp venn/replay.cpp venn/profile.cpp venn/studio.cpp venn/simplify.cpp
                               venn/library_panel.cpp venn/graph_editor.cpp venn/floorplan.cpp venn/district_panel.cpp venn/blueprint.cpp
                               venn/actors.cpp venn/avatar.cpp venn/behavior.cpp venn/navigation.cpp venn/case.cpp venn/case_ui.cpp venn/case_save.cpp venn/case_field.cpp venn/inventory.cpp
@@ -177,6 +184,7 @@ target_compile_options(vigilia-engine PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang>:-Wa
 target_link_libraries(vigilia-engine PRIVATE venn_support nlohmann_json::nlohmann_json meshoptimizer)
 include(physics.cmake)
 include(voices.cmake)
+include(upscale.cmake)
 
 # `cmake --install engine/build --component jogo --prefix PASTA` separa o que o
 # jogo abre ao rodar. engine/run e scene/ esperam encontrar build/ ao lado.

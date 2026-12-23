@@ -51,9 +51,12 @@ struct Uniforms {
     std::array<glm::vec4,maxLights> lightColors, lightCones;
     glm::vec4 lampColor;
     glm::vec4 bounce; // Luz mínima do dia e das lâmpadas, peso do segundo campo.
+    decltype(View::motion) previousMotion;
+    glm::vec4 previousAir; // Tempo, rajada e chuva do quadro anterior; W: reinício.
+    glm::vec4 output;      // Largura e altura da saída, deslocamento subpixel.
 };
 static_assert(std::endian::native == std::endian::little);
-static_assert(sizeof(Header) == 144 && offsetof(Uniforms,finish) == 2624 && sizeof(Uniforms) == 8000);
+static_assert(sizeof(Header) == 144 && offsetof(Uniforms,finish) == 2624 && sizeof(Uniforms) == 8544);
 static_assert(offsetof(Uniforms, lightColors) == 5920 && offsetof(Uniforms, lampColor) == 7968);
 static_assert(offsetof(Uniforms, dustFeet) == 5616);
 static_assert(offsetof(Uniforms, eyeExposure) == 320 && offsetof(Uniforms, meter) == 448 &&
@@ -61,7 +64,8 @@ static_assert(offsetof(Uniforms, eyeExposure) == 320 && offsetof(Uniforms, meter
               offsetof(Uniforms, debug) == 1584 && offsetof(Uniforms, lights) == 1600);
 static_assert(sizeof(glm::mat4) + sizeof(Studio::Transform) == 96); // Placement em wind.slang.
 enum class Pass { Shadows, Surfaces, Probe, Lighting, Blend, Dust, DustCloud, Glass, Meter, Resolve,
-                  Television, Overdraw, DebugLines, ShadowsCutout };
+                  Television, Overdraw, DebugLines, ShadowsCutout,
+                  Motion, Moving, MovingActors, Reconstructed };
 struct DebugVertex { glm::vec3 position, color; };
 constexpr auto hdrFormat = Format::eB10G11R11UfloatPack32;
 constexpr auto materialFormat = Format::eR8G8B8A8Unorm;
@@ -290,7 +294,7 @@ struct SunRegion {
 };
 
 struct Pipelines {
-    static constexpr size_t count = size_t(Pass::ShadowsCutout) + 1;
+    static constexpr size_t count = size_t(Pass::Reconstructed) + 1;
     std::array<vk::UniquePipeline,count> values;
     std::array<std::array<fs::file_time_type,2>,count> times{};
     vk::Pipeline operator[](Pass pass) const { return values[size_t(pass)].get(); }
@@ -813,6 +817,12 @@ struct Scene {
         }
         mipmaps(cmd, probe, probeSize, probe.range, true);
     }
+    // Com a imagem menor que a saída, o viés negativo mantém o detalhe das texturas para a reconstrução.
+    void createSurfaceSampler(const GPU& gpu, float bias) {
+        surfaceSampler = gpu.device->createSamplerUnique({.magFilter = vk::Filter::eLinear, .minFilter = vk::Filter::eLinear,
+            .mipmapMode = vk::SamplerMipmapMode::eLinear, .mipLodBias = bias, .anisotropyEnable = gpu.anisotropy,
+            .maxAnisotropy = std::min(8.f, gpu.properties.limits.maxSamplerAnisotropy), .maxLod = vk::LodClampNone});
+    }
     void load(const GPU& gpu, Room& room, EditMesh* edit, const char* path,
               std::span<const std::byte> actors);
     void compile(const GPU& gpu, Format output);
@@ -1005,9 +1015,7 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
     // A cúpula de tecido (raio 37,4 cm) transmite luz; não é um oclusor opaco.
     lampProjection = glm::perspective(glm::radians(90.f), 1.f, lampNear, 12.f);
     for (auto& direction : header.sun) direction = glm::normalize(direction);
-    surfaceSampler = gpu.device->createSamplerUnique({.magFilter = vk::Filter::eLinear, .minFilter = vk::Filter::eLinear,
-        .mipmapMode = vk::SamplerMipmapMode::eLinear, .anisotropyEnable = gpu.anisotropy,
-        .maxAnisotropy = std::min(8.f, gpu.properties.limits.maxSamplerAnisotropy), .maxLod = float(mips)});
+    createSurfaceSampler(gpu, 0.f);
     constexpr auto clamp = vk::SamplerAddressMode::eClampToBorder;
     depthSampler = gpu.device->createSamplerUnique({.magFilter = vk::Filter::eLinear, .minFilter = vk::Filter::eLinear,
         .addressModeU = clamp, .addressModeV = clamp, .addressModeW = clamp,

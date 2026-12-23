@@ -26,7 +26,7 @@ if [[ ${1:-} == scene ]]; then
 fi
 case "${1:-}" in
     ''|--validation|--benchmark|--capture|--period|--weather|--time|--flashlight|--no-hud|--headless|editor|case|--package|\
-    --scenario|--record|--play|--verify|--profile|--debug|--camera|--overlay) ;;
+    --scenario|--record|--play|--verify|--profile|--debug|--camera|--overlay|--dlss) ;;
     *) exec python3 "$project/scene/dev.py" "$@" ;;
 esac
 if [[ ! -x $build/vigilia-engine || ( ${1:-} == editor && ! -f $build/casa.edit.json ) ]]; then

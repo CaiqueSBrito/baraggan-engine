@@ -55,6 +55,9 @@ struct Frame {
     float4 lightCones[lightLimit]; // Direção e cosseno da borda do cone; -2 ilumina em volta.
     float4 lampColor;       // RGB linear do abajur.
     float4 bounce;          // Luz mínima do dia e das lâmpadas, peso do segundo campo.
+    float4 previousMotion[32];
+    float4 previousAir;     // Tempo, rajada e chuva do quadro anterior; W: reinício.
+    float4 output;          // Largura e altura da saída, deslocamento subpixel.
 };
 [[vk::binding(15)]] ConstantBuffer<Frame> frame;
 

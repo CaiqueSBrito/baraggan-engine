@@ -13,7 +13,9 @@ constexpr Sources sources[] = {
     {"meter.comp.spv",nullptr}, {"screen.vert.spv","resolve.frag.spv"},
     {"tv_program.vertex.spv","tv_program.fragment.spv"},
     {"glass.vert.spv","dust.frag.spv"}, {"glass.vert.spv","dust.frag.spv"},
-    {"shadow_cutout.vert.spv","shadow_cutout.frag.spv"}
+    {"shadow_cutout.vert.spv","shadow_cutout.frag.spv"},
+    {"screen.vert.spv","motion.frag.spv"}, {"moving.vert.spv","moving.frag.spv"},
+    {"moving_actor.vert.spv","moving.frag.spv"}, {"screen.vert.spv","reconstructed.frag.spv"}
 };
 static_assert(std::size(sources) == Pipelines::count);
 
@@ -66,6 +68,7 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Forma
     const bool dustPass = pass == Pass::Dust;
     const bool cloudPass = pass == Pass::DustCloud;
     const bool program = pass == Pass::Television;
+    const bool moving = pass == Pass::Moving, movingActors = pass == Pass::MovingActors;
     const bool depthTest = geometryPass || program;
     auto vs = shader(source.first);
     vk::UniqueShaderModule fs;
@@ -77,7 +80,8 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Forma
     vk::SpecializationMapEntry modeEntry{0, 0, sizeof(mode)};
     vk::SpecializationInfo variant{1, &modeEntry, sizeof(mode), &mode};
     if (geometryDebug) shaders[0].pSpecializationInfo = shaders[1].pSpecializationInfo = &variant;
-    vk::VertexInputBindingDescription binding{0, sizeof(Vertex), vk::VertexInputRate::eVertex};
+    vk::VertexInputBindingDescription vertexBindings[] = {
+        {0, sizeof(Vertex), vk::VertexInputRate::eVertex}, {1, sizeof(Vertex), vk::VertexInputRate::eVertex}};
     vk::VertexInputAttributeDescription attributes[] = {
         {0, 0, Format::eR32G32B32Sfloat, offsetof(Vertex, position)},
         {3, 0, Format::eR32G32B32Sfloat, offsetof(Vertex, layer)},
@@ -97,13 +101,18 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Forma
         {6, 0, Format::eR8G8B8A8Unorm, 0}};
     const vk::VertexInputAttributeDescription shadowCutoutAttributes[] = {
         attributes[0], attributes[1], attributes[2], attributes[4], attributes[7]};
-    if (lines) binding.stride = sizeof(DebugVertex);
+    // O mesmo corpo neste quadro e no anterior.
+    const vk::VertexInputAttributeDescription actorAttributes[] = {
+        attributes[0], {1, 1, Format::eR32G32B32Sfloat, offsetof(Vertex, position)}};
+    if (lines) vertexBindings[0].stride = sizeof(DebugVertex);
     vk::PipelineVertexInputStateCreateInfo vertex{
-        .vertexBindingDescriptionCount = geometryPass || geometryDebug ? 1u : 0u,
-        .pVertexBindingDescriptions = &binding,
+        .vertexBindingDescriptionCount = movingActors ? 2u : geometryPass || geometryDebug || moving ? 1u : 0u,
+        .pVertexBindingDescriptions = vertexBindings,
         .vertexAttributeDescriptionCount = surface || cube || blendPass ? uint32_t(std::size(attributes)) :
-                                           pane || geometryDebug || shadowCutout ? 5u : shadow ? 3u : 0u,
+                                           pane || geometryDebug || shadowCutout ? 5u : shadow || moving ? 3u :
+                                           movingActors ? 2u : 0u,
         .pVertexAttributeDescriptions = lines ? lineAttributes : shadowCutout ? shadowCutoutAttributes :
+                                        movingActors ? actorAttributes :
                                         pane || countOverdraw ? glassAttributes : attributes};
     vk::PipelineInputAssemblyStateCreateInfo assembly{
         .topology = lines ? vk::PrimitiveTopology::eLineList : vk::PrimitiveTopology::eTriangleList};
@@ -146,6 +155,8 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Forma
         formats[0] = output;
         formats[1] = historyFormat;
     }
+    if (pass == Pass::Reconstructed) formats[0] = output;
+    if (pass == Pass::Motion || moving || movingActors) formats[0] = Format::eR16G16Sfloat;
     if (pane) formats[0] = materialFormat;
     uint32_t count = shadow || shadowCutout ? 0u : surface ? 3u : pane || pass == Pass::Resolve ? 2u : 1u;
     vk::PipelineColorBlendStateCreateInfo blend{.attachmentCount = count, .pAttachments = attachments};

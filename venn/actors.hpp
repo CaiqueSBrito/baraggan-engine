@@ -77,6 +77,7 @@ struct ActorBody {
     Deformation deformation;
     std::array<uint32_t, 3> bands; // Índices opacos, de recorte e de recorte sem sombra.
     Bounds bounds{};               // Contém o corpo em qualquer mistura das juntas.
+    const void* id{};              // Quem é, para achar o mesmo corpo no quadro anterior.
 };
 // Nome em português da pose para o movimento; vazio quando não existe.
 std::optional<ResidentMotion> residentMotion(std::string_view name);

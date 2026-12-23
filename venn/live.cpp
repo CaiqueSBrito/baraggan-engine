@@ -128,8 +128,15 @@ void Live::poll(Renderer& renderer, View& v, int& period, int& sky) {
             v.lightning = 0;
         } else if (command == "graphics") {
             auto& key = args.at("setting");
-            bool enabled = args.at("enabled");
-            if (key == "shadows") v.shadows = enabled;
+            const bool enabled = args.value("enabled",false);
+            if (key == "upscale") {
+                const auto found = std::ranges::find(upscaleKeys,args.at("value").get<std::string>());
+                if (found == upscaleKeys.end()) throw std::runtime_error("Modo de reconstrução inválido");
+                const auto mode = Upscale(found-upscaleKeys.begin());
+                if (mode != Upscale::Off && !renderer.upscaleUnavailable().empty())
+                    throw std::runtime_error(renderer.upscaleUnavailable());
+                v.upscale = mode;
+            } else if (key == "shadows") v.shadows = enabled;
             else if (key == "indirect") v.indirect = enabled;
             else if (key == "reflections") v.reflections = enabled;
             else if (key == "ao") v.ao = enabled;
@@ -207,7 +214,7 @@ void Live::presented(const Renderer& renderer, const View& view, const Explorati
         {"daylight",xyz(view.daylight)},{"rain",view.rain},{"lamp",view.lamp},{"flashlight",view.flashlight},
         {"graphics",{{"ao",view.ao},{"shadows",view.shadows},{"reflections",view.reflections},
         {"temporal",view.temporal},{"indirect",view.indirect},{"atmosphere",view.atmosphere},
-        {"autoExposure",view.autoExposure}}},{"debug",view.debug},{"gpu_ms",m.gpuMs},{"visible",m.visibleTriangles}});
+        {"autoExposure",view.autoExposure},{"upscale",upscaleKeys[size_t(view.upscale)]}}},{"debug",view.debug},{"gpu_ms",m.gpuMs},{"visible",m.visibleTriangles}});
     send(result);
 }
 }

@@ -41,7 +41,7 @@ public:
     EditMesh mesh;
     bool closing = false, quit = false;
     // Hora, clima, luzes acesas e portas abertas só para olhar a cena; não são gravados.
-    struct Preview { int period = 0, sky = 1; bool lights = false, doors = false; } preview;
+    struct Preview { int period = 0, sky = 1, upscale = 0; bool lights = false, doors = false; } preview;
     explicit Editor(int fd);
     void open(Renderer& renderer);
     void setActors(Actors* target);

@@ -51,6 +51,7 @@ struct Options {
     const char* profile = nullptr;
     double time = -1;
     const char* capture = nullptr;
+    Upscale upscale = Upscale::Off;
 };
 
 Options parse(int argc, char** argv) {
@@ -64,6 +65,12 @@ Options parse(int argc, char** argv) {
         else if (arg == "--flashlight") opts.flashlight = true;
         else if (arg == "--blackout") opts.blackout = true;
         else if (arg == "--bloom") opts.bloom = true;
+        else if (arg == "--dlss" && i+1 < argc) {
+            const auto found = std::ranges::find(upscaleKeys,std::string_view(argv[++i]));
+            if (found == upscaleKeys.end())
+                throw std::runtime_error("--dlss requer off, native, quality, balanced ou performance");
+            opts.upscale = Upscale(found-upscaleKeys.begin());
+        }
         else if (arg == "--profile" && i+1 < argc) {
             opts.profile = argv[++i];
             opts.benchmark = true;
@@ -114,6 +121,7 @@ Options parse(int argc, char** argv) {
             opts.capture = argv[++i];
         else throw std::runtime_error("Uso: ./engine/run [--validation] [--benchmark | --capture arquivo.png] "
                                       "[--headless] [--no-hud] [--flashlight] [--blackout] [--bloom] [--period day|dusk|night] "
+                                      "[--dlss off|native|quality|balanced|performance] "
                                       "[--weather dry|rain|storm] [--time segundos]");
     }
     if (int(opts.benchmark) + int(opts.capture != nullptr) + int(!opts.routeMode.empty()) +
@@ -162,6 +170,7 @@ struct Camera {
         view.flashlight = opts.flashlight;
         view.mains = !opts.blackout;
         view.bloom = opts.bloom;
+        view.upscale = opts.upscale;
         view.debug = opts.debug;
         view.overlay = opts.overlay;
     }
@@ -304,6 +313,7 @@ void panel(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor&
     ImGui::TextColored({.94f,.75f,.48f,1}, "CASA DOS VENN    /    %s", zone ? zone->name : "Exterior");
     ImGui::Text("%s", m.adapter.c_str());
     ImGui::Text("%u x %u    %u / %u triângulos", m.width, m.height, m.visibleTriangles, m.triangles);
+    if (m.innerWidth != m.width) ImGui::Text("Cena em %u x %u", m.innerWidth, m.innerHeight);
     ImGui::TextDisabled("%u lotes ocultos   Páginas: %u entradas, %u saídas", m.occluded, m.uploads, m.evictions);
     ImGui::Separator();
     if (stats.fps > 0.)
@@ -352,9 +362,18 @@ void panel(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor&
     ImGui::Checkbox("Oclusão", &view.ao);
     ImGui::Checkbox("Atmosfera", &view.atmosphere);
     ImGui::SameLine(195);
+    ImGui::BeginDisabled(view.upscale != Upscale::Off);
     ImGui::Checkbox("TAA", &view.temporal);
-    ImGui::SameLine(195);
+    ImGui::EndDisabled();
     ImGui::Checkbox("Bloom", &view.bloom);
+    const auto& unavailable = renderer.upscaleUnavailable();
+    int upscale = unavailable.empty() ? int(view.upscale) : 0;
+    ImGui::SetNextItemWidth(165);
+    ImGui::BeginDisabled(!unavailable.empty());
+    if (ImGui::Combo("DLSS",&upscale,upscaleNames.data(),int(upscaleNames.size()))) view.upscale = Upscale(upscale);
+    ImGui::EndDisabled();
+    if (unavailable.empty()) ImGui::TextDisabled("%s",upscaleCredit);
+    else ImGui::TextWrapped("%s",unavailable.c_str());
     ImGui::Separator();
     ImGui::TextDisabled("WASD andar   Shift correr   Ctrl agachar");
     ImGui::TextDisabled("Mouse direito olhar   E usar   G mover");
@@ -593,6 +612,7 @@ void run(SDL_Window* window, const Options& opts) {
     uint64_t previous = SDL_GetTicksNS();
     double dtMs = 0;
     bool npcVoice = false;
+    bool asked = opts.upscale != Upscale::Off;
     for (;;) {
         const auto frameStart = pilot ? SDL_GetTicksNS() : 0;
         const auto previousImpacts = pilot ? game->impacts.size() : 0;
@@ -813,6 +833,7 @@ void run(SDL_Window* window, const Options& opts) {
                 auto opening = opts;
                 opening.period = editor->preview.period;
                 opening.sky = editor->preview.sky;
+                opening.upscale = Upscale(editor->preview.upscale);
                 camera = Camera(renderer.initial,opening);
                 play();
                 dust.reset();
@@ -826,6 +847,7 @@ void run(SDL_Window* window, const Options& opts) {
                 camera.period = camera.destination = preview.period;
                 camera.progress = 1;
                 camera.sky = preview.sky;
+                view.upscale = Upscale(preview.upscale);
                 view.daylight = glm::vec3(0);
                 view.daylight[preview.period] = 1;
                 view.rain = view.wetness = intensity[preview.sky];
@@ -877,6 +899,10 @@ void run(SDL_Window* window, const Options& opts) {
                     throw std::runtime_error("Apresentação interrompida durante passo fixo");
                 SDL_Delay(1);
             }
+        }
+        if (asked && !renderer.upscaleUnavailable().empty()) {
+            std::fprintf(stderr,"DLSS indisponível; seguindo com TAA. %s\n",renderer.upscaleUnavailable().c_str());
+            asked = false;
         }
         if (pilot && game->impacts.size() > previousImpacts)
             std::printf("Quadro da ruptura até a apresentação: %.2f ms\n",(SDL_GetTicksNS()-frameStart)*1e-6);

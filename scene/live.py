@@ -16,6 +16,7 @@ DEV = BUILD / 'dev'
 TOKEN = hashlib.sha256(bytes(BUILD)).hexdigest()[:16]
 RUNTIME = Path(os.environ.get('XDG_RUNTIME_DIR') or tempfile.gettempdir()) / f'vigilia-{os.getuid()}-{TOKEN}'
 ADDRESS = str(RUNTIME / 'control')
+UPSCALE = ('off', 'native', 'quality', 'balanced', 'performance')
 
 
 def request(command, *, optional=False, **values):
@@ -92,7 +93,14 @@ def handle(args):
                 shutil.copyfile(overlay, target)
                 values['overlay'] = str(target)
     elif action == 'graphics':
-        values.update(setting=args.setting, enabled=args.value == 'on')
+        modes = UPSCALE if args.setting == 'upscale' else ('on', 'off')
+        if args.value not in modes:
+            raise ValueError(f"{args.setting} aceita {', '.join(modes)}")
+        values['setting'] = args.setting
+        if args.setting == 'upscale':
+            values['value'] = args.value
+        else:
+            values['enabled'] = args.value == 'on'
     elif action in ('weather', 'inspect', 'time'):
         values['value'] = args.value
     elif action in ('lamp', 'flashlight'):
@@ -115,8 +123,8 @@ def register(commands):
     capture = actions.add_parser('capture')
     capture.add_argument('path', type=Path, nargs='?')
     capture.add_argument('--output', type=Path)
-    for name in ('flashlight', 'lamp', 'graphics'):
-        switch = actions.add_parser(name)
-        if name == 'graphics':
-            switch.add_argument('setting', choices=('shadows', 'ao', 'reflections', 'indirect', 'temporal', 'atmosphere', 'autoExposure'))
-        switch.add_argument('value', choices=('on', 'off'))
+    for name in ('flashlight', 'lamp'):
+        actions.add_parser(name).add_argument('value', choices=('on', 'off'))
+    graphics = actions.add_parser('graphics')
+    graphics.add_argument('setting', choices=('shadows', 'ao', 'reflections', 'indirect', 'temporal', 'atmosphere', 'autoExposure', 'upscale'))
+    graphics.add_argument('value', help=f"on ou off; em upscale, {', '.join(UPSCALE)}")

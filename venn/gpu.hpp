@@ -10,9 +10,13 @@
 #include <fstream>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace venn {
+// Extensões pedidas pela reconstrução opcional; vazias quando ela não existe nesta máquina.
+std::vector<std::string> upscaleInstanceExtensions();
+std::vector<std::string> upscaleDeviceExtensions(vk::Instance instance, vk::PhysicalDevice physical);
 inline void check(VkResult result) {
     if (result != VK_SUCCESS)
         throw std::runtime_error("Vulkan: " + vk::to_string(vk::Result(result)));
@@ -24,7 +28,7 @@ struct GPU {
     vk::PhysicalDevice physical;
     vk::PhysicalDeviceProperties properties;
     uint32_t family{}, timestampBits{};
-    bool budget{}, anisotropy{};
+    bool budget{}, anisotropy{}, upscaling{};
     vk::UniqueDevice device;
     vk::Queue queue;
     mutable MemoryLedger memory; // Precisa sobreviver ao alocador, que ainda avisa ao soltar blocos.
@@ -38,10 +42,19 @@ struct GPU {
         if (presents && !(extensions = SDL_Vulkan_GetInstanceExtensions(&count)))
             throw std::runtime_error(SDL_GetError());
         const char* layer = "VK_LAYER_KHRONOS_validation";
+        std::vector<const char*> wanted(extensions, extensions + count);
+        const auto extra = upscaleInstanceExtensions();
+        if (!extra.empty()) {
+            const auto offered = vk::enumerateInstanceExtensionProperties();
+            for (const auto& name : extra)
+                if (std::ranges::any_of(offered, [&](auto& ext) { return name == ext.extensionName.data(); }) &&
+                    std::ranges::none_of(wanted, [&](const char* used) { return name == used; }))
+                    wanted.push_back(name.c_str());
+        }
         vk::ApplicationInfo app{.pApplicationName = "VIGÍLIA", .apiVersion = VK_API_VERSION_1_3};
         instance = vk::createInstanceUnique({.pApplicationInfo = &app,
             .enabledLayerCount = validation ? 1u : 0u, .ppEnabledLayerNames = &layer,
-            .enabledExtensionCount = count, .ppEnabledExtensionNames = extensions});
+            .enabledExtensionCount = uint32_t(wanted.size()), .ppEnabledExtensionNames = wanted.data()});
         if (presents) {
             VkSurfaceKHR raw;
             if (!SDL_Vulkan_CreateSurface(window, *instance, nullptr, &raw))
@@ -50,10 +63,12 @@ struct GPU {
         }
 
         int best = -1;
+        std::vector<std::string> needs;
         for (auto candidate : instance->enumeratePhysicalDevices()) {
             auto props = candidate.getProperties();
             if (props.apiVersion < VK_API_VERSION_1_3) continue;
-            auto features = candidate.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan13Features>();
+            auto features = candidate.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan12Features,
+                                                   vk::PhysicalDeviceVulkan13Features>();
             const auto& core = features.get<vk::PhysicalDeviceVulkan13Features>();
             if (!core.dynamicRendering || !core.synchronization2 ||
                 !features.get<vk::PhysicalDeviceFeatures2>().features.textureCompressionBC ||
@@ -77,6 +92,9 @@ struct GPU {
                 family = i;
                 timestampBits = families[i].timestampValidBits;
                 budget = has(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+                needs = upscaleDeviceExtensions(*instance, candidate);
+                upscaling = !needs.empty() && std::ranges::all_of(needs, has) &&
+                            features.get<vk::PhysicalDeviceVulkan12Features>().bufferDeviceAddress;
                 anisotropy = features.get<vk::PhysicalDeviceFeatures2>().features.samplerAnisotropy;
                 best = score;
                 break;
@@ -87,9 +105,15 @@ struct GPU {
         std::vector<const char*> enabled;
         if (presents) enabled.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
         if (budget) enabled.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+        if (upscaling)
+            for (const auto& name : needs)
+                if (std::ranges::none_of(enabled, [&](const char* used) { return name == used; }))
+                    enabled.push_back(name.c_str());
         float priority = 1;
         vk::DeviceQueueCreateInfo queueInfo{.queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority};
-        vk::PhysicalDeviceVulkan13Features core{.synchronization2 = true, .dynamicRendering = true};
+        vk::PhysicalDeviceVulkan12Features addresses{.bufferDeviceAddress = true};
+        vk::PhysicalDeviceVulkan13Features core{.pNext = upscaling ? &addresses : nullptr,
+                                                .synchronization2 = true, .dynamicRendering = true};
         vk::PhysicalDeviceFeatures requested{.imageCubeArray = true, .samplerAnisotropy = anisotropy,
                                              .textureCompressionBC = true};
         device = physical.createDeviceUnique({.pNext = &core, .queueCreateInfoCount = 1, .pQueueCreateInfos = &queueInfo,

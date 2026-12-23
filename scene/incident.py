@@ -20,6 +20,7 @@ import damage
 import editing
 import fracture
 import house
+import live
 import neighborhood
 import occurrence
 import studio
@@ -189,6 +190,7 @@ def main():
     parser.add_argument('--ocorrencia', default=occurrence.VIG_ID, help='ID da ocorrência (padrão: vig-001)')
     parser.add_argument('--validation', action='store_true')
     parser.add_argument('--weather', choices=('dry', 'rain', 'storm'), default='rain')
+    parser.add_argument('--dlss', choices=live.UPSCALE, help='Reconstrução DLSS desta partida')
     parser.add_argument('--resgate', type=Path, help='Executar resgate automático em diretório novo, com save isolado')
     parser.add_argument('--headless', action='store_true', help='Rodar o resgate sem tela nem servidor gráfico')
     args = parser.parse_args()
@@ -236,6 +238,8 @@ def main():
             if not resolved['is_legacy']:
                 command.extend(('--package', str(resolved['package'])))
             command.extend(('--weather', args.weather))
+            if args.dlss:
+                command.extend(('--dlss', args.dlss))
             env = os.environ.copy()
             if args.validation:
                 command.append('--validation')

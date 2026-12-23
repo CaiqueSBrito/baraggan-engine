@@ -11,6 +11,8 @@ class Deform {
 public:
     // Recursos de um quadro em voo, criados no primeiro uso.
     struct Target {
+        struct Body { const void* id; uint32_t source, count, target; };
+        std::vector<Body> bodies; // Na ordem de mesh.parts.
         WorldMesh mesh{MemoryKind::CharacterGeometry};
         Buffer posed{MemoryKind::CharacterGeometry};
         std::unique_ptr<Buffer> palette;

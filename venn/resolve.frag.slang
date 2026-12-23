@@ -8,7 +8,9 @@
 
 struct Output {
     float4 displayColor : SV_Target0;
+#ifndef RECONSTRUCTED
     float4 nextHistory : SV_Target1;
+#endif
 };
 
 float3 toYCoCg(float3 c) {
@@ -61,7 +63,7 @@ float3 resolve(int2 pixel, float2 uv, float z, float3 color, bool glass) {
 Output main(float4 position : SV_Position) {
     Output result;
     int2 pixel = int2(position.xy);
-    float2 uv = position.xy / frame.screen.xy;
+    float2 uv = position.xy / frame.output.xy;
     if (frame.debug.x != 0) {
         float3 color = lighting.Sample(uv).rgb;
         if (frame.debug.x == 8) {
@@ -73,9 +75,15 @@ Output main(float4 position : SV_Position) {
             color = sqrt(color / (color + .16));
         }
         result.displayColor = float4(color,1.);
+#ifndef RECONSTRUCTED
         result.nextHistory = float4(0.);
+#endif
         return result;
     }
+#ifdef RECONSTRUCTED
+    // A reconstrução já escreveu o quadro linear no tamanho da saída.
+    float3 x = max(float3(0.),history.Load(int3(pixel,0)).rgb);
+#else
     float z = depthMap.Sample(uv).r;
     // Sem pigmento difuso no vidro. Guardar o movimento no sinal da profundidade
     // para rejeitar também o caso inverso: a cortina passa na frente do vidro.
@@ -83,6 +91,7 @@ Output main(float4 position : SV_Position) {
     float3 x = resolve(pixel,uv,z,lighting.Sample(uv).rgb,glass);
     // Histórico linear antes de exposição e composição do diagnóstico.
     result.nextHistory = float4(x,glass ? -linearDepth(z) : linearDepth(z));
+#endif
     x *= frame.eyeExposure.w * (frame.meter.y > 0. ? exp2(exposure[0]) : 1.);
     // Difusão das altas luzes (frame.bloom.x intensidade; frame.bloom.y desliga/liga o efeito).
     if (frame.bloom.x > 0. && frame.bloom.y > 0.) x += bloom.Sample(uv).rgb * frame.bloom.x;

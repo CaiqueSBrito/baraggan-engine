@@ -20,6 +20,12 @@ class Rubble;
 struct Room;
 struct EditMesh;
 struct Resources;
+// Reconstrução opcional por DLSS; Off mantém o TAA na resolução da janela.
+enum class Upscale { Off, Native, Quality, Balanced, Performance };
+inline constexpr std::array upscaleKeys{"off", "native", "quality", "balanced", "performance"};
+inline constexpr std::array upscaleNames{"Desligado (TAA)", "Nativo", "Qualidade", "Equilibrado", "Desempenho"};
+// A licença do SDK pede a atribuição onde a opção aparece.
+inline constexpr auto upscaleCredit = "NVIDIA DLSS. © NVIDIA Corporation.";
 struct View {
     glm::vec3 eye, forward;
     float exposure = 1.0f;
@@ -30,6 +36,7 @@ struct View {
     glm::vec3 daylight{1,0,0}; // Pesos lineares: dia, entardecer, noite.
     double time = 0;
     float rain = 0, wetness = 0, lightning = 0;
+    Upscale upscale = Upscale::Off;
     bool autoExposure = true;
     float zoom = 1;
     int debug = 0;
@@ -50,6 +57,7 @@ enum Effect { Characters, Sun, Streaming, Lamp, Beam, Probe, Materials, Glass, L
 struct Metrics {
     std::string adapter;
     uint32_t width{}, height{}, triangles{};
+    uint32_t innerWidth{}, innerHeight{}; // Tamanho em que a cena é desenhada antes da reconstrução.
     uint32_t visibleTriangles{}, occluded{}, uploads{}, evictions{};
     uint32_t frame{}, gpuFrame = UINT32_MAX; // Quadro apresentado e quadro a que pertencem os tempos de GPU.
     double fenceMs{}, acquireMs{}, presentMs{};
@@ -78,6 +86,7 @@ public:
     bool vsync() const;
     void setVSync(bool enabled);
     const char* unlockedMode() const; // Nulo se a superfície exigir FIFO.
+    const std::string& upscaleUnavailable() const; // Vazio quando o DLSS pode ser usado.
     // Não medir quadros descartados ao recriar a swapchain.
     bool draw(const View& view, bool panel, const char* capturePath);
     void refreshMemory();
