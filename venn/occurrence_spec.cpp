@@ -138,6 +138,11 @@ glm::vec3 requireVec3(const Json& value, std::string_view context, bool normaliz
 }
 } // namespace
 
+bool OccurrenceSpec::embodies(std::string_view npc) const {
+    constexpr std::string_view family[] = {"/npc/mara","/npc/daren","/npc/lia","/npc/nilo"};
+    return venn() && std::ranges::any_of(family, [&](std::string_view suffix) { return npc.ends_with(suffix); });
+}
+
 std::string OccurrenceSpec::upperId() const {
     std::string result = id;
     for (char& ch : result) {

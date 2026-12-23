@@ -44,7 +44,7 @@ public:
     explicit Editor(int fd);
     void open(Renderer& renderer);
     void setActors(Actors* target);
-    void poseActors(glm::vec3 viewer, float dt, const class Machine* machine, const BanePose& bane);
+    void poseActors(glm::vec3 viewer, float dt); // Os da planta em edição, como o jogo os abre.
     void draw(View& view);
 
 private:
@@ -70,6 +70,7 @@ private:
         bool point() const { return isLight || isSound; }
         bool loose() const { return isNpc || isEmpty || point(); } // sem malha própria
         std::string npcModel;
+        ResidentMotion npcPose = ResidentMotion::Auto;
         float npcHeight = 1.7f, npcRadius = .25f;
         Bounds switchBox{};
         const char* name() const { return path.c_str()+path.rfind('/')+1; }

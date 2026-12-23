@@ -15,6 +15,22 @@ float3 toYCoCg(float3 c) {
     return float3(dot(c,float3(.25,.5,.25)), .5*(c.r-c.b), .5*c.g - .25*(c.r+c.b));
 }
 
+// Prende o histórico às cores vizinhas, com a folga pedida, para um corpo em movimento não deixar rastro.
+float3 clip(float2 uv, float3 color, float3 old, float slack) {
+    float3 lo = toYCoCg(color), hi = lo;
+    for (int i=-1; i<=1; ++i) {
+        for (int j=-1; j<=1; ++j) {
+            if (i==0 && j==0) continue;
+            float3 s = toYCoCg(lighting.SampleLevel(uv + float2(i,j)/frame.screen.xy,0.).rgb);
+            lo = min(lo,s);
+            hi = max(hi,s);
+        }
+    }
+    float3 room = slack*(hi-lo);
+    float3 c = clamp(toYCoCg(old),lo-room,hi+room);
+    return float3(c.x+c.y-c.z, c.x+c.z, c.x-c.y-c.z);
+}
+
 float3 resolve(int2 pixel, float2 uv, float z, float3 color, bool glass) {
     if (frame.screen.w == 0.) return color;
     // Não arrastar um clarão por vários quadros após a descarga.
@@ -25,7 +41,8 @@ float3 resolve(int2 pixel, float2 uv, float z, float3 color, bool glass) {
         float4 old = history.Load(int3(pixel,0));
         // Uma dobra do linho pode revelar o vidro mesmo com a câmera fixa.
         if ((old.a < 0.) != glass) return color;
-        return lerp(color,old.rgb,.875 * confidence);
+        // A folga mantém o acúmulo da cena parada; só cai o que não pertence mais a este ponto.
+        return max(float3(0.),lerp(color,clip(uv,color,old.rgb,.25),.875 * confidence));
     }
     if (z >= 1.) return color;
     float4 prev = mul(frame.previousVP, float4(positionAt(uv,z),1.));
@@ -35,20 +52,9 @@ float3 resolve(int2 pixel, float2 uv, float z, float3 color, bool glass) {
     float4 old = history.SampleLevel(oldUV,0.);
     // A profundidade do próprio histórico rejeita superfícies recém-reveladas.
     if ((old.a < 0.) != glass || abs(abs(old.a) - prev.w) > max(.012, .013*prev.w)) return color;
-    float3 lo = toYCoCg(color), hi = lo;
-    for (int i=-1; i<=1; ++i) {
-        for (int j=-1; j<=1; ++j) {
-            if (i==0 && j==0) continue;
-            float3 s = toYCoCg(lighting.SampleLevel(uv + float2(i,j)/frame.screen.xy,0.).rgb);
-            lo = min(lo,s);
-            hi = max(hi,s);
-        }
-    }
-    float3 c = clamp(toYCoCg(old.rgb),lo,hi);
-    float3 clipped = float3(c.x+c.y-c.z, c.x+c.z, c.x-c.y-c.z);
     float pixels = length((oldUV-uv)*frame.screen.xy);
     float weight = lerp(.88,.55,smoothstep(1.5,16.,pixels));
-    return max(float3(0.),lerp(color,clipped,weight * confidence));
+    return max(float3(0.),lerp(color,clip(uv,color,old.rgb,0.),weight * confidence));
 }
 
 [shader("fragment")]

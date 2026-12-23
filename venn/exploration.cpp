@@ -21,10 +21,13 @@ struct Lights final : Host {
     std::array<uint8_t,32>& states;
     vec3 feet;
     Navigator* map;
-    Lights(std::array<uint8_t,32>& target, vec3 player, Navigator* navigation)
-        : states(target), feet(player), map(navigation) {}
+    const std::function<bool(std::string_view)>& reserved;
+    Lights(std::array<uint8_t,32>& target, vec3 player, Navigator* navigation,
+           const std::function<bool(std::string_view)>& cast)
+        : states(target), feet(player), map(navigation), reserved(cast) {}
     std::optional<vec3> player() override { return feet; }
     Navigator* navigator() override { return map; }
+    bool npcBusy(std::string_view id) override { return reserved && reserved(id); }
     void light(uint32_t light, LightAction action) override {
         auto& state = states[light];
         state = action == LightAction::Toggle ? state ^ 1 : action == LightAction::On;
@@ -142,6 +145,28 @@ void Exploration::restart() {
     halted.clear();
 }
 
+void Exploration::reserve(std::function<bool(std::string_view)> cast) { reserved = std::move(cast); }
+
+std::span<const PlacedActor> Exploration::npcs() {
+    bodies.clear();
+    for (const auto& placed : room.npcs) {
+        if (reserved && reserved(placed.id)) continue;
+        auto& actor = bodies.emplace_back(placed);
+        if (!machine) continue;
+        const auto states = machine->npcs();
+        const auto state = std::ranges::find(states,placed.id,&NpcState::id);
+        if (state == states.end()) continue;
+        actor.feet = state->feet;
+        actor.yaw = state->yaw;
+        actor.walking = state->walking;
+        actor.talk = state->speechRemaining > 0 ? 1.f : 0.f;
+        actor.motion = state->walking ? ResidentMotion::Auto
+                                      : residentMotion(state->pose).value_or(ResidentMotion::Auto);
+        actor.seconds = state->poseSeconds;
+    }
+    return bodies;
+}
+
 const NpcState* Exploration::npc(const Room::Trigger& trigger) const {
     if (!machine || trigger.instance >= machine->size()) return nullptr;
     const auto npcs = machine->npcs();
@@ -183,7 +208,8 @@ RayHit Exploration::sweep(vec3 origin, vec3 direction, float limit, float radius
 float Exploration::gaze(const View& view, float limit) const {
     float distance = sweep(view.eye,view.forward,limit).distance;
     for (const auto& trigger : room.triggers)
-        if (npc(trigger)) distance = cast(volume(trigger),view.eye,view.forward,distance).distance;
+        if (const auto* owner = npc(trigger); owner && !(reserved && reserved(owner->id)))
+            distance = cast(volume(trigger),view.eye,view.forward,distance).distance;
     return distance;
 }
 
@@ -196,7 +222,7 @@ void Exploration::report(std::optional<std::string> error) {
 void Exploration::circuits(View& view, float dt) {
     if (!machine) return;
     if (navigation) navigation->updateGeometry(view);
-    Lights host(states,feet(),navigation.get());
+    Lights host(states,feet(),navigation.get(),reserved);
     report(machine->advance(dt,host));
     if (!room.controlled) return;
     view.circuits = 0;
@@ -369,6 +395,7 @@ void Exploration::aim(const View& view) {
     }
     trigger = -1;
     for (int i = 0; i < int(room.triggers.size()); ++i) {
+        if (const auto* owner = npc(room.triggers[i]); owner && reserved && reserved(owner->id)) continue;
         const float distance = hit(volume(room.triggers[i]),view);
         if (distance < reach && distance <= nearest + .001f) {
             trigger = i;
@@ -394,7 +421,7 @@ void Exploration::interact() {
     if (inspecting()) inspection = -1;
     else if (!focused() && held < 0) {
         if (trigger >= 0) {
-            Lights host(states,feet(),navigation.get());
+            Lights host(states,feet(),navigation.get(),reserved);
             report(machine->trigger(room.triggers[trigger].instance,host));
         } else if (evidence >= 0) {
             inspection = evidence;

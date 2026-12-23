@@ -14,6 +14,11 @@ vec3 xyz(const Json& v) { return {v.at(0).get<float>(),v.at(1).get<float>(),v.at
 Body volume(vec3 p, vec3 half, glm::vec2 axis = {1,0}) {
     return {{p.x,p.z},{half.x,half.z},axis,p.y-half.y,p.y+half.y};
 }
+PlacedActor standing(const std::string& id, const Json& npc) {
+    return {id,npc.at("model"),xyz(npc.at("position")),glm::radians(npc.value("yaw",0.f)),false,0,
+            residentMotion(npc.value("pose",std::string{})).value_or(ResidentMotion::Auto)};
+}
+
 // O editor envia a autoria do bairro inteiro; a máquina recebe só os objetos desta casa.
 Json blueprints(const Json& studio, const Json& entities) {
     Json graphs = Json::object(), bindings = Json::object();
@@ -50,7 +55,7 @@ Json blueprints(const Json& studio, const Json& entities) {
             const auto source = table->find(id);
             if (source == table->end() || !source->is_object() || !source->contains("position")) continue;
             Json item = {{"position",source->at("position")}};
-            for (const char* key : {"yaw","height","radius","voice_actor"})
+            for (const char* key : {"yaw","height","radius","voice_actor","pose","speed"})
                 if (source->contains(key)) item[key] = source->at(key);
             Json falas = Json::array();
             const auto addLines = [&](const Json& lines) {
@@ -188,9 +193,14 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         room.panes.push_back({{v[0],v[1]},{v[2],v[3]},{v[4],v[5]},v[6],v[7]});
     }
     room.sounds.clear();
+    room.npcs.clear();
     room.blueprints.reset();
     const auto& d = data.at("studio");
     const auto& entities = data.at("entities");
+    if (const auto npcs = d.find("npcs"); npcs != d.end())
+        for (const auto& [id,npc] : npcs->items())
+            if (entities.contains(id) && !npc.value("model",std::string{}).empty())
+                room.npcs.push_back(standing(id,npc));
     const auto& root = data.at("root").get_ref<const std::string&>();
     for (const auto& [id,item] : entities.items()) {
         if (item.at("kind") != "light") continue;

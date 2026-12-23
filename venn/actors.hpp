@@ -51,14 +51,14 @@ struct CharacterInfo {
     std::string id, name;
     float height = 1.7f, radius = 0.25f;
 };
-struct EditorPose {
+struct PlacedActor {
     std::string id, modelId; // O objeto na planta e o personagem que ele mostra.
     glm::vec3 feet{};
     float yaw = 0.f; // radianos; 0 aponta para +Z.
     bool walking{};  // A passada acompanha o deslocamento de `feet`.
     float talk = 0.f;
     ResidentMotion motion = ResidentMotion::Auto; // Pose escolhida; Auto anda, fala ou fica parado.
-    float seconds = 0.f; // Tempo desde o início da pose escolhida.
+    float seconds = -1.f; // Tempo desde o início da pose escolhida; negativo: ele já está nela.
 };
 // Altura do piso visível sob um ponto dado na altura dos pés.
 using Ground = std::function<float(glm::vec3)>;
@@ -87,8 +87,8 @@ public:
     ~Actors();
 
     void setGround(Ground); // Sem ela, cada corpo pisa num plano na altura dos próprios pés.
-    void animate(const GameState&, glm::vec3 viewer, float dt, const BanePose& bane = {});
-    void poseEditor(std::span<const EditorPose> poses, glm::vec3 viewer, float dt, const BanePose& bane = {});
+    // Atua o jogador, o elenco da ocorrência, se houver, e os personagens postos na planta.
+    void animate(glm::vec3 viewer, float dt, const BanePose&, std::span<const PlacedActor>, const GameState* cast = nullptr);
     float duration(BaneMotion) const; // segundos do clipe; zero sem personagem jogável no elenco
 
     [[nodiscard]] std::span<const CharacterInfo> characters() const;

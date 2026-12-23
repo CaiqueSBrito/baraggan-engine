@@ -1,9 +1,11 @@
 #pragma once
 
+#include "actors.hpp"
 #include "placement.hpp"
 #include <nlohmann/json_fwd.hpp>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -76,6 +78,7 @@ struct Room {
     std::vector<uint8_t> floorMaterials; // SoundMaterialId do piso, um por cômodo.
     static constexpr size_t maxSounds = 32;
     std::vector<SoundSource> sounds;
+    std::vector<PlacedActor> npcs; // Os que têm modelo, como foram postos na planta.
     bool collides(int i) const { return i != rug() && !removed[i]; }
     // Pose da folha da porta aberta em `angle` radianos: cosseno, seno e deslocamento em XZ.
     glm::vec4 swung(int door, float angle) const;
@@ -124,6 +127,10 @@ public:
     const std::string& failure() const { return halted; }
     // Máquina em execução, com as falas e poses dos NPCs; nula sem blueprints.
     const Machine* blueprintMachine() const { return machine.get(); }
+    // NPCs com modelo, onde os blueprints os deixaram.
+    std::span<const PlacedActor> npcs();
+    // NPCs que a ocorrência encarna por conta própria: saem de npcs() e os blueprints não os comandam.
+    void reserve(std::function<bool(std::string_view)> cast);
     // Varre uma esfera (raio zero: um raio) pela casa sólida, com portas e móveis onde estão.
     RayHit sweep(glm::vec3 origin, glm::vec3 direction, float limit, float radius = 0) const;
     // Distância do que está no centro do olhar: a casa ou um NPC dos blueprints.
@@ -167,6 +174,8 @@ private:
     std::array<uint8_t,32> states{};
     // Copiar a exploração compartilha a máquina; a cópia chama restart() antes de alterá-la.
     std::shared_ptr<Machine> machine;
+    std::vector<PlacedActor> bodies;
+    std::function<bool(std::string_view)> reserved;
     // Só existe quando a cena tem NPC.
     std::shared_ptr<Navigator> navigation;
     std::string halted;

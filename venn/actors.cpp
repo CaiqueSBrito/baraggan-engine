@@ -979,7 +979,7 @@ struct Actors::Data {
     std::unordered_map<std::string, size_t> charInfoById;
     std::optional<size_t> creatureModel;
     std::optional<size_t> playerModel;
-    // Personagens postos no editor: o mesmo modelo pode aparecer várias vezes.
+    // Personagens postos na planta: o mesmo modelo pode aparecer várias vezes.
     struct Placed { size_t model; uint32_t seed; Motion motion; };
     std::unordered_map<std::string, Placed> placed;
     Ground ground;
@@ -990,6 +990,8 @@ struct Actors::Data {
     std::vector<std::byte> tiles;
     uint32_t maxVertices{}, indexCount{};
     uint64_t indexRevision{};
+    void perform(const GameState&, vec3 viewer, float dt);
+    void perform(std::span<const PlacedActor>, vec3 viewer, float dt, size_t reservedVertices, size_t reservedIndices);
     void arrange();
 };
 
@@ -1093,50 +1095,29 @@ Actors::~Actors() = default;
 
 void Actors::setGround(Ground ground) { data->ground = std::move(ground); }
 
-void Actors::animate(const GameState& state, vec3 viewer, float dt, const BanePose& bane) {
-    dt = std::isfinite(dt) ? std::max(0.f, dt) : 0.f;
-    data->posed.clear();
-    data->crowd.clear();
-    auto slotOf = [&](size_t modelIndex) -> std::pair<bool, size_t> {
-        const auto& model = data->models[modelIndex];
-        if (model.kind == KindPlayer) return {true, 0};
-        if (model.kind == KindCreature) return {false, size_t(Parasite)};
-        // Só os quatro residentes ocupam slot de estado; extras do catálogo ficam sem slot e não são animados.
-        for (size_t k = 0; k < std::min(data->characterModels.size(), size_t(Parasite)); ++k)
-            if (data->characterModels[k] == modelIndex) return {false, k};
-        return {false, size_t(-1)};
-    };
-    for (size_t i = 0; i < data->models.size(); ++i) {
-        auto& model = data->models[i];
-        const auto [isPlayer, slot] = slotOf(i);
-        const bool isCreature = model.kind == KindCreature;
+void Actors::Data::perform(const GameState& state, vec3 viewer, float dt) {
+    // Só os quatro residentes ocupam slot de estado; extras do catálogo entram apenas pela planta.
+    auto act = [&](size_t index, size_t slot) {
+        auto& model = models[index];
         auto& m = model.motion;
-        if (!isPlayer && !isCreature && slot >= size_t(Parasite)) {
+        if (!state.actors[slot].visible) {
             m.seen = false;
-            continue;
+            return;
         }
-        const bool visible = isPlayer ? bane.visible : state.actors[slot].visible;
-        const vec3 feet = isPlayer ? (finite(bane.feet) ? bane.feet : vec3{0.f})
-                                   : (finite(state.actors[slot].feet) ? state.actors[slot].feet : vec3{0.f});
-        if (!visible) {
-            m.seen = false;
-            continue;
-        }
+        const bool isCreature = model.kind == KindCreature;
+        const vec3 feet = finite(state.actors[slot].feet) ? state.actors[slot].feet : vec3{0.f};
         const float distance = lengthSquared(feet - viewer);
         const float split = isCreature ? 4.6f : 6.5f;
         const float threshold = split + (model.lod == 1 ? -.4f : .4f);
         model.lod = distance > threshold * threshold ? 1 : 0;
         const bool snap = appears(m, feet);
         const auto& geometry = model.lods[model.lod];
-        if (isPlayer) {
-            advanceBane(model, m, bane, dt, snap);
-            drawBane(model, m, bane, data->ground, geometry, data->crowd, dt, snap);
-        } else if (isCreature) {
+        if (isCreature) {
             const auto& actor = state.actors[slot];
             advanceParasite(m, actor, dt, snap);
             m.feet = feet;
             m.seen = true;
-            drawParasite(model, m, actor, geometry, data->crowd);
+            drawParasite(model, m, actor, geometry, crowd);
         } else {
             Cue cue{state.actors[slot], stateClip(state, int(slot))};
             cue.actor.feet = feet;
@@ -1145,10 +1126,38 @@ void Actors::animate(const GameState& state, vec3 viewer, float dt, const BanePo
             cue.distance = dt * motionOf(cue.actor);
             cue.seat = cue.imposed == RSit;
             advanceResident(model, m, cue, uint32_t(slot), dt, snap);
-            drawResident(model, m, cue, data->ground, geometry, data->crowd, dt, snap);
+            drawResident(model, m, cue, ground, geometry, crowd, dt, snap);
         }
-        data->posed.push_back(&geometry);
+        posed.push_back(&geometry);
+    };
+    for (size_t slot = 0; slot < std::min(characterModels.size(), size_t(Parasite)); ++slot)
+        act(characterModels[slot], slot);
+    if (creatureModel) act(*creatureModel, Parasite);
+}
+
+void Actors::animate(vec3 viewer, float dt, const BanePose& bane, std::span<const PlacedActor> placed,
+                     const GameState* cast) {
+    dt = std::isfinite(dt) ? std::max(0.f, dt) : 0.f;
+    data->posed.clear();
+    data->crowd.clear();
+    if (data->playerModel) {
+        // O jogador fica sempre junto da câmera, no modelo próximo.
+        auto& player = data->models[*data->playerModel];
+        if (!bane.visible) player.motion.seen = false;
+        else {
+            const bool snap = appears(player.motion, finite(bane.feet) ? bane.feet : vec3{0.f});
+            advanceBane(player, player.motion, bane, dt, snap);
+            drawBane(player, player.motion, bane, data->ground, player.lods[0], data->crowd, dt, snap);
+            data->posed.push_back(&player.lods[0]);
+        }
     }
+    if (cast) data->perform(*cast, viewer, dt);
+    size_t vertices = 0, indices = 0;
+    for (const auto* lod : data->posed) {
+        vertices += lod->count;
+        indices += lod->indices.size();
+    }
+    data->perform(placed, viewer, dt, vertices, indices);
     data->arrange();
 }
 
@@ -1159,14 +1168,10 @@ float Actors::duration(BaneMotion motion) const {
     return clip <= clips.size() ? clips[clip - 1].duration : 0.f;
 }
 
-void Actors::poseEditor(std::span<const EditorPose> poses, vec3 viewer, float dt, const BanePose& bane) {
-    dt = std::isfinite(dt) ? std::max(0.f, dt) : 0.f;
-    Model* player = bane.visible && data->playerModel ? &data->models[*data->playerModel] : nullptr;
-    for (auto& model : data->models)
-        if (&model != player) model.motion.seen = false;
-
+// Os buffers da GPU comportam cada modelo próximo uma vez; os postos dividem o que o jogador e o elenco deixaram.
+void Actors::Data::perform(std::span<const PlacedActor> poses, vec3 viewer, float dt, size_t usedV, size_t usedI) {
     struct Candidate {
-        const EditorPose* pose;
+        const PlacedActor* pose;
         size_t modelIndex;
         vec3 feet;
         float dist2;
@@ -1175,27 +1180,22 @@ void Actors::poseEditor(std::span<const EditorPose> poses, vec3 viewer, float dt
     std::vector<Candidate> list;
     list.reserve(poses.size());
     for (const auto& pose : poses) {
-        auto it = data->byId.find(pose.modelId);
-        if (it == data->byId.end()) continue;
+        auto it = byId.find(pose.modelId);
+        if (it == byId.end()) continue;
         const vec3 feet = finite(pose.feet) ? pose.feet : vec3{0.f};
         list.push_back({&pose, it->second, feet, lengthSquared(feet - viewer), -1});
     }
-    std::erase_if(data->placed, [&](const auto& entry) {
+    std::erase_if(placed, [&](const auto& entry) {
         return std::ranges::none_of(list, [&](const Candidate& c) {
             return c.pose->id == entry.first && c.modelIndex == entry.second.model;
         });
     });
     std::ranges::sort(list, [](const Candidate& a, const Candidate& b) { return a.dist2 < b.dist2; });
 
-    const size_t maxV = data->maxVertices;
-    const size_t maxI = data->indices.size();
-    // O jogador fica sempre junto da câmera: LOD0 reservado antes dos demais.
-    size_t usedV = player ? player->lods[0].count : 0;
-    size_t usedI = player ? player->lods[0].indices.size() : 0;
-    auto fits = [&](size_t v, size_t idx) { return v <= maxV && idx <= maxI; };
+    auto fits = [&](size_t v, size_t idx) { return v <= maxVertices && idx <= indices.size(); };
     // Passada 1: garante o máximo de instâncias próximas em LOD1 dentro do buffer GPU fixo.
     for (auto& c : list) {
-        const auto& far = data->models[c.modelIndex].lods[1];
+        const auto& far = models[c.modelIndex].lods[1];
         if (fits(usedV + far.count, usedI + far.indices.size())) {
             c.lod = 1;
             usedV += far.count;
@@ -1206,7 +1206,7 @@ void Actors::poseEditor(std::span<const EditorPose> poses, vec3 viewer, float dt
     constexpr float lod0Dist2 = 6.5f * 6.5f;
     for (auto& c : list) {
         if (c.lod != 1 || c.dist2 > lod0Dist2) continue;
-        const auto& model = data->models[c.modelIndex];
+        const auto& model = models[c.modelIndex];
         const size_t dv = model.lods[0].count - model.lods[1].count;
         const size_t di = model.lods[0].indices.size() - model.lods[1].indices.size();
         if (fits(usedV + dv, usedI + di)) {
@@ -1216,21 +1216,19 @@ void Actors::poseEditor(std::span<const EditorPose> poses, vec3 viewer, float dt
         }
     }
 
-    data->posed.clear();
-    data->crowd.clear();
     for (const auto& c : list) {
         const auto& pose = *c.pose;
-        const auto& model = data->models[c.modelIndex];
+        const auto& model = models[c.modelIndex];
         const float yawAngle = std::isfinite(pose.yaw) ? pose.yaw : 0.f;
         if (c.lod < 0) {
-            data->placed.erase(pose.id);
+            placed.erase(pose.id);
             continue;
         }
         const auto& mesh = model.lods[c.lod];
         if (model.kind == KindCharacter) {
-            const auto count = uint32_t(data->placed.size());
+            const auto count = uint32_t(placed.size());
             auto& [_, seed, m] =
-                data->placed.try_emplace(pose.id, c.modelIndex, count, enter(model, count)).first->second;
+                placed.try_emplace(pose.id, c.modelIndex, count, enter(model, count)).first->second;
             const bool snap = appears(m, c.feet);
             Cue cue;
             cue.actor.feet = c.feet;
@@ -1239,30 +1237,22 @@ void Actors::poseEditor(std::span<const EditorPose> poses, vec3 viewer, float dt
             cue.actor.alive = true;
             if (pose.motion != ResidentMotion::Auto) {
                 cue.imposed = int(pose.motion) - 1;
-                cue.seconds = seconds(pose.seconds);
+                cue.seconds = pose.seconds;
             } else if (pose.walking) {
                 // O passo da simulação não é o do desenho: a passada segue os pés, e o ritmo só diz que ele anda.
                 cue.actor.speed = 1.f;
                 if (!snap) cue.distance = glm::distance(vec2{c.feet.x, c.feet.z}, vec2{m.feet.x, m.feet.z});
             }
             advanceResident(model, m, cue, seed, dt, snap);
-            drawResident(model, m, cue, data->ground, mesh, data->crowd, dt, snap);
+            drawResident(model, m, cue, ground, mesh, crowd, dt, snap);
         } else {
             const mat3 yaw = glm::mat3_cast(glm::angleAxis(yawAngle, Up));
             vec3 origin = c.feet;
             origin.y -= model.floor;
-            data->crowd.add(mesh, vec3{0.f}, origin, std::array{Transform{yaw, vec3{0.f}}});
+            crowd.add(mesh, vec3{0.f}, origin, std::array{Transform{yaw, vec3{0.f}}});
         }
-        data->posed.push_back(&mesh);
+        posed.push_back(&mesh);
     }
-    if (player) {
-        const auto& mesh = player->lods[0];
-        const bool snap = appears(player->motion, finite(bane.feet) ? bane.feet : vec3{0.f});
-        advanceBane(*player, player->motion, bane, dt, snap);
-        drawBane(*player, player->motion, bane, data->ground, mesh, data->crowd, dt, snap);
-        data->posed.push_back(&mesh);
-    }
-    data->arrange();
 }
 
 std::optional<ResidentMotion> residentMotion(std::string_view name) {

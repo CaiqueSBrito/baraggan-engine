@@ -217,6 +217,9 @@ def _validate_sounds(doc, sounds):
     return result
 
 
+NPC_SPEED = .4, 2.5  # m/s; fora disso a passada do clipe de andar não acompanha os pés.
+
+
 def _validate_npcs(doc, npcs):
     if not isinstance(npcs, dict):
         raise ValueError('Bloco de NPCs inválido')
@@ -248,13 +251,20 @@ def _validate_npcs(doc, npcs):
             raise ValueError(f'{npc_id}: raio de NPC inválido')
         if 'voice_actor' in npc:
             voice_actor = npc['voice_actor']
-            if type(voice_actor) is not int or voice_actor < 0:
+            if type(voice_actor) is not int or not 0 <= voice_actor < 255:  # Um byte no pacote de áudio.
                 raise ValueError(f'{npc_id}: índice de voz inválido')
         if 'model' in npc:
             model = npc['model']
             if (not isinstance(model, str) or '\x00' in model or '/' in model or
                     '\n' in model or '\r' in model or model != model.strip()):
                 raise ValueError(f'{npc_id}: modelo de NPC inválido')
+        if 'pose' in npc and npc['pose'] not in blueprint.poses():
+            raise Invalid(npc_id, 'npc.pose', 'pose desconhecida', f'Use {", ".join(blueprint.poses())}')
+        if 'speed' in npc:
+            speed = npc['speed']
+            if type(speed) not in (int, float) or not NPC_SPEED[0] <= speed <= NPC_SPEED[1]:
+                raise Invalid(npc_id, 'npc.speed', 'velocidade fora do intervalo',
+                              f'Use de {NPC_SPEED[0]} a {NPC_SPEED[1]} m/s')
         categories = npc.get('categories')
         if not isinstance(categories, list):
             raise ValueError(f'{npc_id}: lista de categorias inválida')
@@ -772,8 +782,9 @@ def arrange(doc, d, root, action):
                     for cat in src.get('categories', [])
                 ],
             )
-            if 'model' in src:
-                copied['model'] = src['model']
+            for field in ('model', 'pose', 'speed', 'voice_actor'):
+                if field in src:
+                    copied[field] = src[field]
             if 'uncategorized' in src:
                 copied['uncategorized'] = _copy_lines(src['uncategorized'])
             d['npcs'][new_id] = copied

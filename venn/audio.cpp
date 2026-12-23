@@ -232,7 +232,7 @@ struct Pack {
             if (kind > 1) return false;
             if (kind == 0) {
                 if (actor != 255) return false;
-            } else if (actor > 3) {
+            } else if (actor == 255) {
                 return false;
             }
             if (rate == 0 || rate > 384000 || (flags & ~std::uint16_t(1)) != 0) return false;
@@ -1599,7 +1599,7 @@ float Audio::voice(int actor, glm::vec3 position, const char* text, float remain
     if (!state_) return 0.f;
     auto& s = *state_;
     const PackClip* clip = nullptr;
-    if (text && actor >= 0 && actor <= 3 && s.pack) {
+    if (text && actor >= 0 && s.pack) {
         clip = s.pack->findVoice(actor, text);
         if (clip && clip->sampleCount == 0) clip = nullptr;
     }

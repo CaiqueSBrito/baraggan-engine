@@ -562,8 +562,12 @@ void run(SDL_Window* window, const Options& opts) {
     std::optional<Exploration> player;
     std::optional<Acoustics> acoustics;
     std::optional<Audio> audio;
-    auto play = [&] {
+    auto enter = [&] {
         player.emplace(renderer.room(),camera.view);
+        if (occurrenceSpec) player->reserve([&](std::string_view id) { return occurrenceSpec->embodies(id); });
+    };
+    auto play = [&] {
+        enter();
         acoustics.emplace(renderer.room());
         audio.emplace();
         audio->setRoom(renderer.room(),*acoustics);
@@ -704,7 +708,7 @@ void run(SDL_Window* window, const Options& opts) {
         if (controls.reset) {
             SDL_SetWindowRelativeMouseMode(window,false);
             camera = Camera(start(),opts);
-            player.emplace(renderer.room(),camera.view);
+            enter();
             avatar.reset();
             audio->reset();
             dust.reset();
@@ -774,7 +778,7 @@ void run(SDL_Window* window, const Options& opts) {
             int width = 0, height = 0;
             SDL_GetWindowSizeInPixels(window,&width,&height);
             if (width > 0 && height > 0) reticle = avatar->reticle(camera.view,float(width)/float(height));
-            if (game) actors->animate(game->state,avatar->camera(),step,avatar->pose());
+            actors->animate(avatar->camera(),step,avatar->pose(),player->npcs(),game ? &game->state : nullptr);
         }
         if (game) {
             Span span(Slice::Feed);
@@ -857,12 +861,7 @@ void run(SDL_Window* window, const Options& opts) {
             capture = live->capture();
         }
 #endif
-        if (actors && !incident) {
-            const auto viewer = avatar ? avatar->camera() : camera.view.eye;
-            const auto pose = avatar ? avatar->pose() : BanePose{};
-            if (editor) editor->poseActors(viewer,float(dt),player ? player->blueprintMachine() : nullptr,pose);
-            else actors->poseEditor({},viewer,float(dt),pose);
-        }
+        if (editor && !avatar) editor->poseActors(camera.view.eye,float(dt));
         if (!renderer.draw(*display, overlay, capture)) {
             if (!replay.active() && !single && !pilot) {
                 dtMs = 0;

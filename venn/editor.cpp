@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <map>
 #include <stdexcept>
 #include <string_view>
 #include <unistd.h>
@@ -112,27 +113,13 @@ std::string Editor::text() {
 
 void Editor::setActors(Actors* target) { actors = target; }
 
-void Editor::poseActors(vec3 viewer, float dt, const Machine* machine, const BanePose& bane) {
+void Editor::poseActors(vec3 viewer, float dt) {
     if (!actors) return;
-    std::vector<EditorPose> poses;
-    for (const auto& o : objects) {
-        if (!o.isNpc || o.npcModel.empty()) continue;
-        EditorPose pose{o.id, o.npcModel, {o.pose[0], o.pose[1], o.pose[2]}, glm::radians(o.pose[3])};
-        if (machine) {
-            for (const auto& npc : machine->npcs()) {
-                if (npc.id != o.id) continue;
-                pose.feet = npc.feet;
-                pose.yaw = npc.yaw;
-                pose.talk = npc.speechRemaining > 0.f ? 1.f : 0.f;
-                pose.walking = npc.walking;
-                if (!npc.walking) pose.motion = residentMotion(npc.pose).value_or(ResidentMotion::Auto);
-                pose.seconds = npc.poseSeconds;
-                break;
-            }
-        }
-        poses.push_back(std::move(pose));
-    }
-    actors->poseEditor(poses, viewer, dt, bane);
+    std::vector<PlacedActor> placed;
+    for (const auto& o : objects)
+        if (o.isNpc && !o.npcModel.empty())
+            placed.push_back({o.id,o.npcModel,{o.pose[0],o.pose[1],o.pose[2]},glm::radians(o.pose[3]),false,0,o.npcPose});
+    actors->animate(viewer,dt,{},placed);
 }
 
 void Editor::open(Renderer& target) {
@@ -294,6 +281,7 @@ void Editor::resources(bool reset) {
             o.npcHeight = item.value("height",1.7f);
             o.npcRadius = item.value("radius",.25f);
             o.npcModel = item.value("model",std::string{});
+            o.npcPose = residentMotion(item.value("pose",std::string{})).value_or(ResidentMotion::Auto);
             o.pose = npcPose(item);
             o.saved = hasSavedNpcs && saved.at("npcs").contains(id) ? npcPose(saved.at("npcs").at(id)) : o.pose;
         }
@@ -1143,6 +1131,69 @@ void Editor::inspector(View& view) {
             }
             ImGui::EndCombo();
         }
+        auto& npc = draft.at("npcs").at(o.id);
+        auto row = [](const char* label) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(label);
+            ImGui::SameLine(96);
+            ImGui::SetNextItemWidth(-1);
+        };
+        static constexpr const char* poseNames[] = {
+#define VENN_POSE(label, motion) label,
+#include "poses.inc"
+#undef VENN_POSE
+        };
+        const auto pose = npc.value("pose",std::string{});
+        row("Pose");
+        if (ImGui::BeginCombo("##pose_inicial",pose.empty() ? "Automática" : pose.c_str(),ImGuiComboFlags_HeightLarge)) {
+            if (ImGui::Selectable("Automática",pose.empty()) && !pose.empty()) {
+                npc.erase("pose");
+                o.npcPose = ResidentMotion::Auto;
+                recordStudio();
+            }
+            for (const char* name : poseNames) {
+                if (!ImGui::Selectable(name,pose == name) || pose == name) continue;
+                npc["pose"] = name;
+                o.npcPose = *residentMotion(name);
+                recordStudio();
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SetItemTooltip("Como ele está quando a casa abre. Um blueprint pode mudar depois.");
+        float speed = npc.value("speed",NpcState::defaultSpeed);
+        row("Ao andar");
+        if (ImGui::DragFloat("##velocidade",&speed,.01f,.4f,2.5f,"%.2f m/s",ImGuiSliderFlags_AlwaysClamp) && std::isfinite(speed)) {
+            if (std::abs(speed-NpcState::defaultSpeed) < .005f) npc.erase("speed");
+            else npc["speed"] = std::round(double(speed)*100)/100;
+        }
+        if (ImGui::IsItemDeactivatedAfterEdit()) recordStudio();
+        std::map<int,std::string> voices; // Quem já usa cada voz.
+        for (const auto& [id,other] : draft.at("npcs").items())
+            if (const auto voice = other.find("voice_actor"); voice != other.end()) {
+                auto& users = voices[voice->get<int>()];
+                users += (users.empty() ? "" : ", ")+other.value("name",id);
+            }
+        const int voice = npc.value("voice_actor",-1);
+        auto voiceLabel = [&](int index) {
+            return "Voz "+std::to_string(index+1)+(voices.contains(index) ? " · "+voices.at(index) : std::string{});
+        };
+        row("Voz");
+        if (ImGui::BeginCombo("##voz",voice < 0 ? "Sem voz" : voiceLabel(voice).c_str())) {
+            auto choose = [&](int index) {
+                if (index < 0) npc.erase("voice_actor");
+                else npc["voice_actor"] = index;
+                recordStudio();
+            };
+            if (ImGui::Selectable("Sem voz",voice < 0) && voice >= 0) choose(-1);
+            int unused = 0;
+            for (const auto& [index,users] : voices) {
+                if (ImGui::Selectable(voiceLabel(index).c_str(),voice == index) && voice != index) choose(index);
+                if (index == unused) ++unused;
+            }
+            if (unused < 255 && ImGui::Selectable("Nova voz")) choose(unused);
+            ImGui::EndCombo();
+        }
+        ImGui::SetItemTooltip("As gravações são achadas pela voz e pelo texto da fala. Sem voz, a fala sai só na legenda.");
         ImGui::Spacing();
         if (dialoguePanel.draw(draft,o.id)) recordStudio();
     } else if (o.isEmpty) {

@@ -24,7 +24,9 @@ class Navigator;
 struct NpcState {
     std::string id, pose;
     glm::vec3 feet{};
-    float yaw = 0.f, poseSeconds = 0.f, speechRemaining = 0.f;
+    float yaw = 0.f, speechRemaining = 0.f;
+    static constexpr float defaultSpeed = 1.45f; // m/s ao andar.
+    float poseSeconds = 0.f; // Negativo na pose inicial, em que o NPC já está quando a casa abre.
     std::optional<std::string> speech;
     bool walking = false;
     std::optional<int> voice;

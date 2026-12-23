@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace venn {
@@ -52,6 +53,8 @@ struct OccurrenceSpec {
 
     static OccurrenceSpec load(const std::filesystem::path& path);
     bool venn() const { return cast == "venn"; }
+    // NPC da planta que a ocorrência já encarna com o próprio elenco.
+    bool embodies(std::string_view npc) const;
     std::string upperId() const;
     int payout(bool damaged) const { return payment * (damaged ? 100 - damageDiscount : 100) / 100; }
 };

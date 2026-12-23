@@ -403,8 +403,21 @@ struct NpcDef {
     std::string id;
     glm::vec3 feet{};
     float yaw = 0, height = 1.7f, radius = .25f;
+    float speed = NpcState::defaultSpeed;
+    std::string pose;    // Vazia: parado.
     std::optional<int> voice;
     std::vector<NpcLine> lines;
+
+    NpcState initial() const {
+        NpcState state;
+        state.id = id;
+        state.pose = pose;
+        state.feet = feet;
+        state.yaw = glm::radians(yaw);
+        state.poseSeconds = pose.empty() ? 0.f : -1.f;
+        state.voice = voice;
+        return state;
+    }
 };
 
 struct LugarDef {
@@ -916,14 +929,21 @@ void parseNpcs(const nlohmann::json& data, std::vector<NpcDef>& out) {
         const std::string where = "Blueprints.npcs." + id;
         if (id.empty()) fail("Blueprints.npcs: esperado um ID não vazio");
         checkObject(item, where);
-        checkFields(item, where, {"position"}, {"yaw", "height", "radius", "voice_actor", "falas"});
+        checkFields(item, where, {"position"}, {"yaw", "height", "radius", "voice_actor", "pose", "speed", "falas"});
         NpcDef def;
         def.id = id;
         def.feet = readPoint(item["position"], where + ".position");
         if (item.contains("yaw")) def.yaw = static_cast<float>(numberLiteral(item["yaw"], where + ".yaw"));
         if (item.contains("height")) def.height = static_cast<float>(numberLiteral(item["height"], where + ".height"));
         if (item.contains("radius")) def.radius = static_cast<float>(numberLiteral(item["radius"], where + ".radius"));
-        if (def.height <= 0 || def.radius <= 0) fail(where + ": altura e raio precisam ser positivos");
+        if (item.contains("speed")) def.speed = static_cast<float>(numberLiteral(item["speed"], where + ".speed"));
+        if (def.height <= 0 || def.radius <= 0 || def.speed <= 0)
+            fail(where + ": altura, raio e velocidade precisam ser positivos");
+        if (item.contains("pose")) {
+            if (!item["pose"].is_string() || !validPose(item["pose"].get_ref<const std::string&>()))
+                fail(where + ".pose: pose inexistente");
+            def.pose = item["pose"].get<std::string>();
+        }
         if (item.contains("voice_actor")) {
             const auto& voice = item["voice_actor"];
             if (!voice.is_number_integer() || voice.get<long long>() < 0) fail(where + ".voice_actor: esperado um inteiro não negativo");
@@ -1028,14 +1048,9 @@ struct Machine::Impl {
         const auto& bindings = *bindingsIt;
         parseNpcs(data, npcDefs);
         parseLugares(data, lugarDefs);
-        npcViews.resize(npcDefs.size());
         npcRuntime.resize(npcDefs.size());
-        for (std::size_t i = 0; i < npcDefs.size(); ++i) {
-            npcViews[i].id = npcDefs[i].id;
-            npcViews[i].feet = npcDefs[i].feet;
-            npcViews[i].yaw = glm::radians(npcDefs[i].yaw);
-            npcViews[i].voice = npcDefs[i].voice;
-        }
+        npcViews.reserve(npcDefs.size());
+        for (const auto& def : npcDefs) npcViews.push_back(def.initial());
 
         programs.reserve(graphs.size());
         std::unordered_map<std::string, Program*> programByName;
@@ -1613,7 +1628,7 @@ struct Machine::Impl {
             NpcState& view = npcViews[index];
             NpcRuntime& runtime = npcRuntime[index];
             view.voice = npcDefs[index].voice;
-            if (!view.pose.empty()) view.poseSeconds += static_cast<float>(seconds);
+            if (!view.pose.empty() && view.poseSeconds >= 0) view.poseSeconds += static_cast<float>(seconds);
             if (view.speechRemaining > 0) {
                 view.speechRemaining -= static_cast<float>(seconds);
                 if (view.speechRemaining <= 0) {
@@ -1649,7 +1664,7 @@ struct Machine::Impl {
             runtime.route.goal = runtime.destination;
             runtime.route.assigned = true;
             const auto progress = nav->follow(runtime.route, view.feet, view.yaw, runtime.destination,
-                                              static_cast<float>(seconds), 1.45f, traveler, .05f);
+                                              static_cast<float>(seconds), def.speed, traveler, .05f);
             if (progress.traveled > 0) runtime.failTime = 0;
             if (progress.arrived) {
                 runtime.route.clear();
@@ -2092,14 +2107,10 @@ void Machine::restore(const nlohmann::json& in) {
         }
     }
 
-    std::vector<NpcState> stagedViews(impl_->npcDefs.size());
+    std::vector<NpcState> stagedViews;
     std::vector<NpcRuntime> stagedRuntime(impl_->npcDefs.size());
-    for (std::size_t i = 0; i < impl_->npcDefs.size(); ++i) {
-        stagedViews[i].id = impl_->npcDefs[i].id;
-        stagedViews[i].feet = impl_->npcDefs[i].feet;
-        stagedViews[i].yaw = glm::radians(impl_->npcDefs[i].yaw);
-        stagedViews[i].voice = impl_->npcDefs[i].voice;
-    }
+    stagedViews.reserve(impl_->npcDefs.size());
+    for (const auto& def : impl_->npcDefs) stagedViews.push_back(def.initial());
     if (in.contains("npcs")) {
         checkObject(in["npcs"], root + ".npcs");
         for (const auto& [id, saved] : in["npcs"].items()) {
@@ -2119,7 +2130,8 @@ void Machine::restore(const nlohmann::json& in) {
             view.pose = saved["pose"].get<std::string>();
             if (!view.pose.empty() && !validPose(view.pose)) fail(where + ".pose: pose inexistente: " + view.pose);
             view.poseSeconds = static_cast<float>(numberLiteral(saved["pose_segundos"], where + ".pose_segundos"));
-            if (view.poseSeconds < 0) fail(where + ".pose_segundos: valor negativo");
+            if (view.poseSeconds < 0 && (view.pose.empty() || view.pose != impl_->npcDefs[index].pose))
+                fail(where + ".pose_segundos: valor negativo");
             if (saved.contains("fala") != saved.contains("fala_restante"))
                 fail(where + ": fala e fala_restante devem vir juntas");
             if (saved.contains("fala")) {
