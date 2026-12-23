@@ -1197,7 +1197,7 @@ def sample_resident_clips(char_id, glb_path, anim_prefix, generated_dir, motion_
         timeline = np.linspace(animation.start, animation.stop, count)
         frames = actor_motion._base_frames(rest_array, count)
         actor_motion._apply_animation(frames, animation, timeline, str(anim_path))
-        frames = actor_motion._finish_frames(frames, str(anim_path))
+        frames = actor_motion._finish_frames(frames, parent_list, str(anim_path))
         frames = frames.copy()
         frames[:, :, :3] *= rig_scale
         for j, p in enumerate(parent_list):

@@ -52,6 +52,17 @@ bool segmentBox(vec3 a, vec3 b, vec3 low, vec3 high, float enter, float leave) {
     return true;
 }
 
+float tread(const Room& room, vec3 p) {
+    for (const auto& f : room.flights) {
+        if (p.x < f.rect.x || p.x > f.rect.y) continue;
+        // Um passo além das pontas ainda conta: de lá, o pé já pisa no andar.
+        const float t = (p.z-f.rect.z)/(f.rect.w-f.rect.z);
+        if (t < -.15f || t > 1.15f) continue;
+        const float height = f.floor+3.f*std::clamp(std::floor(t*f.steps)+1.f,0.f,float(f.steps))/f.steps;
+        if (std::abs(height-p.y) < .4f) return height;
+    }
+    return p.y;
+}
 float support(const Room& room, vec2 p, float maximum, const Terrain& terrain) {
     float y = missing;
     for (const auto& flight : room.flights) {

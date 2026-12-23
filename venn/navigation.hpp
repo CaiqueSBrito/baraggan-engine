@@ -48,6 +48,8 @@ glm::vec2 local(const Body& b, glm::vec3 p);
 bool segmentBox(glm::vec3 a, glm::vec3 b, glm::vec3 low, glm::vec3 high, float enter = 0, float leave = 1);
 // Apoio sob p até `maximum`: lances, lajes ou zonas; fora delas, o terreno.
 float support(const Room& room, glm::vec2 p, float maximum, const Terrain& terrain);
+// Altura do piso visível sob p: nos lances quem anda sobe uma rampa, e o pé, o degrau. Fora deles, p.y.
+float tread(const Room& room, glm::vec3 p);
 // Gira `yaw` na direção de `target`, no máximo 5 rad/s vezes dt.
 void turn(float& yaw, float target, float dt);
 // Gira `yaw` para `target` a partir dos pés; sobre o alvo não gira.

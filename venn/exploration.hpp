@@ -35,6 +35,7 @@ struct NavSlab {
     bool operator==(const NavSlab&) const = default;
 };
 struct StairFlight {
+    static constexpr int steps = 18; // Espelhos da malha, em 3 m de altura.
     glm::vec4 rect;
     float floor;
     bool operator==(const StairFlight&) const = default;

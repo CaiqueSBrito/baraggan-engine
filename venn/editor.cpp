@@ -115,29 +115,18 @@ void Editor::setActors(Actors* target) { actors = target; }
 void Editor::poseActors(vec3 viewer, float dt, const Machine* machine, const BanePose& bane) {
     if (!actors) return;
     std::vector<EditorPose> poses;
-    const float clock = static_cast<float>(ImGui::GetTime());
     for (const auto& o : objects) {
         if (!o.isNpc || o.npcModel.empty()) continue;
-        EditorPose pose{o.npcModel, {o.pose[0], o.pose[1], o.pose[2]}, glm::radians(o.pose[3])};
+        EditorPose pose{o.id, o.npcModel, {o.pose[0], o.pose[1], o.pose[2]}, glm::radians(o.pose[3])};
         if (machine) {
             for (const auto& npc : machine->npcs()) {
                 if (npc.id != o.id) continue;
                 pose.feet = npc.feet;
                 pose.yaw = npc.yaw;
                 pose.talk = npc.speechRemaining > 0.f ? 1.f : 0.f;
-                if (npc.walking) {
-                    pose.motion = ResidentMotion::Walk;
-                    pose.seconds = clock;
-                } else if (npc.speechRemaining > 0.f && npc.pose.empty()) {
-                    pose.motion = ResidentMotion::Talk;
-                    pose.seconds = clock;
-                } else if (!npc.pose.empty() && residentMotion(npc.pose)) {
-                    pose.motion = *residentMotion(npc.pose);
-                    pose.seconds = npc.poseSeconds;
-                } else {
-                    pose.motion = ResidentMotion::Idle;
-                    pose.seconds = clock;
-                }
+                pose.walking = npc.walking;
+                if (!npc.walking) pose.motion = residentMotion(npc.pose).value_or(ResidentMotion::Auto);
+                pose.seconds = npc.poseSeconds;
                 break;
             }
         }

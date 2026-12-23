@@ -9,6 +9,7 @@
 #include "profile.hpp"
 #include "trace.hpp"
 #include "incident.hpp"
+#include "navigation.hpp"
 #include "occurrence_spec.hpp"
 #include "pilot.hpp"
 #include "weather.hpp"
@@ -540,6 +541,7 @@ void run(SDL_Window* window, const Options& opts) {
         editor->preview = {opts.period,opts.sky};
         if (actors) editor->setActors(&*actors);
     }
+    if (actors) actors->setGround([&](glm::vec3 p) { return tread(renderer.room(),p); });
     Replay replay(opts.routeMode,opts.routePath,renderer.room(),renderer.initial);
     auto start = [&]() -> const View& { return replay.active() ? replay.startingView() : renderer.initial; };
     Camera camera(start(), opts);

@@ -169,7 +169,7 @@ std::vector<FixedBox> fixedBoxes(const Room& room) {
     for (const auto& flight : room.flights) {
         const auto [left,right,first,last] = std::array{flight.rect.x,flight.rect.y,flight.rect.z,flight.rect.w};
         // Mesmos 18 espelhos e balanço de 18 mm da planta; não preencher o vão com uma rampa.
-        constexpr int steps = 18;
+        constexpr int steps = StairFlight::steps;
         for (int i = 0; i < steps; ++i) {
             const float a = first+(last-first)*float(i)/steps;
             const float b = first+(last-first)*float(i+1)/steps;

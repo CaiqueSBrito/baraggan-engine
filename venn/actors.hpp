@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -24,8 +25,6 @@ enum class BaneMotion {
     Auto, Idle, Walk, Run, Quiet, Retreat, Left, Right, Raise, Recoil, Pump, Reload1, Reload2, Reload3, Reload4,
     Strike, Carry
 };
-// seconds é o tempo desde o início do clipe explícito; Auto ignora e Carry do Bane é camada.
-struct ResidentPose { ResidentMotion motion{}; float seconds{}; };
 struct BanePose {
     glm::vec3 feet{};
     float yaw{}; // 0 aponta para +Z; giro em torno de +Y.
@@ -40,12 +39,10 @@ struct BanePose {
     // a camada superior em Raise quando não há gesto explícito e habilita o pitch do tronco.
     float aimTime{};
     bool visible{}, sprint{}, cautious{};
-    // Auto usa locomoção derivada de travel; Idle..Right amostram o corpo inteiro; Raise..Reload4
-    // sobrepõem gesto mascarado no Spine (e visam com aimTime); Strike mistura corpo inteiro com
-    // locomoção e desfadeia em .16 s. A camada superior não é desativada por ações de base.
+    // Raise..Reload4 sobrepõem o gesto, no instante `seconds`, ao tronco; a locomoção vem de travel.
     BaneMotion action{};
     float seconds{};
-    // Camada de apoio mascarada só em ShoulderR, com peso suavizado; Carry equivale a ativá-la.
+    // Camada de apoio mascarada só em ShoulderR, com peso suavizado.
     bool carrying{};
     bool armed = true; // Falso com as mãos ocupadas: a arma sai de cena.
 };
@@ -55,13 +52,16 @@ struct CharacterInfo {
     float height = 1.7f, radius = 0.25f;
 };
 struct EditorPose {
-    std::string modelId;
+    std::string id, modelId; // O objeto na planta e o personagem que ele mostra.
     glm::vec3 feet{};
     float yaw = 0.f; // radianos; 0 aponta para +Z.
-    ResidentMotion motion = ResidentMotion::Auto;
-    float seconds = 0.f;
+    bool walking{};  // A passada acompanha o deslocamento de `feet`.
     float talk = 0.f;
+    ResidentMotion motion = ResidentMotion::Auto; // Pose escolhida; Auto anda, fala ou fica parado.
+    float seconds = 0.f; // Tempo desde o início da pose escolhida.
 };
+// Altura do piso visível sob um ponto dado na altura dos pés.
+using Ground = std::function<float(glm::vec3)>;
 // Constantes de deform.comp.slang para um corpo.
 struct Deformation {
     uint32_t source, count; // Vértices em repouso, em meshes().
@@ -86,8 +86,8 @@ public:
     explicit Actors(const std::filesystem::path& package);
     ~Actors();
 
-    void animate(const GameState&, glm::vec3 viewer, float dt, const BanePose& bane = {},
-                 std::span<const ResidentPose> residents = {});
+    void setGround(Ground); // Sem ela, cada corpo pisa num plano na altura dos próprios pés.
+    void animate(const GameState&, glm::vec3 viewer, float dt, const BanePose& bane = {});
     void poseEditor(std::span<const EditorPose> poses, glm::vec3 viewer, float dt, const BanePose& bane = {});
     float duration(BaneMotion) const; // segundos do clipe; zero sem personagem jogável no elenco
 

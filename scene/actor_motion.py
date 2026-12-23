@@ -23,6 +23,11 @@ BANE_CLIPS = (
 )
 _RESIDENTS = ('Mara', 'Daren', 'Lia', 'Nilo')
 _BIN_CLIPS = BANE_CLIPS[:-1]
+# Para onde o corpo vai em cada andar do Bane, no plano (x, z) nativo; a esquerda dele é +X.
+_BANE_GAITS = {
+    'walk': (0.0, 1.0), 'run': (0.0, 1.0), 'quiet': (0.0, 1.0), 'retreat': (0.0, -1.0),
+    'left': (1.0, 0.0), 'right': (-1.0, 0.0),
+}
 _BIN_FPS = 30
 _OUTPUT_RATE = 60.0
 
@@ -610,7 +615,66 @@ def _apply_animation(frames, animation, timeline, where):
             raise ValueError(f'{where}: curva de escala não unitária')
 
 
-def _finish_frames(frames, where):
+def _quat_product(a, b):
+    """Produto de quaternions (x, y, z, w)."""
+    v, w = a[..., :3], a[..., 3:]
+    u, t = b[..., :3], b[..., 3:]
+    return np.concatenate((w * u + t * v + np.cross(v, u), w * t - np.sum(v * u, axis=-1, keepdims=True)), axis=-1)
+
+
+def _undo_half_turns(frames, parents, limit=math.radians(60.0)):
+    """Desfaz a meia-volta que a exportação dá a um osso em torno do próprio eixo.
+
+    O antebraço vira 180 graus de um quadro para o outro e a mão desconta o giro: a
+    pose é a mesma, mas os quadros interpolados no meio da virada ficam sem sentido.
+    """
+    def angle(a, b):
+        return 2.0 * np.arccos(np.clip(np.abs(np.sum(a * b, axis=-1)), 0.0, 1.0))
+    quats = frames[:, :, 3:7]
+    for j in np.flatnonzero((angle(quats[1:], quats[:-1]) > limit).any(axis=0)):
+        children = [k for k, parent in enumerate(parents) if parent == j]
+        if not children:
+            continue
+        reach = max((frames[0, k, :3] for k in children), key=np.linalg.norm)
+        axis = reach / np.linalg.norm(reach)
+        half = np.append(axis, 0.0)
+        turned = _quat_product(quats[:, j], np.broadcast_to(half, quats[:, j].shape))
+        moved = [j, *children]
+        last = 0
+        for f in range(1, len(frames)):
+            good = quats[last, j]
+            if angle(quats[f, j], good) > limit:
+                if angle(turned[f], good) > limit:
+                    continue  # No meio da virada; refeito quando ela terminar.
+                quats[f, j] = turned[f]
+                for k in children:
+                    quats[f, k] = _quat_product(half, quats[f, k])
+                    frames[f, k, :3] = 2.0 * axis * np.dot(axis, frames[f, k, :3]) - frames[f, k, :3]
+            for g in range(last + 1, f):
+                t = (g - last) / (f - last)
+                a, b = frames[last, moved], frames[f, moved].copy()
+                b[:, 3:7] *= np.where(np.sum(a[:, 3:7] * b[:, 3:7], axis=1) < 0.0, -1.0, 1.0)[:, None]
+                frames[g, moved] = a + (b - a) * t
+                quats[g, moved] /= np.linalg.norm(quats[g, moved], axis=1, keepdims=True)
+            last = f
+
+
+def _drop_stray_head(frames, head=4):
+    """Troca pela primeira pose do gesto a pose alheia que alguns clipes trazem no começo.
+
+    A junta salta nos primeiros quadros e em seguida fica parada; um gesto rápido continua.
+    """
+    def angle(a, b):
+        return 2.0 * np.arccos(np.clip(np.abs(np.sum(a * b, axis=-1)), 0.0, 1.0))
+    if len(frames) < 2 * head + 1:
+        return
+    quats = frames[:, :, 3:7]
+    still = angle(quats[head + 1:2 * head + 1], quats[head:2 * head]).max(axis=0) < math.radians(2.0)
+    stray = still & (angle(quats[0], quats[head]) > math.radians(30.0))
+    frames[:head, stray] = frames[head, stray]
+
+
+def _finish_frames(frames, parents, where):
     if not np.all(np.isfinite(frames)):
         raise ValueError(f'{where}: quadro não finito')
     joints = frames.shape[1]
@@ -619,6 +683,8 @@ def _finish_frames(frames, where):
     if np.any(norms < 1e-8):
         raise ValueError(f'{where}: quaternion nulo')
     quats /= norms[:, :, None]
+    _drop_stray_head(frames)
+    _undo_half_turns(frames, parents)
     if len(frames) > 1:
         dots = np.sum(quats[1:] * quats[:-1], axis=2)
         toggles = np.where(dots < 0.0, -1.0, 1.0)
@@ -676,7 +742,63 @@ def _world_matrices(frames, parents):
     return world
 
 
-def _contact_and_stride(frames, parents, legs, duration, where):
+def _matrix_quats(matrices):
+    """Quaternions (x, y, z, w) de rotações 3x3, pelo maior componente de cada uma."""
+    m = matrices
+    trace = m[..., 0, 0] + m[..., 1, 1] + m[..., 2, 2]
+    squares = np.stack((1 + 2 * m[..., 0, 0] - trace, 1 + 2 * m[..., 1, 1] - trace,
+                        1 + 2 * m[..., 2, 2] - trace, 1 + trace), axis=-1)
+    xy, xz, yz = m[..., 0, 1] + m[..., 1, 0], m[..., 0, 2] + m[..., 2, 0], m[..., 1, 2] + m[..., 2, 1]
+    xw, yw, zw = m[..., 2, 1] - m[..., 1, 2], m[..., 0, 2] - m[..., 2, 0], m[..., 1, 0] - m[..., 0, 1]
+    rows = np.stack((np.stack((squares[..., 0], xy, xz, xw), axis=-1),
+                     np.stack((xy, squares[..., 1], yz, yw), axis=-1),
+                     np.stack((xz, yz, squares[..., 2], zw), axis=-1),
+                     np.stack((xw, yw, zw, squares[..., 3]), axis=-1)), axis=-2)
+    best = np.argmax(squares, axis=-1)[..., None, None]
+    quats = np.take_along_axis(rows, best, axis=-2)[..., 0, :]
+    return quats / np.linalg.norm(quats, axis=-1, keepdims=True)
+
+
+def _mirror_legs(frames, source, parents, names, rest):
+    """Refaz as pernas de um passo lateral pelo espelho do outro, meio ciclo adiante."""
+    side = {'L': 'R', 'R': 'L'}
+    legs = [j for j, name in enumerate(names) if name[:-1] in ('Thigh', 'Shin', 'Foot', 'Toe') and name[-1] in side]
+    mate = {j: names.index(names[j][:-1] + side[names[j][-1]]) for j in legs}
+    count = len(frames) - 1
+    other = _world_matrices(source, parents)[(np.arange(count + 1) + count // 2) % count]
+    bind = _world_matrices(np.asarray(rest)[None], parents)[0]
+    flip = np.diag((-1.0, 1.0, 1.0))
+    world = _world_matrices(frames, parents)[:, :, :3, :3]
+    for j in _parent_order(parents):
+        if j not in mate:
+            continue
+        delta = other[:, mate[j], :3, :3] @ bind[mate[j], :3, :3].T
+        world[:, j] = flip @ delta @ flip @ bind[j, :3, :3]
+        frames[:, j, 3:7] = _matrix_quats(np.swapaxes(world[:, parents[j]], 1, 2) @ world[:, j])
+    return frames
+
+
+def _level_stance(frames, parents, legs, contact, ankle):
+    """Devolve ao quadril a inclinação perdida na exportação.
+
+    Num andar plano o pé de apoio corre na horizontal. Se ele desce uma rampa em
+    relação ao quadril, o corpo todo está girado por esse ângulo.
+    """
+    root = parents.index(-1)
+    feet = _world_matrices(frames, parents)[..., :3, 3][:, [leg[2] for leg in legs]]
+    step = np.diff(feet, axis=0)
+    weight = contact[:-1]
+    angle = math.atan2(np.sum(-step[:, :, 1] * weight), np.sum(-step[:, :, 2] * weight))
+    turn = np.array(((1.0, 0.0, 0.0), (0.0, math.cos(angle), -math.sin(angle)),
+                     (0.0, math.sin(angle), math.cos(angle))))
+    world = _world_matrices(frames, parents)[:, root, :3, :3]
+    frames[:, root, 3:7] = _matrix_quats(turn @ world)
+    feet = _world_matrices(frames, parents)[:, [leg[2] for leg in legs], 1, 3]
+    frames[:, root, 1] += ankle - np.sum(feet * contact) / np.sum(contact)
+    return frames
+
+
+def _contact_and_stride(frames, parents, legs, duration, where, forward=(0.0, 1.0)):
     try:
         leg_array = np.asarray(legs)
     except (TypeError, ValueError):
@@ -698,7 +820,7 @@ def _contact_and_stride(frames, parents, legs, duration, where):
     support = 0.0
     for side in range(2):
         foot = int(leg_index[side, 2])
-        z = world[:-1, foot, 2, 3]
+        z = world[:-1, foot, 0, 3] * forward[0] + world[:-1, foot, 2, 3] * forward[1]
         if len(z) < 2:
             raise ValueError(f'{where}: clipe curto para contato')
         backward = (np.roll(z, 1) - np.roll(z, -1)) * (len(z) / (2.0 * duration))
@@ -712,7 +834,19 @@ def _contact_and_stride(frames, parents, legs, duration, where):
     stride = duration * travel / support
     if not (0.1 < stride < 4.0):
         raise ValueError(f'{where}: passada fora da faixa: {stride}')
-    return float(stride), contact
+    return float(stride), _ease_contact(contact)
+
+
+def _ease_contact(contact, share=0.12):
+    """Prepara a pisada e solta o pé aos poucos, sem encurtar o tempo de apoio."""
+    cycle = contact[:-1]
+    reach = max(1, round(len(cycle) * share))
+    eased = cycle.copy()
+    for offset in range(1, reach):
+        weight = _smoothstep(0.0, 1.0, 1.0 - offset / reach)
+        for side in (offset, -offset):
+            eased = np.maximum(eased, np.roll(cycle, side, axis=0) * weight)
+    return np.concatenate((eased, eased[:1])).astype('<f4')
 
 
 def clips(name, generated_dir, motion_bin, joint_names, parents, rest, legs):
@@ -743,8 +877,18 @@ def clips(name, generated_dir, motion_bin, joint_names, parents, rest, legs):
                 frames[:, perm, :3] = positions
                 frames[:, perm, 3:7] = quats
             _apply_animation(frames, animation, timeline, str(anim_path))
-            frames = _finish_frames(frames, str(anim_path))
-            result.append((float(duration), 0.0, frames, None, bool(animation.loop)))
+            stride, contact = 0.0, None
+            if forward := _BANE_GAITS.get(clip_name):
+                if clip_name == 'right':
+                    frames = _mirror_legs(frames, result[BANE_CLIPS.index('left')][2], parent_list, names, rest_array)
+                if clip_name == 'quiet':
+                    _, contact = _contact_and_stride(frames, parent_list, legs, duration, str(anim_path))
+                    idle = _world_matrices(result[0][2], parent_list)[:, [leg[2] for leg in legs], 1, 3]
+                    frames = _level_stance(frames, parent_list, legs, contact, float(idle.mean()))
+                stride, contact = _contact_and_stride(
+                    frames, parent_list, legs, duration, str(anim_path), forward)
+            frames = _finish_frames(frames, parent_list, str(anim_path))
+            result.append((float(duration), stride, frames, contact, bool(animation.loop)))
         return result
 
     for clip_name in RESIDENT_CLIPS:
@@ -756,7 +900,7 @@ def clips(name, generated_dir, motion_bin, joint_names, parents, rest, legs):
         timeline = np.linspace(animation.start, animation.stop, count)
         frames = _base_frames(rest_array, count)
         _apply_animation(frames, animation, timeline, str(anim_path))
-        frames = _finish_frames(frames, str(anim_path))
+        frames = _finish_frames(frames, parent_list, str(anim_path))
         stride = 0.0
         contact = None
         if clip_name == 'walk':
