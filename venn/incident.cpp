@@ -115,7 +115,7 @@ bool Incident::clear(const View& view) {
     return true;
 }
 
-void Incident::advance(Exploration& player, View& view, Audio& audio, Actors* actors, float dt) {
+void Incident::advance(Exploration& player, View& view, Audio& audio, float dt) {
     auto& state = game.state;
     const auto revision = game.loadRevision;
     const int previousSpeaker = state.speaking;
@@ -153,7 +153,5 @@ void Incident::advance(Exploration& player, View& view, Audio& audio, Actors* ac
     } else if (previousSpeaker >= 0) {
         audio.voice(-1,{},nullptr,0.f);
     }
-    Span span(Slice::Skinning);
-    if (actors) actors->animate(state,view.eye,step);
 }
 } // namespace venn

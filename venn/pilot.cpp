@@ -99,7 +99,7 @@ bool Pilot::clearShot(const Case& game, const Exploration& player, vec3 eye, vec
     const float distance = glm::length(delta);
     if (distance < .25f || distance > 6.f) return false;
     const vec3 dir = delta/distance;
-    const float stop = game.solidHit(player,eye,dir,36.f).distance;
+    const float stop = player.sweep(eye,dir,36.f).distance;
     if (stop <= distance+.03f) return false;
 
     // Margem conservadora para a carga inteira, inclusive atrás da criatura.
@@ -143,14 +143,14 @@ bool Pilot::aimPlacement(const Case& game, const Exploration& player, View& view
             const float range = glm::length(delta);
             if (range < .2f || range > 2.36f || squared(xz(delta)) < .01f) continue;
             const auto dir = delta/range;
-            const auto hit = game.solidHit(player,view.eye,dir,2.4f);
+            const auto hit = player.sweep(view.eye,dir,2.4f);
             if (hit.normal.y < .9f || std::abs(hit.distance-range) > .07f) continue;
             const auto speaker = view.eye+dir*hit.distance+hit.normal*.12f;
             if (room.zone(speaker) != laundry || !game.at(view,speaker,2.20f)) continue;
-            const float open = game.solidHit(player,start,landingDir,2.05f).distance;
+            const float open = player.sweep(start,landingDir,2.05f).distance;
             if (open < 1.22f) continue;
             const auto lane = start+landingDir*(open-.32f);
-            const auto floor = game.solidHit(player,lane,-up,3.f);
+            const auto floor = player.sweep(lane,-up,3.f);
             if (std::abs(lane.y-floor.distance-player.floor) > .11f) continue;
             if (!clearShot(game,player,view.eye,lane-up*(floor.distance-.30f))) continue;
             view.forward = dir;
@@ -161,11 +161,11 @@ bool Pilot::aimPlacement(const Case& game, const Exploration& player, View& view
 }
 
 // Procura, numa das oito direções, a parede mais próxima (até 2 m) que não seja a direção `avoid`; aponta a câmera para ela.
-bool Pilot::aimWall(const Case& game, const Exploration& player, View& view, vec3 avoid) const {
+bool Pilot::aimWall(const Exploration& player, View& view, vec3 avoid) const {
     for (const auto away : bearings) {
         const vec3 dir = point(away,0.f);
         if (glm::dot(dir,avoid) > .99f) continue;
-        const auto hit = game.solidHit(player,view.eye,dir,2.6f);
+        const auto hit = player.sweep(view.eye,dir,2.6f);
         if (hit.distance >= 2.f || hit.distance < .15f || std::abs(hit.normal.y) >= .5f) continue;
         view.forward = dir;
         return true;
@@ -509,7 +509,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
             // Y é enfileirado e só age no advance: a checagem fica no quadro seguinte.
             if (attempts_ == 0) {
                 require(inv.trapStock() == 1,"a armadilha não estava no estoque");
-                require(aimWall(game,player,view,{0,0,0}),"sem parede válida diante da rota");
+                require(aimWall(player,view,{0,0,0}),"sem parede válida diante da rota");
                 trapWall_ = view.forward;
                 game.key(SDL_SCANCODE_Y);
                 ++attempts_;
@@ -528,7 +528,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
                 for (; !found && wallTry_ < 8; ++wallTry_) {
                     const vec3 dir = point(bearings[wallTry_],0.f);
                     if (glm::dot(dir,trapWall_) > .99f) continue;
-                    const auto hit = game.solidHit(player,view.eye,dir,2.6f);
+                    const auto hit = player.sweep(view.eye,dir,2.6f);
                     if (hit.distance >= 2.f || hit.distance < .15f || std::abs(hit.normal.y) >= .5f) continue;
                     view.forward = dir;
                     found = true;
@@ -964,7 +964,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         look(view,bedroomWall);
         const auto behind = bedroomWall+vec3(.32f,0,0);
         if (ticks_ == 1) {
-            const auto hit = game.solidHit(player,view.eye,view.forward,3.f);
+            const auto hit = player.sweep(view.eye,view.forward,3.f);
             require(hit.body >= 0 && squared(view.eye+view.forward*hit.distance-bedroomWall) < .01f &&
                     !lineOfSight(room,view,view.eye,behind),"a divisória de Lia já estava aberta ou inacessível");
             flashlight_ = !view.flashlight;
@@ -983,7 +983,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
             capture_ = "09b-queda";
         } else if (ticks_ > 60 && room.bodies.size() > brokenBodies_) {
             require(lineOfSight(room,view,view.eye,behind) &&
-                    game.solidHit(player,view.eye,view.forward,3.f).distance > glm::length(behind-view.eye),
+                    player.sweep(view.eye,view.forward,3.f).distance > glm::length(behind-view.eye),
                     "o rombo não abriu a visão e a linha de tiro");
             std::printf("Escombros em repouso: %zu colisores após %u passos.\n",
                         room.bodies.size()-brokenBodies_,ticks_-2);
@@ -1100,8 +1100,8 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
             // Ajuste curto no piso, sem cruzar a linha ocupada pelo morador.
             for (const auto dir : bearings) {
                 const auto step = point(dir,0.f);
-                if (game.solidHit(player,view.eye,step,.82f).distance < .82f ||
-                    game.solidHit(player,view.eye-up*(player.standing-.20f),step,.82f).distance < .82f ||
+                if (player.sweep(view.eye,step,.82f).distance < .82f ||
+                    player.sweep(view.eye-up*(Exploration::standing-.20f),step,.82f).distance < .82f ||
                     !clearShot(game,player,view.eye+step*.54f,target)) continue;
                 go(player.position+dir*.54f);
                 break;

@@ -18,7 +18,7 @@ struct View;
 // tempo/comparação e exportação de quadros ao Álbum legado.
 class CameraSurveillance {
 public:
-    // Mesma pose usada pela prévia e pela instalação física (Case::solidHit).
+    // Mesma pose usada pela prévia e pela instalação física (Exploration::sweep).
     struct Placement { glm::vec3 position{}, forward{}; };
 
     struct Frame {

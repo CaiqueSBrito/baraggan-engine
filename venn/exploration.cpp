@@ -58,22 +58,18 @@ bool overlap(const Body& a, const Body& b) {
     return !gap(a.axis) && !gap(across(a.axis)) && !gap(b.axis) && !gap(across(b.axis));
 }
 
+// Raio contra a caixa orientada; a normal volta ao espaço do mundo.
+RayHit cast(const Body& b, vec3 origin, vec3 direction, float limit, float radius = 0) {
+    const vec2 from = local(b,xz(origin)-b.center), move = local(b,xz(direction));
+    const auto hit = rayBox({from.x,origin.y,from.y},{move.x,direction.y,move.y},
+                            {-b.half.x-radius,b.bottom-radius,-b.half.y-radius},
+                            {b.half.x+radius,b.top+radius,b.half.y+radius},limit);
+    const vec2 face = b.axis*hit.normal.x + across(b.axis)*hit.normal.z;
+    return {hit.distance,{face.x,hit.normal.y,face.y}};
+}
+
 float hit(const Body& b, const View& view) {
-    vec3 origin(local(b,xz(view.eye)-b.center),view.eye.y);
-    vec3 dir(local(b,xz(view.forward)),view.forward.y);
-    vec3 low(-b.half,b.bottom), high(b.half,b.top);
-    float enter = 0, leave = reach;
-    for (int i = 0; i < 3; ++i) {
-        if (std::abs(dir[i]) < 1e-6f) {
-            if (origin[i] < low[i] || origin[i] > high[i]) return reach;
-        } else {
-            float a = (low[i]-origin[i])/dir[i], c = (high[i]-origin[i])/dir[i];
-            enter = std::max(enter,std::min(a,c));
-            leave = std::min(leave,std::max(a,c));
-            if (enter > leave) return reach;
-        }
-    }
-    return enter;
+    return cast(b,view.eye,view.forward,reach).distance;
 }
 
 // O terreno plano em volta da casa vai um pouco além do último obstáculo.
@@ -94,6 +90,27 @@ Terrain surroundings(const Room& room, std::span<const NpcState> npcs) {
 }
 } // namespace
 
+RayHit rayBox(vec3 from, vec3 direction, vec3 low, vec3 high, float limit) {
+    float enter = 0, leave = limit;
+    vec3 face{};
+    for (int axis = 0; axis != 3; ++axis) {
+        if (std::abs(direction[axis]) < 1e-7f) {
+            if (from[axis] < low[axis] || from[axis] > high[axis]) return {limit};
+            continue;
+        }
+        const auto a = (low[axis]-from[axis])/direction[axis];
+        const auto b = (high[axis]-from[axis])/direction[axis];
+        if (std::min(a,b) > enter) {
+            enter = std::min(a,b);
+            face = vec3(0);
+            face[axis] = a < b ? -1.f : 1.f;
+        }
+        leave = std::min(leave,std::max(a,b));
+        if (enter > leave) return {limit};
+    }
+    return {enter,face};
+}
+
 const Zone* Room::zone(vec3 eye) const {
     for (const auto& z : zones)
         if (eye.y >= z.floor && eye.y < z.floor+3.f && eye.x >= z.low.x && eye.x < z.high.x &&
@@ -103,9 +120,8 @@ const Zone* Room::zone(vec3 eye) const {
 
 Exploration::Exploration(const Room& scene, const View& start)
     : room(scene), moving(scene.bodies.begin(),scene.bodies.begin()+scene.rug()),
-      position(xz(start.eye)), standing(start.eye.y), doors(scene.doors) {
+      position(xz(start.eye)), doors(scene.doors) {
     if (const auto* zone = scene.zone(start.eye)) floor = zone->floor;
-    standing -= floor;
     const float support = surface(position,floor+1e-4f);
     grounded = support >= floor-stepDown;
     if (grounded) floor = support;
@@ -143,6 +159,32 @@ Body Exploration::volume(const Room::Trigger& trigger) const {
         box.bottom = owner->feet.y;
     }
     return box;
+}
+
+RayHit Exploration::sweep(vec3 origin, vec3 direction, float limit, float radius) const {
+    RayHit nearest{limit};
+    for (int i = 0; i < int(room.bodies.size()); ++i) {
+        if (!room.collides(i)) continue;
+        const auto hit = cast(body(i),origin,direction,nearest.distance,radius);
+        if (hit.distance < nearest.distance) nearest = {hit.distance,hit.normal,i};
+    }
+    for (const auto& slab : room.slabs) {
+        const auto hit = rayBox(origin,direction,vec3(slab.low.x,slab.bottom,slab.low.y)-radius,
+                                vec3(slab.high.x,slab.top,slab.high.y)+radius,nearest.distance);
+        if (hit.distance < nearest.distance) nearest = {hit.distance,hit.normal,-2};
+    }
+    if (direction.y < -1e-6f && origin.y > radius) {
+        const float ground = (radius-origin.y)/direction.y;
+        if (ground < nearest.distance) nearest = {ground,{0,1,0},-3};
+    }
+    return nearest;
+}
+
+float Exploration::gaze(const View& view, float limit) const {
+    float distance = sweep(view.eye,view.forward,limit).distance;
+    for (const auto& trigger : room.triggers)
+        if (npc(trigger)) distance = cast(volume(trigger),view.eye,view.forward,distance).distance;
+    return distance;
 }
 
 void Exploration::report(std::optional<std::string> error) {

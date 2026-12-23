@@ -72,6 +72,10 @@ struct Room {
     std::vector<DevicePlacement> devices;
 };
 
+// Primeiro contato de um raio: distância, normal da face e corpo de Room (-2 laje, -3 terreno, -1 nenhum).
+struct RayHit { float distance; glm::vec3 normal{}; int body = -1; };
+RayHit rayBox(glm::vec3 from, glm::vec3 direction, glm::vec3 low, glm::vec3 high, float limit);
+
 struct Movement {
     glm::vec2 direction{};
     bool sprint{}, crouch{}, grab{};
@@ -92,8 +96,13 @@ public:
     const std::string& failure() const { return halted; }
     // Máquina em execução, com as falas e poses dos NPCs; nula sem blueprints.
     const Machine* blueprintMachine() const { return machine.get(); }
+    // Varre uma esfera (raio zero: um raio) pela casa sólida, com portas e móveis onde estão.
+    RayHit sweep(glm::vec3 origin, glm::vec3 direction, float limit, float radius = 0) const;
+    // Distância do que está no centro do olhar: a casa ou um NPC dos blueprints.
+    float gaze(const View& view, float limit) const;
     unsigned examined = 0;
     glm::vec3 feet() const { return {position.x, floor, position.y}; }
+    static constexpr float standing = 1.78f; // olho em pé, do piso, qualquer que seja o ponto de partida
 
 private:
     friend struct Pilot;
@@ -120,7 +129,7 @@ private:
 
     glm::vec2 position;
     glm::vec3 oldDirection{};
-    float standing, floor = 0, lowered = 0, gait = 0, effort = 0, focus = 0;
+    float floor = 0, lowered = 0, gait = 0, effort = 0, focus = 0;
     float fallSpeed = 0;
     bool grounded = true;
     struct Door { float angle = 0; bool open = false, blocked = false; };

@@ -45,6 +45,7 @@ struct BanePose {
     float seconds{};
     // Camada de apoio mascarada só em ShoulderR, com peso suavizado; Carry equivale a ativá-la.
     bool carrying{};
+    bool armed = true; // Falso com as mãos ocupadas: a arma sai de cena.
 };
 
 struct CharacterInfo {
@@ -69,7 +70,8 @@ public:
 
     void animate(const GameState&, glm::vec3 viewer, float dt, const BanePose& bane = {},
                  std::span<const ResidentPose> residents = {});
-    void poseEditor(std::span<const EditorPose> poses, glm::vec3 viewer, float dt);
+    void poseEditor(std::span<const EditorPose> poses, glm::vec3 viewer, float dt, const BanePose& bane = {});
+    float duration(BaneMotion) const; // segundos do clipe; zero sem personagem jogável no elenco
 
     [[nodiscard]] std::span<const CharacterInfo> characters() const;
     [[nodiscard]] const CharacterInfo* findCharacter(std::string_view id) const;
@@ -77,8 +79,7 @@ public:
     [[nodiscard]] std::span<const Vertex> vertices() const;
     [[nodiscard]] std::span<const uint32_t> indices() const;
     [[nodiscard]] uint64_t indexRevision() const; // Muda junto com indices() e com o número de vértices.
-    [[nodiscard]] uint32_t opaqueIndexCount() const;
-    [[nodiscard]] uint32_t cutoutShadowCount() const;
+    [[nodiscard]] std::span<const MeshPart> parts() const; // um por personagem à vista
     // RGBA8 de cor/roughness de todas as camadas, seguido de normal/metalness.
     [[nodiscard]] std::span<const std::byte> textures() const;
     [[nodiscard]] uint32_t maxVertices() const;

@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include "dust.hpp"
@@ -39,6 +40,8 @@ struct View {
     std::array<glm::vec4, dust::breachFloats> dustBreach{};
     bool bloom = false; // Difusão HDR das altas luzes; ligar no perfil padrão só após medir custo.
     std::vector<tv::Screen> televisions; // Uma por TV da casa; vazio não desenha tela.
+    struct Torch { glm::vec3 from, to; };
+    std::optional<Torch> torch; // Lanterna longe da câmera; vazio a prende ao olho.
 };
 
 enum Effect { Sun, Streaming, Lamp, Beam, Probe, Materials, Glass, Lighting, Dust, Meter, BloomPass, Resolve, EffectCount };

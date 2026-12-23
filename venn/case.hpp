@@ -13,6 +13,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace venn {
@@ -22,6 +23,7 @@ class Incident;
 class Renderer;
 class Rubble;
 struct Room;
+struct Stance;
 struct View;
 namespace dialogue { struct Line; struct Topic; }
 
@@ -43,7 +45,9 @@ public:
     void release(SDL_Scancode scancode);
     bool escape();
     void advance(Exploration&, View&, Audio&, Incident&, float dt);
-    void draw();
+    void draw(glm::vec2 reticle = glm::vec2(.5f)); // posição da mira na tela, de 0 a 1
+    // O que o corpo do jogador e a câmera precisam saber do caso neste quadro.
+    Stance stance(const View&) const;
     bool paused() const { return inventoryOpen_; }
     bool finished() const { return outcome_ != Outcome::Open; }
     const char* speech() const { return state.speaking >= 0 ? subtitle_.c_str() : nullptr; }
@@ -133,8 +137,8 @@ private:
         "Segure E para socorrer · Shift+E Carregar vítima · G Acomodar onde mira · Shift+G F-1000\n"
         "E Entrar / sair da cabine · E Interagir · E apoia a caixa onde mirar · E retira escombro em repouso · T Painel do amplificador · H Equipar martelo · F Lanterna · segure G para arrastar";
 
-    struct RayHit { float distance; glm::vec3 normal{}; int body = -1; };
-    RayHit solidHit(const Exploration&, glm::vec3 origin, glm::vec3 direction, float limit) const;
+    // Personagem mais próximo no raio, até limit; -1 quando não há.
+    std::pair<int,float> figure(glm::vec3 origin, glm::vec3 direction, float limit) const;
     bool at(const View&, glm::vec3 point, float reach) const;
     bool nearCargo(const View&) const; // junto à caçamba: mesma distância do J
     int nearbyResident(const View&, float reach, bool aliveOnly = true) const;
@@ -146,6 +150,7 @@ private:
     bool focusedOnHouse(const Exploration&) const; // A mira está em algo da casa que responde ao E.
     void updatePrompt(const Exploration&, const View&);
     void drawInventory(); // painel do inventário; lê cargoReach_ e chama as funções do caso
+    bool placingCamera() const; // câmera na mão, pronta para fixar onde mira
     void updateCameraPlacement(const Exploration&, const View&);
     void act(Exploration&, View&, Audio&, SDL_Scancode);
     void placeTrap(const Exploration&, const View&);
@@ -223,6 +228,7 @@ private:
     DoorVisit visit_{};
     Request request_{};
     int loaded_{}, reserve_{}, parasiteHits_{}, received_{}, speed_{};
+    unsigned shots_{}; // disparos desde a abertura; o corpo toca o recuo quando muda
     int watchTarget_ = 2 * 3600, sampleCursor_{};
     float talkRemaining_{}, doorWait_{}, vulnerable_{};
     float reloading_{}, collapseGrace_{}, alertTime_{}, soundBeat_{}, trapped_{};

@@ -18,6 +18,7 @@
 
 namespace venn {
 class Actors;
+struct BanePose;
 class Renderer;
 // Espelho de CPU só na janela de autoria. Os intervalos alterados são enviados
 // na próxima gravação de comandos, nunca no meio de um quadro em voo.
@@ -41,7 +42,7 @@ public:
     explicit Editor(int fd);
     void open(Renderer& renderer);
     void setActors(Actors* target);
-    void poseActors(glm::vec3 viewer, float dt, const class Machine* machine = nullptr);
+    void poseActors(glm::vec3 viewer, float dt, const class Machine* machine, const BanePose& bane);
     void draw(View& view);
 
 private:

@@ -102,7 +102,7 @@ std::string Editor::text() {
 
 void Editor::setActors(Actors* target) { actors = target; }
 
-void Editor::poseActors(vec3 viewer, float dt, const Machine* machine) {
+void Editor::poseActors(vec3 viewer, float dt, const Machine* machine, const BanePose& bane) {
     if (!actors) return;
     std::vector<EditorPose> poses;
     const float clock = static_cast<float>(ImGui::GetTime());
@@ -133,7 +133,7 @@ void Editor::poseActors(vec3 viewer, float dt, const Machine* machine) {
         }
         poses.push_back(std::move(pose));
     }
-    actors->poseEditor(poses, viewer, dt);
+    actors->poseEditor(poses, viewer, dt, bane);
 }
 
 void Editor::open(Renderer& target) {

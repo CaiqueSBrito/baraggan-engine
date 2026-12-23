@@ -1,5 +1,6 @@
 #include "renderer.hpp"
 #include "audio.hpp"
+#include "avatar.hpp"
 #include "exploration.hpp"
 #include "blueprint.hpp"
 #include "editor.hpp"
@@ -361,7 +362,7 @@ void panel(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor&
 }
 
 bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor& stats,
-               bool show, const Exploration* player, Editor* editor, Case* game) {
+               bool show, const Exploration* player, Editor* editor, Case* game, glm::vec2 reticle) {
     const char* action = player && (!game || (!game->paused() && game->allowsInteraction(*player))) ?
                          player->action() : nullptr;
     const bool failed = player && !player->failure().empty();
@@ -375,7 +376,7 @@ bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Moni
     ImGui::NewFrame();
     if (editor) editor->draw(camera.view);
     else if (show) panel(renderer,limit,camera,stats);
-    if (game) game->draw();
+    if (game) game->draw(reticle);
     if (failed) {
         const auto size = ImGui::GetIO().DisplaySize;
         ImGui::SetNextWindowPos({16.f,size.y-16.f},ImGuiCond_Always,{0.f,1.f});
@@ -391,7 +392,7 @@ bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Moni
         auto size = ImGui::GetIO().DisplaySize;
         if (!player->inspecting()) {
             auto* draw = ImGui::GetBackgroundDrawList();
-            ImVec2 center(size.x*.5f,size.y*.5f);
+            ImVec2 center(size.x*reticle.x,size.y*reticle.y);
             draw->AddCircleFilled(center,3.5f,IM_COL32(8,16,23,200));
             draw->AddCircleFilled(center,2.f,IM_COL32(243,189,121,255));
         }
@@ -520,8 +521,10 @@ void run(SDL_Window* window, const Options& opts) {
     Editor* editor = session ? &*session : nullptr;
     std::optional<OccurrenceSpec> occurrenceSpec;
     if (opts.caseFd >= 0) occurrenceSpec = OccurrenceSpec::load(opts.occurrence);
+    // Medição, captura fixa e roteiros gravados comparam a casa pela vista do olho, sem elenco.
     std::optional<Actors> actors;
-    if (opts.editorFd >= 0 || (occurrenceSpec && occurrenceSpec->venn()))
+    if (editor || occurrenceSpec ||
+        (!opts.benchmark && !opts.capture && (opts.routeMode.empty() || opts.routeMode == "record")))
         actors.emplace(std::filesystem::path(SDL_GetBasePath()) / "elenco.vig");
     const bool readback = opts.capture || !opts.routeMode.empty() || opts.liveFd >= 0 || opts.rescue;
     Renderer renderer(window, opts.validation, readback, editor ? &editor->mesh : nullptr,
@@ -562,6 +565,7 @@ void run(SDL_Window* window, const Options& opts) {
     std::optional<Incident> incident;
     if (occurrenceSpec) incident.emplace(opts.caseFd,renderer,*audio,*occurrenceSpec);
     Case* game = incident ? &incident->game : nullptr;
+    std::optional<Avatar> avatar;
     DustEffects dust;
     std::optional<Pilot> pilot;
     if (opts.rescue) pilot.emplace();
@@ -694,6 +698,7 @@ void run(SDL_Window* window, const Options& opts) {
             SDL_SetWindowRelativeMouseMode(window,false);
             camera = Camera(start(),opts);
             player.emplace(renderer.room(),camera.view);
+            avatar.reset();
             audio->reset();
             dust.reset();
         }
@@ -714,7 +719,7 @@ void run(SDL_Window* window, const Options& opts) {
                 player->circuits(camera.view,float(dt));
                 if (!game || !game->seated()) player->advance(camera.view,controls.movement,float(dt),*audio);
             }
-            if (incident) incident->advance(*player,camera.view,*audio,actors ? &*actors : nullptr,float(dt));
+            if (incident) incident->advance(*player,camera.view,*audio,float(dt));
             dust.advance(player->feet(), float(dt));
             if (game) while (!game->wallImpacts.empty()) {
                 const auto& impact = game->wallImpacts.front();
@@ -751,6 +756,18 @@ void run(SDL_Window* window, const Options& opts) {
             audio->setPaused(game && game->paused());
         }
         auto previousMode = editor ? editor->mode : Editor::Playing;
+        glm::vec2 reticle(.5f);
+        if (player && actors) {
+            Span span(Slice::Skinning);
+            const float step = running && !(game && game->paused()) ? float(dt) : 0.f;
+            if (!avatar) avatar.emplace();
+            avatar->advance(*player,camera.view,game ? game->stance(camera.view) : Stance{},controls.movement,
+                            *actors,renderer.baseFov(),step);
+            int width = 0, height = 0;
+            SDL_GetWindowSizeInPixels(window,&width,&height);
+            if (width > 0 && height > 0) reticle = avatar->reticle(camera.view,float(width)/float(height));
+            if (game) actors->animate(game->state,avatar->camera(),step,avatar->pose());
+        }
         if (game) {
             Span span(Slice::Feed);
             game->captureDevices(renderer,camera.view);
@@ -762,7 +779,8 @@ void run(SDL_Window* window, const Options& opts) {
         bool overlay = [&] {
             Span span(Slice::Interface);
             return interface(renderer,limit,camera,monitor,show,
-                             player && !opts.benchmark && (opts.panel || show || game || speaking) ? &*player : nullptr,editor,game);
+                             player && !opts.benchmark && (opts.panel || show || game || speaking) ? &*player : nullptr,editor,game,
+                             reticle);
         }();
         if (editor) {
             if (editor->quit) return;
@@ -772,6 +790,7 @@ void run(SDL_Window* window, const Options& opts) {
             }
             if (editor->mode == Editor::Editing && player) {
                 player.reset();
+                avatar.reset();
                 audio.reset();
                 dust.reset();
                 camera = *workbench;
@@ -803,15 +822,20 @@ void run(SDL_Window* window, const Options& opts) {
             screenshot += ".png";
             capture = screenshot.c_str();
         }
+        dust.fill(camera.view,camera.view.time);
+        if (avatar && display == &camera.view) display = &avatar->frame(camera.view);
 #ifdef VIGILIA_DEVELOPMENT
         if (live) {
-            display = &live->display(camera.view);
+            display = &live->display(*display);
             capture = live->capture();
         }
 #endif
-        dust.fill(camera.view,camera.view.time);
-        if (editor && actors && !incident) editor->poseActors(camera.view.eye, float(dt),
-                                                              player ? player->blueprintMachine() : nullptr);
+        if (actors && !incident) {
+            const auto viewer = avatar ? avatar->camera() : camera.view.eye;
+            const auto pose = avatar ? avatar->pose() : BanePose{};
+            if (editor) editor->poseActors(viewer,float(dt),player ? player->blueprintMachine() : nullptr,pose);
+            else actors->poseEditor({},viewer,float(dt),pose);
+        }
         if (!renderer.draw(*display, overlay, capture)) {
             if (!replay.active() && !single && !pilot) {
                 dtMs = 0;

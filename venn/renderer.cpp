@@ -365,20 +365,25 @@ Uniforms Renderer::State::camera(const View& view, float dt, vk::Extent2D area) 
         view.circuits == previous.circuits && view.flashlight == previous.flashlight && view.shadows == previous.shadows &&
         view.bulbOffset == previous.bulbOffset && view.indirect == previous.indirect && view.ao == previous.ao &&
         view.reflections == previous.reflections && view.atmosphere == previous.atmosphere &&
-        view.zoom == previous.zoom && view.motion == previous.motion &&
+        view.motion == previous.motion &&
         glm::distance(view.eye, previous.eye) < .45f && glm::dot(view.forward,previous.forward) > .95f;
     // O histórico acumula no centro do pixel. Usar a mesma fase nas duas
     // projeções remove o deslocamento subpixel do movimento da câmera.
-    bool still = reuse && view.eye == previous.eye && view.forward == previous.forward;
+    bool still = reuse && view.eye == previous.eye && view.forward == previous.forward && view.zoom == previous.zoom;
+    auto before = projection;
+    before[0][0] *= previous.zoom/view.zoom;
+    before[1][1] *= previous.zoom/view.zoom;
     auto previousVP = reuse && !still
-        ? projection * glm::lookAt(previous.eye, previous.eye + previous.forward, up) : glm::mat4(1.f);
+        ? before * glm::lookAt(previous.eye, previous.eye + previous.forward, up) : glm::mat4(1.f);
     // Manter a mão dentro do raio de colisão, mesmo encostado à parede.
     auto right = glm::normalize(glm::cross(view.forward,up));
-    glm::vec3 beam = view.eye + .16f * right - .18f * up;
+    const auto torch = view.torch.value_or(View::Torch{view.eye + .16f*right - .18f*up,
+                                                       view.eye + (3.f/view.zoom)*view.forward});
+    const glm::vec3 beam = torch.from;
     glm::mat4 flashVP(1.f);
     if (view.flashlight) {
         flashVP = glm::perspective(glm::radians(61.f), 1.f, .04f, 15.f) *
-                  glm::lookAt(beam, view.eye + (3.f/view.zoom) * view.forward, up);
+                  glm::lookAt(beam, torch.to, up);
     }
     float t = float(view.time);
     float wind = (.16f + .84f*view.rain) * (.55f*std::sin(1.61f*t) +
@@ -560,18 +565,12 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     if (actors || rubble) {
         Span span(Slice::Geometry);
         if (actors) frame.characters.upload(gpu,actors->vertices(),actors->indices(),actors->maxVertices(),actors->maxIndices(),
-                                            actors->opaqueIndexCount(),actors->cutoutShadowCount(),true,actors->indexRevision());
+                                            actors->parts(),actors->indexRevision());
         if (rubble) frame.debris.upload(gpu,rubble->vertices(),rubble->indices(),Rubble::maxVertices,Rubble::maxIndices);
-        auto dirty = [&](const WorldMesh* mesh) {
-            if (!mesh || !mesh->count) return;
-            scene.sunDirty.include(mesh->bounds,scene.sunVP);
-            scene.lampDirty.fill(true);
-            scene.dirtyFixed(mesh->bounds);
-        };
-        for (auto i : {0,1}) dirty(scene.worldMeshes[i]);
+        for (auto i : {0,1}) scene.dirty(scene.worldMeshes[i]);
         scene.worldMeshes[0] = actors ? &frame.characters : nullptr;
         scene.worldMeshes[1] = rubble ? &frame.debris : nullptr;
-        for (auto i : {0,1}) dirty(scene.worldMeshes[i]);
+        for (auto i : {0,1}) scene.dirty(scene.worldMeshes[i]);
     }
     frame.bloom.prepare(cmd);
     if (!feedFrame) uploadFeeds(cmd);
@@ -1021,13 +1020,7 @@ bool Renderer::requestFeed(const View& view, std::uint32_t width, std::uint32_t 
             // O quadro principal refaz as sombras das poses gravadas no feed, cujas malhas
             // podem ser destruídas antes dele.
             auto& scene = *state.active;
-            for (auto i : {0,1}) {
-                const auto* mesh = scene.worldMeshes[i];
-                if (!mesh || !mesh->count) continue;
-                scene.sunDirty.include(mesh->bounds,scene.sunVP);
-                scene.lampDirty.fill(true);
-                scene.dirtyFixed(mesh->bounds);
-            }
+            for (auto i : {0,1}) scene.dirty(scene.worldMeshes[i]);
             scene.worldMeshes = meshes;
             state.previous = previous;
             state.historyReady = historyReady;

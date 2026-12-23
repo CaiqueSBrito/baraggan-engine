@@ -14,6 +14,9 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <limits>
+#include <mutex>
+#include <algorithm>
 #include <atomic>
 #include <semaphore>
 #include <thread>
@@ -297,59 +300,66 @@ struct BatchWork {
 
 // Um buffer por quadro em voo para malhas animadas. Os remanescentes de
 // uma fratura são enviados apenas na troca da geometria estática.
+// Cada corpo tem a própria caixa: uma sombra só redesenha quem ela alcança.
 struct WorldMesh {
+    enum Band : size_t { Opaque, Cutout, Loose, Bands }; // Loose: recorte que não projeta sombra.
+    struct Part {
+        std::array<uint32_t,Bands> first{}, count{};
+        Bounds bounds{};
+    };
     Buffer buffer;
     size_t capacity{};
     vk::DeviceSize offset{};
-    uint32_t count{}, opaqueIndexCount{}, cutoutShadowCount{};
+    std::vector<Part> parts;
     uint64_t revision{};
-    Bounds bounds{};
+
+    // Malha sem divisão: um corpo só, com os índices na ordem das faixas.
+    // Busca binária O(log N) evita varrer centenas de milhares de triângulos.
+    static MeshPart whole(std::span<const Vertex> vertices, std::span<const uint32_t> indices) {
+        const size_t tris = indices.size()/3;
+        auto lampAt = [&](size_t t) { return vertices[indices[3*t]].lamp; };
+        auto cutout = [&](size_t t) { return ((lampAt(t) >> 8u) & 0xFFu) > 0u; };
+        auto shadowless = [&](size_t t) { return ((lampAt(t) >> 16u) & 0xFFu) == 0u; };
+        auto first = [](size_t lo, size_t hi, auto test) {
+            while (lo < hi) {
+                const size_t mid = (lo+hi)/2;
+                if (test(mid)) hi = mid;
+                else lo = mid+1;
+            }
+            return lo;
+        };
+        if (!tris || !cutout(tris-1)) return {uint32_t(vertices.size()),{uint32_t(indices.size()),0,0}};
+        const size_t firstCutout = first(0,tris,cutout), firstLoose = first(firstCutout,tris,shadowless);
+        // Valida fronteiras para não aceitar partição silenciosamente fora de ordem.
+        if ((firstCutout > 0 && cutout(firstCutout-1)) || (firstLoose > firstCutout && shadowless(firstLoose-1)) ||
+            (firstLoose < tris && !shadowless(firstLoose)))
+            throw std::runtime_error("Índices cutout fora de ordem em WorldMesh::upload");
+        return {uint32_t(vertices.size()),{uint32_t(firstCutout*3),uint32_t((firstLoose-firstCutout)*3),
+                                          uint32_t((tris-firstLoose)*3)}};
+    }
 
     // Índices com a mesma revisão não são reenviados a este buffer; zero sempre envia.
     void upload(const GPU& gpu, std::span<const Vertex> vertices, std::span<const uint32_t> indices,
                 size_t maxVertices, size_t maxIndices,
-                uint32_t explicitOpaque = 0, uint32_t explicitCutoutShadow = 0, bool hasExplicitPartition = false,
-                uint64_t indexRevision = 0) {
-        count = uint32_t(indices.size());
-        opaqueIndexCount = count;
-        cutoutShadowCount = 0;
-        if (!count) return;
-        if (hasExplicitPartition) {
-            if (size_t(explicitOpaque) + size_t(explicitCutoutShadow) > count ||
-                explicitOpaque % 3 || explicitCutoutShadow % 3)
-                throw std::runtime_error("Partição de índices cutout inválida");
-            opaqueIndexCount = explicitOpaque;
-            cutoutShadowCount = explicitCutoutShadow;
-        } else {
-            // Índices ordenados em: opacos | cutout c/ sombra | cutout s/ sombra.
-            // Busca binária O(log N) evita varrer centenas de milhares de triângulos.
-            const size_t tris = indices.size() / 3;
-            auto lampAt = [&](size_t t) { return vertices[indices[3 * t]].lamp; };
-            if (tris > 0 && ((lampAt(tris - 1) >> 8u) & 0xFFu) > 0u) {
-                size_t lo = 0, hi = tris;
-                while (lo < hi) {
-                    const size_t mid = (lo + hi) / 2;
-                    if (((lampAt(mid) >> 8u) & 0xFFu) > 0u) hi = mid;
-                    else lo = mid + 1;
-                }
-                const size_t firstCutout = lo;
-                lo = firstCutout;
-                hi = tris;
-                while (lo < hi) {
-                    const size_t mid = (lo + hi) / 2;
-                    if (((lampAt(mid) >> 16u) & 0xFFu) == 0u) hi = mid;
-                    else lo = mid + 1;
-                }
-                opaqueIndexCount = uint32_t(firstCutout * 3);
-                cutoutShadowCount = uint32_t((lo - firstCutout) * 3);
-                // Valida fronteiras para não aceitar partição silenciosamente fora de ordem.
-                const bool badOpaque = firstCutout > 0 && ((lampAt(firstCutout - 1) >> 8u) & 0xFFu) > 0u;
-                const bool badShadow = lo > firstCutout && ((lampAt(lo - 1) >> 16u) & 0xFFu) == 0u;
-                const bool badTail = lo < tris && ((lampAt(lo) >> 16u) & 0xFFu) > 0u;
-                if (badOpaque || badShadow || badTail)
-                    throw std::runtime_error("Índices cutout fora de ordem em WorldMesh::upload");
-            }
+                std::span<const MeshPart> bodies = {}, uint64_t indexRevision = 0) {
+        parts.clear();
+        if (indices.empty()) return;
+        MeshPart single;
+        if (bodies.empty()) {
+            single = whole(vertices,indices);
+            bodies = {&single,1};
         }
+        parts.resize(bodies.size());
+        uint32_t next = 0;
+        for (size_t band = 0; band < Bands; ++band)
+            for (size_t i = 0; i < bodies.size(); ++i) {
+                parts[i].first[band] = next;
+                next += parts[i].count[band] = bodies[i].bands[band];
+            }
+        size_t total = 0;
+        for (const auto& body : bodies) total += body.vertices;
+        if (next != indices.size() || total != vertices.size())
+            throw std::runtime_error("Divisão da malha dinâmica incompatível");
         if (!buffer.handle) {
             capacity = maxVertices*sizeof(Vertex)+maxIndices*sizeof(uint32_t);
             buffer.create(gpu,capacity,vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eIndexBuffer,
@@ -359,19 +369,24 @@ struct WorldMesh {
         const auto bytes = offset+indices.size_bytes();
         if (bytes > capacity || vertices.empty()) throw std::runtime_error("Malha dinâmica incompatível");
         auto* dest = static_cast<std::byte*>(buffer.mapped);
-        auto low = vertices.front().position, high = low;
+        std::vector<std::pair<glm::vec3,glm::vec3>> limits(bodies.size(),
+            {glm::vec3(std::numeric_limits<float>::max()),glm::vec3(std::numeric_limits<float>::lowest())});
         std::mutex merging;
         frameWorkers().run(vertices.size(),8192,[&](size_t begin, size_t end) {
-            const auto part = vertices.subspan(begin,end-begin);
-            std::memcpy(dest+begin*sizeof(Vertex),part.data(),part.size_bytes());
-            auto partLow = part.front().position, partHigh = partLow;
-            for (const auto& v : part) {
-                partLow = glm::min(partLow,v.position);
-                partHigh = glm::max(partHigh,v.position);
+            std::memcpy(dest+begin*sizeof(Vertex),vertices.data()+begin,(end-begin)*sizeof(Vertex));
+            size_t start = 0;
+            for (size_t i = 0; i < bodies.size() && start < end; ++i) {
+                const size_t from = std::max(start,begin), to = std::min(start+bodies[i].vertices,end);
+                start += bodies[i].vertices;
+                if (from >= to) continue;
+                auto low = vertices[from].position, high = low;
+                for (const auto& v : vertices.subspan(from,to-from)) {
+                    low = glm::min(low,v.position);
+                    high = glm::max(high,v.position);
+                }
+                std::scoped_lock lock(merging);
+                limits[i] = {glm::min(limits[i].first,low),glm::max(limits[i].second,high)};
             }
-            std::scoped_lock lock(merging);
-            low = glm::min(low,partLow);
-            high = glm::max(high,partHigh);
         });
         const bool sent = indexRevision && indexRevision == revision;
         if (!sent) frameWorkers().run(indices.size(),131072,[&](size_t begin, size_t end) {
@@ -379,15 +394,37 @@ struct WorldMesh {
         });
         revision = indexRevision;
         check(vmaFlushAllocation(buffer.allocator,buffer.memory,0,sent ? offset : bytes));
-        bounds = {(low+high)*.5f,(high-low)*.5f};
+        for (size_t i = 0; i < parts.size(); ++i) {
+            const auto [low,high] = limits[i];
+            parts[i].bounds = {(low+high)*.5f,(high-low)*.5f};
+        }
     }
 
-    void draw(vk::CommandBuffer cmd, uint32_t instance, uint32_t indexCount = 0, uint32_t firstIndex = 0) const {
-        const uint32_t drawCount = indexCount ? indexCount : count;
-        if (!drawCount) return;
-        cmd.bindVertexBuffers(0,vk::Buffer(buffer.handle),vk::DeviceSize(0));
-        cmd.bindIndexBuffer(buffer.handle,offset,vk::IndexType::eUint32);
-        cmd.drawIndexed(drawCount,1,firstIndex,0,instance);
+    // Desenha as faixas [low, high) dos corpos dentro da visão e não cobertos pelas paredes
+    // de `from`, unindo os trechos vizinhos. Devolve quantos índices desenhou.
+    uint32_t draw(vk::CommandBuffer cmd, uint32_t instance, size_t low, size_t high,
+                  const Frustum& frustum, const Visibility* from) const {
+        uint32_t start = 0, end = 0, drawn = 0;
+        auto flush = [&] {
+            if (end == start) return;
+            if (!drawn) {
+                cmd.bindVertexBuffers(0,vk::Buffer(buffer.handle),vk::DeviceSize(0));
+                cmd.bindIndexBuffer(buffer.handle,offset,vk::IndexType::eUint32);
+            }
+            cmd.drawIndexed(end-start,1,start,0,instance);
+            drawn += end-start;
+        };
+        for (size_t band = low; band < high; ++band)
+            for (const auto& part : parts) {
+                if (!part.count[band] || !frustum.sees(part.bounds) || (from && from->covers(part.bounds))) continue;
+                if (part.first[band] != end) {
+                    flush();
+                    start = part.first[band];
+                }
+                end = part.first[band]+part.count[band];
+            }
+        flush();
+        return drawn;
     }
 };
 
@@ -528,6 +565,25 @@ struct Scene {
         }
     }
 
+    void dirtyLamp(const Bounds& b) {
+        if (lampTime < 0) return;
+        const auto center = header.lamp + glm::vec3(0,cachedBulb,0);
+        for (size_t face = 0; face < lampFaces.size(); ++face)
+            if (!lampDirty[face])
+                lampDirty[face] = Frustum(lampProjection *
+                    glm::lookAt(center,center+cubeDirections[face],cubeUp[face])).sees(b);
+    }
+
+    // Refazer só as sombras que cada corpo da malha alcança.
+    void dirty(const WorldMesh* mesh) {
+        if (!mesh) return;
+        for (const auto& part : mesh->parts) {
+            sunDirty.include(part.bounds,sunVP);
+            dirtyLamp(part.bounds);
+            dirtyFixed(part.bounds);
+        }
+    }
+
     void place(const decltype(View::motion)& motion, const decltype(View::motion)& previous) {
         for (size_t i = 0; i < batches.size(); ++i) {
             const auto& b = batches[i];
@@ -538,13 +594,8 @@ struct Scene {
             sunDirty.include(bounds[i],sunVP);
             dirtyFixed(old);
             dirtyFixed(bounds[i]);
-            if (lampTime < 0) continue;
-            auto center = header.lamp + glm::vec3(0,cachedBulb,0);
-            for (size_t face = 0; face < lampFaces.size(); ++face) {
-                if (lampDirty[face]) continue;
-                Frustum f(lampProjection * glm::lookAt(center, center + cubeDirections[face], cubeUp[face]));
-                lampDirty[face] = f.sees(old) || f.sees(bounds[i]);
-            }
+            dirtyLamp(old);
+            dirtyLamp(bounds[i]);
         }
     }
 
@@ -587,15 +638,13 @@ struct Scene {
         }
         for (size_t i = 0; i < worldMeshes.size(); ++i) {
             const auto* mesh = worldMeshes[i];
-            if (!mesh || !mesh->count || !frustum.sees(mesh->bounds)) continue;
-            // Na sombra, desenha apenas a faixa opaca de qualquer WorldMesh; cutout vai para Pass::ShadowsCutout.
-            if (pass == Pass::Shadows) {
-                if (mesh->opaqueIndexCount) mesh->draw(cmd, i == 0 ? 3 : 4, mesh->opaqueIndexCount, 0);
-            } else {
-                mesh->draw(cmd, i == 0 ? 3 : 4);
-            }
-            if (pass == Pass::Surfaces) camera.triangles += mesh->count/3;
-            bound = true;
+            if (!mesh) continue;
+            // Na sombra, só a faixa opaca; o recorte vai para Pass::ShadowsCutout.
+            const bool surfaces = pass == Pass::Surfaces;
+            const auto drawn = mesh->draw(cmd,i == 0 ? 3 : 4,WorldMesh::Opaque,
+                pass == Pass::Shadows ? WorldMesh::Cutout : WorldMesh::Bands,frustum,surfaces ? &camera : from);
+            if (surfaces) camera.triangles += drawn/3;
+            bound |= drawn > 0;
         }
         if (bound) bindGeometry(cmd);
         return wind;
@@ -678,12 +727,13 @@ struct Scene {
         const Frustum shadowFrustum(cull);
         for (size_t i = 0; i < worldMeshes.size(); ++i) {
             const auto* mesh = worldMeshes[i];
-            if (!mesh || !mesh->cutoutShadowCount || !shadowFrustum.sees(mesh->bounds)) continue;
+            if (!mesh || std::ranges::none_of(mesh->parts,[](const auto& part) { return part.count[WorldMesh::Cutout] > 0; }))
+                continue;
             if (!cutoutBound) {
                 cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelines[Pass::ShadowsCutout]);
                 cutoutBound = true;
             }
-            mesh->draw(cmd, i == 0 ? 3 : 4, mesh->cutoutShadowCount, mesh->opaqueIndexCount);
+            mesh->draw(cmd,i == 0 ? 3 : 4,WorldMesh::Cutout,WorldMesh::Loose,shadowFrustum,from);
         }
         if (walls) {
             // O recorte que abre a luminária não pode abrir a parede ou a laje em que ela está presa.

@@ -77,7 +77,7 @@ float hudCaption(ImDrawList& list, float center, float bottom, float width, cons
 
 } // namespace
 
-void Case::draw() {
+void Case::draw(glm::vec2 reticle) {
     electronics_.draw();
     settleRecorder(); // o painel do gravador apoia e recolhe
     cameras_.draw();
@@ -192,7 +192,7 @@ void Case::draw() {
     const float line = ImGui::GetTextLineHeightWithSpacing();
     const float gutter = line;
     const float textWidth = std::max(20.f, size.x - gutter * 2.f);
-    const ImVec2 center{top.x + size.x * .5f, top.y + size.y * .5f};
+    const ImVec2 center{top.x + size.x * reticle.x, top.y + size.y * reticle.y};
     char status[144];
     if (watch_)
         std::snprintf(status, sizeof status, "%02d:%02d   Vigília ×%d até %02d:%02d",

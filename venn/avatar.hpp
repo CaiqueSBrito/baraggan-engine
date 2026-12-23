@@ -1,0 +1,50 @@
+#pragma once
+
+#include "actors.hpp"
+#include "exploration.hpp"
+#include "renderer.hpp"
+#include <optional>
+
+namespace venn {
+// O que o jogo sabe e o corpo não: preenchido por quadro; o padrão serve à exploração livre.
+struct Stance {
+    bool firstPerson = false; // a cena pede o olho: conversa, foto, cabine
+    bool hidden = false;      // o personagem não está no lugar
+    bool aiming = false;      // arma firme no ombro
+    bool placing = false;     // instala algo na superfície à frente
+    bool carrying = false;
+    bool armed = true;                 // mãos livres para a arma
+    std::optional<float> reload; // progresso de 0 a 1
+    unsigned shots = 0;          // contador de disparos; cada mudança toca o recuo
+    float figure = 36.f;         // distância do personagem mais próximo no centro do olhar
+};
+
+// Corpo do jogador e câmera sobre o ombro. View continua sendo o olho do personagem, de onde saem
+// alcance, tiro e áudio; aqui nasce só a vista desenhada.
+class Avatar {
+public:
+    // fov é o campo vertical do pacote, em graus. dt zero congela o corpo sem perder a pose.
+    void advance(const Exploration&, const View& eye, const Stance&, const Movement&, const Actors&,
+                 float fov, float dt);
+    const BanePose& pose() const { return bane; }
+    glm::vec3 camera() const { return position; }
+    const View& frame(const View& eye); // cópia da vista com a câmera do último advance
+    // Onde o olhar do personagem pousa na tela, de 0 a 1 em cada eixo.
+    glm::vec2 reticle(const View& eye, float aspect) const;
+
+private:
+    void gesture(const Stance&, const Actors&, float dt);
+
+    BanePose bane;
+    View shown;
+    View::Torch torch;
+    glm::vec3 position{}, target{};
+    glm::vec2 arm{};        // direita e frente do olho, em metros
+    float magnification = 1; // fator sobre View.zoom
+    glm::vec2 reach{1};     // fração livre de parede em cada trecho do braço
+    float verticalFov = 1;  // radianos, já ampliado
+    float shotTime = -1;    // segundos desde o disparo; negativo fora do recuo
+    unsigned shots = 0;
+    bool placed = false;
+};
+}

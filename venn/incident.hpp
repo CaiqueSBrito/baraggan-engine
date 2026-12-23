@@ -1,6 +1,5 @@
 #pragma once
 
-#include "actors.hpp"
 #include "behavior.hpp"
 #include "case.hpp"
 #include "exploration.hpp"
@@ -15,7 +14,7 @@ class Renderer;
 class Incident {
 public:
     Incident(int channel, Renderer& renderer, Audio& audio, const OccurrenceSpec& spec);
-    void advance(Exploration&, View&, Audio&, Actors* actors, float dt);
+    void advance(Exploration&, View&, Audio&, float dt);
     bool clear(const View&); // true se retirou escombro
     Case game;
 private:

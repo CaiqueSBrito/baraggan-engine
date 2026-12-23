@@ -102,6 +102,7 @@ struct Model {
     float floor{};
     uint32_t joints{}, hips{}, spine{}, chest{}, head{};
     int supportArm = -1;
+    std::vector<uint8_t> weaponMask; // Só no personagem jogável: a arma e o que se move nela.
     std::vector<Bone> bones;
     std::vector<uint32_t> order;
     std::array<Leg, 2> legs;
@@ -330,6 +331,13 @@ void readRig(Reader& input, Model& model) {
         for (int32_t p = int32_t(j); p >= 0; p = model.bones[p].parent)
             if (p == int32_t(model.spine)) { model.spineMask[j] = 1; break; }
     if (model.kind == KindPlayer) {
+        // O empacotador acrescenta a telha como última junta, filha da arma.
+        const int32_t weapon = model.bones[n - 1].parent;
+        input.require(weapon >= 0 && model.spineMask[weapon], "arma fora do tronco do personagem");
+        model.weaponMask.assign(n, 0);
+        for (uint32_t j = 0; j < n; ++j)
+            for (int32_t p = int32_t(j); p >= 0; p = model.bones[p].parent)
+                if (p == weapon) { model.weaponMask[j] = 1; break; }
         // Caminho Unity Chest/ClavicleR/ShoulderR; no GLB nativo o lado direito
         // fica em +X (o glTFast espelha X) e os bindings são rígidos.
         auto bindX = [&](uint32_t j) {
@@ -796,7 +804,7 @@ void drawBane(const Model& model, const BanePose& bane, const Lod& mesh, std::sp
         sampleLocal(model, model.clips[model.upperClip], model.upperTime, overlay);
         const float weight = scalar(model.upperWeight);
         for (uint32_t j = 0; j < model.joints; ++j)
-            if (model.spineMask[j]) local[j].rotation = blend(local[j].rotation, overlay[j].rotation, weight);
+            if (model.spineMask[j]) local[j] = blendPose(local[j], overlay[j], weight); // A arma desliza no tronco.
     }
     if (model.carryWeight > 1e-4f && model.supportArm >= 0 &&
         uint32_t(model.supportArm) < model.joints && BCarry < model.clips.size()) {
@@ -826,7 +834,10 @@ void drawBane(const Model& model, const BanePose& bane, const Lod& mesh, std::sp
     const float yawAngle = std::isfinite(bane.yaw) ? bane.yaw : 0.f;
     const mat3 yaw = glm::mat3_cast(glm::angleAxis(yawAngle, Up));
     for (uint32_t j = 0; j < model.joints; ++j)
-        transforms[j] = skinTransform(world[j], model.bones[j].bind, yaw);
+        // Sem a arma, a malha dela se recolhe a um ponto dentro do tronco e não gera fragmento nem sombra.
+        transforms[j] = bane.armed || !model.weaponMask[j]
+                            ? skinTransform(world[j], model.bones[j].bind, yaw)
+                            : Transform{mat3{0.f}, yaw * world[model.chest].origin};
     auto origin = finite(bane.feet) ? bane.feet : vec3{0.f};
     origin.y -= model.floor;
     deformMesh(mesh, out, {0.f, model.blink, 0.f}, origin, std::span{transforms}.first(model.joints), yaw, 1.f, layerInfo);
@@ -846,7 +857,8 @@ struct Actors::Data {
     std::vector<uint32_t> indices;
     std::vector<const Lod*> posed, layout; // Malhas do quadro atual e as que geraram `indices`.
     std::vector<std::byte> tiles;
-    uint32_t vertexCount{}, indexCount{}, opaqueCount{}, cutoutShadowCount{};
+    std::vector<MeshPart> parts;
+    uint32_t vertexCount{}, indexCount{};
     uint64_t indexRevision{};
     size_t capacityBytes{};
     float idleTime{};
@@ -859,9 +871,10 @@ void Actors::Data::arrange() {
     if (posed == layout) return;
     layout = posed;
     ++indexRevision;
-    std::array<uint32_t, 3> ends{};
+    parts.clear();
+    for (const auto* lod : layout) parts.push_back({uint32_t(lod->vertices.size()), lod->bands});
     uint32_t* out = indices.data();
-    for (size_t band = 0; band < ends.size(); ++band) {
+    for (size_t band = 0; band < 3; ++band) {
         uint32_t base = 0;
         for (const auto* lod : layout) {
             const uint32_t* in = lod->indices.data();
@@ -870,11 +883,8 @@ void Actors::Data::arrange() {
             out += lod->bands[band];
             base += uint32_t(lod->vertices.size());
         }
-        ends[band] = uint32_t(out - indices.data());
     }
-    opaqueCount = ends[0];
-    cutoutShadowCount = ends[1] - ends[0];
-    indexCount = ends[2];
+    indexCount = uint32_t(out - indices.data());
 }
 
 Actors::Actors(const std::filesystem::path& package) : data(std::make_unique<Data>()) {
@@ -1011,9 +1021,18 @@ void Actors::animate(const GameState& state, vec3 viewer, float dt, const BanePo
     data->arrange();
 }
 
-void Actors::poseEditor(std::span<const EditorPose> poses, vec3 viewer, float dt) {
+float Actors::duration(BaneMotion motion) const {
+    const auto clip = size_t(motion);
+    if (!data->playerModel || !clip) return 0.f;
+    const auto& clips = data->models[*data->playerModel].clips;
+    return clip <= clips.size() ? clips[clip - 1].duration : 0.f;
+}
+
+void Actors::poseEditor(std::span<const EditorPose> poses, vec3 viewer, float dt, const BanePose& bane) {
     dt = std::isfinite(dt) ? std::max(0.f, dt) : 0.f;
     data->idleTime = std::fmod(data->idleTime + dt, 3600.f);
+    Model* player = bane.visible && data->playerModel ? &data->models[*data->playerModel] : nullptr;
+    const bool appeared = player && player->lod < 0;
     for (auto& model : data->models) model.lod = -1;
 
     struct Candidate {
@@ -1041,7 +1060,9 @@ void Actors::poseEditor(std::span<const EditorPose> poses, vec3 viewer, float dt
     const size_t maxV = data->vertices.size();
     const size_t maxI = data->indices.size();
     const size_t maxBytes = data->capacityBytes;
-    size_t usedV = 0, usedI = 0;
+    // O jogador fica sempre junto da câmera: LOD0 reservado antes dos demais.
+    size_t usedV = player ? player->lods[0].vertices.size() : 0;
+    size_t usedI = player ? player->lods[0].indices.size() : 0;
     auto fits = [&](size_t v, size_t idx) {
         return v <= maxV && idx <= maxI && v * sizeof(Vertex) + idx * sizeof(uint32_t) <= maxBytes;
     };
@@ -1096,6 +1117,16 @@ void Actors::poseEditor(std::span<const EditorPose> poses, vec3 viewer, float dt
         nv += uint32_t(mesh.vertices.size());
         data->posed.push_back(&mesh);
     }
+    if (player) {
+        const auto& mesh = player->lods[0];
+        const uint32_t action = uint32_t(bane.action);
+        advanceBaneAuto(*player, bane, dt, appeared);
+        player->lod = 0;
+        drawBane(*player, bane, mesh, std::span{data->vertices}.subspan(nv, mesh.vertices.size()), action,
+                 action > 0 && action <= uint32_t(BaneMotion::Carry), data->layerInfo);
+        nv += uint32_t(mesh.vertices.size());
+        data->posed.push_back(&mesh);
+    }
     data->vertexCount = nv;
     data->arrange();
 }
@@ -1116,8 +1147,7 @@ const CharacterInfo* Actors::findCharacter(std::string_view id) const {
 std::span<const Vertex> Actors::vertices() const { return std::span{data->vertices}.first(data->vertexCount); }
 std::span<const uint32_t> Actors::indices() const { return std::span{data->indices}.first(data->indexCount); }
 uint64_t Actors::indexRevision() const { return data->indexRevision; }
-uint32_t Actors::opaqueIndexCount() const { return data->opaqueCount; }
-uint32_t Actors::cutoutShadowCount() const { return data->cutoutShadowCount; }
+std::span<const MeshPart> Actors::parts() const { return data->parts; }
 std::span<const std::byte> Actors::textures() const { return data->tiles; }
 uint32_t Actors::maxVertices() const { return uint32_t(data->vertices.size()); }
 uint32_t Actors::maxIndices() const { return uint32_t(data->indices.size()); }

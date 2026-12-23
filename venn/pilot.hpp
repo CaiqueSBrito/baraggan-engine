@@ -37,7 +37,7 @@ private:
     [[noreturn]] void fail(const char*, const Case&, const Exploration&, const View&) const;
     bool clearShot(const Case&, const Exploration&, glm::vec3 eye, glm::vec3 point) const;
     bool aimPlacement(const Case&, const Exploration&, View&) const;
- bool aimWall(const Case&, const Exploration&, View&, glm::vec3 avoid) const;
+ bool aimWall(const Exploration&, View&, glm::vec3 avoid) const;
 
     Stage stage_ = Stage::Cabin;
     const char* capture_ = nullptr;

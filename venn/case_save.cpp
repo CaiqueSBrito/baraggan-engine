@@ -392,7 +392,6 @@ void Case::explorationSnapshot(A& ar, P& p) {
     field("portas", &Exploration::doors, arrayOf(32, door));
     field("posicao_xz", &Exploration::position);
     field("direcao_anterior", &Exploration::oldDirection);
-    field("altura_em_pe", &Exploration::standing);
     field("piso", &Exploration::floor);
     field("agachamento", &Exploration::lowered);
     field("passada", &Exploration::gait);
@@ -604,7 +603,7 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         if (restored.target >= int(player.room.bodies.size())) restored.target = -1;
         if (restored.trigger >= int(player.room.triggers.size())) restored.trigger = -1;
         expect(worldPoint({restored.position.x, restored.floor, restored.position.y}) &&
-               between(restored.standing, 0.f, 10.f) && between(restored.lowered, 0.f, 1.f) &&
+               between(restored.lowered, 0.f, 1.f) &&
                between(restored.effort, 0.f, 1.f) && between(restored.focus, 0.f, 1.f) &&
                between(restored.gait, 0.f, 3.f) && std::abs(restored.fallSpeed) <= 10000.f);
         expect(unit(restored.oldDirection) && worldPoint(camera.eye) && unit(camera.forward) &&

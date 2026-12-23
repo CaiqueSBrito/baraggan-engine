@@ -1,6 +1,7 @@
 #include "case.hpp"
 #include "devices.hpp"
 #include "audio.hpp"
+#include "avatar.hpp"
 #include "behavior.hpp"
 #include "dialogue.hpp"
 #include "exploration.hpp"
@@ -27,6 +28,7 @@ constexpr glm::vec3 up{0, 1, 0};
 constexpr float heights[]{1.62f, 1.76f, 1.63f, 1.23f, .43f};
 constexpr float actorRadius[]{.28f, .31f, .26f, .24f, .33f};
 constexpr int magazine = 4;
+constexpr float reloadTime = 1.6f;
 constexpr float aimCone = .92f; // Cone de mira (~23°) para TV, amplificador e gravador.
 
 float lengthSquared(glm::vec3 v) { return glm::dot(v,v); }
@@ -38,28 +40,6 @@ glm::vec3 normal(glm::vec3 v, glm::vec3 fallback = glm::vec3(0,0,1)) {
 float daySecond(float clock) { return std::fmod(clock,day); }
 glm::vec3 midpoint(const Body& b) { return {b.center.x,(b.bottom+b.top)*.5f,b.center.y}; }
 glm::vec3 center(const Actor& a, int i) { return a.feet + up*(.59f*heights[i]); }
-
-struct BoxHit { float distance; glm::vec3 normal{}; };
-BoxHit rayBox(glm::vec3 from, glm::vec3 direction, glm::vec3 low, glm::vec3 high, float limit) {
-    float enter = 0, leave = limit;
-    glm::vec3 face{};
-    for (int axis = 0; axis != 3; ++axis) {
-        if (std::abs(direction[axis]) < 1e-7f) {
-            if (from[axis] < low[axis] || from[axis] > high[axis]) return {limit};
-            continue;
-        }
-        const auto a = (low[axis]-from[axis])/direction[axis];
-        const auto b = (high[axis]-from[axis])/direction[axis];
-        if (std::min(a,b) > enter) {
-            enter = std::min(a,b);
-            face = glm::vec3(0);
-            face[axis] = a < b ? -1.f : 1.f;
-        }
-        leave = std::min(leave,std::max(a,b));
-        if (enter > leave) return {limit};
-    }
-    return {enter,face};
-}
 
 bool aiming(const View& view, glm::vec3 point, float maxDistance, float cosine) {
     const auto delta = point-view.eye;
@@ -145,32 +125,31 @@ void Case::rebuild() {
     }
 }
 
-Case::RayHit Case::solidHit(const Exploration& player, glm::vec3 origin, glm::vec3 direction, float limit) const {
-    RayHit nearest{limit};
-    for (int i = 0; i < int(room_.bodies.size()); ++i) {
-        if (!room_.collides(i)) continue;
-        const auto& b = player.body(i);
-        const auto delta = xz(origin)-b.center;
-        const glm::vec2 side{-b.axis.y,b.axis.x};
-        const auto move = xz(direction);
-        const auto hit = rayBox({glm::dot(delta,b.axis),origin.y,glm::dot(delta,side)},
-                                {glm::dot(move,b.axis),direction.y,glm::dot(move,side)},
-                                {-b.half.x,b.bottom,-b.half.y},{b.half.x,b.top,b.half.y},nearest.distance);
-        if (hit.distance < nearest.distance) {
-            const auto face = b.axis*hit.normal.x+side*hit.normal.z;
-            nearest = {hit.distance,{face.x,hit.normal.y,face.y},i};
-        }
-    }
-    for (const auto& slab : room_.slabs) {
-        const auto hit = rayBox(origin,direction,{slab.low.x,slab.bottom,slab.low.y},
-                                {slab.high.x,slab.top,slab.high.y},nearest.distance);
-        if (hit.distance < nearest.distance) nearest = {hit.distance,hit.normal,-2};
-    }
-    if (direction.y < -1e-6f && origin.y > 0) {
-        const float ground = -origin.y/direction.y;
-        if (ground < nearest.distance) nearest = {ground,up,-3};
+std::pair<int,float> Case::figure(glm::vec3 origin, glm::vec3 direction, float limit) const {
+    std::pair nearest{-1,limit};
+    for (int i = 0; i < ActorCount; ++i) {
+        const auto& actor = state.actors[i];
+        if (!actor.visible) continue;
+        const float half = actorRadius[i], height = actor.alive ? heights[i] : .28f*heights[i];
+        const auto hit = rayBox(origin,direction,actor.feet-glm::vec3(half,0.f,half),
+                                actor.feet+glm::vec3(half,height,half),nearest.second);
+        if (hit.distance < nearest.second) nearest = {i,hit.distance};
     }
     return nearest;
+}
+
+Stance Case::stance(const View& view) const {
+    Stance s;
+    s.firstPerson = inCab_ || interview_ || photoMode() || monitorOpen() || clinic_.buried();
+    s.hidden = inCab_ || clinic_.atHome();
+    s.aiming = braced_ && inventory_.equipped() == Tool::Shotgun;
+    s.placing = placingCamera();
+    s.carrying = consequences_.carrying();
+    s.armed = !s.carrying && clinic_.canUseShotgun();
+    if (reloading_ > 0.f) s.reload = 1.f-reloading_/(reloadTime*clinic_.reloadDivisor());
+    s.shots = shots_;
+    s.figure = figure(view.eye,normal(view.forward),s.figure).second;
+    return s;
 }
 
 bool Case::at(const View& view, glm::vec3 point, float range) const {
@@ -229,6 +208,11 @@ bool Case::pointerOpen() const {
            electronics_.pointerOpen() || cameras_.monitorOpen();
 }
 
+bool Case::placingCamera() const {
+    return !inCab_ && !notebook_.visible() && !finished() &&
+           inventory_.equipped() == Tool::Camera && inventory_.inHand(Tool::Camera) > 0;
+}
+
 bool Case::photoMode() const {
     return cameras_.photoMode();
 }
@@ -255,14 +239,12 @@ void Case::updateCameraPlacement(const Exploration& player, const View& view) {
     }
     cameras_.reconcile(installed);
 
-    const bool canPreview = !inCab_ && !notebook_.visible() && !finished() &&
-                            inventory_.equipped() == Tool::Camera && inventory_.inHand(Tool::Camera) > 0;
-    if (!canPreview) {
+    if (!placingCamera()) {
         cameras_.setPreview(false, {});
         return;
     }
     const glm::vec3 direction = normal(view.forward);
-    const RayHit hit = solidHit(player, view.eye, direction, 2.6f);
+    const RayHit hit = player.sweep(view.eye, direction, 2.6f);
     if (hit.distance >= 2.6f || hit.distance < .15f) {
         cameras_.setPreview(false, {});
         return;
@@ -423,7 +405,7 @@ void Case::placeTrap(const Exploration& player, const View& view) {
         return;
     }
     const auto direction = normal(view.forward);
-    const auto hit = solidHit(player,view.eye,direction,2.6f);
+    const auto hit = player.sweep(view.eye,direction,2.6f);
     if (hit.distance >= 2.6f || hit.distance < .15f || std::abs(hit.normal.y) >= .5f) {
         feedback_ = "Mire numa parede próxima para armar a armadilha.";
         return;
@@ -824,7 +806,7 @@ void Case::act(Exploration& player, View& view, Audio& audio, SDL_Scancode key) 
         player.lowered = player.gait = player.effort = player.focus = player.fallSpeed = 0;
         player.inspection = player.held = -1;
         player.grounded = true;
-        view.eye = inCab_ ? cabEye : cabStep+up*player.standing;
+        view.eye = inCab_ ? cabEye : cabStep+up*Exploration::standing;
         view.zoom = 1.f;
         player.aim(view);
         if (!inCab_) tutorial_.fieldEntered();
@@ -910,7 +892,7 @@ void Case::act(Exploration& player, View& view, Audio& audio, SDL_Scancode key) 
             break;
         }
         const auto direction = normal(view.forward);
-        const auto hit = solidHit(player,view.eye,direction,2.6f);
+        const auto hit = player.sweep(view.eye,direction,2.6f);
         if (hit.distance >= 2.6f || hit.distance < .15f) { feedback_ = "Mire numa superfície próxima para fixar o equipamento."; break; }
         // Consome antes de pôr o aparelho: sem unidade na mão, nada é criado.
         const Refusal refusal = inventory_.consume(tool);
@@ -1005,12 +987,12 @@ void Case::act(Exploration& player, View& view, Audio& audio, SDL_Scancode key) 
         if (!device.empty()) electronics_.openPanelFor(device);
         else if (const auto box = electronics_.carried(venn::DeviceKind::Amplifier); !box.empty()) {
             const auto direction = normal(view.forward);
-            const auto hit = solidHit(player,view.eye,direction,2.4f);
+            const auto hit = player.sweep(view.eye,direction,2.4f);
             auto base = view.eye+direction*hit.distance;
             bool found = hit.distance >= .15f && hit.distance < 2.4f;
             if (found && hit.normal.y < .5f) { // numa parede, a caixa desce até o piso em frente a ela
                 base += hit.normal*.24f;
-                const float drop = solidHit(player,base,-up,3.f).distance;
+                const float drop = player.sweep(base,-up,3.f).distance;
                 found = drop < 3.f;
                 base -= up*drop;
             }
@@ -1072,7 +1054,7 @@ void Case::act(Exploration& player, View& view, Audio& audio, SDL_Scancode key) 
         if (reserve_ <= 0) feedback_ = "Não restam cartuchos de reserva.";
         else if (loaded_ == magazine) feedback_ = "Espingarda carregada.";
         else if (reloading_ <= 0.f) {
-            reloading_ = 1.6f*clinic_.reloadDivisor();
+            reloading_ = reloadTime*clinic_.reloadDivisor();
             braced_ = false;
             feedback_ = "Recarregando; aguarde.";
         }
@@ -1219,9 +1201,9 @@ void Case::advanceSound(const Exploration& player, const View& view, Audio& audi
                 }
                 const auto offset = start-loudest_;
                 const auto dir = normal({offset.x,0.f,offset.z},normal({view.forward.x,0.f,view.forward.z}));
-                const auto available = solidHit(player,start,dir,2.05f).distance;
+                const auto available = player.sweep(start,dir,2.05f).distance;
                 const auto perch = start + dir*std::max(0.f,available-.32f);
-                const auto floor = solidHit(player,perch,-up,3.f);
+                const auto floor = player.sweep(perch,-up,3.f);
                 trapHold_ = perch - up*(floor.distance < 3.f ? std::max(0.f,floor.distance-.025f)
                                                              : std::max(0.f,perch.y-host.feet.y));
                 bug.feet = start;
@@ -1266,6 +1248,7 @@ void Case::strike(const Exploration& player, const View& view, Audio& audio) {
     if (reloading_ > 0.f) { feedback_ = "Aguarde o fim da recarga."; return; }
     if (loaded_ <= 0) { feedback_ = "Câmara vazia. [R] Recarregar"; return; }
     --loaded_;
+    ++shots_;
     audio.effect(1,view.eye);
     state.noise = 1.f;
     const auto forward = normal(view.forward);
@@ -1284,17 +1267,8 @@ void Case::strike(const Exploration& player, const View& view, Audio& audio) {
     for (int pellet = 0; pellet < int(std::size(spread)); ++pellet) {
         const auto offset = spread[pellet];
         const auto ray = normal(aim+.026f*(right*offset.x+above*offset.y));
-        const auto solid = solidHit(player,view.eye,ray,36.f);
-        float distance = solid.distance;
-        int hitActor = -1;
-        for (int i = 0; i < ActorCount; ++i) {
-            const auto& actor = state.actors[i];
-            if (!actor.visible) continue;
-            const float half = actorRadius[i], height = actor.alive ? heights[i] : .28f*heights[i];
-            const auto hit = rayBox(view.eye,ray,actor.feet-glm::vec3(half,0.f,half),
-                                    actor.feet+glm::vec3(half,height,half),distance);
-            if (hit.distance < distance) { distance = hit.distance; hitActor = i; }
-        }
+        const auto solid = player.sweep(view.eye,ray,36.f);
+        const auto [hitActor,distance] = figure(view.eye,ray,solid.distance);
         if (hitActor >= 0) {
             const auto& actor = state.actors[hitActor];
             highest[hitActor] = std::max(highest[hitActor],view.eye.y+ray.y*distance-actor.feet.y);
