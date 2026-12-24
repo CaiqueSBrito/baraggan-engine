@@ -42,6 +42,7 @@ struct View {
     glm::uvec2 area{}; // Tamanho em pixels da imagem da cena no editor; zero = janela inteira.
     bool autoExposure = true;
     float zoom = 1;
+    float farther = 0; // Metros somados ao alcance do bairro: do alto, a edição vê além do que o jogo mostra.
     int debug = 0;
     LightMask circuits;
     const char* overlay = nullptr; // Caminho emprestado, válido durante o uso da vista.

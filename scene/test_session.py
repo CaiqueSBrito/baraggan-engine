@@ -22,6 +22,7 @@ import library
 import neighborhood
 import occurrence
 import occurrence_editing
+import oven
 import studio
 
 SCENE = Path(__file__).resolve().parent
@@ -49,14 +50,22 @@ def package(output, plans, layout, prefixed, **extra):
     output.with_suffix('.studio').write_bytes(b'')
 
 
-def bake_house(_scene, plan, _library, output, removed=(), report_path=None):
+def bake_house(_scene, plan, _library, output, removed=(), report_path=None, progress=None):
     package(output, {plan.building.id: plan}, house.layout(plan.building), False)
 
 
-def bake_area(source, _impacts, output, _library, primary='A'):
+def bake_area(source, _impacts, output, _library, primary='A', progress=None):
     doc = source if isinstance(source, editing.Document) else editing.Document(source, neighborhood=True)
     plans, layout = neighborhood.houses(doc, primary)
     package(output, plans, layout, True, **(dict(absent=[0, 4]) if primary is None else {}))
+
+
+def together(job, make, arguments):
+    """No lugar de `oven.apart`: os preparos simulados não chegam a outro processo."""
+    def progress(stage, share):
+        job.stage, job.share = stage, share
+    progress('Preparo simulado', .5)
+    make(*arguments, progress)
 
 
 class Window:
@@ -152,16 +161,24 @@ class Window:
         self.channel.sendall(f'{command} {self.house} {len(rows)}\n'.encode() + ''.join(f'{row}\n' for row in rows).encode())
         return self.text()
 
+    def progress(self):
+        self.stage, self.share = self.text(), struct.unpack('<f', self.stream.read(4))[0]
+
     def request(self, command, operation=None):
         """Texto do erro, ou vazio; as respostas seguem para os campos da janela."""
         if status := self.send(command, operation):
             return status
         if command == 'ready':
             self.ready = bool(self.integer())
+            self.progress()
         elif command == 'open':
             self.opened = bool(self.integer())
             if self.opened:
                 self.enter()
+            else:
+                self.progress()
+        elif command == 'stay':
+            pass
         elif command == 'occurrence':
             self.reply = json.loads(self.text())
         elif command in ('preview', 'arrange', 'restore', 'construct', 'show', 'district'):
@@ -212,7 +229,7 @@ class Case(unittest.TestCase):
         for owner, name, value in (
                 (editor, 'BUILD', self.build), (occurrence, 'PACKAGE_ROOT', self.build / 'ocorrencias'),
                 (occurrence, 'VIG_PACKAGE', self.build / 'casa.vig'), (bake, 'BUILD_DIR', self.build / 'dev'),
-                (library, 'catalog', lambda *_: {}), (bake, 'bake', gated('casa', bake_house)),
+                (oven, 'apart', together), (library, 'catalog', lambda *_: {}), (bake, 'bake', gated('casa', bake_house)),
                 (neighborhood, 'build', gated('area', bake_area))):
             patch = mock.patch.object(owner, name, value)
             patch.start()
@@ -333,6 +350,20 @@ class SessionTests(Case):
         window.visit(dict(source='district.json', casa=None))
         self.assertTrue(window.area)
         self.assertEqual(sorted(self.built), ['area', 'casa'])
+
+    def test_giving_up_an_arrival_stops_its_bake(self):
+        window = self.open()
+        self.gate.clear()
+        area = dict(source='district.json', casa=None)
+        self.assertEqual(window.request('open', area), '')
+        self.assertFalse(window.opened)
+        self.assertTrue(window.stage)
+        self.assertEqual(window.request('stay'), '')
+        self.assertIsNone(self.session.loading)
+        self.assertEqual(self.session.packages.oven.jobs, [])
+        self.gate.set()
+        window.visit(area)
+        self.assertTrue(window.area)
 
     def test_failed_open_keeps_the_session(self):
         window = self.open()

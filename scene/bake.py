@@ -816,24 +816,26 @@ def diffuse_reflectance(mesh, layers):
     return reflectance
 
 
-def solve_light(library, mesh, yard, order, shadow_indices, panes, lighting, lamps, posts, reflectance, grid, volumes,
-                vertex_mask, cell_mask, tail_light=1):
+def solve_light(library, mesh, yard, group, shadow_indices, panes, lighting, lamps, posts, reflectance, grid, volumes,
+                vertex_mask, cell_mask, progress):
     daylight = ctypes.CDLL(str(library.resolve())).bake_daylight
     floats = np.ctypeslib.ndpointer(dtype='<f4', flags='C_CONTIGUOUS')
     indices = np.ctypeslib.ndpointer(dtype='<u4', flags='C_CONTIGUOUS')
-    daylight.argtypes = (floats, ctypes.c_uint32, ctypes.c_uint32, indices, ctypes.c_uint32, indices, ctypes.c_uint32, floats,
+    groups = np.ctypeslib.ndpointer(dtype='u1', flags='C_CONTIGUOUS')
+    report = ctypes.CFUNCTYPE(None, ctypes.c_float)
+    daylight.argtypes = (floats, ctypes.c_uint32, ctypes.c_uint32, groups, ctypes.c_uint32, indices, ctypes.c_uint32, floats,
                          ctypes.c_uint32, floats, floats, ctypes.c_uint32, ctypes.c_uint32, floats, indices, indices, ctypes.c_char_p, ctypes.c_uint32,
-                         ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32)
+                         ctypes.c_void_p, ctypes.c_void_p, report)
     daylight.restype = ctypes.c_int
     field = np.empty((4, 6, *grid[::-1]), dtype='<u4')
     # Móveis e folhas recebem luz, mas não deixam sombras permanentes no piso.
     shadow_indices = np.ascontiguousarray(shadow_indices, dtype='<u4')
-    order = np.ascontiguousarray(order, dtype='<u4')
-    result = daylight(mesh.vertices, len(mesh.vertices), yard, order, len(order), shadow_indices, shadow_indices.size // 3,
+    # O último grupo reúne quem só recebe luz.
+    result = daylight(mesh.vertices, len(mesh.vertices), yard, group, len(volumes) + 1, shadow_indices, shadow_indices.size // 3,
                       panes, len(panes), lighting, lamps, len(lamps) - posts, posts, reflectance, grid, field,
                       b''.join(struct.pack('<5f3I', *volume) for volume in volumes), len(volumes),
                       vertex_mask.ctypes.data if vertex_mask is not None else None,
-                      cell_mask.ctypes.data if cell_mask is not None else None, tail_light)
+                      cell_mask.ctypes.data if cell_mask is not None else None, report(progress))
     if result:
         raise ValueError(f'falha na preparação de luz com Embree: {result}')
     return field
@@ -862,6 +864,19 @@ def light_grid(plan):
     return np.array([at, height, max(volume[-1] for volume in volumes)], dtype='<u4'), volumes
 
 
+def light_groups(mesh, yard, solved, volumes):
+    """Rodada do solver para cada vértice: 0 o comum, uma por casa do bairro e, por fim, quem só recebe luz.
+
+    Uma casa sozinha é resolvida junto do que a cerca."""
+    group = np.zeros(len(mesh.vertices), dtype=np.uint8)
+    group[solved:] = 255
+    if len(volumes) > 1:
+        x, y, z = mesh.vertices[:yard, :3].T
+        for turn, (x0, z0, x1, z1, top, *_) in enumerate(volumes, 1):
+            group[:yard][(x0 <= x) & (x <= x1) & (z0 <= z) & (z <= z1) & (y <= top)] = turn
+    return group
+
+
 def baked_lamps(lamp, plan, removed):
     """Fontes do pré-cálculo: posição, potência e raio, a principal primeiro."""
     return [[*lamp['position'], 0 if lamp.get('mount') in removed else lamp['power'], lamp['radius']],
@@ -869,18 +884,17 @@ def baked_lamps(lamp, plan, removed):
               if l.get('mount') not in removed]]
 
 
-def prepare_light(cache, library, mesh, yard, order, shadow_indices, panes, lighting, lamps, posts, layers, grid,
-                  volumes, vertex_mask, cell_mask, tail_light=1, reflectance=None):
+def prepare_light(cache, library, place, mesh, yard, group, shadow_indices, panes, lighting, lamps, posts, layers, grid,
+                  volumes, vertex_mask, cell_mask, progress):
     """Grava a luz indireta nos vértices e devolve a grade. As `posts` últimas lâmpadas são da rua."""
-    if reflectance is None:
-        reflectance = diffuse_reflectance(mesh, layers)
+    reflectance = diffuse_reflectance(mesh, layers)
     lamps = np.array(lamps, dtype='<f4')
     vertices = mesh.vertices.view(np.uint8)
 
     def calculate():
         metadata = vertices[:, [47, 51, 55, 59]].copy()
-        field = solve_light(library, mesh, yard, order, shadow_indices, panes, lighting, lamps, posts, reflectance,
-                            grid, volumes, vertex_mask, cell_mask, tail_light)
+        field = solve_light(library, mesh, yard, group, shadow_indices, panes, lighting, lamps, posts, reflectance,
+                            grid, volumes, vertex_mask, cell_mask, progress)
         vertices[:, [47, 51, 55, 59]] = metadata
         return field
 
@@ -894,8 +908,8 @@ def prepare_light(cache, library, mesh, yard, order, shadow_indices, panes, ligh
 
     key = digest(library.read_bytes(), source(solve_light),
                  mesh.vertices[:, :6], mesh.vertices[:, 8:10], shadow_indices,
-                 panes, lighting, lamps, posts, reflectance, grid, volumes, yard, order, tail_light)
-    data, field = cache.arrays('lighting', str(library.resolve()), key, build, label='luz global')
+                 panes, lighting, lamps, posts, reflectance, grid, volumes, yard, group)
+    data, field = cache.arrays('lighting', place, key, build, label='luz global')
     for columns in LIGHT_BYTES:
         vertices[:, columns] = data[:, columns.start - 36:columns.stop - 36]
     return field
@@ -1178,7 +1192,9 @@ def write_package(out, prefix, solid, windows, layers, layer_names, resident, fi
             out.write(blocks)
 
 
-def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REPORT, houses=()):
+def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REPORT, progress=lambda stage, share: None):
+    """Grava o pacote. `progress(etapa, parcela)` acompanha o preparo, de 0 a 1."""
+    progress('Montando casas e ruas' if hasattr(plan, 'compose') else 'Montando a casa', 0.)
     cache = Cache()
     neighborhood = plan if hasattr(plan, 'compose') else None
     if neighborhood is not None and room is not None:
@@ -1562,29 +1578,6 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
     everything = join_meshes(meshes)
     shading = inside + sum(len(chunk.parts) for chunk in outside if chunk.kind != sectors.NEAR)
     yard, solved = ends[inside], ends[shading]
-    # Bairros com várias casas jogáveis resolvem cada uma em um processo
-    # próprio: o solver cuida do que é compartilhado e as casas ficam na
-    # Fase A, luz de base remendada depois, casa a casa, pelo house_light.
-    points = everything.vertices[:, :3]
-    house_masks = {}
-    if houses and zone is None:
-        shared = np.zeros(len(points), bool)
-        shared[:solved] = True
-        for key in houses:
-            mask = np.zeros(len(points), bool)
-            for name, x0, z0, x1, z1, floor in plan.zones:
-                if not name.startswith(key + '/'):
-                    continue
-                mask |= ((points[:, 0] >= x0 - .5) & (points[:, 0] <= x1 + .5)
-                         & (points[:, 2] >= z0 - .5) & (points[:, 2] <= z1 + .5)
-                         & (points[:, 1] >= floor - 1) & (points[:, 1] <= floor + 3.05))
-            mask[yard:] = False
-            house_masks[key] = mask
-        for mask in house_masks.values():
-            shared &= ~mask
-        order = np.flatnonzero(shared).astype('<u4')
-    else:
-        order = np.arange(solved, dtype='<u4')
     solid = Mesh(everything.vertices[:ends[inside]], everything.indices[:index_ends[inside]])
     outdoors = everything.indices[index_ends[inside]:index_ends[shading]]
     part = inside
@@ -1695,35 +1688,11 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
                 validate_base(data, prefix, solid, windows, base_index, objects, layer_names, rooms, size)
         lamps = baked_lamps(lamp, plan, removed)
         posts = neighborhood.posts() if neighborhood is not None else []
-        reflectance = diffuse_reflectance(everything, layers) if house_masks else None
-        if house_masks:
-            # Sidecar do solver: sem compose, cada casa é resolvida em um
-            # processo mínimo que remenda os bytes de luz do pacote publicado.
-            # Sai antes da resolução para o filho partir da luz inicial, sem
-            # acumular a occlusão que o pacote base aplica às casas.
-            sidecar = output.parent / (output.name + '.solve')
-            sidecar.mkdir(exist_ok=True)
-            np.save(sidecar / 'mesh.npy', everything.vertices)
-            np.save(sidecar / 'shadow.npy', shadow_indices)
-            np.save(sidecar / 'reflectance.npy', reflectance)
-            np.savez(sidecar / 'inputs.npz', panes=np.asarray(panes, dtype='<f4').reshape(-1, 9),
-                     lighting=directions)
-            for key, mask in house_masks.items():
-                house_cells = np.zeros(grid[::-1], bool)
-                for name, x0, z0, x1, z1, floor in plan.zones:
-                    if name.startswith(key + '/'):
-                        house_cells |= zone_cells((None, x0, z0, x1, z1, floor), grid, origin)
-                np.save(sidecar / f'{key}.write.npy', mask)
-                np.save(sidecar / f'{key}.cells.npy', house_cells)
-                np.save(sidecar / f'{key}.order.npy', np.flatnonzero(shared | mask).astype('<u4'))
-            (sidecar / 'houses.json').write_bytes(encode(dict(
-                prefix=len(prefix), volume_offset=volume_offset, yard=int(yard), vertex_size=VERTEX_SIZE,
-                grid=grid.tolist(), volumes=[list(volume) for volume in volumes], vertices=vertex_count,
-                cells=math.prod(grid.tolist()),
-                lamps=lamps + posts, posts=len(posts), keys=list(house_masks))))
-        field = prepare_light(cache, library, everything, yard, order, shadow_indices, panes, directions,
-                              lamps + posts, len(posts), layers, grid, volumes, vertex_mask, cell_mask,
-                              reflectance=reflectance)
+        place = str(plan.building.id if neighborhood is None else neighborhood.doc.path)
+        field = prepare_light(cache, library, place, everything, yard, light_groups(everything, yard, solved, volumes),
+                              shadow_indices, panes, directions, lamps + posts, len(posts), layers, grid, volumes,
+                              vertex_mask, cell_mask, lambda share: progress('Calculando a luz', .2+.7*share))
+        progress('Gravando a cena', .9)
         out = stack.enter_context(staged(output))
         if base is not None:
             shutil.copyfileobj(base, out, length=1024 * 1024)
@@ -1751,7 +1720,6 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
         if out.tell() != size:
             raise ValueError('tamanho inesperado ao gravar o pacote VIG9')
         report = dict(mode='room' if zone is not None else 'full', room=zone[0] if zone is not None else None,
-                      houses=list(house_masks) if house_masks else None,
                       output=str(output), index=str(index_path), report=str(report_path), bytes=size,
                       affected=affected, cache=cache.report(),
                       lighting='cached' if cache.stats.get('lighting', {}).get('hits') else 'computed')

@@ -27,6 +27,7 @@ public:
     bool active() const { return shown || tool != Tool::Select; }
     bool interacting() const { return gesture != Gesture::None; }
     const Bounds* chosenBounds() const { return shown ? &box : nullptr; }
+    std::vector<Bounds> volumes(const Json& district); // Casas e construções; sem nenhuma, as ruas.
     const std::string& chosen() const { return selection; }
     Json properties(const Json& district);
     void items(const Json& district); // Lista na janela atual.

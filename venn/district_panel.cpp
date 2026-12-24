@@ -185,6 +185,14 @@ void DistrictPanel::refresh(const Json& district, bool editable) {
     if (newWidth <= 0.) newWidth = district.at("options").at("width");
 }
 
+std::vector<Bounds> DistrictPanel::volumes(const Json& district) {
+    describe(district);
+    const bool built = std::ranges::any_of(lots,[](const Lot& lot) { return lot.type != Type::Street; });
+    std::vector<Bounds> result;
+    for (const auto& lot : lots) if (!built || lot.type != Type::Street) result.push_back(volumeOf(lot));
+    return result;
+}
+
 // Gesto do quadro, igual no mapa e na cena: `p` é o ponto do chão sob o cursor. Devolve o contorno
 // do lote novo, copiado, movido ou redimensionado.
 DistrictPanel::Ghost DistrictPanel::interact(const Pointer& pointer, const Json& district, bool editable, const Lot*& chosen,

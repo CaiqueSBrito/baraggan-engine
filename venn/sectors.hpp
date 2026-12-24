@@ -30,6 +30,8 @@ public:
     void open(const std::filesystem::path& path, uint64_t bytes);
     bool active() const { return !chunks.empty(); }
     const ExteriorRange& range() const { return reach; }
+    float farther = 0;               // Metros somados ao alcance nesta vista; ver View::farther.
+    float view() const { return reach.view+farther; }
     // Muda alcance e reserva; a GPU deve estar ociosa quando `resized` disser que a reserva muda.
     bool resized(const ExteriorRange& next) const { return next.budget != reach.budget || !buffer; }
     void limit(const GPU& gpu, const ExteriorRange& next);

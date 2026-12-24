@@ -156,6 +156,7 @@ Stance Case::stance(const View& view) const {
     if (interview_) s.speaker = residentIds[interviewResident_];
     s.aiming = braced_ && inventory_.equipped() == Tool::Shotgun;
     s.placing = placingCamera();
+    s.pointing = inventory_.equipped() == Tool::Hammer;
     s.carrying = consequences_.carrying();
     s.armed = !s.carrying && clinic_.canUseShotgun();
     s.hurt = clinic_.impairment().legs;

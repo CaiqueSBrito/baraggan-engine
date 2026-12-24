@@ -575,7 +575,9 @@ Uniforms Renderer::State::camera(const View& view, float dt, vk::Extent2D area) 
         {view.daylight, view.lightning},
         {view.rain, view.wetness, float(view.time != previous.time), std::abs(view.lightning - previous.lightning)},
         view.motion, scene.sunScale, {half,0.f},
-        {scene.sectors.active() ? scene.studio.exterior.view : 0.f,.0017f,streetLevel(view),0}, scene.lights.grid()};
+        // O véu de distância acompanha o alcance.
+        {scene.sectors.active() ? scene.sectors.view() : 0.f,
+         .0017f*scene.sectors.range().view/scene.sectors.view(),streetLevel(view),0}, scene.lights.grid()};
     data.finish = scene.studio.finish;
     const float earlier = float(previous.time);
     data.previousMotion = continuous ? previous.motion : view.motion;
@@ -1036,7 +1038,7 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     mark(Sun);
     auto data = camera(view, dt, area);
     scene.select(data.viewProjection,view.eye,output);
-    scene.lights.choose(room,view,Frustum(data.viewProjection),scene.sectors.active() ? scene.studio.exterior.view : FLT_MAX,dt,jumped);
+    scene.lights.choose(room,view,Frustum(data.viewProjection),scene.sectors.active() ? scene.sectors.view() : FLT_MAX,dt,jumped);
     {
         Span span(Slice::Streaming);
         scene.stream.update(cmd,data,scene.albedo,scene.normals,[&](auto&& want) {
@@ -1875,6 +1877,7 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
             scene.sectors.limit(gpu,wanted);
             s.streamedFrom = vec3(FLT_MAX);
         }
+        scene.sectors.farther = view.farther;
         // Entrada na cena ou salto da vista: o que estiver à volta chega antes do quadro.
         if (glm::distance(view.eye,s.streamedFrom) > 24) {
             gpu.device->waitIdle();

@@ -216,14 +216,38 @@ void Editor::drop(const ImGuiPayload& payload, const View& view, vec3 ray) {
     } else if (payload.IsDataType("VENN_SPECIES")) placeCreature(name,at);
 }
 
-// Enquadra o objeto escolhido, o elemento ou a superfície; sem nada, a câmera fica como está.
-void Editor::focus(View& view) const {
+void Editor::overview(View& view) {
+    const auto volumes = lots.volumes(district);
+    if (volumes.empty()) return;
+    constexpr float slope = .75f, fill = .46f; // Inclinação em radianos e parcela do quadro para cada lado do centro.
+    const auto size = canvas.size.x > 1 && canvas.size.y > 1 ? canvas.size : ImGui::GetIO().DisplaySize;
+    const vec3 flat = normalize(vec3(view.forward.x,0,view.forward.z)+vec3(0,0,-1e-4f));
+    const vec3 forward = flat*std::cos(slope)-vec3(0,std::sin(slope),0);
+    const vec3 right = normalize(cross(forward,vec3(0,1,0))), up = cross(right,forward);
+    const float focal = size.y*.5f/std::tan(glm::radians(mesh.fov)*.5f);
+    vec3 low = volumes.front().center, high = low;
+    for (const auto& box : volumes) low = glm::min(low,box.center-box.half), high = glm::max(high,box.center+box.half);
+    const vec3 middle = (low+high)*.5f;
+    float distance = 0;
+    for (const auto& box : volumes) for (int i = 0; i < 8; ++i) {
+        const vec3 q = box.center+box.half*vec3(i&1 ? 1 : -1,i&2 ? 1 : -1,i&4 ? 1 : -1)-middle;
+        distance = std::max(distance,std::max(std::abs(dot(q,right))/size.x,std::abs(dot(q,up))/size.y)*focal/fill-dot(q,forward));
+    }
+    view.forward = forward;
+    view.eye = middle-forward*distance;
+}
+
+// Enquadra o objeto escolhido, o elemento, a superfície ou o lote; sem nada, o bairro aberto.
+void Editor::focus(View& view) {
     Bounds box;
     if (selected >= 0) box = extent(objects[selected]);
     else if (const auto bounds = elementBounds()) box = *bounds;
     else if (surface.layer >= 0) box = {surface.point,vec3(.25f)};
     else if (const auto* lot = lots.chosenBounds()) box = *lot;
-    else return;
+    else {
+        if (area()) overview(view);
+        return;
+    }
     // A esfera da caixa cabe em 35% do menor lado da área.
     const float side = std::max(1.f,std::min(canvas.size.x,canvas.size.y));
     const float distance = glm::length(box.half)*canvas.size.y*.5f/(std::tan(glm::radians(mesh.fov)*.5f)*side*.35f);

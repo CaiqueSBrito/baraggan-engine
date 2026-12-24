@@ -1,6 +1,7 @@
 #include "editor.hpp"
 #include "editor_ui.hpp"
 #include "renderer.hpp"
+#include <imgui_internal.h>
 #include <utility>
 
 namespace venn {
@@ -48,7 +49,10 @@ bool Editor::staying() const {
 }
 
 void Editor::abandon() {
-    if (tasks.running("abrir")) tasks.update({Task::State::Done,"abrir","Abrir "+title(destination),"Cancelado."});
+    if (tasks.running("abrir")) {
+        tasks.update({Task::State::Done,"abrir","Abrir "+title(destination),"Cancelado."});
+        request("stay",house);
+    }
     destination = nullptr;
     asking = false;
 }
@@ -72,7 +76,8 @@ void Editor::depart(View& view) {
         if (!opened) {
             // O arquivo novo já existe; daqui em diante é um lugar como os outros.
             if (place.contains("new")) destination = {{"source",place.at("new").get<std::string>()+".json"}};
-            tasks.update({Task::State::Running,"abrir","Abrindo "+title(destination),"Gerando a cena do lugar. O atual continua aberto."});
+            tasks.update({Task::State::Running,"abrir","Abrindo "+title(destination),
+                          arriving.stage+", "+std::to_string(arriving.percent())+"%. O lugar atual continua aberto."});
             return;
         }
         if (waited) tasks.update({Task::State::Done,"abrir","Abrir "+name,"Aberto."});
@@ -90,6 +95,7 @@ void Editor::depart(View& view) {
         }
         view.eye = renderer->initial.eye;
         view.forward = renderer->initial.forward;
+        if (area() && !destination.contains("id")) overview(view);
     }
     const Json target = std::exchange(destination,nullptr);
     const auto id = target.find("id");
@@ -99,6 +105,29 @@ void Editor::depart(View& view) {
         occurrences.choose(id->get<std::string>());
         if (!stays) occurrences.begin(view.eye,view.forward);
     }
+}
+
+// Aviso sobre a área central, em qualquer aba, enquanto o próximo lugar é gerado.
+void Editor::arrivalBanner() {
+    if (!tasks.running("abrir") || destination.is_null()) return;
+    const auto& center = workspace.center;
+    const float width = std::min(ui::px(460),center.size.x-ui::px(24));
+    if (width < ui::px(160)) return;
+    ImGui::SetNextWindowPos({center.at.x+center.size.x*.5f,center.at.y+ui::px(14)},ImGuiCond_Always,{.5f,0});
+    ImGui::SetNextWindowSize({width,0});
+    ImGui::SetNextWindowBgAlpha(.94f);
+    ImGui::PushStyleColor(ImGuiCol_PlotHistogram,ui::amber);
+    ImGui::Begin("##chegada",nullptr,ui::fixed);
+    ImGui::TextColored(ui::amber,"Abrindo %s",title(destination).c_str());
+    ImGui::ProgressBar(arriving.share,{-FLT_MIN,ui::px(6)},"");
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("%s · %d%%",arriving.stage.c_str(),arriving.percent());
+    ImGui::SameLine(ImGui::GetWindowWidth()-ImGui::GetStyle().WindowPadding.x-ui::buttonWidth("Cancelar"));
+    const bool cancel = ImGui::Button("Cancelar");
+    if (!ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopup)) ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
+    ImGui::End();
+    ImGui::PopStyleColor();
+    if (cancel) abandon();
 }
 
 void Editor::switching(View& view) {

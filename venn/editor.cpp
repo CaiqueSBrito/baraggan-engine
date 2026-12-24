@@ -577,6 +577,12 @@ bool Editor::save() {
     return rest && creature;
 }
 
+Editor::Progress Editor::progress() {
+    Progress result{.stage = text()};
+    read(&result.share,sizeof(result.share));
+    return result;
+}
+
 bool Editor::request(const char* command, uint32_t active, const Json& operation) {
     std::string_view action(command);
     auto out = output.get();
@@ -650,11 +656,21 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
         fail(from,std::move(status),std::move(target));
         return false;
     }
-    if (action == "ready") return integer() != 0;
+    if (action == "ready") {
+        const bool done = integer() != 0;
+        const auto work = progress();
+        if (!done && tasks.running("luz")) tasks.update({Task::State::Running,"luz","Luz indireta",
+            "A cena ainda mostra a luz de antes da mudança. "+work.stage+", "+std::to_string(work.percent())+"%."});
+        return done;
+    }
+    if (action == "stay") return true;
     problems.report(from,{});
     if (action == "open") {
         opened = integer() != 0;
-        if (!opened) return true;
+        if (!opened) {
+            arriving = progress();
+            return true;
+        }
         problems.resolve("cena/");
         problems.report("teste",{}); // Eram do lugar anterior.
         enter();

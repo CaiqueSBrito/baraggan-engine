@@ -227,7 +227,7 @@ struct Camera {
     }
 
     // No caso, relógio e clima pertencem à ocorrência: T e C são teclas do jogo.
-    void event(SDL_Window* window, const SDL_Event& event, bool& panel, bool focused, bool gui, bool inCase) {
+    void event(const SDL_Event& event, bool& panel, bool still, bool inCase) {
         if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
             switch (event.key.scancode) {
             case SDL_SCANCODE_F1: panel = !panel; break;
@@ -237,16 +237,30 @@ struct Camera {
             default: break;
             }
         }
+        if (!still) follow(event);
+    }
+
+    // Edição: o cursor fica livre, e a vista gira só com o botão direito segurado.
+    void drag(SDL_Window* window, const SDL_Event& event, bool over) {
         if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_RIGHT &&
-            (!panel || !ImGui::GetIO().WantCaptureMouse) && !gui) looking = SDL_SetWindowRelativeMouseMode(window, true);
+            over && !ImGui::GetIO().WantCaptureMouse) look(window, true);
         if ((event.type == SDL_EVENT_MOUSE_BUTTON_UP && event.button.button == SDL_BUTTON_RIGHT) ||
-            event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
-            SDL_SetWindowRelativeMouseMode(window, false);
-            looking = false;
-        }
-        if (looking && !focused && event.type == SDL_EVENT_MOUSE_MOTION) {
+            event.type == SDL_EVENT_WINDOW_FOCUS_LOST) look(window, false);
+        follow(event);
+    }
+
+    // Prende o cursor na janela e entrega o mouse ao olhar, ou o devolve aos painéis.
+    void look(SDL_Window* window, bool on) {
+        if (looking == on) return;
+        const bool changed = SDL_SetWindowRelativeMouseMode(window, on);
+        looking = on && changed;
+        // Preso, o cursor não pode continuar sobre um botão.
+        if (looking) ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+    }
+
+    void follow(const SDL_Event& event) {
+        if (looking && event.type == SDL_EVENT_MOUSE_MOTION)
             turn({.002f * event.motion.xrel, .002f * event.motion.yrel});
-        }
     }
 
     // Radianos para a direita e para baixo.
@@ -413,7 +427,8 @@ void panel(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor&
     else ImGui::TextWrapped("%s",unavailable.c_str());
     ImGui::Separator();
     ImGui::TextDisabled("%s",padHint("WASD andar   Shift correr   Ctrl agachar","LS andar   {L3} correr   {B} agachar"));
-    ImGui::TextDisabled("%s",padHint("Mouse direito olhar   E usar   G mover","RS olhar   {A} usar   {RB} mover"));
+    ImGui::TextDisabled("%s",padHint(top > 0 ? "Mouse olhar   E usar   G mover" : "Mouse olhar, sem o painel   E usar   G mover",
+                                     "RS olhar   {A} usar   {RB} mover"));
     ImGui::TextDisabled("%s",top > 0 ? "R recomeçar   F6 pausar   Esc parar"
                                      : padHint("R restaurar   F1 painel   Esc sair","{LB} ações   {Start} painel"));
     ImGui::End();
@@ -857,7 +872,7 @@ void run(SDL_Window* window, const Options& opts) {
         while (gamepad.poll(event,scene())) {
             const bool gui = editor || show ||
                 (game && (game->pointerOpen() || game->monitorOpen() || game->photoMode() || game->paused()));
-            if (gui) ImGui_ImplSDL3_ProcessEvent(&event);
+            if (gui && !(camera.looking && event.type == SDL_EVENT_MOUSE_MOTION)) ImGui_ImplSDL3_ProcessEvent(&event);
             // A soltura chega sempre, mesmo com painel aberto: senão a ação segurada ficaria presa.
             if (game && !driven) {
                 if (event.type == SDL_EVENT_KEY_UP) game->release(event.key.scancode);
@@ -889,7 +904,7 @@ void run(SDL_Window* window, const Options& opts) {
             }
             if (editor && editor->mode != Editor::Playing) {
                 if (editor->mode == Editor::Editing && event.type != SDL_EVENT_KEY_DOWN)
-                    camera.event(window,event,show,false,!editor->over(ImGui::GetIO().MousePos),false);
+                    camera.drag(window,event,editor->over(ImGui::GetIO().MousePos));
                 continue;
             }
             if (!player || (paused && !single) || profile || driven || (replay.active() && !replay.live())) continue;
@@ -913,10 +928,14 @@ void run(SDL_Window* window, const Options& opts) {
             if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) audio->reset();
             // No controle, o guia abre sozinho: o painel do motor é do teclado e o B não o fecharia.
             if (game && gamepad.active() && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F1) continue;
-            camera.event(window,event,show,player->focused() || (game && game->paused()),
-                          (show && !editor) || (game && (game->pointerOpen() || game->monitorOpen())), game != nullptr);
+            camera.event(event,show,player->focused() || (game && (game->paused() || game->pointerOpen())),game != nullptr);
         }
         auto flags = SDL_GetWindowFlags(window);
+        // Jogando, o mouse é a câmera; um painel com cursor, a pausa e a perda de foco o devolvem.
+        if (!editor || editor->mode != Editor::Editing)
+            camera.look(window,player && (flags & SDL_WINDOW_INPUT_FOCUS) && !driven && !profile && (!paused || single) &&
+                               (!replay.active() || replay.live()) && (editor ? editor->mode == Editor::Playing : !show) &&
+                               !(game && (game->pointerOpen() || game->paused())));
         if (flags & SDL_WINDOW_MINIMIZED && opts.liveFd < 0) {
             if (audio) audio->update(camera.view.eye,camera.view.forward,0,true);
             SDL_WaitEventTimeout(nullptr, 100);
@@ -951,15 +970,11 @@ void run(SDL_Window* window, const Options& opts) {
             SDL_Event key{};
             key.type = SDL_EVENT_KEY_DOWN;
             key.key.scancode = SDL_SCANCODE_F;
-            camera.event(window,key,show,false,false,true);
-        }
-        if (game && (game->pointerOpen() || game->monitorOpen()) && camera.looking) {
-            SDL_SetWindowRelativeMouseMode(window,false);
-            camera.looking = false;
+            camera.event(key,show,true,true);
         }
         if (game && game->pointerOpen()) controls.movement = {};
         if (controls.reset) {
-            SDL_SetWindowRelativeMouseMode(window,false);
+            camera.look(window,false);
             if (editor) begin();
             else {
                 camera = Camera(start(),opts);
@@ -1089,10 +1104,7 @@ void run(SDL_Window* window, const Options& opts) {
             }
             // A imagem da cena já foi desenhada com esta área neste quadro; a troca de câmera não a perde.
             const auto shown = camera.view.area;
-            if (previousMode != editor->mode && camera.looking) {
-                SDL_SetWindowRelativeMouseMode(window,false);
-                camera.looking = false;
-            }
+            if (previousMode != editor->mode) camera.look(window,false);
             if (editor->mode == Editor::Editing && player) {
                 player.reset();
                 avatar.reset();
@@ -1140,6 +1152,7 @@ void run(SDL_Window* window, const Options& opts) {
                 preview.lights ? view.circuits.set() : view.circuits.reset();
                 view.lamp = preview.lights || renderer.initial.lamp;
                 view.motion = renderer.initial.motion;
+                view.farther = 2*std::max(0.f,view.eye.y-renderer.initial.eye.y);
                 const auto& room = renderer.room();
                 if (preview.doors) for (int i = 0; i < room.doors; ++i)
                     view.motion[i] = room.swung(i,std::numbers::pi_v<float>*.5f);

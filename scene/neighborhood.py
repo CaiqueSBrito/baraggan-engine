@@ -6,8 +6,6 @@ from functools import cached_property
 from itertools import combinations
 from pathlib import Path
 import struct
-import subprocess
-import sys
 from typing import NamedTuple
 
 import numpy as np
@@ -629,7 +627,7 @@ def table(doc, d, entities, index, primary=None, previous=None, *, ready=True, f
     return data, payload, (key, names)
 
 
-def build(source, impacts, output, library, primary='A'):
+def build(source, impacts, output, library, primary='A', progress=lambda stage, share: None):
     """Prepara o VIG9, seu índice, o Studio e o relatório isolado do bairro.
 
     `source` é o arquivo do bairro ou um `editing.Document` já montado, com rascunho por exemplo.
@@ -644,17 +642,7 @@ def build(source, impacts, output, library, primary='A'):
     else:
         for field in ('camera', 'target'):
             scene[field] = _point(scene[field], neighborhood.positions[primary])
-    # Com três ou mais casas jogáveis o solver único não cabe na memória: o bake
-    # grava a base com a luz compartilhada e cada casa vem de um processo próprio.
-    playable = list(neighborhood.before)
     report = bake.bake(scene, neighborhood, library, output, removed=neighborhood.studio.get('removed', {}),
-                       report_path=output.with_suffix('.report.json'),
-                       houses=playable if len(playable) > 2 else ())
+                       report_path=output.with_suffix('.report.json'), progress=progress)
     neighborhood.write_studio(output.with_suffix('.studio'), house.read_json(output.with_suffix('.edit.json')))
-    if report.get('houses'):
-        del scene, neighborhood
-        sidecar = output.parent / (output.name + '.solve')
-        for key in report['houses']:
-            subprocess.run([sys.executable, str(bake.SCENE_DIR / 'house_light.py'), str(library.resolve()),
-                            str(sidecar), key, str(output)], check=True)
     return report

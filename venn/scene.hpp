@@ -567,7 +567,7 @@ struct Scene {
         const float deviation = studio.distances.detail*pixelSize(vp,float(size.width),float(size.height));
         const Frustum frustum(vp);
         camera.select(batches,bounds,frustum,eye,deviation,studio.distances.facade,
-                      sectors.active() ? studio.exterior.view : FLT_MAX);
+                      sectors.active() ? sectors.view() : FLT_MAX);
         if (sectors.active()) sectors.gather(frustum,camera);
         camera.hide(bounds,levels);
         if (sectors.active()) sectors.cull(camera);

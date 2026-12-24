@@ -178,6 +178,7 @@ public:
     void interact();
     bool focused() const { return inspecting() || focus > 0; }
     bool inspecting() const { return inspection >= 0; }
+    bool pointing() const { return target >= 0 || trigger >= 0 || evidence >= 0; } // Há algo utilizável sob o olhar.
     const char* action() const;
     const char* observation() const;
     // Último blueprint que parou por erro; vazio enquanto todos rodam.

@@ -145,8 +145,8 @@ void Sectors::rank(glm::vec3 eye, float scale) {
         // O par troca junto: a caixa é a união dos dois níveis.
         float away = c.box().distance(eye);
         if (s.pair >= 0) away = std::min(away,chunks[s.pair].box().distance(eye));
-        const float far = c.kind == Near && c.far > 0 ? c.far*scale : reach.view;
-        s.wanted = away < std::min(far+(c.kind == Near ? prefetch : 0.f),reach.view);
+        const float far = c.kind == Near && c.far > 0 ? c.far*scale : view();
+        s.wanted = away < std::min(far+(c.kind == Near ? prefetch : 0.f),view());
         s.urgency = away + (c.kind == Base ? 0.f : 24.f);
         if (s.refused) --s.refused;
         if (s.wanted) order.push_back(i);
@@ -324,7 +324,7 @@ void Sectors::gather(const Frustum& frustum, Visibility& camera) {
     for (uint32_t i = 0; i < chunks.size(); ++i) {
         if (states[i].place != Place::Resident || !instance(i)) continue;
         const auto box = chunks[i].box();
-        if (box.distance(camera.eye) >= reach.view || !frustum.sees(box)) continue;
+        if (box.distance(camera.eye) >= view() || !frustum.sees(box)) continue;
         for (uint32_t b = states[i].batch, end = b+states[i].count; b < end; ++b) {
             const Bounds place{batches[b].center,batches[b].half};
             if (!frustum.sees(place)) continue;

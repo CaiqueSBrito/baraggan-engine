@@ -13,6 +13,7 @@ struct Stance {
     bool aiming = false;      // arma firme no ombro
     float hurt = 0;           // de 0 a 1; ferido, manca
     bool placing = false;     // instala algo na superfície à frente
+    bool pointing = false;    // a ferramenta na mão age onde o olhar pousa
     bool carrying = false;
     bool armed = true;                 // mãos livres para a arma
     std::optional<float> reload; // progresso de 0 a 1
@@ -47,6 +48,9 @@ private:
     glm::vec2 sway{};       // tronco fora do prumo: direita e frente, seguindo o desequilíbrio do passo
     float magnification = 1; // fator sobre View.zoom
     glm::vec2 reach{1};     // fração livre de parede em cada trecho do braço
+    float raise = 0;        // quanto a câmera subiu por falta de espaço ao lado, em metros
+    float clearTime = 0;    // segundos com o ombro direito livre de novo
+    bool mirrored = false;  // câmera sobre o ombro esquerdo
     float verticalFov = 1;  // radianos, já ampliado
     float shotTime = -1;    // segundos desde o disparo; negativo fora do recuo
     unsigned shots = 0;

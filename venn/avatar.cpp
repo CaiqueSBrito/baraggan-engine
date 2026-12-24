@@ -1,6 +1,7 @@
 #include "avatar.hpp"
 
 #include <glm/gtc/constants.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <algorithm>
 #include <cmath>
 
@@ -11,21 +12,17 @@ constexpr glm::vec2 shoulder{.65f,-1.32f}, aimed{.48f,-.62f};
 constexpr float rise = .45f; // Olhar para baixo não leva a câmera ao teto, acima dos lustres.
 constexpr float walkFov = 75, aimFov = 49, placeFov = 55;
 constexpr float lens = .085f;    // Raio da câmera: mantém o plano próximo fora da parede.
-constexpr float nearBody = .5f;  // Mais perto que isto a cabeça tomaria a tela.
-constexpr float shortArm = .5f;  // Parcela do braço da câmera abaixo da qual o corpo já cobre meia tela.
+constexpr float nearBody = .5f;  // Na passagem para o olho, o corpo some a esta distância.
+constexpr float graze = .12f;    // Folga ao lado: rente à parede, um grau de giro mudaria todo o recuo.
+constexpr float foresight = .06f; // Metros que o braço pode encurtar por grau de giro.
 constexpr float girth = .3f;     // Meia largura dos ombros, para saber se cobrem o ponto mirado.
-constexpr float girthBack = .4f; // Folga para reaparecer sem piscar no limite.
+constexpr float nearest = .55f;  // Menor recuo da câmera ao se aproximar do que se vai usar.
+constexpr float lift = .36f;     // Sem espaço ao lado, a câmera passa por cima do ombro.
+constexpr float better = .2f;   // Quanto o outro ombro precisa estar mais livre para a câmera trocar.
+constexpr float backAfter = 1.f; // Segundos de lado direito livre antes de voltar a ele.
 constexpr float farthest = 36;
 
 glm::vec3 across(glm::vec3 forward) { return glm::normalize(glm::cross(forward,up)); }
-
-// O corpo é uma coluna vertical sob o olho: cobre o alvo se a linha da câmera passa por ela.
-bool covers(glm::vec3 head, glm::vec3 camera, glm::vec3 target, float radius) {
-    const auto ray = target-camera;
-    const glm::vec2 flat{ray.x,ray.z}, body{head.x-camera.x,head.z-camera.z};
-    const float t = std::clamp(glm::dot(body,flat)/std::max(glm::dot(flat,flat),1e-6f),0.f,1.f);
-    return glm::distance(body,flat*t) < radius && camera.y+ray.y*t < head.y+radius;
-}
 
 template<class T> T ease(T from, T to, float dt) { return from + (to-from)*(1-std::exp(-12*dt)); }
 }
@@ -71,11 +68,58 @@ void Avatar::advance(const Exploration& player, const View& eye, const Stance& s
     marks = stance.marks;
     bane.marks = marks;
 
+    // Fração do caminho livre de parede, parando a `slack` metros dela.
+    const auto open = [&](glm::vec3 from, glm::vec3 path, float slack = .02f) {
+        const float length = glm::length(path);
+        if (length <= 0) return 1.f;
+        const float hit = player.sweep(from,path/length,length,lens).distance;
+        return hit < length ? std::max(0.f,hit-slack)/length : 1.f;
+    };
+    // Metros livres atrás. As sondas ao lado antecipam a parede: girando, o braço encurta aos poucos e não de uma vez.
+    const auto behind = [&](glm::vec3 from, glm::vec3 back) {
+        const float length = glm::length(back);
+        float result = open(from,back)*length;
+        for (const float turn : {-18.f,-12.f,-8.f,-4.f,4.f,8.f,12.f,18.f})
+            if (const float slack = foresight*std::abs(turn); slack < result)
+                result = std::min(result,open(from,glm::angleAxis(glm::radians(turn),up)*back)*length+slack);
+        return result;
+    };
     const bool close = stance.aiming || stance.placing;
-    const auto wanted = firstPerson ? glm::vec2{} : close ? aimed : shoulder;
+    auto wanted = firstPerson ? glm::vec2{} : close ? aimed : shoulder;
+    const float ahead = player.gaze(eye,std::min(stance.figure,farthest));
+    const bool pointed = stance.pointing || stance.figure < farthest || player.pointing();
+    // Com o alvo perto, a câmera encosta no ombro: de longe, a linha até ele passaria pelo corpo.
+    if (pointed && !firstPerson && !close)
+        wanted.y = -std::clamp(ahead*glm::length(glm::vec2(forward.x,forward.z))*(wanted.x/(girth+.05f)-1),nearest,-shoulder.y);
     const float natural = std::tan(glm::radians(fov)*.5f);
     const float field = stance.aiming ? aimFov : stance.placing ? placeFov : walkFov;
-    const float factor = firstPerson ? 1.f : natural/std::tan(glm::radians(field)*.5f);
+    const float spread = std::tan(glm::radians(field)*.5f);
+    const auto trail = [&](float length) {
+        auto back = forward*length;
+        back.y = rise*std::tanh(back.y/rise);
+        return back;
+    };
+    // Parcela do desvio lateral que cabe: a livre de parede e a que mantém o corpo no quadro. Quanto menos recuo há
+    // atrás, mais perto do corpo a câmera fica; indo na direção de uma parede oblíqua, ela perde recuo no caminho.
+    struct Room { float clear, framed, behind; };
+    const auto aside = [&](glm::vec3 side, glm::vec3 back) {
+        const float clear = open(eye.eye,side,graze), length = glm::length(back);
+        const float near = open(eye.eye,back)*length, there = open(eye.eye+side*clear,back)*length;
+        const float lost = std::max(0.f,near-there)/std::max(clear,.05f);
+        return Room{clear,(girth+spread*near)/std::max(glm::length(side)+spread*lost,1e-3f),near};
+    };
+    // Com uma parede encostada num ombro, a câmera vai para o outro. Na mira ela não troca.
+    if (firstPerson) mirrored = false;
+    else if (!stance.aiming) {
+        const auto back = trail(wanted.y);
+        const auto a = aside(right*wanted.x,back), b = aside(right*-wanted.x,back);
+        const float usual = std::min(a.clear,a.framed), other = std::min(b.clear,b.framed);
+        clearTime = mirrored && usual > .95f ? clearTime+dt : 0;
+        if (!mirrored) mirrored = other > usual+better;
+        else if (usual > other+better || clearTime > backAfter) mirrored = false;
+    }
+    if (mirrored) wanted.x = -wanted.x;
+    const float factor = firstPerson ? 1.f : natural/spread;
     if (placed) {
         arm = ease(arm,wanted,dt);
         magnification = ease(magnification,factor,dt);
@@ -99,31 +143,31 @@ void Avatar::advance(const Exploration& player, const View& eye, const Stance& s
     if (balance.stumble > 0) bane.hurt = std::max(stance.hurt,.5f);
 
     // Primeiro para o lado, depois para trás: com a parede às costas a câmera fica ao lado da cabeça.
-    // Sem espaço ao lado, o recuo encurta junto, senão a cabeça cobriria o centro da tela.
+    // Sem espaço ao lado ela sobe; se nem isso couber, o recuo encurta junto, senão a cabeça cobriria o centro da tela.
     const auto side = right*(arm.x+.10f*sway.x);
-    auto back = forward*(arm.y+.10f*sway.y);
-    back.y = rise*std::tanh(back.y/rise) - .06f*glm::length(sway);
-    const auto open = [&](glm::vec3 from, glm::vec3 path) {
-        const float length = glm::length(path);
-        if (length <= 0) return 1.f;
-        const float hit = player.sweep(from,path/length,length,lens).distance;
-        return hit < length ? std::max(0.f,hit-.02f)/length : 1.f;
-    };
+    auto back = trail(arm.y+.10f*sway.y);
+    back.y -= .06f*glm::length(sway);
     // A parede encurta o braço na hora; a volta é gradual para a câmera não pular em cada batente.
     const auto limit = placed ? glm::min(reach+2.5f*dt,glm::vec2{1}) : glm::vec2{1};
-    reach.x = std::min(open(eye.eye,side),limit.x);
-    reach.y = std::min({open(eye.eye+side*reach.x,back),limit.y,reach.x});
-    position = eye.eye + side*reach.x + back*reach.y;
-    target = eye.eye + forward*player.gaze(eye,std::min(stance.figure,farthest));
-    bane.visible = !stance.hidden &&
-                   glm::distance(position,eye.eye) > std::max(nearBody,shortArm*glm::length(arm)) &&
-                   !covers(eye.eye,position,target,bane.visible ? girth : girthBack);
+    const auto room = aside(side,back);
+    reach.x = std::min({room.clear,limit.x,firstPerson ? 1.f : room.framed});
+    const float over = firstPerson ? 0.f : std::min(lift*(1-room.clear),.1f+.6f*room.behind);
+    raise = placed ? ease(raise,over,dt) : over;
+    if (std::abs(raise-over) < 1e-3f) raise = over;
+    auto base = eye.eye + side*reach.x;
+    const float raised = raise*open(base,up*raise);
+    base.y += raised;
+    reach.y = std::min({behind(base,back)/std::max(glm::length(back),1e-3f),limit.y,std::max(room.clear,raised/lift)});
+    position = base + back*reach.y;
+    target = eye.eye + forward*ahead;
+    // Em terceira pessoa o corpo nunca some; o shader só dissolve o que encosta na lente.
+    bane.visible = !stance.hidden && (!firstPerson || glm::distance(position,eye.eye) > nearBody);
 
     // Lanterna na mão, à frente do tronco, sem atravessar a parede em que o corpo encosta.
     // Com a arma no ombro ela passa à frente das mãos, que fariam sombra no centro do facho.
-    const float raise = actors.duration(BaneMotion::Raise);
-    const float raised = raise > 0 ? bane.aimTime/raise : 0.f;
-    const auto hand = right*.16f - above*.13f + forward*(.3f+.6f*raised);
+    const float drawing = actors.duration(BaneMotion::Raise);
+    const float ready = drawing > 0 ? bane.aimTime/drawing : 0.f;
+    const auto hand = right*.16f - above*.13f + forward*(.3f+.6f*ready);
     const float span = glm::length(hand);
     torch.from = eye.eye + hand/span*player.sweep(eye.eye,hand/span,span,.12f).distance;
     torch.to = eye.eye + forward*(3/eye.zoom);

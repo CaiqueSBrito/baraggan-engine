@@ -1,6 +1,5 @@
 """Sessão local do editor Vulkan. A cena e o histórico pertencem a Document, não à janela."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 from copy import copy, deepcopy
 from dataclasses import dataclass
 import fcntl
@@ -29,6 +28,7 @@ import models
 import neighborhood
 import occurrence
 import occurrence_editing
+import oven
 import problems
 import species
 import stage
@@ -87,6 +87,18 @@ def content(doc, plan, d):
                                                      if name.startswith(prefix)))
 
 
+def generate(doc, plan, d, path, progress):
+    """Grava em `path` o pacote de uma casa ou, sem `plan`, o da área do bairro."""
+    if plan is None:
+        draft = copy(doc)
+        draft.data = dict(doc.data, studio=d)
+        neighborhood.build(draft, [], path, BUILD / 'libdaylight.so', primary=None, progress=progress)
+    else:
+        scene = house.read_json(bake.SCENE_DIR / 'scene.json')
+        bake.bake(scene, plan, BUILD / 'libdaylight.so', path, removed=d.get('removed', {}),
+                  report_path=path.with_suffix('.report.json'), progress=progress)
+
+
 @dataclass(frozen=True)
 class Package:
     key: object
@@ -105,6 +117,7 @@ class Packages:
         path.hardlink_to(BUILD / 'casa.vig')
         self.house = Package((index['layout'], ()), path, index)
         self.items = {self.house.key: self.house}
+        self.oven = oven.Oven(self._make)
 
     def get(self, key):
         package = self.items.pop(key, None)
@@ -116,31 +129,20 @@ class Packages:
         return self.directory / f'pacote-{next(self.numbers)}.vig'
 
     def _erase(self, path):
-        for file in self.directory.glob(path.stem + '.*'):
+        # Uma geração interrompida também deixa os temporários, que começam com ponto.
+        for file in (*self.directory.glob(path.stem + '.*'), *self.directory.glob(f'.{path.stem}.*')):
             file.unlink()
 
-    def build(self, key, doc, plan, d):
-        if key in self.items:  # Um pedido abandonado e refeito já deixou o pacote pronto.
-            return self.items[key]
+    def _make(self, job):
         path = self._new()
         try:
-            if plan is None:
-                draft = copy(doc)
-                draft.data = dict(doc.data, studio=d)
-                neighborhood.build(draft, [], path, BUILD / 'libdaylight.so', primary=None)
-            else:
-                scene = house.read_json(bake.SCENE_DIR / 'scene.json')
-                bake.bake(scene, plan, BUILD / 'libdaylight.so', path, removed=d.get('removed', {}),
-                          report_path=path.with_suffix('.report.json'))
-            package = Package(key, path, house.read_json(path.with_suffix('.edit.json')))
+            oven.apart(job, generate, (*job.arguments, path))
+            package = Package(job.key, path, house.read_json(path.with_suffix('.edit.json')))
         except BaseException:
             self._erase(path)
             raise
-        # A vista e a abertura geram em tarefas separadas e podem querer o mesmo conteúdo.
-        kept = self.items.setdefault(key, package)
-        if kept is not package:
-            self._erase(path)
-        return kept
+        self.items[job.key] = package
+        return package
 
     def adopt(self, key, source):
         """Usa um pacote preparado fora daqui; o vínculo o conserva se um novo preparo o trocar."""
@@ -163,11 +165,16 @@ class Packages:
             self._erase(self.items.pop(key).path)
 
 
+def waiting(job):
+    """Etapa e parcela feita de uma geração, para a janela mostrar."""
+    return text(job.stage if job else '') + struct.pack('<f', job.share if job else 1.)
+
+
 class View:
     """Um lugar aberto: uma casa, ou a área do bairro quando `root` é None."""
 
-    def __init__(self, document, root, package, packages, worker, author):
-        self.root, self.package, self.packages, self.worker = root, package, packages, worker
+    def __init__(self, document, root, package, packages, author):
+        self.root, self.package, self.packages = root, package, packages
         self.author = author  # A janela só desfaz o que ela gravou; o histórico anterior fica para o terminal.
         # O histórico da janela usa a ordem dos modelos do pacote com que o lugar abriu.
         self.pieces = [] if root is None else [item['path'] for item in package.index['objects']]
@@ -203,7 +210,7 @@ class View:
         return occurrence._relative_to_scene(self.document.path)
 
     def used(self):
-        return {self.package.key, *(self.pending[:1] if self.pending else ())}
+        return {self.package.key, *([self.pending.key] if self.pending else ())}
 
     def header(self, loaded):
         """Catálogo e peças do lugar; `loaded` é o pacote que a janela já tem."""
@@ -239,25 +246,30 @@ class View:
         return data
 
     def prepare(self, key, doc, plan, d):
-        if self.pending and self.pending[0] == key and key not in self.packages.items:
+        if self.pending and self.pending.key == key and key not in self.packages.items:
             return
-        if self.pending:
-            self.pending[1].cancel()
-            self.pending = None
+        self.leave()
         if key != self.package.key and key not in self.packages.items:
-            self.pending = key, self.worker.submit(self.packages.build, key, doc, plan, d)
+            self.pending = self.packages.oven.order(key, (doc, plan, d), 'vista')
+
+    def leave(self):
+        """Desiste da cena que estava sendo refeita."""
+        if self.pending:
+            self.packages.oven.release(self.pending, 'vista')
+            self.pending = None
 
     def settled(self, *, wait=False, report=False):
         """Se o pacote pedido já pode ser usado. Uma falha só interrompe quem a relata."""
         if self.pending is None:
             return True
-        job = self.pending[1]
-        if not wait and not (job.done() and (report or not job.exception())):
+        job = self.pending
+        if wait:
+            job.finished.wait()
+        elif not (job.done() and (report or not job.error)):
             return False
-        try:
-            job.result()
-        finally:
-            self.pending = None
+        self.pending = None
+        if job.error:
+            raise job.error
         return True
 
     def resources(self, doc, d, created=(), playable=True, *, lots=None, hits=None, wait=False, report=False, items=None):
@@ -439,9 +451,7 @@ class Session:
         self.packages = Packages(directory, index)
         self.desk = occurrence_editing.Desk(directory)
         self.shelf = species.Shelf(species.SCENE, directory)
-        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='iluminacao')
-        self.loader = ThreadPoolExecutor(max_workers=1, thread_name_prefix='abertura')
-        self.loading = None  # Pacote do próximo lugar: (conteúdo, tarefa).
+        self.loading = None  # Geração do próximo lugar.
         self.created = None  # Bairro criado por um `open` ainda em curso.
         self.view = None
         self.author = uuid4().hex
@@ -450,8 +460,7 @@ class Session:
         return self
 
     def __exit__(self, *_):
-        for pool in (self.worker, self.loader):
-            pool.shutdown(cancel_futures=True)
+        self.packages.oven.close()
 
     def locate(self, place, wait=False):
         """Monta à parte a vista de um lugar; None enquanto o pacote dele é gerado."""
@@ -468,7 +477,7 @@ class Session:
         d = studio.contents(document.data)
         studio.validate(document, d)
         package = self.package(document, root, d, wait)
-        return package and View(document, root, package, self.packages, self.worker, self.author)
+        return package and View(document, root, package, self.packages, self.author)
 
     def package(self, document, root, d, wait):
         plan = None
@@ -482,18 +491,27 @@ class Session:
         key = content(document, plan, d)
         if package := self.packages.get(key):
             return package
-        if not self.loading or self.loading[0] != key:
+        if not self.loading or self.loading.key != key:
             prepared = self.desk.prepared(document) if root is None else None
             if prepared and (package := self.packages.adopt(key, prepared)):
                 return package
-            if self.loading:
-                self.loading[1].cancel()
-            self.loading = key, self.loader.submit(self.packages.build, key, document, plan, d)
-        job = self.loading[1]
-        if not wait and not job.done():
+            self.stay()
+            self.loading = self.packages.oven.order(key, (document, plan, d), 'abertura', urgent=True)
+        job = self.loading
+        if wait:
+            job.finished.wait()
+        elif not job.done():
             return None
         self.loading = None
-        return job.result()
+        if job.error:
+            raise job.error
+        return job.result
+
+    def stay(self):
+        """Desiste do lugar que estava sendo gerado."""
+        if self.loading:
+            self.packages.oven.release(self.loading, 'abertura')
+            self.loading = None
 
     def enter(self, place, wait=False):
         """Troca a vista e devolve cabeçalho e retrato; None se o pacote ainda não está pronto."""
@@ -503,11 +521,10 @@ class Session:
         # A janela sobe com casa.vig, o mesmo pacote de partida desta sessão.
         loaded = self.view.package if self.view else self.packages.house
         data = view.header(loaded.path) + view.snapshot()
-        if self.view and self.view.pending:
-            self.view.pending[1].cancel()
-        if self.loading:
-            self.loading[1].cancel()
-        self.view, self.loading, self.created = view, None, None
+        if self.view:
+            self.view.leave()
+        self.stay()
+        self.view, self.created = view, None
         return data
 
     def open(self, place):
@@ -525,12 +542,15 @@ class Session:
                 born.unlink()
                 self.created = None
             raise ValueError(f'Não foi possível abrir {Path(place["source"]).name}: {error}') from error
-        return struct.pack('<I', data is not None) + (data or b'')
+        return struct.pack('<I', data is not None) + (waiting(self.loading) if data is None else data)
 
     def request(self, command, active, rows):
         view = self.view
         if command == 'open':
             return self.open(json.loads(rows.pop()))
+        if command == 'stay':
+            self.stay()
+            return b''
         if command == 'occurrence':
             return stage.block(self.desk.request(json.loads(rows.pop())))
         if command == 'species':
@@ -541,7 +561,8 @@ class Session:
         if active != view.active:
             raise ValueError('Só open troca de lugar; a vista pedida não é a que está aberta')
         if command == 'ready':
-            return struct.pack('<I', view.pending is None or view.pending[1].done())
+            job = view.pending
+            return struct.pack('<I', job is None or job.done()) + waiting(job)
         if command in ('undo', 'redo'):
             return view.travel(command)
         if command in ('preview', 'apply', 'arrange', 'restore', 'construct', 'show', 'district'):
@@ -562,7 +583,7 @@ class Session:
                 else:
                     response = text('') + response
                 # O pacote citado na resposta é o da vista ou um dos últimos: continua no disco.
-                self.packages.trim({*self.view.used(), *(self.loading[:1] if self.loading else ())})
+                self.packages.trim({*self.view.used(), *([self.loading.key] if self.loading else ())})
                 channel.sendall(response)
 
 

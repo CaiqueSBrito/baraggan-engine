@@ -122,11 +122,12 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
 #else
     if (s.blend < .5) discard;
 #endif
-    if (s.fade != 0.) {
-        // Pontilhado que muda a cada quadro: o acúmulo temporal o vê como transparência.
-        float grain = frac(52.982 * frac(dot(s.position.xy,float2(.06711056,.00583715))) + frame.screen.z*.618034);
-        if (s.fade > 0. ? grain >= s.fade : grain < -s.fade) discard;
-    }
+    // Pontilhado que muda a cada quadro: o acúmulo temporal o vê como transparência.
+    float grain = frac(52.982 * frac(dot(s.position.xy,float2(.06711056,.00583715))) + frame.screen.z*.618034);
+    if (s.fade != 0. && (s.fade > 0. ? grain >= s.fade : grain < -s.fade)) discard;
+#if defined(ACTOR) && !defined(PROBE)
+    if (grain >= smoothstep(.12,.32,distance(s.world,frame.eyeExposure.xyz))) discard; // O que encosta na lente se dissolve.
+#endif
     float3 world = s.world;
     float3 tex = s.tex;
     float3 diffuse = s.diffuse;

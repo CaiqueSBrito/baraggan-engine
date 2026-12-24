@@ -32,7 +32,7 @@ constexpr Key keys[] = {
     {"Ctrl+D   /   Delete   /   F2","Duplicar, apagar e renomear a seleção"},
     {"W A S D, Q e E","Voar na cena; Shift acelera"},
     {"Botão direito","Olhar em volta"},
-    {"F","Enquadrar a seleção ou o modelo da criatura"},
+    {"F","Enquadrar a seleção, o bairro todo ou o modelo da criatura"},
     {"Ctrl + clique","Somar uma peça à seleção"},
     {"Alt + clique","Escolher a peça que está atrás"},
     {"1   /   2   /   3","Mover, girar e escala; repetir a tecla solta a ferramenta"},
@@ -744,7 +744,7 @@ void Editor::statusBar() {
         if (selected >= 0 || lots.chosenBounds()) text += "F: enquadrar  ·  ";
         if (selected >= 0 || decal >= 0 || !element.empty() || surface.layer >= 0 || !occurrences.selection().empty() || lots.active())
             text += "Esc: soltar a seleção  ·  ";
-        else text = "Clique numa peça ou superfície  ·  ";
+        else text = area() ? "Clique numa casa, construção ou rua  ·  F: ver o bairro todo  ·  " : "Clique numa peça ou superfície  ·  ";
         text += "Botão direito: olhar  ·  WASD, Q e E: voar";
     }
     const float free = room-alertWidth-workWidth-(problem ? gap : 0)-(task ? gap : 0);
@@ -1025,6 +1025,7 @@ void Editor::draw(View& view) {
             }
         }
         switching(view);
+        arrivalBanner();
         followCreatures();
     }
     dialogs();

@@ -105,6 +105,14 @@ private:
     Json district; // Vazio fora de um bairro.
     Problems problems;
     Tasks tasks;
+    struct Progress { // Geração em curso no processo da sessão.
+        std::string stage;
+        float share = 0;
+        int percent() const { return int(share*100); }
+    };
+    Progress progress(); // Lê a resposta.
+    Progress arriving;   // Do lugar para onde se vai.
+    void arrivalBanner();
     bool pending = false;
     double nextCheck = 0;
     bool moved = false; // Uma peça mudou de lugar e os avisos de posição ainda são de antes.
@@ -302,7 +310,8 @@ private:
     void select(int index, bool extend = false);
     void fly(View& view);
     void viewport(View& view);
-    void focus(View& view) const;
+    void focus(View& view);
+    void overview(View& view); // Do alto, com todas as casas e construções do bairro no quadro.
     bool spawnPoint(const View& view, glm::vec3& out) const;
     // Moldura. Cada região desenha na sua área de `workspace`.
     struct Action {
