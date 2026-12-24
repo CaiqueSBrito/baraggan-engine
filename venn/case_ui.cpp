@@ -1,6 +1,8 @@
 #include "case.hpp"
 #include "devices.hpp"
 #include "dialogue.hpp"
+#include "gamepad.hpp"
+#include "audio.hpp"
 #include <imgui.h>
 #include <algorithm>
 #include <cmath>
@@ -93,6 +95,9 @@ float Case::draw(glm::vec2 reticle) {
         if (ok) album_.push_back(candidate);
         cameras_.exportResult(ok);
     }
+    if (auto photo = cameras_.takePhoto())
+        notebook_.addPhoto({std::move(photo->caption), photo->width, photo->height, std::move(photo->rgba)});
+    if (audio_) for (std::string clip; !(clip = cameras_.takeSound()).empty();) audio_->ui(clip);
     const auto* viewport = ImGui::GetMainViewport();
     if (interview_) {
         const int resident = interviewResident_;
@@ -117,7 +122,7 @@ float Case::draw(glm::vec2 reticle) {
         if (ImGui::Begin("Entrevista###venn_case_interview", nullptr, flags)) {
             ImGui::TextColored(amber, "Entrevista   ·   %s", speakers[resident]);
             ImGui::SameLine();
-            if (ImGui::Button("Encerrar [Esc / E]")) closeRequested = true;
+            if (ImGui::Button(padHint("Encerrar [Esc / E]", "Encerrar [{B}]"))) closeRequested = true;
             heading("Depoimento");
             if (interviewAnswer_.empty()) hint("Escolha uma pergunta abaixo.");
             else ImGui::TextWrapped("%s", interviewAnswer_.c_str());
@@ -139,7 +144,8 @@ float Case::draw(glm::vec2 reticle) {
                 }
                 if (active) ImGui::PopStyleColor();
             }
-            hint("Esq./Dir.: trocar seção · Cima/Baixo + Enter ou 1 a 9: falar · Esc/E: encerrar");
+            hint(padHint("Esq./Dir.: trocar seção · Cima/Baixo + Enter ou 1 a 9: falar · Esc/E: encerrar",
+                         "{LB}/{RB}: trocar seção · D-pad + {A}: falar · {B}: encerrar"));
             ImGui::Separator();
 
             ImGui::PushID(section);
@@ -150,7 +156,7 @@ float Case::draw(glm::vec2 reticle) {
                     else if (section == int(Section::Photo)) hint("Nenhuma fotografia para mostrar.");
                     else hint("Nenhuma pergunta disponível.");
                 } else {
-                    hint("Clique em uma pergunta ou use as teclas numéricas.");
+                    hint(padHint("Clique em uma pergunta ou use as teclas numéricas.", "Escolha uma pergunta com o D-pad."));
                     for (int i = 0; i < count; ++i) {
                         const auto* topic = interviewTopicAt(resident, section, i);
                         if (!topic || !topic->line) continue;
@@ -227,7 +233,8 @@ float Case::draw(glm::vec2 reticle) {
     const int casualty = consequences_.fieldVictim();
     if (consequences_.caseBusy() && casualty >= 0) {
         char care[80];
-        std::snprintf(care, sizeof care, "Socorrendo %s · solte [E] para interromper", speakers[casualty]);
+        std::snprintf(care, sizeof care, "Socorrendo %s · %s", speakers[casualty],
+                      padHint("solte [E] para interromper"));
         hudText(list, {top.x + gutter, top.y + size.y - line * 2.f}, care, hudAmber, textWidth);
     } else if (clinic_.stamina() < .25f) {
         hudText(list, {top.x + gutter, top.y + size.y - line * 2.f}, "Fôlego curto.", hudAmber, textWidth);
@@ -239,21 +246,23 @@ float Case::draw(glm::vec2 reticle) {
         std::snprintf(lineText, sizeof lineText, "%s: %s", speakers[state.speaking], subtitle_.c_str());
         bottom = hudCaption(list, middle, bottom, captionWidth, lineText, hudInk);
     }
-    const char* action = prompt_.c_str();
+    const char* action = padHint(prompt_.c_str());
     if (finished() && collapseGrace_ <= 0.f && (inCab_ || prompt_.empty()))
-        action = inCab_ ? "E Desembarcar · F6 Relatório" : "Ocorrência encerrada · F6 para consultar o relatório";
-    else if (prompt_.empty() && inCab_) action = "E Desembarcar · X Vigiar";
+        action = inCab_ ? padKeys("E Desembarcar · F6 Relatório")
+                        : padHint("Ocorrência encerrada · F6 para consultar o relatório");
+    else if (prompt_.empty() && inCab_) action = padKeys("E Desembarcar · X Vigiar");
     if (action && *action) bottom = hudCaption(list, middle, bottom, captionWidth, action, hudInk);
     if (feedbackHold_ > 0.f && !feedback_.empty())
-        bottom = hudCaption(list, middle, bottom, captionWidth, feedback_.c_str(), hudAmber);
+        bottom = hudCaption(list, middle, bottom, captionWidth, padHint(feedback_.c_str()), hudAmber);
     return bottom;
 }
 
 void Case::drawInventory() {
     pushPanelStyle(*ImGui::GetMainViewport());
     if (ImGui::Begin("Inventário###venn_case_inventory", nullptr, panelFlags)) {
-        ImGui::TextColored(amber, "Inventário da %s   ·   Tab ou Esc fecha", spec_.upperId().c_str());
-        if (!feedback_.empty() && feedbackHold_ > 0.f) ImGui::TextWrapped("%s", feedback_.c_str());
+        ImGui::TextColored(amber, "Inventário da %s   ·   %s", spec_.upperId().c_str(),
+                           padHint("Tab ou Esc fecha", "{B} fecha"));
+        if (!feedback_.empty() && feedbackHold_ > 0.f) ImGui::TextWrapped("%s", padHint(feedback_.c_str()));
         if (!cargoReach_ && spec_.deposit) hint("Para retirar ou pôr na caçamba, vá até a caçamba, do outro lado da rua.");
         ImGui::Spacing();
 
@@ -323,10 +332,11 @@ void Case::drawInventory() {
         heading("Preparo");
         ImGui::Text("Curativos: %d   ·   Antisséptico: %d   ·   Torniquete: %d",
                     clinic_.bandages(), clinic_.antiseptic(), clinic_.tourniquets());
-        hint("I abre a clínica de campo para diagnóstico e procedimentos.");
+        hint(padHint("I abre a clínica de campo para diagnóstico e procedimentos.",
+                     "{LB}, Clínica: diagnóstico e procedimentos em campo."));
         heading("Dispositivos");
         ImGui::Text("Armadilha em estoque: %d", inventory_.trapStock());
-        hint("Y na parede arma a armadilha.");
+        hint(padHint("Y na parede arma a armadilha.", "{LB}, Vedar / armadilha: na parede, arma a armadilha."));
 
         heading("Equipado");
         const std::string_view hand = handName(inventory_);

@@ -3,6 +3,8 @@
 #include "audio.hpp"
 #include "avatar.hpp"
 #include "exploration.hpp"
+#include "case_actions.hpp"
+#include "gamepad.hpp"
 #include "blueprint.hpp"
 #include "editor.hpp"
 #include "replay.hpp"
@@ -38,6 +40,19 @@
 namespace venn {
 namespace {
 constexpr float intensity[] = {0.f, .62f, 1.f};
+
+// Comandos da exploração livre no controle; os da ocorrência estão em case_actions.hpp.
+constexpr PadBinding freeButtons[]{
+    {PadButton::A, SDL_SCANCODE_E, "Interagir"},
+    {PadButton::Y, SDL_SCANCODE_F, "Lanterna"},
+    {PadButton::RB, SDL_SCANCODE_G, "Arrastar (segure)"},
+    {PadButton::Start, SDL_SCANCODE_F1, "Painel"},
+};
+constexpr PadChoice freeChoices[]{
+    {SDL_SCANCODE_T, "Período"}, {SDL_SCANCODE_C, "Clima"}, {SDL_SCANCODE_R, "Restaurar"}, {SDL_SCANCODE_UNKNOWN, "Fechar"},
+};
+constexpr PadPage freeWheel[]{{"Casa", freeChoices}};
+constexpr PadMap freePad{freeButtons, freeWheel};
 
 struct Options {
     bool benchmark{}, validation{}, panel = true, flashlight{}, blackout{}, bloom{}, headless{}, cast{};
@@ -220,10 +235,15 @@ struct Camera {
             looking = false;
         }
         if (looking && !focused && event.type == SDL_EVENT_MOUSE_MOTION) {
-            const float yaw = std::atan2(view.forward.x, -view.forward.z) + .002f * event.motion.xrel;
-            const float pitch = std::clamp(std::asin(view.forward.y) - .002f * event.motion.yrel, -1.55f, 1.55f);
-            view.forward = {std::sin(yaw) * std::cos(pitch), std::sin(pitch), -std::cos(yaw) * std::cos(pitch)};
+            turn({.002f * event.motion.xrel, .002f * event.motion.yrel});
         }
+    }
+
+    // Radianos para a direita e para baixo.
+    void turn(glm::vec2 by) {
+        const float yaw = std::atan2(view.forward.x, -view.forward.z) + by.x;
+        const float pitch = std::clamp(std::asin(view.forward.y) - by.y, -1.55f, 1.55f);
+        view.forward = {std::sin(yaw) * std::cos(pitch), std::sin(pitch), -std::cos(yaw) * std::cos(pitch)};
     }
 };
 
@@ -343,13 +363,13 @@ void panel(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor&
     limit.controls();
     ImGui::Separator();
     ImGui::SetNextItemWidth(165);
-    ImGui::Combo("Período  [T]", &camera.period, periods, IM_ARRAYSIZE(periods));
+    ImGui::Combo(padHint("Período  [T]","Período"), &camera.period, periods, IM_ARRAYSIZE(periods));
     ImGui::SetNextItemWidth(165);
-    ImGui::Combo("Clima  [C]", &camera.sky, skies, IM_ARRAYSIZE(skies));
+    ImGui::Combo(padHint("Clima  [C]","Clima"), &camera.sky, skies, IM_ARRAYSIZE(skies));
     if (camera.sky == 2) ImGui::Checkbox("Relâmpagos", &camera.flashes);
     ImGui::Checkbox("Abajur", &view.lamp);
     ImGui::SameLine(195);
-    ImGui::Checkbox("Lanterna  [F]", &view.flashlight);
+    ImGui::Checkbox(padHint("Lanterna  [F]"), &view.flashlight);
     ImGui::BeginDisabled(!view.lamp);
     ImGui::SetNextItemWidth(165);
     ImGui::SliderFloat("Altura da lâmpada", &view.bulbOffset, -.10f, .14f, "%+.2f m", ImGuiSliderFlags_AlwaysClamp);
@@ -380,9 +400,10 @@ void panel(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor&
     if (unavailable.empty()) ImGui::TextDisabled("%s",upscaleCredit);
     else ImGui::TextWrapped("%s",unavailable.c_str());
     ImGui::Separator();
-    ImGui::TextDisabled("WASD andar   Shift correr   Ctrl agachar");
-    ImGui::TextDisabled("Mouse direito olhar   E usar   G mover");
-    ImGui::TextDisabled("%s",top > 0 ? "R recomeçar   F6 pausar   Esc parar" : "R restaurar   F1 painel   Esc sair");
+    ImGui::TextDisabled("%s",padHint("WASD andar   Shift correr   Ctrl agachar","LS andar   {L3} correr   {B} agachar"));
+    ImGui::TextDisabled("%s",padHint("Mouse direito olhar   E usar   G mover","RS olhar   {A} usar   {RB} mover"));
+    ImGui::TextDisabled("%s",top > 0 ? "R recomeçar   F6 pausar   Esc parar"
+                                     : padHint("R restaurar   F1 painel   Esc sair","{LB} ações   {Start} painel"));
     ImGui::End();
 }
 
@@ -440,7 +461,7 @@ struct CreaturePoses {
 };
 
 bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor& stats,
-               bool show, const Exploration* player, Editor* editor, Case* game, glm::vec2 reticle) {
+               bool show, const Exploration* player, Editor* editor, Case* game, glm::vec2 reticle, Gamepad& gamepad) {
     const char* action = player && (!game || (!game->paused() && game->allowsInteraction(*player))) ?
                          player->action() : nullptr;
     const bool failed = player && !player->failure().empty();
@@ -448,9 +469,10 @@ bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Moni
     if (player) if (const Machine* blueprint = player->blueprintMachine())
         for (const auto& npc : blueprint->npcs())
             if (npc.speechRemaining > 0.f && npc.speech) { speaking = &npc; break; }
-    if (!show && !action && !editor && !game && !failed && !speaking) return false;
+    if (!show && !action && !editor && !game && !failed && !speaking && !gamepad.visible()) return false;
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplSDL3_NewFrame();
+    gamepad.point();
     ImGui::NewFrame();
     if (editor) {
         editor->draw(camera.view);
@@ -489,7 +511,7 @@ bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Moni
             ImGui::TextUnformatted(note);
             ImGui::PopTextWrapPos();
         }
-        ImGui::TextColored({.95f,.74f,.47f,1},"%s",action);
+        ImGui::TextColored({.95f,.74f,.47f,1},"%s",padHint(action));
         bottom = ImGui::GetWindowPos().y-8.f;
         ImGui::End();
     }
@@ -504,8 +526,29 @@ bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Moni
         ImGui::PopTextWrapPos();
         ImGui::End();
     }
+    gamepad.draw();
     ImGui::Render();
     return true;
+}
+
+// O que o corpo do jogador sente no quadro: golpes na estrutura, ferimentos e ataques, cada um pela distância.
+void feel(Gamepad& gamepad, const Case& game, glm::vec3 eye) {
+    const auto near = [&](glm::vec3 point, float reach) { return felt(glm::distance(point,eye),reach); };
+    for (const auto& impact : game.wallImpacts) {
+        const float share = near(impact.point,impact.collapse ? 14.f : 9.f);
+        gamepad.rumble(share*(impact.collapse ? 1.f : .7f),share*.5f,impact.collapse ? .7f : .2f);
+    }
+    for (int i = 0; i < game.state.hitCount; ++i) {
+        const auto& hit = game.state.hits[size_t(i)];
+        if (hit.victim < 0) gamepad.rumble(.9f,1.f,.35f);
+        else if (hit.cause == Cause::Creature) gamepad.rumble(.6f*near(hit.at,8.f),.5f*near(hit.at,8.f),.2f);
+    }
+    for (const auto& [creature,event] : game.creatures.events()) {
+        const bool blow = event.kind == CreatureEvent::Kind::Contact;
+        if (!blow && event.kind != CreatureEvent::Kind::Warning) continue;
+        const float share = near(event.point,8.f);
+        gamepad.rumble(share*(blow ? .6f : .1f),share*(blow ? .5f : .3f),blow ? .2f : .12f);
+    }
 }
 
 // Tempos do roteiro automático. Quadros com captura e o seguinte ficam fora: ler e gravar a imagem não ocorre no jogo.
@@ -692,17 +735,24 @@ void run(SDL_Window* window, const Options& opts) {
         shapeCreatures(game->creatures,*actors);
     }
     CreaturePoses creaturePoses;
+    Gamepad gamepad;
+    const PadMap& padMap = game ? casePad : freePad;
+    // Medição e percurso reproduzido não dependem do que está ligado na máquina.
+    if (!opts.headless && !opts.benchmark && !opts.capture && !opts.rescue && (!replay.active() || replay.live()))
+        gamepad.start(window,padMap);
 #ifdef VIGILIA_DEVELOPMENT
     std::optional<CaseControl> control;
     if (live && game) {
         control.emplace(*game,*player,renderer.room(),camera.view,
-                        [&](std::string_view id) { return live->locate(camera.view,renderer.room(),id); });
+                        [&](std::string_view id) { return live->locate(camera.view,renderer.room(),id); },
+                        [&] { gamepad.start(window,padMap,true); });
         live->incident = occurrenceSpec->id;
         live->extension = [&](const std::string& name, const nlohmann::json& args) { return control->command(name,args); };
         live->settle = [&](nlohmann::json& result) { return control->settle(result); };
     }
 #endif
     std::optional<Avatar> avatar;
+    Stance stance; // A do último quadro simulado.
     DustEffects dust;
     std::optional<Pilot> pilot;
     if (opts.rescue) pilot.emplace();
@@ -731,7 +781,10 @@ void run(SDL_Window* window, const Options& opts) {
         if (live) {
             live->poll(renderer,camera.view,camera.period,camera.sky);
             // A ação pedida corre em passo fixo mesmo com a janela pausada.
-            if (control && control->busy()) live->step = driven = true;
+            if (control && control->busy()) {
+                live->step = true;
+                driven = control->drives();
+            }
             paused = live->paused;
             single = live->step;
             controls.reset = live->reset;
@@ -742,10 +795,21 @@ void run(SDL_Window* window, const Options& opts) {
             }
         }
 #endif
+        const auto scene = [&] {
+            PadScene now{.idle = !player || driven || (paused && !single) || (editor && editor->mode != Editor::Playing)};
+            now.panel = game ? game->pointerOpen() || game->monitorOpen() || game->paused() : show && !editor;
+            now.cursor = !game || game->paused();
+            now.viewfinder = game && game->photoMode();
+            now.aiming = stance.aiming;
+            now.laden = stance.carrying;
+            if (!game) now.close = SDL_SCANCODE_F1;
+            return now;
+        };
+        gamepad.begin(scene());
         SDL_Event event;
-        while (SDL_PollEvent(&event)) {
+        while (gamepad.poll(event,scene())) {
             const bool gui = editor || show ||
-                (game && (game->pointerOpen() || game->monitorOpen() || game->photoMode()));
+                (game && (game->pointerOpen() || game->monitorOpen() || game->photoMode() || game->paused()));
             if (gui) ImGui_ImplSDL3_ProcessEvent(&event);
             // A soltura chega sempre, mesmo com painel aberto: senão a ação segurada ficaria presa.
             if (game && !driven) {
@@ -781,7 +845,7 @@ void run(SDL_Window* window, const Options& opts) {
                     camera.event(window,event,show,false,!editor->over(ImGui::GetIO().MousePos),false);
                 continue;
             }
-            if (!player || paused || profile || driven || (replay.active() && !replay.live())) continue;
+            if (!player || (paused && !single) || profile || driven || (replay.active() && !replay.live())) continue;
             if (editor && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F1) continue;
             if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
                 if (game) {
@@ -800,6 +864,8 @@ void run(SDL_Window* window, const Options& opts) {
                 }
             }
             if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) audio->reset();
+            // No controle, o guia abre sozinho: o painel do motor é do teclado e o B não o fecharia.
+            if (game && gamepad.active() && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F1) continue;
             camera.event(window,event,show,player->focused() || (game && game->paused()),
                           (show && !editor) || (game && (game->pointerOpen() || game->monitorOpen())), game != nullptr);
         }
@@ -815,6 +881,12 @@ void run(SDL_Window* window, const Options& opts) {
         bool muted = !(flags & SDL_WINDOW_INPUT_FOCUS) || profile.has_value();
         if (player && !muted && (!show || !ImGui::GetIO().WantCaptureKeyboard))
             controls.movement = movement();
+        if (player && !muted && !driven) {
+            const auto look = gamepad.turn(float(dt),camera.view.zoom);
+            if (look != glm::vec2(0) && !player->focused()) camera.turn(look);
+            gamepad.steer(controls.movement);
+        }
+        if (muted || (paused && !single) || (game && game->paused())) gamepad.calm();
         if (pilot) {
             Span span(Slice::Harness);
             controls.movement = pilot->input(*game,*player,renderer.room(),camera.view);
@@ -869,6 +941,7 @@ void run(SDL_Window* window, const Options& opts) {
             }
             if (incident) incident->advance(*player,camera.view,*audio,float(dt));
             else acoustics->update(camera.view);
+            if (game && !game->paused()) feel(gamepad,*game,camera.view.eye);
             dust.advance(player->feet(), float(dt));
             if (game) while (!game->wallImpacts.empty()) {
                 const auto& impact = game->wallImpacts.front();
@@ -911,7 +984,10 @@ void run(SDL_Window* window, const Options& opts) {
             Span span(Slice::Skinning);
             const float step = running && !(game && game->paused()) ? float(dt) : 0.f;
             if (!avatar) avatar.emplace();
-            avatar->advance(*player,camera.view,game ? game->stance(camera.view) : Stance{},controls.movement,
+            const auto shots = stance.shots;
+            if (game) stance = game->stance(camera.view);
+            if (stance.shots != shots) gamepad.rumble(.7f,1.f,.16f);
+            avatar->advance(*player,camera.view,stance,controls.movement,
                             *actors,renderer.baseFov(),step);
             int width = 0, height = 0;
             SDL_GetWindowSizeInPixels(window,&width,&height);
@@ -933,7 +1009,7 @@ void run(SDL_Window* window, const Options& opts) {
             Span span(Slice::Interface);
             return interface(renderer,limit,camera,monitor,show,
                              player && !opts.benchmark && (opts.panel || show || game || speaking) ? &*player : nullptr,editor,game,
-                             reticle);
+                             reticle,gamepad);
         }();
         if (editor) {
             if (editor->quit) return;

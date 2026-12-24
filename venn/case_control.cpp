@@ -6,6 +6,9 @@
 #include "navigation.hpp"
 #include "replay.hpp"
 #include "renderer.hpp"
+#include <SDL3/SDL_gamepad.h>
+#include <SDL3/SDL_hints.h>
+#include <SDL3/SDL_joystick.h>
 #include <SDL3/SDL_keyboard.h>
 #include <algorithm>
 #include <charconv>
@@ -89,10 +92,10 @@ json changes(const json& before, const json& after) {
 }
 
 CaseControl::CaseControl(Case& game, Exploration& player, const Room& room, View& view,
-                         std::function<vec3(std::string_view)> locate)
-    : game(game), player(player), room(room), view(view), locate(std::move(locate)) {}
+                         std::function<vec3(std::string_view)> locate, std::function<void()> startGamepad)
+    : game(game), player(player), room(room), view(view), locate(std::move(locate)), startGamepad(std::move(startGamepad)) {}
 
-CaseControl::~CaseControl() = default;
+CaseControl::~CaseControl() { unplug(); }
 
 bool CaseControl::command(const std::string& name, const json& args) {
     if (name != "state" && name != "act" && name != "wait" && name != "why") return false;
@@ -272,8 +275,9 @@ void CaseControl::act(const json& args) {
     if (action == "walk") return walk(args);
     if (action == "look") return look(args);
     if (action == "say") return say(args);
+    if (action == "pad") return pad(args);
     if (action != "press" && action != "hold")
-        return fail("act","verb","ação desconhecida: "+action,"Use walk, look, press, hold ou say");
+        return fail("act","verb","ação desconhecida: "+action,"Use walk, look, press, hold, say ou pad");
     const auto id = args.at("action").get<std::string>();
     pressed = findAction(id);
     if (!pressed) return fail(action,"action","ação inexistente: "+id,"Consulte os IDs em venn/case_actions.hpp");
@@ -368,6 +372,68 @@ void CaseControl::say(const json& args) {
     begin(Job::Say,args.value("timeout",10.f));
 }
 
+void CaseControl::unplug() {
+    if (joystick) SDL_CloseJoystick(joystick);
+    if (device) SDL_DetachVirtualJoystick(device);
+    joystick = nullptr;
+    device = 0;
+}
+
+// Liga, desliga e mexe num controle virtual. `buttons` e `axes` descrevem o estado inteiro, que fica até o próximo pedido.
+void CaseControl::pad(const json& args) {
+    if (!args.value("connected",true)) unplug();
+    else {
+        if (!device) {
+            // Sem tela não há foco; o SDL descartaria as entradas do controle.
+            SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS,"1");
+            startGamepad();
+            SDL_VirtualJoystickDesc desc;
+            SDL_INIT_INTERFACE(&desc);
+            desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+            desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+            desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+            if (args.value("kind","xbox") == "ps5") { // Identificação do DualSense.
+                desc.vendor_id = 0x054c;
+                desc.product_id = 0x0ce6;
+            }
+            desc.name = "Controle virtual";
+            desc.userdata = &rumble;
+            desc.Rumble = [](void* data, Uint16 low, Uint16 high) {
+                auto& felt = *static_cast<Rumble*>(data);
+                felt.count += low || high;
+                felt.low = low;
+                felt.high = high;
+                felt.strongest = std::max({felt.strongest,low,high});
+                return true;
+            };
+            device = SDL_AttachVirtualJoystick(&desc);
+            joystick = device ? SDL_OpenJoystick(device) : nullptr;
+            if (!joystick) {
+                unplug();
+                return fail("pad","connected",std::string("controle virtual indisponível: ")+SDL_GetError(),"Confira a compilação do SDL");
+            }
+        }
+        const auto buttons = args.value("buttons",json::array()), axes = args.value("axes",json::object());
+        for (const auto& name : buttons)
+            if (SDL_GetGamepadButtonFromString(name.get<std::string>().c_str()) == SDL_GAMEPAD_BUTTON_INVALID)
+                return fail("pad","buttons","botão desconhecido: "+name.get<std::string>(),"Use os nomes do SDL: a, b, x, y, leftshoulder, dpup");
+        for (const auto& [name,value] : axes.items())
+            if (SDL_GetGamepadAxisFromString(name.c_str()) == SDL_GAMEPAD_AXIS_INVALID)
+                return fail("pad","axes","eixo desconhecido: "+name,"Use leftx, lefty, rightx, righty, lefttrigger ou righttrigger");
+        for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; ++i)
+            SDL_SetJoystickVirtualButton(joystick,i,std::ranges::any_of(buttons,[&](const json& name) {
+                return SDL_GetGamepadButtonFromString(name.get<std::string>().c_str()) == i; }));
+        for (int i = 0; i < SDL_GAMEPAD_AXIS_COUNT; ++i) {
+            const char* name = SDL_GetGamepadStringForAxis(SDL_GamepadAxis(i));
+            const float value = axes.value(name,0.f);
+            // O gatilho em repouso fica no fim negativo do eixo.
+            const bool trigger = i == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || i == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
+            SDL_SetJoystickVirtualAxis(joystick,i,Sint16(std::lround(std::clamp(trigger ? 2*value-1 : value,-1.f,1.f)*32767.f)));
+        }
+    }
+    begin(Job::Pad,args.value("seconds",.05f));
+}
+
 // Uma tecla por quadro, como quem navega pela entrevista: seção pelas setas, assunto pelo número.
 void CaseControl::speak() {
     if (!game.interview_) return;
@@ -427,6 +493,7 @@ bool CaseControl::met() {
 
 void CaseControl::input(ReplayInput& controls, bool& flashlight) {
     const bool first = ticks++ == 0;
+    if (job == Job::Pad) return;
     controls.movement = {};
     switch (job) {
     case Job::Press: {
@@ -444,7 +511,7 @@ void CaseControl::input(ReplayInput& controls, bool& flashlight) {
         break;
     case Job::Walk: step(controls); break;
     case Job::Say: if (!spoken) speak(); break;
-    case Job::None: case Job::Look: case Job::Wait: break;
+    case Job::None: case Job::Look: case Job::Wait: case Job::Pad: break;
     }
 }
 
@@ -467,6 +534,16 @@ bool CaseControl::settle(json& result) {
             done();
             break;
         case Job::Look: done(); break;
+        case Job::Pad:
+            if (ticks < limit) break;
+            done();
+            reply["pad"] = {{"connected",device != 0},{"prompt",padHint(game.prompt_.c_str())},
+                            {"message",padHint(game.feedback_.c_str())},
+                            {"aiming",game.braced_},{"photo",game.photoMode()},{"panel",game.pointerOpen() || game.paused()},
+                            {"holding",game.holdingE_},{"guide",padGuide() ? json(padGuide()) : json()},
+                            {"rumble",{{"count",rumble.count},{"low",rumble.low},{"high",rumble.high},{"strongest",rumble.strongest}}}};
+            rumble.strongest = 0;
+            break;
         case Job::Say:
             if (spoken && game.interviewAnswer_ == topic->line->text) done();
             else if (!game.interview_) fail(topic->id,"line","a conversa foi encerrada","Abra a conversa outra vez");

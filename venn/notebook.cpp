@@ -1,5 +1,6 @@
 // Caderno de papel: registros, notas, quadro de cartões, planta, álbum e gravações.
 #include "notebook.hpp"
+#include "gamepad.hpp"
 
 #include "audio.hpp"
 #include "renderer.hpp"
@@ -42,7 +43,7 @@ constexpr const char* tabHints[] = {
     "Escolha uma amostra para ler.",
     "Selecione uma fita para ouvir.",
 };
-constexpr int tabCount = static_cast<int>(std::size(tabNames));
+constexpr int tabCount = static_cast<int>(std::size(tabNames)), mapTab = 4;
 static_assert(std::size(tabHints) == std::size(tabNames), "Cada aba precisa de uma dica.");
 
 // Textura de foto compartilha o slot 3; os slots 0-2 são da câmera.
@@ -805,12 +806,13 @@ void Notebook::draw(const Sources& sources, Renderer& renderer, Audio& audio) {
                                    ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings);
     if (open) {
         if (ImGui::BeginTabBar("abas-do-caderno")) {
+            const int wanted = tab_; // A aba ainda visível escreve em tab_ antes de a pedida ser desenhada.
             for (int i = 0; i < tabCount; ++i) {
                 const ImGuiTabItemFlags flags =
-                    selectPending_ && i == tab_ ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+                    selectPending_ && i == wanted ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
                 if (ImGui::BeginTabItem(tabNames[i], nullptr, flags)) {
                     tab_ = i;
-                    mutedText(tabHints[i]);
+                    mutedText(i == mapTab ? padHint(tabHints[i], "{LT} sobre a marca para remover.") : tabHints[i]);
                     switch (i) {
                     case 0: caseNotes(context); break;
                     case 1: entries(context, Kind::Evidence); break;

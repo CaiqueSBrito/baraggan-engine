@@ -1,4 +1,5 @@
 #include "clinic.hpp"
+#include "gamepad.hpp"
 
 #include <imgui.h>
 #include <algorithm>
@@ -1097,7 +1098,7 @@ void Clinic::draw()
                 } else {
                     ImGui::TextDisabled("Exame pendente.");
                 }
-                ImGui::TextDisabled("↑ / ↓  Selecionar");
+                ImGui::TextDisabled("%s", padHint("↑ / ↓  Selecionar", "D-pad  Selecionar"));
             }
         }
 
@@ -1112,7 +1113,7 @@ void Clinic::draw()
             ImGui::PopStyleColor();
             ImGui::Spacing();
 
-            if (ImGui::Button("E · Examinar (opcional)")) beginExam(selected_);
+            if (ImGui::Button(padHint("E · Examinar (opcional)", "{X} · Examinar (opcional)"))) beginExam(selected_);
             for (int i = 0; i < treatmentCount; ++i) {
                 const Treatment treatment = static_cast<Treatment>(i);
                 char label[128];
@@ -1139,7 +1140,7 @@ void Clinic::draw()
                     elapsed = active.treatmentProgress[procedure_];
                     duration = std::max(.01f, stageSeconds(treatment, stage));
                 }
-                ImGui::TextColored(kInk, "%s · Esc para interromper", label);
+                ImGui::TextColored(kInk, "%s · %s", label, padHint("Esc para interromper", "{B} para interromper"));
                 const float width = std::min(420.f, std::max(80.f, ImGui::GetContentRegionAvail().x));
                 const float ratio = std::clamp(elapsed / std::max(.01f, duration), 0.f, 1.f);
                 ImGui::ProgressBar(ratio, {width, 6.f}, "");
@@ -1151,7 +1152,8 @@ void Clinic::draw()
         }
         ImGui::EndTable();
     }
-    ImGui::TextDisabled("Cima/Baixo Selecionar · E Examinar · 1 a 5 Procedimentos · Esc Interromper · F5 Salvar");
+    ImGui::TextDisabled("%s", padHint("Cima/Baixo Selecionar · E Examinar · 1 a 5 Procedimentos · Esc Interromper · F5 Salvar",
+                                      "D-pad Selecionar · {X} Examinar · Cursor Procedimentos · {B} Interromper"));
     ImGui::End();
     ImGui::PopStyleColor(7);
 }

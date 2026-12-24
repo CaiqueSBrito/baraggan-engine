@@ -362,6 +362,7 @@ void Case::key(SDL_Scancode key) {
         return;
     case SDL_SCANCODE_F5: request_ = Request::Save; return;
     case SDL_SCANCODE_F9: request_ = Request::Load; return;
+    case SDL_SCANCODE_C: if (!pointerOpen() && !inventoryOpen_ && !inCab_) cameras_.togglePhoto(); return;
     default: break;
     }
     if (notebook_.visible()) { notebook_.key(key); return; }
@@ -444,7 +445,7 @@ bool Case::escape() {
     if (inventoryOpen_) { inventoryOpen_ = false; return true; }
     if (notebook_.visible()) { notebook_.close(); return true; }
     if (cameras_.monitorOpen()) { cameras_.closeMonitor(); return true; }
-    if (cameras_.photoMode() && cameras_.key(int(SDL_SCANCODE_ESCAPE))) return true;
+    if (cameras_.photoMode()) { cameras_.cancelPhoto(); return true; }
     if (inventory_.equipped()) { stowTool(); return true; }
     return false;
 }

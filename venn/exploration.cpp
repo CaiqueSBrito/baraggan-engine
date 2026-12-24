@@ -521,7 +521,9 @@ void Exploration::advance(View& view, Movement input, float dt, Audio& audio) {
                 speed = held == room.table() ? .73f : .54f;
                 if (!room.removed[room.rug()] && separation(body(room.rug()),body(held).center) == vec2(0)) speed *= .78f;
             }
-            walk(view,normalize(dir)*(dt*speed));
+            // Analógico a meio curso anda a meia velocidade; a tecla vale 1 e a diagonal não soma.
+            const float share = std::min(1.f,length(input.direction));
+            walk(view,normalize(dir)*(dt*speed*share));
         }
     }
     fall(dt);

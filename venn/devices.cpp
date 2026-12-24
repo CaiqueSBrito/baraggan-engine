@@ -1,4 +1,5 @@
 #include "devices.hpp"
+#include "gamepad.hpp"
 #include "acoustics.hpp"
 #include "audio.hpp"
 #include "exploration.hpp"
@@ -1027,7 +1028,7 @@ bool Devices::pointerOpen() const { return state_->panelOpen; }
 void Devices::closePanel() { state_->panelOpen = false; }
 
 const char* Devices::prompt() const {
-    if (state_->panelOpen) return "Painel de aparelhos aberto · Esc fecha · F4 alterna seção";
+    if (state_->panelOpen) return padHint("Painel de aparelhos aberto · Esc fecha · F4 alterna seção", "Painel de aparelhos aberto · {B} fecha");
     return "F3 Aparelhos · F4 alterna TV · Amplificador · Gravador";
 }
 
@@ -1103,7 +1104,7 @@ void Devices::draw() {
     const ImVec4 amber{.96f, .76f, .48f, 1.f};
     ImGui::TextColored(amber, "APARELHOS");
     ImGui::SameLine();
-    if (ImGui::Button("Fechar [Esc]")) state_->panelOpen = false;
+    if (ImGui::Button(padHint("Fechar [Esc]"))) state_->panelOpen = false;
     ImGui::Separator();
 
     if (ImGui::Button("TV")) state_->tab = 0;
@@ -1306,7 +1307,7 @@ void Devices::draw() {
             std::snprintf(label, sizeof(label), "Fita %02d · %.1f s · %zu sons##arq%d", i + 1,
                           entry.duration, entry.cues.size(), i);
             if (ImGui::Selectable(label, rec.selectedArchive == i)) rec.selectedArchive = i;
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Clique para selecionar; Enter ou Escutar carrega.");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", padHint("Clique para selecionar; Enter ou Escutar carrega.", "{A} seleciona; Escutar carrega."));
         }
         if (rec.archive.empty()) ImGui::TextColored(muted, "Nenhuma fita arquivada.");
         ImGui::EndChild();

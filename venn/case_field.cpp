@@ -2,6 +2,7 @@
 #include "case_actions.hpp"
 #include "audio.hpp"
 #include "exploration.hpp"
+#include "gamepad.hpp"
 #include "renderer.hpp"
 
 #include <imgui.h>
@@ -309,7 +310,7 @@ void Case::drawGuide() {
         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar;
     if (ImGui::Begin("Guia###venn_case_guide", nullptr, panelFlags)) {
-        ImGui::TextUnformatted("Guia de campo · F1 fecha");
+        ImGui::TextUnformatted(padHint("Guia de campo · F1 fecha", "Guia de campo · {B} fecha"));
         ImGui::Spacing();
         const ImVec2 origin = ImGui::GetCursorScreenPos();
         const bool changed = tutorial_.drawModes(*ImGui::GetWindowDrawList(), origin,
@@ -329,10 +330,14 @@ void Case::drawGuide() {
             }
             return text;
         }();
-        ImGui::TextWrapped("%s", controls.c_str());
-        ImGui::TextWrapped("%s", electronics_.controlsHelp());
+        if (const char* pad = padGuide()) ImGui::TextWrapped("%s", pad);
+        else {
+            ImGui::TextWrapped("%s", controls.c_str());
+            ImGui::TextWrapped("%s", electronics_.controlsHelp());
+        }
         ImGui::Spacing();
-        ImGui::TextDisabled("Setas esquerda/direita trocam a dificuldade · F2 pula a rota guiada");
+        ImGui::TextDisabled("%s", padHint("Setas esquerda/direita trocam a dificuldade · F2 pula a rota guiada",
+                                          "{LB}/{RB} trocam a dificuldade"));
     }
     ImGui::End();
     ImGui::PopStyleVar(2);
@@ -386,7 +391,7 @@ void Case::drawReport() {
             ImGui::TextDisabled("Dano material registrado: desconto único de %d%% sobre o valor combinado.",
                                 spec_.damageDiscount);
         ImGui::Spacing();
-        ImGui::TextDisabled("F6 fecha");
+        ImGui::TextDisabled("%s", padHint("F6 fecha", "{B} fecha"));
     }
     ImGui::End();
     ImGui::PopStyleVar(2);

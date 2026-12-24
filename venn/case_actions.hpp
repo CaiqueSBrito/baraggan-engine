@@ -1,6 +1,8 @@
 #pragma once
 
+#include "gamepad.hpp"
 #include <SDL3/SDL_scancode.h>
+#include <algorithm>
 #include <string_view>
 
 namespace venn {
@@ -55,4 +57,48 @@ constexpr const CaseAction* findAction(std::string_view id) {
         if (id == action.id) return &action;
     return nullptr;
 }
+
+// As mesmas ações no controle: as frequentes têm botão; as demais ficam na roda, aberta com LB.
+inline constexpr PadBinding casePadButtons[]{
+    {PadButton::A, SDL_SCANCODE_E, "Interagir (segure para socorrer)"},
+    {PadButton::X, SDL_SCANCODE_R, "Recarregar"},
+    {PadButton::Y, SDL_SCANCODE_F, "Lanterna"},
+    {PadButton::RB, SDL_SCANCODE_G, "Arrastar (segure) ou pôr no chão"},
+    {PadButton::R3, SDL_SCANCODE_E, "Carregar", true},
+    {PadButton::R3, SDL_SCANCODE_G, "Acomodar quem carrega", true, true},
+    {PadButton::RT, SDL_SCANCODE_RETURN, "Disparar"},
+    {PadButton::Up, SDL_SCANCODE_O, "Coletar vestígio"},
+    {PadButton::Down, SDL_SCANCODE_P, "Instalar ou recolher"},
+    {PadButton::Left, SDL_SCANCODE_C, "Foto"},
+    {PadButton::Right, SDL_SCANCODE_M, "Monitor"},
+    {PadButton::Back, SDL_SCANCODE_N, "Caderno"},
+    {PadButton::Start, SDL_SCANCODE_TAB, "Inventário (pausa)"},
+};
+inline constexpr PadChoice casePadGear[]{
+    {SDL_SCANCODE_0, "Espingarda"}, {SDL_SCANCODE_J, "Kit"}, {SDL_SCANCODE_Y, "Vedar / armadilha"},
+    {SDL_SCANCODE_H, "Martelo"}, {SDL_SCANCODE_F3, "Aparelhos"}, {SDL_SCANCODE_T, "Amplificador"},
+    {SDL_SCANCODE_Q, "Microfonia"}, {SDL_SCANCODE_I, "Clínica"},
+};
+inline constexpr PadChoice casePadHouse[]{
+    {SDL_SCANCODE_X, "Vigiar"}, {SDL_SCANCODE_V, "Velocidade"}, {SDL_SCANCODE_RIGHTBRACKET, "Horário +"},
+    {SDL_SCANCODE_LEFTBRACKET, "Horário -"}, {SDL_SCANCODE_L, "Trancar porta"}, {SDL_SCANCODE_B, "Disjuntor"},
+    {SDL_SCANCODE_K, "Evacuar"},
+};
+inline constexpr PadChoice casePadSystem[]{
+    {SDL_SCANCODE_F1, "Guia"}, {SDL_SCANCODE_F6, "Relatório"}, {SDL_SCANCODE_F5, "Salvar"},
+    {SDL_SCANCODE_F9, "Carregar"}, {SDL_SCANCODE_F2, "Pular instruções"},
+    {SDL_SCANCODE_F7, "Sair da propriedade"}, {SDL_SCANCODE_UNKNOWN, "Fechar o jogo"},
+};
+inline constexpr PadPage casePadWheel[]{
+    {"Equipamento", casePadGear}, {"Casa e vigília", casePadHouse}, {"Ocorrência", casePadSystem},
+};
+inline constexpr PadMap casePad{casePadButtons, casePadWheel, SDL_SCANCODE_Z};
+
+// Ação nova na tabela de cima precisa de um lugar no controle.
+static_assert(std::ranges::all_of(caseActions, [](const CaseAction& action) {
+    return action.key == casePad.aim ||
+           std::ranges::any_of(casePad.buttons, [&](const PadBinding& b) { return b.key == action.key && b.shift == action.shift; }) ||
+           std::ranges::any_of(casePad.wheel, [&](const PadPage& page) {
+               return std::ranges::contains(page.choices, action.key, &PadChoice::key); });
+}));
 } // namespace venn

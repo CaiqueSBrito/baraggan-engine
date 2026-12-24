@@ -1,4 +1,5 @@
 #include "devices_camera.hpp"
+#include "gamepad.hpp"
 #include "creature.hpp"
 #include "occurrence.hpp"
 #include "renderer.hpp"
@@ -124,13 +125,14 @@ void drawPhotoFinder(float fov) {
                                     : 1.f;
     char label[160];
     std::snprintf(label, sizeof(label),
-                  "35 mm   /   %.1f ×   /   Roda: zoom     Clique para fotografar", magnification);
+                  "35 mm   /   %.1f ×   /   %s", magnification,
+                  padHint("Roda: zoom     Clique para fotografar", "D-pad cima/baixo: zoom     {RT} para fotografar"));
     const ImVec2 labelPos{origin.x + size.x * (202.f / 1600.f),
                           origin.y + size.y * (736.f / 900.f)};
     list.AddText({labelPos.x + 1.f, labelPos.y + 1.f}, shadow, label);
     list.AddText(labelPos, paper, label);
 
-    const char* hint = "Esc Voltar";
+    const char* hint = padKeys("Esc Voltar");
     const ImVec2 hintPos{origin.x + size.x * (110.f / 1600.f),
                          origin.y + size.y * (816.f / 900.f)};
     list.AddText({hintPos.x + 1.f, hintPos.y + 1.f}, shadow, hint);
@@ -331,6 +333,7 @@ struct CameraSurveillance::State {
 
     // Estado transiente do modo foto: não vai para save()/load().
     bool photoActive = false;
+    bool photoZoomed = false; // O visor ampliou a vista no quadro anterior.
     float photoFov = defaultPhotoFov;
     bool photoRequest = false;
     std::optional<PhotoCapture> pendingPhoto;
@@ -683,6 +686,7 @@ void CameraSurveillance::capture(Renderer& renderer, View& view, const GameState
     if (!this->state) this->state = std::make_unique<State>();
     auto& data = *this->state;
     applyPhotoView(renderer, view);
+    if (std::exchange(data.photoZoomed, data.photoActive) && !data.photoActive) view.zoom = 1.f; // Fechar o visor devolve o olho nu.
     const double now = double(SDL_GetTicksNS()) * 1e-9;
     if (data.pendingFeed) {
         if (auto pixels = renderer.takeFeed(); !pixels.empty()) {
@@ -838,9 +842,9 @@ void CameraSurveillance::draw() {
                 drawList->AddText({origin.x + (256.f - text.x) * .5f, origin.y + (144.f - text.y) * .5f},
                                   IM_COL32(225, 219, 207, 230), label);
             }
-            ImGui::TextColored({.96f, .76f, .48f, 1.f}, "[P] Instalar câmera");
+            ImGui::TextColored({.96f, .76f, .48f, 1.f}, "%s", padHint("[P] Instalar câmera"));
             ImGui::TextDisabled("Mire numa superfície a até 2,6 m.");
-            ImGui::TextDisabled("[M] Monitor de câmeras");
+            ImGui::TextDisabled("%s", padHint("[M] Monitor de câmeras"));
         }
         ImGui::End();
     }
@@ -864,8 +868,9 @@ void CameraSurveillance::draw() {
 
     if (data.records.empty()) {
         ImGui::TextUnformatted("Nenhuma câmera instalada.");
-        ImGui::TextDisabled("Equipe a câmera [3] e fixe com [P] numa parede.");
-        ImGui::TextDisabled("[M] abre/fecha este monitor.");
+        ImGui::TextDisabled("%s", padHint("Equipe a câmera [3] e fixe com [P] numa parede.",
+                                          "Equipe a câmera no inventário e fixe com {D-pad baixo} numa parede."));
+        ImGui::TextDisabled("%s", padHint("[M] abre/fecha este monitor."));
         if (ImGui::Button("Fechar")) open = false;
         ImGui::End();
         if (!open) data.setMonitorOpen(false);
@@ -1156,7 +1161,8 @@ void CameraSurveillance::draw() {
     }
 
     ImGui::Separator();
-    ImGui::TextDisabled("Teclas: M abre/fecha - Esc fecha - Esquerda/Direita quadro - Espaço reproduz");
+    ImGui::TextDisabled("%s", padHint("Teclas: M abre/fecha - Esc fecha - Esquerda/Direita quadro - Espaço reproduz",
+                                      "{B} fecha - {LB}/{RB} quadro - {Y} reproduz"));
     ImGui::End();
     if (!open) data.setMonitorOpen(false);
 }

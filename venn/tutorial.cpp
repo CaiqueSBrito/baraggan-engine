@@ -1,4 +1,5 @@
 #include "tutorial.hpp"
+#include "gamepad.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -76,7 +77,7 @@ constexpr const char* modeHelps[] = {
     "Sem avisos de campo. Fuga e mortes possíveis.",
 };
 
-constexpr const char* skipText = "F2 · Pular instruções e salvar";
+constexpr const char* skipLabel = "F2 · Pular instruções e salvar";
 
 Difficulty cycled(Difficulty mode, int delta) {
     const int count = Tutorial::modeCount;
@@ -466,7 +467,7 @@ void Tutorial::paintContextual(ImDrawList& list, ImVec2 origin, float scale) con
     const char* phrase = lessonTexts[lessonIndex(selected_)].phrase;
     if (selected_ == Lesson::Hammer && last_.hammerDiscount) phrase = hammerDiscountText;
     canvas.text(x + 20, y + 8, width - 40, 22, inkColor, phrase);
-    if (const char* key = contextualKey()) canvas.text(x + 20, y + 101, width - 40, 19, amberColor, key);
+    if (const char* key = contextualKey()) canvas.text(x + 20, y + 101, width - 40, 19, amberColor, padKeys(key));
 }
 
 void Tutorial::paintGuide(ImDrawList& list, ImVec2 origin, float scale) const {
@@ -484,7 +485,10 @@ void Tutorial::paintGuide(ImDrawList& list, ImVec2 origin, float scale) const {
     const float width = zoomed ? 274.f : 382.f;
     const float inner = width - inset * 2.f;
     const float bodyHeight = canvas.height(25.f, inner, step->prompt);
-    const float keysHeight = canvas.height(18.f, inner, step->keys);
+    // Os passos são literais do caso, terminados em zero.
+    const char* keys = padKeys(step->keys.data());
+    const char* skipText = padHint(skipLabel, "{LB} · Pular instruções e salvar");
+    const float keysHeight = canvas.height(18.f, inner, keys);
     const float skipHeight = canvas.height(17.f, inner, skipText);
     const float x = left ? 28.f : designWidth - width - 28.f;
     const float y = field ? 24.f : 234.f;
@@ -495,7 +499,7 @@ void Tutorial::paintGuide(ImDrawList& list, ImVec2 origin, float scale) const {
     canvas.fill(x + inset, y + 17.f, 28.f, 2.f, amberColor);
     canvas.text(x + inset + 39.f, y + 3.f, inner - 39.f, 18.f, amberColor, title_);
     canvas.text(x + inset, y + 44.f, inner, 25.f, inkColor, step->prompt);
-    canvas.text(x + inset, y + 55.f + bodyHeight, inner, 18.f, amberColor, step->keys);
+    canvas.text(x + inset, y + 55.f + bodyHeight, inner, 18.f, amberColor, keys);
 
     const float skipY = y + 67.f + bodyHeight + keysHeight;
     canvas.fill(x + inset, skipY, inner, 1.f, fineLine);
