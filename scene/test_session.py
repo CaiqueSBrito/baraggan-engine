@@ -442,6 +442,32 @@ class SessionTests(Case):
         self.assertEqual(house.read_json(self.path), json.loads(after))
         self.assertEqual(self.path.read_bytes(), after)
 
+    def test_undo_stops_at_what_this_window_saved(self):
+        def move(x):
+            doc = editing.Document(self.path, neighborhood=True)
+            rows, content = district.edit(doc.data['buildings'], studio.contents(doc.data),
+                                          dict(op='place', id='B', position=[x, 0]), folder=self.path.parent)
+            doc.publish('apply', doc.preview([], studio=content, token=studio.revision(doc), buildings=rows))
+
+        move(25)
+        window = self.open()
+        before = self.path.read_bytes()
+        self.assertEqual((window.undos, window.redos), (0, 0))
+        self.assertIn('desde que o editor abriu', window.request('undo'))
+        self.assertEqual(self.path.read_bytes(), before)
+        # Uma peça movida grava só transformações, sem conteúdo de autoria.
+        window.piece('room/sala/asset/coffee')['pose'][3] = 23.
+        self.assertEqual(window.request('apply'), '')
+        self.assertEqual(window.request('undo'), '')
+        self.assertEqual((window.undos, window.redos), (0, 1))
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertIn('desde que o editor abriu', window.request('undo'))
+        self.assertEqual(window.request('redo'), '')
+        # Uma gravação de fora, por cima, também não é desta janela.
+        move(26)
+        window.visit(dict(source='district.json', casa='B'))
+        self.assertEqual((window.undos, window.redos), (0, 0))
+
     def test_new_empty_house_opens_and_takes_its_first_light(self):
         window = self.open()
         self.assertEqual(window.request('district', dict(op='house', position=[-24, 0])), '')

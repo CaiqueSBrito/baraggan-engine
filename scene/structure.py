@@ -38,6 +38,25 @@ def intersects(a, b, axes=(0, 1, 2)):
     return all(min(a[i][1], b[i][1]) - max(a[i][0], b[i][0]) > 1e-6 for i in axes)
 
 
+def _subtract(rect, hole):
+    x0, z0, x1, z1 = rect
+    a, b, c, d = max(x0, hole[0]), max(z0, hole[1]), min(x1, hole[2]), min(z1, hole[3])
+    if a >= c or b >= d:
+        yield rect
+        return
+    for part in ((x0, z0, a, z1), (c, z0, x1, z1), (a, z0, c, b), (a, d, c, z1)):
+        if part[0] < part[2] and part[1] < part[3]:
+            yield part
+
+
+def carve(rect, holes):
+    """Retângulos (x0, z0, x1, z1) que sobram de `rect` sem os `holes`."""
+    pieces = [rect]
+    for hole in holes:
+        pieces = [rest for part in pieces for rest in _subtract(part, hole)]
+    return pieces
+
+
 # PD mínima para cavidade, perfuração e perda do trecho intacto, respectivamente.
 RESISTANCE = {'wood': (1, 2, 3), 'concrete': (2, 4, 5), 'metal': (3, 4, 5)}
 STRUCTURAL = {

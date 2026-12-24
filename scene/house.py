@@ -27,6 +27,7 @@ class Plan:
     panes: list = field(default_factory=list)
     curtains: list = field(default_factory=list)
     entrances: list = field(default_factory=list)
+    outlines: tuple = ()  # Contorno externo de cada pavimento, em retângulos.
     damage: dict = field(default_factory=lambda: dict(hits=[], unsupported=[]))
 
     def light_limits(self):
@@ -496,7 +497,11 @@ def build(data, identifier='A', position=(0, 0, 0), lamp=None):
                       rect=rect, floor=floor,
                       opening=dict(center=[(left+right)/2, y+(_HEIGHT+3)/2, (first+last)/2],
                                    size=[right-left, 3-_HEIGHT, last-first]))
-    lot, outdoor_assets = grounds.build(plan.entrances)
+    plan.outlines = grounds.outlines(plan.zones)
+    if not grounds.fits(plan.outlines):
+        raise Invalid(identifier, 'rooms.rect', 'cômodo fora do terreno',
+                      'Deixe meio metro livre até os muros: X de {} a {} m e Z de {} a {} m'.format(*grounds.ROOMS))
+    lot, outdoor_assets = grounds.build(plan.outlines, plan.entrances)
     plan.assets.extend(outdoor_assets)
     boxes.extend(lot)
     for item in lot:

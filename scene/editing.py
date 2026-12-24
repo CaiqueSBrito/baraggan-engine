@@ -3,6 +3,7 @@ from copy import deepcopy
 import fcntl
 from functools import cached_property, lru_cache
 import hashlib
+from itertools import takewhile
 import json
 import math
 import os
@@ -300,7 +301,13 @@ class Document:
         # Se a publicação foi interrompida entre os dois renames, vale o cursor antigo.
         return journal['old'] if digest(self.data) == journal['before'] else journal['new']
 
-    def publish(self, command, proposal=None):
+    def own(self, author):
+        """Quantos passos seguidos do topo de cada pilha foram gravados por `author`."""
+        return {command: sum(1 for _ in takewhile(lambda entry: isinstance(entry, dict) and entry.get('author') == author,
+                                                  reversed(entries)))
+                for command, entries in self.stacks.items()}
+
+    def publish(self, command, proposal=None, author=None):
         # Travar o diretório, não o inode substituído pelo rename. Reconsultar os alvos
         # sob a trava preserva alterações independentes de outras janelas e do terminal.
         fd = os.open(self.path.parent, os.O_DIRECTORY)
@@ -328,6 +335,8 @@ class Document:
                                                         layout=entry.get('construction'),
                                                         buildings=entry.get('buildings'),
                                                         restore=command != 'apply', require_revision=True)
+            if author:
+                inverse = dict(inverse if isinstance(inverse, dict) else dict(changes=inverse), author=author)
             new['redo' if command == 'undo' else 'undo'].append(inverse)
             original = self.path.read_text(encoding='utf-8')
             text = entry.get('text') if command != 'apply' else None

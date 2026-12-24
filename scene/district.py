@@ -14,7 +14,7 @@ from structure import Building, Invalid, bounds, intersects, key, vector
 
 FORMAT = 1
 DEFAULT_PLAN = Path(__file__).with_name('plan.json')
-# Dois ambientes no contorno que o telhado e o quintal cobrem: dá para refazer um de cada vez.
+# Dois ambientes: a planta não fica sem cômodo, então dá para refazer um de cada vez.
 EMPTY_PLAN = Path(__file__).with_name('plantas') / 'vazia.json'
 
 

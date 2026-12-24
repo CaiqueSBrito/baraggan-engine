@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from numpy.linalg import LinAlgError
 
@@ -162,8 +163,9 @@ class Packages:
 class View:
     """Um lugar aberto: uma casa, ou a área do bairro quando `root` é None."""
 
-    def __init__(self, document, root, package, packages, worker):
+    def __init__(self, document, root, package, packages, worker, author):
         self.root, self.package, self.packages, self.worker = root, package, packages, worker
+        self.author = author  # A janela só desfaz o que ela gravou; o histórico anterior fica para o terminal.
         # O histórico da janela usa a ordem dos modelos do pacote com que o lugar abriu.
         self.pieces = [] if root is None else [item['path'] for item in package.index['objects']]
         self.known = None  # Peças da planta quando o lugar abriu.
@@ -224,8 +226,8 @@ class View:
         return data
 
     def snapshot(self):
-        stacks = self.document.stacks
-        data = bytearray(struct.pack('<4I', self.active, len(stacks['undo']), len(stacks['redo']), len(self.houses)))
+        steps = self.document.own(self.author)
+        data = bytearray(struct.pack('<4I', self.active, steps['undo'], steps['redo'], len(self.houses)))
         for name in self.houses:
             data.extend(text(name))
         for item in self.objects:
@@ -402,18 +404,20 @@ class View:
             self.settled(wait=True)
             index = self.packages.get(key).index
             studio.validate_finishes(draft, d, studio.entities(draft, d), layers=index['layers'], root=root)
-        self.document.publish('apply', proposal)
+        self.document.publish('apply', proposal, self.author)
         self.load(read(self.document.path))
         return self.snapshot()
 
     def travel(self, command):
-        """Desfaz ou refaz uma publicação do arquivo, sem trocar de lugar."""
-        entry = next(iter(self.document.stacks[command][-1:]), None)
-        if self.root is not None and isinstance(entry, dict) and 'buildings' in entry and not any(
+        """Desfaz ou refaz uma publicação desta janela, sem trocar de lugar."""
+        verb = 'Desfazer' if command == 'undo' else 'Refazer'
+        if not self.document.own(self.author)[command]:
+            raise ValueError(f'{verb} só alcança o que foi salvo desde que o editor abriu.')
+        entry = self.document.stacks[command][-1]
+        if self.root is not None and 'buildings' in entry and not any(
                 row['id'] == self.root and row['classification'] == 'playable' for row in entry['buildings']):
-            verb = 'Desfazer' if command == 'undo' else 'Refazer'
             raise ValueError(f'{verb} esta gravação tiraria do bairro a casa {self.root}, que está aberta. {_ELSEWHERE}')
-        self.document.publish(command)
+        self.document.publish(command, author=self.author)
         self.load(read(self.document.path))
         return self.snapshot()
 
@@ -430,6 +434,7 @@ class Session:
         self.loading = None  # Pacote do próximo lugar: (conteúdo, tarefa).
         self.created = None  # Bairro criado por um `open` ainda em curso.
         self.view = None
+        self.author = uuid4().hex
 
     def __enter__(self):
         return self
@@ -453,7 +458,7 @@ class Session:
         d = studio.contents(document.data)
         studio.validate(document, d)
         package = self.package(document, root, d, wait)
-        return package and View(document, root, package, self.packages, self.worker)
+        return package and View(document, root, package, self.packages, self.worker, self.author)
 
     def package(self, document, root, d, wait):
         plan = None

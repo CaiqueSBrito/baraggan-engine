@@ -16,7 +16,7 @@ import house
 import models
 import stage
 import studio
-from structure import Building, Invalid
+from structure import Building, Invalid, carve
 
 
 _DETAIL = 4
@@ -237,24 +237,6 @@ def houses(doc, primary):
     return plans, bake.digest(list(layouts.items()))
 
 
-def _subtract(rect, cut):
-    x0, z0, x1, z1 = rect
-    a, b, c, d = max(x0, cut[0]), max(z0, cut[1]), min(x1, cut[2]), min(z1, cut[3])
-    if a >= c or b >= d:
-        yield rect
-        return
-    for part in ((x0, z0, a, z1), (c, z0, x1, z1), (a, z0, c, b), (a, d, c, z1)):
-        if part[0] < part[2] and part[1] < part[3]:
-            yield part
-
-
-def _cut(rect, masks):
-    pieces = [rect]
-    for mask in masks:
-        pieces = [rest for part in pieces for rest in _subtract(part, mask)]
-    return pieces
-
-
 def _mesh(surface, make_mesh, layer):
     return make_mesh(surface.positions, surface.normals, surface.uv, layer, surface.ao, surface.faces)
 
@@ -410,9 +392,9 @@ class _Neighborhood:
         return volumes(self.doc)
 
     def lots(self):
-        # As entradas e os níveis em Plan.zones continuam locais à geometria do lote.
+        # As entradas e os contornos continuam locais à geometria do lote.
         for key, plan in self.before.items():
-            yield self.positions[key], plan.entrances, max(zone[-1] for zone in plan.zones)-3
+            yield self.positions[key], plan.outlines, plan.entrances
 
     def place_lot(self, meshes, offset, iron_layer):
         for mesh in meshes:
@@ -437,7 +419,7 @@ class _Neighborhood:
                 (grounds._EARTH, outer, (*lots, road, sidewalk), -.016),
                 (grounds._EARTH, road, lots, -.028),
                 (grounds._CONCRETE, sidewalk, lots, 0.)):
-            for x0, z0, x1, z1 in _cut(area, masks):
+            for x0, z0, x1, z1 in carve(area, masks):
                 grounds._ground(terrain[material], x0, x1, z0, z1, y=y, ao=.94)
         for material, surface in terrain.items():
             yield _mesh(surface, make_mesh, procedural_index(material)), 0

@@ -1273,12 +1273,11 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
     box_count = len(meshes)
     ground_layers = {key: procedural_index(key) for key in (
         *grounds.MATERIALS, grounds._WOOD, grounds._PLASTER, grounds._BARK, grounds._IVORY)}
-    lots = (((0., 0., 0.), plan.entrances, max(zone[-1] for zone in plan.zones)-3),) \
-        if neighborhood is None else neighborhood.lots()
-    for position, entrances, roof_offset in lots:
-        key = 'grounds' if neighborhood is None else ('lote', tuple(map(tuple, entrances)), roof_offset)
-        outside = cached_meshes(cache, key, (source(grounds, make_mesh), ground_layers, entrances, roof_offset),
-                                lambda: grounds.meshes(make_mesh, ground_layers, entrances, roof_offset), label='terreno')
+    lots = [((0., 0., 0.), plan.outlines, plan.entrances)] if neighborhood is None else neighborhood.lots()
+    for position, outlines, entrances in lots:
+        key = 'grounds' if neighborhood is None else ('lote', outlines, tuple(map(tuple, entrances)))
+        outside = cached_meshes(cache, key, (source(grounds, make_mesh), ground_layers, outlines, entrances),
+                                lambda: grounds.meshes(make_mesh, ground_layers, outlines, entrances), label='terreno')
         if neighborhood is not None:
             neighborhood.place_lot(outside, position, ground_layers[grounds._IRON])
         meshes.extend(outside)

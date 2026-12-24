@@ -1,10 +1,16 @@
-"""Geometria métrica do lote dos Venn; sólidos são as caixas de build()."""
+"""Geometria métrica do lote de uma casa; sólidos são as caixas de build().
 
+Telhado, calçadas e quintal seguem o contorno dos cômodos de cada pavimento."""
+
+from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import pairwise, zip_longest
 from math import ceil, cos, hypot, pi, sin, sqrt, tau
 from random import Random
-from typing import TypeVar
+from typing import NamedTuple, TypeVar
+
+from structure import carve
 
 
 _CONCRETE = 'grounds_concrete'
@@ -26,8 +32,12 @@ MATERIALS = {
 }
 
 _LOT_LEFT, _LOT_RIGHT, _STREET, _BACK = -7., 12., -7., 20.
-_HOUSE_LEFT, _HOUSE_RIGHT, _FRONT, _REAR = -2.54, 7.54, -.78, 13.30
-_APRON_END = 15.60
+ROOMS = -6.2, 11.2, -5.5, 19.  # Onde pode haver cômodo: X e Z, no eixo das paredes.
+_WALL = .05  # Do eixo à face externa da parede.
+_GATE = 4.03  # Meio do portão.
+_BACK_PATH = 3.65  # Porta dos fundos que alinha as placas do quintal.
+# Os vasos acompanham a casa a partir desta posição de referência.
+_SIDE_AT, _FRONT_AT = -2.54, -.78
 _BED = ((-2.18, -1.53, -4.08, -3.03), (-1.53, .75, -4.26, -3.03),
         (.75, 2.59, -4.46, -3.23))
 _BED_EDGE = ((-2.18, -4.08), (-1.53, -4.08), (-1.53, -4.26), (.75, -4.26),
@@ -35,9 +45,16 @@ _BED_EDGE = ((-2.18, -4.08), (-1.53, -4.08), (-1.53, -4.26), (.75, -4.26),
              (.75, -3.03), (-2.18, -3.03))
 _TREE_X, _TREE_Z = -4.69, .65
 _FRONT_POTS = ((-.57, -1.66, .29, .49), (1.16, -1.77, .24, .37))
+_SIDE_POT = -3.36, 2.25, .28, .41
 _BACK_POTS = ((7.95, 17.01, .32, .52), (8.63, 17.14, .27, .42), (8.36, 17.80, .24, .36))
+_WEEDS = ((-6.48, 3.73), (-6.32, 8.74), (-6.42, 12.02), (11.29, .14), (11.36, 3.45), (11.19, 9.10), (11.35, 12.58))
+_EAVE, _GUTTER = .37, .18  # Beiral além da parede e calha além do beiral.
+_PITCH = 2.18 / 7.41
+_LOW_RISE = .85  # Telhado encostado em um pavimento: fica abaixo das janelas de cima.
 
 _Vec = tuple[float, float, float]
+_Rect = tuple[float, float, float, float]  # x0, z0, x1, z1
+_Outlines = Sequence[Sequence[_Rect]]  # Retângulos do contorno, por pavimento.
 _UV = tuple[float, float]
 _Face = tuple[int, int, int]
 _Box = dict[str, list[float] | str | bool]
@@ -126,8 +143,176 @@ def _box(out: list[_Box], material: str, x0: float, x1: float, y0: float, y1: fl
                 'size': [x1 - x0, y1 - y0, z1 - z0], 'material': material, 'solid': solid})
 
 
-def build(entrances) -> tuple[list[_Box], list[dict]]:
+def _weld(values, high: bool) -> dict[float, float]:
+    # Desnível de poucos centímetros entre cômodos vizinhos não vira outro telhado.
+    groups: list[list[float]] = []
+    for value in sorted(set(values)):
+        if groups and value - groups[-1][-1] <= .06:
+            groups[-1].append(value)
+        else:
+            groups.append([value])
+    return {value: round(group[-1 if high else 0], 3) for group in groups for value in group}
+
+
+def outlines(zones) -> tuple[tuple[_Rect, ...], ...]:
+    """Contorno de cada pavimento: os cômodos até a face externa das paredes."""
+    floors = defaultdict(list)
+    for _, x0, z0, x1, z1, y in zones:
+        floors[y].append((x0 - _WALL, z0 - _WALL, x1 + _WALL, z1 + _WALL))
+    edges = [_weld((rect[side] for rects in floors.values() for rect in rects), side > 1) for side in range(4)]
+    return tuple(tuple(tuple(edge[value] for edge, value in zip(edges, rect)) for rect in floors[y])
+                 for y in sorted(floors))
+
+
+def fits(outlines: _Outlines) -> bool:
+    x0, x1, z0, z1 = ROOMS
+    slack = _WALL + .001
+    return all(x0 - slack <= a and c <= x1 + slack and z0 - slack <= b and d <= z1 + slack
+               for rects in outlines for a, b, c, d in rects)
+
+
+def _overlap(a: _Rect, b: _Rect) -> bool:
+    return min(a[2], b[2]) - max(a[0], b[0]) > .001 and min(a[3], b[3]) - max(a[1], b[1]) > .001
+
+
+class _Edge(NamedTuple):
+    wall: bool  # Encosta em um pavimento mais alto.
+    eave: float  # Beiral; zero quando não há espaço para ele.
+
+
+class _Roof(NamedTuple):
+    """Telhado de uma faixa do contorno, com cumeeira ou apoio paralelo à rua."""
+    x0: float
+    z0: float
+    x1: float
+    z1: float
+    front: _Edge
+    back: _Edge
+    west: float  # Beirais laterais.
+    east: float
+    low: bool
+
+
+def _spans(rects: Sequence[_Rect], x: float) -> list[tuple[float, float]]:
+    spans: list[tuple[float, float]] = []
+    for z0, z1 in sorted((rect[1], rect[3]) for rect in rects if rect[0] < x < rect[2]):
+        if spans and z0 <= spans[-1][1]:
+            spans[-1] = spans[-1][0], max(spans[-1][1], z1)
+        else:
+            spans.append((z0, z1))
+    return spans
+
+
+def _roofs(outline: Sequence[_Rect], above: Sequence[_Rect]) -> list[_Roof]:
+    """Divide o que o pavimento de cima não cobre em faixas de profundidade constante."""
+    strips: list[list] = []
+    current: dict[tuple, list] = {}
+    for x0, x1 in pairwise(sorted({rect[side] for rect in (*outline, *above) for side in (0, 2)})):
+        x = (x0 + x1) / 2
+        spans, walls = _spans(outline, x), _spans(above, x)
+
+        def edge(z: float, sign: int) -> _Edge:
+            gaps = [a - z if sign > 0 else z - b for a, b in (*spans, *walls)]
+            wall = any(abs((a if sign > 0 else b) - z) < .001 for a, b in walls)
+            near = any(-.001 <= gap < _EAVE + _GUTTER + .05 for gap in gaps)
+            return _Edge(wall, 0. if wall or near else _EAVE)
+
+        following = {}
+        for a, b in spans:
+            for _, z0, _, z1 in carve((0., a, 1., b), [(0., c, 1., d) for c, d in walls]):
+                key = z0, z1, edge(z0, -1), edge(z1, 1)
+                strip = current.get(key)
+                if strip is None:
+                    strip = [x0, x1, *key]
+                    strips.append(strip)
+                strip[1] = x1
+                following[key] = strip
+        current = following
+    strips = [strip for strip in strips if strip[1] - strip[0] >= .3 and strip[3] - strip[2] >= .3]
+    result = []
+    for strip in strips:
+        x0, x1, z0, z1, front, back = strip
+        others = [(o[0], o[2], o[1], o[3]) for o in strips if o is not strip]
+
+        def free(lo: float, hi: float) -> bool:
+            side = lo, z0 - _EAVE, hi, z1 + _EAVE
+            return not any(_overlap(side, rect) for rect in (*others, *above))
+
+        touch = x0 - .01, z0, x1 + .01, z1
+        result.append(_Roof(x0, z0, x1, z1, front, back, .33 if free(x0 - .5, x0) else 0.,
+                            .08 if free(x1, x1 + .5) else 0.,
+                            front.wall or back.wall or any(_overlap(touch, rect) for rect in above)))
+    return result
+
+
+def _all_roofs(outlines: _Outlines) -> list[tuple[int, _Roof]]:
+    return [(level, roof) for level, rects in enumerate(outlines)
+            for roof in _roofs(rects, outlines[level + 1] if level + 1 < len(outlines) else ())]
+
+
+@dataclass(frozen=True)
+class _Site:
+    """O que o contorno da casa decide no terreno."""
+    outline: Sequence[_Rect]
+    left: float
+    front: float
+    right: float
+    rear: float
+    straight: bool  # A calçada vai do portão à casa sem desvio.
+    walks: Sequence[_Rect]
+    shift: float  # Desvio das placas do quintal até a porta dos fundos.
+    pots: Sequence[tuple[float, float, float, float]]
+    weeds: Sequence[tuple[float, float]]
+    bed: bool
+    tree: bool
+    bench: bool
+    line: bool
+
+
+def _site(outlines: _Outlines, entrances) -> _Site:
+    outline = outlines[0]
+    x0, z0, x1, z1 = zip(*outline)
+    left, front, right, rear = min(x0), min(z0), max(x1), max(z1)
+    lo, hi = 3.18, 4.88
+    door = min(((x, z) for x, z, sign in entrances if sign < 0), key=lambda at: abs(at[0] - _GATE), default=(_GATE, front))
+    straight = abs(door[0] - _GATE) <= .35
+    if straight:
+        walks = [(lo, _STREET, hi, round(door[1], 3))]
+    else:
+        # Do portão até a frente da casa, ao longo dela e então até a porta.
+        a, b = door[0] - .85, door[0] + .85
+        turn = min(rect[1] for rect in outline if rect[0] < max(b, hi) and rect[2] > min(a, lo))
+        band = max(turn - 1.3, _STREET + .3)
+        walks = [(lo, _STREET, hi, band), (min(a, lo), band, max(b, hi), turn)]
+        if door[1] - turn > .01:
+            walks.append((a, turn, b, door[1]))
+    back = min(((x, z) for x, z, sign in entrances if sign > 0), key=lambda at: abs(at[0] - _BACK_PATH), default=None)
+    if back and rear - back[1] > .01:
+        walks.append((back[0] - .85, back[1], back[0] + .85, rear))
+    doors = [(x - .85, *_depth(z, sign, 0., 1.2), x + .85) for x, z, sign in entrances]
+    taken = [*outline, *walks, *((a, z, b, end) for a, z, end, b in doors)]
+    everything = [rect for rects in outlines for rect in rects]
+
+    def free(x0: float, z0: float, x1: float, z1: float, rects=taken) -> bool:
+        return (x0 > -6.75 and x1 < 11.75 and z0 > -6.7 and z1 < 19.7 and
+                not any(_overlap((x0, z0, x1, z1), rect) for rect in rects))
+
+    side, ahead = left - _SIDE_AT, front - _FRONT_AT
+    pots = [(round(x + dx, 3), round(z + dz, 3), radius, height) for group, dx, dz in (
+        (_FRONT_POTS, 0., ahead), (_BACK_POTS, 0., 0.), ((_SIDE_POT,), side, 0.))
+        for x, z, radius, height in group]
+    return _Site(outline, left, front, right, rear, straight, walks,
+                 0. if back is None else round(back[0] - _BACK_PATH, 3),
+                 [pot for pot in pots if free(pot[0] - 1.64*pot[2], pot[1] - 1.64*pot[2],
+                                              pot[0] + 1.64*pot[2], pot[1] + 1.64*pot[2])],
+                 [(x, z) for x, z in _WEEDS if free(x - .2, z - .2, x + .2, z + .2)],
+                 free(-2.24, -4.52, 2.65, -2.97), free(-5.9, -.7, -3.2, 2.1, everything),
+                 free(5.78, 16.09, 7.52, 16.73), free(-3.27, 16.5, -2.09, 18.9))
+
+
+def build(outlines: _Outlines, entrances) -> tuple[list[_Box], list[dict]]:
     """Devolve as caixas do lote; toda a geometria é original, sem assets."""
+    site = _site(outlines, entrances)
     boxes: list[_Box] = []
     # Laterais encostam na mureta da frente e no muro dos fundos.
     _box(boxes, _CONCRETE, _LOT_LEFT, _LOT_RIGHT, -.04, 1.72, 19.75, _BACK)
@@ -145,16 +330,20 @@ def build(entrances) -> tuple[list[_Box], list[dict]]:
         _box(boxes, _CONCRETE, x - .15, x + .15, -.03, 1.40, _STREET, -6.66)
         boxes[-1]['part'] = 'post/left' if x < 4 else 'post/right'
 
-    for x0, x1, z0, z1 in _BED:
-        _box(boxes, _EARTH, x0, x1, -.03, .16, z0, z1)
-    _box(boxes, _BARK, _TREE_X - .10, _TREE_X + .10, -.03, .82, _TREE_Z - .10, _TREE_Z + .10)
-    for x, z, radius, height in (*_FRONT_POTS, *_BACK_POTS, (-3.36, 2.25, .28, .41)):
+    if site.bed:
+        for x0, x1, z0, z1 in _BED:
+            _box(boxes, _EARTH, x0, x1, -.03, .16, z0, z1)
+    if site.tree:
+        _box(boxes, _BARK, _TREE_X - .10, _TREE_X + .10, -.03, .82, _TREE_Z - .10, _TREE_Z + .10)
+    for x, z, radius, height in site.pots:
         # Núcleo dentro da cerâmica, abaixo do fundo falso de terra.
         d = radius * .54
         _box(boxes, _CLAY, x - d, x + d, .005, height * .78, z - d, z + d)
-    _box(boxes, _WOOD, 5.78, 7.52, .68, .740, 16.09, 16.73)
-    for z in (16.57, 18.83):
-        _box(boxes, _IRON, -2.71, -2.65, -.03, 2.38, z - .03, z + .03)
+    if site.bench:
+        _box(boxes, _WOOD, 5.78, 7.52, .68, .740, 16.09, 16.73)
+    if site.line:
+        for z in (16.57, 18.83):
+            _box(boxes, _IRON, -2.71, -2.65, -.03, 2.38, z - .03, z + .03)
     for x, z, sign in entrances:
         lo, hi = _depth(z, sign, .044, .141)
         _box(boxes, _IVORY, x - .109, x + .109, 2.233, 2.366, lo, hi, solid=False)
@@ -194,37 +383,68 @@ def _slabs(s: _Surfaces, x0: float, x1: float, edges: Sequence[float], joint: fl
                                   (x0, 0., b), (x1, 0., b)), .84)
 
 
-def _paving(s: _Surfaces) -> None:
+def _joints(start: float, end: float) -> list[float]:
+    marks = -6.05, -5.11, -4.16, -3.22, -2.28, *(round(-1.39 + .94 * i, 3) for i in range(23))
+    return [start, *(z for z in marks if start + .3 < z < end - .3), end]
+
+
+def _paving(s: _Surfaces, site: _Site) -> None:
     earth = s[_EARTH]
+    left, front, right, rear = site.left, site.front, site.right, site.rear
+
+    def soil(x0: float, z0: float, x1: float, z1: float, ao: float, sample: float) -> None:
+        if x1 > x0 and z1 > z0:
+            _ground(earth, x0, x1, z0, z1, ao=ao, sample=sample)
+
     # Trilhas mais compactadas junto às laterais, sem sobrepor o solo adjacente.
-    for x0, x1, shade in ((_LOT_LEFT, -6.04, .89), (-6.04, -5.28, .98),
-                          (-5.28, _HOUSE_LEFT, .92), (_HOUSE_RIGHT, 8.31, .92),
-                          (8.31, 9.61, .98), (9.61, _LOT_RIGHT, .91)):
-        _ground(earth, x0, x1, _FRONT, _REAR, ao=shade, sample=.86)
+    for x0, x1, shade in ((_LOT_LEFT, -6.04, .89), (-6.04, -5.28, .98), (-5.28, left, .92)):
+        soil(x0, front, min(x1, left), rear, shade, .86)
+    for x0, x1, shade in ((right, 8.31, .92), (8.31, 9.61, .98), (9.61, _LOT_RIGHT, .91)):
+        soil(max(x0, right), front, x1, rear, shade, .86)
+    # Recortes da casa e pátios internos.
+    for rect in carve((left, front, right, rear), (*site.outline, *site.walks)):
+        soil(*rect, .92, .86)
     # As faixas frontal e traseira encostam no perímetro da casa sem avançar sob ele.
-    for x0, x1, z0, z1 in ((_LOT_LEFT, 2.96, _STREET, _FRONT), (4.88, _LOT_RIGHT, _STREET, _FRONT),
-                           (2.96, 3.18, _STREET, -2.12), (2.96, 3.18, -1.54, _FRONT),
-                           (_LOT_LEFT, -4.88, _REAR, _APRON_END), (10.6, _LOT_RIGHT, _REAR, _APRON_END),
-                           (_LOT_LEFT, 2.98, _APRON_END, _BACK), (4.38, _LOT_RIGHT, _APRON_END, _BACK)):
-        _ground(earth, x0, x1, z0, z1, ao=.96, sample=.93)
-    _slabs(s, 3.18, 4.88, (_STREET, -6.05, -5.11, -4.16, -3.22, -2.28, -1.39, _FRONT), .016)
-    for lo, hi in ((-4.88, -1.86), (-1.848, 1.11), (1.122, 4.89), (4.902, 7.77), (7.782, 10.60)):
-        _slabs(s, lo, hi, (_REAR, 14.53, _APRON_END), .011)
-        if hi < 10.60:
-            _ground(earth, hi, hi + .012, _REAR, _APRON_END, y=-.007, ao=.70)
+    drain = round(front - 1.34, 3), round(front - .76, 3)
+    draining = site.straight and drain[0] > _STREET + .3
+    if draining:
+        yard = ((_LOT_LEFT, _STREET, 2.96, front), (4.88, _STREET, _LOT_RIGHT, front),
+                (2.96, _STREET, 3.18, drain[0]), (2.96, drain[1], 3.18, front))
+    else:
+        yard = carve((_LOT_LEFT, _STREET, _LOT_RIGHT, front), site.walks)
+    low, high = max(round(left - 2.34, 3), -6.7), min(round(right + 3.06, 3), 11.7)
+    end = min(round(rear + 2.30, 3), 19.4)
+    path = round(2.98 + site.shift, 3), round(4.38 + site.shift, 3)
+    for rect in (*yard, (_LOT_LEFT, rear, low, end), (high, rear, _LOT_RIGHT, end),
+                 (_LOT_LEFT, end, path[0], _BACK), (path[1], end, _LOT_RIGHT, _BACK)):
+        soil(*rect, .96, .93)
+    for walk in site.walks:
+        for x0, z0, x1, z1 in carve(walk, site.outline):
+            _slabs(s, x0, x1, _joints(z0, z1), .016)
+    joint = round(rear + 1.23, 3)
+    rows = (rear, joint, end) if end - joint > .3 else (rear, end)
+    scale = (high - low) / 15.48
+    columns = [tuple(round(low + (x + 4.88) * scale, 3) for x in pair) for pair in (
+        (-4.88, -1.86), (-1.848, 1.11), (1.122, 4.89), (4.902, 7.77), (7.782, 10.60))]
+    for i, (lo, hi) in enumerate(columns):
+        _slabs(s, lo, hi, rows, .011)
+        if i < len(columns) - 1:
+            _ground(earth, hi, columns[i + 1][0], rear, end, y=-.007, ao=.70)
     # Placas descontínuas além do cimentado, alternadas com terra batida.
-    for i, (a, b) in enumerate(zip((15.60, 16.32, 16.57, 17.23, 17.51, 18.21, 18.5),
-                                   (16.32, 16.57, 17.23, 17.51, 18.21, 18.5, 20.))):
-        _ground(s[_CONCRETE] if i in (0, 2, 4) else earth, 2.98, 4.38, a, b,
-                ao=.92, sample=.60)
+    stones = [z for z in (round(end + d, 3) for d in (0., .72, .97, 1.63, 1.91, 2.61, 2.9)) if z < _BACK - .3]
+    for i, (a, b) in enumerate(pairwise((*stones, _BACK))):
+        _ground(s[_CONCRETE] if i in (0, 2, 4) else earth, *path, a, b, ao=.92, sample=.60)
+    if not draining:
+        return
     # Canaleta ao lado das placas: grelha nivelada e fundo rebaixado, ambos transitáveis.
-    _ground(earth, 2.96, 3.18, -2.12, -1.54, y=-.032, ao=.50)
+    z0, z1 = drain
+    _ground(earth, 2.96, 3.18, z0, z1, y=-.032, ao=.50)
     iron = s[_IRON]
     for x in (2.96, 3.164):
-        iron.block(x, x + .016, -.033, 0., -2.12, -1.54, .83)
+        iron.block(x, x + .016, -.033, 0., z0, z1, .83)
     for i in range(13):
-        z = -2.12 + i * .047
-        iron.block(2.977, 3.163, -.015, 0., z, min(z + .016, -1.54), .82)
+        z = z0 + i * .047
+        iron.block(2.977, 3.163, -.015, 0., z, min(z + .016, z1), .82)
 
 
 def _tube(s: _Surface, start: _Vec, end: _Vec, r0: float, r1: float, sides: int,
@@ -298,29 +518,42 @@ def _fencing(s: _Surfaces) -> None:
                         (x - .04, .148, 19.745)), .65)
 
 
-def _roof(s: _Surfaces) -> None:
+def _roof(s: _Surfaces, roof: _Roof) -> None:
+    """Telhado sobre a laje do segundo pavimento; meshes() leva cada um ao seu nível."""
     clay, iron, wood, plaster = s[_CLAY], s[_IRON], s[_WOOD], s[_PLASTER]
-    left, right = -2.87, 7.62
-    ridge_z = (_FRONT + _REAR) / 2
-    run, eave, rise = 7.41, 6.007, 2.18
-    along_slope = hypot(1., rise / run)
-    for sign in (-1, 1):
+    x0, x1 = roof.x0, roof.x1
+    left, right = round(x0 - roof.west, 3), round(x1 + roof.east, 3)
+    # Encostado em um só lado, o telhado é uma água que desce para o lado livre.
+    leaning = roof.front.wall != roof.back.wall
+    sides = [(-1, roof.front), (1, roof.back)]
+    if leaning:
+        sides = [side for side in sides if not side[1].wall]
+        ridge_z, depth = (roof.z0 if roof.front.wall else roof.z1), roof.z1 - roof.z0
+    else:
+        ridge_z, depth = (roof.z0 + roof.z1) / 2, (roof.z1 - roof.z0) / 2
+    runs = [round(depth + edge.eave, 3) for _, edge in sides]
+    eave, rise = 6.007, _PITCH * max(runs)
+    if roof.low:
+        rise = min(rise, _LOW_RISE)
+    for (sign, (against, over)), run in zip(sides, runs):
+        along_slope = hypot(1., rise / run)
+
         def at(x: float, d: float, h: float = 0.) -> _Vec:
             return x, eave + rise * (1 - d / run) + h, ridge_z + sign * d
 
         deck = (at(left, 0), at(right, 0), at(right, run), at(left, run))
         wood.polygon(deck if sign < 0 else deck[::-1], .74)
         # Fechamentos triangulares só acima da coroa das paredes.
-        for x, face in ((_HOUSE_LEFT, -1), (_HOUSE_RIGHT, 1)):
-            z = ridge_z + sign * (run - .37)
+        for x, face in ((x0, -1), (x1, 1)):
+            z = ridge_z + sign * (run - over)
             gable = ((x, 5.94, ridge_z), (x, 5.94, z), at(x, 0))
             plaster.polygon(gable if sign * face < 0 else gable[::-1], .88)
             # A faixa inclinada fecha a pequena cunha entre o triângulo e o tabuleiro.
-            wedge = (gable[1], at(x, run - .37), gable[2])
+            wedge = (gable[1], at(x, run - over), gable[2])
             plaster.polygon(wedge if sign * face < 0 else wedge[::-1], .89)
 
         # Telha de encaixe: aba baixa, canal e rolo alto, repetidos com sobreposição.
-        columns, courses = 20, 14
+        columns, courses = max(1, round((right - left) / .5245)), max(1, round(run / .5293))
         pitch = run / courses
         profile = ((0., .021), (.15, .032), (.34, .024), (.57, .018), (.78, .062), (.91, .064))
         rng = Random(109 if sign < 0 else 219)
@@ -329,7 +562,7 @@ def _roof(s: _Surfaces) -> None:
             lower = (i + 1) * pitch
             for j in range(columns):
                 width = (right - left) / columns
-                x0 = left + j * width
+                tile = left + j * width
                 ao = rng.uniform(.79, 1.)
                 shift = rng.uniform(-.005, .005)
                 base = len(clay.positions)
@@ -339,7 +572,7 @@ def _roof(s: _Surfaces) -> None:
                     cross_slope = (q[1] - p[1]) / dx
                     slope = -rise / run + (.029 - .006) / (lower - upper)
                     normal = _unit((-cross_slope, 1., -sign * slope))
-                    x = x0 + width * u
+                    x = tile + width * u
                     clay.vertex(at(x, upper, h + shift + .006), normal, (x, -sign * upper * along_slope), ao)
                     clay.vertex(at(x, lower, h + shift + .029), normal, (x, -sign * lower * along_slope), ao)
                     if k:
@@ -352,7 +585,7 @@ def _roof(s: _Surfaces) -> None:
                     # A fiada sobre a calha tem a testa exposta.
                     edge: tuple[int, int] | None = None
                     for k, (u, _) in enumerate(profile):
-                        p = at(x0 + u * width, lower, .012 + shift)
+                        p = at(tile + u * width, lower, .012 + shift)
                         top = clay.positions[base + 2 * k + 1]
                         n = (0., 0., float(sign))
                         a = clay.vertex(p, n, (p[0], sign * p[1]), ao * .82)
@@ -367,26 +600,30 @@ def _roof(s: _Surfaces) -> None:
 
         # Testeira horizontal e arremates inclinados, todos sem colisão.
         ze = ridge_z + sign * run
-        wood.block(left, right, 5.944, eave + .025, ze - .024, ze + .024, .83)
-        wall_z = _FRONT if sign < 0 else _REAR
-        z0, z1 = sorted((ze, wall_z))
-        wood.block(left, right, 5.944, 5.961, z0, z1, .86)
-        top = at(left, abs(wall_z - ridge_z))[1]
-        closure = ((_HOUSE_LEFT, 5.94, wall_z), (_HOUSE_RIGHT, 5.94, wall_z),
-                   (_HOUSE_RIGHT, top, wall_z), (_HOUSE_LEFT, top, wall_z))
-        plaster.polygon(closure if sign > 0 else closure[::-1], .86)
-        for x in (left, right):
-            other = x + (.062 if x == left else -.062)
-            a, b = sorted((x, other))
+        wall_z = roof.z0 if sign < 0 else roof.z1
+        if over:
+            wood.block(left, right, 5.944, eave + .025, ze - .024, ze + .024, .83)
+            z0, z1 = sorted((ze, wall_z))
+            wood.block(left, right, 5.944, 5.961, z0, z1, .86)
+        if not against:
+            top = at(left, abs(wall_z - ridge_z))[1]
+            closure = (x0, 5.94, wall_z), (x1, 5.94, wall_z), (x1, top, wall_z), (x0, top, wall_z)
+            plaster.polygon(closure if sign > 0 else closure[::-1], .86)
+        for x, end, face, reach in ((left, x0, -1, roof.west), (right, x1, 1, roof.east)):
+            a, b = sorted((x, x - .062 * face))
             outer = (at(a, run, .012), at(b, run, .012), at(b, 0, .012), at(a, 0, .012))
             wood.polygon(outer if sign > 0 else outer[::-1], .86, along=(1., 0., 0.))
-            edge_x = a if x == left else b
+            # Sem beiral lateral, a testeira fica à frente do oitão.
+            edge_x = x if reach else x + .012 * face
             side = (at(edge_x, run, -.061), at(edge_x, 0, -.061), at(edge_x, 0, .012), at(edge_x, run, .012))
-            wood.polygon(side if (x == left) == (sign < 0) else side[::-1], .80)
-            a, b = sorted((x, _HOUSE_LEFT if x == left else _HOUSE_RIGHT))
-            soffit = (at(a, run, -.056), at(b, run, -.056),
-                      at(b, 0, -.056), at(a, 0, -.056))
-            wood.polygon(soffit if sign < 0 else soffit[::-1], .83)
+            wood.polygon(side if (face < 0) == (sign < 0) else side[::-1], .80)
+            if reach:
+                a, b = sorted((x, end))
+                soffit = (at(a, run, -.056), at(b, run, -.056),
+                          at(b, 0, -.056), at(a, 0, -.056))
+                wood.polygon(soffit if sign < 0 else soffit[::-1], .83)
+        if not over:
+            continue
 
         # Seção dobrada da calha: fundo, aba externa e borda presa à testeira.
         gutter = ((-.018, .005), (.018, -.084), (.115, -.09), (.165, -.054), (.174, .015))
@@ -401,23 +638,28 @@ def _roof(s: _Surfaces) -> None:
             iron.polygon(cap if sign * face < 0 else cap[::-1], .80)
         _tube(iron, (left, eave + .014, ze + sign * .174),
               (right, eave + .014, ze + sign * .174), .012, .012, 7, .87, caps=True)
-        for j in range(11):
+        for j in range(int((right - left - .25) / .99) + 1):
             x = left + .25 + j * .99
             iron.block(x - .014, x + .014, eave - .091, eave - .076,
                        ze + (.01 if sign > 0 else -.119), ze + (.119 if sign > 0 else -.01), .71)
 
-    # Cumeeira curva em peças com anéis estreitos nas emendas.
     crown = eave + rise + .033
-    for j in range(21):
-        a = left + (right - left) * j / 21
-        b = left + (right - left) * (j + 1) / 21
-        for x0, x1, radius in ((a, b - .032, .154), (b - .032, b, .166)):
+    if leaning:
+        # Rufo entre as telhas e a parede do pavimento de cima.
+        iron.block(left, right, crown - .06, crown + .13, *_depth(ridge_z, sides[0][0], .002, .05), .85)
+        return
+    # Cumeeira curva em peças com anéis estreitos nas emendas.
+    pieces = max(1, round((right - left) * 2))
+    for j in range(pieces):
+        a = left + (right - left) * j / pieces
+        b = left + (right - left) * (j + 1) / pieces
+        for start, end, radius in ((a, b - .032, .154), (b - .032, b, .166)):
             base = len(clay.positions)
             for k in range(9):
                 angle = pi * k / 8
                 y, z = sin(angle), cos(angle)
                 n = (0., y, z)
-                for x in (x0, x1):
+                for x in (start, end):
                     clay.vertex((x, crown + radius * y, ridge_z + radius * z), n,
                                 (x, radius * angle), .90 + .05 * sin(j * 3.7))
                 if k:
@@ -433,29 +675,48 @@ def _depth(z: float, sign: int, a: float, b: float) -> tuple[float, float]:
     return (z + a, z + b) if sign > 0 else (z - b, z - a)
 
 
-def _facade(s: _Surfaces, entrances) -> None:
-    iron, plaster = s[_IRON], s[_PLASTER]
-    for x, z, sign in entrances:
-        # Arandelas centrais acima dos batentes, sem cruzar o vão das portas.
-        iron.block(x - .100, x + .100, 2.222, 2.400, *_depth(z, sign, .002, .047), .81)
-        iron.block(x - .142, x + .142, 2.364, 2.420, *_depth(z, sign, .041, .168), .93)
-        iron.block(x - .130, x + .130, 2.209, 2.234, *_depth(z, sign, .041, .157), .82)
-        for dx in (-.116, 0., .116):
-            iron.block(x + dx - .008, x + dx + .008, 2.228, 2.368, *_depth(z, sign, .137, .151), .78)
-        # Ralo de descida fora da projeção horizontal das paredes e vãos.
-        g = (_HOUSE_LEFT - .18, 5.94, z + sign * .46)
-        bend = (g[0], 5.71, g[2])
-        head = (g[0], 5.48, z + sign * .107)
-        foot = (head[0], .24, head[2])
-        outlet = (g[0] - .16, .105, head[2])
-        for a, b in ((g, bend), (bend, head), (head, foot)):
-            _tube(iron, a, b, .039, .039, 9, .85)
-        for y in (.28, 1.32, 2.47, 3.65, 4.85, 5.46):
-            _tube(iron, (head[0], y, head[2]), (head[0], y + .054, head[2]), .047, .047, 9, .78)
-        _tube(iron, foot, outlet, .043, .042, 9, .74, caps=True)
+def _lamp(iron: _Surface, x: float, z: float, sign: int) -> None:
+    # Arandelas centrais acima dos batentes, sem cruzar o vão das portas.
+    iron.block(x - .100, x + .100, 2.222, 2.400, *_depth(z, sign, .002, .047), .81)
+    iron.block(x - .142, x + .142, 2.364, 2.420, *_depth(z, sign, .041, .168), .93)
+    iron.block(x - .130, x + .130, 2.209, 2.234, *_depth(z, sign, .041, .157), .82)
+    for dx in (-.116, 0., .116):
+        iron.block(x + dx - .008, x + dx + .008, 2.228, 2.368, *_depth(z, sign, .137, .151), .78)
+
+
+def _downpipe(s: _Surfaces, x: float, z: float, sign: int, lift: float, base: float) -> None:
+    # Desce da calha pelo canto livre da parede, fora de portas e janelas.
+    iron = s[_IRON]
+    x -= .18
+    line = z + sign * .107
+    head, foot = (x, 5.48 + lift, line), (x, base + .24, line)
+    gutter, bend = (x, 5.94 + lift, z + sign * .46), (x, 5.71 + lift, z + sign * .46)
+    for a, b in ((gutter, bend), (bend, head), (head, foot)):
+        _tube(iron, a, b, .039, .039, 9, .85)
+    marks = [y for y in (1.32, 2.47, 3.65, 4.85, 6.05, 7.25, 8.45, 9.65, 10.85, 12.05, 13.25)
+             if base + .9 < y < head[1] - .5]
+    for y in (base + .28, *marks, 5.46 + lift):
+        _tube(iron, (x, y, line), (x, y + .054, line), .047, .047, 9, .78)
+    _tube(iron, foot, (x - .16, base + .105, line), .043, .042, 9, .74, caps=True)
+    if not base:
         # Pequeno espalhador de água, baixo e fora da passagem das portas.
-        z0, z1 = _depth(z, sign, .036, .23)
-        plaster.block(g[0] - .39, g[0] + .09, -.008, .022, z0, z1, .71)
+        s[_PLASTER].block(x - .39, x + .09, -.008, .022, *_depth(z, sign, .036, .23), .71)
+
+
+def _facade(s: _Surfaces, outlines: _Outlines, roofs: Sequence[tuple[int, _Roof]], entrances) -> None:
+    pipes = []
+    for level, roof in roofs:
+        for sign, edge, z in ((-1, roof.front, roof.z0), (1, roof.back, roof.z1)):
+            if edge.eave and roof.west:
+                # Sobre um pavimento mais largo, a água cai no telhado dele.
+                spot = roof.x0 - .23, z + sign * .107 - .05, roof.x0 - .13, z + sign * .107 + .05
+                under = [k for k in range(level) if any(_overlap(spot, rect) for rect in outlines[k])]
+                pipes.append((roof.x0, z, sign, 3 * (level - 1), 3. * under[-1] + 3.1 if under else 0.))
+    for entrance, pipe in zip_longest(entrances, pipes):
+        if entrance:
+            _lamp(s[_IRON], *entrance)
+        if pipe:
+            _downpipe(s, *pipe)
 
 
 def _pot(s: _Surfaces, x: float, z: float, radius: float, h: float, *,
@@ -558,12 +819,7 @@ def _canopy(s: _Surfaces, center: _Vec, radii: _Vec, count: int, length: float, 
               rng.uniform(-1.4, 1.4), rng.uniform(.63, .98))
 
 
-def _plants(s: _Surfaces) -> None:
-    rng = Random(8701)
-    _bed_border(s)
-    for x, z, radius, height in (*_FRONT_POTS, *_BACK_POTS, (-3.36, 2.25, .28, .41)):
-        _pot(s, x, z, radius, height)
-        _tuft(s, (x, .81 * height, z), 1.64 * radius, 2.45 * height, 15, rng)
+def _shrub(s: _Surfaces, rng: Random) -> None:
     for i, (x, z) in enumerate(((-1.88, -3.61), (-1.56, -3.75), (-1.12, -3.70), (-.58, -3.60),
                                 (-.08, -3.78), (.51, -3.66), (2.21, -3.90), (2.37, -3.71))):
         _tuft(s, (x, .16, z), .22 + .023 * i, .26 + .027 * (i % 4), 7, rng)
@@ -573,6 +829,8 @@ def _plants(s: _Surfaces) -> None:
         _tube(s[_BARK], root, tip, .036, .010, 6, .81)
         _canopy(s, tip, (.24 * scale, .26 * scale, .28 * scale), 26, .19 * scale, rng)
 
+
+def _tree(s: _Surfaces, rng: Random) -> None:
     # Fuste estreito diante da fachada lateral; a copa não tem AABB própria.
     bark = s[_BARK]
     points = ((_TREE_X, -.017, _TREE_Z), (_TREE_X - .012, .87, _TREE_Z + .009),
@@ -596,17 +854,29 @@ def _plants(s: _Surfaces) -> None:
         _canopy(s, tip, (.48, .43, .50), 31, .24, rng)
         _canopy(s, twig, (.36, .33, .39), 18, .21, rng)
     _canopy(s, points[-1], (.53, .45, .47), 35, .23, rng)
+
+
+def _plants(s: _Surfaces, site: _Site) -> None:
+    rng = Random(8701)
+    if site.bed:
+        _bed_border(s)
+    for x, z, radius, height in site.pots:
+        _pot(s, x, z, radius, height)
+        _tuft(s, (x, .81 * height, z), 1.64 * radius, 2.45 * height, 15, rng)
+    if site.bed:
+        _shrub(s, rng)
+    if site.tree:
+        _tree(s, rng)
     for i in range(9):
         x = -6.48 + .36 * (i % 3)
         z = -5.62 + .26 * i
         _tuft(s, (x, 0., z), .12, .19, 4, rng)
-    for x, z in ((-6.48, 3.73), (-6.32, 8.74), (-6.42, 12.02),
-                 (11.29, .14), (11.36, 3.45), (11.19, 9.10), (11.35, 12.58)):
+    for x, z in site.weeds:
         _tuft(s, (x, 0., z), .17, .22, 5, rng)
 
 
-def _yard(s: _Surfaces) -> None:
-    wood, iron, cloth = s[_WOOD], s[_IRON], s[_IVORY]
+def _bench(s: _Surfaces) -> None:
+    wood, iron = s[_WOOD], s[_IRON]
     for x in (5.89, 7.39):
         for z in (16.18, 16.61):
             wood.block(x - .043, x + .043, .033, .707, z - .043, z + .043, .91)
@@ -628,6 +898,9 @@ def _yard(s: _Surfaces) -> None:
     _tube(iron, (5.98, .79, 16.51), (6.28, .79, 16.57), .019, .014, 8, .87, caps=True)
     wood.block(6.21, 6.32, .771, .812, 16.549, 16.584, .93)
 
+
+def _clothesline(s: _Surfaces) -> None:
+    wood, iron, cloth = s[_WOOD], s[_IRON], s[_IVORY]
     # Dois fios baixos no meio do vão, acima da altura de passagem.
     for z in (16.57, 18.83):
         iron.block(-3.26, -2.10, 2.325, 2.378, z - .025, z + .025, .87)
@@ -666,22 +939,23 @@ def _yard(s: _Surfaces) -> None:
                     cloth.quad(a, a + 1, q, q - 1) if sign < 0 else cloth.quad(a, q - 1, q, a + 1)
 
 
-def meshes(make_mesh: _Baker[_Mesh], layers: Mapping[str, int], entrances, roof_offset: float = 0.) -> list[_Mesh]:
+def meshes(make_mesh: _Baker[_Mesh], layers: Mapping[str, int], outlines: _Outlines, entrances) -> list[_Mesh]:
     """Entrega uma malha estática por material no contrato do empacotador."""
     surfaces = {name: _Surface() for name in (*MATERIALS, _WOOD, _PLASTER, _BARK, _IVORY)}
-    _paving(surfaces)
+    site, roofs = _site(outlines, entrances), _all_roofs(outlines)
+    _paving(surfaces, site)
     _fencing(surfaces)
-    if roof_offset:
+    for level, roof in roofs:
         start = {name: len(s.positions) for name, s in surfaces.items()}
-        _roof(surfaces)
-        for name, s in surfaces.items():
-            for i in range(start[name], len(s.positions)):
-                x, y, z = s.positions[i]
-                s.positions[i] = (x, y + roof_offset, z)
-    else:
-        _roof(surfaces)
-    _facade(surfaces, entrances)
-    _plants(surfaces)
-    _yard(surfaces)
+        _roof(surfaces, roof)
+        if level != 1:
+            for name, s in surfaces.items():
+                s.positions[start[name]:] = [(x, y + 3 * (level - 1), z) for x, y, z in s.positions[start[name]:]]
+    _facade(surfaces, outlines, roofs, entrances)
+    _plants(surfaces, site)
+    if site.bench:
+        _bench(surfaces)
+    if site.line:
+        _clothesline(surfaces)
     return [make_mesh(s.positions, s.normals, s.uv, layers[name], s.ao, s.faces)
             for name, s in surfaces.items()]
