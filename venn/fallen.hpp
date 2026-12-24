@@ -1,0 +1,52 @@
+#pragma once
+
+#include "ragdoll.hpp"
+#include <glm/ext/quaternion_float.hpp>
+#include <glm/vec3.hpp>
+#include <nlohmann/json_fwd.hpp>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <vector>
+
+namespace venn {
+struct Room;
+struct View;
+class Actors;
+
+// Um corpo que neste quadro não se sustenta.
+struct Downed {
+    std::string_view id, model;            // `id` como em Actors::figure. Só precisam durar a chamada.
+    glm::vec3 feet{};                      // Onde o dono dele o põe.
+    glm::quat orientation{1, 0, 0, 0};     // +Z à frente do corpo.
+    glm::vec3 push{};                      // N·s, no peito; vale sem `hit`.
+    std::optional<ragdoll::Impulse> hit;   // Só conta para quem começa a cair neste quadro.
+    bool resting{};                        // Já estava caído: aparece assentado, sem mostrar o tombo.
+};
+// Quem está caído na cena, e onde o corpo de cada um parou.
+class Fallen {
+public:
+    explicit Fallen(Actors& actors);
+    ~Fallen();                             // Solta Actors::setFalls.
+    // Antes de Actors::animate. Quem entra na lista cai de onde foi visto por último; quem sai volta a ser animado.
+    // Se o dono puser o corpo em outro lugar, ele cai de novo ali. `lay` recebe, a cada chamada, o ponto do piso sob o
+    // quadril de cada corpo.
+    void advance(std::span<const Downed>, const Room&, const View&, float dt,
+                 const std::function<void(std::string_view id, glm::vec3 feet)>& lay = {});
+    // Cai de novo no próximo advance, da figura de pé no ponto do piso, sem velocidade (botão "Ver a queda").
+    void replay(std::string_view id);
+    void clear();
+    [[nodiscard]] std::optional<glm::vec3> hips(std::string_view id) const;
+    [[nodiscard]] bool settled(std::string_view id) const;
+    [[nodiscard]] bool empty() const;
+    [[nodiscard]] nlohmann::json save() const;                        // O de Falls::save.
+    void load(const nlohmann::json&, const Room&, const View&);       // std::invalid_argument, e nada muda.
+    void check(const nlohmann::json&, const Room&, const View&) const; // A mesma conferência, sem mudar nada.
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+};
+}

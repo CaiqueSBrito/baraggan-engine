@@ -177,6 +177,14 @@ Habitat::Aim Habitat::aim(vec3 origin, vec3 direction, float limit) const {
         const auto& entry = creatures[i];
         const auto& c = entry.body;
         if (!c.manifested()) continue;
+        if (c.laid()) {
+            // Caída, as caixas de pé não valem: o corpo ocupa uma caixa baixa em volta de onde parou.
+            const float height = c.species().model.height;
+            const vec3 size = glm::max(height*vec3(.3f,.28f,.3f),bodySize);
+            const float distance = rayBox(origin,direction,c.feet()-vec3(size.x,0,size.z),c.feet()+size,nearest.distance).distance;
+            if (distance < nearest.distance) nearest = {int(i),-1,distance};
+            continue;
+        }
         // No espaço da criatura: apoio na origem, frente em +Z e +Y para fora do apoio.
         const auto local = glm::conjugate(c.orientation());
         const vec3 from = local*(origin-c.feet()), way = local*direction;

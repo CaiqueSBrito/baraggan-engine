@@ -19,6 +19,7 @@ struct Stance {
     unsigned shots = 0;          // contador de disparos; cada mudança toca o recuo
     float figure = 36.f;         // distância do personagem mais próximo no centro do olhar
     std::string_view speaker;    // com quem conversa, pelo id que Actors conhece; vazio fora de conversa
+    MarkList marks;              // ferimentos à mostra
 };
 
 // Corpo do jogador e câmera sobre o ombro. View continua sendo o olho do personagem, de onde saem
@@ -38,6 +39,7 @@ private:
     void gesture(const Stance&, const Actors&, float dt);
 
     BanePose bane;
+    MarkList marks; // O que `bane.marks` mostra.
     View shown;
     View::Torch torch;
     glm::vec3 position{}, target{};

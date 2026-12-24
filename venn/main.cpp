@@ -3,6 +3,7 @@
 #include "audio.hpp"
 #include "avatar.hpp"
 #include "exploration.hpp"
+#include "fallen.hpp"
 #include "case_actions.hpp"
 #include "gamepad.hpp"
 #include "lens.hpp"
@@ -450,22 +451,25 @@ void shapeCreatures(Habitat& creatures, const Actors& actors) {
 struct CreaturePoses {
     std::vector<CreaturePose> poses;
     std::vector<std::vector<std::string_view>> lost;
+    std::vector<MarkList> marks;
 
     std::span<const CreaturePose> operator()(const Habitat& creatures) {
         poses.clear();
         lost.resize(creatures.size());
+        marks.resize(creatures.size());
         for (size_t i = 0; i < creatures.size(); ++i) {
             const auto& c = creatures.creature(i);
             const auto& species = c.species();
             lost[i].clear();
             for (size_t p = 0; p < species.parts.size(); ++p)
                 if (!c.wounds().attached(int(p))) lost[i].push_back(species.parts[p].id);
+            marks[i] = c.wounds().marks();
             const auto clip = c.pose();
             const bool free = clip == Species::Clip::Idle || clip == Species::Clip::Walk;
             poses.push_back({.id = creatures.id(i),.species = species.id,.feet = c.feet(),
                 .orientation = c.orientation(),.action = free ? "" : idOf(clip),
                 .speed = c.speed(),.hurt = float(clip == Species::Clip::Pain),.alive = c.alive(),
-                .visible = c.manifested(),.lost = lost[i]});
+                .visible = c.manifested(),.lost = lost[i],.marks = marks[i]});
         }
         return poses;
     }
@@ -684,6 +688,8 @@ std::array<ImFont*,3> editorFonts() {
 
 void run(SDL_Window* window, const Options& opts) {
     auto load = SDL_GetTicksNS();
+    // O elenco fica antes do editor: o Fallen do editor solta Actors::setFalls ao sair e precisa dele vivo.
+    std::optional<Actors> actors;
     std::optional<Editor> session;
     if (opts.editorFd >= 0) session.emplace(opts.editorFd);
     Editor* editor = session ? &*session : nullptr;
@@ -691,7 +697,6 @@ void run(SDL_Window* window, const Options& opts) {
     std::optional<OccurrenceSpec> occurrenceSpec;
     if (opts.caseFd >= 0) occurrenceSpec = OccurrenceSpec::load(opts.occurrence);
     // Medição, captura fixa e roteiros gravados comparam a casa pela vista do olho, sem elenco; --cast o põe em cena.
-    std::optional<Actors> actors;
     if (editor || occurrenceSpec || opts.cast ||
         (!opts.benchmark && !opts.capture && (opts.routeMode.empty() || opts.routeMode == "record")))
         actors.emplace(std::filesystem::path(SDL_GetBasePath()) / "elenco.vig",
@@ -713,6 +718,9 @@ void run(SDL_Window* window, const Options& opts) {
         if (actors) editor->setActors(&*actors);
     }
     if (actors) actors->setGround([&](glm::vec3 p) { return tread(renderer.room(),p); });
+    // Quem cai no elenco; some junto com `actors` e sai antes dele.
+    std::optional<Fallen> fallen;
+    if (actors) fallen.emplace(*actors);
     Replay replay(opts.routeMode,opts.routePath,renderer.room(),renderer.initial);
     auto start = [&]() -> const View& { return replay.active() ? replay.startingView() : renderer.initial; };
     Camera camera(start(), opts);
@@ -738,6 +746,7 @@ void run(SDL_Window* window, const Options& opts) {
     auto enter = [&] {
         const auto& profiles = renderer.room().profiles;
         if (actors) actors->setMotion(profiles ? *profiles : nlohmann::json{});
+        if (fallen) fallen->clear();
         player.emplace(renderer.room(),camera.view);
     };
     auto listen = [&] {
@@ -758,6 +767,7 @@ void run(SDL_Window* window, const Options& opts) {
     std::optional<Incident> incident;
     if (occurrenceSpec) incident.emplace(opts.caseFd,renderer,*acoustics,*audio,*occurrenceSpec);
     Case* game = incident ? &incident->game : nullptr;
+    if (game && fallen) game->attachFallen(*fallen);
     if (game) {
         player->reserve([game](std::string_view npc) { return game->claims(npc); });
         shapeCreatures(game->creatures,*actors);
@@ -1033,7 +1043,13 @@ void run(SDL_Window* window, const Options& opts) {
             int width = 0, height = 0;
             SDL_GetWindowSizeInPixels(window,&width,&height);
             if (width > 0 && height > 0) reticle = avatar->reticle(camera.view,float(width)/float(height));
-            actors->animate(avatar->camera(),step,avatar->pose(),game ? game->people(*player) : player->npcs(),
+            const auto people = game ? game->people(*player) : player->npcs();
+            if (game) fallen->advance(game->downed(*player), renderer.room(), camera.view, step,
+                                      [&](std::string_view id, glm::vec3 feet) { game->lay(*player, id, feet); });
+            else fallen->advance(downedIn(people), renderer.room(), camera.view, step,
+                                 [&](std::string_view id, glm::vec3 feet) { player->lay(id, feet); });
+            if (game) game->dress();
+            actors->animate(avatar->camera(),step,avatar->pose(),people,
                             game ? &game->state : nullptr,
                             game ? creaturePoses(game->creatures) : std::span<const CreaturePose>{});
             if (opts.focus <= 0) {
@@ -1050,7 +1066,10 @@ void run(SDL_Window* window, const Options& opts) {
             Span span(Slice::Feed);
             game->captureDevices(renderer,camera.view);
         }
-        if (opts.cast && !player) actors->animate(camera.view.eye,float(dt),{},renderer.room().npcs);
+        if (opts.cast && !player) {
+            fallen->advance(downedIn(renderer.room().npcs), renderer.room(), camera.view, float(dt));
+            actors->animate(camera.view.eye,float(dt),{},renderer.room().npcs);
+        }
         const Machine* blueprintState = player ? player->blueprintMachine() : nullptr;
         bool speaking = false;
         if (blueprintState) for (const auto& npc : blueprintState->npcs())
@@ -1154,7 +1173,7 @@ void run(SDL_Window* window, const Options& opts) {
             evidence = editor->sceneView(camera.view);
             display = &evidence;
         }
-        if (editor && !avatar) editor->poseActors(display->eye,float(dt));
+        if (editor && !avatar) editor->poseActors(*display,float(dt));
         if (!renderer.draw(*display, overlay, capture)) {
             if (!replay.active() && !single && !pilot) {
                 dtMs = 0;

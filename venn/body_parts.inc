@@ -1,0 +1,11 @@
+// Partes do corpo de gente onde as marcas caem, compartilhadas entre motor, blueprint e editor.
+VENN_BODY_PART("Cabeça", Head)
+VENN_BODY_PART("Tronco", Torso)
+VENN_BODY_PART("Braço esquerdo", LeftArm)
+VENN_BODY_PART("Braço direito", RightArm)
+VENN_BODY_PART("Antebraço esquerdo", LeftForearm)
+VENN_BODY_PART("Antebraço direito", RightForearm)
+VENN_BODY_PART("Coxa esquerda", LeftLeg)
+VENN_BODY_PART("Coxa direita", RightLeg)
+VENN_BODY_PART("Canela esquerda", LeftShin)
+VENN_BODY_PART("Canela direita", RightShin)

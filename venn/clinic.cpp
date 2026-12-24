@@ -909,6 +909,51 @@ int Clinic::blurLevel(bool fieldVisible) const
     return toInt(12.0 * t);
 }
 
+MarkList Clinic::marks() const
+{
+    struct Spot { BodyPart part; BodySide side; float along; };
+    // Três pontos por região: os ferimentos da mesma região não se cobrem.
+    constexpr Spot spots[][3] = {
+        {{BodyPart::LeftForearm, BodySide::Left, .35f}, {BodyPart::LeftForearm, BodySide::Left, .7f}, {BodyPart::LeftArm, BodySide::Left, .6f}},
+        {{BodyPart::RightForearm, BodySide::Right, .35f}, {BodyPart::RightForearm, BodySide::Right, .7f}, {BodyPart::RightArm, BodySide::Right, .6f}},
+        {{BodyPart::LeftLeg, BodySide::Left, .6f}, {BodyPart::LeftShin, BodySide::Left, .4f}, {BodyPart::LeftLeg, BodySide::Left, .3f}},
+        {{BodyPart::RightLeg, BodySide::Right, .6f}, {BodyPart::RightShin, BodySide::Right, .4f}, {BodyPart::RightLeg, BodySide::Right, .3f}},
+        {{BodyPart::Torso, BodySide::Right, .62f}, {BodyPart::Torso, BodySide::Left, .55f}, {BodyPart::Torso, BodySide::Front, .7f}},
+    };
+    constexpr BodyPart roots[] = {BodyPart::LeftArm, BodyPart::RightArm, BodyPart::LeftLeg, BodyPart::RightLeg, BodyPart::Torso};
+    MarkList out;
+    // Todo ferimento aparece antes do sangue e da sujeira de qualquer um: o corpo tem limite de marcas.
+    for (int layer = 0; layer < 3; ++layer) for (size_t i = injuries_.size(); i-- > 0;) {
+        const Injury& injury = injuries_[i];
+        if (injury.healed && !injury.scar) continue;
+        const int region = static_cast<int>(injury.region);
+        const auto older = std::count_if(injuries_.begin(), injuries_.begin() + static_cast<std::ptrdiff_t>(i),
+                                         [&](const Injury& other) { return other.region == injury.region; });
+        const Spot& spot = spots[region][older % 3];
+        const float size = static_cast<float>(1 + static_cast<int>(injury.severity)) / 4.f;
+        if (injury.healed) {
+            if (layer == 0) out.add({.kind = MarkKind::Wound, .part = spot.part, .side = spot.side, .along = spot.along,
+                                     .radius = .02f + .015f * size, .amount = .3f, .age = 1.f});
+            continue;
+        }
+        const bool bleeds = injury.bleeding > 0;
+        const Hurt hurt{.part = spot.part, .side = spot.side, .along = spot.along, .size = size,
+                        .amount = (.65f + .35f * size) * (1.f - .6f * injury.recovery),
+                        .blood = bleeds ? std::min(1.f, .45f + .18f * static_cast<float>(injury.bleeding)) : .45f,
+                        .age = bleeds ? 0.f : layer == 1 ? 1.f : std::min(1.f, .3f + injury.recovery),
+                        .dressed = injury.dressed};
+        if (layer == 0) out.add(lesion(hurt));
+        // Estancado mas ainda sujo: fica o sangue seco até limpar.
+        else if (layer == 1 && (bleeds || injury.dirty)) out.add(bleeding(hurt));
+        else if (layer == 2) {
+            if (injury.tourniquet) out.add({.kind = MarkKind::Dressing, .part = roots[region], .along = .15f, .radius = .02f});
+            if (injury.dirty) out.add({.kind = MarkKind::Dirt, .part = spot.part, .side = spot.side, .along = spot.along,
+                                       .radius = .1f, .amount = .7f});
+        }
+    }
+    return out;
+}
+
 int Clinic::openWounds() const
 {
     int count = 0;

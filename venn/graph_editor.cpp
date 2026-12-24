@@ -11,6 +11,7 @@
 #include <iterator>
 #include <map>
 #include <numeric>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -46,6 +47,47 @@ constexpr const char* moodNames[] = {
 #include "moods.inc"
 #undef VENN_MOOD
 };
+constexpr const char* markKindNames[] = {
+#define VENN_MARK_KIND(label, kind) label,
+#include "mark_kinds.inc"
+#undef VENN_MARK_KIND
+};
+constexpr const char* bodyPartNames[] = {
+#define VENN_BODY_PART(label, part) label,
+#include "body_parts.inc"
+#undef VENN_BODY_PART
+};
+constexpr const char* bodySideNames[] = {
+#define VENN_BODY_SIDE(label, side) label,
+#include "body_sides.inc"
+#undef VENN_BODY_SIDE
+};
+
+// Lista fixa aceita por um pino de marca; vazia se o pino é livre.
+std::span<const char* const> markNames(std::string_view type, std::string_view pin) {
+    if (pin == "tipo" && (type == "npc.marcar" || type == "npc.limpar_marcas")) return markKindNames;
+    if (type == "npc.marcar" && pin == "parte") return bodyPartNames;
+    if (type == "npc.marcar" && pin == "lado") return bodySideNames;
+    return {};
+}
+
+// Valor com que nasce um número do nó de marca: a mesma ferida que o inspetor do NPC acrescenta.
+double markDefault(std::string_view pin) {
+    return pin == "altura" ? .5 : pin == "raio" ? .06 : pin == "idade" ? 0. : 1.;
+}
+
+// Combo de uma lista fixa; `blank`, se houver, é a opção que tira o valor e devolve "".
+std::optional<std::string> nameCombo(const char* id, const std::string& current, std::span<const char* const> names,
+                                     const char* hint, const char* blank = nullptr) {
+    std::optional<std::string> picked;
+    if (ImGui::BeginCombo(id,current.empty() ? (blank ? blank : hint) : current.c_str())) {
+        if (blank && ImGui::Selectable(blank,current.empty())) picked = "";
+        for (const char* name : names)
+            if (ImGui::Selectable(name,current == name)) picked = name;
+        ImGui::EndCombo();
+    }
+    return picked;
+}
 
 const Kind* kindOf(std::string_view name) {
     const auto it = std::ranges::find_if(kinds,[&](const Kind& kind) { return name == kind.name; });
@@ -251,11 +293,12 @@ void fitNode(Json& node, const Json& entry) {
         const auto& type = text(field(inputs,it.key()),"type");
         it = literal(*it,type) || (reference(type) && it->is_string()) ? std::next(it) : values.erase(it);
     }
+    const auto& kind = text(node,"type");
     for (auto it = inputs.begin(); it != inputs.end(); ++it) {
         const auto& type = text(*it,"type");
         if (values.contains(it.key())) continue;
-        if (type == "number") values[it.key()] = 1.;
-        else if (type == "text") values[it.key()] = "";
+        if (type == "number") values[it.key()] = kind == "npc.marcar" ? markDefault(it.key()) : 1.;
+        else if (type == "text" && markNames(kind,it.key()).empty()) values[it.key()] = "";
     }
     if (!usesVariable(entry)) node.erase("variavel");
     if (text(node,"type") != "valor.comparar") node.erase("operacao");
@@ -650,6 +693,9 @@ void GraphEditor::Board::check(const Json& graph, const Json& types) {
             else if (type == "npc.expressao" && pin.name == "humor" &&
                      std::ranges::none_of(moodNames,[&](const char* mood) { return text(value) == mood; }))
                 view.error = "Escolha uma expressão da lista em:";
+            else if (!markNames(type,pin.name).empty() &&
+                     std::ranges::none_of(markNames(type,pin.name),[&](const char* name) { return text(value) == name; }))
+                view.error = "Escolha um valor da lista em:";
             if (view.error) view.detail = pin.name;
         }
     }
@@ -1824,18 +1870,15 @@ void GraphEditor::inspector(Json& d, Json& graph, const Json& types, Reply& repl
             if (!selected.empty()) values[name] = selected;
         } else if (text(field(field(entry,"inputs"),name),"type") == "variavel") ImGui::TextWrapped("Ligue um valor a esta entrada.");
         else if (text(node,"type") == "npc.animar" && name == "pose") {
-            const std::string current = text(field(values,name));
-            if (ImGui::BeginCombo("##pose",current.empty() ? "Escolher pose" : current.c_str())) {
-                for (const char* pose : poseNames)
-                    if (ImGui::Selectable(pose,current == pose)) values[name] = pose;
-                ImGui::EndCombo();
-            }
+            if (const auto pick = nameCombo("##pose",text(field(values,name)),poseNames,"Escolher pose")) values[name] = *pick;
         } else if (text(node,"type") == "npc.expressao" && name == "humor") {
-            const std::string current = text(field(values,name));
-            if (ImGui::BeginCombo("##humor",current.empty() ? "Escolher expressão" : current.c_str())) {
-                for (const char* mood : moodNames)
-                    if (ImGui::Selectable(mood,current == mood)) values[name] = mood;
-                ImGui::EndCombo();
+            if (const auto pick = nameCombo("##humor",text(field(values,name)),moodNames,"Escolher expressão")) values[name] = *pick;
+        } else if (const auto names = markNames(text(node,"type"),name); !names.empty()) {
+            const char* hint = name == "tipo" ? "Escolher tipo" : name == "parte" ? "Escolher parte" : "Escolher lado";
+            const char* blank = text(node,"type") == "npc.limpar_marcas" ? "Todas" : nullptr;
+            if (const auto pick = nameCombo(("##"+name).c_str(),text(field(values,name)),names,hint,blank)) {
+                if (!pick->empty()) values[name] = *pick;
+                else if (values.contains(name)) values.erase(name);
             }
         } else if (text(node,"type") == "npc.falar" && name == "fala") {
             const std::string current = text(field(values,name));

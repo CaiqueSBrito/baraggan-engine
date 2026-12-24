@@ -31,8 +31,14 @@ VENN_BLUEPRINT_NODE("npc.olhar_jogador", "NPC olhar para o jogador", "NPCs", act
     "Vira o NPC para onde o jogador está agora. Ele não continua acompanhando.")
 VENN_BLUEPRINT_NODE("npc.animar", "Animar NPC", "NPCs", action, "npc", "entrada:exec,npc:npc!,pose:text!|saida:exec",
     "Põe o NPC na pose escolhida. Ela vale até outra pose ou até ele andar.")
+VENN_BLUEPRINT_NODE("npc.derrubar", "Derrubar NPC", "NPCs", action, "npc", "entrada:exec,npc:npc!,direcao:number!,forca:number!|saida:exec",
+    "Derruba o NPC com um golpe no peito. A direção é em graus a partir da frente dele: 0 empurra para a frente, 180 para trás. A força vai de 0 a 300 N·s. Ele fica caído até outra pose ou até andar.")
 VENN_BLUEPRINT_NODE("npc.expressao", "Expressão do NPC", "NPCs", action, "npc", "entrada:exec,npc:npc!,humor:text!|saida:exec",
     "Muda a expressão do rosto do NPC. Ela vale até outra expressão.")
+VENN_BLUEPRINT_NODE("npc.marcar", "Marcar NPC", "NPCs", action, "npc", "entrada:exec,npc:npc!,tipo:text!,parte:text!,lado:text,altura:number,raio:number,forca:number,idade:number|saida:exec",
+"Põe uma ferida, sangue, curativo ou sujeira no corpo do NPC. No mesmo lugar, troca a do mesmo tipo.")
+VENN_BLUEPRINT_NODE("npc.limpar_marcas", "Limpar marcas do NPC", "NPCs", action, "npc", "entrada:exec,npc:npc!,tipo:text|saida:exec",
+"Tira do corpo do NPC as marcas do tipo escolhido, ou todas se não escolher tipo.")
 VENN_BLUEPRINT_NODE("npc.falar", "Falar", "NPCs", action, "npc", "entrada:exec,npc:npc!,fala:text!|saida:exec",
     "O NPC diz a fala escolhida, com legenda e com a voz dele, se houver. O blueprint segue sem esperar o fim da fala.")
 VENN_BLUEPRINT_NODE("npc.distancia", "Distância até o jogador", "NPCs", value, "", "npc:npc!|metros:number",

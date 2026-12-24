@@ -4,6 +4,7 @@
 #include "blueprint.hpp"
 #include "renderer.hpp"
 #include <glm/geometric.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cmath>
@@ -25,6 +26,10 @@ constexpr float followThrough = .75f; // Até onde o golpe segue além do corpo:
 constexpr float shoulder = 1.2f;      // Folga do rombo sobre o corpo de quem bate: a borda recua até 14%.
 constexpr float smallestHole = .2f, largestHole = 1.5f; // Metros; o máximo de damage.py.
 
+constexpr float clawForce = 110.f, leastForce = 40.f; // N·s de um golpe de criatura, pelo dano dele.
+constexpr float lyingHeight = .45f;   // Metros de um corpo caído acima do piso.
+constexpr int blowFrames = 2;         // O golpe de um quadro só fere o morador no seguinte.
+
 [[noreturn]] void broken(const std::string& reason) { throw std::runtime_error(reason); }
 } // namespace
 
@@ -33,17 +38,105 @@ bool Case::claims(std::string_view npc) const {
            std::ranges::any_of(victims_,[&](const Victim& v) { return v.wound >= 1 && v.id == npc; });
 }
 
+std::string_view Case::bodyId(int slot) const {
+    return slot == Parasite && spec_.parasite ? std::string_view(spec_.parasite->id) : residentIds[size_t(slot)];
+}
+
+void Case::blow(std::string_view id, vec3 point, vec3 direction, float force) {
+    const float length = glm::length(direction);
+    if (!(length > 1e-4f)) return;
+    std::erase_if(blows_,[&](const Blow& b) { return b.id == id; });
+    blows_.push_back({std::string(id),{point,direction/length,force}});
+}
+
+std::span<const Downed> Case::downed(Exploration& player) {
+    downed_.clear();
+    if (vennCast()) for (int i = 0; i < ActorCount; ++i) {
+        const auto& actor = state.actors[i];
+        if (!actor.visible) continue;
+        if (i < Parasite && (state.carried == i || state.support[i] >= 0)) continue;
+        if (actor.alive && (i == Parasite || state.physical[i] != Physical::Critical)) continue;
+        downed_.push_back({.id = bodyId(i),.model = bodyId(i),.feet = actor.feet,
+                           .orientation = glm::angleAxis(actor.yaw,vec3(0,1,0))});
+    }
+    for (const auto& victim : victims_) if (victim.wound >= 1)
+        downed_.push_back({.id = victim.id,.model = victim.body.modelId,.feet = victim.body.feet,
+                           .orientation = glm::angleAxis(victim.body.yaw,vec3(0,1,0))});
+    for (size_t i = 0; i < creatures.size(); ++i) {
+        const auto& c = creatures.creature(i);
+        if (!c.alive() && c.manifested() && !c.species().bodiless)
+            downed_.push_back({.id = creatures.id(i),.model = c.species().id,.feet = c.feet(),.orientation = c.orientation()});
+    }
+    for (const auto& npc : player.downed()) if (!claims(npc.id)) downed_.push_back(npc);
+    for (auto& body : downed_) {
+        body.resting |= rested_;
+        if (const auto hit = std::ranges::find(blows_,body.id,&Blow::id); hit != blows_.end()) body.hit = hit->impulse;
+    }
+    rested_ = false;
+    std::erase_if(blows_,[](Blow& b) { return ++b.frames >= blowFrames; });
+    return downed_;
+}
+
+void Case::lay(Exploration& player, std::string_view id, vec3 feet) {
+    if (vennCast()) for (int i = 0; i < ActorCount; ++i) if (bodyId(i) == id) {
+        state.actors[i].feet = feet;
+        return;
+    }
+    if (const auto victim = std::ranges::find(victims_,id,&Victim::id); victim != victims_.end() && victim->wound >= 1) {
+        victim->body.feet = feet;
+        return;
+    }
+    for (size_t i = 0; i < creatures.size(); ++i) if (creatures.id(i) == id) {
+        creatures.creature(i).lay(feet);
+        return;
+    }
+    player.lay(id,feet);
+}
+
+void Case::dress() {
+    for (int i = 0; i < Parasite; ++i) {
+        auto& marks = castMarks_[i] = consequences_.marks(i);
+        // O morador do elenco leva também as marcas postas no NPC que ele encarna.
+        for (const auto& npc : room_.npcs)
+            if (spec_.embodies(npc.id) && npc.id.ends_with(residentIds[i]))
+                for (const auto& mark : npc.marks) marks.add(mark);
+        state.actors[i].marks = marks;
+    }
+    auto& bug = castMarks_[Parasite];
+    bug.clear();
+    if (parasiteHits_ > 0) {
+        bug.add({.kind = MarkKind::Wound, .species = "manto", .amount = parasiteHits_ > 1 ? .55f : .25f});
+        // Só o tiro no nódulo mata no primeiro acerto; a outra morte assim é a do hospedeiro.
+        if (parasiteHits_ == 1 && !state.actors[Parasite].alive && consequences_.link() != P06Link::HostLost)
+            bug.add({.kind = MarkKind::Wound, .species = "nodulo"});
+    }
+    state.actors[Parasite].marks = bug;
+}
+
 std::span<const PlacedActor> Case::people(Exploration& player) {
     const auto standing = player.npcs();
     if (victims_.empty()) return standing;
     people_.assign(standing.begin(),standing.end());
-    for (const auto& victim : victims_) {
-        if (victim.wound >= 1) {
+    for (auto& victim : victims_) {
+        const bool dead = victim.wound >= 1;
+        const float harm = std::clamp(victim.wound,.4f,1.f), age = dead ? std::min(victim.body.seconds/300,1.f) : 0.f;
+        victim.marks.clear();
+        for (const auto& hurt : {Hurt{.part = BodyPart::RightForearm,.side = BodySide::Right,.along = .55f,.size = harm,.amount = harm,.blood = harm,.age = age},
+                                 Hurt{.part = BodyPart::Torso,.along = .72f,.size = harm,.amount = harm,.blood = harm,.age = age}}) {
+            if (hurt.part == BodyPart::Torso && victim.wound < .5f) break;
+            victim.marks.add(lesion(hurt));
+            victim.marks.add(bleeding(hurt));
+        }
+        for (const auto& mark : player.marks(*std::ranges::find(room_.npcs,victim.id,&PlacedActor::id))) victim.marks.add(mark);
+        victim.body.marks = victim.marks;
+        if (dead) {
             people_.push_back(victim.body);
             continue;
         }
         const auto person = std::ranges::find(people_,victim.id,&PlacedActor::id);
-        if (person == people_.end() || person->walking || victim.pain <= 0) continue;
+        if (person == people_.end()) continue;
+        person->marks = victim.marks;
+        if (person->walking || victim.pain <= 0) continue;
         person->motion = ResidentMotion::Pain;
         person->seconds = painSeconds-victim.pain;
     }
@@ -84,14 +177,15 @@ void Case::advanceCreatures(Exploration& player, const View& view, const Acousti
     if (vennCast()) for (int i = 0; i < Parasite; ++i) {
         const auto& actor = state.actors[i];
         if (actor.visible) crowd_.push_back({.id = residentPresence+i,.name = residentIds[i],.feet = actor.feet,
-            .height = personHeight,.radius = personRadius,.speed = actor.speed,.voice = float(state.speaking == i),
+            .height = lying(i) ? lyingHeight : personHeight,.radius = personRadius,.speed = actor.speed,.voice = float(state.speaking == i),
             .alive = actor.alive});
     }
     const auto persons = people(player);
     for (const auto& person : persons) {
         const auto index = std::ranges::find(room_.npcs,person.id,&PlacedActor::id)-room_.npcs.begin();
         const bool dead = person.motion == ResidentMotion::Die && claims(person.id);
-        crowd_.push_back({.id = npcPresence+int(index),.name = person.id,.feet = person.feet,.height = personHeight,
+        crowd_.push_back({.id = npcPresence+int(index),.name = person.id,.feet = person.feet,
+            .height = fallen_ && fallen_->hips(person.id) ? lyingHeight : personHeight,
             .radius = personRadius,.speed = person.walking ? NpcState::defaultSpeed : 0.f,.voice = person.talk,
             .alive = !dead});
     }
@@ -166,6 +260,10 @@ bool Case::heedCreatures(const Exploration& house, const View& view, std::span<c
             break;
         case Kind::Contact: {
             batter(house,creature,event);
+            // Quem é atingido está à frente dela.
+            if (event.presence >= 0 && !player)
+                blow(presenceName(event.presence),event.point,creature.orientation()*vec3(0,0,1),
+                     std::max(leastForce,clawForce*std::min(1.f,event.amount)));
             if (event.presence < 0 || event.presence >= Habitat::firstCreature) break;
             if (event.presence < npcPresence) {
                 urgent |= player;

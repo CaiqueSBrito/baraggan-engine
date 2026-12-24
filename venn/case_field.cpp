@@ -19,6 +19,7 @@ namespace venn {
 namespace {
 
 constexpr glm::vec3 up{0, 1, 0};
+constexpr float parasiteForce = 60.f; // N·s de um golpe da criatura do elenco.
 
 // Rota guiada da primeira noite: chegar, desembarcar, bater, conversar, instalar e vigiar.
 constexpr std::array<Tutorial::RouteStep, 6> openingRoute{{
@@ -159,7 +160,12 @@ void Case::consumeHits(const Exploration& player, const View& view) {
     for (std::size_t i = 0; i < std::size_t(state.hitCount); ++i) {
         const Hit& hit = state.hits[i];
         if (hit.victim < 0) clinic_.hit(hit.at, feet, yaw, eyeHeight, hit.piercing, state.difficulty);
-        else consequences_.hit(hit, state);
+        else {
+            const auto id = bodyId(hit.victim);
+            if (hit.cause == Cause::Creature && std::ranges::find(blows_, id, &Blow::id) == blows_.end())
+                blow(id, hit.at, hit.at - state.actors[Parasite].feet, parasiteForce);
+            consequences_.hit(hit, state);
+        }
     }
     state.hitCount = 0;
 }

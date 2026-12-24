@@ -265,8 +265,34 @@ def _validate_ambients(doc, table):
 
 
 NPC_SPEED = .4, 2.5  # m/s; fora disso a passada do clipe de andar não acompanha os pés.
+NPC_PUSH_YAW = -180, 180  # Graus a partir da frente do NPC; 0 empurra para a frente, 180 para trás.
+NPC_PUSH_FORCE = 0, 300  # N·s no peito; zero só desaba o NPC.
 NPC_GAZES = 'jogador', 'frente'  # Sem escolha, olha quem chega perto.
 NPC_FACE = dict(mood_amount=1, skin=2, eyes=2, hair=2)  # Máximo de cada força do rosto; o mínimo é zero.
+NPC_MARK_FIELDS = ('kind', 'part', 'side', 'along', 'radius', 'amount', 'age')  # Os campos de `Mark`, sem a espécie.
+NPC_MARK_LIMIT = 8  # Como MaxMarks do corpo: as marcas além disso não aparecem.
+
+
+def _validate_marks(npc_id, marks):
+    """Marcas do corpo de um NPC: até oito, cada uma com exatamente os campos de `Mark`."""
+    if not isinstance(marks, list) or len(marks) > NPC_MARK_LIMIT:
+        raise Invalid(npc_id, 'npc.marks', 'lista de marcas inválida', f'Use uma lista de até {NPC_MARK_LIMIT} marcas')
+    kinds, parts, sides = blueprint.mark_kinds(), blueprint.body_parts(), blueprint.body_sides()
+    for index, mark in enumerate(marks):
+        where = f'npc.marks[{index}]'
+        if not isinstance(mark, dict) or set(mark) != set(NPC_MARK_FIELDS):
+            raise Invalid(npc_id, where, 'marca com campos errados', f'Use exatamente {", ".join(NPC_MARK_FIELDS)}')
+        if mark['kind'] not in kinds:
+            raise Invalid(npc_id, f'{where}.kind', 'tipo de marca desconhecido', f'Use {", ".join(kinds)}')
+        if mark['part'] not in parts:
+            raise Invalid(npc_id, f'{where}.part', 'parte do corpo desconhecida', f'Use {", ".join(parts)}')
+        if mark['side'] not in sides:
+            raise Invalid(npc_id, f'{where}.side', 'lado do corpo desconhecido', f'Use {", ".join(sides)}')
+        for field in ('along', 'radius', 'amount', 'age'):
+            low, high = blueprint.MARK_RANGE[field]
+            value = mark[field]
+            if type(value) not in (int, float) or not low <= value <= high:
+                raise Invalid(npc_id, f'{where}.{field}', 'valor fora do intervalo', f'Use de {low:g} a {high:g}')
 
 
 def _validate_npcs(doc, npcs):
@@ -314,6 +340,16 @@ def _validate_npcs(doc, npcs):
             if type(speed) not in (int, float) or not NPC_SPEED[0] <= speed <= NPC_SPEED[1]:
                 raise Invalid(npc_id, 'npc.speed', 'velocidade fora do intervalo',
                               f'Use de {NPC_SPEED[0]} a {NPC_SPEED[1]} m/s')
+        if 'push_yaw' in npc:
+            push_yaw = npc['push_yaw']
+            if type(push_yaw) not in (int, float) or not NPC_PUSH_YAW[0] <= push_yaw <= NPC_PUSH_YAW[1]:
+                raise Invalid(npc_id, 'npc.push_yaw', 'giro do golpe fora do intervalo',
+                              f'Use de {NPC_PUSH_YAW[0]} a {NPC_PUSH_YAW[1]} graus')
+        if 'push_force' in npc:
+            push_force = npc['push_force']
+            if type(push_force) not in (int, float) or not NPC_PUSH_FORCE[0] <= push_force <= NPC_PUSH_FORCE[1]:
+                raise Invalid(npc_id, 'npc.push_force', 'força do golpe fora do intervalo',
+                              f'Use de {NPC_PUSH_FORCE[0]} a {NPC_PUSH_FORCE[1]} N·s')
         if 'mood' in npc and npc['mood'] not in blueprint.moods():
             raise Invalid(npc_id, 'npc.mood', 'expressão desconhecida', f'Use {", ".join(blueprint.moods())}')
         if 'gaze' in npc and npc['gaze'] not in NPC_GAZES:
@@ -321,6 +357,8 @@ def _validate_npcs(doc, npcs):
         for field, high in NPC_FACE.items():
             if field in npc and (type(npc[field]) not in (int, float) or not 0 <= npc[field] <= high):
                 raise Invalid(npc_id, f'npc.{field}', 'valor fora do intervalo', f'Use de 0 a {high}')
+        if 'marks' in npc:
+            _validate_marks(npc_id, npc['marks'])
         categories = npc.get('categories')
         if not isinstance(categories, list):
             raise ValueError(f'{npc_id}: lista de categorias inválida')
@@ -873,9 +911,9 @@ def arrange(doc, d, root, action):
                     for cat in src.get('categories', [])
                 ],
             )
-            for field in ('model', 'pose', 'speed', 'voice_actor', 'mood', 'gaze', *NPC_FACE):
+            for field in ('model', 'pose', 'speed', 'push_yaw', 'push_force', 'voice_actor', 'mood', 'gaze', 'marks', *NPC_FACE):
                 if field in src:
-                    copied[field] = src[field]
+                    copied[field] = deepcopy(src[field])
             if 'uncategorized' in src:
                 copied['uncategorized'] = _copy_lines(src['uncategorized'])
             d['npcs'][new_id] = copied

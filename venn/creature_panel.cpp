@@ -1964,11 +1964,10 @@ void CreaturePanel::labCenter(const Area& area) {
     worn.clear();
     for (const auto& range : view.ranges()) {
         const int part = ownerOf(range,parts);
-        auto& tone = worn.emplace_back(Tone::Plain);
+        auto& wear = worn.emplace_back(LabView::Wear{});
         if (part < 0) continue;
-        if (!c.wounds().attached(part)) tone.reset();
-        else if (c.wounds().lost(part)) tone = Tone::Faded;
-        else if (c.wounds().wound(part) > 0) tone = Tone::Marked;
+        if (!c.wounds().attached(part)) wear.reset();
+        else wear = {c.wounds().lost(part) ? Tone::Faded : Tone::Plain,c.wounds().share(part)};
     }
     if (const auto feet = arena.draw(scene,*lab,view,worn)) lab->moveVisitor(*feet);
     if (ImGui::IsWindowHovered() && !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F,false)) arena.look(LabView::Look::Orbit);

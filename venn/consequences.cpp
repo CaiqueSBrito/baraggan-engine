@@ -359,6 +359,7 @@ void Consequences::trauma(int victim, Cause cause) {
     if (r.physical == Physical::Healthy && !collapse) {
         r.physical = Physical::Injured;
         r.remaining = 3.f * kP06Day;
+        r.treatmentStage = 0;
     } else {
         if (!wasCritical || (r.remaining <= 0.f && !canDie(r.cause) && canDie(cause))) r.remaining = kP06CriticalTime;
         r.physical = Physical::Critical;
@@ -376,6 +377,7 @@ void Consequences::trauma(int victim, Cause cause) {
     }
     r.cause = cause;
     if (collapse) {
+        r.dust = 1.f;
         r.buried = true;
         r.supportId.clear();
         if (carried_ == victim) carried_ = -1;
@@ -387,12 +389,10 @@ void Consequences::die(int victim, Cause cause, bool expired, float elapsedBehin
     if (!validResident(victim)) return;
     ResidentState& r = residents_[victim];
     if (r.physical == Physical::Dead) return;
-    const float clock = game_ ? (20.5f * 3600.f + game_->elapsed * 12.f) : 0.f;
     r.physical = Physical::Dead;
     r.deathCause = cause;
-    r.deathAt = clock - std::max(0.f, elapsedBehind);
-    r.remaining = 0.f;
-    r.treatmentStage = 0;
+    r.deathAt = clock() - std::max(0.f, elapsedBehind);
+    r.remaining = 0.f; // O curativo fica no corpo.
     if (baneCaused(cause)) baneDeath_ = true;
     if (carried_ == victim) setDownCarried(true, "");
     if (fieldVictim_ == victim) interrupt();
@@ -412,6 +412,65 @@ void Consequences::die(int victim, Cause cause, bool expired, float elapsedBehin
         if (!creatureBuried()) linkedCreatureDeath();
     }
     evaluateOutcomeInternal(false);
+}
+float Consequences::clock() const { return game_ ? 20.5f * 3600.f + game_->elapsed * 12.f : 0.f; }
+void Consequences::dusted(int i, float amount) {
+    if (validResident(i)) residents_[i].dust = std::max(residents_[i].dust, amount);
+}
+MarkList Consequences::marks(int i) const {
+    const ResidentState& r = resident(i);
+    // O ferimento principal e o segundo, que só aparece nos casos graves.
+    const auto place = [](Cause cause, bool second) -> Hurt {
+        switch (cause) {
+        case Cause::Creature:
+            if (second) return {.part = BodyPart::Torso, .along = .72f};
+            return {.part = BodyPart::RightForearm, .side = BodySide::Right, .along = .55f};
+        case Cause::Shot:
+            if (second) return {.part = BodyPart::LeftArm, .along = .5f};
+            return {.part = BodyPart::Torso, .along = .55f};
+        default:
+            if (second) return {.part = BodyPart::LeftLeg, .along = .4f};
+            return {.part = BodyPart::Head, .along = .74f};
+        }
+    };
+    MarkList out;
+    const bool dead = r.physical == Physical::Dead;
+    // Quem morre da própria ferida crítica não ganha outra.
+    if (dead && r.deathCause != Cause::None && r.deathCause != r.cause) {
+        Hurt fresh = place(r.deathCause, false);
+        fresh.size = .9f;
+        fresh.age = std::clamp((clock() - r.deathAt) / 3600.f, 0.f, 1.f);
+        out.add(lesion(fresh));
+        out.add(bleeding(fresh));
+    }
+    if (r.physical != Physical::Healthy && (!dead || r.cause != Cause::None)) {
+        const bool light = r.physical == Physical::Injured, dressed = r.treatmentStage > 0;
+        // Cicatriza no último dia.
+        const float left = light ? std::clamp(r.remaining / kP06Day, 0.f, 1.f) : 1.f;
+        const float age = light ? std::clamp((3.f * kP06Day - r.remaining) / 7200.f, 0.f, 1.f)
+                        : r.physical == Physical::Critical ? std::clamp(1.f - r.remaining / kP06CriticalTime, 0.f, 1.f) : 1.f;
+        for (const bool second : {false, true}) {
+            if (second && light) break;
+            Hurt hurt = place(r.cause, second);
+            hurt.size = light ? .5f : .9f;
+            hurt.amount = left;
+            hurt.blood = left * (r.treatmentStage > 1 ? .5f : 1.f);
+            hurt.age = dressed ? 1.f : age;
+            hurt.dressed = dressed;
+            out.add(lesion(hurt));
+            out.add(bleeding(hurt));
+        }
+    }
+    if (r.dust > 0.f) {
+        const auto cover = [&](BodyPart part, BodySide side, float along, float radius) {
+            out.add({.kind = MarkKind::Dirt, .part = part, .side = side, .along = along, .radius = radius, .amount = r.dust});
+        };
+        cover(BodyPart::Head, BodySide::Front, .55f, .12f);
+        cover(BodyPart::Torso, BodySide::Front, .65f, .26f);
+        cover(BodyPart::Torso, BodySide::Back, .6f, .26f);
+        cover(BodyPart::LeftLeg, BodySide::Front, .5f, .14f);
+    }
+    return out;
 }
 void Consequences::hit(const Hit& impact, GameState& game) {
     game_ = &game;
@@ -444,6 +503,7 @@ void Consequences::advanceResidentConditions(float seconds) {
     for (int i = 0; i < kResidents; ++i) {
         ResidentState& r = residents_[i];
         r.shock = std::max(0.f, r.shock - gameSeconds);
+        if (!r.buried && r.physical != Physical::Dead) r.dust = std::max(0.f, r.dust - gameSeconds / kP06DustTime);
         if (r.physical == Physical::Healthy || r.physical == Physical::Dead) continue;
         r.remaining -= gameSeconds;
         if (r.remaining > 0.f) continue;
@@ -574,6 +634,7 @@ bool Consequences::treatStep(int victim, float dt) {
         notice_ = "Compressão concluída · mantenha para limpar e estabilizar";
         return true;
     }
+    r.dust = 0.f; // A limpeza do socorro tira o pó.
     r.physical = Physical::Stabilized;
     r.remaining = 4.f * kP06Day;
     if (!canWalk(victim)) r.sleeping = false;
@@ -1001,6 +1062,7 @@ void Consequences::save(nlohmann::json& root) const {
         item["desconfianca"] = r.distrust;
         item["dormindo"] = r.sleeping;
         item["etapa"] = r.treatmentStage;
+        item["poeira"] = r.dust;
         item["viram"] = r.witnessedBy;
         item["conhecem"] = r.knownBodies;
         item["viram_impacto"] = r.witnessedCriticalImpact;
@@ -1170,6 +1232,7 @@ void Consequences::load(const nlohmann::json& root) {
                 r.distrust = boolean(item, "desconfianca");
                 r.sleeping = boolean(item, "dormindo");
                 r.treatmentStage = std::clamp(int(number(item, "etapa", 0.0)), 0, 2);
+                r.dust = std::clamp(float(number(item, "poeira", 0.0)), 0.f, 1.f);
                 r.witnessedBy = strings(item, "viram");
                 r.knownBodies = strings(item, "conhecem");
                 r.witnessedCriticalImpact = strings(item, "viram_impacto");

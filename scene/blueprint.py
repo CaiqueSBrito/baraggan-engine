@@ -9,7 +9,7 @@ import sys
 
 
 _CATALOG = Path(__file__).resolve().parents[1] / 'venn' / 'blueprint.inc'
-_NAME = re.compile(r'VENN_(?:POSE|MOOD)\("([^"]+)",\s*([A-Za-z0-9_]+)\)')
+_NAME = re.compile(r'VENN_(?:POSE|MOOD|MARK_KIND|BODY_PART|BODY_SIDE)\("([^"]+)",\s*([A-Za-z0-9_]+)\)')
 _NODE = re.compile(
     r'\s*VENN_BLUEPRINT_NODE\("([^"]+)",\s*"([^"]+)",\s*"([^"]+)",\s*(event|action|flow|value),'
     r'\s*"([^"]*)",\s*"([^"]*)",\s*"([^"]+)"\)'
@@ -21,6 +21,10 @@ _LUGAR_KINDS = ('asset', 'object', 'npc', 'switch')
 _OPERATIONS = ('=', '≠', '<', '≤', '>', '≥')
 _NODE_FIELDS = ('x', 'y', 'variavel', 'operacao')
 _VARIABLE_NODES = ('variavel.ler', 'variavel.gravar')
+# Faixas das marcas do corpo, como em mark.hpp: along, amount e age de 0 a 1; radius em metros.
+MARK_RANGE = dict(along=(0, 1), radius=(.01, .4), amount=(0, 1), age=(0, 1))
+# Pino do nó npc.marcar com a faixa do campo da marca.
+_MARK_PINS = dict(altura='along', raio='radius', forca='amount', idade='age')
 # Um objeto aciona o blueprint de outro: a ação de quem liga e o evento de quem recebe.
 _CONNECT, _RECEIVED = 'objeto.ligar', 'objeto.ligado'
 
@@ -62,6 +66,21 @@ def poses():
 def moods():
     """Nomes das expressões de rosto dos NPCs, na ordem da tabela única."""
     return _names('moods.inc')
+
+
+def mark_kinds():
+    """Tipos de marca no corpo, na ordem da tabela única."""
+    return _names('mark_kinds.inc')
+
+
+def body_parts():
+    """Partes do corpo que recebem marca, na ordem da tabela única."""
+    return _names('body_parts.inc')
+
+
+def body_sides():
+    """Lados da parte de marca, na ordem da tabela única."""
+    return _names('body_sides.inc')
 
 
 @cache
@@ -262,6 +281,20 @@ def _graph(graph, where):
                 raise ValueError(f'{here}: expressão inexistente: {value}')
             if name == 'fluxo.esperar' and pin == 'segundos' and value < 0:
                 raise ValueError(f'{here}: espera negativa')
+            if name == 'npc.derrubar' and pin == 'forca' and not 0 <= value <= 300:
+                raise ValueError(f'{here}: força de queda fora de 0 a 300 N·s')
+            if name == 'npc.marcar' and pin == 'tipo' and value not in mark_kinds():
+                raise ValueError(f'{here}: tipo de marca inexistente: {value}')
+            if name == 'npc.marcar' and pin == 'parte' and value not in body_parts():
+                raise ValueError(f'{here}: parte do corpo inexistente: {value}')
+            if name == 'npc.marcar' and pin == 'lado' and value not in body_sides():
+                raise ValueError(f'{here}: lado do corpo inexistente: {value}')
+            if name == 'npc.limpar_marcas' and pin == 'tipo' and value not in mark_kinds():
+                raise ValueError(f'{here}: tipo de marca inexistente: {value}')
+            if name == 'npc.marcar' and pin in _MARK_PINS:
+                low, high = MARK_RANGE[_MARK_PINS[pin]]
+                if not low <= value <= high:
+                    raise ValueError(f'{here}: {pin} fora de {low:g} a {high:g}')
             if name == 'evento.intervalo' and value <= 0:
                 raise ValueError(f'{here}: intervalo ≤ 0')
         nodes[identifier] = dict(spec=spec, node=node)

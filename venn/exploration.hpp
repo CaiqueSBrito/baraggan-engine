@@ -5,11 +5,13 @@
 #include "lights.hpp"
 #include "nearby.hpp"
 #include "placement.hpp"
+#include "fallen.hpp"
 #include "footing.hpp"
 #include <nlohmann/json_fwd.hpp>
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -96,6 +98,7 @@ struct Room {
     static constexpr size_t maxSounds = 32;
     std::vector<SoundSource> sounds;
     std::vector<PlacedActor> npcs; // Os que têm modelo, como foram postos na planta.
+    std::vector<MarkList> npcMarks; // Dono das listas que `npcs[i].marks` mostra; reservado antes de povoar.
     bool collides(int i) const { return i != rug() && !removed[i]; }
     // Pose da folha da porta aberta em `angle` radianos: cosseno, seno e deslocamento em XZ.
     glm::vec4 swung(int door, float angle) const;
@@ -161,6 +164,9 @@ struct Movement {
     bool sprint{}, crouch{}, grab{};
 };
 
+// Os NPCs de `npcs` que caem agora: pose Caindo, sem andar. Onde o corpo está, e de onde ele cai.
+std::vector<Downed> downedIn(std::span<const PlacedActor> npcs);
+
 class Exploration {
 public:
     Exploration(const Room& room, const View& start);
@@ -182,6 +188,12 @@ public:
     const Machine* blueprintMachine() const { return machine.get(); }
     // NPCs com modelo, onde os blueprints os deixaram.
     std::span<const PlacedActor> npcs();
+    // NPCs que caem agora, para o módulo de queda.
+    std::vector<Downed> downed();
+    // Põe o NPC onde o corpo está: no blueprint, se ele está na máquina; senão guarda o ponto para `npcs()`.
+    void lay(std::string_view id, glm::vec3 feet);
+    // As marcas de um NPC da planta: as da máquina, se ele está nela; senão as da planta.
+    std::span<const Mark> marks(const PlacedActor& placed) const;
     // NPCs que a ocorrência encarna por conta própria: saem de npcs() e os blueprints não os comandam.
     void reserve(std::function<bool(std::string_view)> cast);
     // Varre uma esfera (raio zero: um raio) pela casa sólida, com portas e móveis onde estão.
@@ -204,6 +216,7 @@ private:
 
     const Room& room;
     std::vector<Body> moving;
+    std::map<std::string, glm::vec3, std::less<>> loose; // NPC sem máquina: o quadril que `lay` lhe deu.
     mutable std::vector<int> close, touching; // Rascunho das buscas por corpos.
     const Body& body(int i) const { return i < room.rug() ? moving[i] : room.bodies[i]; }
     bool clear(int index, const Body& candidate, glm::vec2 player) const;

@@ -34,6 +34,7 @@ inline constexpr float kP06ShockTime = 1800.0f;
 inline constexpr float kP06BurialTime = 30.0f;
 inline constexpr float kP06RescueTime = 30.0f;
 inline constexpr float kP06TreatStageTime = 3.0f;
+inline constexpr float kP06DustTime = 6.0f * 3600.0f; // A poeira some sozinha.
 inline constexpr float kP06DefeatTime = 2.0f * kP06Day;
 inline constexpr int kP06AgreedPayment = 750;
 inline constexpr int kP06DiscountPercent = 90;
@@ -52,6 +53,7 @@ struct ResidentState {
     float remaining = 0.0f;
     float shock = 0.0f;
     int treatmentStage = 0;
+    float dust = 0.0f; // Poeira de desabamento no corpo, de 0 a 1.
     bool buried = false;
     bool grieving = false;
     bool distrust = false;
@@ -180,6 +182,8 @@ public:
     void applyDamageSource(const std::string& sourceId, int breach);
     // Colapso de área: registra fontes e reserva e aplica trauma aos residentes dentro.
     void collapseArea(const std::vector<std::string>& sourceIds, const std::vector<int>& residentsInside, Cause cause);
+    // O pó de um desabamento próximo pousa no morador; não limpa quem já está pior.
+    void dusted(int resident, float amount);
     bool buryCreature(const glm::vec3& anchor);
     bool takeBurialEmerged();
     void linkedCreatureDeath();
@@ -190,6 +194,8 @@ public:
 
     // Consultas.
     const ResidentState& resident(int i) const;
+    // O que se vê no corpo: ferimentos pela causa, curativo pelo socorro e poeira.
+    MarkList marks(int resident) const;
     Physical physical(int i) const;
     bool canWalk(int i) const;
     bool residentSheltered(int i) const;
@@ -283,6 +289,7 @@ private:
     bool canWitness(int resident) const;
     bool canDie(Cause cause) const;
     ResidentState& slot(int resident);
+    float clock() const; // Segundos do relógio da ocorrência, os mesmos de ResidentState::deathAt.
     Actor& actor(int resident) const;
 
     GameState* game_ = nullptr;

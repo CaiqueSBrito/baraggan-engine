@@ -7,6 +7,12 @@
 #include <set>
 
 namespace venn {
+glm::vec3 pushOf(float yaw, const nlohmann::json& npc) {
+    // Frente = {sin yaw, 0, cos yaw}, girada pelo `push_yaw` do plano.
+    const float a = yaw + glm::radians(npc.value("push_yaw",0.f));
+    const float force = npc.value("push_force",0.f);
+    return {std::sin(a) * force, 0.f, std::cos(a) * force};
+}
 namespace {
 using Json = nlohmann::json;
 using glm::vec3;
@@ -14,9 +20,11 @@ vec3 xyz(const Json& v) { return {v.at(0).get<float>(),v.at(1).get<float>(),v.at
 Body volume(vec3 p, vec3 half, glm::vec2 axis = {1,0}) {
     return {{p.x,p.z},{half.x,half.z},axis,p.y-half.y,p.y+half.y};
 }
-PlacedActor standing(const std::string& id, const Json& npc) {
-    return {id,npc.at("model"),xyz(npc.at("position")),glm::radians(npc.value("yaw",0.f)),false,0,
-            residentMotion(npc.value("pose",std::string{})).value_or(ResidentMotion::Auto),-1.f,Posture::Normal,faceOf(npc)};
+PlacedActor standing(const std::string& id, const Json& npc, const MarkList& marks) {
+    const float yaw = glm::radians(npc.value("yaw",0.f));
+    const auto motion = residentMotion(npc.value("pose",std::string{})).value_or(ResidentMotion::Auto);
+    const glm::vec3 push = motion == ResidentMotion::Fall ? pushOf(yaw, npc) : glm::vec3{};
+    return {id,npc.at("model"),xyz(npc.at("position")),yaw,false,0,motion,-1.f,Posture::Normal,faceOf(npc),marks,push};
 }
 
 // O editor envia a autoria do bairro inteiro; a máquina recebe só os objetos desta casa.
@@ -55,7 +63,7 @@ Json blueprints(const Json& studio, const Json& entities) {
             const auto source = table->find(id);
             if (source == table->end() || !source->is_object() || !source->contains("position")) continue;
             Json item = {{"position",source->at("position")}};
-            for (const char* key : {"yaw","height","radius","voice_actor","pose","speed"})
+            for (const char* key : {"yaw","height","radius","voice_actor","pose","speed","push_yaw","push_force","marks"})
                 if (source->contains(key)) item[key] = source->at(key);
             Json falas = Json::array();
             const auto addLines = [&](const Json& lines) {
@@ -202,16 +210,25 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         if (room.floorSlips.size() != room.zones.size()) throw std::runtime_error("Escorregamento dos cômodos incompatível com casa.vig");
     }
     room.npcs.clear();
+    room.npcMarks.clear();
     room.blueprints.reset();
     room.profiles.reset();
     const auto& d = data.at("studio");
     if (const auto profiles = d.find("motion"); profiles != d.end() && !profiles->empty())
         room.profiles = std::make_shared<const Json>(*profiles);
     const auto& entities = data.at("entities");
-    if (const auto npcs = d.find("npcs"); npcs != d.end())
+    if (const auto npcs = d.find("npcs"); npcs != d.end()) {
+        // As listas de marcas não podem realocar: cada PlacedActor guarda um ponteiro para a sua.
+        std::size_t placed = 0;
         for (const auto& [id,npc] : npcs->items())
-            if (entities.contains(id) && !npc.value("model",std::string{}).empty())
-                room.npcs.push_back(standing(id,npc));
+            if (entities.contains(id) && !npc.value("model",std::string{}).empty()) ++placed;
+        room.npcMarks.reserve(placed);
+        for (const auto& [id,npc] : npcs->items()) {
+            if (!entities.contains(id) || npc.value("model",std::string{}).empty()) continue;
+            room.npcMarks.push_back(npc.contains("marks") ? marksOf(npc.at("marks")) : MarkList{});
+            room.npcs.push_back(standing(id,npc,room.npcMarks.back()));
+        }
+    }
     const auto& root = data.at("root").get_ref<const std::string&>();
     for (const auto& [id,item] : entities.items()) {
         if (item.at("kind") != "light") continue;

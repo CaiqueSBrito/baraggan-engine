@@ -1,9 +1,11 @@
 #pragma once
 
 #include "lights.hpp"
+#include "mark.hpp"
 #include <nlohmann/json.hpp>
 #include <glm/vec3.hpp>
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -31,7 +33,15 @@ struct NpcState {
     std::optional<std::string> speech;
     bool walking = false;
     std::optional<int> voice;
+    MarkList marks; // Começam com as da planta; `npc.marcar` e `npc.limpar_marcas` mudam.
+    glm::vec3 push{}; // Golpe que derrubou o NPC, em N·s no mundo; zera quando a pose muda.
 };
+
+// Golpe no mundo para um NPC virado `yaw` radianos. `angle` é o giro a partir da frente dele: 0 empurra para a frente.
+inline glm::vec3 kick(float yaw, float angle, float force) {
+    const float a = yaw + angle;
+    return {std::sin(a) * force, 0.f, std::cos(a) * force};
+}
 
 // Ações do jogo chamadas pela máquina; o chamador decide como aplicar luz e ligação.
 struct Host {
@@ -66,6 +76,8 @@ public:
     bool playable(std::string_view object) const;
     LightMask controlled() const;
     std::span<const NpcState> npcs() const;
+    // Põe o NPC onde o corpo dele está. Só marca o NPC como controlado se o quadril mudou de fato.
+    void lay(std::string_view npc, glm::vec3 feet);
     // Onde o primeiro erro do último avanço ou gatilho parou: nó vazio se não for conhecido.
     struct Halt { std::string graph, node, object; };
     const Halt& lastHalt() const;

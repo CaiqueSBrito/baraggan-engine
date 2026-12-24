@@ -28,6 +28,8 @@ constexpr float flightTime = .42f;
 constexpr float speeds[]{1.f, 12.f, 60.f, 240.f};
 constexpr glm::vec3 up{0, 1, 0};
 constexpr float heights[]{1.62f, 1.76f, 1.63f, 1.23f, .43f};
+constexpr float lyingReach = .3f, lyingHeight = .28f; // Meia-largura e altura de um corpo caído, em alturas dele.
+constexpr float shotForce = 70.f;     // N·s de uma carga em quem ela derruba.
 constexpr float actorRadius[]{.28f, .31f, .26f, .24f, .33f};
 constexpr int magazine = 4;
 constexpr float reloadTime = 1.6f;
@@ -137,7 +139,9 @@ std::pair<int,float> Case::figure(glm::vec3 origin, glm::vec3 direction, float l
     for (int i = 0; i < ActorCount; ++i) {
         const auto& actor = state.actors[i];
         if (!actor.visible) continue;
-        const float half = actorRadius[i], height = actor.alive ? heights[i] : .28f*heights[i];
+        const bool down = lying(i);
+        const float half = down ? lyingReach*heights[i] : actorRadius[i];
+        const float height = down || !actor.alive ? lyingHeight*heights[i] : heights[i];
         const auto hit = rayBox(origin,direction,actor.feet-glm::vec3(half,0.f,half),
                                 actor.feet+glm::vec3(half,height,half),nearest.second);
         if (hit.distance < nearest.second) nearest = {i,hit.distance};
@@ -155,6 +159,7 @@ Stance Case::stance(const View& view) const {
     s.carrying = consequences_.carrying();
     s.armed = !s.carrying && clinic_.canUseShotgun();
     s.hurt = clinic_.impairment().legs;
+    s.marks = clinic_.marks();
     if (reloading_ > 0.f) s.reload = 1.f-reloading_/(reloadTime*clinic_.reloadDivisor());
     s.shots = shots_;
     const auto ahead = normal(view.forward);
@@ -179,7 +184,7 @@ int Case::nearbyResident(const View& view, float range, bool aliveOnly) const {
         const auto point = center(a,i);
         const auto distance = lengthSquared(view.eye-point);
         if (distance < best && a.visible &&
-            visible(room_,view,view.eye,point)) {
+            visible(room_,view,view.eye,lying(i) ? a.feet+up*.25f : point)) {
             best = distance;
             nearest = i;
         }
@@ -1336,10 +1341,15 @@ void Case::strike(const Exploration& player, const View& view, Audio& audio) {
         const auto [hitActor,distance] = figure(view.eye,ray,solid.distance);
         if (const auto hit = creatures.aim(view.eye,ray,distance); hit.creature >= 0) {
             auto& target = creatures.creature(size_t(hit.creature));
-            if (wild < 0) { wild = hit.creature; wildLife = target.wounds().life(); }
+            if (wild < 0) {
+                wild = hit.creature;
+                wildLife = target.wounds().life();
+                blow(creatures.id(size_t(wild)),view.eye+ray*hit.distance,ray,shotForce);
+            }
             target.hit(hit.part,shellHarm/float(std::size(spread)),Agent::Shot);
         } else if (hitActor >= 0) {
             const auto& actor = state.actors[hitActor];
+            if (highest[hitActor] < 0.f) blow(bodyId(hitActor),view.eye+ray*distance,ray,shotForce);
             highest[hitActor] = std::max(highest[hitActor],view.eye.y+ray.y*distance-actor.feet.y);
             if (hitActor == Parasite && !nodule && vulnerable_ > 0.f) {
                 const auto aimAt = actor.feet+up*.28f;
@@ -1444,11 +1454,16 @@ void Case::advanceStructure(Exploration& player, const View& view, Audio& audio,
     feedback_ = "O apoio cedeu. Verifique se há alguém nos escombros; segure [E] para socorrer.";
     feedbackHold_ = 6.f;
     std::vector<int> inside;
+    constexpr float dustReach = 5.f; // Metros até onde o pó do desabamento cobre alguém.
     for (int i = 0; i < ActorCount; ++i) {
         auto& actor = state.actors[i];
         if (!actor.alive || !actor.visible) continue;
         const auto d = xz(actor.feet-collapsePoint_);
-        if (glm::dot(d,d) > 2.2f*2.2f || std::abs(actor.feet.y-collapsePoint_.y) > 1.8f) continue;
+        if (glm::dot(d,d) > 2.2f*2.2f || std::abs(actor.feet.y-collapsePoint_.y) > 1.8f) {
+            if (glm::dot(d,d) < dustReach*dustReach && std::abs(actor.feet.y-collapsePoint_.y) < 3.f)
+                consequences_.dusted(i,.7f);
+            continue;
+        }
         if (i == Parasite) {
             consequences_.buryCreature(collapsePoint_); // a criatura fica sob os escombros
             continue;

@@ -222,7 +222,7 @@ void Incident::advance(Exploration& player, View& view, Audio& audio, float dt) 
     if (state.speaking >= 0 && !game.paused()) {
         Span span(Slice::Audio);
         auto& actor = state.actors[state.speaking];
-        actor.talk = audio.voice(state.speaking,actor.feet+glm::vec3{0,1.45f,0},
+        actor.talk = audio.voice(state.speaking,actor.feet+glm::vec3{0,game.lying(state.speaking) ? .25f : 1.45f,0},
                                  game.speech(),game.speechRemaining());
     } else if (previousSpeaker >= 0) {
         audio.voice(-1,{},nullptr,0.f);

@@ -106,7 +106,7 @@ private:
     std::unique_ptr<CreatureLab> lab;
     std::unique_ptr<Audio> audio; // De `lab`: nasce com o teste correndo e não dura mais que a sala na tela.
     LabView arena;
-    std::vector<std::optional<CreatureView::Tone>> worn;
+    std::vector<std::optional<LabView::Wear>> worn;
     Json released;          // Ficha com que o exemplar na sala nasceu.
     std::string unable;     // Campo e motivo que impedem simular a ficha.
     bool outdated = false;  // A ficha mudou depois de `released`.

@@ -121,6 +121,8 @@ public:
     bool canBeAttacked(bool inCabin = false) const { return !atHome_ && !inCabin && !buried_; }
     bool canUseShotgun() const { return !atHome_ && !busy() && !externalBusy_; }
     int openWounds() const;
+    // O que se vê dos ferimentos no corpo, do mais novo ao mais velho.
+    MarkList marks() const;
 
     // Avisos e ganchos de um disparo
     const std::string& notice() const { return notice_; }

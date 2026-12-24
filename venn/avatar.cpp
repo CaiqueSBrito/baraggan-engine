@@ -68,6 +68,8 @@ void Avatar::advance(const Exploration& player, const View& eye, const Stance& s
     bane.hurt = stance.hurt;
     bane.carrying = stance.carrying;
     bane.armed = stance.armed;
+    marks = stance.marks;
+    bane.marks = marks;
 
     const bool close = stance.aiming || stance.placing;
     const auto wanted = firstPerson ? glm::vec2{} : close ? aimed : shoulder;

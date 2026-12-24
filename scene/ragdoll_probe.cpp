@@ -255,6 +255,22 @@ Json run(const Json& item, Actors& actors) {
     out["folga"] = slack;
     out["tranco"] = jump;
     out["quadril"] = array(*falls.hips(who));
+    if (rig.roles[motion::Hips] != motion::None) {
+        // Gente: a junta mais alta do tronco em repouso, e a coxa do rig para medir a altura em proporção dela.
+        float chest = -1e9f, thigh = 0.f;
+        for (uint32_t role = motion::Chest; role <= motion::Chest4; ++role) {
+            const uint32_t j = rig.roles[role];
+            if (j != motion::None && !figure->lost[j]) chest = std::max(chest, last[j].origin.y);
+        }
+        for (const auto [hip, knee] : {std::array{motion::RightHip, motion::RightKnee},
+                                       std::array{motion::LeftHip, motion::LeftKnee}}) {
+            const uint32_t a = rig.roles[hip], b = rig.roles[knee];
+            if (a != motion::None && b != motion::None)
+                thigh = std::max(thigh, glm::distance(rig.rest[a].origin, rig.rest[b].origin));
+        }
+        out["peito"] = chest;
+        out["coxa"] = thigh;
+    }
     out["alturas"] = {low, high};
     out["bytes"] = final.dump().size();
 

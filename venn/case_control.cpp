@@ -160,7 +160,15 @@ json CaseControl::state() const {
     if (machine) for (const auto& npc : machine->npcs())
         s["npcs"][npc.id] = {{"position",xyz(npc.feet)},{"room",place(npc.feet+vec3(0,1,0))},{"walking",npc.walking},
                              {"speech",npc.speechRemaining > 0.f && npc.speech ? json(*npc.speech) : json()}};
-    for (size_t i = 0; i < game.creatures.size(); ++i) s["creatures"][game.creatures.id(i)] = creature(i);
+    const auto fallen = [&](std::string_view id, json& one) {
+        if (const auto hips = game.fallen_ ? game.fallen_->hips(id) : std::nullopt)
+            one["fallen"] = {{"hips",xyz(*hips)},{"settled",game.fallen_->settled(id)}};
+    };
+    for (const auto& npc : room.npcs) if (game.fallen_ && game.fallen_->hips(npc.id)) fallen(npc.id,s["npcs"][npc.id]);
+    for (size_t i = 0; i < game.creatures.size(); ++i) {
+        const auto& id = game.creatures.id(i);
+        fallen(id,s["creatures"][id] = creature(i));
+    }
     s["doors"] = json::array();
     for (int i = 0; i < room.doors; ++i) {
         const auto& door = player.doors[i];
@@ -173,6 +181,7 @@ json CaseControl::state() const {
         json one{{"alive",actor.alive},{"visible",actor.visible},{"position",xyz(actor.feet)},
                  {"room",place(actor.feet+vec3(0,1,0))}};
         if (i < Parasite) one.update({{"speaking",game.state.speaking == i},{"interviews",game.interviews_[i]}});
+        fallen(game.bodyId(i),one);
         s["residents"][Case::residentIds[i]] = std::move(one);
     }
     s["inventory"] = game.inventory_.toJson();

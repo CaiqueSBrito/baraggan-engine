@@ -32,6 +32,7 @@ struct Figure {
     const Rig* rig{};
     std::vector<Pose> world;   // De cada junta, no mundo.
     std::vector<uint8_t> lost; // 1 na junta que não está mais no corpo.
+    glm::vec3 velocity{};      // Do corpo inteiro, no mundo, em m/s; vazia quando parado.
 };
 struct Impulse {
     glm::vec3 point{}, direction{};
@@ -48,6 +49,8 @@ public:
     bool start(std::string_view id, const Figure&, glm::vec3 velocity, const Room&, const View&,
                const std::optional<Impulse>& = {});
     void advance(float dt);
+    // Simula o que resta da queda até assentar, de uma vez. Sem efeito em corpo já assentado ou sem queda.
+    void finish(std::string_view id);
     void release(std::string_view id); // O corpo volta a ser de quem o anima.
     void clear();
 

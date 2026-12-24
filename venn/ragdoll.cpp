@@ -36,7 +36,9 @@ constexpr unsigned maxPairs = 4096, maxContacts = 2048;
 constexpr vec3 Up{0, 1, 0}, Front{0, 0, 1};
 constexpr vec3 reachLow{6, 9, 6}, reachHigh{6, 3, 6}; // Até onde a queda pode levar o corpo, em metros.
 constexpr float density = 1000.f;                     // kg/m³.
-constexpr float lightest = .35f;                      // Peso mínimo de uma peça em relação à que a leva.
+constexpr float thick = .3f;                          // Metros a mais sob os sólidos que recebem o corpo.
+constexpr float topple = 50.f;                        // N, no peito de quem ficou sentado.
+constexpr float lightest = .35f;                  // Peso mínimo de uma peça em relação à que a leva.
 
 JPH::Vec3 toJolt(vec3 v) { return {v.x, v.y, v.z}; }
 JPH::Quat toJolt(quat q) { return {q.x, q.y, q.z, q.w}; }
@@ -64,6 +66,7 @@ struct Piece {
     int32_t parent; // Índice da peça que a leva; -1 na primeira.
     vec3 along, bend; // Ao longo do osso, e o eixo em que ele dobra para o lado certo.
     Limits limits;
+    float contact; // Atrito da peça no chão: tronco e pelve seguram; membros escorregam.
 };
 
 // Corpo de gente: pelve, tronco em duas peças, cabeça, braços e pernas.
@@ -76,13 +79,13 @@ std::vector<Piece> person(const Rig& rig, std::span<const uint8_t> lost) {
     };
     const auto at = [&](int32_t j) { return rig.rest[size_t(j)].origin; };
     // Uma peça sem a que a levaria não existe: quem perde o braço perde a mão.
-    const auto add = [&](int32_t joint, int32_t parent, vec3 along, vec3 toward, Limits limits) {
+    const auto add = [&](int32_t joint, int32_t parent, vec3 along, vec3 toward, Limits limits, float contact) {
         if (joint < 0 || (parent < 0 && !pieces.empty())) return int32_t(-1);
         along = unit(along, Up);
         const vec3 other = std::abs(along.x) < .9f ? vec3{1, 0, 0} : Up;
         pieces.push_back({uint32_t(joint), parent, along,
                           unit(glm::cross(along, toward), unit(glm::cross(along, other), Up)),
-                          limits});
+                          limits, contact});
         return int32_t(pieces.size()) - 1;
     };
     // O joelho e o cotovelo só dobram para um lado: o limite conta do membro esticado, e não do repouso.
@@ -96,7 +99,7 @@ std::vector<Piece> person(const Rig& rig, std::span<const uint8_t> lost) {
     };
     const int32_t hips = bone(Hips);
     if (hips < 0) return pieces;
-    const int32_t pelvis = add(hips, -1, Up, Front, {});
+    const int32_t pelvis = add(hips, -1, Up, Front, {}, .7f);
     int32_t low = -1, high = -1;
     for (uint32_t role = Chest; role <= Chest4; ++role)
         if (const int32_t j = bone(role); j >= 0) {
@@ -105,29 +108,29 @@ std::vector<Piece> person(const Rig& rig, std::span<const uint8_t> lost) {
         }
     int32_t chest = pelvis;
     if (low >= 0 && low != high)
-        chest = add(low, chest, at(high) - at(low), Front, {{-15, 15}, {-15, 40}, {-15, 15}, 14});
-    if (high >= 0) chest = add(high, chest, Up, Front, {{-20, 20}, {-12, 30}, {-14, 14}, 12});
+        chest = add(low, chest, at(high) - at(low), Front, {{-15, 15}, {-15, 15}, {-15, 15}, 3.f}, .7f);
+    if (high >= 0) chest = add(high, chest, Up, Front, {{-20, 20}, {-12, 12}, {-14, 14}, 3.f}, .7f);
     const int32_t skull = bone(Head), neck = bone(Neck);
-    add(neck >= 0 ? neck : skull, chest, Up, Front, {{-50, 50}, {-35, 45}, {-30, 30}, 2.5f});
+    add(neck >= 0 ? neck : skull, chest, Up, Front, {{-50, 50}, {-35, 45}, {-30, 30}, .3f}, .35f);
     for (const auto [shoulder, elbow, wrist] : {std::array{RightShoulder, RightElbow, RightWrist},
                                                 std::array{LeftShoulder, LeftElbow, LeftWrist}}) {
         const int32_t a = bone(shoulder), b = bone(elbow), c = bone(wrist);
         if (a < 0 || b < 0) continue;
         const vec3 upper = at(b) - at(a), lower = c >= 0 ? at(c) - at(b) : upper;
-        const int32_t arm = add(a, chest, upper, Front, {{-75, 75}, {-55, 110}, {-80, 80}, 2.5f});
+        const int32_t arm = add(a, chest, upper, Front, {{-75, 75}, {-55, 110}, {-80, 80}, .4f}, .3f);
         const int32_t forearm =
-            add(b, arm, lower, Front, bent(upper, lower, Front, {{-80, 80}, {-2, 145}, {-8, 8}, 1.2f}));
-        add(c, forearm, lower, Front, {{-60, 60}, {-50, 50}, {-20, 20}, .3f});
+            add(b, arm, lower, Front, bent(upper, lower, Front, {{-80, 80}, {-2, 145}, {-8, 8}, .4f}), .3f);
+        add(c, forearm, lower, Front, {{-60, 60}, {-50, 50}, {-20, 20}, .2f}, .25f);
     }
     for (const auto [hip, knee, ankle, toe] : {std::array{RightHip, RightKnee, RightAnkle, RightToe},
                                                std::array{LeftHip, LeftKnee, LeftAnkle, LeftToe}}) {
         const int32_t a = bone(hip), b = bone(knee), c = bone(ankle), d = bone(toe);
         if (a < 0 || b < 0) continue;
         const vec3 upper = at(b) - at(a), lower = c >= 0 ? at(c) - at(b) : upper;
-        const int32_t thigh = add(a, pelvis, upper, Front, {{-35, 35}, {-25, 110}, {-35, 35}, 5});
+        const int32_t thigh = add(a, pelvis, upper, Front, {{-45, 45}, {-25, 30}, {-48, 48}, .6f}, .3f);
         const int32_t shin =
-            add(b, thigh, lower, -Front, bent(upper, lower, -Front, {{-15, 15}, {-2, 140}, {-6, 6}, 2}));
-        add(c, shin, d >= 0 ? at(d) - at(c) : Front, Up, {{-15, 15}, {-45, 25}, {-15, 15}, .6f});
+            add(b, thigh, lower, -Front, bent(upper, lower, -Front, {{-15, 15}, {-2, 140}, {-6, 6}, .4f}), .3f);
+        add(c, shin, d >= 0 ? at(d) - at(c) : Front, Up, {{-15, 15}, {-45, 25}, {-15, 15}, .2f}, .3f);
     }
     return pieces;
 }
@@ -169,7 +172,7 @@ std::vector<Piece> beast(const Rig& rig, std::span<const uint8_t> lost) {
         const float friction = 6.f * std::pow(size[j], 3.f);
         piece[j] = int32_t(pieces.size());
         pieces.push_back({j, parent, along, unit(glm::cross(along, std::abs(along.y) < .9f ? Up : Front), Front),
-                          {{-25, 25}, {-50, 50}, {-50, 50}, friction}});
+                          {{-25, 25}, {-50, 50}, {-50, 50}, friction}, .7f});
     }
     return pieces;
 }
@@ -199,6 +202,15 @@ struct World {
     JPH::BodyInterface& bodies() { return system.GetBodyInterfaceNoLock(); }
 };
 
+// A junta mais alta do peito que ainda está no corpo; motion::None em bicho.
+uint32_t chestOf(const Rig& rig, std::span<const uint8_t> lost) {
+    if (rig.roles[motion::Hips] == motion::None) return motion::None;
+    uint32_t chest = motion::None;
+    for (uint32_t role = motion::Chest; role <= motion::Chest4; ++role)
+        if (const uint32_t j = rig.roles[role]; j != motion::None && !lost[j]) chest = j;
+    return chest;
+}
+
 struct Fall {
     std::string id, model;
     std::vector<uint8_t> lost, owner; // `owner`: a peça que leva cada junta.
@@ -206,7 +218,7 @@ struct Fall {
     std::vector<Part> parts;
     std::vector<std::array<uint8_t, 2>> crossings; // Pares de peças que não colidem.
     vec3 place{}; // Onde começou: escolhe o que há em volta.
-    uint32_t hips{};
+    uint32_t hips{}, chest = motion::None;
     float time{}, quiet{};
     bool settled{};
     std::unique_ptr<World> world; // Só enquanto cai.
@@ -350,7 +362,12 @@ void build(Fall& fall, const Rig& rig, std::span<const Piece> pieces, std::span<
         if (!body) throw std::runtime_error("Não foi possível criar um corpo da queda no Jolt");
         return body;
     };
-    for (const auto& box : boxes) {
+    // Uma peça espremida que passe do meio de um piso fino sairia por baixo: para quem cai, o que está sob ele é grosso.
+    for (auto box : boxes) {
+        if (box.center.y + box.half.y <= fall.place.y) {
+            box.half.y += .5f * thick;
+            box.center.y -= .5f * thick;
+        }
         JPH::BodyCreationSettings made(solids::boxShape(box.half), toJolt(box.center),
                                        JPH::Quat::sRotation(JPH::Vec3::sAxisY(), box.yaw), JPH::EMotionType::Static,
                                        fixedLayer);
@@ -365,7 +382,7 @@ void build(Fall& fall, const Rig& rig, std::span<const Piece> pieces, std::span<
         JPH::BodyCreationSettings settings(shapes[i], toJolt(part.pose.origin), toJolt(part.pose.rotation),
                                            JPH::EMotionType::Dynamic, bodyLayer);
         settings.mMotionQuality = JPH::EMotionQuality::LinearCast;
-        settings.mFriction = .7f;
+        settings.mFriction = pieces[i].contact;
         settings.mRestitution = 0.f;
         settings.mAllowSleeping = false;
         settings.mMaxLinearVelocity = 20.f;
@@ -445,6 +462,13 @@ void step(Fall& fall, JPH::TempAllocator& temp, JPH::JobSystem& jobs) {
         moved->SetAngularDamping(.4f + 6.f * stiff);
         moved->SetLinearDamping(.05f + 10.f * slow);
     }
+    // Um morto não se equilibra sentado: enquanto o tronco está em pé, o peso o leva para onde já pende.
+    if (fall.chest != motion::None) {
+        const auto joint = [&](uint32_t j) { return (fall.parts[fall.owner[j]].pose * fall.offsets[j]).origin; };
+        const vec3 rise = joint(fall.chest) - joint(fall.hips);
+        if (rise.y > .5f * glm::length(rise))
+            bodies.AddForce(world.parts[fall.owner[fall.chest]], toJolt(unit({rise.x, 0.f, rise.z}, {}) * topple));
+    }
     const auto errors = world.system.Update(float(fixedStep), 1, &temp, &jobs);
     float fastest = 0.f, spin = 0.f;
     bool sane = errors == JPH::EPhysicsUpdateError::None;
@@ -467,7 +491,7 @@ void step(Fall& fall, JPH::TempAllocator& temp, JPH::JobSystem& jobs) {
         part.angular = fromJolt(body->GetAngularVelocity());
     }
     fall.time += float(fixedStep);
-    fall.quiet = fastest < .06f && spin < .5f ? fall.quiet + float(fixedStep) : 0.f;
+    fall.quiet = fastest < .08f && spin < .8f ? fall.quiet + float(fixedStep) : 0.f;
     // Quem ainda despenca aos três segundos, num vão, segue até bater.
     if ((fall.time > .4f && fall.quiet >= .15f) || (fall.time >= 2.8f && fastest < 1.2f) ||
         fall.time >= 6.f) settle(fall);
@@ -557,6 +581,7 @@ bool Falls::start(std::string_view id, const Figure& figure, vec3 velocity, cons
     fall.owner = owners(rig, pieces);
     fall.hips = pieces.front().joint;
     fall.place = figure.world[fall.hips].origin;
+    fall.chest = chestOf(rig, figure.lost);
     for (const auto& piece : pieces) {
         Part part;
         part.pose = {figure.world[piece.joint].origin, glm::normalize(figure.world[piece.joint].rotation)};
@@ -598,6 +623,15 @@ void Falls::advance(float dt) {
     for (auto& fall : p.falls)
         if (fall.world) show(fall, float(p.remainder / fixedStep));
     if (std::ranges::all_of(p.falls, &Fall::settled)) p.remainder = 0.;
+}
+
+void Falls::finish(std::string_view id) {
+    auto& p = *impl;
+    const auto it = std::ranges::find(p.falls, id, &Fall::id);
+    if (it == p.falls.end() || !it->world) return;
+    // `step` assenta de qualquer jeito até seis segundos de queda, então o laço sempre termina.
+    while (it->world && !it->settled) step(*it, p.temp, p.jobs);
+    show(*it, 1.f);
 }
 
 void Falls::release(std::string_view id) { std::erase_if(impl->falls, [&](const Fall& f) { return f.id == id; }); }
@@ -675,6 +709,7 @@ void Falls::load(const Json& in, const std::function<const Rig*(std::string_view
             fall.owner = owners(*rig, pieces);
             fall.hips = pieces.front().joint;
             fall.place = vector(item.at("lugar"));
+            fall.chest = chestOf(*rig, fall.lost);
             fall.time = number(item.at("tempo"));
             fall.quiet = number(item.at("quieto"));
             fall.settled = item.at("assentado").get<bool>();

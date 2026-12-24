@@ -1,0 +1,225 @@
+#include "fallen.hpp"
+#include "actors.hpp"
+#include "creature.hpp"
+#include "motion.hpp"
+#include "navigation.hpp"
+#include <glm/geometric.hpp>
+#include <glm/gtc/quaternion.hpp>
+#include <glm/vec2.hpp>
+#include <glm/vec3.hpp>
+#include <nlohmann/json.hpp>
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <map>
+#include <numbers>
+#include <string>
+
+namespace venn {
+namespace {
+using glm::quat;
+using glm::vec2;
+using glm::vec3;
+using Json = nlohmann::json;
+
+constexpr vec3 Up{0, 1, 0};
+constexpr float maxSpeed = 4.f;                       // m/s, na velocidade com que o corpo começa a cair.
+constexpr float moveTolerance = .05f;                 // m: quanto o dono precisa mover o corpo para recomeçar.
+constexpr float seatReach = 1.2f;                     // m, no plano, do quadril ao ponto do piso onde está.
+constexpr float hipsHeight = .5f;                     // m acima do piso em que o quadril é posto ao girar.
+constexpr float turnStep = std::numbers::pi_v<float> / 4.f;
+
+bool far(vec3 a, vec3 b) { return glm::length(a - b) > moveTolerance; }
+
+// Junta do quadril; vazio em quem não tem uma.
+std::optional<vec3> hipsOf(const ragdoll::Figure& fig) {
+    const uint32_t hips = fig.rig->roles[motion::Hips];
+    if (hips == motion::None) return std::nullopt;
+    return fig.world[hips].origin;
+}
+
+// Junta que recebe o golpe: o peito mais alto; sem peito, a primeira.
+uint32_t chestOf(const ragdoll::Figure& fig) {
+    uint32_t best = motion::None;
+    for (const uint32_t role : {motion::Chest, motion::Chest2, motion::Chest3, motion::Chest4}) {
+        const uint32_t joint = fig.rig->roles[role];
+        if (joint != motion::None && (best == motion::None || fig.world[joint].origin.y > fig.world[best].origin.y))
+            best = joint;
+    }
+    return best == motion::None ? 0 : best;
+}
+
+std::optional<ragdoll::Impulse> impulseOf(const Downed& d, const ragdoll::Figure& fig) {
+    if (d.hit) return d.hit;
+    const float force = glm::length(d.push);
+    if (!std::isfinite(force) || force <= 0.f) return std::nullopt;
+    return ragdoll::Impulse{fig.world[chestOf(fig)].origin, d.push / force, force};
+}
+
+vec3 startVelocity(const ragdoll::Figure& fig) {
+    const float speed = glm::length(fig.velocity);
+    return speed > maxSpeed ? fig.velocity * (maxSpeed / speed) : fig.velocity;
+}
+
+// A figura vista cabe onde está: o quadril perto do ponto do piso, à vista dele, e nenhuma junta atrás de um sólido
+// visto do quadril.
+bool fits(const ragdoll::Figure& fig, vec3 hips, vec3 feet, const Room& room, const View& view) {
+    if (glm::length(vec2{hips.x - feet.x, hips.z - feet.z}) > seatReach) return false;
+    if (!visible(room, view, feet + Up * .4f, hips)) return false;
+    return std::ranges::all_of(fig.world, [&](const ragdoll::Pose& p) { return visible(room, view, hips, p.origin); });
+}
+
+// Gira a figura em torno da vertical que passa pelo quadril `from` e a põe com ele em `to`.
+ragdoll::Figure spun(const ragdoll::Figure& fig, vec3 from, vec3 to, float angle) {
+    const quat q = glm::angleAxis(angle, Up);
+    ragdoll::Figure out = fig;
+    for (auto& p : out.world) {
+        p.origin = to + q * (p.origin - from);
+        p.rotation = glm::normalize(q * p.rotation);
+    }
+    out.velocity = q * fig.velocity;
+    return out;
+}
+
+// A figura vista fica onde está se couber; senão é levada para `feet` e girada de 45 em 45 graus até caber.
+std::optional<ragdoll::Figure> fitting(const ragdoll::Figure& seen, vec3 feet, const Room& room, const View& view) {
+    const auto hips = hipsOf(seen);
+    if (!hips || fits(seen, *hips, feet, room, view)) return seen;
+    const vec3 to = feet + Up * hipsHeight;
+    for (int i = 0; i < 8; ++i) {
+        ragdoll::Figure candidate = spun(seen, *hips, to, float(i) * turnStep);
+        if (fits(candidate, to, feet, room, view)) return candidate;
+    }
+    return std::nullopt;
+}
+
+// O piso sob o quadril: o degrau, na escada; fora dela, a laje ou o terreno.
+float floorUnder(const Room& room, vec3 hips) {
+    if (const float step = tread(room, hips); step != hips.y) return step;
+    const vec2 at = xz(hips);
+    const float floor = support(room, at, hips.y, {at, at});
+    return std::isfinite(floor) ? floor : hips.y;
+}
+
+} // namespace
+
+struct Fallen::Impl {
+    explicit Impl(Actors& a) : actors(a) {}
+    struct Entry {
+        vec3 start{};   // Onde o dono pôs o corpo quando ele começou a cair.
+        vec3 laid{};    // Último ponto que `lay` devolveu.
+        bool refused{}; // Não caiu; não se tenta de novo enquanto o dono não o mudar de lugar.
+        bool adopt{};   // Veio de `load`: o primeiro `feet` é adotado sem comparar.
+        bool replayed{}; // "Ver a queda": cai da figura de pé em `feet`, sem velocidade, como se nunca tivesse caído.
+        bool moved{};    // O dono pôs o corpo em outro lugar: cai de novo com a figura atual, de onde está.
+    };
+    Actors& actors;
+    ragdoll::Falls falls;
+    std::map<std::string, Entry, std::less<>> entries;
+};
+
+Fallen::Fallen(Actors& actors) : impl(std::make_unique<Impl>(actors)) {}
+Fallen::~Fallen() { impl->actors.setFalls(nullptr); }
+
+void Fallen::advance(std::span<const Downed> downed, const Room& room, const View& view, float dt,
+                     const std::function<void(std::string_view, vec3)>& lay) {
+    auto& p = *impl;
+    p.actors.setFalls(&p.falls);
+    // Quem saiu da lista volta a ser animado.
+    std::erase_if(p.entries, [&](const auto& entry) {
+        const bool listed = std::ranges::any_of(downed, [&](const Downed& d) { return d.id == entry.first; });
+        if (!listed) p.falls.release(entry.first);
+        return !listed;
+    });
+    for (const Downed& d : downed) {
+        auto [it, fresh] = p.entries.try_emplace(std::string(d.id));
+        Impl::Entry& e = it->second;
+        bool start = fresh;
+        if (fresh) {
+            e.start = e.laid = d.feet;
+        } else {
+            if (e.adopt) {
+                e.adopt = false;
+                e.start = e.laid = d.feet;
+            } else if (far(d.feet, e.start) && far(d.feet, e.laid)) {
+                // O dono o pôs em outro lugar: cai de novo dali, com a figura atual.
+                e.start = e.laid = d.feet;
+                e.moved = true;
+                e.refused = false;
+                p.falls.release(d.id);
+            }
+            start = !p.falls.has(d.id) && !e.refused;
+        }
+        if (!start) continue;
+        const bool rest = d.resting && !e.replayed && !e.moved;
+        std::optional<ragdoll::Figure> fig;
+        vec3 velocity{};
+        if (e.replayed) {
+            // De pé, parado no ponto do piso: o tombo é visto do começo.
+            fig = p.actors.figure(d.model, d.feet, d.orientation);
+        } else {
+            std::optional<ragdoll::Figure> seen;
+            if (!rest) seen = p.actors.figure(d.id);
+            if (seen) fig = fitting(*seen, d.feet, room, view);
+            if (!fig) fig = p.actors.figure(d.model, d.feet, d.orientation);
+            if (fig) velocity = startVelocity(*fig);
+        }
+        if (!fig) {
+            e.refused = true;
+            e.replayed = e.moved = false;
+            continue;
+        }
+        const bool began = p.falls.start(d.id, *fig, velocity, room, view, impulseOf(d, *fig));
+        e.replayed = e.moved = false;
+        e.refused = !began;
+        if (began && rest) p.falls.finish(d.id);
+    }
+    p.falls.advance(dt);
+    if (!lay) return;
+    for (const Downed& d : downed) {
+        const auto it = p.entries.find(d.id);
+        const auto hips = p.falls.hips(d.id);
+        if (it == p.entries.end() || !hips) continue;
+        it->second.laid = {hips->x, floorUnder(room, *hips), hips->z};
+        lay(d.id, it->second.laid);
+    }
+}
+
+void Fallen::replay(std::string_view id) {
+    auto& p = *impl;
+    const auto it = p.entries.find(id);
+    if (it == p.entries.end()) return;
+    p.falls.release(id);
+    it->second.replayed = true;
+    it->second.refused = false;
+}
+
+void Fallen::clear() {
+    impl->falls.clear();
+    impl->entries.clear();
+}
+
+std::optional<vec3> Fallen::hips(std::string_view id) const { return impl->falls.hips(id); }
+bool Fallen::settled(std::string_view id) const { return impl->falls.settled(id); }
+
+bool Fallen::empty() const {
+    return std::ranges::none_of(impl->entries, [&](const auto& e) { return impl->falls.has(e.first); });
+}
+
+Json Fallen::save() const { return impl->falls.save(); }
+
+void Fallen::load(const Json& in, const Room& room, const View& view) {
+    auto& p = *impl;
+    // Falls::load lança e não muda nada se o dado for inválido; só então trocamos as entradas.
+    p.falls.load(in, [&](std::string_view model) { return p.actors.rig(model); }, room, view);
+    p.entries.clear();
+    for (const auto& item : in.at("corpos"))
+        p.entries.try_emplace(item.at("id").get<std::string>()).first->second.adopt = true;
+}
+
+void Fallen::check(const Json& in, const Room& room, const View& view) const {
+    ragdoll::Falls scratch;
+    scratch.load(in, [&](std::string_view model) { return impl->actors.rig(model); }, room, view);
+}
+
+} // namespace venn

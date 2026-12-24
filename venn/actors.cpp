@@ -57,7 +57,7 @@ constexpr size_t LargestCreatures = 4; // Quantas da maior espécie cabem de per
 constexpr float Settle = .1f; // Segundos em que uma troca de pose fica pela metade.
 constexpr float Give = .04f;  // Metros que o quadril desce, no plano, para um pé apoiado alcançar o chão.
 constexpr float Reach = .975f; // Parte da perna esticada que um pé apoiado usa.
-constexpr float Hurt = .12f;  // Ferimento a partir do qual o corpo manca.
+constexpr float Lame = .12f;  // Ferimento a partir do qual o corpo manca.
 constexpr float Leap = 1.5f;  // Acima disto o corpo foi posto em outro lugar, e não se moveu até lá.
 
 enum ResidentClip : uint32_t {
@@ -964,7 +964,7 @@ void advanceResident(const Model& model, Motion& m, const Cue& cue, std::string_
                     : cue.imposed == RFear || cue.imposed == RShock ? Mood::Fear : Mood::Neutral;
     for (size_t i = 0; i < m.mood.size(); ++i)
         m.mood[i] += (float(i == size_t(mood)) * scalar(cue.face.amount) - m.mood[i]) * approach(dt, 5.f, snap);
-    const bool hurt = m.wound > Hurt || targetWound > Hurt;
+    const bool hurt = m.wound > Lame || targetWound > Lame;
     int source = cue.imposed;
     if (source == Roam && !cue.march && speed < (m.source == Roam ? .06f : .15f)) {
         if (m.talk > .08f) source = RTalk;
@@ -1024,7 +1024,7 @@ void advanceCreature(const Model& model, Motion& m, const CreaturePose& pose, fl
 void advanceBane(const Model& model, Motion& m, const BanePose& pose, Captures& captures, float dt, bool snap) {
     m.blink = spontaneousBlink(m.blinkClock, 99u, dt);
     motion::Intent intent = measure(m, pose.feet, pose.yaw, dt, snap);
-    intent.tag = scalar(pose.hurt) > Hurt ? motion::Tag::Limp
+    intent.tag = scalar(pose.hurt) > Lame ? motion::Tag::Limp
                : pose.crouched            ? motion::Tag::Crouch
                : pose.aiming              ? motion::Tag::Armed
                                           : motion::Tag::Idle;
@@ -2054,6 +2054,23 @@ std::optional<ragdoll::Figure> Actors::figure(std::string_view id) const {
         result.world[j] = {deformation.origin + origin - turned * bind.origin,
                            glm::normalize(glm::quat_cast(turned))};
     }
+    const auto& v = motion->velocity[1]; // Sem o giro: x e z no mundo.
+    result.velocity = {v.x, 0.f, v.z};
+    return result;
+}
+
+// De pé, parado, na pose de repouso: a mesma conta de `figure(id)` com a pele assentada sobre o piso em `feet`.
+std::optional<ragdoll::Figure> Actors::figure(std::string_view id, vec3 feet, quat orientation) const {
+    const auto found = data->byId.find(id);
+    if (found == data->byId.end() || !data->models[found->second].joints) return std::nullopt;
+    const auto& model = data->models[found->second];
+    Skeleton local{}, world{};
+    sampleLocal(model, model.clips.front(), 0.f, local);
+    solveWorld(model, local, world);
+    ragdoll::Figure result{&model.rig, std::vector<ragdoll::Pose>(model.joints), std::vector<uint8_t>(model.joints)};
+    const vec3 origin = feet - Up * model.floor;
+    for (uint32_t j = 0; j < model.joints; ++j)
+        result.world[j] = {origin + orientation * world[j].origin, glm::normalize(orientation * world[j].rotation)};
     return result;
 }
 
@@ -2088,7 +2105,7 @@ void Actors::Data::act(const Model& model, Motion& m, const CreaturePose& pose, 
         m.changed = m.source != Roam;
         m.half = Settle;
         m.source = Roam;
-        captures->advance(model, m, {intent.velocity, intent.turn, m.wound > Hurt ? motion::Tag::Limp : motion::Tag::Idle},
+        captures->advance(model, m, {intent.velocity, intent.turn, m.wound > Lame ? motion::Tag::Limp : motion::Tag::Idle},
                           id, dt);
     } else {
         m.jumped = false;

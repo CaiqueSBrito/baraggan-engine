@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 #include <iostream>
 #include <optional>
+#include <stdexcept>
 
 // Ligado com --wrap=_Znwm, como o perfil do jogo.
 static size_t allocations = 0;
@@ -113,6 +114,14 @@ Json run(const Json& script) {
         }
         std::vector<Noise> noises;
         for (const auto& n : sounds) noises.push_back({vector(n.at("ponto")),n.at("forca")});
+        // Corpos caídos por fora da cena: quem os deita chama lay(), como o caso faz depois da queda.
+        for (const auto& l : step.value("deitar",none)) {
+            const auto name = l.at("criatura").get<std::string>();
+            size_t i = 0;
+            while (i < habitat.size() && habitat.id(i) != name) ++i;
+            if (i == habitat.size()) throw std::runtime_error("sem a criatura " + name);
+            habitat.creature(i).lay(vector(l.at("pes")));
+        }
         for (const auto& t : step.value("tiros",none)) {
             const auto from = vector(t.at("de"));
             const auto hit = habitat.aim(from,glm::normalize(vector(t.at("para"))-from),t.value("alcance",20.f));

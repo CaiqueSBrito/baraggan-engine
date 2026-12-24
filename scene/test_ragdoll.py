@@ -29,7 +29,8 @@ RECUSAS = {'repetido', 'nulo', 'modelo', 'junta_a_mais', 'parte_a_menos', 'sem_c
 IMPULSO = {'ponto': [0, 0.35, 0.1], 'direcao': [0, 0, -1], 'forca': 60}
 # Limites medidos em 500 quedas sorteadas no laboratório de queda (ajustes do Queda1). `dobra` é a folga abaixo da
 # dobra inicial de cada junta.
-LIMITES = {'tempo': 3.0, 'dentro_final': 0.04, 'dentro': 0.15, 'folga': 0.08, 'dobra': 20, 'tranco': 0.03}
+LIMITES = {'tempo': 3.0, 'dentro_final': 0.04, 'dentro': 0.15, 'folga': 0.08, 'dobra': 20, 'tranco': 0.03,
+           'quadril': 0.24, 'peito': 0.30}  # Corpo deitado em piso livre: quadril e peito, em metros.
 
 
 def gente(modelo, cenario, nome, giro, velocidade, **extra):
@@ -156,7 +157,8 @@ class RagdollTests(unittest.TestCase):
                 self.assertLess(real['mostra'], 0.001)
                 self.assertLess(real['de_pe'], 0.6)
                 if pedido['cenario'] == 'plano':
-                    self.assertLess(real['quadril'][1], 0.45)
+                    self.assertLessEqual(real['quadril'][1], LIMITES['quadril'])
+                    self.assertLessEqual(real['peito'], LIMITES['peito'])
 
     def test_criaturas_assentam_sem_papeis_de_gente(self):
         for pedido in CRIATURAS:
@@ -171,11 +173,9 @@ class RagdollTests(unittest.TestCase):
                 self.assertLessEqual(real['folga'], LIMITES['folga'])
                 for chave in ('repete', 'final_igual', 'parado'):
                     self.assertTrue(real[chave], chave)
-                # Bichos devem voltar; vig-001 assenta antes de 0,5 s, então a volta pode não existir.
-                if 'bicho' in pedido:
-                    self.assertTrue(real['retoma'])
-                for chave in ('retoma', 'ida_e_volta'):
-                    if chave in real and pedido['modelo'] == 'vig-001':
+                # Quem assenta antes de 0,5 s, a hora do instantâneo, não tem meio de queda a retomar.
+                if real['tempo'] > 0.5:
+                    for chave in ('retoma', 'ida_e_volta'):
                         self.assertTrue(real[chave], chave)
 
     def test_porta_aberta_deixa_o_corpo_mais_longe(self):

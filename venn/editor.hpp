@@ -1,11 +1,13 @@
 #pragma once
 
 #include "exploration.hpp"
+#include "mark.hpp"
 #include "visibility.hpp"
 #include "studio.hpp"
 #include "graph_editor.hpp"
 #include "library_panel.hpp"
 #include "dialogue_panel.hpp"
+#include "fallen.hpp"
 #include "floorplan.hpp"
 #include "district_panel.hpp"
 #include "occurrence_panel.hpp"
@@ -67,7 +69,7 @@ public:
     explicit Editor(int fd);
     void open(Renderer& renderer);
     void setActors(Actors* target);
-    void poseActors(glm::vec3 viewer, float dt); // Os da planta em edição, como o jogo os abre.
+    void poseActors(const View& view, float dt); // Os da planta em edição, como o jogo os abre.
     void draw(View& view);
     bool playHere = false; // O próximo teste começa na câmera do editor.
     bool statistics = false; // Painel de desempenho aberto no Teste.
@@ -81,6 +83,21 @@ private:
     using Json = nlohmann::json;
     Renderer* renderer{};
     Actors* actors{};
+    std::optional<Fallen> fallen; // Quem cai no elenco da planta; solta Actors::setFalls ao sair.
+    // Quem está na pose Caindo: mudou de golpe, lugar, giro ou modelo, espera 0,25 s sem mudança na pose Caindo animada.
+    struct FallKey {
+        std::string model;
+        glm::vec3 feet{};
+        float yaw{};
+        glm::vec3 push{};
+        uint64_t scene{}; // Corpos e lajes perto do ponto do piso: mudou algo ali, cai de novo.
+        bool operator==(const FallKey&) const = default;
+    };
+    std::map<std::string,FallKey,std::less<>> fallKeys;
+    std::set<std::string,std::less<>> fallWaiting;
+    float fallQuiet = 0;
+    std::string fallReplay; // "Ver a queda" do inspetor; o próximo quadro o aplica.
+    std::vector<MarkList> npcMarks; // Marcas de cada NPC posto na cena; `placed` aponta para elas.
     FloorPlan plan;
     DistrictPanel lots;
     OccurrencePanel occurrences;
@@ -325,6 +342,7 @@ private:
     void pieceInspector(View& view, std::function<void()>& after); // `after` roda com o painel já fechado.
     void characterFields(Object& object, std::function<void()>& after);
     void faceFields(Object& object, std::function<void()>& after);
+    void markFields(Object& object, std::function<void()>& after);
     // Perfil de movimento de `key`, NPC ou personagem; `heir` diz de onde vem o que ele não muda.
     void motionFields(const std::string& key, const std::string& model, const char* heir, const View& view);
     void groupInspector(View& view, std::function<void()>& after);

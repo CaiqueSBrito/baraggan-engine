@@ -26,6 +26,7 @@ constexpr float upright = 1.5707f;
 constexpr float cell = 2;        // Pixels por casa da máscara do contorno.
 constexpr ImU32 background = IM_COL32(15,22,25,255), gridInk = IM_COL32(38,50,53,255), axisInk = IM_COL32(58,75,78,255);
 constexpr ImU32 amberInk = IM_COL32(242,176,96,255), lethalInk = IM_COL32(232,88,76,255);
+constexpr ImU32 bloodInk = IM_COL32(112,16,12,255); // Ferida na sala de teste.
 
 ImU32 shade(ImU32 color, float light, CreatureView::Tone tone) {
     using Tone = CreatureView::Tone;
@@ -575,21 +576,21 @@ void LabView::floor(ImDrawList& list, const Orbit::Lens& lens, const CreatureLab
 }
 
 void LabView::body(ImDrawList& list, const Orbit::Lens& lens, const CreatureLab& lab, const CreatureView& model,
-                   std::span<const std::optional<CreatureView::Tone>> tones) {
+                   std::span<const std::optional<Wear>> worn) {
     const auto& c = lab.creature();
     const auto turn = c.orientation();
     const vec3 feet = c.feet();
     const auto& ranges = model.ranges();
-    if (!model.ready() || tones.size() != ranges.size()) {
+    if (!model.ready() || worn.size() != ranges.size()) {
         const auto& size = c.species().model;
         return cylinder(list,lens,feet,turn,{std::max(.05f,size.height),std::max(.03f,size.radius)},
                         c.alive() ? amberInk : IM_COL32(130,130,126,255),px(1.6f));
     }
     const auto source = model.vertices();
     projected.resize(source.size());
-    toned.resize(source.size()/3);
+    painted.resize(source.size()/3);
     order.clear();
-    for (std::size_t r = 0; r < ranges.size(); ++r) if (tones[r])
+    for (std::size_t r = 0; r < ranges.size(); ++r) if (worn[r])
         for (std::uint32_t t = ranges[r].first; t < ranges[r].first+ranges[r].count; ++t) {
             float depth = 0;
             bool seen = true;
@@ -601,7 +602,8 @@ void LabView::body(ImDrawList& list, const Orbit::Lens& lens, const CreatureLab&
                 projected[t*3+k] = {at.x,at.y,p.z};
                 depth += p.z;
             }
-            toned[t] = *tones[r];
+            // O sorteio é do triângulo: a mancha cresce com o dano e não pisca.
+            painted[t] = {worn[r]->tone,float((t*2654435761u) >> 16)/65536.f < worn[r]->wound};
             if (seen) order.push_back({depth,t});
         }
     std::ranges::sort(order,std::ranges::greater{},&std::pair<float,std::uint32_t>::first);
@@ -611,13 +613,13 @@ void LabView::body(ImDrawList& list, const Orbit::Lens& lens, const CreatureLab&
             const auto t = order[i/3].second;
             const auto& v = source[t*3+i%3];
             const auto& p = projected[t*3+i%3];
-            *out++ = {{p.x,p.y},white,shade(v.color,lighting(lens,turn*v.normal),toned[t])};
+            *out++ = {{p.x,p.y},white,shade(painted[t].blood ? bloodInk : v.color,lighting(lens,turn*v.normal),painted[t].tone)};
         }
     });
 }
 
 std::optional<vec3> LabView::draw(const Area& area, const CreatureLab& lab, const CreatureView& model,
-                                  std::span<const std::optional<CreatureView::Tone>> tones) {
+                                  std::span<const std::optional<Wear>> worn) {
     std::optional<vec3> dragged;
     if (area.size.x < 1 || area.size.y < 1) return dragged;
     ImGui::SetCursorScreenPos(area.at);
@@ -712,7 +714,7 @@ std::optional<vec3> LabView::draw(const Area& area, const CreatureLab& lab, cons
     // Uma criatura pequena some na sala inteira: o anel tem um tamanho mínimo na tela.
     const float depth = std::max(lens.near,lens.local(center).z);
     if (!chasing) ring(list,lens,feet,std::max(form.radius*1.5f,px(9)*depth/lens.focal),faded(amberInk,there ? 230 : 110),px(1.5f));
-    if (there) body(list,lens,lab,model,tones);
+    if (there) body(list,lens,lab,model,worn);
     place(true);
     list.Flags = smooth;
 

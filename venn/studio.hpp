@@ -17,6 +17,8 @@ struct RoomAir {
     float blur = 1;   // Multiplica a abertura da lente em conversa e foto.
     bool operator==(const RoomAir&) const = default;
 };
+// Golpe no mundo de um NPC caído: `push_force` N·s na direção `push_yaw` a partir da frente de `yaw` (radianos).
+glm::vec3 pushOf(float yaw, const nlohmann::json& npc);
 struct Studio {
     struct Model { uint32_t first, count; glm::vec3 low, high; };
     struct Transform { glm::vec4 positionScale, rotation; };

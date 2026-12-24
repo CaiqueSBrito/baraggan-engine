@@ -16,7 +16,7 @@ import unittest
 from test_creature import ENGINE, compile_probe
 
 SOURCES = ('venn/exploration.cpp', 'venn/footing.cpp', 'venn/navigation.cpp', 'venn/acoustics.cpp', 'venn/blueprint.cpp',
-           'venn/dialogue.cpp', 'scene/footing_probe.cpp')
+           'venn/dialogue.cpp', 'venn/mark.cpp', 'scene/footing_probe.cpp')
 LEGACY = 'be7b8a2378ea3b99001f5f7a944b880f42e8a863'  # Último commit sem apoio de quem anda.
 DT = 1 / 60
 SLIPS = (0., .3, .55, .8, 1.)

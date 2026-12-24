@@ -1,6 +1,7 @@
 #pragma once
 #include "acoustics.hpp"
 #include "footing.hpp"
+#include "mark.hpp"
 #include "navigation.hpp"
 #include <glm/gtc/quaternion.hpp>
 #include <nlohmann/json_fwd.hpp>
@@ -243,6 +244,9 @@ public:
     // Continua no corpo, mesmo inutilizada.
     bool attached(int part) const;
     float wound(int part) const { return parts[part].wound; }
+    float share(int part) const; // Quanto da parte está ferido, de 0 a 1.
+    // Uma ferida por parte machucada que continua no corpo; os textos são da espécie.
+    MarkList marks() const;
     // Quanto resta de um sentido, deslocamento ou habilidade: 1 inteiro, 0 parado.
     float gain(Species::Need need, int index) const;
 
@@ -352,7 +356,10 @@ public:
     bool alive() const { return alive_; }
     bool manifested() const { return !species_->bodiless || stage_ >= 0; }
     glm::vec3 feet() const { return feet_+slip_; } // Onde o corpo toca o piso, a parede ou o teto.
-    glm::vec3 center() const { return feet()+axis()*(height()*.5f); }
+    // Morta e caída, quem a carrega é a física do corpo: ela fica onde for posta e não cai mais por conta própria.
+    void lay(glm::vec3 feet);
+    bool laid() const { return laid_; }
+    glm::vec3 center() const { return feet()+axis()*(height()*(laid_ ? .14f : .5f)); }
     glm::vec3 up() const { return up_; }           // Normal do apoio.
     // Leva +Z à frente e +Y para fora do apoio; muda sem saltos. No chão é só `yaw`.
     glm::quat orientation() const { return upright_ ? glm::angleAxis(yaw_,glm::vec3(0,1,0)) : stance_; }
@@ -495,6 +502,7 @@ private:
     std::vector<Event> events_;
     Decision decision_;
     Species::Clip pose_ = Species::Clip::Idle;
+    bool laid_ = false; // Não é salvo: quem repõe o corpo a põe de novo.
     glm::vec3 aim_{};
     Ear ear_;
 };

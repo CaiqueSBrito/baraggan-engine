@@ -29,6 +29,28 @@ vec3 vector(const nlohmann::json& v) {
     return {v.at(0).get<float>(),v.at(1).get<float>(),v.at(2).get<float>()};
 }
 
+// Corpos e lajes a até 2,5 m do ponto do piso: quem move um móvel ou uma porta ali muda este número.
+uint64_t sceneAround(const Room& room, vec3 feet) {
+    constexpr float reach = 2.5f;
+    const vec2 at{feet.x, feet.z};
+    std::vector<int> bodies, slabs;
+    room.bodiesNear(at, at, reach, bodies); // Cada corpo uma vez, em ordem.
+    room.slabsAlong(at, at, reach, [&](int i) { slabs.push_back(i); return false; });
+    std::ranges::sort(slabs);
+    slabs.erase(std::unique(slabs.begin(), slabs.end()), slabs.end());
+    size_t hash = 0;
+    const auto mix = [&](const void* bytes, size_t size) {
+        hash = hash*1000003u ^ std::hash<std::string_view>{}(std::string_view(static_cast<const char*>(bytes), size));
+    };
+    for (const int i : bodies) {
+        mix(&room.bodies[size_t(i)], sizeof(Body));
+        const uint8_t gone = size_t(i) < room.removed.size() ? room.removed[size_t(i)] : 0;
+        mix(&gone, 1);
+    }
+    for (const int i : slabs) mix(&room.slabs[size_t(i)], sizeof(NavSlab));
+    return hash;
+}
+
 // Origem de um comando em Problemas: o próximo do mesmo tipo que der certo resolve o erro anterior.
 std::string origin(std::string_view command, const nlohmann::json& operation) {
     if (command == "apply" || command == "preview") return "cena/salvar";
@@ -64,9 +86,14 @@ std::string Editor::text() {
     return s;
 }
 
-void Editor::setActors(Actors* target) { actors = target; }
-
-void Editor::poseActors(vec3 viewer, float dt) {
+void Editor::setActors(Actors* target) {
+    actors = target;
+    fallen.reset();
+    fallKeys.clear();
+    fallWaiting.clear();
+    if (target) fallen.emplace(*target);
+}
+void Editor::poseActors(const View& view, float dt) {
     if (!actors) return;
     // Arrastar, desfazer e recarregar passam todos por aqui.
     if (const auto now = draft.find("motion"); now == draft.end() ? !profiles.empty() : *now != profiles) {
@@ -81,21 +108,28 @@ void Editor::poseActors(vec3 viewer, float dt) {
     }
     const bool cut = std::exchange(show.cut,false);
     std::vector<PlacedActor> placed;
+    npcMarks.clear();
+    npcMarks.reserve(objects.size()); // `placed` aponta para estas listas: não podem realocar no quadro.
     bool present = false; // Quem ensaia está na planta, e não só no elenco.
     for (const auto& o : objects) {
         if (!o.isNpc || o.npcModel.empty()) continue;
+        const auto& npc = draft.at("npcs").at(o.id);
+        npcMarks.push_back(npc.contains("marks") ? marksOf(npc.at("marks")) : MarkList{});
         const vec3 at{o.pose[0],o.pose[1],o.pose[2]};
         if (o.id == show.id) {
             present = true;
             if (cut) continue;
             if (show.running) {
                 placed.push_back(rehearse(o.id,o.npcModel,at,show.posture,show.seconds));
+                placed.back().marks = npcMarks.back();
                 continue;
             }
         }
-        if (!hidden.count(o.id))
-            placed.push_back({o.id,o.npcModel,at,glm::radians(o.pose[3]),false,0,o.npcPose,-1.f,Posture::Normal,
-                              faceOf(draft.at("npcs").at(o.id))});
+        if (!hidden.count(o.id)) {
+            const float yaw = glm::radians(o.pose[3]);
+            const vec3 push = o.npcPose == ResidentMotion::Fall ? pushOf(yaw,npc) : vec3{};
+            placed.push_back({o.id,o.npcModel,at,yaw,false,0,o.npcPose,-1.f,Posture::Normal,faceOf(npc),npcMarks.back(),push});
+        }
     }
     BanePose player;
     if (show.running && !present && !cut) {
@@ -113,7 +147,29 @@ void Editor::poseActors(vec3 viewer, float dt) {
         } else placed.push_back(std::move(actor));
     }
     if (show.running && !cut) show.seconds += dt;
-    actors->animate(viewer,dt,player,placed);
+    // Quem está na pose Caindo cai na planta; quem mudou espera 0,25 s sem nova mudança, na pose animada.
+    std::map<std::string,FallKey,std::less<>> now;
+    for (const PlacedActor& a : placed)
+        if (a.motion == ResidentMotion::Fall) now.emplace(a.id,FallKey{a.modelId,a.feet,a.yaw,a.push,sceneAround(renderer->room(),a.feet)});
+    bool moved = false;
+    for (const auto& [id,key] : now) {
+        const auto old = fallKeys.find(id);
+        if (old == fallKeys.end() || !(old->second == key)) {
+            fallWaiting.insert(id);
+            moved = true;
+        }
+    }
+    fallKeys = std::move(now);
+    fallQuiet = moved ? 0.f : fallQuiet+dt;
+    if (fallQuiet >= .25f) fallWaiting.clear();
+    if (!fallReplay.empty()) {
+        fallen->replay(fallReplay);
+        fallReplay.clear();
+    }
+    std::vector<Downed> downed = downedIn(placed);
+    std::erase_if(downed,[&](const Downed& d) { return fallWaiting.contains(d.id); });
+    fallen->advance(downed,renderer->room(),view,dt);
+    actors->animate(view.eye,dt,player,placed);
 }
 
 void Editor::open(Renderer& target) {

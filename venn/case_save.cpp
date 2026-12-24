@@ -495,6 +495,7 @@ void Case::save(const Exploration& player, const View& view, const Rubble* rubbl
         viewFields(camera, view);
         document["aparelhos"] = electronics_.save();
         if (!creatures.empty()) saveCreatures(document["criaturas"]);
+        if (fallen_ && !fallen_->empty()) document["quedas"] = fallen_->save();
         if (player.machine) player.machine->save(document["blueprints"]);
         if (auto surveillance = cameras_.save(); !surveillance.is_null())
             document["cameras"] = std::move(surveillance);
@@ -672,6 +673,17 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
                     expect(worldPoint(pose.position) && worldPoint(pose.linear) && worldPoint(pose.angular));
             }
         }
+        // Sem o campo, a sessão é anterior à queda ou não havia ninguém no chão.
+        const auto falls = document.find("quedas");
+        if (fallen_ && falls != document.end()) {
+            try {
+                fallen_->check(*falls,room_,camera);
+            } catch (const std::invalid_argument& error) {
+                feedback_ = std::string("Sessão salva recusada: ") + error.what() + ". A partida atual foi mantida.";
+                feedbackHold_ = 5.f;
+                return;
+            }
+        }
         std::string notice = "Sessão carregada.";
         if (id == occurrenceId_ && next.received_ == 0) next.received_ = received_;
         incident.rebuild(next.impacts,true,saved ? &*saved : nullptr);
@@ -710,6 +722,13 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         player.machine = std::move(restored.machine);
         player.halted.clear();
         view = camera;
+        // Portas, móveis e escombros já estão no lugar em que os corpos os encontraram.
+        if (fallen_) {
+            if (falls != document.end()) fallen_->load(*falls,room_,view);
+            else fallen_->clear();
+        }
+        blows_.clear();
+        rested_ = true;
         request_ = Request::None;
         inputCount_ = 0;
         prompt_.clear();

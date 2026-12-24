@@ -138,6 +138,39 @@ class HabitatTests(unittest.TestCase):
         self.assertEqual([run['tiros'][0]['criatura'], run['tiros'][0]['parte']], ['cao-1', ''])
         self.assertEqual([run['quadros'][0]['cao-1']['vida'], run['quadros'][0]['cao-1']['perdidas']], [4.5, []])
 
+    def test_a_dead_body_on_the_floor_takes_a_shot_at_its_own_height(self):
+        self.publish(hound())
+        kill = shot([-1, .4, 0], [-6, .4, 0], 10.)
+        lay = dict(criatura='cao-1', pes=[-2, 0, 0])
+        low, knee, high = shot([-2, .1, 2], [-2, .1, 0]), shot([-2, .5, 2], [-2, .5, 0]), shot([-2, 1, 2], [-2, 1, 0])
+        run = self.play([being('cao')], [dict(tiros=[kill]), dict(deitar=[lay], tiros=[low, knee, high])])
+        self.assertFalse(run['quadros'][0]['cao-1']['viva'])
+        # Caída, só a caixa baixa em volta do corpo recebe o tiro; a altura de pé e 1 m acima passam.
+        self.assertEqual([s['criatura'] for s in run['tiros'][1:]], ['cao-1', '', ''])
+        self.assertAlmostEqual(run['tiros'][1]['distancia'], 2 - .24, places=3)
+
+    def test_laying_a_living_creature_changes_nothing(self):
+        self.publish(hound())
+        people = [person(-1, 1, velocidade=1.)]
+        plain = self.play([being('cao')], [dict(vezes=30, pessoas=people)])
+        laid = self.play([being('cao')], [dict(vezes=30, pessoas=people, deitar=[dict(criatura='cao-1', pes=[-2, 0, 0])])])
+        self.assertTrue(plain['quadros'][-1]['cao-1']['viva'])
+        self.assertEqual(laid['quadros'], plain['quadros'])
+        self.assertEqual(laid['estado'], plain['estado'])
+
+    def test_a_laid_body_keeps_its_place_through_a_save(self):
+        self.publish(hound())
+        kill = shot([-1, .4, 0], [-6, .4, 0], 10.)
+        lay = dict(criatura='cao-1', pes=[-2, 0, 0])
+        saved = self.play([being('cao')], [dict(tiros=[kill]), dict(deitar=[lay])])['estado']
+        restored = self.play([being('cao')], [dict(vezes=1)], restaurar=saved)
+        self.assertFalse(restored['quadros'][0]['cao-1']['viva'])
+        self.assertEqual(restored['quadros'][0]['cao-1']['pes'], [-2, 0, 0])
+        # A posição guardada é a do corpo; deitá-lo de novo nela devolve a caixa baixa.
+        relaid = self.play([being('cao')], [dict(deitar=[lay], tiros=[shot([-2, .1, 2], [-2, .1, 0]),
+                                                                       shot([-2, .5, 2], [-2, .5, 0])])], restaurar=saved)
+        self.assertEqual([s['criatura'] for s in relaid['tiros']], ['cao-1', ''])
+
     def changing(self):
         sheet = hound()
         sheet['corpo'] |= dict(mutacoes=[dict(id='muda', nome='Muda', causa='perda', partes=['cauda'], perdas=1,

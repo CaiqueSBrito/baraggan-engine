@@ -3,6 +3,7 @@
 #include "navigation.hpp"
 #include "audio.hpp"
 #include "renderer.hpp"
+#include <glm/gtc/quaternion.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -227,6 +228,7 @@ void Exploration::stand(View& view) {
 void Exploration::restart() {
     machine = room.blueprints ? std::make_shared<Machine>(*room.blueprints,room.lightIds) : nullptr;
     navigation.reset();
+    loose.clear();
     if (machine && !machine->npcs().empty()) {
         std::vector<vec3> feet;
         for (const auto& npc : machine->npcs()) feet.push_back(npc.feet);
@@ -240,17 +242,27 @@ void Exploration::restart() {
 
 void Exploration::reserve(std::function<bool(std::string_view)> cast) { reserved = std::move(cast); }
 
+std::span<const Mark> Exploration::marks(const PlacedActor& placed) const {
+    if (machine)
+        for (const auto& state : machine->npcs())
+            if (state.id == placed.id) return state.marks;
+    return placed.marks;
+}
+
 std::span<const PlacedActor> Exploration::npcs() {
     bodies.clear();
     for (const auto& placed : room.npcs) {
         if (reserved && reserved(placed.id)) continue;
         auto& actor = bodies.emplace_back(placed);
+        actor.marks = marks(placed);
+        if (const auto at = loose.find(placed.id); at != loose.end()) actor.feet = at->second;
         if (!machine) continue;
         const auto states = machine->npcs();
         const auto state = std::ranges::find(states,placed.id,&NpcState::id);
         if (state == states.end()) continue;
         actor.feet = state->feet;
         actor.yaw = state->yaw;
+        actor.push = state->push;
         actor.walking = state->walking;
         actor.talk = state->speechRemaining > 0 ? 1.f : 0.f;
         actor.motion = state->walking ? ResidentMotion::Auto
@@ -259,6 +271,24 @@ std::span<const PlacedActor> Exploration::npcs() {
         if (const auto mood = moodNamed(state->mood)) actor.face.mood = *mood;
     }
     return bodies;
+}
+
+std::vector<Downed> downedIn(std::span<const PlacedActor> npcs) {
+    std::vector<Downed> out;
+    for (const auto& npc : npcs) {
+        if (npc.motion != ResidentMotion::Fall || npc.walking) continue;
+        out.push_back({npc.id, npc.modelId, npc.feet, glm::angleAxis(npc.yaw, vec3{0.f, 1.f, 0.f}), npc.push,
+                       std::nullopt, npc.seconds < 0});
+    }
+    return out;
+}
+
+std::vector<Downed> Exploration::downed() { return downedIn(npcs()); }
+
+void Exploration::lay(std::string_view id, vec3 feet) {
+    const auto states = machine ? machine->npcs() : std::span<const NpcState>{};
+    if (std::ranges::find(states, id, &NpcState::id) != states.end()) machine->lay(id, feet);
+    else loose[std::string(id)] = feet;
 }
 
 const NpcState* Exploration::npc(const Room::Trigger& trigger) const {
@@ -276,6 +306,11 @@ Body Exploration::volume(const Room::Trigger& trigger) const {
         box.axis = {std::cos(owner->yaw),-std::sin(owner->yaw)};
         box.top += owner->feet.y - box.bottom;
         box.bottom = owner->feet.y;
+        // Caído e parado: caixa baixa em torno do quadril, para o gatilho de quem está no chão.
+        if (!owner->walking && owner->pose == "Caindo") {
+            box.half = {.5f, .5f};
+            box.top = box.bottom + .45f;
+        }
     }
     return box;
 }

@@ -7,6 +7,7 @@
 #include "text_input.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <map>
 #include <utility>
 
@@ -15,6 +16,23 @@ using glm::vec3;
 using namespace ui;
 namespace {
 using Json = nlohmann::json;
+
+// Nomes de tipo, parte e lado de marca, na ordem dos enums; são o que o JSON guarda.
+constexpr const char* markKindNames[] = {
+#define VENN_MARK_KIND(label, kind) label,
+#include "mark_kinds.inc"
+#undef VENN_MARK_KIND
+};
+constexpr const char* bodyPartNames[] = {
+#define VENN_BODY_PART(label, part) label,
+#include "body_parts.inc"
+#undef VENN_BODY_PART
+};
+constexpr const char* bodySideNames[] = {
+#define VENN_BODY_SIDE(label, side) label,
+#include "body_sides.inc"
+#undef VENN_BODY_SIDE
+};
 
 // Um campo do rascunho de uma peça diante do que está salvo. Peça nova não tem a que voltar.
 struct Stored {
@@ -197,18 +215,40 @@ void Editor::characterFields(Object& o, std::function<void()>& after) {
     if (ImGui::BeginCombo("##pose_inicial",pose.empty() ? "Automática" : pose.c_str(),ImGuiComboFlags_HeightLarge)) {
         if (ImGui::Selectable("Automática",pose.empty()) && !pose.empty()) {
             npc.erase("pose");
+            npc.erase("push_yaw");
+            npc.erase("push_force");
             o.npcPose = ResidentMotion::Auto;
             recordStudio();
         }
         for (const char* name : poseNames) {
             if (!ImGui::Selectable(name,pose == name) || pose == name) continue;
             npc["pose"] = name;
+            npc.erase("push_yaw");
+            npc.erase("push_force");
             o.npcPose = *residentMotion(name);
             recordStudio();
         }
         ImGui::EndCombo();
     }
-    ImGui::SetItemTooltip("Como ele está quando a casa abre. Um blueprint pode mudar depois.");
+    ImGui::SetItemTooltip("Como ele está quando a casa abre. Um blueprint pode mudar depois. \"Caindo\" abre a cena com ele no chão.");
+    if (pose == "Caindo") {
+        float turn = npc.value("push_yaw",0.f);
+        if (label("Direção do golpe",stored.changed("push_yaw"))) back({"push_yaw"});
+        if (ImGui::DragFloat("##golpe_direcao",&turn,.5f,-180.f,180.f,"%.0f°",ImGuiSliderFlags_AlwaysClamp) && std::isfinite(turn)) {
+            if (std::abs(turn) < .5f) npc.erase("push_yaw");
+            else npc["push_yaw"] = std::round(double(turn));
+        }
+        if (ImGui::IsItemDeactivatedAfterEdit()) recordStudio();
+        float force = npc.value("push_force",0.f);
+        if (label("Força do golpe",stored.changed("push_force"))) back({"push_force"});
+        if (ImGui::DragFloat("##golpe_forca",&force,1.f,0.f,300.f,"%.0f N·s",ImGuiSliderFlags_AlwaysClamp) && std::isfinite(force)) {
+            if (force < .5f) npc.erase("push_force");
+            else npc["push_force"] = std::round(double(force));
+        }
+        if (ImGui::IsItemDeactivatedAfterEdit()) recordStudio();
+        if (ImGui::Button("Ver a queda")) fallReplay = o.id;
+        ImGui::SetItemTooltip("Ele cai de novo a partir de pé, sem mudar nada na cena.");
+    }
     float speed = npc.value("speed",NpcState::defaultSpeed);
     if (label("Ao andar",stored.changed("speed"))) back({"speed"});
     if (ImGui::DragFloat("##velocidade",&speed,.01f,.4f,2.5f,"%.2f m/s",ImGuiSliderFlags_AlwaysClamp) && std::isfinite(speed)) {
@@ -295,6 +335,102 @@ void Editor::faceFields(Object& o, std::function<void()>& after) {
     drag("Luz na pele","skin",2,"Quanto a luz se espalha pela pele e atravessa orelhas e nariz.");
     drag("Brilho dos olhos","eyes",2,"O reflexo da lágrima sobre a íris.");
     drag("Luz no cabelo","hair",2,"O brilho ao longo dos fios e a luz que passa por eles.");
+}
+
+// Marcas no corpo do NPC: cada uma tem tipo, parte, lado e números; a lista inteira volta ao salvo.
+void Editor::markFields(Object& o, std::function<void()>& after) {
+    auto& npc = draft.at("npcs").at(o.id);
+    const Stored stored{npc,entry(saved,"npcs",o.id)};
+    const size_t count = npc.contains("marks") ? npc.at("marks").size() : 0;
+    if (label("Marcas",stored.changed("marks"))) {
+        stored.restore("marks");
+        after = [this] { recordStudio(); };
+        return;
+    }
+    ImGui::TextDisabled("%zu de %zu",count,MaxMarks);
+    const auto bodies = actors->motionBodies();
+    if (!std::ranges::any_of(bodies,[&](const MotionBody& body) { return body.id == o.npcModel; }))
+        ImGui::TextDisabled("As marcas por parte só aparecem em corpo de gente.");
+    const bool full = count >= MaxMarks;
+    size_t removing = count, copying = count; // Ficam fora da lista enquanto nenhum botão foi usado.
+    for (size_t i = 0; i < count; ++i) {
+        Json& item = npc.at("marks").at(i);
+        const auto kind = item.at("kind").get<std::string>();
+        const auto part = item.at("part").get<std::string>();
+        const auto side = item.at("side").get<std::string>();
+        ImGui::PushID(int(i));
+        const std::string title = std::to_string(i+1)+" · "+kind+" · "+part;
+        if (ImGui::TreeNodeEx("marca",ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth,"%s",title.c_str())) {
+            label("Tipo");
+            if (ImGui::BeginCombo("##tipo",kind.c_str())) {
+                for (const char* name : markKindNames)
+                    if (ImGui::Selectable(name,kind == name) && kind != name) {
+                        item["kind"] = name;
+                        recordStudio();
+                    }
+                ImGui::EndCombo();
+            }
+            ImGui::SetItemTooltip("Ferida, sangue, curativo ou sujeira: cada um tem o seu desenho.");
+            label("Parte");
+            if (ImGui::BeginCombo("##parte",part.c_str())) {
+                for (const char* name : bodyPartNames)
+                    if (ImGui::Selectable(name,part == name) && part != name) {
+                        item["part"] = name;
+                        recordStudio();
+                    }
+                ImGui::EndCombo();
+            }
+            ImGui::SetItemTooltip("Onde no corpo a marca cai.");
+            if (kind != "Curativo") {
+                label("Lado");
+                if (ImGui::BeginCombo("##lado",side.c_str())) {
+                    for (const char* name : bodySideNames)
+                        if (ImGui::Selectable(name,side == name) && side != name) {
+                            item["side"] = name;
+                            recordStudio();
+                        }
+                    ImGui::EndCombo();
+                }
+                ImGui::SetItemTooltip("De que lado da parte a marca aparece, com os braços ao longo do corpo.");
+            }
+            auto drag = [&](const char* text, const char* key, float low, float high, float scale, const char* format, const char* help) {
+                ImGui::PushID(key);
+                label(text);
+                float value = item.at(key).get<float>()*scale;
+                if (ImGui::DragFloat("##valor",&value,(high-low)*scale*.005f,low*scale,high*scale,format,ImGuiSliderFlags_AlwaysClamp) && std::isfinite(value))
+                    item[key] = std::round(double(value/scale)*1000)/1000;
+                if (ImGui::IsItemDeactivatedAfterEdit()) recordStudio();
+                ImGui::SetItemTooltip("%s",help);
+                ImGui::PopID();
+            };
+            drag("Altura","along",0,1,1,"%.2f","Do começo ao fim da parte: do quadril ao pescoço, do ombro ao cotovelo, do joelho ao pé.");
+            drag("Raio","radius",leastMarkRadius,mostMarkRadius,100,"%.1f cm","Tamanho da marca. No curativo, metade da largura da faixa.");
+            drag("Força","amount",0,1,1,"%.2f","Quanto da marca aparece.");
+            if (kind == "Ferida" || kind == "Sangue") drag("Idade","age",0,1,1,"%.2f","Ferida e sangue: 0 fresco, 1 seco.");
+            const float half = (ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ItemSpacing.x)*.5f;
+            if (act("Duplicar",full ? "Já são 8 marcas, o máximo por corpo." : "","Põe uma cópia desta marca logo depois.",half)) copying = i;
+            ImGui::SameLine();
+            if (act("Remover","","Tira esta marca do corpo.",half)) removing = i;
+            ImGui::TreePop();
+        }
+        ImGui::PopID();
+    }
+    const bool adding = act("Adicionar marca",full ? "Já são 8 marcas, o máximo por corpo." : "",
+                            "Põe uma ferida no tronco, de frente.",ImGui::GetContentRegionAvail().x);
+    if (removing < count) {
+        auto& list = npc.at("marks");
+        list.erase(removing);
+        if (list.empty()) npc.erase("marks");
+        recordStudio();
+    } else if (copying < count) {
+        auto& list = npc.at("marks");
+        const Json copy = list.at(copying);
+        list.insert(list.begin()+static_cast<std::ptrdiff_t>(copying+1),copy);
+        recordStudio();
+    } else if (adding) {
+        npc["marks"].push_back({{"kind","Ferida"},{"part","Tronco"},{"side","Frente"},{"along",.5},{"radius",.06},{"amount",1},{"age",0}});
+        recordStudio();
+    }
 }
 
 void Editor::motionFields(const std::string& key, const std::string& model, const char* heir, const View& view) {
@@ -591,6 +727,7 @@ void Editor::pieceInspector(View& view, std::function<void()>& after) {
     if (o.isNpc) {
         if (section("Aparência")) characterFields(o,after);
         if (actors && !o.npcModel.empty() && section("Rosto e pele")) faceFields(o,after);
+        if (actors && !o.npcModel.empty() && section("Marcas no corpo")) markFields(o,after);
         if (actors && !o.npcModel.empty() && section("Movimento",false)) motionFields(id,o.npcModel,"Do personagem",view);
         if (dialoguePanel.draw(draft,id)) recordStudio();
     }

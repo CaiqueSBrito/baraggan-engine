@@ -118,13 +118,14 @@ private:
 class LabView {
 public:
     enum class Look { Orbit, Top };
+    struct Wear { CreatureView::Tone tone{}; float wound = 0; }; // `wound`: fração ferida, de 0 a 1.
     void look(Look side);
     void follow(bool on);                      // Acompanha a criatura de perto.
     bool following() const { return chasing; }
-    // Ocupa a janela atual inteira. `tones` tem uma entrada por intervalo de `model`; vazia não desenha o
+    // Ocupa a janela atual inteira. `worn` tem uma entrada por intervalo de `model`; vazia não desenha o
     // intervalo. Devolve para onde o autor arrasta o visitante.
     std::optional<glm::vec3> draw(const Area& area, const CreatureLab& lab, const CreatureView& model,
-                                  std::span<const std::optional<CreatureView::Tone>> tones);
+                                  std::span<const std::optional<Wear>> worn);
 
 private:
     Orbit camera{.yaw = .5f,.pitch = .95f};
@@ -136,10 +137,11 @@ private:
     // Reaproveitados a cada quadro.
     std::vector<glm::vec3> projected;
     std::vector<std::pair<float,std::uint32_t>> order;
-    std::vector<CreatureView::Tone> toned; // Tom de cada triângulo desenhado.
+    struct Paint { CreatureView::Tone tone; bool blood; };
+    std::vector<Paint> painted; // De cada triângulo desenhado.
 
     void floor(ImDrawList& list, const Orbit::Lens& lens, const CreatureLab& lab);
     void body(ImDrawList& list, const Orbit::Lens& lens, const CreatureLab& lab, const CreatureView& model,
-              std::span<const std::optional<CreatureView::Tone>> tones);
+              std::span<const std::optional<Wear>> worn);
 };
 } // namespace venn

@@ -80,6 +80,7 @@ struct PlacedActor {
     Posture posture = Posture::Normal;
     Face face;
     std::span<const Mark> marks;
+    glm::vec3 push{}; // Golpe que o derruba na pose Caindo, em N·s no mundo.
 };
 // Quem percorre em torno de `center` o circuito que mostra um perfil de movimento: parado, andar, curva, correr,
 // recuar, lateral e virar. Só depende do tempo, em segundos, e recomeça a cada volta.
@@ -147,6 +148,9 @@ public:
     // O que derruba um corpo: o esqueleto dele como apareceu no último quadro; vazio se não estava em cena.
     // `id` é o do objeto na planta ou da criatura; no elenco da ocorrência, o do modelo.
     [[nodiscard]] std::optional<ragdoll::Figure> figure(std::string_view id) const;
+    // Um modelo de pé, parado, com os pés em `feet` e a frente em `orientation`; sem quadro desenhado. Vazio sem juntas.
+    [[nodiscard]] std::optional<ragdoll::Figure> figure(std::string_view model, glm::vec3 feet,
+                                                        glm::quat orientation) const;
     [[nodiscard]] const ragdoll::Rig* rig(std::string_view model) const; // Nulo em quem não tem juntas.
     [[nodiscard]] std::span<const motion::Style> motionStyles() const;
     // Quem pode andar pela base: os personagens, o jogador e as criaturas com corpo de gente.

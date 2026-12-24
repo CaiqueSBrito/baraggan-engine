@@ -211,7 +211,7 @@ public:
                 fail("Catálogo de blueprints: pinos mal formados: " + std::string(spec.name));
             spec.inputs = parsePins(entry.pins.substr(0, bar), spec.name);
             spec.outputs = parsePins(entry.pins.substr(bar + 1), spec.name);
-            if (spec.inputs.size() > 3 || spec.outputs.size() > 2)
+            if (spec.outputs.size() > 2)
                 fail("Catálogo de blueprints: pinos demais: " + std::string(spec.name));
             for (const auto& old : specs_)
                 if (old.name == spec.name)
@@ -242,7 +242,7 @@ enum class Op : std::uint8_t {
     Compare, CompareText, And, Or, Not, Add,
     ReadVariable, WriteVariable,
     NpcActivated, NpcNear, NpcArrived, NpcWalk, NpcStop, NpcFace, NpcFacePlayer,
-    NpcAnimate, NpcMood, NpcSpeak, NpcDistance, NpcWalking,
+    NpcAnimate, NpcFall, NpcMood, NpcSpeak, NpcDistance, NpcWalking, NpcMark, NpcUnmark,
 };
 
 bool isEvent(Op op) {
@@ -290,10 +290,13 @@ Op opFor(std::string_view name) {
     if (name == "npc.olhar") return Op::NpcFace;
     if (name == "npc.olhar_jogador") return Op::NpcFacePlayer;
     if (name == "npc.animar") return Op::NpcAnimate;
+    if (name == "npc.derrubar") return Op::NpcFall;
     if (name == "npc.expressao") return Op::NpcMood;
     if (name == "npc.falar") return Op::NpcSpeak;
     if (name == "npc.distancia") return Op::NpcDistance;
     if (name == "npc.andando") return Op::NpcWalking;
+    if (name == "npc.marcar") return Op::NpcMark;
+    if (name == "npc.limpar_marcas") return Op::NpcUnmark;
     fail("Catálogo de blueprints: nó sem operação: " + std::string(name));
 }
 
@@ -361,6 +364,8 @@ struct OutRef {
 struct Node {
     Op op = Op::Start;
     Input a, b;
+    std::uint32_t extra = 0; // Entradas de valor a partir do terceiro pino: em Program::extraInputs.
+    std::uint8_t extraCount = 0;
     OutRef outs[2];
     std::uint32_t variable = Machine::kNoInstance;
     std::uint32_t once = Machine::kNoInstance;
@@ -394,6 +399,12 @@ bool validPose(std::string_view name) {
     return false;
 }
 
+// Pose em que o NPC está caído no chão; o nó derrubar a usa e o andar a tira.
+constexpr std::string_view kFallPose = "Caindo";
+
+// Força de um golpe em N·s, de 0 a 300. NaN não passa.
+bool validForce(double force) { return force >= 0 && force <= 300; }
+
 bool validMood(std::string_view name) {
 #define VENN_MOOD(label, id) if (name == label) return true;
 #include "moods.inc"
@@ -413,8 +424,10 @@ struct NpcDef {
     float yaw = 0, height = 1.7f, radius = .25f;
     float speed = NpcState::defaultSpeed;
     std::string pose;    // Vazia: parado.
+    float pushYaw = 0, pushForce = 0; // Golpe de quem começa caído: giro em graus a partir da frente e N·s.
     std::optional<int> voice;
     std::vector<NpcLine> lines;
+    MarkList marks; // Marcas da planta; a máquina parte delas.
 
     NpcState initial() const {
         NpcState state;
@@ -424,6 +437,8 @@ struct NpcDef {
         state.yaw = glm::radians(yaw);
         state.poseSeconds = pose.empty() ? 0.f : -1.f;
         state.voice = voice;
+        state.marks = marks;
+        if (pose == kFallPose) state.push = kick(state.yaw, glm::radians(pushYaw), pushForce);
         return state;
     }
 };
@@ -437,6 +452,7 @@ struct Program {
     std::string name;
     std::uint64_t fingerprint = 0;
     std::vector<Node> nodes;
+    std::vector<Input> extraInputs;
     std::vector<std::string> ids;
     std::vector<std::uint32_t> targets;
     std::vector<EventInfo> events;
@@ -458,6 +474,72 @@ std::uint32_t valueSlot(const NodeSpec& spec, std::size_t pinIndex) {
         if (spec.inputs[i].type != PinType::Exec) ++slot;
     }
     return slot;
+}
+
+// Entrada de valor `slot` do nó: 0 é `a`, 1 é `b`, e as demais ficam em Program::extraInputs a partir de `extra`.
+Input& inputAt(Program& prog, Node& node, std::uint32_t slot) {
+    if (slot < 2) return slot == 0 ? node.a : node.b;
+    return prog.extraInputs[node.extra + slot - 2];
+}
+const Input& inputAt(const Program& prog, const Node& node, std::uint32_t slot) {
+    if (slot < 2) return slot == 0 ? node.a : node.b;
+    return prog.extraInputs[node.extra + slot - 2];
+}
+
+// Pinos de valor de npc.marcar depois do NPC, na ordem do slot; npc.limpar_marcas usa só o primeiro.
+constexpr std::string_view MarkPins[] = {"tipo", "parte", "lado", "altura", "raio", "forca", "idade"};
+
+// Problema de um valor de pino de marca; vazio se serve. As faixas são as de markOf.
+std::string markPinProblem(const Program& prog, std::string_view pin, const Value& value) {
+    if (pin == "tipo" || pin == "parte" || pin == "lado") {
+        const std::string& name = prog.strings.at(value.text);
+        if (pin == "tipo" && !markKindNamed(name)) return "tipo de marca inexistente: " + name;
+        if (pin == "parte" && !bodyPartNamed(name)) return "parte do corpo inexistente: " + name;
+        if (pin == "lado" && !bodySideNamed(name)) return "lado do corpo inexistente: " + name;
+        return {};
+    }
+    if (pin == "raio") {
+        if (!(value.number >= leastMarkRadius && value.number <= mostMarkRadius)) return "raio fora de 0,01 a 0,4 m";
+        return {};
+    }
+    if (!(value.number >= 0 && value.number <= 1)) return std::string(pin) + " fora de 0 a 1";
+    return {};
+}
+
+// Põe no campo da marca o valor já validado do pino `slot`, na ordem de MarkPins.
+void setMarkPin(Mark& mark, std::uint32_t slot, const Value& value, const Program& prog) {
+    switch (slot) {
+    case 1: mark.kind = *markKindNamed(prog.strings.at(value.text)); break;
+    case 2: mark.part = *bodyPartNamed(prog.strings.at(value.text)); break;
+    case 3: mark.side = *bodySideNamed(prog.strings.at(value.text)); break;
+    case 4: mark.along = static_cast<float>(value.number); break;
+    case 5: mark.radius = static_cast<float>(value.number); break;
+    case 6: mark.amount = static_cast<float>(value.number); break;
+    case 7: mark.age = static_cast<float>(value.number); break;
+    }
+}
+
+// Põe a marca no corpo: troca a de mesmo tipo, parte e lado no mesmo lugar; com a lista cheia, sai a mais antiga.
+void placeMark(MarkList& marks, const Mark& mark) {
+    for (std::size_t i = 0; i < marks.size(); ++i) {
+        Mark& old = marks[i];
+        if (old.kind == mark.kind && old.part == mark.part && old.side == mark.side &&
+            std::abs(old.along - mark.along) < .05f) {
+            old = mark;
+            return;
+        }
+    }
+    if (marks.size() == MaxMarks) marks.erase(0);
+    marks.add(mark);
+}
+
+// Lista de marcas de um campo do NPC; o erro sai com o caminho do campo.
+MarkList marksAt(const nlohmann::json& value, const std::string& where) {
+    try {
+        return marksOf(value);
+    } catch (const std::exception& error) {
+        fail(where + ": " + error.what());
+    }
 }
 
 std::size_t findPin(const std::vector<PinSpec>& pins, std::string_view name) {
@@ -657,6 +739,12 @@ Program parseGraph(const nlohmann::json& graph, const std::string& name) {
         Node node;
         node.op = opFor(spec->name);
         node.outCount = static_cast<std::uint8_t>(spec->outputs.size());
+        std::size_t valueCount = 0;
+        for (const auto& pin : spec->inputs)
+            if (pin.type != PinType::Exec) ++valueCount;
+        node.extra = static_cast<std::uint32_t>(prog.extraInputs.size());
+        node.extraCount = static_cast<std::uint8_t>(valueCount > 2 ? valueCount - 2 : 0);
+        prog.extraInputs.resize(prog.extraInputs.size() + node.extraCount);
         if (nodeJson.contains("x")) numberLiteral(nodeJson["x"], nodeWhere + ".x");
         if (nodeJson.contains("y")) numberLiteral(nodeJson["y"], nodeWhere + ".y");
 
@@ -693,7 +781,7 @@ Program parseGraph(const nlohmann::json& graph, const std::string& name) {
             const auto& pin = spec->inputs[p];
             if (pin.type == PinType::Exec) continue;
             const std::uint32_t slot = valueSlot(*spec, p);
-            Input& input = slot == 0 ? node.a : node.b;
+            Input& input = inputAt(prog, node, slot);
             input.type = pin.type == PinType::Variable
                              ? prog.variables[node.variable].type
                              : pin.type;
@@ -709,7 +797,7 @@ Program parseGraph(const nlohmann::json& graph, const std::string& name) {
             if (pin.type == PinType::Exec || pin.type == PinType::Variable)
                 fail(valueWhere + ": pino " + std::string(typeName(pin.type)) + " não recebe valor");
             const std::uint32_t slot = valueSlot(*spec, pinIndex);
-            Input& input = slot == 0 ? node.a : node.b;
+            Input& input = inputAt(prog, node, slot);
             input.type = pin.type == PinType::Variable
                              ? prog.variables[node.variable].type
                              : pin.type;
@@ -740,6 +828,12 @@ Program parseGraph(const nlohmann::json& graph, const std::string& name) {
                     fail(nodeWhere + ": pose inexistente: " + prog.strings.at(input.literal.text));
                 if (node.op == Op::NpcMood && pinName == "humor" && !validMood(prog.strings.at(input.literal.text)))
                     fail(nodeWhere + ": expressão inexistente: " + prog.strings.at(input.literal.text));
+                if (node.op == Op::NpcFall && pinName == "forca" && !validForce(input.literal.number))
+                    fail(nodeWhere + ": força de queda fora de 0 a 300 N·s");
+                if (node.op == Op::NpcMark || node.op == Op::NpcUnmark) {
+                    const std::string problem = markPinProblem(prog, pinName, input.literal);
+                    if (!problem.empty()) fail(nodeWhere + ": " + problem);
+                }
             }
         }
         nodeIndex.emplace(id, static_cast<std::uint32_t>(i));
@@ -835,7 +929,7 @@ Program parseGraph(const nlohmann::json& graph, const std::string& name) {
             linked[t][tp] = 1;
             valueSources[t].push_back(s);
             const std::uint32_t slot = valueSlot(targetSpec, tp);
-            Input& input = slot == 0 ? prog.nodes[t].a : prog.nodes[t].b;
+            Input& input = inputAt(prog, prog.nodes[t], slot);
             input.kind = Input::Kind::Link;
             input.type = tt;
             input.source = s;
@@ -940,7 +1034,8 @@ void parseNpcs(const nlohmann::json& data, std::vector<NpcDef>& out) {
         const std::string where = "Blueprints.npcs." + id;
         if (id.empty()) fail("Blueprints.npcs: esperado um ID não vazio");
         checkObject(item, where);
-        checkFields(item, where, {"position"}, {"yaw", "height", "radius", "voice_actor", "pose", "speed", "falas"});
+        checkFields(item, where, {"position"},
+                    {"yaw", "height", "radius", "voice_actor", "pose", "speed", "push_yaw", "push_force", "falas", "marks"});
         NpcDef def;
         def.id = id;
         def.feet = readPoint(item["position"], where + ".position");
@@ -948,8 +1043,18 @@ void parseNpcs(const nlohmann::json& data, std::vector<NpcDef>& out) {
         if (item.contains("height")) def.height = static_cast<float>(numberLiteral(item["height"], where + ".height"));
         if (item.contains("radius")) def.radius = static_cast<float>(numberLiteral(item["radius"], where + ".radius"));
         if (item.contains("speed")) def.speed = static_cast<float>(numberLiteral(item["speed"], where + ".speed"));
+        if (item.contains("marks")) def.marks = marksAt(item["marks"], where + ".marks");
         if (def.height <= 0 || def.radius <= 0 || def.speed <= 0)
             fail(where + ": altura, raio e velocidade precisam ser positivos");
+        if (item.contains("push_yaw")) {
+            def.pushYaw = static_cast<float>(numberLiteral(item["push_yaw"], where + ".push_yaw"));
+            if (!(def.pushYaw >= -180 && def.pushYaw <= 180)) fail(where + ".push_yaw: giro fora de -180 a 180 graus");
+        }
+        if (item.contains("push_force")) {
+            const double force = numberLiteral(item["push_force"], where + ".push_force");
+            if (!validForce(force)) fail(where + ".push_force: força fora de 0 a 300 N·s");
+            def.pushForce = static_cast<float>(force);
+        }
         if (item.contains("pose")) {
             if (!item["pose"].is_string() || !validPose(item["pose"].get_ref<const std::string&>()))
                 fail(where + ".pose: pose inexistente");
@@ -1138,6 +1243,11 @@ struct Machine::Impl {
                     used[node.a.source] = 1;
                 if (node.b.kind == Input::Kind::Parameter && node.b.source < used.size())
                     used[node.b.source] = 1;
+                for (std::uint8_t k = 0; k < node.extraCount; ++k) {
+                    const Input& extra = program.extraInputs[node.extra + k];
+                    if (extra.kind == Input::Kind::Parameter && extra.source < used.size())
+                        used[extra.source] = 1;
+                }
             }
             for (std::uint32_t p = 0; p < program.parameters.size(); ++p) {
                 if (!used[p]) continue;
@@ -1543,6 +1653,7 @@ struct Machine::Impl {
                 view.walking = true;
                 view.pose.clear();
                 view.poseSeconds = 0;
+                view.push = {};
                 if (!pushOut(instance, wire, node, 0)) return;
                 break;
             }
@@ -1593,7 +1704,34 @@ struct Machine::Impl {
                 NpcState& view = npcViews[npc];
                 view.pose = pose;
                 view.poseSeconds = 0;
+                view.push = {};
                 npcRuntime[npc].controlled = true;
+                if (!pushOut(instance, wire, node, 0)) return;
+                break;
+            }
+            case Op::NpcFall: {
+                const std::uint32_t npc = instance.refs[node.a.source];
+                if (!npcCommand(instance, npc, host)) return;
+                const double direction = evalInput(instance, node.b).number;
+                const double force = evalInput(instance, inputAt(program, node, 2)).number;
+                if (!validForce(force)) {
+                    halt(instance, "força de queda fora de 0 a 300 N·s: " + std::to_string(force));
+                    return;
+                }
+                NpcRuntime& runtime = npcRuntime[npc];
+                NpcState& view = npcViews[npc];
+                runtime.controlled = true;
+                // Já caído e parado: nada muda. Andando, para de andar e cai de onde está.
+                if (view.walking || view.pose != kFallPose) {
+                    runtime.route.clear();
+                    runtime.route.assigned = false;
+                    runtime.failTime = 0;
+                    runtime.owner = Machine::kNoInstance;
+                    view.walking = false;
+                    view.pose = std::string(kFallPose);
+                    view.poseSeconds = 0;
+                    view.push = kick(view.yaw, static_cast<float>(glm::radians(direction)), static_cast<float>(force));
+                }
                 if (!pushOut(instance, wire, node, 0)) return;
                 break;
             }
@@ -1606,6 +1744,48 @@ struct Machine::Impl {
                     return;
                 }
                 npcViews[npc].mood = mood;
+                npcRuntime[npc].controlled = true;
+                if (!pushOut(instance, wire, node, 0)) return;
+                break;
+            }
+            case Op::NpcMark: {
+                const std::uint32_t npc = instance.refs[node.a.source];
+                if (!npcCommand(instance, npc, host)) return;
+                Mark mark;
+                for (std::uint32_t slot = 1; slot <= std::size(MarkPins); ++slot) {
+                    const Input& input = inputAt(program, node, slot);
+                    if (input.kind == Input::Kind::None) continue;
+                    const Value value = evalInput(instance, input);
+                    const std::string problem = markPinProblem(program, MarkPins[slot - 1], value);
+                    if (!problem.empty()) {
+                        halt(instance, problem);
+                        return;
+                    }
+                    setMarkPin(mark, slot, value, program);
+                }
+                placeMark(npcViews[npc].marks, mark);
+                npcRuntime[npc].controlled = true;
+                if (!pushOut(instance, wire, node, 0)) return;
+                break;
+            }
+            case Op::NpcUnmark: {
+                const std::uint32_t npc = instance.refs[node.a.source];
+                if (!npcCommand(instance, npc, host)) return;
+                MarkList& marks = npcViews[npc].marks;
+                const Input& input = inputAt(program, node, 1);
+                if (input.kind == Input::Kind::None) {
+                    marks.clear();
+                } else {
+                    const Value value = evalInput(instance, input);
+                    const std::string problem = markPinProblem(program, MarkPins[0], value);
+                    if (!problem.empty()) {
+                        halt(instance, problem);
+                        return;
+                    }
+                    const MarkKind kind = *markKindNamed(program.strings.at(value.text));
+                    for (std::size_t i = marks.size(); i-- > 0;)
+                        if (marks[i].kind == kind) marks.erase(i);
+                }
                 npcRuntime[npc].controlled = true;
                 if (!pushOut(instance, wire, node, 0)) return;
                 break;
@@ -1903,6 +2083,15 @@ LightMask Machine::controlled() const { return impl_->controlledMask; }
 
 std::span<const NpcState> Machine::npcs() const { return impl_->npcViews; }
 
+void Machine::lay(std::string_view npc, glm::vec3 feet) {
+    const std::size_t index = findDef(impl_->npcDefs, npc);
+    if (index == static_cast<std::size_t>(-1)) fail("NPC desconhecido no blueprint: " + std::string(npc));
+    NpcState& view = impl_->npcViews[index];
+    if (view.feet == feet) return;
+    view.feet = feet;
+    impl_->npcRuntime[index].controlled = true;
+}
+
 std::optional<std::string> Machine::advance(double gameSeconds, Host& host) {
     return impl_->advance(gameSeconds, host);
 }
@@ -1979,7 +2168,9 @@ void Machine::save(nlohmann::json& out) const {
         saved["andando"] = runtime.route.assigned;
         saved["pose"] = view.pose;
         saved["pose_segundos"] = view.poseSeconds;
+        if (view.push != glm::vec3{}) saved["empurrao"] = {view.push.x, view.push.y, view.push.z};
         if (!view.mood.empty()) saved["humor"] = view.mood;
+        if (!(view.marks == impl_->npcDefs[index].marks)) saved["marcas"] = jsonOf(view.marks);
         if (view.speech) {
             saved["fala"] = *view.speech;
             saved["fala_restante"] = view.speechRemaining;
@@ -2164,7 +2355,7 @@ void Machine::restore(const nlohmann::json& in) {
             const std::string where = root + ".npcs." + id;
             if (index == static_cast<std::size_t>(-1)) fail(where + ": NPC desconhecido: " + id);
             checkFields(saved, where, {"pes", "giro", "andando", "pose", "pose_segundos"},
-                        {"humor", "fala", "fala_restante", "lugar", "destino", "dono", "rota"});
+                        {"humor", "fala", "fala_restante", "lugar", "destino", "dono", "rota", "empurrao", "marcas"});
             NpcState& view = stagedViews[index];
             NpcRuntime& runtime = stagedRuntime[index];
             runtime.controlled = true;
@@ -2178,6 +2369,8 @@ void Machine::restore(const nlohmann::json& in) {
             view.poseSeconds = static_cast<float>(numberLiteral(saved["pose_segundos"], where + ".pose_segundos"));
             if (view.poseSeconds < 0 && (view.pose.empty() || view.pose != impl_->npcDefs[index].pose))
                 fail(where + ".pose_segundos: valor negativo");
+            if (saved.contains("empurrao")) view.push = readPoint(saved["empurrao"], where + ".empurrao");
+            if (saved.contains("marcas")) view.marks = marksAt(saved["marcas"], where + ".marcas");
             if (saved.contains("humor")) {
                 if (!saved["humor"].is_string() || !validMood(saved["humor"].get_ref<const std::string&>()))
                     fail(where + ".humor: expressão inexistente");

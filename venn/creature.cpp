@@ -242,6 +242,23 @@ bool Wounds::hurt() const {
 bool Wounds::attached(int part) const {
     return parts[part].there && !(parts[part].lost && species->parts[part].detaches);
 }
+float Wounds::share(int part) const {
+    return parts[part].lost ? 1.f : std::clamp(parts[part].wound/species->parts[part].resistance,0.f,1.f);
+}
+MarkList Wounds::marks() const {
+    MarkList out;
+    constexpr float whole = .55f; // Com esta força a ferida já cobre a parte inteira.
+    for (int i = 0; i < int(parts.size()); ++i) {
+        const Mark mark{.kind = MarkKind::Wound,.species = species->parts[i].id,.amount = whole*share(i)};
+        if (mark.amount <= 0 || !attached(i)) continue;
+        if (out.size() < MaxMarks) { out.add(mark); continue; }
+        // Além do limite, ficam as partes mais feridas.
+        size_t least = 0;
+        for (size_t k = 1; k < MaxMarks; ++k) if (out[k].amount < out[least].amount) least = k;
+        if (out[least].amount < mark.amount) out[least] = mark;
+    }
+    return out;
+}
 float Wounds::gain(Species::Need need, int index) const {
     float gain = 1;
     for (size_t i = 0; i < parts.size(); ++i) {
@@ -965,7 +982,16 @@ bool Creature::sink(const World& world, float dt) {
     route_.clear();
     return true;
 }
+void Creature::lay(vec3 feet) {
+    if (alive_) return;
+    feet_ = feet;
+    slip_ = {};
+    up_ = upward;
+    fallSpeed_ = 0;
+    laid_ = true;
+}
 bool Creature::fall(const World& world, float dt) {
+    if (laid_) return false;
     if (climber()) return sink(world,dt);
     if (route_.next < route_.points.size() && route_.points[route_.next].climb) return false;
     const float floor = support(world.room,xz(feet_),feet_.y+.025f,world.terrain);

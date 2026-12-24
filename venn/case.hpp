@@ -5,6 +5,7 @@
 #include "devices.hpp"
 #include "devices_camera.hpp"
 #include "exploration.hpp"
+#include "fallen.hpp"
 #include "habitat.hpp"
 #include "inventory.hpp"
 #include "notebook.hpp"
@@ -63,6 +64,16 @@ public:
     void advanceCreatures(Exploration&, const View&, const Acoustics&, float passed);
     // NPCs dos blueprints como as criaturas os deixaram.
     std::span<const PlacedActor> people(Exploration&);
+    // Onde os corpos caídos ficam; sem ele, quem cai só muda de pose.
+    void attachFallen(Fallen& fallen) { fallen_ = &fallen; }
+    // Quem não se sustenta neste quadro, com o golpe que o derrubou. Uma vez por quadro, antes de Actors::animate.
+    std::span<const Downed> downed(Exploration&);
+    // O corpo `id` de downed() parou com o quadril sobre `feet`.
+    void lay(Exploration&, std::string_view id, glm::vec3 feet);
+    // O corpo de quem ocupa `slot` do estado está caído.
+    bool lying(int slot) const { return fallen_ && fallen_->hips(bodyId(slot)).has_value(); }
+    // Atualiza as marcas nos corpos do elenco; chamar antes de cada Actors::animate.
+    void dress();
     // NPC que não obedece mais aos blueprints: é do elenco ou morreu.
     bool claims(std::string_view npc) const;
     // `reticle`: posição da mira na tela, de 0 a 1. Devolve o topo das legendas, em pixels.
@@ -119,7 +130,10 @@ private:
         std::string id;
         float wound{}, pain{}; // 1 mata; segundos de dor na pose.
         PlacedActor body;      // Onde ficou depois de morrer.
+        MarkList marks;        // O que o corpo mostra; refeitas em people().
     };
+    // Golpe recente em alguém: vale para o corpo que começar a cair logo depois.
+    struct Blow { std::string id; ragdoll::Impulse impulse; int frames{}; };
 
     static constexpr float clockScale = 12.f;
     static constexpr float cargoRange = 2.2f; // alcance da caçamba em metros: J, prompt e painel
@@ -268,6 +282,13 @@ private:
     std::vector<Noise> noises_;         // Começaram neste quadro.
     std::vector<Inhabitant> crowd_;     // Reaproveitado a cada quadro.
     std::vector<PlacedActor> people_;
+    std::string_view bodyId(int slot) const; // O de Actors::figure.
+    void blow(std::string_view id, glm::vec3 point, glm::vec3 direction, float force);
+    Fallen* fallen_{};
+    std::vector<Downed> downed_;
+    std::vector<Blow> blows_;
+    bool rested_{true}; // Quem estiver no chão na próxima lista já estava lá: aparece assentado.
+    std::array<MarkList, ActorCount> castMarks_; // O que `state.actors[i].marks` mostra.
     std::array<uint8_t, Parasite> interviews_{};
     Inventory inventory_;  // ferramentas da caçamba e da mão; o save grava pelo id textual
     Consequences consequences_; // ferimentos, socorro, transporte, desfecho e pagamento
