@@ -148,7 +148,7 @@ bool Consequences::routineInterrupted(int i) const {
 }
 bool Consequences::reserveLost() const {
     if (reserveDestroyed_ || !reserve_.exists || reserve_.destroyed || reserve_.floorMissing) return true;
-    if (!(game_ && game_->damaged)) return false;
+    if (!(game_ && (game_->damaged || game_->breached))) return false;
     if (!reserve_.payeeFound) return false;
     return !reserve_.reachableFromFront && !reserve_.reachableFromRear;
 }
@@ -750,7 +750,7 @@ bool Consequences::damagedHouseHabitable() const {
 void Consequences::evaluateHabitability() {
     examinedHabitability_ = true;
     habitabilityDirty_ = false;
-    const bool damaged = game_ && game_->damaged;
+    const bool damaged = game_ && (game_->damaged || game_->breached);
     const bool habitable = !damaged || damagedHouseHabitable();
     const bool wasUninhabitable = uninhabitable_;
     uninhabitable_ = !habitable;

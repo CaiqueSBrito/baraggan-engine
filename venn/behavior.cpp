@@ -23,10 +23,10 @@ constexpr float startMinute = 20.5f*60, clockRate = 12.f;
 // OccurrenceThreatAuthoring.cs: jejum ao deitar e entre saídas; limite de 04h30.
 constexpr float nightLimit = 4.5f*60, mealDelay = 2.5f*3600/clockRate;
 constexpr vec3 sofa{.65f,0,.89f};
-// O cano do caso fica em XZ (5.31, 11.32), sob a cama. A curva leva até
-// a borda livre aos pés da cama; só a criatura percorre o interior oculto.
-constexpr vec3 pipeTop{5.31f,3,10.85f}, pipeLowerBend{5.31f,2.76f,11.32f}, pipeBottom{5.31f,0,11.32f};
-constexpr float pipeBendDistance = .52773f, pipeLength = pipeBendDistance+pipeLowerBend.y;
+// O cano do caso sobe em XZ (5.31, 11.32), sob a cama. A curva leva até o piso
+// livre ao lado dela; só a criatura percorre o interior oculto.
+constexpr vec3 pipeLowerBend{5.31f,2.76f,11.32f}, pipeBottom{5.31f,0,11.32f};
+constexpr float pipeBendDistance = .84481f, pipeLength = pipeBendDistance+pipeLowerBend.y;
 constexpr vec3 laundry{5.36f,0,11.61f}, shelter{4.30f,0,12.71f};
 constexpr std::array<vec3,4> evacuation{{{3.38f,0,-3.1f},{4.24f,0,-3.4f},{5.12f,0,-3.f},{3.72f,0,-2.45f}}};
 constexpr Terrain lot{{-7,-7},{12,20}};
@@ -144,7 +144,7 @@ struct Behavior::State {
     Phase phase = Phase::Host;
     // VennHunt.cs / VennP03Combat.cs (P03Damage, Threat/Lunge/Recoil, Escape).
     using Phases = Strike::Phase;
-    bool alerted{}, grave{}, shotNotified{}, fleeThroughPipe{};
+    bool alerted{}, grave{}, shotNotified{}, fleeThroughPipe{}, expelled{};
     float panic{}, counter{}, fleeRetry{};
     float nodeLastY{}; int nodeStill{}; bool nodeAirborne{};
     int attackTarget = -1, limp{};
@@ -251,6 +251,7 @@ struct Behavior::State {
     void traversePipe(Actor& bug, bool down, float dt) {
         // Enquanto oculto, uma alteração externa de pose/visibilidade prevalece.
         if (bug.visible || norm2(bug.feet-pipePosition(pipeProgress)) > 1e-5f) {
+            fleeThroughPipe = false;
             transition(bug.visible ? Phase::Returning : Phase::Hidden);
             return;
         }
@@ -266,8 +267,7 @@ struct Behavior::State {
         bug.speed = std::abs(next-pipeProgress)/dt;
         pipeProgress = next;
         if (exit) {
-            if (!down && fleeThroughPipe) {
-                fleeThroughPipe = false;
+            if (std::exchange(fleeThroughPipe,false) && !down) {
                 bug.visible = false;
                 bug.speed = 0;
                 transition(Phase::Gone);
@@ -310,15 +310,19 @@ struct Behavior::State {
             for (int j = Mara; j < Parasite; ++j)
                 memory[i].knownDead[j] = game.physical[j] == Physical::Dead || !game.actors[j].alive;
         }
+        expelled = game.expelled;
+        pipeProgress = pipeCoordinate(bug.feet);
+        const bool insidePipe = !bug.visible && norm2(bug.feet-pipePosition(pipeProgress)) < 1e-5f;
         if (game.creatureFled) { phase = Phase::Gone; bug.visible = false; }
-        else if (game.expelled) phase = Phase::Free;
+        else if (expelled) {
+            // Sem hospedeiro para onde voltar, só entra no cano quem foge.
+            fleeThroughPipe = insidePipe;
+            phase = insidePipe ? Phase::UpPipe : Phase::Free;
+        }
         else if (bug.visible) phase = Phase::Forage;
         else if (norm2(bug.feet-host.feet) < .025f) phase = Phase::Host;
-        else {
-            pipeProgress = pipeCoordinate(bug.feet);
-            phase = norm2(bug.feet-pipePosition(pipeProgress)) < 1e-5f
-                ? (host.feet.y > 2.75f ? Phase::UpPipe : Phase::DownPipe) : Phase::Hidden;
-        }
+        else if (insidePipe) phase = host.feet.y > 2.75f ? Phase::UpPipe : Phase::DownPipe;
+        else phase = Phase::Hidden;
     }
 
     static bool hardOrMore(const GameState& game) {
@@ -720,6 +724,7 @@ struct Behavior::State {
         if (phase != Phase::Free && !host.alive) { bug.visible = false; return; }
         if (bug.hurt >= 1.f) return;
         const bool insidePipe = phase == Phase::DownPipe || phase == Phase::UpPipe;
+        if (expelled && !insidePipe && phase != Phase::Free) transition(Phase::Free);
         if (!bug.visible && !insidePipe && phase != Phase::Host) return;
         if (phase == Phase::Hidden) transition(Phase::Returning);
         if (phase == Phase::Host && bug.visible) transition(Phase::Returning);
@@ -847,12 +852,12 @@ struct Behavior::State {
             }
             // VennHunt.cs 646: fuga por escolha de saída, Difícil+, noite, alertada.
             const bool night = minute >= 21.f*60 || minute < 6.f*60;
-            if (fleeing && hardOrMore(game) && night && alerted && !grave && fleeRetry <= 0) {
+            if (fleeing && hardOrMore(game) && night && alerted && !grave && fleeRetry <= 0 &&
+                mouthOpen(pipeBottom) && mouthOpen(pipeTop)) {
                 // ChooseExit: cano sob a cama (saída usada pela criatura no caso).
                 creatureMemory = std::max(creatureMemory,1.f);
                 const vec3 exit = pipeBottom;
-                if (norm2(xz(bug.feet-exit)) < .04f && std::abs(bug.feet.y-exit.y) < .25f &&
-                    mouthOpen(pipeBottom) && mouthOpen(pipeTop)) {
+                if (norm2(xz(bug.feet-exit)) < .04f && std::abs(bug.feet.y-exit.y) < .25f) {
                     bug.visible = true;
                     bug.feet = pipeBottom;
                     fleeThroughPipe = true;
@@ -861,6 +866,7 @@ struct Behavior::State {
                 }
                 move(bug,Parasite,exit,dt,1.45f);
                 face(bug,exit,dt);
+                if (routes[Parasite].points.empty()) fleeRetry = 3; // AbortExit: sem caminho, foge para um abrigo.
                 return;
             }
         }
@@ -976,7 +982,7 @@ void Behavior::advance(GameState& game, const View& view, float dt) {
     auto& s = *state;
     s.updateGeometry(view);
     if (game.elapsed < s.observed) s.reset(game);
-    const bool justExpelled = game.expelled && s.phase != State::Phase::Free;
+    const bool justExpelled = game.expelled && !std::exchange(s.expelled,game.expelled);
     if (justExpelled) {
         // O caso aplica o impulso e pode conter a criatura neste mesmo quadro.
         // VennP03Trap.cs: StartFlight(s.bug,0,8) ao ser expulsa.

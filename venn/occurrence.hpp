@@ -18,7 +18,8 @@ struct Actor {
 struct GameState {
     std::array<Actor,ActorCount> actors{};
     float elapsed{}, noise{}, feedback{};
-    bool evacuated{}, expelled{}, rescued{}, critical{}, damaged{};
+    bool evacuated{}, expelled{}, rescued{}, critical{};
+    bool damaged{}, breached{}; // Casa danificada por Bane, que perde parte do pagamento, e por criatura.
     int speaking = -1;
     Difficulty difficulty = Difficulty::Normal;
     std::array<Hit,8> hits{}; uint8_t hitCount{};

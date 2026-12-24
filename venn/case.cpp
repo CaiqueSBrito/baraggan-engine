@@ -2,6 +2,7 @@
 #include "devices.hpp"
 #include "audio.hpp"
 #include "avatar.hpp"
+#include "behavior.hpp"
 #include "creature.hpp"
 #include "dialogue.hpp"
 #include "exploration.hpp"
@@ -1247,7 +1248,7 @@ void Case::advanceSound(const Exploration& player, const View& view, Audio& audi
                 // A caixa projeta a criatura para o lado livre, não para outro cômodo.
                 auto start = roaming ? source : host.feet+up*.88f;
                 if (inStructure) {
-                    const glm::vec3 upper{5.31f,3.18f,10.85f};
+                    const glm::vec3 upper = pipeTop+up*.18f;
                     const glm::vec3 lower{pipe_.x,.18f,pipe_.z};
                     start = lengthSquared(source-upper) <= lengthSquared(source-lower) ? upper : lower;
                 }
@@ -1412,7 +1413,7 @@ void Case::breached(const Impact& impact, const View& view) {
     if (audio_) audio_->effect(2,impact.point);
     state.noise = 1.f;
     noises_.push_back({impact.point,1.f});
-    state.damaged = true;
+    state.breached = true;
     consequences_.markSiteImpact();
     if (lengthSquared(impact.point-money) < 1.f) consequences_.applyDamageSource(kP06ReserveSite,int(impact.destruction));
     if (lengthSquared(impact.point-view.eye) > 12.f*12.f) return;

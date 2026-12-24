@@ -668,7 +668,9 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         // Módulos da ocorrência: consequências, clínica, tutorial e caderno de papel.
         // O caderno grava fotos como PNG ao lado do arquivo de sessão.
         // Antes da v4, ferimentos e mortes ficavam junto dos campos do caso.
+        state.breached = std::ranges::any_of(impacts, [](const Impact& hit) { return hit.creature; });
         consequences_.load(format >= 4 ? document : document.at("caso"));
+        state.creatureFled = consequences_.escaped();
         if (spec_.venn()) consequences_.setPayee(Mara);
         if (format >= 4) {
             clinic_.load(document.at("clinica"));

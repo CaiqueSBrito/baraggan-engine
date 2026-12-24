@@ -10,6 +10,9 @@ struct Room;
 struct Species;
 struct View;
 
+// Boca de cima do cano do caso: no piso do quarto, ao lado da cama.
+inline constexpr glm::vec3 pipeTop{6.12f,3,11.32f};
+
 class Behavior {
 public:
     // Os ruídos chegam aos ouvidos por `acoustics`, que deve acompanhar a mesma casa. `species` é a ficha
