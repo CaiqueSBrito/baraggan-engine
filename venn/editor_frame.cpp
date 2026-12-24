@@ -125,6 +125,7 @@ void Editor::play(const View* here) {
         }
     }
     playHere = here;
+    creatures.hush(); // O jogo abre o próprio som.
     mode = Playing;
 }
 

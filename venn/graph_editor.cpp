@@ -41,6 +41,11 @@ constexpr const char* poseNames[] = {
 #include "poses.inc"
 #undef VENN_POSE
 };
+constexpr const char* moodNames[] = {
+#define VENN_MOOD(label, id) label,
+#include "moods.inc"
+#undef VENN_MOOD
+};
 
 const Kind* kindOf(std::string_view name) {
     const auto it = std::ranges::find_if(kinds,[&](const Kind& kind) { return name == kind.name; });
@@ -642,6 +647,9 @@ void GraphEditor::Board::check(const Json& graph, const Json& types) {
             else if (type == "npc.animar" && pin.name == "pose" &&
                      std::ranges::none_of(poseNames,[&](const char* pose) { return text(value) == pose; }))
                 view.error = "Escolha uma pose da lista em:";
+            else if (type == "npc.expressao" && pin.name == "humor" &&
+                     std::ranges::none_of(moodNames,[&](const char* mood) { return text(value) == mood; }))
+                view.error = "Escolha uma expressão da lista em:";
             if (view.error) view.detail = pin.name;
         }
     }
@@ -1820,6 +1828,13 @@ void GraphEditor::inspector(Json& d, Json& graph, const Json& types, Reply& repl
             if (ImGui::BeginCombo("##pose",current.empty() ? "Escolher pose" : current.c_str())) {
                 for (const char* pose : poseNames)
                     if (ImGui::Selectable(pose,current == pose)) values[name] = pose;
+                ImGui::EndCombo();
+            }
+        } else if (text(node,"type") == "npc.expressao" && name == "humor") {
+            const std::string current = text(field(values,name));
+            if (ImGui::BeginCombo("##humor",current.empty() ? "Escolher expressão" : current.c_str())) {
+                for (const char* mood : moodNames)
+                    if (ImGui::Selectable(mood,current == mood)) values[name] = mood;
                 ImGui::EndCombo();
             }
         } else if (text(node,"type") == "npc.falar" && name == "fala") {

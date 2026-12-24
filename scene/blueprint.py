@@ -9,8 +9,7 @@ import sys
 
 
 _CATALOG = Path(__file__).resolve().parents[1] / 'venn' / 'blueprint.inc'
-_POSES = Path(__file__).resolve().parents[1] / 'venn' / 'poses.inc'
-_POSE = re.compile(r'VENN_POSE\("([^"]+)",\s*([A-Za-z0-9_]+)\)')
+_NAME = re.compile(r'VENN_(?:POSE|MOOD)\("([^"]+)",\s*([A-Za-z0-9_]+)\)')
 _NODE = re.compile(
     r'\s*VENN_BLUEPRINT_NODE\("([^"]+)",\s*"([^"]+)",\s*"([^"]+)",\s*(event|action|flow|value),'
     r'\s*"([^"]*)",\s*"([^"]*)",\s*"([^"]+)"\)'
@@ -42,18 +41,27 @@ def _pins(text, where):
 
 
 @cache
-def poses():
-    """Nomes das poses visíveis dos NPCs, na ordem da tabela única."""
+def _names(table):
     result = []
-    for index, line in enumerate(_POSES.read_text(encoding='utf-8').splitlines(), 1):
+    for index, line in enumerate(_CATALOG.with_name(table).read_text(encoding='utf-8').splitlines(), 1):
         text = line.strip()
         if not text or text.startswith('//'):
             continue
-        match = _POSE.fullmatch(text)
+        match = _NAME.fullmatch(text)
         if match is None or match[1] in result:
-            raise ValueError(f'Tabela de poses: linha {index} inválida')
+            raise ValueError(f'{table}: linha {index} inválida')
         result.append(match[1])
     return tuple(result)
+
+
+def poses():
+    """Nomes das poses visíveis dos NPCs, na ordem da tabela única."""
+    return _names('poses.inc')
+
+
+def moods():
+    """Nomes das expressões de rosto dos NPCs, na ordem da tabela única."""
+    return _names('moods.inc')
 
 
 @cache
@@ -250,6 +258,8 @@ def _graph(graph, where):
             _literal(value, kind, f'{here}.values.{pin}')
             if name == 'npc.animar' and pin == 'pose' and value not in poses():
                 raise ValueError(f'{here}: pose inexistente: {value}')
+            if name == 'npc.expressao' and pin == 'humor' and value not in moods():
+                raise ValueError(f'{here}: expressão inexistente: {value}')
             if name == 'fluxo.esperar' and pin == 'segundos' and value < 0:
                 raise ValueError(f'{here}: espera negativa')
             if name == 'evento.intervalo' and value <= 0:

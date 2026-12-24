@@ -8,6 +8,8 @@
 [[vk::binding(21)]] Sampler2DArray<float4> modelColor;
 [[vk::binding(22)]] Sampler2DArray<float4> modelNormal;
 [[vk::binding(24)]] SamplerCubeArrayShadow fixedMap;
+[[vk::binding(30)]] Sampler2DArray<float4> castColor;
+[[vk::binding(31)]] Sampler2DArray<float4> castNormal;
 
 #include "room.slang"
 #include "lights.slang"
@@ -102,6 +104,8 @@ float3 shade(float3 N, float3 V, float3 L, float3 base, float rough, float metal
     return nl * ((1. - metal) * (1. - f) * base * occlusion + f * (d*g));
 }
 
+#include "flesh.slang"
+
 [shader("fragment")]
 Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
     Targets result;
@@ -127,7 +131,7 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
 #endif
     float3 V = normalize(eye - world);
     int layer = int(round(tex.z));
-    bool model = layer >= 128;
+    bool cast = layer >= 256, model = layer >= 128 && !cast;
     bool editable = layer >= 6 && layer < 80;
     int sourceLayer = layer;
     float4 params = float4(0.,-1.,-1.,0.);
@@ -148,14 +152,24 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
         }
     }
     bool editedMaterial = params.w > 0.;
-    int page = layer - 128;
-    if (!model) page = frame.pages[sourceLayer/4][sourceLayer%4];
+    int page = layer - (cast ? 256 : 128);
+    if (!model && !cast) page = frame.pages[sourceLayer/4][sourceLayer%4];
     float3 address = float3(tex.xy, page < 0 ? -page-1 : page);
     float2 dx = ddx(tex.xy), dy = ddy(tex.xy);
     float3 worldDx = ddx(world), worldDy = ddy(world);
     SurfaceFrame basis = surfaceFrame(normalize(s.n),worldDx,worldDy,dx,dy);
+    // Curvatura da malha: é onde a pele dobra que a luz espalhada aparece.
+    float bend = (length(ddx(s.n)) + length(ddy(s.n))) / max(length(worldDx) + length(worldDy),1e-6);
+    Flesh flesh = {int(s.flesh.x),s.flesh.y,s.thin,basis.n,float3(0.),basis.n};
+    if (flesh.kind == skin)
+        flesh.spread = flesh.power * clamp(bend,14.,70.) * float3(.0042,.0016,.0007);
+    else if (flesh.kind == eyeball) address.xy = lookThrough(address.xy,s.gaze,V,basis,flesh.axis,flesh.thin);
+    else if (flesh.kind == hair) {
+        float size = length(basis.b);
+        flesh.axis = size > 1e-12 ? basis.b * (sign(basis.area) / size) : float3(0.,1.,0.);
+    }
     if (s.cutout > 0.) {
-        // Atenua gradientes para preservar fios finos de 256² nos mips distantes.
+        // Atenua gradientes para preservar fios finos nos mips distantes.
         dx *= .65;
         dy *= .65;
     }
@@ -164,7 +178,8 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
         dx *= params.w;
         dy *= params.w;
     }
-    float4 detail = model ? modelNormal.SampleGrad(address,dx,dy) : atlasNormal(address,dx,dy,page < 0);
+    float4 detail = cast ? castNormal.SampleGrad(address,dx,dy) :
+                    model ? modelNormal.SampleGrad(address,dx,dy) : atlasNormal(address,dx,dy,page < 0);
     if (editedMaterial && params.x > 1. && !unitySource) {
         float2 offset = reliefOffset(address,dx,dy,page < 0,detail.xy,params.x - 1.,params.w,basis,V);
         if (any(offset != float2(0.))) {
@@ -172,12 +187,17 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
             detail = atlasNormal(address,dx,dy,page < 0);
         }
     }
-    float4 albedo = model ? modelColor.SampleGrad(address,dx,dy) :
+    float4 albedo = cast ? castColor.SampleGrad(address,dx,dy) : model ? modelColor.SampleGrad(address,dx,dy) :
                   page < 0 ? smallColor.SampleGrad(address,dx,dy) : colorMap.SampleGrad(address,dx,dy);
     if (s.cutout > 0.) {
-        if (albedo.a < s.cutout) discard;
+        float limit = s.cutout;
+        // Com acúmulo temporal, o limiar varia a cada quadro e a ponta dos fios fica translúcida.
+        if (flesh.kind == hair && frame.meter.w > 0.)
+            limit *= .45 + .95 * frac(52.982 * frac(dot(pixel,float2(.06711056,.00583715))) + frame.screen.z*.618034);
+        if (albedo.a < limit) discard;
         albedo.a = s.cutoutRoughness;
     }
+    if (flesh.kind == eyeball) albedo.rgb *= .38 + .5 * flesh.thin; // Sombra das pálpebras, que nenhum mapa alcança.
     int auxCode = int(round(s.auxLayer));
     float4 aux = float4(0.,0.,0.,1.);
     if (auxCode > 0) {
@@ -236,16 +256,23 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
                 frame.air.x,frame.weather.x,frame.weather.y);
     float3 N = surfaceNormal(basis,normalDetail);
     if (any(relief != float3(0.))) N = normalize(N + relief);
-    // Cartões de cabelo/barba são dupla-face: inverter normal no verso para não escurecer.
-    if (s.cutout > 0. && !frontFace) N = -N;
+    // Cartões de cabelo/barba são dupla-face: inverter normal no verso para não escurecer. Roupa também tem avesso, e o
+    // de pele é o vão da boca ou dos olhos.
+    if ((s.cutout > 0. || cast) && !frontFace) {
+        if (flesh.kind == skin) albedo.rgb *= .06;
+        N = -N;
+        flesh.facing = -flesh.facing;
+    }
     float3 bias = .003 * basis.n;
     float contact = frame.effects.y > 0. ? pow(diffuse.x,1.4) : 1.;
     float3 ambient = (sky * (.006 + .002*N.y + diffuse.y) + frame.effects.x * s.indirect) * unityOcclusion;
     float3 light = albedo.rgb * (1. - detail.a) * ambient * contact;
     float3 clear = float3(0.);
-    if (dot(N,frame.sun.xyz) > 0.) {
-        clear.r = visibility(s.shadow,world,basis.n,pixel);
-        light += shade(N,V,frame.sun.xyz,albedo.rgb,albedo.a,detail.a,unityOcclusion) * directLight() * clear.r;
+    if (lit(flesh,N,frame.sun.xyz)) {
+        float3 shift = emerges(flesh,frame.sun.xyz);
+        clear.r = visibility(any(shift != 0.) ? sunCoord(world + shift) : s.shadow,world + shift,basis.n,pixel);
+        light += respond(flesh,N,V,frame.sun.xyz,albedo.rgb,albedo.a,detail.a,unityOcclusion) * directLight() *
+                 bled(flesh,clear.r);
     }
     if (tex.z < 1.5) {
         // O linho recebe também luz pelo avesso, com a trama ainda visível.
@@ -257,10 +284,10 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
         float r2 = dot(delta,delta);
         float3 L = normalize(delta);
         float transmission = .32 + .68 * smoothstep(.32,.78,abs(L.y));
-        if (dot(N,L) > 0.) {
-            clear.g = lampVisibility(bias - delta,pixel);
-            light += shade(N,V,L,albedo.rgb,albedo.a,detail.a,unityOcclusion) * frame.lampColor.rgb *
-                     (1.21 * transmission * clear.g * lamp.w / (.07 + r2));
+        if (lit(flesh,N,L)) {
+            clear.g = lampVisibility(bias + emerges(flesh,L) - delta,pixel);
+            light += respond(flesh,N,V,L,albedo.rgb,albedo.a,detail.a,unityOcclusion) * bled(flesh,clear.g) *
+                     frame.lampColor.rgb * (1.21 * transmission * lamp.w / (.07 + r2));
         }
         // O tecido da cúpula difunde a luz por dentro, sem acender a haste de metal.
         float cloth = smoothstep(.12,.22,length(delta.xz)) * (1. - smoothstep(.375,.40,length(delta.xz)));
@@ -279,20 +306,22 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
         }
         float4 color = lamp.color;
         float reach = color.w * color.w;
-        if (r2 < reach && dot(N,delta) > 0. && dot(basis.n,delta) > 0.) {
+        if (r2 < reach && lit(flesh,N,normalize(delta)) && (flesh.kind != matte || dot(basis.n,delta) > 0.)) {
             // O brilho cheio termina em 5/7 do alcance.
             float power = 1.6 * lamp.position.w * (1. - smoothstep(reach * (25./49.),reach,r2)) / (.16 + r2);
             float4 cone = lamp.cone;
             float3 L = normalize(delta);
             power *= smoothstep(cone.w,lerp(cone.w,1.,.25),-dot(L,cone.xyz));
+            float3 from = emerges(flesh,L) - delta;
+            float seen = 1.;
             if (power > 0. && lamp.shadow.z > 0. && lamp.shadow.y < 1.) {
                 // Luz da rua ainda sem mapa de sombra: não entra onde não se vê o céu.
-                float open = smoothstep(.02,.16,diffuse.y);
-                if (lamp.shadow.y > 0.) open = lerp(open,fixedVisibility(int(lamp.shadow.x),-delta,basis.n,pixel),lamp.shadow.y);
-                power *= open;
-            } else if (power > 0.) power *= fixedVisibility(int(lamp.shadow.x),-delta,basis.n,pixel);
-            if (power > 0.)
-                light += shade(N,V,L,albedo.rgb,albedo.a,detail.a,unityOcclusion) * color.rgb * power;
+                seen = smoothstep(.02,.16,diffuse.y);
+                if (lamp.shadow.y > 0.) seen = lerp(seen,fixedVisibility(int(lamp.shadow.x),from,basis.n,pixel),lamp.shadow.y);
+            } else if (power > 0.) seen = fixedVisibility(int(lamp.shadow.x),from,basis.n,pixel);
+            if (power * seen > 0.)
+                light += respond(flesh,N,V,L,albedo.rgb,albedo.a,detail.a,unityOcclusion) * bled(flesh,seen) *
+                         color.rgb * power;
         }
     }
 #ifndef PROBE
@@ -300,10 +329,10 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
     if (frame.beam.w > 0.) {
         float3 delta = frame.beam.xyz - world;
         float3 L = normalize(delta);
-        if (dot(N,L) > 0.) {
-            float intensity = 14. * flashlight(world + bias,pixel,clear.b) / (.24 + dot(delta,delta));
-            light += shade(N,V,L,albedo.rgb,albedo.a,detail.a,unityOcclusion) * torch * intensity;
-            beamLight = dot(N,L) * intensity * (1. - detail.a);
+        if (lit(flesh,N,L)) {
+            float intensity = 14. * flashlight(world + bias + emerges(flesh,L),pixel,clear.b) / (.24 + dot(delta,delta));
+            light += respond(flesh,N,V,L,albedo.rgb,albedo.a,detail.a,unityOcclusion) * torch * intensity;
+            beamLight = max(dot(N,L),0.) * intensity * (1. - detail.a);
         }
     }
 #endif
@@ -325,6 +354,11 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
     light = horizon(light,world,eye);
 #endif
 #if !defined(PROBE) && !defined(BLEND)
+    // O reflexo do olho é o da lágrima, liso e curvo.
+    if (flesh.kind == eyeball) {
+        N = flesh.axis;
+        albedo.a = lerp(.6,lerp(albedo.a,.16,min(flesh.power,1.)),flesh.thin);
+    }
     result.normalRough = float4(encodeNormal(N),sqrt(min(1.,beamLight * .25)),albedo.a);
     float3 pigment = sqrt(albedo.rgb);
     // O vidro reserva RGB zero no G-buffer UNORM8; manter o preto opaco distinguível.
@@ -337,10 +371,10 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
     if (frame.debug.x == 10) {
         // Consultar em fluxo uniforme, sem derivar o deslocamento de paralaxe.
         float2 mipUV = tex.xy * (editedMaterial ? params.w : 1.);
-        float modelMip = modelColor.CalculateLevelOfDetail(mipUV);
+        float modelMip = cast ? castColor.CalculateLevelOfDetail(mipUV) : modelColor.CalculateLevelOfDetail(mipUV);
         float smallMip = smallColor.CalculateLevelOfDetail(mipUV);
         float atlasMip = colorMap.CalculateLevelOfDetail(mipUV);
-        float mip = model ? modelMip : page < 0 ? smallMip : atlasMip;
+        float mip = model || cast ? modelMip : page < 0 ? smallMip : atlasMip;
         light = mipColor(mip,page < 0);
     }
 #endif

@@ -2,8 +2,7 @@
 #include "light.slang"
 #include "geometry.slang"
 
-#include "sun.slang"
-[[vk::binding(4)]] Sampler2DShadow beamMap;
+#include "fog.slang"
 [[vk::binding(8)]] Sampler2D<float4> depthMap;
 
 [shader("fragment")]
@@ -19,22 +18,9 @@ float4 main(Geometry g) : SV_Target0 {
     }
     float gap = linearDepth(z) - 1./g.position.w;
     float edge = max(0.,1.-dot(g.uv,g.uv));
-    float4 source = effectiveLamp();
-    float3 lamp = source.xyz - world;
-    float3 light = frame.lampColor.rgb * (.046 * source.w / (.23 + dot(lamp,lamp)));
-    if (frame.sun.w > 0.) {
-        float3 coord = sunCoord(world);
-        light += directLight() * (.115*sunMap.SampleCmp(coord.xy,coord.z));
-    }
-    if (frame.beam.w > 0.) {
-        float4 c = mul(frame.flashVP, float4(world,1.));
-        if (c.z > 0.) {
-            float3 q = c.xyz/c.w;
-            float cone = 1.-smoothstep(.06,1.,dot(q.xy,q.xy));
-            float visibility = frame.sun.w == 0. ? 1. : beamMap.SampleCmp(q.xy*.5+.5,q.z);
-            light += float3(.38,.46,.54)*visibility*cone/(.8+c.w*c.w);
-        }
-    }
+    // A mesma luz do ar: a poeira só brilha onde a névoa também recebe luz, com um tom frio na lanterna.
+    float4 mist = mistAt(g.position.xy / frame.screen.xy,1./g.position.w);
+    float3 light = 25.6*mist.rgb + float3(.38,.46,.54)*(238.*max(mist.a,0.));
     float soft = smoothstep(0.,.045,gap);
     if (g.weight < 0.) {
         // Puffs da fratura em alpha-blend (Pass::DustCloud): cor iluminada e

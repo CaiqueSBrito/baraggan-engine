@@ -830,7 +830,9 @@ Creature::Walk Creature::walk(const World& world, vec3 goal, float pace, float d
     trail_ += step.traveled;
     if (species_->stride > 0 && stride_ >= species_->stride) {
         stride_ = std::fmod(stride_,species_->stride);
-        emit(Event::Kind::Noise).amount = std::clamp(.12f*height()*pace,0.f,1.f);
+        auto& step = emit(Event::Kind::Noise);
+        step.amount = std::clamp(.12f*height()*pace,0.f,1.f);
+        step.up = up_;
     }
     if (trail_ >= trailEvery) {
         trail_ = std::fmod(trail_,trailEvery);

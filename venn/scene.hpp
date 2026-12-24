@@ -80,7 +80,7 @@ constexpr auto hdrFormat = Format::eB10G11R11UfloatPack32;
 constexpr auto materialFormat = Format::eR8G8B8A8Unorm;
 constexpr auto historyFormat = Format::eR16G16B16A16Sfloat;
 constexpr uint32_t textureCount = 15;
-constexpr uint32_t bindingCount = textureCount+15, samplerCount = bindingCount-4;
+constexpr uint32_t bindingCount = textureCount+20, samplerCount = bindingCount-4;
 constexpr uint32_t atlasLayerLimit = 128;
 constexpr uint32_t nativeLayerLimit = std::extent_v<decltype(FinishData::materials)>;
 constexpr vk::Extent2D probeSize{256,256};
@@ -156,28 +156,6 @@ constexpr size_t blockBytes(vk::Extent2D extent) {
     for (uint32_t i = 0; i < uint32_t(std::bit_width(std::max(extent.width,extent.height))); ++i)
         bytes += size_t((std::max(extent.width>>i,1u)+3)/4)*((std::max(extent.height>>i,1u)+3)/4)*16;
     return bytes;
-}
-
-// Copia cadeias prontas, uma por camada; não gera mips na GPU.
-inline void uploadBlocks(vk::CommandBuffer cmd, const Image& image, vk::Buffer staging,
-                         uint64_t offset, vk::Extent2D extent, uint32_t first, uint32_t count) {
-    auto range = image.range;
-    range.baseArrayLayer = first;
-    range.layerCount = count;
-    transition(cmd, image.handle, range, Layout::eUndefined, Layout::eTransferDstOptimal,
-               Stage::eFragmentShader, Access::eShaderSampledRead, Stage::eTransfer, Access::eTransferWrite);
-    std::array<vk::BufferImageCopy,16> regions;
-    for (uint32_t layer = first; layer < first+count; ++layer) {
-        for (uint32_t i = 0; i < range.levelCount; ++i) {
-            const vk::Extent2D size{std::max(extent.width>>i,1u), std::max(extent.height>>i,1u)};
-            regions[i] = {.bufferOffset = offset, .imageSubresource = {Aspect::eColor, i, layer, 1},
-                          .imageExtent = {size.width, size.height, 1}};
-            offset += size_t((size.width+3)/4)*((size.height+3)/4)*16;
-        }
-        cmd.copyBufferToImage(staging, image.handle, Layout::eTransferDstOptimal, range.levelCount, regions.data());
-    }
-    transition(cmd, image.handle, range, Layout::eTransferDstOptimal, Layout::eShaderReadOnlyOptimal,
-               Stage::eTransfer, Access::eTransferWrite, Stage::eFragmentShader, Access::eShaderSampledRead);
 }
 
 // Cada par de cor e normal ocupa um só intervalo em VIG9.
@@ -416,14 +394,21 @@ struct Scene {
             bindings[i] = vk::DescriptorSetLayoutBinding{i, type, 1, pixelStages};
         bindings[textureCount] = {textureCount, uniform, 1, pixelStages | vk::ShaderStageFlagBits::eVertex};
         bindings[textureCount + 1] = {textureCount + 1, storage, 1, pixelStages};
-        bindings[textureCount + 2] = {textureCount + 2, type, 1, vk::ShaderStageFlagBits::eVertex};
+        // A névoa lê em computação a luz indireta e todas as sombras.
+        constexpr auto volumeStages = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eCompute;
+        bindings[textureCount + 2] = {textureCount + 2, type, 1, volumeStages};
         for (uint32_t i = textureCount + 3; i < std::size(bindings); ++i)
-            bindings[i] = {i, type, 1, i < textureCount + 10 ? vk::ShaderStageFlagBits::eFragment
-                                                         : vk::ShaderStageFlagBits::eVertex};
+            bindings[i] = {i, type, 1, i < textureCount + 9 ? vk::ShaderStageFlagBits::eFragment
+                                     : i < textureCount + 10 ? pixelStages : volumeStages};
         // Luzes do quadro, listas da grade e sombra distante do sol.
-        bindings[textureCount + 12] = {textureCount + 12, storage, 1, vk::ShaderStageFlagBits::eFragment};
-        bindings[textureCount + 13] = {textureCount + 13, storage, 1, vk::ShaderStageFlagBits::eFragment};
-        bindings[textureCount + 14] = {textureCount + 14, type, 1, vk::ShaderStageFlagBits::eFragment};
+        bindings[textureCount + 12] = {textureCount + 12, storage, 1, pixelStages};
+        bindings[textureCount + 13] = {textureCount + 13, storage, 1, pixelStages};
+        bindings[textureCount + 14] = {textureCount + 14, type, 1, pixelStages};
+        // Cor e normal do elenco.
+        bindings[textureCount + 15] = {textureCount + 15, type, 1, vk::ShaderStageFlagBits::eFragment};
+        bindings[textureCount + 16] = {textureCount + 16, type, 1, vk::ShaderStageFlagBits::eFragment};
+        // Volume da névoa e profundidade sem os vidros.
+        for (uint32_t i = textureCount + 17; i < bindingCount; ++i) bindings[i] = {i, type, 1, pixelStages};
         sets = gpu.device->createDescriptorSetLayoutUnique({.bindingCount = uint32_t(std::size(bindings)), .pBindings = bindings});
         vk::DescriptorPoolSize sizes[] = {{type, 2 * samplerCount}, {uniform, 2}, {storage, 6}};
         descriptors = gpu.device->createDescriptorPoolUnique({.maxSets = 2, .poolSizeCount = 3, .pPoolSizes = sizes});
@@ -459,14 +444,14 @@ struct Scene {
         cmd.bindIndexBuffer(geometry.handle, header.vertices * sizeof(Vertex), vk::IndexType::eUint32);
     }
 
-    void uploadModels(const GPU& gpu, std::span<const std::byte> actors = {}) {
+    void uploadModels(const GPU& gpu) {
         gpu.queue.waitIdle();
         models.reset();
         modelColor.reset();
         modelNormal.reset();
         auto payload = std::move(studio.payload);
         studio.levels.clear();
-        if (studio.models.empty() && actors.empty()) return;
+        if (studio.models.empty()) return;
         std::vector<uint32_t> simpler;
         if (studio.meshBytes) {
             const auto* mesh = payload.data()+studio.offset;
@@ -479,9 +464,8 @@ struct Scene {
             simpler = std::move(reduced.indices);
         }
         const size_t simplerBytes = simpler.size()*sizeof(uint32_t), meshBytes = studio.meshBytes+simplerBytes;
-        const size_t colors = studio.materials*Studio::tileBytes;
-        const auto layers = uint32_t(studio.materials + actors.size()/(2*Studio::tileBytes));
-        const size_t size = meshBytes + 2*colors + actors.size();
+        const size_t colors = studio.materials*Studio::tileBytes, size = meshBytes + 2*colors;
+        const auto layers = uint32_t(studio.materials);
         Buffer staging{MemoryKind::Upload};
         staging.create(gpu,size,vk::BufferUsageFlagBits::eTransferSrc,
             VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
@@ -490,12 +474,7 @@ struct Scene {
         dst += studio.meshBytes;
         if (simplerBytes) std::memcpy(dst,simpler.data(),simplerBytes);
         dst += simplerBytes;
-        for (size_t i = 0; i < 2; ++i) {
-            if (colors) std::memcpy(dst,payload.data()+studio.offset+studio.meshBytes+i*colors,colors);
-            dst += colors;
-            if (!actors.empty()) std::memcpy(dst,actors.data()+i*(actors.size()/2),actors.size()/2);
-            dst += actors.size()/2;
-        }
+        std::memcpy(dst,payload.data()+studio.offset+studio.meshBytes,2*colors);
         check(vmaFlushAllocation(staging.allocator,staging.memory,0,size));
         if (meshBytes) {
             models = std::make_unique<Buffer>(MemoryKind::Geometry);
@@ -504,11 +483,6 @@ struct Scene {
         }
         constexpr auto usage = Usage::eSampled | Usage::eTransferDst | Usage::eTransferSrc;
         constexpr vk::Extent2D tile{256,256};
-        for (Image* atlas : {&modelColor,&modelNormal}) {
-            atlas->charge.sharedKind = MemoryKind::CharacterTextures;
-            atlas->charge.shared = layers-uint32_t(studio.materials);
-            atlas->charge.parts = layers;
-        }
         modelColor.create(gpu,tile,Format::eR8G8B8A8Srgb,usage,9,layers,false,1,true);
         modelNormal.create(gpu,tile,Format::eR8G8B8A8Unorm,usage,9,layers,false,1,true);
         auto cmd = gpu.allocate();
@@ -1005,8 +979,7 @@ struct Scene {
             .mipmapMode = vk::SamplerMipmapMode::eLinear, .mipLodBias = bias, .anisotropyEnable = gpu.anisotropy,
             .maxAnisotropy = std::min(8.f, gpu.properties.limits.maxSamplerAnisotropy), .maxLod = vk::LodClampNone});
     }
-    void load(const GPU& gpu, Room& room, EditMesh* edit, const char* path,
-              std::span<const std::byte> actors);
+    void load(const GPU& gpu, Room& room, EditMesh* edit, const char* path);
     void compile(const GPU& gpu, Format output);
     vk::UniquePipeline createPipeline(const GPU& gpu, Pass pass, Format output = Format::eUndefined) const;
 };
@@ -1078,8 +1051,7 @@ inline void readNavigation(std::istream& file, Room& room, const Header& header,
             v.width > header.grid.x || v.at > header.grid.x-v.width) throw std::runtime_error("Volume de luz inválido");
 }
 
-inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* path,
-                        std::span<const std::byte> actors) {
+inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* path) {
     base = SDL_GetBasePath();
     fs::path package = path ? fs::path(path) : base / "casa.vig";
     std::ifstream file(package, std::ios::binary | std::ios::ate);
@@ -1179,7 +1151,7 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
         studio.baseBodies = room.bodies.size();
     } else {
         studio.load(room,batches,package.replace_extension(".studio"));
-        uploadModels(gpu,actors);
+        uploadModels(gpu);
     }
     check(vmaFlushAllocation(staging.allocator, staging.memory, 0, start + total));
     geometry.create(gpu, mesh + simplerBytes, vk::BufferUsageFlagBits::eTransferDst |

@@ -18,10 +18,13 @@ Deform::Deform(const GPU& gpu, const Actors& actors) {
     reload(gpu);
 
     const auto source = actors.meshes();
+    const size_t blocks = (source.size_bytes() + 15) & ~size_t(15); // Os blocos BC7 pedem múltiplos de 16.
+    const size_t textures = actors.textureBytes();
     Buffer staging{MemoryKind::Upload};
-    staging.create(gpu, source.size_bytes(), vk::BufferUsageFlagBits::eTransferSrc, mappedWrite);
+    staging.create(gpu, blocks + textures, vk::BufferUsageFlagBits::eTransferSrc, mappedWrite);
     std::memcpy(staging.mapped, source.data(), source.size_bytes());
-    check(vmaFlushAllocation(staging.allocator, staging.memory, 0, source.size_bytes()));
+    if (textures) actors.readTextures({static_cast<std::byte*>(staging.mapped) + blocks, textures});
+    check(vmaFlushAllocation(staging.allocator, staging.memory, 0, blocks + textures));
     rest.create(gpu, source.size_bytes(),
                 vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst);
     auto cmd = gpu.allocate();
@@ -30,6 +33,15 @@ Deform::Deform(const GPU& gpu, const Actors& actors) {
     vk::MemoryBarrier2 ready{.srcStageMask = Stage::eTransfer, .srcAccessMask = Access::eTransferWrite,
         .dstStageMask = Stage::eComputeShader, .dstAccessMask = Access::eShaderStorageRead};
     cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &ready});
+    if (const auto layers = actors.textureLayers()) {
+        constexpr vk::Extent2D side{Actors::textureSide, Actors::textureSide};
+        constexpr auto usage = Usage::eSampled | Usage::eTransferDst;
+        const uint32_t mips = std::bit_width(Actors::textureSide);
+        color.create(gpu, side, Format::eBc7SrgbBlock, usage, mips, layers, false, 1, true);
+        normal.create(gpu, side, Format::eBc7UnormBlock, usage, mips, layers, false, 1, true);
+        uploadBlocks(cmd, color, staging.handle, blocks, side, 0, layers);
+        uploadBlocks(cmd, normal, staging.handle, blocks + textures/2, side, 0, layers);
+    }
     cmd.end();
     gpu.queue.submit(vk::SubmitInfo{.commandBufferCount = 1, .pCommandBuffers = &cmd});
     gpu.queue.waitIdle();

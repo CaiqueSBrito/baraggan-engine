@@ -70,7 +70,7 @@ add_custom_command(OUTPUT casa.studio
             "${scene}/blueprint.py" venn/blueprint.inc VERBATIM)
 foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert shadow_cutout.vert shadow_cutout.frag
                         screen.vert lighting.frag blend.frag glass.vert glass.frag dust.vert dust.frag meter.comp
-                        resolve.frag bloom.frag deform.comp
+                        resolve.frag bloom.frag deform.comp fog.comp
                         motion.frag moving.vert moving_actor.vert moving.frag reconstructed.frag)
     set(source "${shader}.slang")
     set(defines)
@@ -88,17 +88,23 @@ foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert sh
     if(source MATCHES "^(glass|dust)\\.")
         list(APPEND extra venn/geometry.slang)
     endif()
-    if(source MATCHES "^(room|blend|lighting|dust)\\.frag")
+    if(source MATCHES "^((room|blend)\\.frag|fog\\.comp)")
         list(APPEND extra venn/sun.slang)
+    endif()
+    if(source MATCHES "^((lighting|dust)\\.frag|fog\\.comp)")
+        list(APPEND extra venn/fog.slang)
     endif()
     if(source MATCHES "^(room|blend|lighting)\\.frag")
         list(APPEND extra venn/valley.slang)
     endif()
     if(source STREQUAL "room.frag.slang" OR source STREQUAL "blend.frag.slang")
-        list(APPEND extra venn/lights.slang venn/room.slang venn/grain.slang venn/penumbra.slang venn/runoff.slang venn/rain.slang)
+        list(APPEND extra venn/lights.slang venn/room.slang venn/grain.slang venn/penumbra.slang venn/runoff.slang venn/rain.slang
+                          venn/flesh.slang)
         if(source STREQUAL "blend.frag.slang")
             list(APPEND extra venn/room.frag.slang)
         endif()
+    elseif(source STREQUAL "fog.comp.slang")
+        list(APPEND extra venn/lights.slang)
     elseif(source STREQUAL "glass.frag.slang")
         list(APPEND extra venn/rain.slang)
     elseif(source STREQUAL "room.vert.slang")
@@ -152,10 +158,10 @@ add_custom_command(OUTPUT duster.npz
 add_custom_command(OUTPUT elenco.vig
     COMMAND Python3::Interpreter "${scene}/actors.py" "${CMAKE_CURRENT_BINARY_DIR}/elenco.vig"
             --duster "${CMAKE_CURRENT_BINARY_DIR}/duster.npz"
-            --assets "${assets}"
+            --assets "${assets}" --library "$<TARGET_FILE:daylight>"
             --depfile "${CMAKE_CURRENT_BINARY_DIR}/elenco.vig.d"
     DEPFILE "${CMAKE_CURRENT_BINARY_DIR}/elenco.vig.d"
-    DEPENDS duster.npz "${scene}/actors.py" "${scene}/actor_motion.py" "${scene}/bake.py"
+    DEPENDS duster.npz daylight "${scene}/actors.py" "${scene}/actor_motion.py" "${scene}/bake.py"
             "${scene}/species_mesh.py" "${scene}/species_schema.py"
             "${scene}/characters.json" "${scene}/species/vig-001.json"
             "${assets}/Source/Bane.glb" "${assets}/Source/Daren.glb"
@@ -169,7 +175,7 @@ add_custom_command(OUTPUT movimento.vig
 add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/editor_frame.cpp venn/editor_scene.cpp venn/editor_handles.cpp venn/editor_surface.cpp
                               venn/editor_inspector.cpp venn/editor_outline.cpp venn/editor_session.cpp venn/editor_drawer.cpp venn/editor_blueprint.cpp venn/editor_creatures.cpp venn/editor_tools.cpp venn/palette.cpp venn/workspace.cpp venn/exploration.cpp venn/devices.cpp
                               venn/devices_camera.cpp venn/audio.cpp venn/weather.cpp venn/dust.cpp
-                              venn/bloom.cpp venn/bounce.cpp venn/deform.cpp venn/acoustics.cpp venn/renderer.cpp venn/upscale.cpp venn/memory.cpp venn/trace.cpp
+                              venn/bloom.cpp venn/bounce.cpp venn/deform.cpp venn/fog.cpp venn/acoustics.cpp venn/renderer.cpp venn/upscale.cpp venn/memory.cpp venn/trace.cpp
                               venn/camera.cpp venn/replay.cpp venn/profile.cpp venn/studio.cpp venn/simplify.cpp venn/sectors.cpp venn/screen_lights.cpp
                               venn/library_panel.cpp venn/graph_editor.cpp venn/floorplan.cpp venn/district_panel.cpp venn/occurrence_panel.cpp venn/creature_panel.cpp venn/creature_view.cpp venn/creature_lab.cpp venn/blueprint.cpp
                               venn/actors.cpp venn/avatar.cpp venn/behavior.cpp venn/navigation.cpp venn/creature.cpp venn/creature_species.cpp venn/habitat.cpp venn/case.cpp venn/case_ui.cpp venn/case_save.cpp venn/case_field.cpp venn/case_creatures.cpp venn/inventory.cpp

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include "dust.hpp"
@@ -18,6 +19,7 @@ namespace venn {
 class Actors;
 class Rubble;
 struct Room;
+struct RoomAir;
 struct EditMesh;
 struct Resources;
 // Reconstrução opcional por DLSS; Off mantém o TAA na resolução da janela.
@@ -53,7 +55,7 @@ struct View {
     std::optional<Torch> torch; // Lanterna longe da câmera; vazio a prende ao olho.
 };
 
-enum Effect { Characters, Sun, Streaming, Lamp, Beam, Probe, Materials, Glass, Lighting, Dust, Meter, BloomPass, Resolve, EffectCount };
+enum Effect { Characters, Sun, Streaming, Lamp, Beam, Probe, Materials, Glass, FogPass, Lighting, Dust, Meter, BloomPass, Resolve, EffectCount };
 
 struct Metrics {
     std::string adapter;
@@ -79,6 +81,7 @@ public:
     Metrics metrics;
     const Room& room() const;
     Room& world();
+    std::span<const RoomAir> ambients() const; // Na ordem de Room::zones.
     void dynamics(const Rubble* rubble);
     void fracture(const struct Breach& breach);
     // Move um modelo posto pelo editor sem mexer na colisão; escala 0 esconde. Ignora id sem modelo.

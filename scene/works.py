@@ -249,7 +249,10 @@ def execute(args):
     design = construction.edit(source, building, action)
     if design == source:
         raise Invalid(args.house, 'construction', 'a operação não altera a planta', 'Informe valores diferentes dos atuais')
-    return doc.preview([], studio=studio.contents(doc.data), token=token, layout=dict(house=args.house, design=design))
+    data = deepcopy(studio.contents(doc.data))
+    if action['op'] == 'remove':
+        studio.release_room(data, action['id'])
+    return doc.preview([], studio=data, token=token, layout=dict(house=args.house, design=design))
 
 
 class Parser(argparse.ArgumentParser):

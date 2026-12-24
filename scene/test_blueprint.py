@@ -80,6 +80,14 @@ class BlueprintNpcTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'pose inexistente: Voando'):
             blueprint.validate(d, self.entities())
 
+    def test_unknown_mood_is_rejected(self):
+        graph = npc_graph('npc.expressao', {'npc': 'npc', 'humor': 'Fúria'}, {'npc': 'npc'})
+        d = self.base(graph=graph, binding={'graph': 'casa/grafo/npc', 'refs': {'npc': 'casa/npc/ana'}})
+        with self.assertRaisesRegex(ValueError, 'expressão inexistente: Fúria'):
+            blueprint.validate(d, self.entities())
+        graph['nodes'][-1]['values']['humor'] = 'Raiva'
+        blueprint.validate(d, self.entities())
+
     def test_unknown_speech_is_rejected(self):
         graph = npc_graph(
             'npc.falar',

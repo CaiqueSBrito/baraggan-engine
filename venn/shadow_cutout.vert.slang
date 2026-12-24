@@ -19,8 +19,7 @@ ShadowStage main([[vk::location(0)]] float3 position,
     ShadowStage o;
     o.position = mul(placement.vp, float4(deform(position, material.x, night.a, instance, unused), 1.));
     o.uv = uv;
-    float offset = instance == 3 ? float(frame.debug.w) : 0.;
-    o.layer = material.x + offset;
+    o.layer = material.x;
     o.cutoff = instance == 3 ? bulb.b : 0.;
     return o;
 }

@@ -16,7 +16,7 @@ Body volume(vec3 p, vec3 half, glm::vec2 axis = {1,0}) {
 }
 PlacedActor standing(const std::string& id, const Json& npc) {
     return {id,npc.at("model"),xyz(npc.at("position")),glm::radians(npc.value("yaw",0.f)),false,0,
-            residentMotion(npc.value("pose",std::string{})).value_or(ResidentMotion::Auto)};
+            residentMotion(npc.value("pose",std::string{})).value_or(ResidentMotion::Auto),-1.f,Posture::Normal,faceOf(npc)};
 }
 
 // O editor envia a autoria do bairro inteiro; a máquina recebe só os objetos desta casa.
@@ -279,6 +279,12 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         Finishes::apply(finish,room,*it,data.at("layers"),root);
         distances = Finishes::distances(*it,root);
     } else finish = {};
+    // O preparo já entrega cada cômodo pelo nome que a zona tem neste pacote.
+    ambients.assign(room.zones.size(),{});
+    if (const auto it = data.find("ambients"); it != data.end())
+        for (size_t i = 0; i < room.zones.size(); ++i)
+            if (const auto item = it->find(room.zones[i].name); item != it->end())
+                ambients[i] = {item->value("fog",1.f),item->value("low",0.f),item->value("reverb",1.f)};
     exterior = {};
     if (const auto it = data.find("exterior"); it != data.end() && it->is_object()) {
         exterior.view = std::clamp(it->value("view",exterior.view),40.f,600.f);

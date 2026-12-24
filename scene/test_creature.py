@@ -312,6 +312,7 @@ class CreatureTests(unittest.TestCase):
     def test_wall_and_ceiling_cross_what_the_floor_does_not(self):
         frames = [f[0] for f in self.crossing(climber(chao=1.5, parede=1.2, teto=1.6))['quadros']]
         self.assertEqual(self.grounds(frames), ['chao', 'parede', 'teto', 'parede', 'chao'])
+        self.assertEqual(self.grounds(self.events(frames, 'ruido')), ['chao', 'parede', 'teto', 'parede', 'chao'])
         self.assertLess(math.dist(frames[-1]['pes'], (3, 3, 0)), .1)
         self.smooth(frames, 1.6)
         for f in frames:

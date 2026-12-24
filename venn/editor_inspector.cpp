@@ -245,6 +245,58 @@ void Editor::characterFields(Object& o, std::function<void()>& after) {
     ImGui::SetItemTooltip("As gravações são achadas pela voz e pelo texto da fala. Sem voz, a fala sai só na legenda.");
 }
 
+void Editor::faceFields(Object& o, std::function<void()>& after) {
+    auto& npc = draft.at("npcs").at(o.id);
+    const Stored stored{npc,entry(saved,"npcs",o.id)};
+    auto row = [&](const char* text, const char* key) {
+        if (!label(text,stored.changed(key))) return;
+        stored.restore(key);
+        after = [this] { recordStudio(); };
+    };
+    static constexpr const char* moodNames[] = {
+#define VENN_MOOD(label, mood) label,
+#include "moods.inc"
+#undef VENN_MOOD
+    };
+    const auto mood = npc.value("mood",std::string(moodNames[0]));
+    row("Expressão","mood");
+    if (ImGui::BeginCombo("##humor",mood.c_str())) {
+        for (const char* name : moodNames) {
+            if (!ImGui::Selectable(name,mood == name) || mood == name) continue;
+            if (name == moodNames[0]) npc.erase("mood");
+            else npc["mood"] = name;
+            recordStudio();
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("Como está o rosto quando a casa abre. Um blueprint pode mudar depois.");
+    auto drag = [&](const char* text, const char* key, float high, const char* help) {
+        ImGui::PushID(key);
+        row(text,key);
+        float value = npc.value(key,1.f);
+        if (ImGui::DragFloat("##valor",&value,high*.005f,0,high,"%.2f",ImGuiSliderFlags_AlwaysClamp) && std::isfinite(value)) {
+            if (std::abs(value-1) < .005f) npc.erase(key);
+            else npc[key] = std::round(double(value)*100)/100;
+        }
+        if (ImGui::IsItemDeactivatedAfterEdit()) recordStudio();
+        ImGui::SetItemTooltip("%s",help);
+        ImGui::PopID();
+    };
+    if (mood != moodNames[0]) drag("Intensidade","mood_amount",1,"Quanto da expressão aparece.");
+    static constexpr const char* gazes[] = {"","jogador","frente"};
+    int gaze = int(std::ranges::find(gazes,npc.value("gaze",std::string{}))-std::begin(gazes)) % 3;
+    row("Olhar","gaze");
+    if (ImGui::Combo("##olhar",&gaze,"Quem chega perto\0Segue o jogador\0Só à frente\0")) {
+        if (gaze) npc["gaze"] = gazes[gaze];
+        else npc.erase("gaze");
+        recordStudio();
+    }
+    ImGui::SetItemTooltip("Aqui no editor, quem é olhado é a câmera.");
+    drag("Luz na pele","skin",2,"Quanto a luz se espalha pela pele e atravessa orelhas e nariz.");
+    drag("Brilho dos olhos","eyes",2,"O reflexo da lágrima sobre a íris.");
+    drag("Luz no cabelo","hair",2,"O brilho ao longo dos fios e a luz que passa por eles.");
+}
+
 void Editor::motionFields(const std::string& key, const std::string& model, const char* heir, const View& view) {
     using Path = Json::json_pointer;
     const auto* now = entry(draft,"motion",key);
@@ -538,6 +590,7 @@ void Editor::pieceInspector(View& view, std::function<void()>& after) {
 
     if (o.isNpc) {
         if (section("Aparência")) characterFields(o,after);
+        if (actors && !o.npcModel.empty() && section("Rosto e pele")) faceFields(o,after);
         if (actors && !o.npcModel.empty() && section("Movimento",false)) motionFields(id,o.npcModel,"Do personagem",view);
         if (dialoguePanel.draw(draft,id)) recordStudio();
     }
@@ -662,9 +715,80 @@ void Editor::decalInspector(View& view, std::function<void()>& after) {
         after = [this] { request("show",house); };
 }
 
+// Névoa e eco de um cômodo. O que fica igual ao padrão sai do rascunho no preparo.
+void Editor::ambientSection(const View& view) {
+    if (rooms.empty() || !section("Ambiente")) return;
+    auto find = [&](const char* key, std::string_view value) -> const Json* {
+        for (const auto& row : rooms) if (row.at(key).get_ref<const std::string&>() == value) return &row;
+        return nullptr;
+    };
+    const Json* here = nullptr;
+    if (const auto cut = element.find("/room/"); cut != std::string::npos)
+        here = find("id",element.substr(0,cut)+"/"+element.substr(cut+6));
+    if (!here && mesh.room)
+        if (const auto* zone = mesh.room->zone(surface.layer < 0 ? view.eye : surface.point+surface.normal*.1f))
+            here = find("zone",zone->name);
+    if (const auto id = here ? here->at("id").get<std::string>() : std::string{}; id != ambience.seen) {
+        ambience.seen = id;
+        if (here) ambience.chosen = id;
+    }
+    const Json* room = find("id",ambience.chosen);
+    label("Cômodo");
+    if (ImGui::BeginCombo("##comodo",room ? room->at("name").get_ref<const std::string&>().c_str() : "Escolha um cômodo",
+                          ImGuiComboFlags_HeightLarge)) {
+        for (const auto& row : rooms) {
+            const bool chosen = &row == room;
+            if (ImGui::Selectable(row.at("name").get_ref<const std::string&>().c_str(),chosen)) ambience.chosen = row.at("id");
+            if (chosen) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("Acompanha a câmera e a superfície clicada. Escolha outro para ajustar de longe.");
+    if (!room) return;
+    const std::string id = room->at("id");
+    const auto* now = entry(draft,"ambients",id);
+    const auto* was = entry(saved,"ambients",id);
+    Json own = now ? *now : Json::object();
+    bool changed = false;
+    ImGui::PushID(id.c_str());
+    auto drag = [&](const char* text, const char* key, float standard, float high, const char* format, const char* help) {
+        ImGui::PushID(key);
+        const float before = was ? was->value(key,standard) : standard;
+        float value = own.value(key,standard);
+        if (label(text,value != before)) {
+            own[key] = before;
+            changed = true;
+        }
+        if (ImGui::DragFloat("##valor",&value,high*.005f,0,high,format,ImGuiSliderFlags_AlwaysClamp) && std::isfinite(value)) {
+            own[key] = std::round(double(value)*100)/100;
+            changed = true;
+        }
+        ImGui::SetItemTooltip("%s",help);
+        ImGui::PopID();
+    };
+    constexpr RoomAir standard;
+    drag("Névoa","fog",standard.fog,4,"%.2f x","Quanta névoa há no ar do cômodo, de 0 a 4. 1 é o normal; 0 deixa o ar limpo.");
+    drag("Névoa baixa","low",standard.low,1,"%.2f","Onde a névoa fica, de 0 a 1. 0 espalha por toda a altura; 1 junta quase toda perto do piso.");
+    drag("Reverberação","reverb",standard.reverb,2,"%.2f x","Quanto o som ecoa no cômodo, de 0 a 2. 1 é o normal; 0 tira o eco.");
+    ImGui::BeginDisabled(!now);
+    if (ImGui::Button("Restaurar ambiente",{-1,0})) {
+        own = Json::object();
+        changed = true;
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s",now ? "Volta este cômodo ao normal: névoa 1, névoa baixa 0 e reverberação 1." :
+                                     "Este cômodo já está no normal.");
+    ImGui::PopID();
+    if (!changed) return;
+    draft["ambients"][id] = std::move(own);
+    request("show",house);
+}
+
 void Editor::houseInspector(View& view) {
     if (area()) {
         reshape(lots.properties(district));
+        ambientSection(view);
         return;
     }
     ImGui::TextColored(amber,"Casa %s",houses[house].c_str());
@@ -687,6 +811,7 @@ void Editor::houseInspector(View& view) {
             return;
         }
     }
+    ambientSection(view);
     bool changed = false;
     if (section("Exterior")) changed |= Finishes::exterior(draft,houses[house]);
     if (section("Distâncias")) changed |= Finishes::reach(draft,houses[house]);
@@ -723,7 +848,10 @@ void Editor::inspector(View& view) {
     if (selection.size() > 1) groupInspector(view,after);
     else if (selected >= 0) pieceInspector(view,after);
     else if (decal >= 0) decalInspector(view,after);
-    else if (surface.layer >= 0 || !element.empty()) surfaceInspector();
+    else if (surface.layer >= 0 || !element.empty()) {
+        surfaceInspector();
+        ambientSection(view);
+    }
     else if (!occurrences.selection().empty()) perform(occurrences.inspector(camera(view)));
     else if (lots.active()) reshape(lots.properties(district));
     else if (!itemInspector()) houseInspector(view);

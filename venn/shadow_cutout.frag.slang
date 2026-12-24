@@ -1,4 +1,4 @@
-[[vk::binding(21)]] Sampler2DArray<float4> modelColor;
+[[vk::binding(30)]] Sampler2DArray<float4> castColor;
 
 struct ShadowStage {
     float4 position : SV_Position;
@@ -10,7 +10,7 @@ struct ShadowStage {
 [shader("fragment")]
 void main(ShadowStage s) {
     if (s.cutoff > 0.) {
-        float a = modelColor.Sample(float3(s.uv, s.layer)).a;
+        float a = castColor.Sample(float3(s.uv, s.layer)).a;
         if (a < s.cutoff) discard;
     }
 }

@@ -6,6 +6,7 @@
 #include <vk_mem_alloc.h>
 #include "memory.hpp"
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -229,4 +230,26 @@ struct Image {
             .format = format, .subresourceRange = range});
     }
 };
+
+// Copia cadeias prontas, uma por camada; não gera mips na GPU.
+inline void uploadBlocks(vk::CommandBuffer cmd, const Image& image, vk::Buffer staging,
+                         uint64_t offset, vk::Extent2D extent, uint32_t first, uint32_t count) {
+    auto range = image.range;
+    range.baseArrayLayer = first;
+    range.layerCount = count;
+    transition(cmd, image.handle, range, Layout::eUndefined, Layout::eTransferDstOptimal,
+               Stage::eFragmentShader, Access::eShaderSampledRead, Stage::eTransfer, Access::eTransferWrite);
+    std::array<vk::BufferImageCopy,16> regions;
+    for (uint32_t layer = first; layer < first+count; ++layer) {
+        for (uint32_t i = 0; i < range.levelCount; ++i) {
+            const vk::Extent2D size{std::max(extent.width>>i,1u), std::max(extent.height>>i,1u)};
+            regions[i] = {.bufferOffset = offset, .imageSubresource = {Aspect::eColor, i, layer, 1},
+                          .imageExtent = {size.width, size.height, 1}};
+            offset += size_t((size.width+3)/4)*((size.height+3)/4)*16;
+        }
+        cmd.copyBufferToImage(staging, image.handle, Layout::eTransferDstOptimal, range.levelCount, regions.data());
+    }
+    transition(cmd, image.handle, range, Layout::eTransferDstOptimal, Layout::eShaderReadOnlyOptimal,
+               Stage::eTransfer, Access::eTransferWrite, Stage::eFragmentShader, Access::eShaderSampledRead);
+}
 }

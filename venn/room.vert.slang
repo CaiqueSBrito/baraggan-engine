@@ -16,6 +16,8 @@ struct Vertex {
 [[vk::binding(25)]] Sampler3D<float4> bounceFrom;
 [[vk::binding(26)]] Sampler3D<float4> bounceTo;
 
+static const float gazeRange = .0075; // Repetido em deform.comp.slang.
+
 // Ganho do rebatimento diurno: sem ele as lâmpadas dominam e o dia parece noite.
 static const float dayBounce = 1.8;
 
@@ -62,16 +64,21 @@ Surface main(Vertex v, uint instance : SV_VulkanInstanceID) {
     bool sector = instance >= 8;
     int step = sector ? int(instance) - 8 : 0;
     s.fade = step >= 256 ? -float(step - 256) / 256. : float(step) / 256.;
-    float offset = instance == 3 ? 128. + float(frame.debug.w) : instance == 2 ? 128. : 0.;
+    bool cast = instance == 3;
+    float offset = cast ? 256. : instance == 2 ? 128. : 0.;
     s.tex = float3(v.uv, v.material.x + offset);
     s.diffuse = float3(v.material.yz,v.dusk.a);
     s.grainLayer = round(v.day.w * 255.);
-    s.auxLayer = round(v.bulb.a * 255.);
+    s.auxLayer = cast ? 0. : round(v.bulb.a * 255.);
+    // No elenco, a luz assada dá lugar ao que deform.comp.slang grava.
+    s.flesh = cast ? float2(round(v.bulb.a * 255.),2. * v.day.x) : float2(0.);
+    s.gaze = cast ? (2. * v.dusk.rgb - 1.) * gazeRange : float3(0.);
+    s.thin = cast ? v.day.y : 0.;
     // A instância 1 é o vidro da própria casa; o byte 58 só é flag BLEND nas instâncias Studio (2).
     s.blend = instance == 1 || (instance == 2 && v.bulb.b > .5) ? 1. : 0.;
     // Nas instâncias de atores (instance 3), bulb.r = rugosidade e bulb.g = limiar de recorte alpha.
-    s.cutout = instance == 3 ? v.bulb.g : 0.;
-    s.cutoutRoughness = instance == 3 ? v.bulb.r : 0.;
+    s.cutout = cast ? v.bulb.g : 0.;
+    s.cutoutRoughness = cast ? v.bulb.r : 0.;
     float3 sunBounce, lampBounce;
     uint width, height, depth;
     irradiance.GetDimensions(width,height,depth);

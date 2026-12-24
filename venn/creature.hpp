@@ -316,6 +316,7 @@ struct CreatureEvent {
     int skill = -1, presence = -1, part = -1, stage = -1, mutation = -1, destruction = 0;
     glm::vec3 point{};
     float amount = 0;
+    glm::vec3 up{}; // Num ruído de passo, a normal do apoio em `point`; zero nos demais. Não é salva.
 };
 
 // Um indivíduo. Só age com o que percebeu por um sentido funcional ou lembra.

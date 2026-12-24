@@ -1,4 +1,4 @@
-"""Empacota personagens e criaturas em VACT v6: python actors.py OUTPUT ...
+"""Empacota personagens e criaturas em VACT v7: python actors.py OUTPUT ...
 
 Os personagens vêm do catálogo data-driven (characters.json por padrão, ou
 --catalog): uma lista de personagens selecionáveis (kind=0) seguida dos
@@ -7,13 +7,14 @@ catálogo aponta para uma ficha de species/; `pack_species` grava o pacote de
 uma ficha só.
 
 Os GLBs são lidos do caminho indicado no catálogo, as texturas externas seguem
-os mapas HDRP -> (sRGB+roughness/alpha, normal+metallic) em 256x256 (com
+os mapas HDRP -> (sRGB+roughness/alpha, normal+metallic) em 1024x1024 BC7 (com
 fallback para texturas PBR embutidas no GLB) e as animações vêm de
 actor_motion.py.
 
-Formato VACT v6 little-endian (texto: tamanho u16 e UTF-8):
-    Header: 'VACT', version=6, model_count, layer_count.
-    LayerInfo[layer_count]: cutoff (u8), shadow_cutoff (u8), roughness (u8), flags (u8).
+Formato VACT v7 little-endian (texto: tamanho u16 e UTF-8):
+    Header: 'VACT', version=7, model_count, layer_count.
+    LayerInfo[layer_count]: cutoff (u8), shadow_cutoff (u8), roughness (u8),
+                            superfície (u8: 0 comum, 1 pele, 2 olho, 3 cabelo).
     Por modelo: kind (u8), id (texto), name (texto),
                 default_height (f32), default_radius (f32),
                 joints (u32), floor (f32), rig (se joints > 0), LOD0, LOD1.
@@ -30,12 +31,13 @@ Formato VACT v6 little-endian (texto: tamanho u16 e UTF-8):
          das juntas que o mapa não move.
     Cada clipe: nome (texto), frames (u32), flags (u32), duration (f32), stride (f32),
                 samples[frames*joints] (7*f32) e, conforme as flags (bit 0 = loop),
-                stretch[frames*joints] (6*f32, bit 2), expression[frames] (3*f32, bit 3).
+                stretch[frames*joints] (6*f32, bit 2), expression[frames] (CHANNELS*f32, bit 3).
                 stride só é maior que zero no andar de uma criatura.
-    Fim do arquivo: todas as camadas RGBA8 256x256 de cor, seguidas das normais.
+    Fim do arquivo: todas as camadas de cor em BC7 com mipmaps, seguidas das normais.
 
 Peças com recorte por alpha (cabelo, barba, cílios, sobrancelhas) são incluídas
-com alpha linear em color.a e rugosidade constante em LayerInfo. Camadas transparentes
+com alpha linear em color.a e rugosidade constante em LayerInfo. A textura de um olho traz a
+íris no centro, com raio de .22 da largura; a de um cabelo, os fios na direção V. Camadas transparentes
 (EyeOcclusion, Tearline) continuam excluídas com relato explícito.
 """
 
@@ -91,8 +93,9 @@ NEAR_TRIANGLES = 60000
 FAR_TRIANGLES = 8000
 FINE_TRIANGLES = 16000  # Até aqui, a malha distante sai do colapso de arestas, que é lento e fiel.
 BARE_ROUGHNESS = .76
-TILE = 256
+TILE = 1024
 MAX_LAYERS = 128
+LIBRARY = SCENE.parent / 'build' / 'libdaylight.so'
 MAX_LOD_VERTS = 260000
 MAX_LOD_INDICES = 1500000
 MAX_PACKAGE_BYTES = 512 * 1024 * 1024
@@ -100,16 +103,30 @@ MAX_PACKAGE_BYTES = 512 * 1024 * 1024
 VERTEX = np.dtype([
     ('position', '<f4', 3), ('normal', '<f4', 3), ('uv', '<f4', 2),
     ('layer', '<u4'), ('ao', '<f4'), ('joint', 'u1', 4), ('weight', 'u1', 4),
+    ('thin', '<f4'),  # Quanto a luz de trás atravessa a pele: 1 numa orelha, 0 num rosto.
 ])
-MORPH = np.dtype([('index', '<u4'), ('delta', '<f4', (3, 2, 3))])
 
-# Canais de expressão facial compatíveis com VACT (talk, blink, wound).
+# Canais de expressão do rosto, na ordem do enum Face em actors.cpp, com o peso de cada forma ARKit.
 MORPH_CHANNELS = (
-    ('jawOpen',),
-    ('eyeBlinkLeft', 'eyeBlinkRight'),
-    ('browDownLeft', 'browDownRight', 'mouthFrownLeft', 'mouthFrownRight'),
+    {'jawOpen': 1},                                                                      # fala
+    {'eyeBlinkLeft': 1, 'eyeBlinkRight': 1},                                             # piscada
+    {'browDownLeft': 1, 'browDownRight': 1, 'mouthFrownLeft': 1, 'mouthFrownRight': 1},  # dor
+    {'browInnerUp': 1, 'browOuterUpLeft': .5, 'browOuterUpRight': .5, 'eyeWideLeft': 1, 'eyeWideRight': 1,
+     'mouthStretchLeft': .7, 'mouthStretchRight': .7, 'jawOpen': .16},                   # medo
+    {'browDownLeft': 1, 'browDownRight': 1, 'eyeSquintLeft': .6, 'eyeSquintRight': .6, 'noseSneerLeft': .8,
+     'noseSneerRight': .8, 'mouthPressLeft': .7, 'mouthPressRight': .7},                 # raiva
+    {'mouthSmileLeft': .8, 'mouthSmileRight': .8, 'cheekSquintLeft': .7, 'cheekSquintRight': .7,
+     'eyeSquintLeft': .35, 'eyeSquintRight': .35},                                       # alegria
+    {'mouthPucker': .8, 'mouthFunnel': .6},                                              # boca redonda da fala
+    {'eyeLookUpLeft': 1, 'eyeLookUpRight': 1},                                           # pálpebras para cima
+    {'eyeLookDownLeft': 1, 'eyeLookDownRight': 1},                                       # pálpebras para baixo
 )
+CHANNELS = len(MORPH_CHANNELS)
+MORPH = np.dtype([('index', '<u4'), ('delta', '<f4', (CHANNELS, 2, 3))])
 MORPH_EPSILON = 3.0e-4
+
+# Como a superfície responde à luz. A ordem é a de `matte`, `skin`, `eyeball` e `hair` em flesh.slang.
+MATTE, SKIN, EYE, HAIR = range(4)
 
 # Materiais têxteis/couro cujos *_mask.png possuem R=1.0 espúrio (VennRoom.cs:422 usa metallic=0).
 NON_METALLIC_GARMENTS = frozenset({
@@ -141,7 +158,7 @@ class Clip:
     loop: bool
     stride: float = 0.0
     stretch: np.ndarray | None = None     # por quadro e junta: xx, yy, zz, xy, xz, yz
-    expression: np.ndarray | None = None  # por quadro: os três canais de forma, de 0 a 1
+    expression: np.ndarray | None = None  # por quadro: os canais de forma, de 0 a 1
 
 
 @dataclass
@@ -278,7 +295,7 @@ def weld_exact(mesh):
         np.rint(v['ao'].astype(np.float64) * 1e3).astype(np.int64),
         v['joint'].astype(np.int64),
         v['weight'].astype(np.int64),
-        np.rint(mesh.morph[:, :, 0].reshape(n, 9).astype(np.float64) * 1e5).astype(np.int64),
+        np.rint(mesh.morph[:, :, 0].reshape(n, -1).astype(np.float64) * 1e5).astype(np.int64),
     ))
     _, keep, inverse = np.unique(key, axis=0, return_index=True, return_inverse=True)
     faces = inverse[mesh.faces]
@@ -449,9 +466,9 @@ def cluster_mesh(mesh, cell_size, joint_count=0):
             out_v['joint'][multi] = qj
             out_v['weight'][multi] = qw
 
-    out_morph = np.zeros((num_out, 3, 2, 3), dtype='<f4')
+    out_morph = np.zeros((num_out, CHANNELS, 2, 3), dtype='<f4')
     if np.any(mesh.morph != 0):
-        morph_sum = np.zeros((num_out, 3, 2, 3), dtype=np.float64)
+        morph_sum = np.zeros((num_out, CHANNELS, 2, 3), dtype=np.float64)
         np.add.at(morph_sum, inverse, mesh.morph.astype(np.float64))
         out_morph = (morph_sum / group_counts[:, None, None, None]).astype('<f4')
     return compact(Mesh(out_v, faces[valid], out_morph), faces[valid])
@@ -469,7 +486,7 @@ def decimate_cutout_by_area(mesh, fraction):
     selected = np.argpartition(-area, keep_count)[:keep_count]
     selected.sort()
     faces = mesh.faces[selected]
-    return compact(Mesh(mesh.vertices, faces, np.zeros((len(mesh.vertices), 3, 2, 3), dtype='<f4')), faces)
+    return compact(Mesh(mesh.vertices, faces, still(len(mesh.vertices))), faces)
 
 
 def reduce_opaque_to_target(mesh, target_verts, joint_count=0, cells=(0.002, 0.003, 0.004, 0.0055, 0.007, 0.009, 0.012, 0.016, 0.022, 0.03, 0.04)):
@@ -486,8 +503,88 @@ def reduce_opaque_to_target(mesh, target_verts, joint_count=0, cells=(0.002, 0.0
     return best
 
 
+def still(count):
+    """Deltas de vértices que nenhuma expressão move."""
+    return np.zeros((count, CHANNELS, 2, 3), dtype='<f4')
+
+
 def strip_morphs(mesh):
-    return Mesh(mesh.vertices, mesh.faces, np.zeros((len(mesh.vertices), 3, 2, 3), dtype='<f4'))
+    return Mesh(mesh.vertices, mesh.faces, still(len(mesh.vertices)))
+
+
+def thinness(position, normal, reach=.014, side=.006):
+    """Quanto a luz atravessa a carne em cada vértice, pela distância até a face oposta da mesma malha."""
+    order = np.argsort(position[:, 0])
+    p, n = position[order].astype(np.float32), normal[order].astype(np.float32)
+    depth = np.full(len(p), np.inf, dtype=np.float32)
+    for start in range(0, len(p), 512):
+        a, b = p[start:start + 512], n[start:start + 512]
+        low = np.searchsorted(p[:, 0], a[0, 0] - reach - side)
+        high = np.searchsorted(p[:, 0], a[-1, 0] + reach + side)
+        q, m = p[low:high], n[low:high]
+        away = a[:, None] - q[None]
+        along = np.einsum('ijk,ik->ij', away, b)
+        across = np.einsum('ijk,ijk->ij', away, away) - along * along
+        facing = (along > 4e-4) & (across < side * side) & (b @ m.T < -.3)
+        depth[start:start + 512] = np.where(facing, along, np.inf).min(axis=1)
+    result = np.empty(len(p), dtype=np.float32)
+    result[order] = np.clip(1. - (depth - .002) / (reach - .002), 0., 1.)
+    return result
+
+
+def thin_ears(meshes, bank):
+    """Mede a espessura das orelhas, achadas ao lado dos olhos; a gola e a boca da malha não contam como carne fina."""
+    kind = np.array([info[3] for info in bank.layer_info])
+    eyes = [m.vertices['position'][kind[m.vertices['layer']] == EYE] for m in meshes]
+    eyes = np.concatenate(eyes or [np.empty((0, 3))])
+    if not len(eyes):
+        return
+    middle = (eyes.min(axis=0) + eyes.max(axis=0)) / 2
+    for mesh in meshes:
+        v = mesh.vertices
+        away = np.abs(v['position'] - middle)
+        beside = np.flatnonzero((kind[v['layer']] == SKIN) & (away[:, 0] > .055) & (away[:, 0] < .13) & (away[:, 1] < .09))
+        if len(beside):
+            v['thin'][beside] = thinness(v['position'][beside], v['normal'][beside])
+
+
+def tuck_eye(mesh, reach=.0032, depth=.0045):
+    """Prolonga a borda de um olho por trás das pálpebras: sem isso, olho arregalado deixa ver através da cabeça."""
+    v = mesh.vertices
+    _, first, welded = np.unique(np.rint(v['position'] * 1e6).astype(np.int64), axis=0, return_index=True, return_inverse=True)
+    directed = welded.reshape(-1)[mesh.faces][:, ((0, 1), (1, 2), (2, 0))].reshape(-1, 2)
+    _, place, uses = np.unique(np.sort(directed, axis=1), axis=0, return_index=True, return_counts=True)
+    rim = directed[place[uses == 1]]
+    around = np.unique(rim)
+    if not len(around):
+        return mesh
+    source = first[around]
+    away = v['position'][source] - v['position'].mean(axis=0)
+    away[:, 2] = 0
+    away /= np.maximum(np.linalg.norm(away, axis=1, keepdims=True), 1e-9)
+    flap = v[source].copy()
+    flap['position'] += reach * away - (0, 0, depth)
+    outward = flap['uv'] - .5
+    flap['uv'] = np.clip(.5 + outward * (1 + .12 / np.maximum(np.linalg.norm(outward, axis=1, keepdims=True), .1)), .06, .94)
+    number = np.zeros(len(first), dtype=np.int64)
+    number[around] = len(v) + np.arange(len(around))
+    a, b = rim.T
+    faces = np.concatenate((mesh.faces, np.stack((first[b], first[a], number[a]), axis=1),
+                            np.stack((first[b], number[a], number[b]), axis=1)))
+    return Mesh(np.concatenate((v, flap)), faces, np.concatenate((mesh.morph, mesh.morph[source])))
+
+
+def surface_of(name, cutout=False):
+    """Tipo de superfície de um material pelo nome, em português ou inglês."""
+    words = re.sub(r'(?<=[a-z])(?=[A-Z])', ' ', name).lower()
+    if re.search(r'lash|cilio|cílio|occlusion|tearline', words):
+        return MATTE
+    if re.search(r'\b(iris|íris|eyes?|olhos?)\b', re.sub(r'[_.\d]+', ' ', words)):
+        return EYE
+    if cutout and re.search(r'hair|strand|bun|beard|brow|cabelo|barba|sobrancelha', words):
+        return HAIR
+    body = r'skin|face|pele|rosto|membrana|carne|\b(?:mat[ _])?(?:neck|torso|arms?|legs?|nails|hands?|pescoço|mãos?)\b'
+    return SKIN if re.search(body, words.replace('_', ' ')) else MATTE
 
 
 def reduce_to_vertex_limit(mesh, max_verts, joint_count=0):
@@ -646,7 +743,7 @@ def _resize_rgb_f32(rgb_f32, size=(TILE, TILE)):
 
 
 NYQUIST_BAND_MAX = 0.08
-NYQUIST_KNEE = 124
+NYQUIST_KNEE = int(.485 * TILE)
 
 
 def _nyquist_band(rgb_f32):
@@ -683,7 +780,7 @@ def _resize_channel_box(channel_f32, size=(TILE, TILE)):
 
 
 def _preserve_alpha_coverage(alpha_orig, alpha_small, cutoff):
-    """Ajusta o ganho de alpha em 256x256 para preservar a fração >= cutoff da origem."""
+    """Ajusta o ganho do alpha reduzido para preservar a fração >= cutoff da origem."""
     orig_cov = float(np.mean(alpha_orig >= cutoff))
     if orig_cov <= 0.001 or orig_cov >= 0.999:
         return alpha_small
@@ -702,12 +799,14 @@ def _preserve_alpha_coverage(alpha_orig, alpha_small, cutoff):
 
 
 class MaterialBank:
-    """Converte texturas HDRP ou cores sólidas em tiles RGBA8 256x256 deduplicados."""
+    """Converte texturas HDRP ou cores sólidas em camadas BC7 deduplicadas."""
 
-    def __init__(self, deps):
+    def __init__(self, deps, library=LIBRARY):
         self.deps = deps
-        self.tiles = []
-        self.layer_info = []  # (cutoff_u8, shadow_cutoff_u8, roughness_u8, flags_u8)
+        self.library = Path(library)
+        self.cache = bake.Cache()
+        self.tiles = []       # (cor, normal), já comprimidas
+        self.layer_info = []  # (cutoff_u8, shadow_cutoff_u8, roughness_u8, superfície_u8)
         self.layer_names = []
         self.ao_maps = {}
         self.by_key = {}
@@ -767,7 +866,8 @@ class MaterialBank:
         if len(self.tiles) >= MAX_LAYERS:
             raise ValueError(f'limite de {MAX_LAYERS} camadas de textura excedido')
         layer = len(self.tiles)
-        self.tiles.append((color_tile, normal_tile))
+        self.tiles.append(tuple(bake.compress(self.cache, self.library, f'elenco/{digest.hex()}', attribute, tile)
+                                for attribute, tile in (('base', color_tile), ('normal', normal_tile))))
         self.layer_info.append(info)
         self.layer_names.append(name)
         self.by_hash[digest] = layer
@@ -790,9 +890,11 @@ class MaterialBank:
         shadow_cutoff=0.0,
         metallic_override=None,
         name='',
+        surface=None,
     ):
+        surface = surface_of(name, cutoff > 0) if surface is None else surface
         key = (
-            'tex',
+            'tex', surface,
             str(Path(albedo_path).resolve()) if albedo_path else '',
             str(Path(normal_path).resolve()) if normal_path else '',
             str(Path(mask_path).resolve()) if mask_path else '',
@@ -879,7 +981,7 @@ class MaterialBank:
         shadow_u8 = (max(1, int(round(np.clip(shadow_cutoff, 0.0, 1.0) * 255.0)))
                      if (is_cutout and float(shadow_cutoff) > 0.0) else 0)
         rough_u8 = int(round(np.clip(rough_const, 0.0, 1.0) * 255.0))
-        info = (cutoff_u8, shadow_u8, rough_u8, 0)
+        info = (cutoff_u8, shadow_u8, rough_u8, surface)
         label = name or (Path(albedo_path).stem if albedo_path else 'solid_tex')
         layer = self._store_tile(color_tile, normal_tile, info, label, key=key)
         return layer, ao_image
@@ -988,15 +1090,16 @@ class MaterialBank:
         cutoff_u8 = max(1, int(round(np.clip(cutoff, 0.0, 1.0) * 255.0))) if is_cutout else 0
         shadow_u8 = max(1, int(round(np.clip(shadow_cutoff, 0.0, 1.0) * 255.0))) if shadow_cutoff > 0.0 else 0
         rough_u8 = int(round(np.clip(rough_const, 0.0, 1.0) * 255.0))
-        layer = self._store_tile(color_tile, normal_tile, (cutoff_u8, shadow_u8, rough_u8, 0),
-                                 name or mat.get('name', 'gltf_mat'), key=key)
+        name = name or mat.get('name', 'gltf_mat')
+        layer = self._store_tile(color_tile, normal_tile,
+                                 (cutoff_u8, shadow_u8, rough_u8, surface_of(name, is_cutout)), name, key=key)
         return layer, None
 
     def register_raw(self, color_tile, normal_tile, key, name='raw'):
         if key in self.by_key:
             return self.by_key[key]
         rough_u8 = int(color_tile[..., 3].mean())
-        return self._store_tile(color_tile, normal_tile, (0, 0, rough_u8, 0), name, key=key)
+        return self._store_tile(color_tile, normal_tile, (0, 0, rough_u8, surface_of(name)), name, key=key)
 
 
 def hierarchy(glb):
@@ -1115,7 +1218,7 @@ def resolve_character_material(char_id, glb, mat_idx, mat_name, source_dir, asse
                or _find_char_dir(chars_dir, char_id)
                or _find_char_dir(chars_dir, prefix))
 
-    def from_mat(mat_file, part_kind, albedo_override='', metallic_override=None):
+    def from_mat(mat_file, part_kind, surface, albedo_override='', metallic_override=None):
         spec = parse_mat_file(mat_file, guid_map, deps)
         if albedo_override:
             spec['albedo_path'] = str(albedo_override)
@@ -1133,28 +1236,29 @@ def resolve_character_material(char_id, glb, mat_idx, mat_name, source_dir, asse
             shadow_cutoff=spec['shadow_cutoff'],
             metallic_override=metallic_override,
             name=mat_name,
+            surface=surface,
         )
         return layer, ao, part_kind
 
     if res_dir is not None:
         if part.startswith('Iris') and (res_dir / 'Eyes.mat').is_file():
-            return from_mat(res_dir / 'Eyes.mat', 'protected')
+            return from_mat(res_dir / 'Eyes.mat', 'protected', EYE)
         if part == 'Lashes' and (res_dir / 'Eyelashes.mat').is_file():
-            return from_mat(res_dir / 'Eyelashes.mat', 'cutout_lashes')
+            return from_mat(res_dir / 'Eyelashes.mat', 'cutout_lashes', MATTE)
         if part.startswith('Strands'):
             bun_mat = _find_shared_mat(res_dir, 'Bun.mat') or _find_shared_mat(chars_dir, 'Bun.mat')
             if bun_mat is not None:
-                return from_mat(bun_mat, 'cutout_hair')
+                return from_mat(bun_mat, 'cutout_hair', HAIR)
         if part.endswith('_Hair'):
             own_bun = _find_shared_mat(res_dir, 'Bun.mat')
             if own_bun is not None:
-                return from_mat(own_bun, 'cutout_hair')
+                return from_mat(own_bun, 'cutout_hair', HAIR)
             if (res_dir / 'Hair.mat').is_file():
-                return from_mat(res_dir / 'Hair.mat', 'cutout_hair')
+                return from_mat(res_dir / 'Hair.mat', 'cutout_hair', HAIR)
         if part.endswith('_Face'):
             base = source_dir / f'{mat_name}_base.png'
             if base.is_file() and (res_dir / 'Skin.mat').is_file():
-                return from_mat(res_dir / 'Skin.mat', 'protected', albedo_override=base, metallic_override=0.0)
+                return from_mat(res_dir / 'Skin.mat', 'protected', SKIN, albedo_override=base, metallic_override=0.0)
     if part in SOLID_FINISHES:
         rgb, rough, metal = SOLID_FINISHES[part]
         layer, ao = bank.register_solid(rgb, rough, metal, name=mat_name)
@@ -1336,22 +1440,22 @@ def sample_resident_clips(char_id, glb_path, anim_prefix, motion_dir, motion_bin
 
 
 def extract_gltf_morphs(glb, mesh_spec, prim, vertex_count):
-    """Combina morph targets glTF (extras.targetNames) nos 3 canais VACT (talk, blink, wound)."""
-    deltas = np.zeros((vertex_count, 3, 2, 3), dtype='<f4')
+    """Combina morph targets glTF (extras.targetNames) nos canais de MORPH_CHANNELS."""
+    deltas = still(vertex_count)
     target_names = mesh_spec.get('extras', {}).get('targetNames')
     targets = prim.get('targets')
     if not target_names or not targets:
         return deltas
     by_name = dict(zip(target_names, targets, strict=True))
-    for ch, names in enumerate(MORPH_CHANNELS):
-        for tname in names:
+    for ch, shapes in enumerate(MORPH_CHANNELS):
+        for tname, amount in shapes.items():
             tg = by_name.get(tname)
             if tg is None:
                 continue
             if 'POSITION' in tg:
-                deltas[:, ch, 0] += glb.accessor(tg['POSITION']).astype('<f4')
+                deltas[:, ch, 0] += amount * glb.accessor(tg['POSITION']).astype('<f4')
             if 'NORMAL' in tg:
-                deltas[:, ch, 1] += glb.accessor(tg['NORMAL']).astype('<f4')
+                deltas[:, ch, 1] += amount * glb.accessor(tg['NORMAL']).astype('<f4')
     return deltas
 
 
@@ -1654,8 +1758,11 @@ def resident(entry, source_dir, assets, guid_map, motion_dir, motion_bin, bank, 
             v['joint'], v['weight'] = quantize_weights_batch(remapped, glb.accessor(attrs['WEIGHTS_0']), len(joints))
             deltas = extract_gltf_morphs(glb, mesh_spec, prim, len(v))
             mesh_part = compact(Mesh(v, faces, deltas), faces)
+            if bank.layer_info[layer][3] == EYE:
+                mesh_part = tuck_eye(mesh_part)
             parts_by_kind.append((f'{char_id}:{mesh_spec.get("name", "")}:{mat_name}', part_kind, mesh_part))
 
+    thin_ears([mesh for _, _, mesh in parts_by_kind], bank)
     print(f'=== {char_name} ({char_id}): {len(parts_by_kind)} submalhas carregadas ===')
     near, far = build_character_lods(
         parts_by_kind, len(joints),
@@ -1955,22 +2062,23 @@ def _creature_clips(glb, path, tree, joints, parents, space, movement, deps):
 
 
 def _creature_channels(shells, clips, shapes):
-    """Escolhe as formas que ocupam os três canais e devolve {nome: (canal, mínimo, tamanho)}.
+    """Escolhe as formas que ocupam os canais e devolve {nome: (canal, mínimo, tamanho)}.
 
     O peso inicial gravado no GLB não conta: o repouso é a malha sem formas, como no editor.
     """
     names = list(dict.fromkeys(name for shell in shells for name in shell.targets))
     moved = [name for name in names if any(np.any(shape.get(name, 0)) for shape in shapes)]
-    if len(moved) > 3:
-        raise ValueError(f'Os clipes movem {len(moved)} formas ({", ".join(moved)}); o motor aceita três por modelo.')
-    chosen = set((moved + [name for name in names if name not in moved])[:3])
+    if len(moved) > CHANNELS:
+        raise ValueError(f'Os clipes movem {len(moved)} formas ({", ".join(moved)}); '
+                         f'o motor aceita {CHANNELS} por modelo.')
+    chosen = set((moved + [name for name in names if name not in moved])[:CHANNELS])
     channels = {}
     for channel, name in enumerate(name for name in names if name in chosen):
         values = [shape[name] for shape in shapes if name in shape]
         low = min([0.0, *(float(v.min()) for v in values)])
         channels[name] = channel, low, max([1.0, *(float(v.max()) for v in values)]) - low
     for clip, shape in zip(clips, shapes):
-        expression = np.zeros((len(clip.frames), 3))
+        expression = np.zeros((len(clip.frames), CHANNELS))
         for name, (channel, low, size) in channels.items():
             expression[:, channel] = (shape.get(name, 0.0) - low) / size
         if np.any(expression):
@@ -1987,7 +2095,7 @@ def _creature_mesh(glb, shell, primitive, channels, joints):
     position = glb.accessor(attributes['POSITION']).astype(np.float64)
     v = np.zeros(len(position), dtype=VERTEX)
     v['ao'] = 1.0
-    deltas = np.zeros((len(v), 3, 2, 3))
+    deltas = np.zeros((len(v), CHANNELS, 2, 3))
     turn = np.linalg.inv(linear).T
     normal = glb.accessor(attributes['NORMAL']) @ turn.T if 'NORMAL' in attributes else np.zeros((len(v), 3))
     size = np.linalg.norm(normal, axis=1, keepdims=True)
@@ -2048,6 +2156,9 @@ def _creature_paint(glb, meshes, bank, finishes):
                               np.split(uv, np.cumsum([len(colors) for _, colors in painted[:-1]]))):
             mesh.vertices['uv'] = part
             mesh.vertices['layer'] = layer
+    for _, mesh, _ in meshes:
+        if bank.layer_info[mesh.vertices['layer'][0]][3] == SKIN:
+            mesh.vertices['thin'] = thinness(mesh.vertices['position'], mesh.vertices['normal'])
 
 
 def _creature_lods(meshes, joints):
@@ -2199,10 +2310,9 @@ def bane_duster(entry, duster_npz, source_dir, motion_dir, motion_bin, bank, dep
         d_mat = duster['material'].astype(np.uint32)
         d_jnt = duster['joint'].astype(np.uint8)
         d_wgt = duster['weight'].astype(np.uint8)
-        d_morph = duster['morph'].astype('<f4').copy()
-        # drawBane utiliza apenas o canal blink (índice 1); zerar talk/wound economiza ~2.7 MiB.
-        d_morph[:, 0] = 0.0
-        d_morph[:, 2] = 0.0
+        # O jogador só pisca: os outros canais do Duster não entram no pacote.
+        d_morph = still(len(d_pos))
+        d_morph[:, 1] = duster['morph'][:, 1]
         d_idx = duster['indices'].astype(np.int32).reshape(-1, 3)
 
         if np.any(d_jnt[d_wgt > 0] >= 66):
@@ -2261,6 +2371,7 @@ def bane_duster(entry, duster_npz, source_dir, motion_dir, motion_bin, bank, dep
             v_cursor += nv_i
             t_cursor += nt_i
 
+        thin_ears([mesh for _, _, mesh in bane_parts], bank)
         duster_floor_verts = d_verts
         print('=== Bane/Duster: peças excluídas (relatadas de duster.npz) ===')
         for nm, nv, nt, reason in zip(
@@ -2339,7 +2450,7 @@ def bane_duster(entry, duster_npz, source_dir, motion_dir, motion_bin, bank, dep
     g_verts['layer'] = gun_layer
     g_verts['ao'] = 1.0 if gun_ao is None else bake.sample_occlusion(gun_ao, g_uv)
     g_verts['joint'], g_verts['weight'] = quantize_weights_batch(g_jnt_raw, g_wgt_raw, total_joints)
-    gun_mesh = compact(Mesh(g_verts, g_faces, np.zeros((len(g_verts), 3, 2, 3), dtype='<f4')), g_faces)
+    gun_mesh = compact(Mesh(g_verts, g_faces, still(len(g_verts))), g_faces)
     bane_parts.append(('Bane:Shotgun', 'opaque_body', gun_mesh))
 
     near, far = build_character_lods(
@@ -2371,7 +2482,7 @@ def write_package(output, models, tiles, layer_info):
             put('H', len(raw))
             file.write(raw)
 
-        put('4s3I', b'VACT', 6, len(models), len(tiles))
+        put('4s3I', b'VACT', 7, len(models), len(tiles))
         for info in layer_info:
             put('4B', *info)
         for model_idx, (kind, char_id, char_name, default_height, default_radius,
@@ -2441,12 +2552,13 @@ def write_depfile(depfile_path, output_path, deps):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Empacota o elenco do catálogo em VACT v6.')
+    parser = argparse.ArgumentParser(description='Empacota o elenco do catálogo em VACT v7.')
     parser.add_argument('output_pos', nargs='?', type=Path)
     parser.add_argument('--output', dest='output_opt', type=Path)
     parser.add_argument('--catalog', type=Path, default=DEFAULT_CATALOG)
     parser.add_argument('--duster', type=Path, required=True)
     parser.add_argument('--assets', type=Path, required=True)
+    parser.add_argument('--library', type=Path, default=LIBRARY, help='libdaylight, que comprime as texturas')
     parser.add_argument('--depfile', type=Path)
     args = parser.parse_args()
 
@@ -2462,7 +2574,7 @@ def main():
         deps = set()
         catalog_path, characters, extras = load_catalog(args.catalog, source_dir)
         deps.add(catalog_path)
-        bank = MaterialBank(deps)
+        bank = MaterialBank(deps, args.library)
         guid_map = build_character_guid_map(assets)
 
         models = [
@@ -2482,10 +2594,9 @@ def main():
             write_depfile(args.depfile, output, deps)
         print(f'Gravado {output}: {size} bytes, {len(models)} modelos, {len(bank.tiles)} camadas')
         print('=== Camadas (LayerInfo) ===')
-        for idx, (lname, info, pair) in enumerate(zip(bank.layer_names, bank.layer_info, bank.tiles)):
-            c_tile, n_tile = pair
+        for idx, (lname, info) in enumerate(zip(bank.layer_names, bank.layer_info)):
             print(f'  [{idx:2d}] {lname:28s} cut={info[0]:3d} shd={info[1]:3d} rough={info[2]:3d} '
-                  f'met={n_tile[...,3].mean()/255:.3f} nrm={n_tile[...,:3].mean((0,1)).round(1).tolist()}')
+                  f'{("comum", "pele", "olho", "cabelo")[info[3]]}')
     except (OSError, ValueError, KeyError, IndexError) as error:
         parser.exit(1, f'preparação do elenco: {error}\n')
 

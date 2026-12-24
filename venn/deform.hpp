@@ -22,6 +22,9 @@ public:
         vk::DescriptorSet set;
     };
 
+    // Camadas de cor e normal do elenco; vazias se nenhum modelo tem textura.
+    Image color{MemoryKind::CharacterTextures}, normal{MemoryKind::CharacterTextures};
+
     Deform(const GPU& gpu, const Actors& actors);
     void reload(const GPU& gpu); // Recompila o pipeline; os descritores ficam válidos.
     // O quadro anterior deste alvo já terminou na GPU.

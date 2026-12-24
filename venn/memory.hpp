@@ -73,25 +73,18 @@ struct MemoryScope {
 // Lançamento de um recurso, desfeito quando ele devolve a memória.
 struct MemoryCharge {
     MemoryKind kind;
-    MemoryKind sharedKind = MemoryKind::Other;
-    uint32_t shared = 0, parts = 1; // Fração das camadas que pertence a sharedKind.
     MemoryLedger* ledger{};
     uint32_t type{};
-    uint64_t bytes{}, sharedBytes{};
+    uint64_t bytes{};
 
     void take(MemoryLedger& target, const VmaAllocationInfo& allocation) {
         ledger = &target;
         if (target.scope) kind = *target.scope;
         type = allocation.memoryType;
-        sharedBytes = allocation.size * shared / parts;
-        bytes = allocation.size - sharedBytes;
+        bytes = allocation.size;
         ledger->add(kind,type,bytes);
-        if (sharedBytes) ledger->add(sharedKind,type,sharedBytes);
     }
-    void release() {
-        ledger->remove(kind,type,bytes);
-        if (sharedBytes) ledger->remove(sharedKind,type,sharedBytes);
-    }
+    void release() { ledger->remove(kind,type,bytes); }
 };
 
 struct MemoryDriver {

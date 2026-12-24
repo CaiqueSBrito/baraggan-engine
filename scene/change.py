@@ -129,6 +129,9 @@ def _preview(doc, value, revision):
     # Conteúdo e blueprint leem a planta já com as operações de construção.
     source = doc if layout is None else _candidate(doc, layout)
     data = deepcopy(studio.contents(source.data))
+    for action in sections['construction']['actions'] if layout is not None else ():
+        if action['op'] == 'remove':
+            studio.release_room(data, action['id'])
     created = _content(source, data, sections.get('content', []))
     _blueprint(data, sections.get('blueprint'))
     scene = sections.get('scene', [])

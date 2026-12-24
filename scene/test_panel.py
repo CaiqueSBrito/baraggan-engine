@@ -40,5 +40,8 @@ class PanelTests(test_species.ShelfCase):
         self.assertEqual(answer['pedido'], dict(op='publish'))
         # Reiniciar com uma ficha que não dá mais para simular esvazia a sala e diz o motivo.
         self.assertTrue(answer['solta'])
+        # A sala de teste só ocupa o som com o teste correndo e na tela.
+        self.assertEqual(answer['som'], [1, 0, 0, 1, 0])
+        self.assertEqual(answer['passos'], [0, 1])
         self.assertFalse(answer['sala'])
         self.assertIn('/corpo/estagios', answer['motivo'])

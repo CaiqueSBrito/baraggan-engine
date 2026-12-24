@@ -10,7 +10,8 @@ import studio
 from structure import Invalid
 
 
-SETTINGS = dict(model='mara', pose='Sentado', speed=.8, voice_actor=4)
+SETTINGS = dict(model='mara', pose='Sentado', speed=.8, voice_actor=4, mood='Raiva', mood_amount=.5, gaze='jogador',
+                skin=1.5, eyes=.5, hair=0)
 
 
 class NpcTests(unittest.TestCase):
@@ -61,7 +62,8 @@ class NpcTests(unittest.TestCase):
         npc = self.draft['npcs'][name]
         cases = [('pose', 'Voando'), ('pose', ''), ('pose', ['Sentado']), ('speed', .39), ('speed', 2.51),
                  ('speed', float('nan')), ('speed', True), ('voice_actor', -1), ('voice_actor', 255),
-                 ('voice_actor', 1.0)]
+                 ('voice_actor', 1.0), ('mood', 'Fúria'), ('mood', ['Raiva']), ('mood_amount', 1.01), ('gaze', 'lado'),
+                 ('skin', 2.01), ('eyes', -.01), ('hair', float('nan')), ('hair', True)]
         for field, value in cases:
             with self.subTest(field=field, value=value):
                 npc[field] = value

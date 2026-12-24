@@ -620,7 +620,7 @@ def table(doc, d, entities, index, primary=None, previous=None, *, ready=True, f
     data = dict(entities=world, names=names, removed=removed, layers=index['layers'],
                 lamps=index['lamps'], root=root, sound=acoustics.resolve(d, index, root),
                 devices=stage.devices(d, world), fragments=list(fragments),
-                exterior=d.get('exterior', {}),
+                exterior=d.get('exterior', {}), ambients=d.get('ambients', {}),
                 studio=dict(instances=instances, graphs=d['graphs'], bindings=bindings, finishes=finishes,
                             npcs=npcs, motion=d.get('motion', {})))
     return data, payload, (key, names)

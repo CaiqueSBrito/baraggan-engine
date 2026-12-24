@@ -3,14 +3,17 @@
 #include <span>
 
 namespace venn {
-// O que cada material deixa passar do som que o atravessa.
+// O que cada material deixa passar do som que o atravessa e quanto absorve, de 0 a 1, do que bate nele em
+// graves, médios e agudos (250 Hz, 1 kHz e 4 kHz).
 struct SoundMaterial {
     const char* name;
     float gain, cutoff;
+    glm::vec3 absorption;
 };
 // A ordem é a de MATERIALS em scene/acoustics.py.
 constexpr SoundMaterial soundMaterials[] = {
-    {"Alvenaria",.30f,.26f}, {"Madeira",.45f,.46f}, {"Vidro",.50f,.60f}, {"Tecido",.80f,.55f}, {"Metal",.35f,.50f}};
+    {"Alvenaria",.30f,.26f,{.04f,.05f,.06f}}, {"Madeira",.45f,.46f,{.16f,.10f,.09f}}, {"Vidro",.50f,.60f,{.22f,.10f,.04f}},
+    {"Tecido",.80f,.55f,{.20f,.50f,.65f}}, {"Metal",.35f,.50f,{.05f,.05f,.06f}}};
 enum class SoundMaterialId : uint8_t { Masonry, Timber, Glass, Cloth, Metal };
 
 // Caminhos do som na casa. O ar é uma grade sobre os cômodos: portas, janelas, escadas e rombos viram
@@ -58,6 +61,25 @@ public:
     // `ear` fica junto à origem do campo.
     Sound hear(Field& field, glm::vec3 ear, glm::vec3 source) const;
 
+    // Como um lugar reverbera: tempo para o som cair 60 dB em graves, médios e agudos, e a amplitude que ele
+    // sustenta em relação ao som direto a 1 m da fonte.
+    struct Reverb {
+        glm::vec3 seconds{};
+        float level = 0;
+        bool operator==(const Reverb&) const = default;
+    };
+    static constexpr int outside = -1;
+    // Cômodo de um ponto, pelo índice em Room::zones; o vão das portas vale pelo cômodo ao lado.
+    int place(glm::vec3 p) const;
+    // Volume, materiais e aberturas medidos na geometria viva. Porta e rombo somam o cômodo do outro lado na
+    // proporção em que o som passa; para fora, o que sai não volta.
+    Reverb reverb(int place) const;
+    // Multiplicador do tempo de um cômodo, de 0 (seco) a 2.
+    void setReverb(size_t zone, float scale);
+
+    // Material em que se apoia um corpo com a normal do apoio `up`; vazio na terra ou sem apoio.
+    std::optional<SoundMaterialId> surface(glm::vec3 contact, glm::vec3 up) const;
+
 private:
     struct Solid {
         Body body;
@@ -65,13 +87,33 @@ private:
         bool operator==(const Solid& o) const;
     };
     struct Box { glm::vec3 low, high; };
+    // Um cômodo medido. `absorbed` já conta o que sai para fora da casa.
+    struct Opening { int place; float area; };
+    struct Space {
+        glm::vec3 absorbed{};
+        float surface = 0, volume = 0, scale = 1;
+        std::vector<Opening> openings;
+        bool known = false, stale = true;
+    };
+    // Medição em curso: piso, teto e móveis de uma vez, as paredes aos poucos.
+    struct Survey {
+        int zone = outside, next = 0, rows = 0;
+        std::array<int,4> columns{};
+        float height = 0;
+        Space space;
+    };
     static Box bounds(const Body& body);
     // Linha sem obstáculo, sem contar os corpos que envolvem as pontas.
     bool clear(glm::vec3 a, glm::vec3 b) const;
     template<class F> void crossed(glm::vec3 a, glm::vec3 b, F&& hit) const;
     void enter(size_t area);
+    void track(const View& view);
     void refresh(const Box& changed);
     void block(const Solid& solid, glm::ivec3 low, glm::ivec3 high);
+    void survey(glm::vec3 eye);
+    void begin(int zone);
+    void wall(int sample);
+    void leak(Space& space, int place, float area) const;
     int cell(glm::ivec3 c) const { return (c.z*size.y+c.y)*size.x+c.x; }
     glm::ivec3 at(int cell) const { return {cell%size.x,cell/size.x%size.y,cell/(size.x*size.y)}; }
     glm::vec3 center(int cell) const;
@@ -90,5 +132,7 @@ private:
     std::array<std::vector<Solid>,3> solids, incoming;
     std::array<std::vector<Box>,3> boxes;
     unsigned changes = 1;
+    std::vector<Space> spaces; // Um por cômodo.
+    Survey measuring;
 };
 }

@@ -14,6 +14,7 @@
 #include <vector>
 
 namespace venn {
+class Audio;
 class CoherenceProof;
 // Criador de espécies em sete etapas. O rascunho fica aqui até ser salvo; opções, bloqueios e avisos
 // vêm da análise feita em Python, e o painel não repete nenhuma dessas regras.
@@ -35,6 +36,7 @@ public:
     void propose() { naming = true; } // Abre a janela que pede o nome da espécie nova.
     bool cancelInteraction();         // Sai do modo de marcar parte ou para o avanço da sala de teste.
     void reset();                     // Fecha a espécie sem gravar.
+    void hush();                      // Solta o som da sala de teste; ele volta com a sala na tela.
 
     const Json& listing() const { return shelf; } // Resposta de `list`; nula antes dela.
     std::string opened() const { return draft.is_null() ? std::string{} : draft.at("id").get<std::string>(); }
@@ -102,6 +104,7 @@ private:
 
     // Sala de teste.
     std::unique_ptr<CreatureLab> lab;
+    std::unique_ptr<Audio> audio; // De `lab`: nasce com o teste correndo e não dura mais que a sala na tela.
     LabView arena;
     std::vector<std::optional<CreatureView::Tone>> worn;
     Json released;          // Ficha com que o exemplar na sala nasceu.

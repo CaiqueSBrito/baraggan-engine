@@ -10,6 +10,7 @@
 #include <vector>
 
 namespace venn {
+class Audio;
 const char* label(Agent agent);
 
 // Sala de teste: um exemplar de uma ficha ainda em rascunho vive aqui pelo mesmo Habitat do jogo.
@@ -52,6 +53,8 @@ public:
     void advance(); // Um passo.
     void skip(float seconds) { pending_ += int(seconds/step+.5f); }
     void stopSkipping() { pending_ = 0; }
+    // Toca os passos desde a última chamada para quem está no lugar do visitante. `audio` serve a esta sala só.
+    void sound(Audio& audio, bool muted);
     float pending() const { return float(pending_)*step; }
 
     void visit(Visit visit);
@@ -79,6 +82,7 @@ public:
     const Species& species() const { return *species_; }
     const Creature& creature() const { return habitat_.creature(0); }
     const Room& room() const { return room_; }
+    const Acoustics& acoustics() const { return acoustics_; }
     const View& view() const { return view_; }
     float brightness(glm::vec3 p) const { return ambient_.light(p); }
     float sunlight(glm::vec3 p) const { return ambient_.sun(p); }
@@ -130,6 +134,7 @@ private:
     float heading_ = 0, pace_ = 0, wait_ = 0;
     size_t stop_ = 0;
     Route route_;
+    std::vector<CreatureEvent> treads_; // À espera de sound().
     std::vector<Noise> noises_;
     std::vector<Morsel> morsels_;
     std::vector<Inhabitant> people_;

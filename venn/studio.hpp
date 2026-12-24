@@ -9,6 +9,13 @@
 #include <span>
 
 namespace venn {
+// Ar e som de um cômodo, na ordem de Room::zones.
+struct RoomAir {
+    float fog = 1;    // Multiplica a névoa.
+    float low = 0;    // Quanto dela fica junto ao piso.
+    float reverb = 1; // Multiplica a reverberação.
+    bool operator==(const RoomAir&) const = default;
+};
 struct Studio {
     struct Model { uint32_t first, count; glm::vec3 low, high; };
     struct Transform { glm::vec4 positionScale, rotation; };
@@ -31,6 +38,7 @@ struct Studio {
     FinishData finish;
     Distances distances;
     ExteriorRange exterior;
+    std::vector<RoomAir> ambients; // Um por Room::zones; vazio até o primeiro `update`.
     bool changed = false;
     void load(Room& room, std::span<Batch> batches, const std::filesystem::path& path);
     void update(Room& room, std::span<Batch> batches, const nlohmann::json& data);

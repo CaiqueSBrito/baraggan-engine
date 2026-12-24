@@ -21,6 +21,11 @@ public:
     // Segue a legenda da simulação; devolve a amplitude para a mandíbula.
     float voice(int actor, glm::vec3 position, const char* text, float remaining);
     void step(glm::vec3 foot, bool rug, float strength);
+    // Passo ou arrasto de um corpo de `height` metros, com o material e o lado achados pelo contato e pela
+    // normal do apoio. `loudness` vai de 0 a 1.
+    void tread(glm::vec3 contact, glm::vec3 up, float loudness, float height);
+    // Cabeça num vão fechado, como uma cabine ou escombros: soa pequena e quase seca.
+    void setEnclosed(bool enclosed);
     bool play(std::string_view clip, glm::vec3 position, float level = .6f, float pitch = 1.f);
     bool ui(std::string_view clip, float level = .3f);
     int loop(std::string_view clip, glm::vec3 position, bool spatial = true);

@@ -1,18 +1,23 @@
 // Expressão, esqueleto e posição de um corpo por despacho. A saída é o Vertex que
 // todos os passes já desenham; os layouts são os de Vertex, MeshVertex e Morph na CPU.
+static const uint shapes = 9;
+
 struct Body {
     uint source, count, target, palette; // Em vértices e em juntas.
     float3 origin;
     float collapse;                      // Altura relativa: achata a malha antes de girá-la.
-    float3 expression;
+    float3 gaze;                         // Quanto a íris anda sobre o olho, em metros no mundo.
     uint morphs;                         // Primeira palavra da tabela de expressões em `rest`.
+    float expression[shapes];
+    uint surface;                        // Força da pele, dos olhos e do cabelo, um byte cada.
 };
 [[vk::push_constant]] ConstantBuffer<Body> body;
 [[vk::binding(0)]] ByteAddressBuffer rest; // Aparência de 128 camadas, vértices e expressões.
 [[vk::binding(1)]] StructuredBuffer<float4> palette;
 [[vk::binding(2)]] RWByteAddressBuffer posed;
 
-static const uint layers = 128, vertexBytes = 48, morphBytes = 76, posedBytes = 60;
+static const uint layers = 128, vertexBytes = 52, morphBytes = 4 + 24*shapes, posedBytes = 60;
+static const float gazeRange = .0075; // Repetido em flesh.slang.
 
 [shader("compute")]
 [numthreads(64,1,1)]
@@ -24,9 +29,10 @@ void main(uint id : SV_DispatchThreadID) {
     const uint tag = rest.Load(at + 32); // Camada nos 7 bits baixos; expressão + 1 nos demais.
     const uint occlusion = rest.Load(at + 36), joints = rest.Load(at + 40), weights = rest.Load(at + 44);
     const uint layer = tag % layers, morph = tag / layers;
-    if (morph != 0 && any(body.expression != 0.)) {
+    if (morph != 0) {
         uint delta = 4*body.morphs + morphBytes*(morph - 1) + 4;
-        for (uint j = 0; j < 3; ++j, delta += 24) {
+        for (uint j = 0; j < shapes; ++j, delta += 24) {
+            if (body.expression[j] == 0.) continue;
             p += asfloat(rest.Load3(delta))*body.expression[j];
             n += asfloat(rest.Load3(delta + 12))*body.expression[j];
         }
@@ -49,5 +55,10 @@ void main(uint id : SV_DispatchThreadID) {
     posed.Store3(to + 12,asuint(normal));
     posed.Store2(to + 24,uv);
     posed.Store3(to + 32,uint3(asuint(float(layer)),occlusion,asuint(1.))); // Céu inteiro.
-    posed.Store4(to + 44,uint4(0,0,0,rest.Load(4*layer)));                  // Sem luz assada.
+    // No lugar da luz assada: força e espessura da superfície, para onde o olho aponta e a aparência da camada.
+    const uint look = rest.Load(4*layer), kind = look >> 24;
+    const uint power = kind == 0 ? 0 : (body.surface >> (8*(kind - 1))) & 255u;
+    const uint thin = uint(255.*saturate(asfloat(rest.Load(at + 48))) + .5);
+    const uint3 aim = uint3(255.*saturate(.5 + .5*body.gaze/gazeRange) + .5);
+    posed.Store4(to + 44,uint4(power | (thin << 8),aim.x | (aim.y << 8) | (aim.z << 16),0,look));
 }

@@ -23,7 +23,7 @@ enum class LightAction : std::uint8_t { Off, On, Toggle };
 class Navigator;
 // Leitura do estado de um NPC controlado, para desenho e fala.
 struct NpcState {
-    std::string id, pose;
+    std::string id, pose, mood; // `mood` vazio: a expressão configurada no NPC.
     glm::vec3 feet{};
     float yaw = 0.f, speechRemaining = 0.f;
     static constexpr float defaultSpeed = 1.45f; // m/s ao andar.

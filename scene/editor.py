@@ -296,6 +296,10 @@ class View:
             origin = doc.buildings[root].entities[root].components['position'] if doc.neighborhood else [0, 0, 0]
             data.update(sheet=construction.sheet(plan), origin=origin,
                         problems=problems.scene(plan, items, root, data.get('district')))
+        # `zone` é o nome do cômodo dentro do pacote: o exibido na casa isolada, o ID no bairro.
+        data['rooms'] = [dict(id=key, zone=key if root is None else name,
+                              name=f'Casa {owner} · {name}' if root is None else name)
+                         for key, (owner, name) in studio.rooms(doc).items() if root in (None, owner)]
         data.update(studio=draft, clips=acoustics.clips(), created=created, playable=playable, pending=not ready,
                     source=self.source)
         response = stage.block(data) + struct.pack('<I', len(payload)) + payload
@@ -351,6 +355,7 @@ class View:
         body = json.loads(rows.pop())
         root, action, d = self.root, body.get('action', {}), body['studio']
         layout, lots = d.pop('construction', None), d.pop('buildings', None)
+        studio.trim_ambients(d)
         for name, position in d.pop('places', {}).items():
             d['npcs'][name]['position'] = position
         original = None if root is None else construction.design(construction.source(self.document, root)[0])
@@ -369,6 +374,8 @@ class View:
                 return self.resources(draft, d, lots=lots, hits=[*self.hits, hit], playable=False)
             if action['op'] != 'resetDamage':
                 layout = construction.edit(layout, draft.buildings[root], action)
+                if action['op'] == 'remove':
+                    studio.release_room(d, action['id'])
                 draft = self.compose(lots, changes, None if layout == original else layout)
             return self.resources(draft, d, lots=lots, hits=[], playable=False)
         if command == 'arrange':

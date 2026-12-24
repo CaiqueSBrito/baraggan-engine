@@ -1,4 +1,5 @@
 #include "creature_panel.hpp"
+#include "audio.hpp"
 #include "creature_lab.hpp"
 #include "editor_ui.hpp"
 #include "search.hpp"
@@ -244,6 +245,7 @@ void CreaturePanel::open(const Json& species, const Json& disk, const Json& revi
     typing.clear();
     refusal.clear();
     filter = Filter::None;
+    hush();
     lab.reset();
     proof.reset();
     released = proven = nullptr;
@@ -258,6 +260,7 @@ void CreaturePanel::open(const Json& species, const Json& disk, const Json& revi
 
 void CreaturePanel::reset() {
     draft = checkpoint = saved = token = options = nullptr;
+    hush();
     lab.reset();
     proof.reset();
     notes.clear();
@@ -348,6 +351,7 @@ CreaturePanel::Shape CreaturePanel::wanted() const {
 }
 
 Json CreaturePanel::update(bool open) {
+    if (!open) hush();
     if (std::exchange(stale,false)) return {{"op","list"}};
     if (draft.is_null() || ImGui::IsAnyItemActive()) return nullptr;
     if (std::exchange(unchecked,false)) return {{"op","check"},{"especie",draft}};
@@ -1523,8 +1527,11 @@ void CreaturePanel::counter(Json& row, const std::string& path) {
 
 // Sala de teste.
 
+void CreaturePanel::hush() { audio.reset(); }
+
 void CreaturePanel::release() {
     unable.clear();
+    hush();
     try {
         lab = std::make_unique<CreatureLab>(draft);
         released = draft;
@@ -2401,7 +2408,14 @@ void CreaturePanel::sequence(const Area& area) {
 Json CreaturePanel::draw(const Workspace& workspace) {
     // Juntos, cabem num quadro de 60 Hz com folga para desenhar.
     constexpr double simulating = 4, proving = 4;
-    if (lab && step == 7) lab->update(ImGui::GetIO().DeltaTime,simulating);
+    if (lab && step == 7) {
+        lab->update(ImGui::GetIO().DeltaTime,simulating);
+        if (!audio && lab->playing) {
+            audio = std::make_unique<Audio>();
+            audio->setRoom(lab->room(),lab->acoustics());
+        }
+        if (audio) lab->sound(*audio,ImGui::GetIO().AppFocusLost);
+    } else hush();
     if (proof && proof->advance(proving)) concludeProof();
     Json action = outline(workspace.outline);
     toolbar(workspace.tools);

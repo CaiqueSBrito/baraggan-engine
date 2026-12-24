@@ -93,7 +93,9 @@ void Editor::poseActors(vec3 viewer, float dt) {
                 continue;
             }
         }
-        if (!hidden.count(o.id)) placed.push_back({o.id,o.npcModel,at,glm::radians(o.pose[3]),false,0,o.npcPose});
+        if (!hidden.count(o.id))
+            placed.push_back({o.id,o.npcModel,at,glm::radians(o.pose[3]),false,0,o.npcPose,-1.f,Posture::Normal,
+                              faceOf(draft.at("npcs").at(o.id))});
     }
     BanePose player;
     if (show.running && !present && !cut) {
@@ -254,6 +256,7 @@ void Editor::resources(bool reset) {
         else surface.layer = index;
     }
     clips = data.at("clips");
+    rooms = std::move(data.at("rooms"));
     district = data.contains("district") ? std::move(data.at("district")) : Json{};
     source = data.at("source");
     const auto [x,y,z] = data.at("origin").get<std::array<double,3>>();

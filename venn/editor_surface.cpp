@@ -158,6 +158,7 @@ bool Editor::chooseSurface(int batch, vec3 eye, vec3 ray, float depth) {
     select(-1);
     surface = {};
     element.clear();
+    ambience = {};
     if (batch < 0 || size_t(batch) >= mesh.batches.size()) return false;
     const Batch& box = mesh.batches[batch];
     const uint32_t first = batch ? mesh.batches[batch-1].end : 0;
@@ -214,6 +215,7 @@ void Editor::chooseElement(std::string id) {
     select(-1);
     surface = {};
     element = std::move(id);
+    ambience = {};
 }
 
 std::optional<Bounds> Editor::elementBounds() const {

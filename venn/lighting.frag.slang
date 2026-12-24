@@ -1,6 +1,5 @@
 #include "light.slang"
-#include "sun.slang"
-[[vk::binding(4)]] Sampler2DShadow beamMap;
+#include "fog.slang"
 [[vk::binding(5)]] Sampler2D<float4> radiance;
 [[vk::binding(6)]] Sampler2D<float4> surfaces;
 [[vk::binding(7)]] Sampler2D<float4> pigments;
@@ -98,59 +97,6 @@ float3 reflection(float3 p, float3 n, float3 V, float3 f0, float rough, float2 n
     return reflected * lerp(f0,max(f0,float3(1.-rough)),grazing) * (1. - .94*rough*rough);
 }
 
-float3 atmosphere(float3 p, float3 V, float noise, float3 light) {
-    float3 eye = frame.eyeExposure.xyz;
-    float distanceToEye = length(p-eye);
-    // Ao ar livre, a poeira iluminada só se nota perto; daí em diante vale o véu do horizonte.
-    if (frame.exterior.x > 0. && distanceToEye > 9.) {
-        p = eye - 9.*V;
-        distanceToEye = 9.;
-    }
-    float fog = 1. - exp(-.0075 * distanceToEye);
-    float3 mist = lerp(light,skyLight()*float3(.013,.018,.020),fog);
-    // O mapa ortográfico inclui caixilhos, cortinas e móveis. Interpolar em
-    // espaço de sombra evita reprojetar cada amostra ao longo do raio.
-    if (frame.sun.w > 0.) {
-        float3 origin = sunCoord(eye);
-        int count = frame.meter.w > 0. ? 8 : 16;
-        float3 stepUV = (sunCoord(p) - origin) / float(count);
-        float clear = 0.;
-        for (int i=0; i<count; ++i) {
-            float3 coord = origin + (float(i)+noise)*stepUV;
-            clear += sunMap.SampleCmpLevelZero(coord.xy,coord.z);
-        }
-        // A luz rasante percorre mais ar na sala. Manter o contraluz sem
-        // transformar a sombra do caixilho em uma faixa opaca no entardecer.
-        float phase = .0045 + .020*pow(max(0.,dot(-V,frame.sun.xyz)),4.);
-        mist += directLight() * (phase * clear * distanceToEye / float(count));
-    }
-    // Integral analítica da dispersão ao longo do raio, limitada pela primeira superfície.
-    float4 lamp = effectiveLamp();
-    float3 d = lamp.xyz - eye;
-    float along = dot(d,-V);
-    float h = sqrt(max(.09,.09 + dot(d,d) - along*along));
-    float haze = (atan((distanceToEye-along)/h) + atan(along/h)) / h;
-    mist += frame.lampColor.rgb * (.0018 * lamp.w * haze);
-    if (frame.beam.w > 0.) {
-        float scattering = 0.;
-        int count = frame.meter.w > 0. ? 6 : 10;
-        float stepLength = min(9.,distanceToEye) / float(count);
-        float4 start = mul(frame.flashVP, float4(eye,1.));
-        float4 stepClip = mul(frame.flashVP, float4(-V*stepLength,0.));
-        for (int i=0; i<count; ++i) {
-            float4 c = start + (float(i)+noise)*stepClip;
-            if (c.z <= 0.) continue;
-            float3 q = c.xyz / c.w;
-            float cone = 1. - smoothstep(.12,1.,dot(q.xy,q.xy));
-            if (cone == 0.) continue;
-            float visibility = frame.sun.w == 0. ? 1. : beamMap.SampleCmpLevelZero(q.xy*.5+.5,q.z);
-            scattering += visibility * cone / (1. + c.w*c.w);
-        }
-        mist += .0045 * torch * scattering * stepLength;
-    }
-    return mist;
-}
-
 [shader("fragment")]
 float4 main(float4 position : SV_Position) : SV_Target0 {
     float2 uv = position.xy / frame.screen.xy;
@@ -161,7 +107,13 @@ float4 main(float4 position : SV_Position) : SV_Target0 {
             return float4(0.,0.,0.,1.);
         }
         float3 eye = frame.eyeExposure.xyz;
-        return float4(outside(valleyUV(normalize(positionAt(uv,z)-eye),eye),0.),1.);
+        float3 sky = outside(valleyUV(normalize(positionAt(uv,z)-eye),eye),0.);
+        // O halo das luzes da rua também aparece contra o céu.
+        if (frame.effects.w > 0.) {
+            float4 air = airAt(uv,fogFar);
+            sky = sky * air.a + air.rgb;
+        }
+        return float4(sky,1.);
     }
     if (mode == 4) { return float4(float3(1. / (1. + .30 * linearDepth(z))),1.); }
     float4 surface = surfaces.Sample(uv);
@@ -206,12 +158,20 @@ float4 main(float4 position : SV_Position) : SV_Target0 {
             float3 eye = frame.eyeExposure.xyz;
             light = outside(valleyUV(normalize(positionAt(q,0.)-eye),eye),film);
         }
+        float4 air = float4(0.,0.,0.,1.);
+        if (frame.effects.w > 0.) {
+            // O que está atrás recebe só o ar entre o vidro e o fundo.
+            float back = opaqueMap.SampleLevel(q,0.).r;
+            float4 behind = airAt(q,back <= 0. ? fogFar : linearDepth(back)), front = airAt(q,linearDepth(z));
+            light = (light * behind.a + max(behind.rgb - front.rgb,0.)) / front.a;
+            air = airAt(uv,linearDepth(z));
+        }
         float3 sky = skyLight();
         light = lerp(light,sky*.35,.33*film) + pigment.a * (.38 * sky + float3(.045,.066,.095));
         float fresnel = .04 + .96 * pow(1. - clamp(dot(n,V),0.,1.),5.);
         light *= (1. - fresnel) * float3(.95,1.,.98);
         if (frame.effects.z > 0.) light += reflection(p,n,V,float3(.04),surface.a,float2(0.));
-        if (frame.effects.w > 0.) light = atmosphere(p,V,seed,light);
+        if (frame.effects.w > 0.) light = light * air.a + air.rgb;
         return float4(light,1.);
     }
     float4 gather = float4(0.);
@@ -227,6 +187,9 @@ float4 main(float4 position : SV_Position) : SV_Target0 {
     }
     if (mode == 7) light = reflected;
     if (frame.effects.y > 0.) light *= max(.46,1. - 1.42 * gather.a);
-    if (mode == 0 && frame.effects.w > 0.) light = atmosphere(p,V,seed,light);
+    if (mode == 0 && frame.effects.w > 0.) {
+        float4 air = airAt(uv,linearDepth(z));
+        light = light * air.a + air.rgb;
+    }
     return float4(light,1.);
 }

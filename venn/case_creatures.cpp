@@ -1,5 +1,6 @@
 #include "case.hpp"
 #include "acoustics.hpp"
+#include "audio.hpp"
 #include "blueprint.hpp"
 #include "renderer.hpp"
 #include <glm/geometric.hpp>
@@ -154,6 +155,11 @@ bool Case::heedCreatures(const Exploration& house, const View& view, std::span<c
         };
         const bool player = event.presence == playerPresence;
         switch (event.kind) {
+        case Kind::Noise:
+            // Com o relógio acelerado os passos de um quadro se amontoariam.
+            if (event.up != vec3(0) && !species.bodiless && (!watch_ || speed_ == 0))
+                audio_->tread(event.point,event.up,event.amount,species.model.height);
+            break;
         case Kind::Warning:
             urgent |= player;
             if (player) tell("vai atacar!");

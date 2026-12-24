@@ -15,15 +15,15 @@ from test_species import Glb, armed, part
 
 
 class Package:
-    """Leitura de um VACT v6 pelo formato descrito em actors.py."""
+    """Leitura de um VACT v7 pelo formato descrito em actors.py."""
 
     def __init__(self, path):
         self.raw, self.at = path.read_bytes(), 0
         magic, version, count, layers = self.take('4s3I')
-        assert (magic, version) == (b'VACT', 6)
+        assert (magic, version) == (b'VACT', 7)
         self.looks = [self.take('4B') for _ in range(layers)]
         self.models = [self.model() for _ in range(count)]
-        self.tiles = self.block('u1', 2, layers, actors.TILE, actors.TILE, 4)
+        self.tiles = self.block('u1', 2, layers, actors.bake.texture_bytes(actors.TILE, actors.TILE))
         assert self.at == len(self.raw)
 
     def take(self, fmt):
@@ -61,7 +61,7 @@ class Package:
                 loop=bool(flags & 1), duration=duration, stride=stride,
                 frames=self.block('<f4', frames, m.joints, 7),
                 stretch=self.block('<f4', frames, m.joints, 6) if flags & 4 else None,
-                expression=self.block('<f4', frames, 3) if flags & 8 else None)
+                expression=self.block('<f4', frames, actors.CHANNELS) if flags & 8 else None)
         m.lods = []
         for _ in range(2):
             vertices, indices, morphs = self.take('3I')
@@ -270,9 +270,11 @@ class ActorsCase(unittest.TestCase):
         np.testing.assert_allclose(pose(model, 'repouso', 0), rest, atol=1e-5)
         np.testing.assert_allclose(pose(model, 'parado', -1), rest + (0, 0, 2 * 1 - 7), atol=1e-5)
 
-        output = glb.data['animations'][0]['samplers'][0]
-        output['output'] = glb.add(np.ones((8, 1)))
-        with self.assertRaisesRegex(ValueError, 'três por modelo'):
+        count = actors.CHANNELS + 1
+        mesh['extras'] = dict(targetNames=[f'Forma {i}' for i in range(count)])
+        mesh['primitives'][0]['targets'] = [dict(POSITION=glb.add([(0, 0, 1)] * 3))] * count
+        glb.data['animations'][0]['samplers'][0]['output'] = glb.add(np.ones((2 * count, 1)))
+        with self.assertRaisesRegex(ValueError, f'{actors.CHANNELS} por modelo'):
             self.pack(glb.save(self.root / 'demais.glb'), clips=dict(parado='Respirar'))
 
     def assert_t_pose(self, model):

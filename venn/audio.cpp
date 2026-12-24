@@ -41,10 +41,38 @@ constexpr float rainSpacing = 2.f;
 constexpr float rainMargin = .6f;
 constexpr std::size_t rainBudget = 2;   // Pontos de chuva revistos por quadro.
 
-constexpr std::size_t shotPool = 16;
+constexpr std::size_t shotPool = 24;
 constexpr std::size_t uiPool = 8;
 constexpr std::size_t loopPool = 32;
 constexpr std::size_t effectPool = 12;
+
+constexpr int block = 1024;             // Quadros misturados de cada vez.
+constexpr float roomLevel = .1f;        // Do campo que o cômodo sustenta para a mistura; o real cobriria a fala.
+constexpr float roomLoudest = .7f;
+constexpr float nearRoom = .6f, farRoom = .8f; // O som de outro cômodo se divide entre os dois, em energia.
+constexpr float overhead = 1.6f;        // Reforço de agudos de quem está em cima.
+constexpr float overheadCutoff = 4500.f;
+// Vão fechado em volta da cabeça: cabine ou escombros.
+constexpr Acoustics::Reverb enclosure{{.14f, .10f, .06f}, 1.2f};
+
+// Como um corpo soa ao se apoiar em cada material: o toque e o arrasto, com o nível que iguala os clipes.
+struct Touch {
+    const char* clip;
+    float level, pitch, cutoff; // cutoff 0: sem abafar.
+    float scrape, scrapeCutoff;
+};
+// A ordem é a de SoundMaterialId; o último é a terra.
+constexpr Touch touches[] = {
+    {"step_tile", 3.2f, 1.f, 0.f, .20f, 7000.f},
+    {"step_wood", 1.5f, 1.f, 0.f, .16f, 3800.f},
+    {"step_tile", 2.6f, 1.7f, 0.f, .12f, 11000.f},
+    {"step_ground", .5f, .9f, 900.f, .16f, 1300.f},
+    {"field_impact_metal", .55f, 1.2f, 0.f, .18f, 0.f},
+    {"step_ground", .7f, 1.f, 0.f, .12f, 2600.f},
+};
+// O que a posição muda no toque e no arrasto: na parede o corpo raspa; no teto a laje ressoa grave e range.
+struct Side { float level, pitch, scrape, scrapePitch; };
+constexpr Side onFloor{1.f, 1.f, 1.f, 1.f}, onWall{.65f, 1.18f, 1.9f, 1.15f}, onCeiling{.95f, .74f, 1.5f, .82f};
 
 struct Stereo {
     float left = 0;
@@ -89,8 +117,10 @@ float lowPassCoefficient(float cutoffHz, float dt)
 float panFactor(glm::vec3 source, glm::vec3 eye, glm::vec3 right)
 {
     const auto d = source - eye;
-    const float horizontal = std::sqrt(d.x * d.x + d.z * d.z);
-    return .85f * std::clamp(glm::dot(d, right) / std::max(horizontal, .22f), -1.f, 1.f);
+    // Quem passa por cima vai ao centro; o que está embaixo, como os próprios passos, mantém o lado.
+    const float above = std::max(0.f, d.y);
+    const float reach = std::sqrt(d.x * d.x + d.z * d.z + above * above);
+    return .85f * std::clamp(glm::dot(d, right) / std::max(reach, .22f), -1.f, 1.f);
 }
 
 Stereo panGains(float pan)
@@ -150,25 +180,145 @@ struct Listener {
     bool muted = false;
 };
 
-struct SpatialResult {
-    Stereo target{};
-    float cutoffTarget = 1.f;
+// Como uma fonte chega: direto a cada ouvido e quanto dela enche o cômodo do ouvinte e o dela.
+struct Path {
+    Stereo gain{};
+    float cutoff = 1.f;
+    float here = 0.f, beyond = 0.f;
+    float above = 0.f; // De 0 a 1, no alto da cabeça.
+
+    void approach(const Path& target, float blend)
+    {
+        gain.left = follow(gain.left, target.gain.left, blend);
+        gain.right = follow(gain.right, target.gain.right, blend);
+        cutoff = follow(cutoff, target.cutoff, blend);
+        here = follow(here, target.here, blend);
+        beyond = follow(beyond, target.beyond, blend);
+    }
 };
 
-SpatialResult spread(const Listener& listener, const Acoustics::Sound& sound, float gain)
+Path spread(const Listener& listener, const Acoustics::Sound& sound, float gain)
 {
     const Stereo panned = panGains(panFactor(sound.position, listener.eye, listener.right));
-    return {{panned.left * gain, panned.right * gain}, sound.cutoff};
+    const auto d = sound.position - listener.eye;
+    // A orelha realça os agudos do que vem de cima; exagerado, para distinguir teto de piso a alguns metros.
+    const float above = std::clamp(1.6f * d.y / std::max(glm::length(d), .3f), 0.f, 1.f);
+    return {{panned.left * gain, panned.right * gain}, sound.cutoff, 0.f, 0.f, above};
 }
 
-void outputCase(float* frame, int channels, float sample, Stereo& gain, Stereo target,
-                float& filter, float cutoff, float dt, float slew)
-{
-    gain.left = follow(gain.left, target.left, slew);
-    gain.right = follow(gain.right, target.right, slew);
-    const float rate = (500.f + 14000.f * cutoff) * dt;
-    mix(frame, channels, follow(filter, sample, std::min(1.f, rate)), gain);
-}
+// Cauda de um cômodo: rede de oito atrasos realimentados. A cada volta o sinal perde, por faixa, o que o
+// lugar absorve nesse tempo, e por isso o tempo de queda sai igual ao calculado. A energia da resposta é
+// sempre 1; quem dá o volume é o nível do cômodo.
+class Tail {
+public:
+    void aim(const Acoustics::Reverb& to, float dt)
+    {
+        const auto keep = [&](int i, float seconds) {
+            return seconds > .02f ? std::exp(-6.9078f * static_cast<float>(lengths[i]) * dt / seconds) : 0.f;
+        };
+        float energy = 0.f;
+        for (int i = 0; i < lines; ++i) {
+            const float low = keep(i, to.seconds.x), middle = keep(i, to.seconds.y), high = keep(i, to.seconds.z);
+            goal.all[i] = high;
+            goal.treble[i] = middle - high;
+            goal.bass[i] = low - middle;
+            energy += middle * middle * (1.f / lines);
+        }
+        goal.wet = energy > 1e-9f ? std::min(roomLoudest, roomLevel * to.level) *
+                                        std::sqrt(.5f * (1.f - energy) / energy) : 0.f;
+        if (!awake) now = goal;
+    }
+
+    void clear()
+    {
+        if (!awake) return;
+        for (auto& line : memory) line.fill(0.f);
+        for (auto& line : spreading) line.fill(0.f);
+        slow.fill(0.f);
+        quick.fill(0.f);
+        quiet = 0;
+        awake = false;
+    }
+
+    void render(const float* in, float* out, int frames, int channels, float dt)
+    {
+        const auto loud = [](const float* from, int count) {
+            float most = 0.f;
+            for (int i = 0; i < count; ++i) most = std::max(most, std::abs(from[i]));
+            return most > silent;
+        };
+        const bool fed = loud(in, frames);
+        if (!awake && !fed) return;
+        awake = true;
+        const float blend = 1.f - std::exp(-static_cast<float>(stride) * dt / glide);
+        const float bass = lowPassCoefficient(500.f, dt), treble = lowPassCoefficient(2200.f, dt);
+        float heard = 0.f;
+        for (int from = 0; from < frames; from += stride) {
+            const int count = std::min(stride, frames - from);
+            for (int i = 0; i < lines; ++i) {
+                now.all[i] += (goal.all[i] - now.all[i]) * blend;
+                now.treble[i] += (goal.treble[i] - now.treble[i]) * blend;
+                now.bass[i] += (goal.bass[i] - now.bass[i]) * blend;
+            }
+            const float step = (goal.wet - now.wet) * blend / static_cast<float>(count);
+            for (int f = from; f < from + count; ++f, ++head) {
+                float source = in[f];
+                for (std::size_t k = 0; k < spreading.size(); ++k) {
+                    float& past = spreading[k][head % spreads[k]];
+                    const float blurred = past - .6f * source;
+                    past = source + .6f * blurred;
+                    source = blurred;
+                }
+                std::array<float, lines> x;
+                for (int i = 0; i < lines; ++i)
+                    x[i] = memory[i][(head - static_cast<unsigned>(lengths[i])) & mask];
+                for (int i = 0; i < lines; ++i) {
+                    slow[i] += (x[i] - slow[i]) * bass;
+                    quick[i] += (x[i] - quick[i]) * treble;
+                    x[i] = now.all[i] * x[i] + now.treble[i] * quick[i] + now.bass[i] * slow[i];
+                }
+                // Cada ouvido soma as linhas com sinais próprios: as duas caudas não se parecem.
+                now.wet += step;
+                const float left = now.wet * (x[0] + x[1] - x[2] + x[3] + x[4] - x[5] - x[6] - x[7]);
+                const float right = now.wet * (x[0] - x[1] + x[2] + x[3] - x[4] - x[5] + x[6] - x[7]);
+                heard = std::max({heard, std::abs(left), std::abs(right)});
+                mix(out + f * channels, channels, 1.f, {left, right});
+                // Hadamard: toda linha alimenta todas, sem ganhar nem perder energia.
+                for (int span = 1; span < lines; span *= 2)
+                    for (int i = 0; i < lines; i += 2 * span)
+                        for (int k = i; k < i + span; ++k) {
+                            const float a = x[k], b = x[k + span];
+                            x[k] = a + b;
+                            x[k + span] = a - b;
+                        }
+                for (int i = 0; i < lines; ++i)
+                    memory[i][head & mask] = .35355339f * (x[i] + (i & 1 ? -source : source));
+            }
+        }
+        // Calada por mais que uma volta inteira, para de custar.
+        quiet = fed || heard > silent ? 0 : quiet + frames;
+        if (quiet > 2 * static_cast<int>(length)) clear();
+    }
+
+private:
+    static constexpr int lines = 8, stride = 16;
+    static constexpr unsigned length = 2048, mask = length - 1;
+    static constexpr float glide = .12f;    // Segundos para chegar ao cômodo novo.
+    static constexpr float silent = 1e-6f;
+    static constexpr std::array<int, lines> lengths{487, 617, 743, 887, 1061, 1277, 1523, 1811};
+    static constexpr std::array<unsigned, 2> spreads{113, 337};
+    // Agudos em `all`; `treble` e `bass` somam a diferença das faixas de baixo.
+    struct Decay {
+        std::array<float, lines> all{}, treble{}, bass{};
+        float wet = 0.f;
+    } now, goal;
+    std::array<std::array<float, length>, lines> memory{};
+    std::array<std::array<float, 337>, 2> spreading{};
+    std::array<float, lines> slow{}, quick{};
+    unsigned head = 0;
+    int quiet = 0;
+    bool awake = false;
+};
 
 std::uint32_t nextSerial(std::uint32_t& counter)
 {
@@ -498,22 +648,21 @@ struct Resampler {
 struct ShotInbox {
     const PackClip* clip = nullptr;
     glm::vec3 position{0};
-    Stereo target{};
+    Path path{};
     float level = 0.f;
     float pitch = 1.f;
     float delay = 0.f;
     float extraCutoff = 0.f;
-    float cutoffTarget = 1.f;
     bool active = false;
     std::uint32_t serial = 0;
 };
 
 struct ShotMixer {
     Resampler resampler;
-    Stereo gain{};
+    Path path{};
     float delay = 0.f;
-    float cutoff = 1.f;
     float filter = 0.f;
+    float body = 0.f; // Sem os agudos que a altura realça.
     std::uint32_t serial = 0;
     bool active = false;
     bool finished = false;
@@ -536,11 +685,10 @@ struct UiMixer {
 struct LoopInbox {
     const PackClip* clip = nullptr;
     glm::vec3 position{0};
-    Stereo target{};
+    Path path{};
     double startSample = 0.;
     float level = 0.f;
     float pitch = 1.f;
-    float cutoffTarget = 1.f;
     float farDistance = loopFar;
     bool spatial = true;
     bool release = false;
@@ -550,8 +698,7 @@ struct LoopInbox {
 
 struct LoopMixer {
     Resampler resampler;
-    Stereo gain{};
-    float cutoff = 1.f;
+    Path path{};
     float filter = 0.f;
     std::uint32_t id = 0;
     bool active = false;
@@ -560,8 +707,7 @@ struct LoopMixer {
 
 struct EffectInbox {
     glm::vec3 position{0};
-    Stereo target{};
-    float cutoffTarget = 1.f;
+    Path path{};
     std::uint32_t seed = 1;
     int kind = 0;
     bool active = false;
@@ -569,8 +715,7 @@ struct EffectInbox {
 };
 
 struct EffectMixer {
-    Stereo gain{};
-    float cutoff = 1.f;
+    Path path{};
     float filter = 0.f;
     float age = 0.f;
     float phase = 0.f;
@@ -586,8 +731,7 @@ struct VoiceInbox {
     const PackClip* clip = nullptr;
     double startSample = 0.;
     glm::vec3 position{0};
-    Stereo target{};
-    float cutoffTarget = 1.f;
+    Path path{};
     int actor = -1;
     float mouth = 0.f;
     bool playing = false;
@@ -596,8 +740,7 @@ struct VoiceInbox {
 
 struct VoiceMixer {
     Resampler resampler;
-    Stereo gain{};
-    float cutoff = 1.f;
+    Path path{};
     float filter = 0.f;
     float mouth = 0.f;
     std::uint32_t serial = 0;
@@ -618,18 +761,18 @@ struct InboxSnapshot {
     std::array<EffectInbox, effectPool> effects{};
     LoopInbox feedbackLoop{};
     VoiceInbox voice{};
+    Acoustics::Reverb here{}, beyond{}; // O cômodo do ouvinte e o das fontes que estão em outros.
 };
 
 // Fonte cujo caminho é recalculado no quadro; os ponteiros são de vagas fixas da caixa de entrada.
 struct Pending {
     enum class Kind : std::uint8_t { Case, Shot, Loop };
-    Stereo* target = nullptr;
-    float* cutoffTarget = nullptr;
+    Path* path = nullptr;
     glm::vec3 position{0};
     float level = 0.f, farDistance = loopFar;
     Kind kind = Kind::Case;
     bool spatial = true;
-    SpatialResult result{};
+    Path result{};
 };
 
 // O som de fora chega de todos os lados da casa: portas, janelas e rombos o deixam entrar.
@@ -640,7 +783,7 @@ struct Exterior {
     };
     std::vector<Point> points;
     std::size_t next = 0;
-    SpatialResult result{{.7071f, .7071f}, 1.f};
+    Path result{{.7071f, .7071f}};
 
     void place(const Room& room, const Acoustics::Area& area)
     {
@@ -681,8 +824,8 @@ struct Exterior {
             const auto d = point.position - listener.eye;
             const float weight = 1.f / (1.f + glm::dot(d, d));
             const auto heard = spread(listener, point.sound, point.sound.gain);
-            const float l = weight * heard.target.left * heard.target.left;
-            const float r = weight * heard.target.right * heard.target.right;
+            const float l = weight * heard.gain.left * heard.gain.left;
+            const float r = weight * heard.gain.right * heard.gain.right;
             left += l;
             right += r;
             bright += (l + r) * point.sound.cutoff;
@@ -713,6 +856,9 @@ struct Audio::State {
     std::size_t heard = 0;   // Campo em uso; o outro é o que está em construção.
     bool building = false;
     glm::vec3 ear{0};
+    int place = Acoustics::outside; // Cômodo do ouvinte.
+    bool enclosed = false;
+    Acoustics::Reverb beyond{};     // O último cômodo alheio vale até as caudas dele acabarem.
     Exterior exterior;
     std::array<Pending, effectPool + shotPool + loopPool + Room::maxSounds + 2> pending{};
     std::size_t pendingCount = 0;
@@ -745,6 +891,10 @@ struct Audio::State {
         std::array<EffectMixer, effectPool> effects{};
         LoopMixer feedbackLoop{};
         VoiceMixer voice{};
+        // O que cada fonte manda aos dois cômodos no bloco atual.
+        std::array<float, block> toHere{}, toBeyond{};
+        Tail here, beyond;
+        std::uint64_t generation = 0;
     } mixer;
 
     SDL_AudioStream* stream = nullptr;
@@ -789,6 +939,7 @@ struct Audio::State {
     {
         ear = listener.eye;
         if (!acoustics) return;
+        place = acoustics->place(ear);
         auto& current = fields[heard];
         const float moved = glm::distance(current.origin, ear);
         // A vista chegou a outra casa: até o campo novo ficar pronto, o som só atravessa as paredes.
@@ -825,49 +976,59 @@ struct Audio::State {
         return acoustics->hear(fields[heard], ear, source);
     }
 
-    SpatialResult caseSpatial(const Listener& listener, glm::vec3 position)
+    // `rolloff` é a queda do som direto. A do cômodo é menor: de longe sobra mais dele que da fonte.
+    Path arrive(const Listener& listener, const Acoustics::Sound& sound, glm::vec3 position, float level, float rolloff) const
+    {
+        Path path = spread(listener, sound, level * rolloff * sound.gain);
+        if (!acoustics) return path;
+        const float strength = level * std::sqrt(rolloff) * sound.gain;
+        // Com a cabeça num vão fechado, só o que está junto dela soa ali dentro.
+        const bool same = enclosed ? glm::distance(position, listener.eye) < 1.f : acoustics->place(position) == place;
+        path.here = same ? strength : nearRoom * strength;
+        path.beyond = same ? 0.f : farRoom * strength;
+        return path;
+    }
+
+    Path caseSpatial(const Listener& listener, glm::vec3 position)
     {
         const auto sound = hear(position);
         const auto d = sound.position - listener.eye;
-        return spread(listener, sound, sound.gain / (1.f + .20f * glm::dot(d, d)));
+        return arrive(listener, sound, position, 1.f, 1.f / (1.f + .20f * glm::dot(d, d)));
     }
 
-    SpatialResult pointSpatial(const Listener& listener, glm::vec3 position, float level,
-                               float nearDistance, float farDistance)
+    Path pointSpatial(const Listener& listener, glm::vec3 position, float level, float nearDistance, float farDistance)
     {
-        const float gain = level * logRolloff(glm::distance(position, listener.eye), nearDistance, farDistance);
-        if (gain <= 0.f) return {};
-        const auto sound = hear(position);
-        return spread(listener, sound, gain * sound.gain);
+        const float rolloff = logRolloff(glm::distance(position, listener.eye), nearDistance, farDistance);
+        if (level * rolloff <= 0.f) return {};
+        return arrive(listener, hear(position), position, level, rolloff);
     }
 
-    SpatialResult shotSpatial(const Listener& listener, glm::vec3 position, float level)
+    Path shotSpatial(const Listener& listener, glm::vec3 position, float level)
     {
         return pointSpatial(listener, position, level, oneShotNear, oneShotFar);
     }
 
-    SpatialResult loopSpatial(const Listener& listener, glm::vec3 position, float level,
-                              float farDistance, bool isSpatial)
+    Path loopSpatial(const Listener& listener, glm::vec3 position, float level, float farDistance, bool isSpatial)
     {
-        if (!isSpatial) return {{level, level}, 1.f};
+        if (!isSpatial) return {{level, level}};
         return pointSpatial(listener, position, level, loopNear, farDistance);
     }
 
     // O trovão vem de longe: parte sempre chega, e o resto entra pelos mesmos lugares que a chuva.
-    SpatialResult thunderSpatial(float level) const
+    Path thunderSpatial(float level) const
     {
         const auto& e = exterior.result;
-        return {{level * (1.f - thunderBlend + thunderBlend * e.target.left),
-                 level * (1.f - thunderBlend + thunderBlend * e.target.right)}, e.cutoffTarget};
+        return {{level * (1.f - thunderBlend + thunderBlend * e.gain.left),
+                 level * (1.f - thunderBlend + thunderBlend * e.gain.right)}, e.cutoff,
+                acoustics ? .5f * level * (e.gain.left + e.gain.right) : 0.f};
     }
 
     void aimRainLocked()
     {
         const float level = rainVolume * inbox.data.listener.rain / rainBase;
         auto& rain = inbox.data.rain;
-        rain[0].target = {level * exterior.result.target.left, 0.f};
-        rain[1].target = {0.f, level * exterior.result.target.right};
-        for (auto& loop : rain) loop.cutoffTarget = exterior.result.cutoffTarget;
+        rain[0].path = {{level * exterior.result.gain.left, 0.f}, exterior.result.cutoff};
+        rain[1].path = {{0.f, level * exterior.result.gain.right}, exterior.result.cutoff};
     }
 
     void placeSoundsLocked()
@@ -906,7 +1067,7 @@ struct Audio::State {
     }
 
     void fillShotInbox(ShotInbox& shot, const PackClip& clip, glm::vec3 position, float level,
-                       float pitch, float delay, float extraCutoff, SpatialResult spatialResult)
+                       float pitch, float delay, float extraCutoff, const Path& path)
     {
         shot = ShotInbox{};
         shot.clip = &clip;
@@ -917,8 +1078,26 @@ struct Audio::State {
         shot.extraCutoff = extraCutoff;
         shot.active = true;
         shot.serial = nextSerial(inbox.shotSerial);
-        shot.target = spatialResult.target;
-        shot.cutoffTarget = spatialResult.cutoffTarget;
+        shot.path = path;
+    }
+
+    // Verdadeiro se o efeito existe no pacote e nada o cala. `extraCutoff` 0 não abafa.
+    bool fire(std::string_view name, glm::vec3 position, float level, float pitch, float extraCutoff)
+    {
+        const PackClip* clip = pack ? pack->findEffect(name) : nullptr;
+        if (!clip || clip->sampleCount == 0) return false;
+        const float safeLevel = std::isfinite(level) ? std::max(0.f, level) : 0.f;
+        Listener listener;
+        {
+            const std::lock_guard lock(inboxMutex);
+            if (inbox.data.listener.muted || inbox.data.paused) return false;
+            listener = inbox.data.listener;
+        }
+        const Path path = shotSpatial(listener, position, safeLevel);
+        const std::lock_guard lock(inboxMutex);
+        if (inbox.data.listener.muted || inbox.data.paused) return false;
+        fillShotInbox(pickShotLocked(), *clip, position, safeLevel, pitch, 0.f, extraCutoff, path);
+        return true;
     }
 
     ShotInbox& pickShotLocked()
@@ -975,8 +1154,7 @@ struct Audio::State {
         const auto add = [&](auto& slot, Pending::Kind kind) -> Pending& {
             auto& item = pending[pendingCount++];
             item = Pending{};
-            item.target = &slot.target;
-            item.cutoffTarget = &slot.cutoffTarget;
+            item.path = &slot.path;
             item.position = slot.position;
             item.kind = kind;
             return item;
@@ -1000,6 +1178,9 @@ struct Audio::State {
 
     void computePending(const Listener& listener)
     {
+        // Fontes em vários cômodos dividem uma cauda só, com a média deles pelo que cada uma manda.
+        Acoustics::Reverb sum{};
+        float total = 0.f;
         for (std::size_t i = 0; i < pendingCount; ++i) {
             auto& item = pending[i];
             switch (item.kind) {
@@ -1009,7 +1190,14 @@ struct Audio::State {
                 item.result = loopSpatial(listener, item.position, item.level, item.farDistance, item.spatial);
                 break;
             }
+            if (const float weight = item.result.beyond * item.result.beyond; weight > 0.f) {
+                const auto reverb = acoustics->reverb(acoustics->place(item.position));
+                sum.seconds += weight * reverb.seconds;
+                sum.level += weight * reverb.level;
+                total += weight;
+            }
         }
+        if (total > 1e-12f) beyond = {sum.seconds / total, sum.level / total};
     }
 
     // Só a thread principal reocupa vagas: uma que o mixer liberou no meio-tempo continua livre.
@@ -1017,14 +1205,13 @@ struct Audio::State {
     {
         for (std::size_t i = 0; i < pendingCount; ++i) {
             const auto& item = pending[i];
-            *item.target = item.result.target;
-            *item.cutoffTarget = item.result.cutoffTarget;
+            *item.path = item.result;
         }
         auto& thunder = inbox.data.thunderShot;
-        const auto result = thunderSpatial(thunder.level);
-        thunder.target = result.target;
-        thunder.cutoffTarget = result.cutoffTarget;
+        thunder.path = thunderSpatial(thunder.level);
         aimRainLocked();
+        if (acoustics) inbox.data.here = enclosed ? enclosure : acoustics->reverb(place);
+        inbox.data.beyond = beyond;
     }
 
     void syncLoopSlot(LoopMixer& mix, const LoopInbox& in)
@@ -1037,15 +1224,13 @@ struct Audio::State {
         }
         if (in.id != mix.id) {
             mix.resampler.init(pack.get(), in.clip, in.startSample, true);
-            mix.gain = {};
-            mix.cutoff = 1.f;
+            mix.path = {};
             mix.filter = 0.f;
             mix.id = in.id;
             mix.active = true;
             mix.finished = false;
         } else if (mix.finished && !in.release) {
-            mix.gain = {};
-            mix.cutoff = 1.f;
+            mix.path = {};
             mix.filter = 0.f;
             mix.active = true;
             mix.finished = false;
@@ -1062,10 +1247,10 @@ struct Audio::State {
         }
         if (in.serial != mix.serial) {
             mix.resampler.init(pack.get(), in.clip, 0., false);
-            mix.gain = in.target;
+            mix.path = in.path;
             mix.delay = in.delay;
-            mix.cutoff = in.cutoffTarget;
             mix.filter = 0.f;
+            mix.body = 0.f;
             mix.serial = in.serial;
             mix.active = true;
             mix.finished = false;
@@ -1097,8 +1282,7 @@ struct Audio::State {
             return;
         }
         if (in.serial != mix.serial) {
-            mix.gain = {};
-            mix.cutoff = 1.f;
+            mix.path = {};
             mix.filter = 0.f;
             mix.age = 0.f;
             mix.phase = 0.f;
@@ -1122,8 +1306,7 @@ struct Audio::State {
         }
         if (in.serial != mix.serial) {
             mix.resampler.init(pack.get(), in.clip, in.startSample, false);
-            mix.gain = {};
-            mix.cutoff = 1.f;
+            mix.path = {};
             mix.filter = 0.f;
             mix.mouth = 0.f;
             mix.serial = in.serial;
@@ -1152,12 +1335,29 @@ struct Audio::State {
         syncVoiceSlot(mixer.voice, snap.voice);
     }
 
+    // Uma amostra pronta vai aos ouvidos e aos dois cômodos.
+    void output(float* buffer, int i, int channels, float sample, const Path& path)
+    {
+        mix(buffer + i * channels, channels, sample, path.gain);
+        mixer.toHere[static_cast<std::size_t>(i)] += sample * path.here;
+        mixer.toBeyond[static_cast<std::size_t>(i)] += sample * path.beyond;
+    }
+
+    void outputCase(float* buffer, int i, int channels, float sample, Path& path, const Path& target,
+                    float& filter, float dt, float slew)
+    {
+        path.approach(target, slew);
+        const float rate = (500.f + 14000.f * target.cutoff) * dt;
+        output(buffer, i, channels, follow(filter, sample, std::min(1.f, rate)), path);
+    }
+
     void renderLoop(LoopMixer& mixSlot, const LoopInbox& in, float* buffer, int frames, int channels,
                     float dt, float attack, float release, float invFreq)
     {
         if (!mixSlot.active || !mixSlot.resampler.clip) return;
         const double advance = static_cast<double>(mixSlot.resampler.clip->sampleRate) * invFreq * in.pitch;
-        const float targetEnergy = std::abs(in.target.left) + std::abs(in.target.right);
+        const float targetEnergy = std::abs(in.path.gain.left) + std::abs(in.path.gain.right);
+        auto& path = mixSlot.path;
         for (int i = 0; i < frames; ++i) {
             float sample = 0.f;
             if (!mixSlot.resampler.sample(advance, sample)) {
@@ -1165,26 +1365,20 @@ struct Audio::State {
                 mixSlot.finished = true;
                 return;
             }
-            const float gainEnergy = std::abs(mixSlot.gain.left) + std::abs(mixSlot.gain.right);
-            const float blend = targetEnergy < gainEnergy ? attack : release;
-            mixSlot.gain.left = follow(mixSlot.gain.left, in.target.left, blend);
-            mixSlot.gain.right = follow(mixSlot.gain.right, in.target.right, blend);
-            mixSlot.cutoff += (in.cutoffTarget - mixSlot.cutoff) * blend;
-            float output = sample;
-            if (mixSlot.cutoff < .999f) {
-                const float coefficient = lowPassCoefficient(22000.f * mixSlot.cutoff, dt);
-                mixSlot.filter = follow(mixSlot.filter, sample, coefficient);
-                output = mixSlot.filter;
+            const float gainEnergy = std::abs(path.gain.left) + std::abs(path.gain.right);
+            path.approach(in.path, targetEnergy < gainEnergy ? attack : release);
+            if (path.cutoff < .999f) {
+                const float coefficient = lowPassCoefficient(22000.f * path.cutoff, dt);
+                sample = follow(mixSlot.filter, sample, coefficient);
             } else {
                 mixSlot.filter = sample;
             }
-            mix(buffer + i * channels, channels, output, mixSlot.gain);
+            output(buffer, i, channels, sample, path);
         }
-        if (in.release && std::abs(mixSlot.gain.left) + std::abs(mixSlot.gain.right) < .002f) {
+        if (in.release && std::abs(path.gain.left) + std::abs(path.gain.right) < .002f) {
             mixSlot.active = false;
             mixSlot.finished = true;
-            mixSlot.gain = {};
-            mixSlot.cutoff = 1.f;
+            path = {};
             mixSlot.filter = 0.f;
         }
     }
@@ -1194,6 +1388,8 @@ struct Audio::State {
     {
         if (!mixSlot.active || !mixSlot.resampler.clip) return;
         const double advance = static_cast<double>(mixSlot.resampler.clip->sampleRate) * invFreq * in.pitch;
+        const float lift = overhead * in.path.above, split = lowPassCoefficient(overheadCutoff, dt);
+        auto& path = mixSlot.path;
         for (int i = 0; i < frames; ++i) {
             if (mixSlot.delay > 0.f) {
                 mixSlot.delay -= dt;
@@ -1206,20 +1402,18 @@ struct Audio::State {
                 mixSlot.finished = true;
                 return;
             }
-            mixSlot.gain.left = follow(mixSlot.gain.left, in.target.left, slew);
-            mixSlot.gain.right = follow(mixSlot.gain.right, in.target.right, slew);
-            mixSlot.cutoff += (in.cutoffTarget - mixSlot.cutoff) * slew;
-            float cutoffHz = 22000.f * mixSlot.cutoff;
+            path.approach(in.path, slew);
+            path.above = follow(path.above, lift, slew);
+            float cutoffHz = 22000.f * path.cutoff;
             if (in.extraCutoff > 0.f) cutoffHz = std::min(cutoffHz, in.extraCutoff);
-            float output = sample;
             if (cutoffHz < 21000.f) {
                 const float coefficient = lowPassCoefficient(cutoffHz, dt);
-                mixSlot.filter = follow(mixSlot.filter, sample, coefficient);
-                output = mixSlot.filter;
+                sample = follow(mixSlot.filter, sample, coefficient);
             } else {
                 mixSlot.filter = sample;
             }
-            mix(buffer + i * channels, channels, output, mixSlot.gain);
+            sample += path.above * (sample - follow(mixSlot.body, sample, split));
+            output(buffer, i, channels, sample, path);
         }
     }
 
@@ -1230,7 +1424,6 @@ struct Audio::State {
         const auto& snap = mixer.snap;
 
         for (int i = 0; i < frames; ++i) {
-            float* frame = buffer + i * channels;
             for (std::size_t e = 0; e < mixer.effects.size(); ++e) {
                 auto& effect = mixer.effects[e];
                 if (!effect.active) continue;
@@ -1251,8 +1444,7 @@ struct Audio::State {
                 else if (effect.kind == 1) sample = (.65f * n * std::exp(-35.f * t) + .65f * low * env * env);
                 else if (effect.kind == 2) sample = (.9f * low + .12f * n) * env * (.7f + .3f * std::sin(13.f * t));
                 else sample = (.35f * n + .25f * std::sin(effect.phase)) * env * env;
-                outputCase(frame, channels, sample * .45f, effect.gain, snap.effects[e].target,
-                           effect.filter, snap.effects[e].cutoffTarget, dt, slew);
+                outputCase(buffer, i, channels, sample * .45f, effect.path, snap.effects[e].path, effect.filter, dt, slew);
             }
         }
 
@@ -1285,15 +1477,14 @@ struct Audio::State {
                     break;
                 }
                 peak = std::max(peak, std::abs(sample));
-                outputCase(buffer + i * channels, channels, sample, voice.gain, snap.voice.target,
-                           voice.filter, snap.voice.cutoffTarget, dt, slew);
+                outputCase(buffer, i, channels, sample, voice.path, snap.voice.path, voice.filter, dt, slew);
             }
             if (exhausted) {
                 voice.active = false;
                 voice.finished = true;
                 voice.mouth = 0.f;
             } else {
-                voice.mouth = std::clamp(peak * 2.f, 0.f, 1.f);
+                voice.mouth = std::max(voice.mouth, std::clamp(peak * 2.f, 0.f, 1.f));
             }
         }
     }
@@ -1332,18 +1523,15 @@ struct Audio::State {
         // Trava curta #1: copia apenas parâmetros e descritores de eventos.
         {
             const std::lock_guard lock(s.inboxMutex);
-            s.mixer.snap.listener = s.inbox.data.listener;
-            s.mixer.snap.paused = s.inbox.data.paused;
-            s.mixer.snap.generation = s.inbox.data.generation;
-            s.mixer.snap.rain = s.inbox.data.rain;
-            s.mixer.snap.environmentLoops = s.inbox.data.environmentLoops;
-            s.mixer.snap.loops = s.inbox.data.loops;
-            s.mixer.snap.shots = s.inbox.data.shots;
-            s.mixer.snap.thunderShot = s.inbox.data.thunderShot;
-            s.mixer.snap.uiShots = s.inbox.data.uiShots;
-            s.mixer.snap.effects = s.inbox.data.effects;
-            s.mixer.snap.feedbackLoop = s.inbox.data.feedbackLoop;
-            s.mixer.snap.voice = s.inbox.data.voice;
+            s.mixer.snap = s.inbox.data;
+        }
+        auto& mixer = s.mixer;
+        const bool world = !mixer.snap.paused;
+        // Carregar, recomeçar ou perder o foco não deixa cauda para depois.
+        if (mixer.generation != mixer.snap.generation) {
+            mixer.generation = mixer.snap.generation;
+            mixer.here.clear();
+            mixer.beyond.clear();
         }
 
         // O stream ligado a este dispositivo não enfileira áudio; este buffer é a saída.
@@ -1353,7 +1541,19 @@ struct Audio::State {
 
         const float dt = 1.f / static_cast<float>(spec->freq);
         const float slew = std::min(1.f, 48.f * dt);
-        if (!s.mixer.snap.paused) s.renderWorld(buffer, frames, spec->channels, dt, slew, dt);
+        mixer.here.aim(mixer.snap.here, dt);
+        mixer.beyond.aim(mixer.snap.beyond, dt);
+        if (world) mixer.voice.mouth = 0.f;
+        for (int from = 0; from < frames; from += block) {
+            const int count = std::min(block, frames - from);
+            float* const out = buffer + from * spec->channels;
+            std::fill_n(mixer.toHere.begin(), count, 0.f);
+            std::fill_n(mixer.toBeyond.begin(), count, 0.f);
+            if (world) s.renderWorld(out, count, spec->channels, dt, slew, dt);
+            // Na pausa as fontes param e as caudas acabam sozinhas.
+            mixer.here.render(mixer.toHere.data(), out, count, spec->channels, dt);
+            mixer.beyond.render(mixer.toBeyond.data(), out, count, spec->channels, dt);
+        }
         s.renderUi(buffer, frames, spec->channels, dt);
         // Limitador suave, com margem para conversão ao formato físico.
         for (int i = 0; i < samples; ++i) {
@@ -1536,7 +1736,7 @@ void Audio::effect(int kind, glm::vec3 position)
         if (s.inbox.data.listener.muted || s.inbox.data.paused) return;
         listener = s.inbox.data.listener;
     }
-    const SpatialResult spatialResult = s.caseSpatial(listener, position);
+    const Path path = s.caseSpatial(listener, position);
     {
         const std::lock_guard lock(s.inboxMutex);
         if (s.inbox.data.listener.muted || s.inbox.data.paused) return;
@@ -1548,8 +1748,7 @@ void Audio::effect(int kind, glm::vec3 position)
             effect.seed = s.inbox.effectSeed;
             noise(s.inbox.effectSeed);
             effect.position = position;
-            effect.target = spatialResult.target;
-            effect.cutoffTarget = spatialResult.cutoffTarget;
+            effect.path = path;
             effect.serial = nextSerial(s.inbox.effectSerial);
             return;
         }
@@ -1567,8 +1766,7 @@ void Audio::feedback(glm::vec3 position, float strength)
         if (s.inbox.data.listener.muted) return;
         if (s.inbox.data.feedbackLoop.active) {
             s.inbox.data.feedbackLoop.release = true;
-            s.inbox.data.feedbackLoop.target = {};
-            s.inbox.data.feedbackLoop.cutoffTarget = 1.f;
+            s.inbox.data.feedbackLoop.path = {};
         }
         return;
     }
@@ -1579,7 +1777,7 @@ void Audio::feedback(glm::vec3 position, float strength)
         listener = s.inbox.data.listener;
     }
     const float level = std::clamp(strength, 0.f, 1.f);
-    const SpatialResult spatialResult = s.loopSpatial(listener, position, level, loopFar, true);
+    const Path path = s.loopSpatial(listener, position, level, loopFar, true);
     {
         const std::lock_guard lock(s.inboxMutex);
         if (s.inbox.data.listener.muted || s.inbox.data.paused) return;
@@ -1594,8 +1792,7 @@ void Audio::feedback(glm::vec3 position, float strength)
         loop.level = level;
         loop.pitch = 1.f;
         loop.release = false;
-        loop.target = spatialResult.target;
-        loop.cutoffTarget = spatialResult.cutoffTarget;
+        loop.path = path;
     }
 }
 
@@ -1630,7 +1827,7 @@ float Audio::voice(int actor, glm::vec3 position, const char* text, float remain
     const double start = std::clamp(
         static_cast<double>(clip->sampleCount) - rem * static_cast<double>(clip->sampleRate),
         0., static_cast<double>(clip->sampleCount));
-    const SpatialResult spatialResult = s.caseSpatial(listener, position);
+    const Path path = s.caseSpatial(listener, position);
     {
         const std::lock_guard lock(s.inboxMutex);
         if (s.inbox.data.listener.muted || s.inbox.data.paused) return 0.f;
@@ -1639,8 +1836,7 @@ float Audio::voice(int actor, glm::vec3 position, const char* text, float remain
         voice.clip = clip;
         voice.startSample = start;
         voice.position = position;
-        voice.target = spatialResult.target;
-        voice.cutoffTarget = spatialResult.cutoffTarget;
+        voice.path = path;
         voice.actor = actor;
         voice.mouth = 0.f;
         voice.playing = true;
@@ -1672,36 +1868,49 @@ void Audio::step(glm::vec3 foot, bool rug, float strength)
     }
     if (!clip || clip->sampleCount == 0) return;
     const float level = std::clamp(strength, 0.f, 1.f) * (rug ? .54f : .68f);
-    const SpatialResult spatialResult = s.shotSpatial(listener, foot, level);
+    const Path path = s.shotSpatial(listener, foot, level);
     {
         const std::lock_guard lock(s.inboxMutex);
         if (s.inbox.data.listener.muted || s.inbox.data.paused) return;
         s.fillShotInbox(s.pickShotLocked(), *clip, foot, level, variation, 0.f,
-                        rug ? rugCutoff : 0.f, spatialResult);
+                        rug ? rugCutoff : 0.f, path);
     }
+}
+
+void Audio::tread(glm::vec3 contact, glm::vec3 up, float loudness, float height)
+{
+    if (!state_ || !std::isfinite(loudness) || !(loudness > 0.f) || !(height > 0.f)) return;
+    auto& s = *state_;
+    if (!s.acoustics) return;
+    const auto material = s.acoustics->surface(contact, up);
+    // Fora da casa o apoio é a terra; dentro, sem nada por perto, o corpo está no ar.
+    if (!material && s.acoustics->place(contact) != Acoustics::outside) return;
+    const auto& touch = touches[material ? static_cast<std::size_t>(*material) : std::size(touches) - 1];
+    const auto& side = up.y > .7f ? onFloor : up.y < -.7f ? onCeiling : onWall;
+    float vary, creak;
+    {
+        const std::lock_guard lock(s.inboxMutex);
+        vary = 1.f + .07f * noise(s.inbox.seed);
+        creak = noise(s.inbox.seed);
+    }
+    // Um corpo pequeno toca mais agudo e mais baixo.
+    const float size = vary * std::clamp(std::pow(.9f / height, .22f), .8f, 1.65f);
+    const float level = std::clamp(2.f * std::sqrt(loudness), .2f, .85f);
+    const glm::vec3 at = contact + up * .1f; // Do lado de cá da superfície.
+    s.fire(touch.clip, at, level * touch.level * side.level, size * touch.pitch * side.pitch, touch.cutoff);
+    s.fire("creature_crawl", at, level * touch.scrape * side.scrape, size * side.scrapePitch, touch.scrapeCutoff);
+    if (&side == &onCeiling && creak > .3f && material != SoundMaterialId::Cloth && material != SoundMaterialId::Glass)
+        s.fire("floorboard_creak_slow", at, 1.6f * level, .9f * vary, 3000.f);
+}
+
+void Audio::setEnclosed(bool enclosed)
+{
+    if (state_) state_->enclosed = enclosed;
 }
 
 bool Audio::play(std::string_view clip, glm::vec3 position, float level, float pitch)
 {
-    if (!state_) return false;
-    auto& s = *state_;
-    if (!s.pack) return false;
-    const PackClip* found = s.pack->findEffect(clip);
-    if (!found || found->sampleCount == 0) return false;
-    const float safeLevel = std::isfinite(level) ? std::max(0.f, level) : 0.f;
-    Listener listener;
-    {
-        const std::lock_guard lock(s.inboxMutex);
-        if (s.inbox.data.listener.muted || s.inbox.data.paused) return false;
-        listener = s.inbox.data.listener;
-    }
-    const SpatialResult spatialResult = s.shotSpatial(listener, position, safeLevel);
-    {
-        const std::lock_guard lock(s.inboxMutex);
-        if (s.inbox.data.listener.muted || s.inbox.data.paused) return false;
-        s.fillShotInbox(s.pickShotLocked(), *found, position, safeLevel, pitch, 0.f, 0.f, spatialResult);
-        return true;
-    }
+    return state_ && state_->fire(clip, position, level, pitch, 0.f);
 }
 
 bool Audio::ui(std::string_view clip, float level)
@@ -1762,7 +1971,7 @@ bool Audio::setLoop(int id, float level, float pitch, glm::vec3 position)
         farDistance = found->farDistance;
         spatial = found->spatial;
     }
-    const SpatialResult spatialResult = s.loopSpatial(listener, position, safeLevel, farDistance, spatial);
+    const Path path = s.loopSpatial(listener, position, safeLevel, farDistance, spatial);
     {
         const std::lock_guard lock(s.inboxMutex);
         auto* found = s.findLoopLocked(static_cast<std::uint32_t>(id));
@@ -1770,8 +1979,7 @@ bool Audio::setLoop(int id, float level, float pitch, glm::vec3 position)
         found->level = safeLevel;
         found->pitch = safePitch;
         found->position = position;
-        found->target = spatialResult.target;
-        found->cutoffTarget = spatialResult.cutoffTarget;
+        found->path = path;
         return true;
     }
 }
@@ -1811,6 +2019,7 @@ void Audio::reset()
 {
     if (!state_) return;
     auto& s = *state_;
+    s.enclosed = false;
     const std::lock_guard lock(s.inboxMutex);
     s.clearTransientInboxLocked();
     for (auto& loop : s.inbox.data.loops) loop = LoopInbox{};

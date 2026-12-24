@@ -28,6 +28,17 @@ enum class ResidentMotion {
 enum class BaneMotion { Auto, Idle, Raise, Recoil, Pump, Reload1, Reload2, Reload3, Reload4, Strike, Carry };
 // Como o corpo anda e espera; que estilos cada uma usa está no perfil de movimento.
 enum class Posture { Normal, Crouched, Limping, Armed };
+enum class Mood { Neutral, Fear, Anger, Joy, Pain };
+enum class Gaze { Free, Player, Ahead }; // Olha quem chega perto, segue o jogador de longe ou só à frente.
+struct Face {
+    Mood mood{};
+    float amount = 1.f; // 0 a 1.
+    Gaze gaze{};
+    glm::vec3 surface{1.f}; // Luz que atravessa a pele, brilho dos olhos e luz no cabelo, de 0 a 2.
+};
+// Canais de forma do rosto, na ordem de MORPH_CHANNELS em actors.py. Numa criatura, são as formas da malha dela.
+enum class Shape { Talk, Blink, Pain, Fear, Anger, Joy, Round, LookUp, LookDown, Count };
+using Expression = std::array<float, size_t(Shape::Count)>; // 0 a 1.
 // O andar, a direção e o giro saem do deslocamento de `feet` e `yaw` entre os quadros.
 struct BanePose {
     glm::vec3 feet{};
@@ -62,6 +73,7 @@ struct PlacedActor {
     ResidentMotion motion = ResidentMotion::Auto; // Pose escolhida; Auto anda, fala ou fica parado.
     float seconds = -1.f; // Tempo desde o início da pose escolhida; negativo: ele já está nela.
     Posture posture = Posture::Normal;
+    Face face;
 };
 // Quem percorre em torno de `center` o circuito que mostra um perfil de movimento: parado, andar, curva, correr,
 // recuar, lateral e virar. Só depende do tempo, em segundos, e recomeça a cada volta.
@@ -96,10 +108,12 @@ struct Deformation {
     uint32_t palette;       // Primeira junta em palette().
     glm::vec3 origin;
     float collapse;         // Altura relativa, aplicada antes das juntas.
-    glm::vec3 expression;   // 0 a 1.
+    glm::vec3 gaze;         // Quanto a íris anda sobre o olho, em metros no mundo.
     uint32_t morphs;        // Onde as expressões começam em meshes(), em palavras de 32 bits.
+    Expression expression;
+    uint32_t surface;       // Face::surface, um byte cada, com 2 valendo 255.
 };
-static_assert(sizeof(Deformation) == 48);
+static_assert(sizeof(Deformation) == 88);
 struct ActorBody {
     Deformation deformation;
     std::array<uint32_t, 3> bands; // Índices opacos, de recorte e de recorte sem sombra.
@@ -108,6 +122,8 @@ struct ActorBody {
 };
 // Nome em português da pose para o movimento; vazio quando não existe.
 std::optional<ResidentMotion> residentMotion(std::string_view name);
+std::optional<Mood> moodNamed(std::string_view name); // Pelos nomes de moods.inc.
+Face faceOf(const nlohmann::json& npc);               // Campos mood, mood_amount, gaze, skin, eyes e hair de um NPC.
 
 class Actors {
 public:
@@ -141,8 +157,11 @@ public:
     [[nodiscard]] std::span<const glm::mat3x4> palette() const; // Linhas da transformação de cada junta.
     [[nodiscard]] std::span<const uint32_t> indices() const;
     [[nodiscard]] uint64_t indexRevision() const; // Muda junto com indices(); nunca zero com corpos.
-    // RGBA8 de cor/roughness de todas as camadas, seguido de normal/metalness.
-    [[nodiscard]] std::span<const std::byte> textures() const;
+    // Camadas de textura em BC7 com mipmaps, lidas do arquivo só na carga: a cor de todas, depois as normais.
+    static constexpr uint32_t textureSide = 1024;
+    [[nodiscard]] uint32_t textureLayers() const;
+    [[nodiscard]] size_t textureBytes() const;
+    void readTextures(std::span<std::byte> out) const; // `out` com textureBytes().
     [[nodiscard]] uint32_t maxVertices() const;
     [[nodiscard]] uint32_t maxIndices() const;
 

@@ -1,4 +1,5 @@
 #include "creature_lab.hpp"
+#include "audio.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <chrono>
@@ -14,6 +15,7 @@ using glm::vec3;
 using Kind = CreatureLab::Entry::Kind;
 constexpr int firstMorsel = 100;
 constexpr size_t remembered = 240; // Linhas da linha do tempo.
+constexpr size_t mostTreads = 4;   // Passos de um quadro; pular o tempo não vira uma rajada.
 constexpr float stride = 1.4f;     // m/s do visitante.
 constexpr float doorAngle = 1.5f;
 constexpr vec3 start{-3.2f,0,0};
@@ -129,6 +131,7 @@ void CreatureLab::restart() {
     habitat_ = Habitat({&one,1});
     muted_ = {};
     noises_.clear();
+    treads_.clear();
     morsels_.clear();
     timeline_.clear();
     noticed_.reset();
@@ -160,6 +163,15 @@ void CreatureLab::update(float elapsed, double budget) {
     // Um quadro lento não vira uma rajada de passos.
     debt_ = playing ? std::min(debt_+elapsed,3.5f*step) : 0;
     for (; debt_ >= step; debt_ -= step) advance();
+}
+
+void CreatureLab::sound(Audio& audio, bool muted) {
+    acoustics_.update(view_);
+    const vec3 ear = visit_ == Visit::Absent ? view_.eye : visitor_+vec3(0,visitorHeight-.1f,0);
+    audio.update(ear,{std::sin(heading_),0,std::cos(heading_)},0,muted);
+    audio.setPaused(!playing);
+    for (const auto& step : treads_) audio.tread(step.point,step.up,step.amount,species_->model.height);
+    treads_.clear();
 }
 
 void CreatureLab::stroll() {
@@ -214,7 +226,10 @@ void CreatureLab::report(const CreatureEvent& e) {
     case Event::Stage: say((e.amount > 0 ? "Surge o estágio " : "Termina o estágio ")+called(s.stages[size_t(e.stage)])); break;
     case Event::Mutation: say((e.amount > 0 ? "Termina a mutação " : "Começa a mutação ")+called(s.mutations[size_t(e.mutation)])); break;
     case Event::Lost: say("Perde "+(e.part >= 0 ? called(s.parts[size_t(e.part)]) : "o estágio "+called(s.stages[size_t(e.stage)]))); break;
-    case Event::Noise: if (e.amount >= Creature::loud) say("Faz ruído forte"); break; // Passos não são notícia.
+    case Event::Noise:
+        if (e.amount >= Creature::loud) say("Faz ruído forte"); // Passos não são notícia.
+        if (e.up != vec3(0) && !s.bodiless && treads_.size() < mostTreads) treads_.push_back(e);
+        break;
     case Event::Feed: {
         const auto meal = std::ranges::find(morsels_,e.presence,&Morsel::id);
         if (meal == morsels_.end()) break;

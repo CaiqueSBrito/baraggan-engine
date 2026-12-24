@@ -17,6 +17,13 @@ constexpr float gap = .02f;      // Frestas menores que isso contam como fechada
 constexpr int straightCost = 5, diagonalCost = 7;
 constexpr float costLength = side/straightCost;
 constexpr uint16_t unreached = 0xffff;
+constexpr float spacing = .45f;      // Distância entre os pontos medidos de uma parede.
+constexpr float inward = .2f, outward = .3f; // De onde a onde se atravessa a borda de um cômodo.
+constexpr float storey = 3.f;
+constexpr int surveyBudget = 96;     // Pontos medidos por quadro.
+constexpr float touching = .1f;      // Folga entre um corpo e o apoio.
+constexpr vec3 listener{.3f,.5f,.6f}; // O próprio ouvinte absorve, em m².
+constexpr const vec3& absorption(SoundMaterialId m) { return soundMaterials[size_t(m)].absorption; }
 
 // Nove direções e, nos nove índices seguintes, as opostas.
 constexpr int forwardCount = 9;
@@ -64,7 +71,7 @@ Acoustics::Box Acoustics::bounds(const Body& b) {
     return {{b.center.x-reach.x,b.bottom,b.center.y-reach.y},{b.center.x+reach.x,b.top,b.center.y+reach.y}};
 }
 
-Acoustics::Acoustics(const Room& r) : room(r) {
+Acoustics::Acoustics(const Room& r) : room(r), spaces(r.zones.size()) {
     const auto wide = [](const Area& a) { return std::max(a.high.x-a.low.x,a.high.y-a.low.y) > together; };
     const auto merge = [](const Area& a, const Area& b) { return Area{glm::min(a.low,b.low),glm::max(a.high,b.high)}; };
     for (const auto& zone : room.zones) areas.push_back({zone.low,zone.high});
@@ -114,6 +121,11 @@ void Acoustics::enter(size_t area) {
 }
 
 void Acoustics::update(const View& view) {
+    track(view);
+    survey(view.eye);
+}
+
+void Acoustics::track(const View& view) {
     auto& [slabs,panes,bodies] = incoming;
     slabs.clear();
     for (const auto& s : room.slabs)
@@ -148,6 +160,13 @@ void Acoustics::update(const View& view) {
         old.swap(now);
         boxes[list].resize(old.size());
         std::ranges::transform(old,boxes[list].begin(),[](const Solid& s) { return bounds(s.body); });
+    }
+    for (size_t i = 0; i < spaces.size() && !changed.empty(); ++i) {
+        const auto& z = room.zones[i];
+        const vec3 a{z.low.x-outward,z.floor-.5f,z.low.y-outward}, b{z.high.x+outward,z.floor+storey+.3f,z.high.y+outward};
+        spaces[i].stale = spaces[i].stale || std::ranges::any_of(changed,[&](const Box& box) {
+            return box.low != box.high && glm::all(glm::lessThanEqual(box.low,b)) && glm::all(glm::greaterThanEqual(box.high,a));
+        });
     }
     if (areas.size() > 1) {
         const vec2 eye(view.eye.x,view.eye.z);
@@ -355,6 +374,224 @@ const Acoustics::Field::Route& Acoustics::route(Field& f, vec3 source) const {
     }
     r.first = corner;
     return r;
+}
+
+int Acoustics::place(vec3 p) const {
+    // Quem toca o piso pode estar um fio abaixo dele.
+    for (const float lift : {0.f,.05f})
+        if (const auto* zone = room.zone(p+vec3(0,lift,0))) return int(zone-room.zones.data());
+    for (size_t i = 0; i < room.zones.size(); ++i) {
+        const auto& z = room.zones[i];
+        if (p.y >= z.floor && p.y < z.floor+storey && glm::all(glm::greaterThan(vec2(p.x,p.z),z.low-inward)) &&
+            glm::all(glm::lessThan(vec2(p.x,p.z),z.high+inward))) return int(i);
+    }
+    return outside;
+}
+
+void Acoustics::setReverb(size_t zone, float scale) {
+    if (zone < spaces.size() && std::isfinite(scale)) spaces[zone].scale = std::clamp(scale,0.f,2.f);
+}
+
+// O que sai para fora não volta: é como uma parede que absorve tudo.
+void Acoustics::leak(Space& space, int place, float area) const {
+    if (place == outside) {
+        space.absorbed += area;
+        space.surface += area;
+        return;
+    }
+    const auto known = std::ranges::find(space.openings,place,&Opening::place);
+    if (known == space.openings.end()) space.openings.push_back({place,area});
+    else known->area += area;
+}
+
+void Acoustics::begin(int zone) {
+    const auto& z = room.zones[size_t(zone)];
+    auto& m = measuring;
+    m = {.zone = zone,.space = {.scale = spaces[size_t(zone)].scale,.openings = {},.known = true,.stale = false}};
+    spaces[size_t(zone)].stale = false;
+    auto& space = m.space;
+    const auto cover = [&](SoundMaterialId material, float area) {
+        space.absorbed += absorption(material)*area;
+        space.surface += area;
+    };
+    const auto flooring = size_t(zone) < room.floorMaterials.size() ? SoundMaterialId(room.floorMaterials[size_t(zone)])
+                                                                    : SoundMaterialId::Masonry;
+    const vec2 span = z.high-z.low;
+    const glm::ivec2 count = glm::max(glm::ivec2(glm::ceil(span/spacing)),1);
+    const float tile = span.x*span.y/float(count.x*count.y);
+    float heights = 0;
+    int roofed = 0;
+    for (int k = 0; k < count.x*count.y; ++k) {
+        const vec2 p = z.low+span*(vec2(k%count.x,k/count.x)+.5f)/vec2(count);
+        float roof = 1e9f;
+        bool ground = room.slabs.empty();
+        room.slabsAlong(p,p,0,[&](int i) {
+            const auto& s = room.slabs[size_t(i)];
+            if (glm::any(glm::lessThan(p,s.low)) || glm::any(glm::greaterThan(p,s.high))) return false;
+            if (s.bottom > z.floor+storey*.5f) roof = std::min(roof,s.bottom);
+            else ground |= s.top > z.floor-.4f;
+            return false;
+        });
+        // Sob o piso, sem cômodo, é a terra.
+        const int below = ground ? outside : place({p.x,z.floor-.6f,p.y});
+        if (below == outside) cover(flooring,tile);
+        else leak(space,below,tile);
+        if (roof < z.floor+2*storey || room.slabs.empty()) {
+            cover(SoundMaterialId::Masonry,tile);
+            heights += std::min(roof-z.floor,storey);
+            ++roofed;
+        } else leak(space,place({p.x,z.floor+storey+.3f,p.y}),tile);
+    }
+    m.height = roofed ? heights/float(roofed) : storey;
+    space.volume = span.x*span.y*m.height;
+
+    // Quem encosta na borda é parede ou porta e entra na medição dela.
+    room.bodiesIn(z.low,z.high,crossing);
+    const auto& bodies = solids[2];
+    for (const int i : crossing) {
+        const bool rug = i == room.rug() && i < int(room.bodies.size()) && !room.removed[size_t(i)];
+        if (!rug && size_t(i) >= bodies.size()) continue;
+        const auto& b = rug ? room.bodies[size_t(i)] : bodies[size_t(i)].body;
+        const auto material = size_t(i) < room.soundMaterials.size() ? SoundMaterialId(room.soundMaterials[size_t(i)])
+                                                                    : SoundMaterialId::Masonry;
+        const float bottom = std::max(b.bottom,z.floor), top = std::min(b.top,z.floor+m.height);
+        if (top <= bottom || glm::any(glm::lessThan(b.center,z.low+.1f)) || glm::any(glm::greaterThan(b.center,z.high-.1f))) continue;
+        const float cap = 4*b.half.x*b.half.y;
+        if (b.top < z.floor+underfoot) { // Um tapete troca o piso embaixo dele.
+            space.absorbed += (absorption(material)-absorption(flooring))*std::min(cap,span.x*span.y);
+            continue;
+        }
+        cover(material,4*(b.half.x+b.half.y)*(top-bottom)+cap);
+        space.volume -= cap*(top-bottom);
+    }
+    space.volume = std::max(space.volume,.25f*span.x*span.y*m.height);
+    space.absorbed = glm::max(space.absorbed,vec3(0));
+
+    m.rows = std::max(1,int(std::ceil(m.height/spacing)));
+    for (int side = 0; side < 4; ++side) m.columns[size_t(side)] = count[side%2];
+}
+
+void Acoustics::wall(int sample) {
+    auto& m = measuring;
+    const auto& z = room.zones[size_t(m.zone)];
+    int side = 0;
+    for (; sample >= m.columns[size_t(side)]*m.rows; ++side) sample -= m.columns[size_t(side)]*m.rows;
+    const int columns = m.columns[size_t(side)], along = side%2;
+    const float length = z.high[along]-z.low[along], sign = side < 2 ? -1.f : 1.f;
+    const float height = z.floor+m.height*(float(sample/columns)+.5f)/float(m.rows);
+    const auto at = [&](float out) {
+        vec2 p;
+        p[along] = z.low[along]+length*(float(sample%columns)+.5f)/float(columns);
+        p[1-along] = (side < 2 ? z.low : z.high)[1-along]+sign*out;
+        return vec3(p.x,height,p.y);
+    };
+    const vec3 from = at(-inward), to = at(outward);
+    const float area = length*m.height/float(columns*m.rows);
+    const Solid* first = nullptr;
+    float nearest = 1e9f;
+    crossed(from,to,[&](const Solid& s) {
+        const vec3 a = local(s.body,from);
+        const vec3 d = glm::max(glm::abs(a)-halves(s.body),vec3(0));
+        if (const float distance = glm::dot(d,d); distance < nearest) nearest = distance, first = &s;
+        return false;
+    });
+    if (first) {
+        m.space.absorbed += absorption(first->material)*area;
+        m.space.surface += area;
+    } else leak(m.space,place(to),area);
+}
+
+void Acoustics::survey(vec3 eye) {
+    auto& m = measuring;
+    const int here = place(eye);
+    int budget = surveyBudget;
+    // O cômodo da vista não espera: sem medida nenhuma, sai inteiro neste quadro.
+    if (here != outside && !spaces[size_t(here)].known) {
+        if (m.zone != outside && m.zone != here) spaces[size_t(m.zone)].stale = true;
+        begin(here);
+        budget = std::numeric_limits<int>::max();
+    }
+    while (budget > 0) {
+        if (m.zone == outside) {
+            int next = here != outside && spaces[size_t(here)].stale ? here : outside;
+            for (size_t i = 0; i < spaces.size() && next == outside; ++i) {
+                const auto& z = room.zones[i];
+                if (spaces[i].stale && glm::all(glm::greaterThanEqual(z.low,area().low)) &&
+                    glm::all(glm::lessThanEqual(z.high,area().high))) next = int(i);
+            }
+            if (next == outside) return;
+            begin(next);
+        }
+        int total = 0;
+        for (const int columns : m.columns) total += columns*m.rows;
+        for (; m.next < total && budget > 0; --budget) wall(m.next++);
+        if (m.next < total) return;
+        auto& space = spaces[size_t(m.zone)];
+        m.space.stale = space.stale;
+        m.space.scale = space.scale;
+        space = std::move(m.space);
+        m.zone = outside;
+        budget = std::min(budget,surveyBudget)-surveyBudget/4; // Piso, teto e móveis também custam.
+    }
+}
+
+Acoustics::Reverb Acoustics::reverb(int place) const {
+    const auto strength = [](float absorbed, float mean) {
+        return std::sqrt(16*std::numbers::pi_v<float>*(1-mean)/absorbed);
+    };
+    // Ao ar livre só voltam o chão e as fachadas.
+    if (place == outside || size_t(place) >= spaces.size()) return {{.35f,.30f,.20f},strength(400,0)};
+    const auto& space = spaces[size_t(place)];
+    if (!space.known) return {{.6f,.5f,.4f},1.5f*std::sqrt(space.scale)};
+    vec3 absorbed = space.absorbed+listener;
+    float surface = space.surface, volume = space.volume;
+    for (const auto& [other,area] : space.openings) {
+        const auto& next = spaces[size_t(other)];
+        if (!next.known) { absorbed += area; surface += area; continue; }
+        const vec3 share = area/(area+next.absorbed);
+        absorbed += share*next.absorbed;
+        surface += share.y*next.surface;
+        volume += share.y*next.volume;
+    }
+    const vec3 mean = glm::clamp(absorbed/surface,vec3(.01f),vec3(.95f));
+    // Eyring: cada volta pelo cômodo perde a absorção média.
+    const vec3 seconds = -.161f*volume/(surface*glm::log(1.f-mean));
+    return {glm::clamp(seconds*space.scale,vec3(0),vec3(4)),strength(absorbed.y,mean.y)*std::sqrt(space.scale)};
+}
+
+std::optional<SoundMaterialId> Acoustics::surface(vec3 contact, vec3 up) const {
+    // Um corpo fino, como tapete ou folha de porta, está entre o contato e o fundo.
+    const vec3 deep = contact-up*.05f;
+    const auto away = [&](const Body& b) {
+        const vec3 a = local(b,contact), d = local(b,deep), half = halves(b);
+        return std::min(glm::length(glm::max(glm::abs(a)-half,vec3(0))),glm::length(glm::max(glm::abs(d)-half,vec3(0))));
+    };
+    float nearest = touching;
+    std::optional<SoundMaterialId> found;
+    const auto offer = [&](float distance, SoundMaterialId material) {
+        if (distance < nearest) nearest = distance, found = material;
+    };
+    const vec2 p{contact.x,contact.z};
+    room.bodiesNear(p,p,touching,crossing);
+    for (const int i : crossing) {
+        if (i >= int(room.bodies.size()) || room.removed[size_t(i)]) continue;
+        const bool rug = i == room.rug();
+        if (!rug && size_t(i) >= solids[2].size()) continue;
+        offer(away(rug ? room.bodies[size_t(i)] : solids[2][size_t(i)].body),
+              size_t(i) < room.soundMaterials.size() ? SoundMaterialId(room.soundMaterials[size_t(i)]) : SoundMaterialId::Masonry);
+    }
+    for (const auto& s : solids[1]) if (s.body.top > s.body.bottom) offer(away(s.body),s.material);
+    // A laje perde o empate: o que está sobre ela é o que se toca.
+    const int at = place(contact);
+    const bool standing = up.y > .5f;
+    const auto flooring = at != outside && size_t(at) < room.floorMaterials.size() ? SoundMaterialId(room.floorMaterials[size_t(at)])
+                                                                                  : SoundMaterialId::Masonry;
+    for (const auto& s : solids[0]) offer(away(s.body)+.02f,standing ? flooring : SoundMaterialId::Masonry);
+    // Sem lajes no pacote, piso e teto são os do cômodo.
+    if (room.slabs.empty() && at != outside && std::abs(up.y) > .5f)
+        offer(std::abs(contact.y-room.zones[size_t(at)].floor-(standing ? 0 : storey))+.02f,
+              standing ? flooring : SoundMaterialId::Masonry);
+    return found;
 }
 
 Acoustics::Sound Acoustics::hear(Field& f, vec3 ear, vec3 source) const {

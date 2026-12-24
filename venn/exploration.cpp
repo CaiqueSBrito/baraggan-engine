@@ -219,6 +219,7 @@ std::span<const PlacedActor> Exploration::npcs() {
         actor.motion = state->walking ? ResidentMotion::Auto
                                       : residentMotion(state->pose).value_or(ResidentMotion::Auto);
         actor.seconds = state->poseSeconds;
+        if (const auto mood = moodNamed(state->mood)) actor.face.mood = *mood;
     }
     return bodies;
 }

@@ -141,7 +141,7 @@ def _primitive(glb, primitive, joints):
     else:
         vertices['weight'][:, 0] = 255
     # A cor viaja num canal de deformação sem uso aqui: a redução já faz a média dele por grupo.
-    morph = np.zeros((len(positions), 3, 2, 3), dtype='<f4')
+    morph = actors.still(len(positions))
     morph[:, 0, 1] = _colors(glb, primitive, len(positions))
     return actors.Mesh(vertices, faces, morph)
 

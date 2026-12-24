@@ -242,7 +242,7 @@ enum class Op : std::uint8_t {
     Compare, CompareText, And, Or, Not, Add,
     ReadVariable, WriteVariable,
     NpcActivated, NpcNear, NpcArrived, NpcWalk, NpcStop, NpcFace, NpcFacePlayer,
-    NpcAnimate, NpcSpeak, NpcDistance, NpcWalking,
+    NpcAnimate, NpcMood, NpcSpeak, NpcDistance, NpcWalking,
 };
 
 bool isEvent(Op op) {
@@ -290,6 +290,7 @@ Op opFor(std::string_view name) {
     if (name == "npc.olhar") return Op::NpcFace;
     if (name == "npc.olhar_jogador") return Op::NpcFacePlayer;
     if (name == "npc.animar") return Op::NpcAnimate;
+    if (name == "npc.expressao") return Op::NpcMood;
     if (name == "npc.falar") return Op::NpcSpeak;
     if (name == "npc.distancia") return Op::NpcDistance;
     if (name == "npc.andando") return Op::NpcWalking;
@@ -390,6 +391,13 @@ bool validPose(std::string_view name) {
 #define VENN_POSE(label, id) if (name == label) return true;
 #include "poses.inc"
 #undef VENN_POSE
+    return false;
+}
+
+bool validMood(std::string_view name) {
+#define VENN_MOOD(label, id) if (name == label) return true;
+#include "moods.inc"
+#undef VENN_MOOD
     return false;
 }
 
@@ -730,6 +738,8 @@ Program parseGraph(const nlohmann::json& graph, const std::string& name) {
                 if (node.op == Op::NpcAnimate && pinName == "pose" &&
                     !validPose(prog.strings.at(input.literal.text)))
                     fail(nodeWhere + ": pose inexistente: " + prog.strings.at(input.literal.text));
+                if (node.op == Op::NpcMood && pinName == "humor" && !validMood(prog.strings.at(input.literal.text)))
+                    fail(nodeWhere + ": expressão inexistente: " + prog.strings.at(input.literal.text));
             }
         }
         nodeIndex.emplace(id, static_cast<std::uint32_t>(i));
@@ -1587,6 +1597,19 @@ struct Machine::Impl {
                 if (!pushOut(instance, wire, node, 0)) return;
                 break;
             }
+            case Op::NpcMood: {
+                const std::uint32_t npc = instance.refs[node.a.source];
+                if (!npcCommand(instance, npc, host)) return;
+                const std::string& mood = program.strings.at(evalInput(instance, node.b).text);
+                if (!validMood(mood)) {
+                    halt(instance, "expressão inexistente: " + mood);
+                    return;
+                }
+                npcViews[npc].mood = mood;
+                npcRuntime[npc].controlled = true;
+                if (!pushOut(instance, wire, node, 0)) return;
+                break;
+            }
             case Op::NpcSpeak: {
                 const std::uint32_t npc = instance.refs[node.a.source];
                 if (!npcCommand(instance, npc, host)) return;
@@ -1956,6 +1979,7 @@ void Machine::save(nlohmann::json& out) const {
         saved["andando"] = runtime.route.assigned;
         saved["pose"] = view.pose;
         saved["pose_segundos"] = view.poseSeconds;
+        if (!view.mood.empty()) saved["humor"] = view.mood;
         if (view.speech) {
             saved["fala"] = *view.speech;
             saved["fala_restante"] = view.speechRemaining;
@@ -2140,7 +2164,7 @@ void Machine::restore(const nlohmann::json& in) {
             const std::string where = root + ".npcs." + id;
             if (index == static_cast<std::size_t>(-1)) fail(where + ": NPC desconhecido: " + id);
             checkFields(saved, where, {"pes", "giro", "andando", "pose", "pose_segundos"},
-                        {"fala", "fala_restante", "lugar", "destino", "dono", "rota"});
+                        {"humor", "fala", "fala_restante", "lugar", "destino", "dono", "rota"});
             NpcState& view = stagedViews[index];
             NpcRuntime& runtime = stagedRuntime[index];
             runtime.controlled = true;
@@ -2154,6 +2178,11 @@ void Machine::restore(const nlohmann::json& in) {
             view.poseSeconds = static_cast<float>(numberLiteral(saved["pose_segundos"], where + ".pose_segundos"));
             if (view.poseSeconds < 0 && (view.pose.empty() || view.pose != impl_->npcDefs[index].pose))
                 fail(where + ".pose_segundos: valor negativo");
+            if (saved.contains("humor")) {
+                if (!saved["humor"].is_string() || !validMood(saved["humor"].get_ref<const std::string&>()))
+                    fail(where + ".humor: expressão inexistente");
+                view.mood = saved["humor"].get<std::string>();
+            }
             if (saved.contains("fala") != saved.contains("fala_restante"))
                 fail(where + ": fala e fala_restante devem vir juntas");
             if (saved.contains("fala")) {

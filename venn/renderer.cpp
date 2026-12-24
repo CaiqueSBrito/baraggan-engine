@@ -6,6 +6,7 @@
 #include "rubble.hpp"
 #include "bloom.hpp"
 #include "deform.hpp"
+#include "fog.hpp"
 #include "upscale.hpp"
 #include <cmath>
 #include <cstring>
@@ -83,6 +84,7 @@ struct Frame {
     Image depth, radiance, surfaces, pigments, lit, history;
     Image motion; // Só com DLSS.
     Bloom bloom;
+    Fog::Target fog;
     std::unique_ptr<Buffer> wires;
     size_t wireCapacity = 0;
     bool used = false, beamReady = false;
@@ -97,7 +99,7 @@ struct Frame {
 
     void resize(const GPU& gpu, vk::Extent2D extent, vk::Extent2D output, bool reconstruct) {
         constexpr auto usage = Usage::eColorAttachment | Usage::eSampled;
-        depth.create(gpu, extent, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled);
+        depth.create(gpu, extent, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled | Usage::eTransferSrc);
         radiance.create(gpu, extent, hdrFormat, usage);
         surfaces.create(gpu, extent, materialFormat, usage);
         pigments.create(gpu, extent, materialFormat, usage);
@@ -108,7 +110,7 @@ struct Frame {
         bloom.resize(gpu, extent);
     }
 
-    void describe(const GPU& gpu, const Scene& scene, const Image& previous) const {
+    void describe(const GPU& gpu, const Scene& scene, const Deform* deform, const Image& previous) const {
         const vk::DescriptorImageInfo images[] = {
             {*scene.surfaceSampler, *scene.albedo.view, sampled},
             {*scene.surfaceSampler, *scene.normals.view, sampled},
@@ -135,6 +137,13 @@ struct Frame {
         vk::DescriptorImageInfo models[] = {
             {*scene.surfaceSampler,scene.modelColor.handle ? *scene.modelColor.view : *scene.smallColor.view,sampled},
             {*scene.surfaceSampler,scene.modelNormal.handle ? *scene.modelNormal.view : *scene.smallNormal.view,sampled}};
+        const bool dressed = deform && deform->color.handle;
+        vk::DescriptorImageInfo cast[] = {
+            {*scene.surfaceSampler,dressed ? *deform->color.view : *scene.smallColor.view,sampled},
+            {*scene.surfaceSampler,dressed ? *deform->normal.view : *scene.smallNormal.view,sampled}};
+        vk::DescriptorImageInfo volume[] = {{*scene.probeSampler, *fog.air.view, Layout::eGeneral},
+                                            {*scene.probeSampler, *fog.light.view, Layout::eGeneral},
+                                            {*scene.pointSampler, *fog.opaque.view, sampled}};
         vk::DescriptorImageInfo bloomImage{*scene.linearSampler, bloom.view(), sampled};
         vk::DescriptorImageInfo fixedImage{*scene.depthSampler, *scene.fixedShadow.view, sampled};
         vk::DescriptorImageInfo bounce[] = {{*scene.linearSampler, *scene.bounce[0].view, sampled},
@@ -168,7 +177,11 @@ struct Frame {
             {.dstSet = set, .dstBinding = textureCount+12, .descriptorCount = 2,
              .descriptorType = vk::DescriptorType::eStorageBuffer, .pBufferInfo = lists},
             {.dstSet = set, .dstBinding = textureCount+14, .descriptorCount = 1,
-             .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &farImage}};
+             .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &farImage},
+            {.dstSet = set, .dstBinding = textureCount+15, .descriptorCount = 2,
+             .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = cast},
+            {.dstSet = set, .dstBinding = textureCount+17, .descriptorCount = 3,
+             .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = volume}};
         gpu.device->updateDescriptorSets(writes, {});
     }
 };
@@ -265,6 +278,7 @@ struct Renderer::State {
     // Recursos de vigilância criados só no primeiro uso, sem custo sem câmera.
     std::unique_ptr<Feed> feed;
     std::optional<Deform> deform; // Só existe com elenco.
+    std::optional<Fog> fog;
     vk::UniqueDescriptorSetLayout uiFeedLayout;
     vk::UniqueDescriptorPool uiFeedPool;
     vk::UniqueSampler uiFeedSampler;
@@ -292,10 +306,11 @@ struct Renderer::State {
         }
         auto& scene = *active;
         auto start = SDL_GetTicksNS();
-        scene.load(gpu,room,edit,package,actors ? actors->textures() : std::span<const std::byte>{});
+        scene.load(gpu,room,edit,package);
         auto loaded = SDL_GetTicksNS();
         scene.createBindings(gpu);
         scene.compile(gpu,format.format);
+        fog.emplace(gpu,*scene.sets);
         packageMs = (loaded-start)*1e-6;
         pipelinesMs = (SDL_GetTicksNS()-loaded)*1e-6;
 #ifdef VIGILIA_DEVELOPMENT
@@ -436,7 +451,11 @@ void Renderer::State::retarget() {
             .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &imageInfo};
         gpu.device->updateDescriptorSets(write, {});
     }
-    for (auto& f : frames) f.resize(gpu,inner,shown,upscale != Upscale::Off);
+    for (auto& f : frames) {
+        f.resize(gpu,inner,shown,upscale != Upscale::Off);
+        fog->resize(gpu,f.fog,inner);
+    }
+    for (size_t i = 0; i < frames.size(); ++i) fog->describe(gpu,frames[i].fog,frames[1-i].fog);
     describeFrames();
     historyReady = false;
 }
@@ -446,7 +465,7 @@ void Renderer::State::describeFrames() {
     const bool rebuilt = upscale != Upscale::Off;
     active->createSurfaceSampler(gpu,rebuilt ? std::log2(float(inner.width)/shown.width) : 0.f);
     for (size_t i = 0; i < frames.size(); ++i)
-        frames[i].describe(gpu,*active,frames[rebuilt ? i : 1-i].history);
+        frames[i].describe(gpu,*active,deform ? &*deform : nullptr,frames[rebuilt ? i : 1-i].history);
 }
 
 Uniforms Renderer::State::camera(const View& view, float dt, vk::Extent2D area) const {
@@ -540,7 +559,6 @@ Uniforms Renderer::State::camera(const View& view, float dt, vk::Extent2D area) 
     data.bloom = {Bloom::intensity, view.bloom ? 1.f : 0.f, Bloom::threshold, Bloom::scatter};
     data.debug.x = view.debug;
     data.debug.z = view.lamp && view.mains;
-    data.debug.w = scene.studio.materials;
     if (!view.mains) data.lamp.w = 0;
     data.bounce = {0,0,reaction.shown ? reaction.blend : 1-reaction.blend,0};
     data.debug.y = int(scene.volumes.size());
@@ -936,6 +954,8 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     }
     mark(Characters);
     frame.bloom.prepare(cmd);
+    fog->prepare(cmd,frame.fog);
+    if (!feedFrame) fog->prepare(cmd,frames[(serial+1)%2].fog); // Histórico da névoa.
     if (!feedFrame) uploadFeeds(cmd);
     if (!feedFrame && !rebuilt && !historyReady) {
         auto& previousImage = frames[(serial + 1) % 2].history;
@@ -1079,8 +1099,10 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     }
     cmd.endRendering();
     mark(Materials);
+    const bool foggy = view.debug == 0 && view.atmosphere, glazed = scene.header.indices > scene.header.opaqueIndices;
+    if (foggy && glazed) fog->keepOpaque(cmd,frame.depth,frame.fog,vp);
     // O vidro altera a profundidade e o material, preservando a radiância do fundo.
-    if (!countOverdraw && scene.header.indices > scene.header.opaqueIndices) {
+    if (!countOverdraw && glazed) {
         vk::MemoryBarrier2 keep{.srcStageMask = depthStages | render,
             .srcAccessMask = Access::eDepthStencilAttachmentWrite | write,
             .dstStageMask = depthStages | render,
@@ -1100,6 +1122,16 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     readable(cmd, frame.surfaces);
     readable(cmd, frame.pigments);
     mark(Glass,2);
+    if (foggy) {
+        if (feedFrame) frame.fog.written = UINT32_MAX;
+        fog->survey(room,scene.studio.ambients,view.motion,view.eye,feedFrame);
+        const bool continues = !feedFrame && historyReady && data.meter.w > 0 && view.lamp == previous.lamp &&
+            view.mains == previous.mains && view.circuits == previous.circuits && view.shadows == previous.shadows &&
+            view.flashlight == previous.flashlight && glm::distance(view.eye,previous.eye) < .45f &&
+            glm::dot(view.forward,previous.forward) > .95f;
+        fog->record(cmd,frame.set,data,frame.fog,continues ? &frames[(serial+1)%2].fog : nullptr,serial,glazed,feedFrame);
+    }
+    mark(FogPass);
 
     auto lit = colorTarget(cmd, frame.lit, countOverdraw);
     info.pDepthAttachment = nullptr;
@@ -1301,6 +1333,7 @@ Renderer::~Renderer() = default;
 const std::string& Renderer::upscaleUnavailable() const { return state->upscaler.unavailable(); }
 
 const Room& Renderer::room() const { return state->room; }
+std::span<const RoomAir> Renderer::ambients() const { return state->active->studio.ambients; }
 
 Room& Renderer::world() { return state->room; }
 
@@ -1382,6 +1415,8 @@ Feed& Renderer::State::prepareFeed(vk::Extent2D size) {
         .descriptorSetCount = 1, .pSetLayouts = &*active->sets}).front();
     f.frame.beam.create(gpu, {1, 1}, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled);
     f.frame.resize(gpu, size, size, false);
+    fog->resize(gpu, f.frame.fog, size);
+    fog->describe(gpu, f.frame.fog, f.frame.fog);
     f.color.create(gpu, size, format.format, Usage::eColorAttachment | Usage::eTransferSrc);
     f.readback.create(gpu, size_t(size.width) * size.height * 4, vk::BufferUsageFlagBits::eTransferDst,
         VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
@@ -1452,7 +1487,7 @@ bool Renderer::requestFeed(const View& view, std::uint32_t width, std::uint32_t 
                     std::tan(glm::radians(verticalFovDegrees) * .5f);
     // Sem histórico temporal, o resolve recebe no lugar dele uma imagem que já está legível;
     // o próprio histórico é o alvo desse passe.
-    f.frame.describe(gpu, *s.active, f.frame.lit);
+    f.frame.describe(gpu, *s.active, s.deform ? &*s.deform : nullptr, f.frame.lit);
     s.encode(f.frame, f.color.handle, *f.color.view, feedView, false, &f.readback, f.extent, false, true);
     gpu.device->resetFences(*f.frame.submitted);
     gpu.queue.submit(vk::SubmitInfo{.commandBufferCount = 1, .pCommandBuffers = &f.frame.cmd}, *f.frame.submitted);
@@ -1550,7 +1585,8 @@ Resources Renderer::resources() const {
     r.probes = bytes(scene.probe) + bytes(scene.probeDepth);
     for (const auto& f : s.frames) {
         r.frames += bytes(f.depth) + bytes(f.radiance) + bytes(f.surfaces) + bytes(f.pigments)
-                  + bytes(f.lit) + bytes(f.history);
+                  + bytes(f.lit) + bytes(f.history) + bytes(f.fog.light) + bytes(f.fog.air) + bytes(f.fog.opaque)
+                  + bytes(f.fog.rooms);
         if (f.motion.handle) r.frames += bytes(f.motion);
         r.shadows += bytes(f.beam);
     }
@@ -1598,6 +1634,7 @@ void Renderer::reloadShaders() {
     for (auto& f : s.frames) f.bloom.reload(s.gpu);
     if (s.feed && s.feed->ready) s.feed->frame.bloom.reload(s.gpu);
     if (s.deform) s.deform->reload(s.gpu);
+    s.fog->reload(s.gpu);
     scene.resun();
     scene.relight();
     s.probeTime = -1;
@@ -1619,7 +1656,7 @@ bool Renderer::loadPackage(const char* path) {
     auto& s = *state;
     Room room;
     auto next = std::make_unique<Scene>();
-    next->load(s.gpu,room,s.edit,path,{});
+    next->load(s.gpu,room,s.edit,path);
     const auto& old = s.room;
     bool reset = room.doors != old.doors || room.latchLeft != old.latchLeft ||
         room.bodies.size() != old.bodies.size() || room.slabs != old.slabs || room.flights != old.flights ||
@@ -1763,7 +1800,7 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
     auto& scene = *s.active;
     if (s.edit && scene.studio.changed) {
         if (!scene.studio.payload.empty()) {
-            scene.uploadModels(gpu, s.actors ? s.actors->textures() : std::span<const std::byte>{});
+            scene.uploadModels(gpu);
             s.describeFrames();
         }
         scene.studio.changed = false;

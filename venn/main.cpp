@@ -40,7 +40,7 @@ namespace {
 constexpr float intensity[] = {0.f, .62f, 1.f};
 
 struct Options {
-    bool benchmark{}, validation{}, panel = true, flashlight{}, blackout{}, bloom{}, headless{};
+    bool benchmark{}, validation{}, panel = true, flashlight{}, blackout{}, bloom{}, headless{}, cast{};
     int period = 0, sky = 1;
     int editorFd = -1, liveFd = -1, debug = 0;
     int caseFd = -1;
@@ -63,6 +63,7 @@ Options parse(int argc, char** argv) {
         else if (arg == "--validation") opts.validation = true;
         else if (arg == "--no-hud") opts.panel = false;
         else if (arg == "--headless") opts.headless = true;
+        else if (arg == "--cast") opts.cast = true;
         else if (arg == "--flashlight") opts.flashlight = true;
         else if (arg == "--blackout") opts.blackout = true;
         else if (arg == "--bloom") opts.bloom = true;
@@ -121,7 +122,7 @@ Options parse(int argc, char** argv) {
         else if (arg == "--capture" && i + 1 < argc && std::string_view(argv[i+1]).ends_with(".png"))
             opts.capture = argv[++i];
         else throw std::runtime_error("Uso: ./engine/run [--validation] [--benchmark | --capture arquivo.png] "
-                                      "[--headless] [--no-hud] [--flashlight] [--blackout] [--bloom] [--period day|dusk|night] "
+                                      "[--headless] [--no-hud] [--cast] [--flashlight] [--blackout] [--bloom] [--period day|dusk|night] "
                                       "[--dlss off|native|quality|balanced|performance] "
                                       "[--weather dry|rain|storm] [--time segundos]");
     }
@@ -146,6 +147,7 @@ Options parse(int argc, char** argv) {
     if (opts.benchmark && (opts.capture || opts.flashlight))
         throw std::runtime_error("--benchmark já percorre os dois estados da lanterna e não grava PNG");
     if (opts.time >= 0 && !opts.capture) throw std::runtime_error("--time requer --capture");
+    if (opts.cast && !opts.capture && !opts.benchmark) throw std::runtime_error("--cast requer --capture ou --benchmark");
     return opts;
 }
 
@@ -617,9 +619,9 @@ void run(SDL_Window* window, const Options& opts) {
     if (editor) editor->fonts = editorFonts();
     std::optional<OccurrenceSpec> occurrenceSpec;
     if (opts.caseFd >= 0) occurrenceSpec = OccurrenceSpec::load(opts.occurrence);
-    // Medição, captura fixa e roteiros gravados comparam a casa pela vista do olho, sem elenco.
+    // Medição, captura fixa e roteiros gravados comparam a casa pela vista do olho, sem elenco; --cast o põe em cena.
     std::optional<Actors> actors;
-    if (editor || occurrenceSpec ||
+    if (editor || occurrenceSpec || opts.cast ||
         (!opts.benchmark && !opts.capture && (opts.routeMode.empty() || opts.routeMode == "record")))
         actors.emplace(std::filesystem::path(SDL_GetBasePath()) / "elenco.vig",
                        occurrenceSpec ? speciesPackages(*occurrenceSpec) : std::vector<std::filesystem::path>{});
@@ -669,6 +671,7 @@ void run(SDL_Window* window, const Options& opts) {
     };
     auto listen = [&] {
         acoustics.emplace(renderer.room());
+        for (size_t i = 0; i < renderer.ambients().size(); ++i) acoustics->setReverb(i,renderer.ambients()[i].reverb);
         audio.emplace();
         audio->setRoom(renderer.room(),*acoustics);
     };
@@ -921,6 +924,7 @@ void run(SDL_Window* window, const Options& opts) {
             Span span(Slice::Feed);
             game->captureDevices(renderer,camera.view);
         }
+        if (opts.cast && !player) actors->animate(camera.view.eye,float(dt),{},renderer.room().npcs);
         const Machine* blueprintState = player ? player->blueprintMachine() : nullptr;
         bool speaking = false;
         if (blueprintState) for (const auto& npc : blueprintState->npcs())

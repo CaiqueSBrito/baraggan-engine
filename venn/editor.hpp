@@ -90,6 +90,7 @@ private:
     enum class Command { None, Save, Quit } command = Command::None; // Espera o campo aberto entregar o texto.
     int settling = 0;
     Json sheet, layers, clips;
+    Json rooms; // Cômodos do lugar: {"id","zone","name"}; `id` é a chave em draft/ambients.
     struct Object {
         std::string path, room, resource, id;
         int instance = -1;
@@ -176,6 +177,9 @@ private:
     void applyHidden(); // Reaplica Batch::Hidden, Studio::hidden e poseActors a partir de `hidden`.
     void chooseElement(std::string id);
     void surfaceInspector();
+    // Cômodo na seção Ambiente: acompanha a câmera ou a superfície até o autor escolher outro na lista.
+    struct { std::string seen, chosen; } ambience;
+    void ambientSection(const View& view);
     bool chooseSurface(int batch, glm::vec3 eye, glm::vec3 ray, float depth); // Lote sem dono atingido em eye+ray*depth.
     bool paint(int batch, glm::vec3 eye, glm::vec3 ray, float depth, const std::string& texture);
     bool paint(const std::string& texture); // Aplica na superfície já escolhida (`surface.layer`); show + recordStudio.
@@ -316,6 +320,7 @@ private:
     int countUnsaved() const;
     void pieceInspector(View& view, std::function<void()>& after); // `after` roda com o painel já fechado.
     void characterFields(Object& object, std::function<void()>& after);
+    void faceFields(Object& object, std::function<void()>& after);
     // Perfil de movimento de `key`, NPC ou personagem; `heir` diz de onde vem o que ele não muda.
     void motionFields(const std::string& key, const std::string& model, const char* heir, const View& view);
     void groupInspector(View& view, std::function<void()>& after);

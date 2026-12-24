@@ -153,6 +153,7 @@ Json report(const Creature& c) {
     for (const auto& e : c.events()) {
         static constexpr std::array kinds{"anuncio","contato","vestigio","estagio","mutacao","perda","ruido","alimento","morte"};
         out["eventos"].push_back({{"tipo",kinds[size_t(e.kind)]},{"presenca",e.presence},{"valor",e.amount},{"pd",e.destruction},
+            {"apoio",array(e.up)},
             {"habilidade",e.skill < 0 ? "" : s.skills[e.skill].id},{"parte",e.part < 0 ? "" : s.parts[e.part].id},
             {"estagio",e.stage < 0 ? "" : s.stages[e.stage].id},{"mutacao",e.mutation < 0 ? "" : s.mutations[e.mutation].id}});
     }

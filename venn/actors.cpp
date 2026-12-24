@@ -6,6 +6,7 @@
 #include <glm/gtc/quaternion.hpp>
 #include <glm/mat2x3.hpp>
 #include <glm/matrix.hpp>
+#include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -37,7 +38,14 @@ constexpr int Roam = -1; // No lugar de um clipe, a base de movimento: parado, a
 constexpr uint8_t KindCharacter = 0;
 constexpr uint8_t KindCreature = 1;
 constexpr uint8_t KindPlayer = 2;
-constexpr uint32_t TileBytes = 256 * 256 * 4;
+constexpr size_t TileBytes = [] {
+    size_t bytes = 0;
+    for (uint32_t side = Actors::textureSide; side; side /= 2) bytes += size_t((side + 3) / 4) * ((side + 3) / 4) * 16;
+    return bytes;
+}();
+constexpr size_t Shapes = size_t(Shape::Count);
+constexpr uint8_t SurfaceEye = 2; // LayerInfo::surface; as demais só interessam a flesh.slang.
+constexpr float EyeRadius = .012f;
 constexpr size_t MaxPackageBytes = 512u * 1024u * 1024u;
 constexpr float Tau = 2 * std::numbers::pi_v<float>;
 constexpr float HalfPi = std::numbers::pi_v<float> * .5f;
@@ -71,7 +79,7 @@ struct LayerInfo {
     uint8_t cutoff{};       // 0 = opaco (modelColor.a = roughness); >0 = recorte (modelColor.a = alpha)
     uint8_t shadowCutoff{}; // 0 = não projeta sombra cutout; >0 = limiar na sombra
     uint8_t roughness{};    // rugosidade constante usada quando cutoff > 0
-    uint8_t flags{};        // reservado (0)
+    uint8_t surface{};      // 0 comum, 1 pele, 2 olho, 3 cabelo
 };
 
 struct MeshVertex {
@@ -80,11 +88,12 @@ struct MeshVertex {
     uint32_t layer;
     float occlusion;
     std::array<uint8_t, 4> joint, weight;
+    float thin; // Quanto a luz de trás atravessa a pele.
 };
 struct Delta { vec3 position, normal; };
 struct Morph {
     uint32_t index;
-    std::array<Delta, 3> delta;
+    std::array<Delta, Shapes> delta;
 };
 struct Sample { vec3 origin; vec4 rotation; }; // Quaternion xyzw do GLB.
 using Stretch = glm::mat2x3; // Matriz simétrica: a diagonal e xy, xz, yz.
@@ -123,7 +132,7 @@ struct Clip {
     std::vector<Sample> samples;
     std::vector<std::array<float, 2>> contact; // Quanto cada pé se apoia em cada quadro.
     std::vector<Stretch> stretch;              // Deformação de cada junta; vazio quando só giram e andam.
-    std::vector<vec3> expression;
+    std::vector<Expression> expression;
     bool loops() const { return (flags & Loops) != 0; }
 };
 // Parte de uma criatura. Fora do corpo, cada junta dela se recolhe à junta-âncora.
@@ -146,6 +155,13 @@ struct Foothold {
     float away{}; // Do quadril ao pé apoiado, no plano.
     std::array<vec2, 2> sole{}; // Onde a pose punha o calcanhar e a ponta no último quadro.
 };
+// Para onde alguém olha. Os ângulos são de guinada e de elevação, em radianos.
+struct Attention {
+    vec2 head{}, headRate{}; // Quanto o pescoço e a cabeça se viram além da pose.
+    vec2 eyes{}, glance{};   // Os olhos na cabeça e o desvio do momento.
+    float wait{};
+    uint32_t turns{};
+};
 // O que um corpo em cena leva de um quadro para o outro.
 struct Motion {
     std::array<float, MaxClips> clipTime{};
@@ -164,7 +180,9 @@ struct Motion {
     std::vector<Pose> shown, before;
     std::vector<Drift> drift;
     std::vector<Stretch> stretched, stretchGap;
-    vec3 expression{}, expressionGap{};
+    Expression expression{}, expressionGap{};
+    std::array<float, 5> mood{}; // Por Mood.
+    Attention attention;
     vec3 at{}, feet{}, feetGap{}; // Onde o corpo está, e onde se vê.
     float facing{}, yaw{}, yawGap{};
     std::array<Foothold, 2> footholds{};
@@ -177,7 +195,9 @@ struct Model {
     float height = 1.7f, radius = 0.25f;
     std::array<Lod, 2> lods;
     float floor{};
-    uint32_t joints{}, channels{}, hips{}, spine{}, chest{};
+    uint32_t joints{}, channels{}, hips{}, spine{}, chest{}, head{};
+    std::array<std::vector<uint32_t>, 2> nape; // O pescoço e a cabeça, cada um com tudo o que leva.
+    std::optional<vec3> eyes; // Meio dos olhos a partir da junta da cabeça, em repouso; vazio sem olhos na malha.
     // Só no personagem jogável: a arma, o que se move nela e os braços, o de apoio primeiro.
     uint32_t weapon{};
     std::vector<uint8_t> weaponMask;
@@ -201,7 +221,8 @@ struct Model {
 
 // As estruturas lidas em bloco têm o layout escalar de actors.py, não Vertex.
 static_assert(std::endian::native == std::endian::little && std::numeric_limits<float>::is_iec559);
-static_assert(sizeof(LayerInfo) == 4 && sizeof(MeshVertex) == 48 && sizeof(Morph) == 76 && sizeof(Sample) == 28);
+static_assert(sizeof(LayerInfo) == 4 && sizeof(MeshVertex) == 52 && sizeof(Morph) == 4 + 24 * Shapes &&
+              sizeof(Sample) == 28);
 static_assert(sizeof(std::array<float, 2>) == 8 && sizeof(vec3) == 12 && sizeof(Stretch) == 24 &&
               sizeof(Part::Joint) == 2);
 
@@ -247,9 +268,10 @@ public:
         left -= bytes;
     }
     size_t remaining() const { return left; }
+    uint64_t position() { return uint64_t(stream.tellg()); }
 
 private:
-    const std::filesystem::path& path;
+    std::filesystem::path path;
     std::ifstream stream;
     size_t left{};
 };
@@ -336,7 +358,8 @@ void readLod(Reader& input, Lod& lod, uint32_t joints, std::span<const LayerInfo
     for (const auto& v : vertices) {
         const float norm = lengthSquared(v.normal);
         input.require(finite(v.position) && finite(v.normal) && finite(v.uv) && norm > .5f && norm < 1.5f &&
-                      v.layer < layerInfo.size() && v.occlusion >= 0.f && v.occlusion <= 1.f, "vértice incompatível");
+                      v.layer < layerInfo.size() && v.occlusion >= 0.f && v.occlusion <= 1.f && v.thin >= 0.f &&
+                      v.thin <= 1.f, "vértice incompatível");
         unsigned weight = 0;
         bool padded = false;
         for (size_t k = 0; k < 4; ++k) {
@@ -399,7 +422,8 @@ void readClip(Reader& input, Clip& clip, uint32_t joints) {
     for (const auto& stretch : clip.stretch)
         input.require(finite(stretch[0]) && finite(stretch[1]), "deformação de junta inválida");
     for (const auto& expression : clip.expression)
-        input.require(expression == glm::clamp(expression, 0.f, 1.f), "expressão fora da faixa");
+        input.require(std::ranges::all_of(expression, [](float v) { return v >= 0.f && v <= 1.f; }),
+                      "expressão fora da faixa");
 }
 void readClips(Reader& input, Model& model) {
     const uint32_t count = input.get<uint32_t>();
@@ -482,8 +506,14 @@ void readHumanoid(Reader& input, Model& model) {
     model.hips = input.get<uint32_t>();
     model.spine = input.get<uint32_t>();
     model.chest = input.get<uint32_t>();
-    const auto head = input.get<uint32_t>();
-    input.require(model.hips < n && model.spine < n && model.chest < n && head < n, "marcos do rig inválidos");
+    model.head = input.get<uint32_t>();
+    input.require(model.hips < n && model.spine < n && model.chest < n && model.head < n, "marcos do rig inválidos");
+    const std::array<int32_t, 2> crown{model.bones[model.head].parent, int32_t(model.head)};
+    for (size_t part = 0; part < crown.size(); ++part)
+        for (uint32_t j = 0; j < n && crown[part] >= 0; ++j)
+            for (int32_t p = int32_t(j); p >= 0; p = model.bones[p].parent)
+                if (p == crown[part]) { model.nape[part].push_back(j); break; }
+    if (crown[0] == int32_t(model.chest)) model.nape[0].clear(); // Sem pescoço, só a cabeça se vira.
     for (auto& leg : model.legs) {
         leg.limb.joints = input.get<std::array<uint32_t, 3>>();
         leg.sole = input.get<std::array<vec3, 2>>();
@@ -560,8 +590,8 @@ struct Package {
     Package(const std::filesystem::path& path, bool creatures) : input(path) {
         const auto magic = input.get<std::array<char, 4>>();
         const auto [version, count, layers] = input.get<std::array<uint32_t, 3>>();
-        input.require(magic == std::array{'V', 'A', 'C', 'T'} && version == 6 && count >= 1 && count <= input.remaining() &&
-                      layers <= MaxLayers, "cabeçalho ou versão incompatível (esperado VACT v6)");
+        input.require(magic == std::array{'V', 'A', 'C', 'T'} && version == 7 && count >= 1 && count <= input.remaining() &&
+                      layers <= MaxLayers, "cabeçalho ou versão incompatível (esperado VACT v7)");
         input.block(looks, layers);
         used.resize(layers);
         models.resize(count);
@@ -601,11 +631,13 @@ struct Package {
             input.require(far.count <= near.count && far.indices.size() <= near.indices.size(), "LOD maior que o próximo");
         }
         input.require(input.remaining() == size_t(2) * layers * TileBytes, "bloco de texturas incompatível");
+        textures = input.position();
     }
 
     Reader input;
     std::vector<LayerInfo> looks;
     std::vector<uint8_t> used; // Camadas de algum modelo que ficou.
+    uint64_t textures{};       // Onde elas começam no arquivo.
     std::vector<Model> models;
     std::vector<std::array<Rest, 2>> rests;
 };
@@ -728,6 +760,8 @@ struct Cue {
     bool seat{};          // Sentado, `feet` é o assento, e não o chão diante dele.
     float march{};        // Metros por segundo de quem anda sem sair do lugar.
     motion::Tag posture = motion::Tag::Idle;
+    Face face;
+    std::optional<vec3> target; // Para onde olhar, no mundo.
 };
 // O corpo surge pronto quando entra em cena ou é posto em outro lugar.
 bool appears(const Motion& m, vec3 feet) { return !m.seen || lengthSquared(feet - m.feet) > Leap * Leap; }
@@ -784,6 +818,11 @@ void advanceResident(const Model& model, Motion& m, const Cue& cue, std::string_
     const float autoBlink = spontaneousBlink(m.blinkClock, seed, dt);
     m.blink = std::max(scalar(actor.blink), autoBlink);
     m.voicePhase = std::fmod(m.voicePhase + dt, 100.f);
+    // Quem foge ou treme de medo mostra isso no rosto mesmo sem humor escolhido.
+    const Mood mood = cue.face.mood != Mood::Neutral ? cue.face.mood
+                    : cue.imposed == RFear || cue.imposed == RShock ? Mood::Fear : Mood::Neutral;
+    for (size_t i = 0; i < m.mood.size(); ++i)
+        m.mood[i] += (float(i == size_t(mood)) * scalar(cue.face.amount) - m.mood[i]) * approach(dt, 5.f, snap);
     const bool hurt = m.wound > Hurt || targetWound > Hurt;
     int source = cue.imposed;
     if (source == Roam && !cue.march && speed < (m.source == Roam ? .06f : .15f)) {
@@ -1187,6 +1226,65 @@ Transform skinTransform(const Pose& world, const Transform& inverseBind, const m
     return {basis * inverseBind.basis, basis * inverseBind.origin + actorRotation * world.origin};
 }
 
+float draw(uint32_t value) { // Sorteio repetível de 0 a 1.
+    value = value * 747796405u + 2891336453u;
+    value = ((value >> ((value >> 28u) + 4u)) ^ value) * 277803737u;
+    return float(((value >> 22u) ^ value) & 0xFFFFu) / 65535.f;
+}
+// Vira a cabeça e os olhos para `target`, no espaço do corpo; sem ele, os olhos passeiam. Devolve quanto a íris
+// anda sobre o olho e põe as pálpebras em `face`.
+vec3 look(const Model& model, Attention& a, std::span<Pose> world, std::optional<vec3> target, bool awake, uint32_t seed,
+          Expression& face, float dt, bool snap) {
+    constexpr vec2 Turned{.95f, .38f}, Rolled{.40f, .26f}; // Até onde vão a cabeça e os olhos.
+    auto& head = world[model.head];
+    const quat rest = glm::quat_cast(model.bones[model.head].bind.basis);
+    const vec3 between = model.eyes.value_or(vec3{0.f});
+    const auto bearing = [&](vec3 to) {
+        const quat front = head.rotation * rest;
+        const vec3 d = unit(glm::conjugate(front) * (to - head.origin - front * between), Forward);
+        return vec2{std::atan2(d.x, d.z), std::asin(std::clamp(d.y, -1.f, 1.f))};
+    };
+    vec2 goal{};
+    if (target) {
+        const vec2 to = bearing(*target);
+        // Quem está atrás não é visto; até o limite do pescoço, a cabeça faz a maior parte do giro.
+        if (!awake || std::abs(to.x) > 1.9f) target.reset();
+        else {
+            const vec2 past = glm::max(glm::abs(to) - vec2{.10f, .06f}, 0.f);
+            goal = glm::min(past * vec2{.8f, .65f}, Turned) * glm::sign(to);
+        }
+    }
+    vec2 gap = snap ? vec2{} : a.head - goal;
+    if (snap) a.headRate = {};
+    else Spring(.15f, dt)(gap, a.headRate);
+    a.head = goal + gap;
+    if (glm::dot(a.head, a.head) > 1e-8f) {
+        const float share = model.nape[0].empty() ? 1.f : .5f;
+        for (size_t part = 0; part < model.nape.size(); ++part) {
+            const auto& moved = model.nape[part];
+            if (moved.empty()) continue;
+            const quat front = head.rotation * rest;
+            const quat turned = front * glm::angleAxis(a.head.x * share, Up) * glm::angleAxis(-a.head.y * share, Right) *
+                                glm::conjugate(front);
+            const vec3 pivot = world[part ? model.head : uint32_t(model.bones[model.head].parent)].origin;
+            for (uint32_t j : moved)
+                world[j] = {pivot + turned * (world[j].origin - pivot), glm::normalize(turned * world[j].rotation)};
+        }
+    }
+    if (!model.eyes) return vec3{0.f};
+    if ((a.wait -= dt) <= 0.f || snap) {
+        const uint32_t turn = (++a.turns * 4u) ^ (seed * 7919u);
+        const vec2 wide = target ? vec2{.035f, .02f} : vec2{.30f, .10f};
+        a.glance = (vec2{draw(turn), draw(turn + 1)} * 2.f - 1.f) * wide;
+        a.wait = target ? .35f + 1.1f * draw(turn + 2) : .9f + 2.4f * draw(turn + 2);
+    }
+    const vec2 aim = !awake ? vec2{} : glm::clamp((target ? bearing(*target) : vec2{}) + a.glance, -Rolled, Rolled);
+    a.eyes += (aim - a.eyes) * approach(dt, 38.f, snap);
+    face[size_t(Shape::LookUp)] = scalar(a.eyes.y / Rolled.y);
+    face[size_t(Shape::LookDown)] = scalar(-a.eyes.y / Rolled.y);
+    return head.rotation * rest * vec3{std::sin(a.eyes.x), std::sin(a.eyes.y), 0.f} * EyeRadius;
+}
+
 // Corpos do quadro, na ordem de desenho.
 struct Crowd {
     std::vector<ActorBody> bodies;
@@ -1198,9 +1296,11 @@ struct Crowd {
         palette.clear();
         vertices = 0;
     }
-    void add(const void* id, const Lod& mesh, vec3 expression, vec3 origin, std::span<const Transform> skin, float collapse = 1.f) {
-        ActorBody body{{mesh.source, mesh.count, vertices, uint32_t(palette.size()), origin, collapse, expression, morphs},
-                       mesh.bands};
+    void add(const void* id, const Lod& mesh, const Expression& expression, vec3 origin, std::span<const Transform> skin,
+             float collapse = 1.f, vec3 gaze = {}, vec3 surface = vec3{1.f}) {
+        const auto byte = [](float v) { return uint32_t(std::lround(scalar(.5f * v) * 255.f)); };
+        ActorBody body{{mesh.source, mesh.count, vertices, uint32_t(palette.size()), origin, collapse, gaze, morphs,
+                        expression, byte(surface.x) | byte(surface.y) << 8u | byte(surface.z) << 16u}, mesh.bands};
         vec3 low{std::numeric_limits<float>::max()}, high{std::numeric_limits<float>::lowest()};
         for (size_t j = 0; j < skin.size(); ++j) {
             const auto& [basis, offset] = skin[j];
@@ -1232,15 +1332,18 @@ void drawCreature(const Model& model, Motion& m, const CreaturePose& pose, vec3 
     const float time = roams ? 0.f : m.clipTime[m.source];
     const Cursor at = cursor(clip, time);
     Skeleton local{}, world{};
-    vec3 expression = clip.expression.empty() ? vec3{0.f}
-                                              : glm::mix(clip.expression[at.frame], clip.expression[at.frame + 1], at.amount);
+    Expression expression{};
+    if (!clip.expression.empty())
+        for (size_t i = 0; i < Shapes; ++i)
+            expression[i] = std::lerp(clip.expression[at.frame][i], clip.expression[at.frame + 1][i], at.amount);
     float height = 1.f;
     if (m.source == 0) {
         // Sem clipe, as duas primeiras formas da malha esticam e recolhem o corpo.
         const float stroke = std::sin(Tau * m.walkPhase) * m.move;
         const float reach = pose.alive ? std::max(0.f, stroke) * (1.f - m.wound) : 0.f;
         const float pull = pose.alive ? std::lerp(std::max(0.f, -stroke), .94f, m.wound) : .72f;
-        expression = glm::min(expression + vec3{reach, pull, 0.f}, 1.f);
+        expression[0] = std::min(expression[0] + reach, 1.f);
+        expression[1] = std::min(expression[1] + pull, 1.f);
         if (!pose.alive) height = .28f;
     }
     // Quem chama conduz o corpo: só a pose se ajeita aos poucos, não o lugar.
@@ -1257,7 +1360,7 @@ void drawCreature(const Model& model, Motion& m, const CreaturePose& pose, vec3 
         value += gap * fresh;
         shown = value;
     };
-    ease(m.expression, m.expressionGap, expression);
+    for (size_t i = 0; i < Shapes; ++i) ease(m.expression[i], m.expressionGap[i], expression[i]);
     solveWorld(model, local, world);
 
     const float norm = glm::dot(pose.orientation, pose.orientation);
@@ -1317,7 +1420,7 @@ void lower(const Model& model, int clip, bool seat, Skeleton& local) {
         if (model.bones[j].parent < 0) local[j] = {to + turned * (local[j].origin - from), turned * local[j].rotation};
 }
 void drawResident(const Model& model, Motion& m, const Cue& cue, const motion::Library& library, const Ground& ground,
-                  const Lod& mesh, Crowd& out, float dt, bool snap) {
+                  const Lod& mesh, Crowd& out, uint32_t seed, float dt, bool snap) {
     const Actor& actor = cue.actor;
     Skeleton local{}, world{};
     vec3 feet = actor.feet;
@@ -1329,22 +1432,39 @@ void drawResident(const Model& model, Motion& m, const Cue& cue, const motion::L
     }, local, feet, yaw, dt, snap);
     solveWorld(model, local, world);
     stand(model, m, world, feet, yaw, ground, standing(m.source), !cue.march, dt, snap);
-    const mat3 facing = glm::mat3_cast(glm::angleAxis(yaw, Up));
+    const quat facing = glm::angleAxis(yaw, Up);
+    const vec3 origin = feet - Up * model.floor;
+    Expression expression{};
+    // Dormindo, carregado ou caído, ninguém acompanha quem passa.
+    const bool limp = m.source == RSleep || m.source == RCarried || m.source == RFall || m.source == RDie;
+    std::optional<vec3> target;
+    if (cue.target && cue.face.gaze != Gaze::Ahead) {
+        const float distance = glm::distance(*cue.target, origin + facing * world[model.head].origin);
+        const float range = cue.face.gaze == Gaze::Player ? 14.f : m.talk > .08f ? 6.f : 3.2f;
+        if (distance > .25f && distance < range) target = glm::conjugate(facing) * (*cue.target - origin);
+    }
+    const vec3 gaze = facing * look(model, m.attention, world, target, actor.alive && !limp, seed, expression, dt, snap);
+    const mat3 turned = glm::mat3_cast(facing);
     std::array<Transform, MaxBones> transforms{};
     for (uint32_t j = 0; j < model.joints; ++j)
-        transforms[j] = skinTransform(world[j], model.bones[j].bind, facing);
-    vec3 expression{};
+        transforms[j] = skinTransform(world[j], model.bones[j].bind, turned);
+    const auto shape = [&](Shape s) -> float& { return expression[size_t(s)]; };
     if (actor.alive) {
         // Envelope silábico suave guiado por talk, evitando boca travada aberta.
         const float t = m.voicePhase;
         const float env = std::clamp(0.5f + 0.35f * std::sin(t * 13.7f) +
                                      0.25f * std::sin(t * 21.3f + 1.3f), 0.f, 1.f);
-        const float speech = m.talk * (0.25f + 0.75f * env);
-        expression = {speech, std::max(m.blink, .28f * m.wound), m.wound};
+        shape(Shape::Talk) = m.talk * (0.25f + 0.75f * env);
+        shape(Shape::Round) = m.talk * (1.f - .6f * env) * scalar(.35f + .55f * std::sin(t * 8.3f + .7f));
+        shape(Shape::Blink) = limp ? (m.source == RSleep ? 1.f : .72f) : std::max(m.blink, .28f * m.wound);
+        shape(Shape::Pain) = std::max(m.wound, m.mood[size_t(Mood::Pain)]);
+        shape(Shape::Fear) = m.mood[size_t(Mood::Fear)];
+        shape(Shape::Anger) = m.mood[size_t(Mood::Anger)];
+        shape(Shape::Joy) = m.mood[size_t(Mood::Joy)];
     } else {
-        expression = {0.f, .88f, 0.f};
+        shape(Shape::Blink) = .88f;
     }
-    out.add(&m, mesh, expression, feet - Up * model.floor, std::span{transforms}.first(model.joints));
+    out.add(&m, mesh, expression, origin, std::span{transforms}.first(model.joints), 1.f, gaze, cue.face.surface);
 }
 
 // Com a arma nas mãos, tronco e braços vêm do repouso ou do gesto, com um resto do balanço da captura; as pernas e o
@@ -1426,7 +1546,9 @@ void drawBane(const Model& model, Motion& m, const BanePose& bane, const motion:
         if (model.weaponMask[j])
             transforms[j] = {transforms[j].basis * m.armed, glm::mix(chest, transforms[j].origin, m.armed)};
     }
-    out.add(&m, mesh, {0.f, m.blink, 0.f}, feet - Up * model.floor, std::span{transforms}.first(model.joints));
+    Expression expression{};
+    expression[size_t(Shape::Blink)] = m.blink;
+    out.add(&m, mesh, expression, feet - Up * model.floor, std::span{transforms}.first(model.joints));
 }
 // Cada corpo respira, fala e pisca fora de compasso com os outros.
 Motion enter(const Model& model, size_t index) {
@@ -1471,7 +1593,10 @@ struct Actors::Data {
         int lod; // -1 = fora do orçamento
     };
     std::vector<Candidate> list; // Quem disputa os buffers neste quadro.
-    std::vector<std::byte> tiles;
+    struct Textures { std::filesystem::path path; uint64_t start; std::vector<uint8_t> used; };
+    std::vector<Textures> textures; // Um arquivo por pacote; só as camadas em uso vão para a GPU.
+    uint32_t layers{};
+    vec3 onlooker{}; // Os olhos de quem joga, no mundo.
     uint32_t maxVertices{}, indexCount{};
     uint64_t indexRevision{};
     void perform(const GameState&, vec3 viewer, float dt);
@@ -1541,22 +1666,19 @@ Actors::Actors(const std::filesystem::path& package, std::span<const std::filesy
 
     // Cor e recorte por camada: r = rugosidade, g = cutoff na superfície, b = cutoff na sombra.
     std::array<uint32_t, MaxLayers> looks{};
-    data->tiles.resize(2 * layers * TileBytes);
+    data->layers = uint32_t(layers);
     std::vector<std::vector<uint32_t>> slots(packages.size());
     uint32_t next = 0;
     for (size_t p = 0; p < packages.size(); ++p) {
-        auto& [input, info, used, models, rests] = packages[p];
+        const auto& info = packages[p].looks;
+        const auto& used = packages[p].used;
         for (size_t i = 0; i < info.size(); ++i) {
             slots[p].push_back(next);
             if (used[i])
                 looks[next++] = uint32_t(info[i].roughness) | (uint32_t(info[i].cutoff) << 8u) |
-                                (uint32_t(info[i].shadowCutoff) << 16u);
+                                (uint32_t(info[i].shadowCutoff) << 16u) | (uint32_t(info[i].surface) << 24u);
         }
-        for (size_t half = 0; half < 2; ++half)
-            for (size_t i = 0; i < info.size(); ++i) {
-                if (used[i]) input.read(std::span{data->tiles}.subspan((half * layers + slots[p][i]) * TileBytes, TileBytes));
-                else input.skip(TileBytes);
-            }
+        data->textures.push_back({p ? species[p - 1] : package, packages[p].textures, used});
     }
 
     auto append = [&](auto values) {
@@ -1572,6 +1694,16 @@ Actors::Actors(const std::filesystem::path& package, std::span<const std::filesy
         const size_t i = data->models.size();
         auto& model = data->models.emplace_back(std::move(from->models[index]));
         const auto& slot = slots[size_t(from - packages.data())];
+        if (!model.nape[1].empty()) {
+            vec3 low{std::numeric_limits<float>::max()}, high{std::numeric_limits<float>::lowest()};
+            for (const auto& v : from->rests[index][0].vertices)
+                if (from->looks[v.layer].surface == SurfaceEye) {
+                    low = glm::min(low, v.position);
+                    high = glm::max(high, v.position);
+                }
+            const auto& bind = model.bones[model.head].bind;
+            if (low.x <= high.x) model.eyes = .5f * (low + high) + glm::transpose(bind.basis) * bind.origin;
+        }
         for (size_t k = 0; k < model.lods.size(); ++k) {
             auto& [vertices, deltas] = from->rests[index][k];
             for (auto& v : vertices) v.layer = slot[v.layer];
@@ -1678,9 +1810,10 @@ void Actors::Data::perform(const GameState& state, vec3 viewer, float dt) {
             cue.actor.feet = feet;
             if (!std::isfinite(cue.actor.yaw)) cue.actor.yaw = 0.f;
             if (slot == Daren && state.critical) cue.actor.hurt = std::max(scalar(cue.actor.hurt), .68f);
+            cue.target = onlooker;
             cue.seat = cue.imposed == RSit;
             advanceResident(model, m, cue, model.id, *captures, uint32_t(slot), dt, snap);
-            drawResident(model, m, cue, captures->library, ground, geometry, crowd, dt, snap);
+            drawResident(model, m, cue, captures->library, ground, geometry, crowd, uint32_t(slot), dt, snap);
         }
         posed.push_back(&geometry);
     };
@@ -1694,6 +1827,10 @@ void Actors::animate(vec3 viewer, float dt, const BanePose& bane, std::span<cons
     dt = std::isfinite(dt) ? std::max(0.f, dt) : 0.f;
     data->posed.clear();
     data->crowd.clear();
+    // Em terceira pessoa, quem olha para o jogador olha para o rosto dele, e não para a câmera.
+    const float tall = data->playerModel ? data->models[*data->playerModel].height : 0.f;
+    data->onlooker = bane.visible && tall > 0.f && finite(bane.feet)
+        ? bane.feet + Up * (tall * (bane.crouched ? .68f : .93f)) : viewer;
     if (data->playerModel) {
         // O jogador fica sempre junto da câmera, no modelo próximo.
         auto& player = data->models[*data->playerModel];
@@ -1804,6 +1941,8 @@ void Actors::Data::perform(std::span<const PlacedActor> people, std::span<const 
             cue.actor.yaw = std::isfinite(pose.yaw) ? pose.yaw : 0.f;
             cue.actor.talk = pose.talk;
             cue.actor.alive = true;
+            cue.face = pose.face;
+            cue.target = onlooker;
             constexpr std::array postures{motion::Tag::Idle, motion::Tag::Crouch, motion::Tag::Limp, motion::Tag::Armed};
             cue.posture = postures[size_t(pose.posture)];
             if (pose.motion == ResidentMotion::Walk) cue.march = 1.2f * model.mapping->scale();
@@ -1816,7 +1955,7 @@ void Actors::Data::perform(std::span<const PlacedActor> people, std::span<const 
                 cue.seconds = pose.seconds;
             }
             advanceResident(model, m, cue, c.id, *captures, seed, dt, snap);
-            drawResident(model, m, cue, captures->library, ground, mesh, crowd, dt, snap);
+            drawResident(model, m, cue, captures->library, ground, mesh, crowd, seed, dt, snap);
         }
         posed.push_back(&mesh);
     }
@@ -1860,6 +1999,20 @@ std::optional<ResidentMotion> residentMotion(std::string_view name) {
     return std::nullopt;
 }
 
+std::optional<Mood> moodNamed(std::string_view name) {
+#define VENN_MOOD(label, mood) if (name == label) return Mood::mood;
+#include "moods.inc"
+#undef VENN_MOOD
+    return std::nullopt;
+}
+
+Face faceOf(const nlohmann::json& npc) {
+    const auto gaze = npc.value("gaze", std::string{});
+    return {moodNamed(npc.value("mood", std::string{})).value_or(Mood::Neutral), npc.value("mood_amount", 1.f),
+            gaze == "jogador" ? Gaze::Player : gaze == "frente" ? Gaze::Ahead : Gaze::Free,
+            {npc.value("skin", 1.f), npc.value("eyes", 1.f), npc.value("hair", 1.f)}};
+}
+
 std::span<const CharacterInfo> Actors::characters() const { return data->characterInfos; }
 const CharacterInfo* Actors::findCharacter(std::string_view id) const {
     auto it = data->charInfoById.find(std::string(id));
@@ -1900,7 +2053,22 @@ std::span<const ActorBody> Actors::bodies() const { return data->crowd.bodies; }
 std::span<const glm::mat3x4> Actors::palette() const { return data->crowd.palette; }
 std::span<const uint32_t> Actors::indices() const { return std::span{data->indices}.first(data->indexCount); }
 uint64_t Actors::indexRevision() const { return data->indexRevision; }
-std::span<const std::byte> Actors::textures() const { return data->tiles; }
+uint32_t Actors::textureLayers() const { return data->layers; }
+size_t Actors::textureBytes() const { return 2 * data->layers * TileBytes; }
+void Actors::readTextures(std::span<std::byte> out) const {
+    std::array<size_t, 2> next{0, data->layers * TileBytes};
+    for (const auto& [path, start, used] : data->textures) {
+        std::ifstream file(path, std::ios::binary);
+        for (size_t half = 0; half < 2; ++half)
+            for (size_t i = 0; i < used.size(); ++i) {
+                if (!used[i]) continue;
+                file.seekg(std::streamoff(start + (half * used.size() + i) * TileBytes));
+                if (!file.read(reinterpret_cast<char*>(out.data() + next[half]), std::streamsize(TileBytes)))
+                    throw std::runtime_error("Falha lendo as texturas de " + path.string());
+                next[half] += TileBytes;
+            }
+    }
+}
 uint32_t Actors::maxVertices() const { return data->maxVertices; }
 uint32_t Actors::maxIndices() const { return uint32_t(data->indices.size()); }
 }

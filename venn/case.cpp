@@ -1276,6 +1276,12 @@ void Case::advanceSound(const Exploration& player, const View& view, Audio& audi
         audio.feedback(loudest_,1.f);
     } else audio.feedback({},0.f);
     if (!state.expelled && state.feedback <= 0.f) soundBeat_ = 0.f;
+    // A do elenco anda por fases próprias, sem eventos de passo: um a cada passada, na cadência da velocidade.
+    if (const auto& sheet = spec_.parasite; bug.alive && bug.visible && sheet && sheet->stride > 0.f && (!watch_ || speed_ == 0)) {
+        const float beat = bug.speed/sheet->stride;
+        if (std::floor(state.elapsed*beat) != std::floor((state.elapsed-dt)*beat))
+            audio.tread(bug.feet,up,.12f*sheet->model.height,sheet->model.height);
+    }
 
     // Uma vedação impede atravessar aquela fresta, não transforma a parede em barreira.
     if (bug.alive && bug.visible && trapped_ <= 0.f && vulnerable_ == 0.f) {
@@ -1620,6 +1626,7 @@ void Case::advance(Exploration& player, View& view, Audio& audio, Incident& inci
         feedback_ = "O vínculo cedeu com a morte do hospedeiro.";
         feedbackHold_ = 6.f;
     }
+    audio.setEnclosed(inCab_ || clinic_.buried());
     advanceSound(player,view,audio,dt);
     electronics_.advance(incident.acoustics, view, state, audio, dt, breakerOn_);
     if (state.feedback > 0.f)

@@ -12,4 +12,7 @@ struct Surface {
     [[vk::location(9)]] nointerpolation float cutout;
     [[vk::location(10)]] nointerpolation float cutoutRoughness;
     [[vk::location(11)]] nointerpolation float fade; // Blocos do exterior em transição: opacidade, ou a negativa do que os cobre.
+    [[vk::location(12)]] nointerpolation float2 flesh; // Elenco: tipo de superfície e força dela.
+    [[vk::location(13)]] nointerpolation float3 gaze;  // Quanto a íris anda, em metros.
+    [[vk::location(14)]] float thin;                   // Quanto a luz de trás atravessa a pele.
 };

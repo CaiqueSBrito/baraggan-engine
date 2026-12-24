@@ -37,6 +37,9 @@ _DISTANCE_FIELDS = {'facade': (8, 500), 'detail': (.25, 8)}
 # Bairro inteiro: visão em metros, multiplicador das distâncias de detalhe e memória de vídeo em MiB.
 # Campo: (padrão, mínimo, máximo).
 EXTERIOR_RANGE = {'view': (260., 60, 400), 'detail': (1., .25, 4), 'budget': (192, 64, 1024)}
+# Ar e som de um cômodo, por `<casa>/<id do cômodo>`: `fog` multiplica a névoa, `low` é quanto dela
+# fica junto ao piso e `reverb` multiplica a reverberação. Campo: (padrão, mínimo, máximo).
+AMBIENT_RANGE = {'fog': (1., 0, 4), 'low': (0., 0, 1), 'reverb': (1., 0, 2)}
 
 
 def contents(source):
@@ -61,6 +64,33 @@ def originals(doc):
                 item['half'] = [(hi-lo)/2 for lo, hi in box]
             result[entity.id] = item
     return result
+
+
+def rooms(doc):
+    """Cômodos das casas jogáveis, pela chave que têm em `ambients`: (casa, nome exibido)."""
+    return {f'{root}/{room.id.rpartition("/")[2]}': (root, room.components['name'])
+            for root, building in doc.buildings.items()
+            for room in building.entities.values() if room.kind == 'room'}
+
+
+def trim_ambients(d):
+    """O padrão não ocupa o arquivo: saem os campos iguais a ele e os cômodos sem nada próprio."""
+    table = d.get('ambients')
+    if not isinstance(table, dict):
+        return
+    for name, item in list(table.items()):
+        if isinstance(item, dict):
+            table[name] = {k: v for k, v in item.items() if k not in AMBIENT_RANGE or v != AMBIENT_RANGE[k][0]}
+            if not table[name]:
+                del table[name]
+    if not table:
+        del d['ambients']
+
+
+def release_room(d, owner):
+    """Descarta o ambiente de um cômodo apagado na planta; `owner` é o ID dele, `<casa>/room/<id>`."""
+    root, _, local = owner.partition('/room/')
+    _remove_entry(d, 'ambients', f'{root}/{local}')
 
 
 def _model(item, owner, resources):
@@ -224,7 +254,18 @@ def _validate_sounds(doc, sounds):
     return result
 
 
+def _validate_ambients(doc, table):
+    known = rooms(doc)
+    for name, item in table.items():
+        if name not in known:
+            raise Invalid(name, 'ambients', 'cômodo não encontrado em casa jogável',
+                          'Use <casa>/<id do cômodo>, com o cômodo na planta')
+        _finish_controls(item, name, 'ambients', {field: limits for field, (_, *limits) in AMBIENT_RANGE.items()})
+
+
 NPC_SPEED = .4, 2.5  # m/s; fora disso a passada do clipe de andar não acompanha os pés.
+NPC_GAZES = 'jogador', 'frente'  # Sem escolha, olha quem chega perto.
+NPC_FACE = dict(mood_amount=1, skin=2, eyes=2, hair=2)  # Máximo de cada força do rosto; o mínimo é zero.
 
 
 def _validate_npcs(doc, npcs):
@@ -272,6 +313,13 @@ def _validate_npcs(doc, npcs):
             if type(speed) not in (int, float) or not NPC_SPEED[0] <= speed <= NPC_SPEED[1]:
                 raise Invalid(npc_id, 'npc.speed', 'velocidade fora do intervalo',
                               f'Use de {NPC_SPEED[0]} a {NPC_SPEED[1]} m/s')
+        if 'mood' in npc and npc['mood'] not in blueprint.moods():
+            raise Invalid(npc_id, 'npc.mood', 'expressão desconhecida', f'Use {", ".join(blueprint.moods())}')
+        if 'gaze' in npc and npc['gaze'] not in NPC_GAZES:
+            raise Invalid(npc_id, 'npc.gaze', 'olhar desconhecido', f'Use {", ".join(NPC_GAZES)}')
+        for field, high in NPC_FACE.items():
+            if field in npc and (type(npc[field]) not in (int, float) or not 0 <= npc[field] <= high):
+                raise Invalid(npc_id, f'npc.{field}', 'valor fora do intervalo', f'Use de 0 a {high}')
         categories = npc.get('categories')
         if not isinstance(categories, list):
             raise ValueError(f'{npc_id}: lista de categorias inválida')
@@ -397,7 +445,7 @@ def _validate_position_yaw(action, owner):
 def entities(doc, d):
     if (not isinstance(d, dict) or
             set(d) - {'removed', 'finishes', 'npcs', 'devices', 'objects',
-                      'lights', 'sounds', 'acoustics', 'exterior', 'motion'} != set(SECTIONS) or
+                      'lights', 'sounds', 'acoustics', 'exterior', 'motion', 'ambients'} != set(SECTIONS) or
             not all(isinstance(v, dict) for k, v in d.items() if k != 'finishes')):
         raise ValueError('Estrutura de biblioteca inválida')
     result = originals(doc)
@@ -446,6 +494,8 @@ def entities(doc, d):
     if 'exterior' in d:
         _finish_controls(d['exterior'], 'exterior', 'exterior',
                          {name: limits for name, (_, *limits) in EXTERIOR_RANGE.items()})
+    if 'ambients' in d:
+        _validate_ambients(doc, d['ambients'])
     return result
 
 
@@ -593,6 +643,7 @@ def affected(old, new):
     targets.update(changed('sounds'))
     targets.update(changed('acoustics'))
     targets.update(changed('motion'))
+    targets.update(changed('ambients'))
     for d in (old, new):
         targets.update(k for k, v in d['bindings'].items() if v['graph'] in graphs)
         targets.update(k for k, v in d['instances'].items() if v['resource'] in models)
@@ -600,6 +651,8 @@ def affected(old, new):
 
 
 def preview(path, neighborhood, d, revision):
+    d = deepcopy(d)
+    trim_ambients(d)
     return editing.Document(path, neighborhood).preview([], studio=d, token=revision)
 
 
@@ -819,7 +872,7 @@ def arrange(doc, d, root, action):
                     for cat in src.get('categories', [])
                 ],
             )
-            for field in ('model', 'pose', 'speed', 'voice_actor'):
+            for field in ('model', 'pose', 'speed', 'voice_actor', 'mood', 'gaze', *NPC_FACE):
                 if field in src:
                     copied[field] = src[field]
             if 'uncategorized' in src:
