@@ -51,7 +51,22 @@ constexpr glm::vec3 tungsten{1.f,.58f,.28f};
 
 class Finishes {
 public:
-    static bool draw(nlohmann::json& draft, const nlohmann::json& layers, const std::string& root);
+    // Acabamentos da janela corrente; `true` quando muda o draft. Decalques são índices de `decals`.
+    static constexpr std::size_t decalLimit = 8;
+    static bool editable(const nlohmann::json& layers, int layer);
+    // Nome de uma camada que serve de textura; nulo se não serve.
+    static const std::string* source(const nlohmann::json& layers, int index);
+    static bool material(nlohmann::json& draft, const nlohmann::json& layers, const std::string& root, int layer);
+    // Troca a textura pelo nome de uma fonte; falso se a camada não é editável, o nome é desconhecido ou já é o atual.
+    static bool texture(nlohmann::json& draft, const nlohmann::json& layers, const std::string& root, int layer,
+                        const std::string& source);
+    static bool decal(nlohmann::json& draft, const std::string& root, std::size_t index);
+    static std::size_t decalCount(const nlohmann::json& draft, const std::string& root);
+    // Devolve o índice do novo decalque; decalLimit se a lista já está cheia.
+    static std::size_t addDecal(nlohmann::json& draft, const std::string& root, glm::vec3 position, glm::vec3 normal);
+    static bool removeDecal(nlohmann::json& draft, const std::string& root, std::size_t index);
+    static bool exterior(nlohmann::json& draft, const std::string& root);
+    static bool reach(nlohmann::json& draft, const std::string& root);
     // Controles de uma luz. `settings` guarda só o que difere de `base`; `position` e `power`
     // sempre vêm de `base`, e os demais campos podem faltar nos dois.
     static bool light(nlohmann::json& settings, const nlohmann::json& base, bool shaped);

@@ -1,8 +1,8 @@
 #include "dialogue_panel.hpp"
 #include "dialogue.hpp"
+#include "editor_ui.hpp"
 #include "text_input.hpp"
 
-#include <imgui.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cfloat>
@@ -12,8 +12,7 @@
 namespace venn {
 namespace {
 using Json = nlohmann::json;
-constexpr ImVec4 amber{.95f, .74f, .47f, 1.f};
-constexpr ImVec4 warning{1.f, .59f, .46f, 1.f};
+using namespace ui;
 
 std::string trim(std::string_view text) {
     std::size_t first = 0;
@@ -37,6 +36,44 @@ bool categoryExists(const Json& categories, const std::string& name, int ignoreI
     }
     return false;
 }
+
+// Posição no texto sob um ponto do bloco quebrado em linhas, pela mesma regra de quebra do ImGui.
+int caretAt(const std::string& text, float width, ImVec2 point) {
+    auto* font = ImGui::GetFont();
+    const float size = ImGui::GetFontSize();
+    const char *begin = text.data(), *end = begin + text.size(), *line = begin;
+    for (float bottom = size;; bottom += size) {
+        const char* paragraph = std::find(line, end, '\n');
+        const char* stop = font->CalcWordWrapPositionA(size / font->FontSize, line, paragraph, width);
+        const char* next = stop;
+        while (next < paragraph && (*next == ' ' || *next == '\t')) ++next;
+        if (next == paragraph && next < end) ++next;
+        if (point.y < bottom || next >= end || next == line) {
+            const char* at = line;
+            font->CalcTextSizeA(size, std::max(point.x, 0.f), 0, line, stop, &at);
+            return static_cast<int>(at - begin);
+        }
+        line = next;
+    }
+}
+
+struct SpeechInput {
+    std::string* buffer;
+    int* caret;
+};
+
+int speechCallback(ImGuiInputTextCallbackData* data) {
+    const auto& input = *static_cast<SpeechInput*>(data->UserData);
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
+        input.buffer->resize(static_cast<std::size_t>(data->BufTextLen));
+        data->Buf = input.buffer->data();
+    } else if (*input.caret >= 0) {
+        data->CursorPos = data->SelectionStart = data->SelectionEnd = std::min(*input.caret, data->BufTextLen);
+        // Com o botão ainda apertado, o ImGui moveria o cursor pela linha sem quebra.
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) *input.caret = -1;
+    }
+    return 0;
+}
 } // namespace
 
 bool DialoguePanel::hasDialogues(const Json& draft, const std::string& npcId) {
@@ -51,10 +88,10 @@ bool DialoguePanel::hasDialogues(const Json& draft, const std::string& npcId) {
     return false;
 }
 
-bool DialoguePanel::draw(Json& draft, const std::string& npcId) {
-    if (!draft.contains("npcs") || !draft.at("npcs").is_object()) return false;
+Json* DialoguePanel::open(Json& draft, const std::string& npcId) {
+    if (!draft.contains("npcs") || !draft.at("npcs").is_object()) return nullptr;
     auto npcIt = draft.at("npcs").find(npcId);
-    if (npcIt == draft.at("npcs").end() || !npcIt->is_object()) return false;
+    if (npcIt == draft.at("npcs").end() || !npcIt->is_object()) return nullptr;
     Json& npc = *npcIt;
     if (!npc.contains("categories") || !npc.at("categories").is_array())
         npc["categories"] = Json::array();
@@ -76,9 +113,52 @@ bool DialoguePanel::draw(Json& draft, const std::string& npcId) {
         selectedCategory = static_cast<int>(categories.size()) - 1;
         renaming = false;
     }
+    return &categories;
+}
 
-    if (!ImGui::CollapsingHeader("Falas", ImGuiTreeNodeFlags_DefaultOpen)) return false;
+bool DialoguePanel::draw(Json& draft, const std::string& npcId) {
+    Json* categories = open(draft, npcId);
+    if (!categories || !section("Falas")) return false;
+    ImGui::PushID("falas");
+    bool changed = false;
+    // Os mesmos campos em dois lugares disputariam o texto em edição.
+    if (enlarged) ImGui::TextDisabled("Abertas na janela grande.");
+    else {
+        if (ImGui::Button("Abrir em tamanho grande", {-1.f, 0.f})) enlarge = true;
+        changed = drawCategories(*categories);
+        ImGui::Separator();
+        changed |= drawLines(*categories);
+    }
+    ImGui::PopID();
+    return changed;
+}
 
+bool DialoguePanel::expanded(Json& draft) {
+    constexpr const char* id = "###falas_ampliadas";
+    if (enlarge) ImGui::OpenPopup(id);
+    enlarge = false;
+    const ImVec2 screen = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos({screen.x * .5f, screen.y * .5f}, ImGuiCond_Always, {.5f, .5f});
+    ImGui::SetNextWindowSize({std::min(px(1180), screen.x * .92f), screen.y * .86f});
+    const auto name = Json::json_pointer("/npcs") / activeNpc / "name";
+    const std::string title = "Falas de " + (draft.contains(name) ? draft.at(name).get<std::string>() : activeNpc) + id;
+    bool stay = true;
+    enlarged = ImGui::BeginPopupModal(title.c_str(), &stay, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                                                            ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings);
+    if (!enlarged) return false;
+    bool changed = false;
+    if (Json* categories = open(draft, activeNpc)) {
+        if (ImGui::BeginChild("##categorias", {px(320), 0}, ImGuiChildFlags_Borders)) changed = drawCategories(*categories);
+        ImGui::EndChild();
+        ImGui::SameLine();
+        if (ImGui::BeginChild("##falas", {0, 0}, ImGuiChildFlags_Borders)) changed |= drawLines(*categories);
+        ImGui::EndChild();
+    } else ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    return changed;
+}
+
+bool DialoguePanel::drawCategories(Json& categories) {
     bool changed = false;
     if (!error.empty()) {
         ImGui::PushStyleColor(ImGuiCol_Text, warning);
@@ -89,7 +169,7 @@ bool DialoguePanel::draw(Json& draft, const std::string& npcId) {
 
     ImGui::TextColored(amber, "Categorias");
     const bool enterNew = inputText("##nova_categoria", "Nova categoria", newCategory,
-                                    std::max(80.f, ImGui::GetContentRegionAvail().x - 66.f),
+                                    std::max(px(80), ImGui::GetContentRegionAvail().x - px(66)),
                                     ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::SameLine();
     if (ImGui::Button("Criar", {-1.f, 0.f}) || enterNew) {
@@ -120,7 +200,7 @@ bool DialoguePanel::draw(Json& draft, const std::string& npcId) {
         ImGui::PushID(static_cast<int>(i));
         const bool isSelected = static_cast<int>(i) == selectedCategory;
         if (ImGui::Selectable(catName.c_str(), isSelected, 0,
-                              {std::max(40.f, ImGui::GetContentRegionAvail().x - 108.f), 0.f})) {
+                              {std::max(px(40), ImGui::GetContentRegionAvail().x - px(108)), 0.f})) {
             selectedCategory = static_cast<int>(i);
             renaming = false;
             error.clear();
@@ -162,12 +242,8 @@ bool DialoguePanel::draw(Json& draft, const std::string& npcId) {
         changed = true;
     }
 
-    if (selectedCategory < 0 || static_cast<std::size_t>(selectedCategory) >= categories.size())
-        return changed;
-
+    if (selectedCategory < 0) return changed;
     Json& category = categories[static_cast<std::size_t>(selectedCategory)];
-    if (!category.contains("lines") || !category.at("lines").is_array())
-        category["lines"] = Json::array();
 
     ImGui::Spacing();
     if (!renaming) {
@@ -199,7 +275,16 @@ bool DialoguePanel::draw(Json& draft, const std::string& npcId) {
         }
     }
 
-    ImGui::Separator();
+    return changed;
+}
+
+bool DialoguePanel::drawLines(Json& categories) {
+    if (selectedCategory < 0) return false;
+    bool changed = false;
+    Json& category = categories[static_cast<std::size_t>(selectedCategory)];
+    if (!category.contains("lines") || !category.at("lines").is_array())
+        category["lines"] = Json::array();
+
     const std::string currentName = category.value("name", "");
     ImGui::TextColored(amber, "Falas · %s", currentName.c_str());
     if (ImGui::Button("+ Nova fala", {-1.f, 0.f})) {
@@ -224,7 +309,7 @@ bool DialoguePanel::draw(Json& draft, const std::string& npcId) {
         const std::string summary = dialogue::lineLabel(preview, 32);
 
         ImGui::TextDisabled("%zu. %s", j + 1, summary.c_str());
-        ImGui::SameLine();
+        ImGui::SameLine(std::max(px(120), ImGui::GetContentRegionMax().x - px(88)));
         ImGui::BeginDisabled(j == 0);
         if (ImGui::ArrowButton("##subir_fala", ImGuiDir_Up)) {
             moveLineFrom = static_cast<int>(j);
@@ -250,17 +335,7 @@ bool DialoguePanel::draw(Json& draft, const std::string& npcId) {
         }
         if (ImGui::IsItemDeactivatedAfterEdit()) changed = true;
 
-        textBuffer = preview.text;
-        const bool textEdited = inputMultiline("##texto", textBuffer, {-FLT_MIN, ImGui::GetTextLineHeight() * 3.5f});
-        if (textEdited) {
-            if (trim(textBuffer).empty()) {
-                error = "O texto da fala não pode ficar vazio.";
-            } else {
-                line["text"] = textBuffer;
-                error.clear();
-            }
-        }
-        if (ImGui::IsItemDeactivatedAfterEdit()) changed = true;
+        changed |= speech(line, preview.text);
         ImGui::PopID();
     }
 
@@ -276,5 +351,56 @@ bool DialoguePanel::draw(Json& draft, const std::string& npcId) {
     }
 
     return changed;
+}
+
+// O campo do ImGui não quebra linha. Parado, fica transparente sobre o texto quebrado; em edição, mostra
+// a linha corrida e o texto quebrado logo abaixo. As quebras são só do desenho e nunca entram no texto.
+bool DialoguePanel::speech(Json& line, const std::string& text) {
+    const ImGuiID id = ImGui::GetID("##texto");
+    const bool editing = id == activeText;
+    const auto& pad = ImGui::GetStyle().FramePadding;
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const float width = ImGui::GetContentRegionAvail().x, wrap = std::max(px(40), width - 2 * pad.x);
+    const float row = ImGui::GetTextLineHeight();
+    const float tall = std::max(row, ImGui::CalcTextSize(text.c_str(), nullptr, false, wrap).y);
+    const auto typed = static_cast<float>(std::ranges::count(text, '\n') + 1);
+    const float height = (editing ? row * std::min(typed, 6.f) : tall) + 2 * pad.y;
+    if (!editing) {
+        auto& list = *ImGui::GetWindowDrawList();
+        list.AddRectFilled(at, {at.x + width, at.y + height}, ImGui::GetColorU32(ImGuiCol_FrameBg),
+                           ImGui::GetStyle().FrameRounding);
+        list.AddText(ImGui::GetFont(), ImGui::GetFontSize(), {at.x + pad.x, at.y + pad.y},
+                     ImGui::GetColorU32(ImGuiCol_Text), text.data(), text.data() + text.size(), wrap);
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, 0);
+        ImGui::PushStyleColor(ImGuiCol_Text, 0);
+    }
+
+    textBuffer = text;
+    SpeechInput input{&textBuffer, &caret};
+    const bool edited = ImGui::InputTextMultiline("##texto", textBuffer.data(), textBuffer.capacity() + 1, {width, height},
+        ImGuiInputTextFlags_CallbackResize | ImGuiInputTextFlags_CallbackAlways, speechCallback, &input);
+    if (!editing) ImGui::PopStyleColor(2);
+    if (edited) {
+        if (trim(textBuffer).empty()) {
+            error = "O texto da fala não pode ficar vazio.";
+        } else {
+            line["text"] = textBuffer;
+            error.clear();
+        }
+    }
+    if (ImGui::IsItemActivated()) {
+        activeText = id;
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        // Pelo teclado, o ImGui já escolhe a posição.
+        caret = ImGui::IsMouseClicked(ImGuiMouseButton_Left)
+                    ? caretAt(text, wrap, {mouse.x - at.x - pad.x, mouse.y - at.y - pad.y}) : -1;
+    } else if (editing && !ImGui::IsItemActive()) activeText = 0;
+    const bool done = ImGui::IsItemDeactivatedAfterEdit();
+    if (editing) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped("%s", textBuffer.c_str());
+        ImGui::PopStyleColor();
+    }
+    return done;
 }
 } // namespace venn

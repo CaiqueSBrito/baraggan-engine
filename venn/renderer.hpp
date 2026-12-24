@@ -37,6 +37,7 @@ struct View {
     double time = 0;
     float rain = 0, wetness = 0, lightning = 0;
     Upscale upscale = Upscale::Off;
+    glm::uvec2 area{}; // Tamanho em pixels da imagem da cena no editor; zero = janela inteira.
     bool autoExposure = true;
     float zoom = 1;
     int debug = 0;
@@ -94,6 +95,8 @@ public:
     void enableProfile();
     void resetWork();
     Resources resources() const;
+    // ImTextureID da imagem em que a cena é desenhada quando `View::area` está definido.
+    std::uint64_t picture() const;
     // Vigilância: cena real offscreen (FOV ~78°) e texturas RGBA8 para o ImGui.
     // Os slots 1..3 são reutilizados; recursos só são criados quando usados.
     // verticalFovDegrees: FOV vertical alvo do feed (14..75 no modo foto).

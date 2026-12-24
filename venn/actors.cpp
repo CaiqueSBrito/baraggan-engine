@@ -3,6 +3,7 @@
 
 #include <glm/geometric.hpp>
 #include <glm/gtc/quaternion.hpp>
+#include <glm/mat2x3.hpp>
 #include <glm/matrix.hpp>
 #include <algorithm>
 #include <array>
@@ -39,6 +40,7 @@ constexpr size_t MaxPackageBytes = 512u * 1024u * 1024u;
 constexpr float Tau = 2 * std::numbers::pi_v<float>;
 constexpr float HalfPi = std::numbers::pi_v<float> * .5f;
 constexpr vec3 Up{0, 1, 0}, Forward{0, 0, 1}, Right{1, 0, 0};
+constexpr size_t LargestCreatures = 4; // Quantas da maior espécie cabem de perto ao mesmo tempo.
 constexpr float Settle = .3f; // Segundos para uma troca de pose se completar.
 constexpr float Leap = 1.5f;  // Acima disto o corpo foi posto em outro lugar, e não se moveu até lá.
 
@@ -53,6 +55,15 @@ enum BaneClip : uint32_t {
 static_assert(ResidentClipCount == 19 && BaneClipCount == 16);
 static_assert(uint32_t(ResidentMotion::Wake) == ResidentClipCount &&
               uint32_t(BaneMotion::Carry) == BaneClipCount);
+// Nomes no pacote, na ordem dos enums acima.
+constexpr std::array<std::string_view, ResidentClipCount> ResidentClips{
+    "idle", "walk", "Carried", "Clean", "Die", "Drink", "Eat", "Fall", "Fear", "Lie", "Limp", "Pain", "Shock", "Sit",
+    "Sleep", "Stand", "Talk", "Turn", "Wake"
+};
+constexpr std::array<std::string_view, BaneClipCount> BaneClips{
+    "idle", "walk", "run", "quiet", "retreat", "left", "right", "raise", "recoil", "pump", "reload1", "reload2",
+    "reload3", "reload4", "strike", "Bane_Carry"
+};
 
 struct LayerInfo {
     uint8_t cutoff{};       // 0 = opaco (modelColor.a = roughness); >0 = recorte (modelColor.a = alpha)
@@ -74,13 +85,15 @@ struct Morph {
     std::array<Delta, 3> delta;
 };
 struct Sample { vec3 origin; vec4 rotation; }; // Quaternion xyzw do GLB.
-// Malhas de todos os corpos em repouso, na ordem em que deform.comp.slang as lê.
+using Stretch = glm::mat2x3; // Matriz simétrica: a diagonal e xy, xz, yz.
+const Stretch Unstretched{vec3{1.f}, vec3{0.f}};
+// Uma malha em repouso, na ordem em que deform.comp.slang a lê.
 struct Rest {
-    std::vector<MeshVertex> vertices; // `layer` leva também a expressão do vértice, a partir do bit 7.
+    std::vector<MeshVertex> vertices;
     std::vector<Morph> morphs;
 };
 struct Lod {
-    uint32_t source{}, count{}; // Vértices em Rest.
+    uint32_t source{}, count{}; // Vértices em meshes().
     std::vector<uint32_t> indices; // Agrupados por faixa: opacos | cutout c/ sombra | cutout s/ sombra.
     std::array<uint32_t, 3> bands{}; // Índices de cada faixa.
     std::vector<Bounds> reach; // O que cada junta move, com qualquer expressão; half negativo: nada.
@@ -100,12 +113,22 @@ struct Leg {
     quat rest{1.f, 0.f, 0.f, 0.f};
 };
 struct Clip {
+    enum : uint32_t { Loops = 1, Contacts = 2, Stretches = 4, Expressions = 8, Known = 15 };
+    std::string name;
     uint32_t frames{}, flags{};
     float duration{}, stride{};
     std::vector<Sample> samples;
     std::vector<std::array<float, 2>> contact; // Quanto cada pé se apoia em cada quadro.
+    std::vector<Stretch> stretch;              // Deformação de cada junta; vazio quando só giram e andam.
+    std::vector<vec3> expression;
     float lead{}; // Parcela do ciclo em que o primeiro pé está no meio do apoio.
-    bool loops() const { return (flags & 1u) != 0; }
+    bool loops() const { return (flags & Loops) != 0; }
+};
+// Parte de uma criatura. Fora do corpo, cada junta dela se recolhe à junta-âncora.
+struct Part {
+    struct Joint { uint8_t joint, anchor; };
+    std::string id;
+    std::vector<Joint> joints;
 };
 // O que um corpo em cena leva de um quadro para o outro.
 struct Motion {
@@ -118,6 +141,8 @@ struct Motion {
     bool changed{};
     float left{}, span = Settle;
     std::vector<Pose> shown, gap;
+    std::vector<Stretch> stretched, stretchGap;
+    vec3 expression{}, expressionGap{};
     vec3 feet{}, feetGap{};
     float yaw{}, yawGap{};
     // Apoio dos pés: altura do piso sob cada um, descida do quadril e quanto a correção vale.
@@ -141,6 +166,10 @@ struct Model {
     std::array<Leg, 2> legs;
     std::vector<uint8_t> spineMask;
     std::vector<Clip> clips;
+    // Só na criatura. O primeiro clipe dela é a pose de repouso.
+    float stride{};
+    bool stretches{};
+    std::vector<Part> parts;
     Motion motion;
     int lod{};
 };
@@ -148,7 +177,8 @@ struct Model {
 // As estruturas lidas em bloco têm o layout escalar de actors.py, não Vertex.
 static_assert(std::endian::native == std::endian::little && std::numeric_limits<float>::is_iec559);
 static_assert(sizeof(LayerInfo) == 4 && sizeof(MeshVertex) == 48 && sizeof(Morph) == 76 && sizeof(Sample) == 28);
-static_assert(sizeof(std::array<float, 2>) == 8 && sizeof(vec3) == 12);
+static_assert(sizeof(std::array<float, 2>) == 8 && sizeof(vec3) == 12 && sizeof(Stretch) == 24 &&
+              sizeof(Part::Joint) == 2);
 
 class Reader {
 public:
@@ -180,6 +210,16 @@ public:
         require(count <= left / sizeof(T), "bloco fora do arquivo");
         out.resize(count);
         read(std::span{out});
+    }
+    void text(std::string& out) {
+        const uint16_t size = get<uint16_t>();
+        require(size <= left, "texto fora do arquivo");
+        out.resize(size);
+        read(std::as_writable_bytes(std::span{out}));
+    }
+    void skip(size_t bytes) {
+        require(bytes <= left && stream.seekg(std::streamoff(bytes), std::ios::cur), "arquivo truncado");
+        left -= bytes;
     }
     size_t remaining() const { return left; }
 
@@ -259,10 +299,13 @@ void partition(Lod& lod, std::span<const MeshVertex> vertices, std::span<const L
 
 void readLod(Reader& input, Lod& lod, uint32_t joints, std::span<const LayerInfo> layerInfo, Rest& rest) {
     const auto [nv, ni, nm] = input.get<std::array<uint32_t, 3>>();
+    if (!joints) {
+        input.require(!nv && !ni && !nm, "malha sem juntas");
+        return;
+    }
     input.require(nv > 0 && nv <= 260000 && ni >= 3 && ni <= 1500000 && ni % 3 == 0 && nm <= nv,
                   "contagens inválidas no LOD");
-    std::vector<MeshVertex> vertices;
-    std::vector<Morph> morphs;
+    auto& [vertices, morphs] = rest;
     input.block(vertices, nv);
     input.block(lod.indices, ni);
     input.block(morphs, nm);
@@ -277,7 +320,7 @@ void readLod(Reader& input, Lod& lod, uint32_t joints, std::span<const LayerInfo
             padded |= !v.weight[k];
             weight += v.weight[k];
         }
-        input.require(weight == (joints ? 255u : 0u), "pesos fora da faixa normalizada");
+        input.require(weight == 255u, "pesos fora da faixa normalizada");
     }
     for (uint32_t i : lod.indices) input.require(i < nv, "índice fora da malha");
     partition(lod, vertices, layerInfo);
@@ -290,20 +333,17 @@ void readLod(Reader& input, Lod& lod, uint32_t joints, std::span<const LayerInfo
             input.require(finite(value.position) && finite(value.normal), "delta de morph inválido");
     }
 
-    std::vector<std::array<vec3, 2>> limits(std::max(joints, 1u),
+    std::vector<std::array<vec3, 2>> limits(joints,
         {vec3{std::numeric_limits<float>::max()}, vec3{std::numeric_limits<float>::lowest()}});
     size_t next = 0;
     for (uint32_t i = 0; i < nv; ++i) {
-        auto& v = vertices[i];
-        if (!joints) v.joint = {}, v.weight = {255}; // Sem esqueleto, uma junta só gira o corpo.
+        const auto& v = vertices[i];
         vec3 low = v.position, high = v.position;
-        if (next < morphs.size() && morphs[next].index == i) {
-            for (const auto& value : morphs[next].delta) {
+        if (next < morphs.size() && morphs[next].index == i)
+            for (const auto& value : morphs[next++].delta) {
                 low += glm::min(value.position, vec3{0.f});
                 high += glm::max(value.position, vec3{0.f});
             }
-            v.layer |= uint32_t(rest.morphs.size() + ++next) * MaxLayers;
-        }
         for (size_t k = 0; k < 4 && v.weight[k]; ++k) {
             auto& [from, to] = limits[v.joint[k]];
             from = glm::min(from, low);
@@ -312,24 +352,22 @@ void readLod(Reader& input, Lod& lod, uint32_t joints, std::span<const LayerInfo
     }
     for (const auto& [low, high] : limits)
         lod.reach.push_back(low.x <= high.x ? Bounds{(low + high) * .5f, (high - low) * .5f} : Bounds{{}, vec3{-1.f}});
-    lod.source = uint32_t(rest.vertices.size());
     lod.count = nv;
-    rest.vertices.insert(rest.vertices.end(), vertices.begin(), vertices.end());
-    rest.morphs.insert(rest.morphs.end(), morphs.begin(), morphs.end());
 }
 
-void readClip(Reader& input, Clip& clip, uint32_t joints, bool gait) {
+void readClip(Reader& input, Clip& clip, uint32_t joints) {
+    input.text(clip.name);
     clip.frames = input.get<uint32_t>();
     clip.flags = input.get<uint32_t>();
     clip.duration = input.get<float>();
     clip.stride = input.get<float>();
-    input.require(clip.frames >= 2 && clip.frames <= 100000 && (clip.flags & ~1u) == 0 &&
+    input.require(clip.frames >= 2 && clip.frames <= 100000 && !(clip.flags & ~Clip::Known) &&
                   std::isfinite(clip.duration) && clip.duration > 0.f && clip.duration <= 3600.f &&
-                  std::isfinite(clip.stride), "clipe de animação inválido");
-    input.require(gait ? clip.stride > .01f && clip.stride < 10.f : clip.stride == 0.f,
-                  "passada de locomoção inválida");
+                  std::isfinite(clip.stride) && clip.stride >= 0.f, "clipe de animação inválido");
     input.block(clip.samples, size_t(clip.frames) * joints);
-    if (clip.stride > 0.f) input.block(clip.contact, clip.frames);
+    if (clip.flags & Clip::Contacts) input.block(clip.contact, clip.frames);
+    if (clip.flags & Clip::Stretches) input.block(clip.stretch, size_t(clip.frames) * joints);
+    if (clip.flags & Clip::Expressions) input.block(clip.expression, clip.frames);
     for (const auto& sample : clip.samples) {
         const float norm = glm::dot(sample.rotation, sample.rotation);
         input.require(finite(sample.origin) && std::isfinite(norm) && std::abs(norm - 1.f) < .002f,
@@ -337,6 +375,30 @@ void readClip(Reader& input, Clip& clip, uint32_t joints, bool gait) {
     }
     for (const auto& contact : clip.contact)
         for (float weight : contact) input.require(weight >= 0.f && weight <= 1.f, "peso de apoio inválido");
+    for (const auto& stretch : clip.stretch)
+        input.require(finite(stretch[0]) && finite(stretch[1]), "deformação de junta inválida");
+    for (const auto& expression : clip.expression)
+        input.require(expression == glm::clamp(expression, 0.f, 1.f), "expressão fora da faixa");
+}
+void readClips(Reader& input, Model& model) {
+    const uint32_t count = input.get<uint32_t>();
+    input.require(count >= 1 && count <= MaxClips, "quantidade de clipes inválida");
+    model.clips.resize(count);
+    for (auto& clip : model.clips) readClip(input, clip, model.joints);
+}
+// Deixa em `model.clips` os clipes que o código usa, na ordem do enum deles.
+void pickClips(Reader& input, Model& model, std::span<const std::string_view> names, auto gait) {
+    std::vector<Clip> picked;
+    picked.reserve(names.size());
+    for (uint32_t c = 0; c < names.size(); ++c) {
+        const auto found = std::ranges::find(model.clips, names[c], &Clip::name);
+        if (found == model.clips.end())
+            input.require(false, "\"" + model.id + "\" não tem o clipe \"" + std::string(names[c]) + "\"");
+        input.require(gait(c) ? found->stride > .01f && found->stride < 10.f && !found->contact.empty()
+                              : found->stride == 0.f, "passada de locomoção inválida");
+        picked.push_back(std::move(*found));
+    }
+    model.clips = std::move(picked);
 }
 
 Limb limbOf(const std::vector<Bone>& bones, std::array<uint32_t, 3> joints) {
@@ -348,21 +410,8 @@ Limb limbOf(const std::vector<Bone>& bones, std::array<uint32_t, 3> joints) {
     return limb;
 }
 
-void readRig(Reader& input, Model& model) {
+void readBones(Reader& input, Model& model) {
     const uint32_t n = model.joints;
-    model.hips = input.get<uint32_t>();
-    model.spine = input.get<uint32_t>();
-    model.chest = input.get<uint32_t>();
-    model.head = input.get<uint32_t>();
-    input.require(model.hips < n && model.spine < n && model.chest < n && model.head < n,
-                  "marcos do rig inválidos");
-    for (auto& leg : model.legs) {
-        leg.limb.joints = input.get<std::array<uint32_t, 3>>();
-        leg.sole = input.get<std::array<vec3, 2>>();
-        input.require(std::ranges::all_of(leg.limb.joints, [&](uint32_t j) { return j < n; }) &&
-                      finite(leg.sole[0]) && finite(leg.sole[1]), "referências do pé inválidas");
-    }
-    input.require(model.legs[0].limb.joints[0] != model.legs[1].limb.joints[0], "cadeia de locomoção duplicada");
     model.bones.resize(n);
     for (uint32_t j = 0; j < n; ++j) {
         auto& bone = model.bones[j];
@@ -390,7 +439,41 @@ void readRig(Reader& input, Model& model) {
     for (uint32_t j = 0; j < n; ++j) model.order[j] = j;
     std::stable_sort(model.order.begin(), model.order.end(),
                      [&](uint32_t a, uint32_t b) { return depth[a] < depth[b]; });
-    model.channels = model.kind == KindPlayer ? n + uint32_t(model.arms.size()) : n;
+    model.channels = n;
+}
+void readCreature(Reader& input, Model& model) {
+    model.stride = input.get<float>();
+    input.require(std::isfinite(model.stride) && model.stride > 0.f, "passada da criatura inválida");
+    const uint32_t count = input.get<uint32_t>();
+    input.require(count <= input.remaining(), "quantidade de partes inválida");
+    model.parts.resize(count);
+    for (auto& part : model.parts) {
+        input.text(part.id);
+        input.block(part.joints, input.get<uint32_t>());
+        input.require(!part.id.empty() && !part.joints.empty() &&
+                      std::ranges::all_of(part.joints, [&](Part::Joint p) {
+                          return p.joint < model.joints && p.anchor < model.joints;
+                      }), "parte da criatura inválida");
+    }
+    readClips(input, model);
+    model.stretches = std::ranges::any_of(model.clips, [](const Clip& clip) { return !clip.stretch.empty(); });
+}
+void readHumanoid(Reader& input, Model& model) {
+    const uint32_t n = model.joints;
+    model.hips = input.get<uint32_t>();
+    model.spine = input.get<uint32_t>();
+    model.chest = input.get<uint32_t>();
+    model.head = input.get<uint32_t>();
+    input.require(model.hips < n && model.spine < n && model.chest < n && model.head < n,
+                  "marcos do rig inválidos");
+    for (auto& leg : model.legs) {
+        leg.limb.joints = input.get<std::array<uint32_t, 3>>();
+        leg.sole = input.get<std::array<vec3, 2>>();
+        input.require(std::ranges::all_of(leg.limb.joints, [&](uint32_t j) { return j < n; }) &&
+                      finite(leg.sole[0]) && finite(leg.sole[1]), "referências do pé inválidas");
+    }
+    input.require(model.legs[0].limb.joints[0] != model.legs[1].limb.joints[0], "cadeia de locomoção duplicada");
+    if (model.kind == KindPlayer) model.channels += uint32_t(model.arms.size());
     model.spineMask.assign(model.channels, 1); // A pegada segue as camadas do tronco.
     std::fill_n(model.spineMask.begin(), n, uint8_t(0));
     for (uint32_t j = 0; j < n; ++j)
@@ -436,13 +519,60 @@ void readRig(Reader& input, Model& model) {
                       "coxa, canela e pé fora de sequência");
         leg.limb = limbOf(model.bones, leg.limb.joints);
     }
-    const uint32_t expected = model.kind == KindPlayer ? uint32_t(BaneClipCount) : uint32_t(ResidentClipCount);
-    const uint32_t count = input.get<uint32_t>();
-    input.require(count == expected, "quantidade de clipes incompatível");
-    model.clips.resize(count);
-    for (uint32_t c = 0; c < count; ++c)
-        readClip(input, model.clips[c], n, model.kind == KindPlayer ? c >= BWalk && c <= BRight : c == RWalk);
+    readClips(input, model);
+    if (model.kind == KindPlayer)
+        pickClips(input, model, BaneClips, [](uint32_t c) { return c >= BWalk && c <= BRight; });
+    else
+        pickClips(input, model, ResidentClips, [](uint32_t c) { return c == RWalk; });
 }
+
+// Um arquivo de personagens. As texturas ficam por ler até se saber quais modelos valem.
+struct Package {
+    Package(const std::filesystem::path& path, bool creatures) : input(path) {
+        const auto magic = input.get<std::array<char, 4>>();
+        const auto [version, count, layers] = input.get<std::array<uint32_t, 3>>();
+        input.require(magic == std::array{'V', 'A', 'C', 'T'} && version == 5 && count >= 1 && count <= input.remaining() &&
+                      layers <= MaxLayers, "cabeçalho ou versão incompatível (esperado VACT v5)");
+        input.block(looks, layers);
+        used.resize(layers);
+        models.resize(count);
+        rests.resize(count);
+        for (size_t i = 0; i < models.size(); ++i) {
+            auto& model = models[i];
+            model.kind = input.get<uint8_t>();
+            input.require(model.kind <= KindPlayer, "tipo de modelo inválido");
+            input.require(!creatures || model.kind == KindCreature, "o pacote de uma espécie só pode ter criaturas");
+            input.text(model.id);
+            input.text(model.name);
+            model.height = input.get<float>();
+            model.radius = input.get<float>();
+            input.require(!model.id.empty() && !model.name.empty() &&
+                          std::isfinite(model.height) && model.height > 0.f &&
+                          std::isfinite(model.radius) && model.radius > 0.f,
+                          "metadados do modelo inválidos");
+            model.joints = input.get<uint32_t>();
+            model.floor = input.get<float>();
+            // Criatura sem juntas é espécie sem modelo.
+            input.require(std::isfinite(model.floor) && model.joints <= MaxBones &&
+                          (model.joints || model.kind == KindCreature), "rig do modelo incompatível");
+            if (model.joints) {
+                readBones(input, model);
+                if (model.kind == KindCreature) readCreature(input, model);
+                else readHumanoid(input, model);
+            }
+            for (size_t k = 0; k < 2; ++k) readLod(input, model.lods[k], model.joints, looks, rests[i][k]);
+            const auto& [near, far] = model.lods;
+            input.require(far.count <= near.count && far.indices.size() <= near.indices.size(), "LOD maior que o próximo");
+        }
+        input.require(input.remaining() == size_t(2) * layers * TileBytes, "bloco de texturas incompatível");
+    }
+
+    Reader input;
+    std::vector<LayerInfo> looks;
+    std::vector<uint8_t> used; // Camadas de algum modelo que ficou.
+    std::vector<Model> models;
+    std::vector<std::array<Rest, 2>> rests;
+};
 
 struct Cursor { uint32_t frame; float amount; };
 Cursor cursor(const Clip& clip, float time) {
@@ -660,12 +790,34 @@ void advanceResident(const Model& model, Motion& m, const Cue& cue, uint32_t see
     advanceClips(model, m, dt, cue.distance);
     if (action >= 0 && cue.seconds >= 0.f) m.clipTime[action] = cue.seconds; // cursor() limita ao clipe.
 }
-void advanceParasite(Motion& m, const Actor& actor, float dt, bool snap) {
-    const float speed = motionOf(actor);
+// Clipe da ação; sem ele, o de andar ou o de ficar parada e, por fim, o repouso.
+int creatureClip(const Model& model, const CreaturePose& pose, bool moving) {
+    const std::array<std::string_view, 3> wanted{
+        !pose.alive ? "morte" : !pose.action.empty() ? pose.action : moving ? "andar" : "parado",
+        moving ? "andar" : "parado", "parado"};
+    for (auto name : std::span{wanted}.first(pose.alive ? wanted.size() : 1))
+        if (const auto clip = std::ranges::find(model.clips, name, &Clip::name); clip != model.clips.end())
+            return int(clip - model.clips.begin());
+    return 0;
+}
+void advanceCreature(const Model& model, Motion& m, const CreaturePose& pose, float dt, bool snap) {
+    const float speed = seconds(pose.speed);
     const float response = approach(dt, 11.f, snap);
     m.move = std::lerp(m.move, smooth(.025f, .64f, speed), response);
-    m.wound = std::lerp(m.wound, scalar(actor.hurt), response);
-    m.walkPhase = wrap(m.walkPhase + dt * speed / .30f);
+    m.wound = std::lerp(m.wound, scalar(pose.hurt), response);
+    m.walkPhase = wrap(m.walkPhase + dt * speed / model.stride);
+    const int source = creatureClip(model, pose, speed > .025f);
+    const Clip& clip = model.clips[source];
+    m.changed = source != m.source || (pose.seconds >= 0.f && pose.seconds + .02f < m.posed);
+    m.span = clip.loops() ? Settle : .5f * Settle; // O que acontece uma vez só precisa aparecer inteiro.
+    m.source = source;
+    m.posed = pose.seconds;
+    float& time = m.clipTime[source];
+    if (clip.stride > 0.f) time = m.walkPhase * clip.duration;
+    else if (pose.seconds >= 0.f) time = pose.seconds; // cursor() limita ao clipe.
+    else if (m.changed) time = !snap ? 0.f : clip.loops() ? m.walkPhase * clip.duration : clip.duration;
+    else if (clip.loops()) time = std::fmod(time + dt, clip.duration);
+    else time = std::min(time + dt, clip.duration);
 }
 void advanceBane(const Model& model, Motion& m, const BanePose& pose, float dt, bool snap) {
     m.blink = spontaneousBlink(m.blinkClock, 99u, dt);
@@ -707,7 +859,9 @@ void advanceBane(const Model& model, Motion& m, const BanePose& pose, float dt, 
 }
 
 // Leva a pose exibida até a nova fonte sem salto. `feet` e `yaw` entram com o lugar do corpo e saem com o exibido.
-void settle(Motion& m, std::span<Pose> local, vec3& feet, float& yaw, float dt, bool snap) {
+// Devolve quanto da diferença ainda aparece.
+float settle(Motion& m, std::span<Pose> local, vec3& feet, float& yaw, float dt, bool snap) {
+    float w = 0.f;
     if (snap) {
         m.left = 0.f;
     } else if (m.changed) {
@@ -720,7 +874,7 @@ void settle(Motion& m, std::span<Pose> local, vec3& feet, float& yaw, float dt, 
     }
     if (m.left > 0.f) {
         m.left = std::max(0.f, m.left - dt);
-        const float w = smooth(0.f, m.span, m.left);
+        w = smooth(0.f, m.span, m.left);
         for (size_t j = 0; j < local.size(); ++j)
             local[j] = {local[j].origin + m.gap[j].origin * w,
                         blend(quat{1.f, 0.f, 0.f, 0.f}, m.gap[j].rotation, w) * local[j].rotation};
@@ -731,6 +885,7 @@ void settle(Motion& m, std::span<Pose> local, vec3& feet, float& yaw, float dt, 
     m.feet = feet;
     m.yaw = yaw;
     m.seen = true;
+    return w;
 }
 quat turn(vec3 from, vec3 to) {
     from = unit(from, Forward);
@@ -805,6 +960,11 @@ void stand(const Model& model, Motion& m, std::span<Pose> world, vec3 feet, floa
     for (size_t i = 0; i < model.legs.size(); ++i) reach(model.legs[i].limb, world, target[i], front);
 }
 
+Transform stretched(const Stretch& value, const Transform& bind) {
+    const vec3 d = value[0], s = value[1];
+    const mat3 stretch{{d.x, s.x, s.y}, {s.x, d.y, s.z}, {s.y, s.z, d.z}};
+    return {stretch * bind.basis, stretch * bind.origin};
+}
 Transform skinTransform(const Pose& world, const Transform& inverseBind, const mat3& actorRotation) {
     const mat3 basis = actorRotation * glm::mat3_cast(world.rotation);
     return {basis * inverseBind.basis, basis * inverseBind.origin + actorRotation * world.origin};
@@ -847,16 +1007,68 @@ struct Crowd {
     }
 };
 
-void drawParasite(const Model& model, const Motion& m, const Actor& actor, const Lod& mesh, Crowd& out) {
-    const mat3 yaw = glm::mat3_cast(glm::angleAxis(std::isfinite(actor.yaw) ? actor.yaw : 0.f, Up));
-    auto origin = finite(actor.feet) ? actor.feet : vec3{0.f};
-    const float stroke = std::sin(Tau * m.walkPhase) * m.move;
-    const float retraction = m.wound;
-    const float reach = actor.alive ? std::max(0.f, stroke) * (1.f - retraction) : 0.f;
-    const float pull = actor.alive ? std::lerp(std::max(0.f, -stroke), .94f, retraction) : .72f;
-    const float height = actor.alive ? 1.f : .28f;
-    origin.y -= model.floor * height;
-    out.add(&m, mesh, {reach, pull, 0.f}, origin, std::array{Transform{yaw, vec3{0.f}}}, height);
+void drawCreature(const Model& model, Motion& m, const CreaturePose& pose, vec3 feet, const Lod& mesh, Crowd& out,
+                  float dt, bool snap) {
+    const auto& clip = model.clips[m.source];
+    const Cursor at = cursor(clip, m.clipTime[m.source]);
+    Skeleton local{}, world{};
+    for (uint32_t j = 0; j < model.joints; ++j) local[j] = sample(clip, at, j, model.joints);
+    vec3 expression = clip.expression.empty() ? vec3{0.f}
+                                              : glm::mix(clip.expression[at.frame], clip.expression[at.frame + 1], at.amount);
+    float height = 1.f;
+    if (m.source == 0) {
+        // Sem clipe, as duas primeiras formas da malha esticam e recolhem o corpo.
+        const float stroke = std::sin(Tau * m.walkPhase) * m.move;
+        const float reach = pose.alive ? std::max(0.f, stroke) * (1.f - m.wound) : 0.f;
+        const float pull = pose.alive ? std::lerp(std::max(0.f, -stroke), .94f, m.wound) : .72f;
+        expression = glm::min(expression + vec3{reach, pull, 0.f}, 1.f);
+        if (!pose.alive) height = .28f;
+    }
+    // Quem chama conduz o corpo: só a pose se ajeita aos poucos, não o lugar.
+    m.feet = feet;
+    float yaw = 0.f;
+    const float fresh = settle(m, std::span{local}.first(model.joints), feet, yaw, dt, snap);
+    auto ease = [&]<class T>(T& shown, T& gap, T& value) {
+        if (snap) gap = T{0.f};
+        else if (m.changed) gap = shown - value;
+        value += gap * fresh;
+        shown = value;
+    };
+    ease(m.expression, m.expressionGap, expression);
+    solveWorld(model, local, world);
+
+    const float norm = glm::dot(pose.orientation, pose.orientation);
+    const quat orientation = std::isfinite(norm) && norm > 1e-6f ? pose.orientation * (1.f / std::sqrt(norm))
+                                                                 : quat{1.f, 0.f, 0.f, 0.f};
+    const mat3 facing = glm::mat3_cast(orientation);
+    std::array<Transform, MaxBones> transforms{};
+    if (model.stretches) {
+        m.stretched.resize(model.joints, Unstretched);
+        m.stretchGap.resize(model.joints, Stretch{0.f});
+    }
+    for (uint32_t j = 0; j < model.joints; ++j) {
+        Transform bind = model.bones[j].bind;
+        if (model.stretches) {
+            Stretch value = Unstretched;
+            if (!clip.stretch.empty()) {
+                const auto* frame = &clip.stretch[at.frame * model.joints + j];
+                value = frame[0] + (frame[model.joints] - frame[0]) * at.amount;
+            }
+            ease(m.stretched[j], m.stretchGap[j], value);
+            bind = stretched(value, bind);
+        }
+        transforms[j] = skinTransform(world[j], bind, facing);
+    }
+    // As juntas vêm do pai para o filho: entre duas partes perdidas, vale a âncora mais alta.
+    std::array<uint8_t, MaxBones> anchor;
+    anchor.fill(MaxBones);
+    for (auto id : pose.lost)
+        if (const auto part = std::ranges::find(model.parts, id, &Part::id); part != model.parts.end())
+            for (const auto [joint, to] : part->joints) anchor[joint] = std::min(anchor[joint], to);
+    for (uint32_t j = 0; j < model.joints; ++j)
+        if (anchor[j] != MaxBones) transforms[j] = {mat3{0.f}, facing * world[anchor[j]].origin};
+    out.add(&m, mesh, expression, feet - facing * Up * (model.floor * height),
+            std::span{transforms}.first(model.joints), height);
 }
 
 // Sentar, deitar e levantar trazem só a pose, sem mover a pelve: o corpo desce até o que o sustenta.
@@ -965,6 +1177,10 @@ void drawBane(const Model& model, Motion& m, const BanePose& bane, const Ground&
 // Cada corpo respira, fala e pisca fora de compasso com os outros.
 Motion enter(const Model& model, size_t index) {
     Motion m;
+    if (model.kind == KindCreature) {
+        m.walkPhase = wrap(.37f * float(index));
+        return m;
+    }
     if (!model.clips.empty()) m.clipTime[RIdle] = std::fmod(.17f * float(index), 1.f) * model.clips[RIdle].duration;
     m.voicePhase = .23f * float(index);
     m.blinkClock = .75f * float(index);
@@ -973,16 +1189,19 @@ Motion enter(const Model& model, size_t index) {
 }
 
 struct Actors::Data {
+    struct Hash : std::hash<std::string_view> { using is_transparent = void; };
+    template<class T> using ById = std::unordered_map<std::string, T, Hash, std::equal_to<>>;
+
     std::vector<Model> models;
     std::vector<CharacterInfo> characterInfos;
     std::vector<size_t> characterModels;
-    std::unordered_map<std::string, size_t> byId;
-    std::unordered_map<std::string, size_t> charInfoById;
-    std::optional<size_t> creatureModel;
+    ById<size_t> byId;
+    ById<size_t> charInfoById;
+    std::optional<size_t> castCreature; // A que ocupa o slot da criatura no estado.
     std::optional<size_t> playerModel;
-    // Personagens postos na planta: o mesmo modelo pode aparecer várias vezes.
+    // Personagens postos na planta e criaturas: o mesmo modelo pode aparecer várias vezes.
     struct Placed { size_t model; uint32_t seed; Motion motion; };
-    std::unordered_map<std::string, Placed> placed;
+    ById<Placed> placed;
     Ground ground;
     std::vector<std::byte> meshes;
     std::vector<uint32_t> indices;
@@ -992,7 +1211,8 @@ struct Actors::Data {
     uint32_t maxVertices{}, indexCount{};
     uint64_t indexRevision{};
     void perform(const GameState&, vec3 viewer, float dt);
-    void perform(std::span<const PlacedActor>, vec3 viewer, float dt, size_t reservedVertices, size_t reservedIndices);
+    void perform(std::span<const PlacedActor>, std::span<const CreaturePose>, vec3 viewer, float dt,
+                 size_t reservedVertices, size_t reservedIndices);
     void arrange();
 };
 
@@ -1015,86 +1235,121 @@ void Actors::Data::arrange() {
     indexCount = uint32_t(out - indices.data());
 }
 
-Actors::Actors(const std::filesystem::path& package) : data(std::make_unique<Data>()) {
-    Reader input(package);
-    const auto magic = input.get<std::array<char, 4>>();
-    const auto [version, count, layers] = input.get<std::array<uint32_t, 3>>();
-    input.require(magic == std::array{'V', 'A', 'C', 'T'} && version == 4 && count >= 1 &&
-                  layers > 0 && layers <= MaxLayers, "cabeçalho ou versão incompatível (esperado VACT v4)");
-    std::vector<LayerInfo> layerInfo;
-    input.block(layerInfo, layers);
-    Rest rest;
-    data->models.resize(count);
-    size_t maxI = 0;
-    size_t charOffset = 0;
-    auto readString = [&](std::string& out) {
-        const uint16_t len = input.get<uint16_t>();
-        out.resize(len);
-        if (len) input.read(std::span{reinterpret_cast<std::byte*>(out.data()), len});
-    };
-    for (size_t i = 0; i < data->models.size(); ++i) {
-        auto& model = data->models[i];
-        model.kind = input.get<uint8_t>();
-        input.require(model.kind <= KindPlayer, "tipo de modelo inválido");
-        readString(model.id);
-        readString(model.name);
-        model.height = input.get<float>();
-        model.radius = input.get<float>();
-        input.require(!model.id.empty() && !model.name.empty() &&
-                      std::isfinite(model.height) && model.height > 0.f &&
-                      std::isfinite(model.radius) && model.radius > 0.f,
-                      "metadados do modelo inválidos");
-        input.require(data->byId.emplace(model.id, i).second, "identificador de modelo duplicado");
-        model.joints = input.get<uint32_t>();
-        model.floor = input.get<float>();
-        input.require(std::isfinite(model.floor) &&
-                      (model.kind == KindCreature ? model.joints == 0
-                                                  : model.joints > 0 && model.joints <= MaxBones),
-                      "rig do modelo incompatível");
-        if (model.joints) readRig(input, model);
-        for (auto& lod : model.lods) readLod(input, lod, model.joints, layerInfo, rest);
-        const auto& near = model.lods[0];
-        const auto& far = model.lods[1];
-        input.require(far.count <= near.count && far.indices.size() <= near.indices.size(), "LOD maior que o próximo");
-        data->maxVertices += near.count;
-        maxI += near.indices.size();
-        if (model.joints) prepare(model);
-        if (model.kind == KindCharacter) {
-            data->charInfoById.emplace(model.id, data->characterInfos.size());
-            data->characterInfos.push_back({model.id, model.name, model.height, model.radius});
-            data->characterModels.push_back(i);
-            model.motion = enter(model, charOffset++);
-        } else if (model.kind == KindCreature) {
-            data->creatureModel = i;
-        } else if (model.kind == KindPlayer) {
-            data->playerModel = i;
-            model.motion = enter(model, i);
+Actors::Actors(const std::filesystem::path& package, std::span<const std::filesystem::path> species)
+    : data(std::make_unique<Data>()) {
+    std::vector<Package> packages;
+    packages.reserve(1 + species.size());
+    packages.emplace_back(package, false);
+    for (const auto& path : species) packages.emplace_back(path, true);
+    struct Origin { Package* package; size_t index; };
+    std::vector<Origin> origins;
+    for (auto& from : packages)
+        for (size_t i = 0; i < from.models.size(); ++i) {
+            const auto [at, added] = data->byId.try_emplace(from.models[i].id, origins.size());
+            if (added) {
+                if (!data->castCreature && from.models[i].kind == KindCreature && &from == packages.data())
+                    data->castCreature = origins.size();
+                origins.push_back({&from, i});
+                continue;
+            }
+            auto& origin = origins[at->second];
+            from.input.require(origin.package != &from, "identificador de modelo duplicado");
+            from.input.require(origin.package->models[origin.index].kind == KindCreature,
+                               "a espécie usa o identificador de um personagem do elenco");
+            origin = {&from, i};
         }
-    }
-    const size_t textureBytes = size_t(2) * layers * TileBytes;
-    input.require(input.remaining() == textureBytes, "bloco de texturas incompatível");
-    input.block(data->tiles, textureBytes);
-    data->indices.resize(maxI);
 
-    // bulb.r = rugosidade, bulb.g = cutoff superfície, bulb.b = cutoff sombra, bulb.a = 0.
+    size_t vertexCount = 0, morphCount = 0;
+    for (const auto [from, index] : origins)
+        for (const auto& rest : from->rests[index]) {
+            vertexCount += rest.vertices.size();
+            morphCount += rest.morphs.size();
+            for (const auto& v : rest.vertices) from->used[v.layer] = 1;
+        }
+    size_t layers = 0;
+    for (const auto& from : packages) layers += size_t(std::ranges::count(from.used, uint8_t(1)));
+    if (layers > MaxLayers)
+        throw std::runtime_error("As texturas do elenco e das espécies somam " + std::to_string(layers) +
+                                 " camadas; o limite é " + std::to_string(MaxLayers) +
+                                 ". Use menos espécies ou menos materiais por modelo.");
+
+    // Cor e recorte por camada: r = rugosidade, g = cutoff na superfície, b = cutoff na sombra.
     std::array<uint32_t, MaxLayers> looks{};
-    for (size_t i = 0; i < layerInfo.size(); ++i)
-        looks[i] = uint32_t(layerInfo[i].roughness) | (uint32_t(layerInfo[i].cutoff) << 8u) |
-                   (uint32_t(layerInfo[i].shadowCutoff) << 16u);
+    data->tiles.resize(2 * layers * TileBytes);
+    std::vector<std::vector<uint32_t>> slots(packages.size());
+    uint32_t next = 0;
+    for (size_t p = 0; p < packages.size(); ++p) {
+        auto& [input, info, used, models, rests] = packages[p];
+        for (size_t i = 0; i < info.size(); ++i) {
+            slots[p].push_back(next);
+            if (used[i])
+                looks[next++] = uint32_t(info[i].roughness) | (uint32_t(info[i].cutoff) << 8u) |
+                                (uint32_t(info[i].shadowCutoff) << 16u);
+        }
+        for (size_t half = 0; half < 2; ++half)
+            for (size_t i = 0; i < info.size(); ++i) {
+                if (used[i]) input.read(std::span{data->tiles}.subspan((half * layers + slots[p][i]) * TileBytes, TileBytes));
+                else input.skip(TileBytes);
+            }
+    }
+
     auto append = [&](auto values) {
         const auto bytes = std::as_bytes(values);
         data->meshes.insert(data->meshes.end(), bytes.begin(), bytes.end());
     };
-    data->meshes.reserve(sizeof(looks) + rest.vertices.size() * sizeof(MeshVertex) + rest.morphs.size() * sizeof(Morph));
+    data->meshes.reserve(sizeof(looks) + vertexCount * sizeof(MeshVertex) + morphCount * sizeof(Morph));
     append(std::span{looks});
-    append(std::span{rest.vertices});
+    size_t indexLimit = 0, creatureVertices = 0, creatureIndices = 0, largestVertices = 0, largestIndices = 0;
+    uint32_t source = 0, morphs = 0;
+    data->models.reserve(origins.size());
+    for (const auto [from, index] : origins) {
+        const size_t i = data->models.size();
+        auto& model = data->models.emplace_back(std::move(from->models[index]));
+        const auto& slot = slots[size_t(from - packages.data())];
+        for (size_t k = 0; k < model.lods.size(); ++k) {
+            auto& [vertices, deltas] = from->rests[index][k];
+            for (auto& v : vertices) v.layer = slot[v.layer];
+            // A partir do bit 7, `layer` leva a expressão do vértice.
+            for (const auto& delta : deltas) vertices[delta.index].layer |= ++morphs * MaxLayers;
+            model.lods[k].source = source;
+            source += model.lods[k].count;
+            append(std::span{vertices});
+            vertices = {};
+        }
+        const auto& near = model.lods[0];
+        if (model.kind == KindCreature) {
+            creatureVertices += near.count;
+            creatureIndices += near.indices.size();
+            largestVertices = std::max(largestVertices, size_t(near.count));
+            largestIndices = std::max(largestIndices, near.indices.size());
+            continue;
+        }
+        data->maxVertices += near.count;
+        indexLimit += near.indices.size();
+        prepare(model);
+        if (model.kind == KindCharacter) {
+            model.motion = enter(model, data->characterInfos.size());
+            data->charInfoById.emplace(model.id, data->characterInfos.size());
+            data->characterInfos.push_back({model.id, model.name, model.height, model.radius});
+            data->characterModels.push_back(i);
+        } else {
+            data->playerModel = i;
+            model.motion = enter(model, i);
+        }
+    }
     data->crowd.morphs = uint32_t(data->meshes.size() / sizeof(uint32_t));
-    append(std::span{rest.morphs});
+    for (const auto [from, index] : origins)
+        for (const auto& rest : from->rests[index]) append(std::span{rest.morphs});
+    data->maxVertices += uint32_t(std::max(creatureVertices, LargestCreatures * largestVertices));
+    data->indices.resize(indexLimit + std::max(creatureIndices, LargestCreatures * largestIndices));
 }
 
 Actors::~Actors() = default;
 
 void Actors::setGround(Ground ground) { data->ground = std::move(ground); }
+
+// Distância a partir da qual o corpo troca para a malha simples.
+float simplifies(const Model& model) { return model.kind == KindCreature ? std::max(4.6f, 4.f * model.height) : 6.5f; }
 
 void Actors::Data::perform(const GameState& state, vec3 viewer, float dt) {
     // Só os quatro residentes ocupam slot de estado; extras do catálogo entram apenas pela planta.
@@ -1105,20 +1360,21 @@ void Actors::Data::perform(const GameState& state, vec3 viewer, float dt) {
             m.seen = false;
             return;
         }
-        const bool isCreature = model.kind == KindCreature;
         const vec3 feet = finite(state.actors[slot].feet) ? state.actors[slot].feet : vec3{0.f};
         const float distance = lengthSquared(feet - viewer);
-        const float split = isCreature ? 4.6f : 6.5f;
-        const float threshold = split + (model.lod == 1 ? -.4f : .4f);
+        const float threshold = simplifies(model) + (model.lod == 1 ? -.4f : .4f);
         model.lod = distance > threshold * threshold ? 1 : 0;
         const bool snap = appears(m, feet);
         const auto& geometry = model.lods[model.lod];
-        if (isCreature) {
+        if (model.kind == KindCreature) {
             const auto& actor = state.actors[slot];
-            advanceParasite(m, actor, dt, snap);
-            m.feet = feet;
-            m.seen = true;
-            drawParasite(model, m, actor, geometry, crowd);
+            CreaturePose pose;
+            pose.orientation = glm::angleAxis(std::isfinite(actor.yaw) ? actor.yaw : 0.f, Up);
+            pose.speed = actor.speed;
+            pose.hurt = actor.hurt;
+            pose.alive = actor.alive;
+            advanceCreature(model, m, pose, dt, snap);
+            drawCreature(model, m, pose, feet, geometry, crowd, dt, snap);
         } else {
             Cue cue{state.actors[slot], stateClip(state, int(slot))};
             cue.actor.feet = feet;
@@ -1133,11 +1389,11 @@ void Actors::Data::perform(const GameState& state, vec3 viewer, float dt) {
     };
     for (size_t slot = 0; slot < std::min(characterModels.size(), size_t(Parasite)); ++slot)
         act(characterModels[slot], slot);
-    if (creatureModel) act(*creatureModel, Parasite);
+    if (castCreature && models[*castCreature].joints) act(*castCreature, Parasite);
 }
 
 void Actors::animate(vec3 viewer, float dt, const BanePose& bane, std::span<const PlacedActor> placed,
-                     const GameState* cast) {
+                     const GameState* cast, std::span<const CreaturePose> creatures) {
     dt = std::isfinite(dt) ? std::max(0.f, dt) : 0.f;
     data->posed.clear();
     data->crowd.clear();
@@ -1158,7 +1414,7 @@ void Actors::animate(vec3 viewer, float dt, const BanePose& bane, std::span<cons
         vertices += lod->count;
         indices += lod->indices.size();
     }
-    data->perform(placed, viewer, dt, vertices, indices);
+    data->perform(placed, creatures, viewer, dt, vertices, indices);
     data->arrange();
 }
 
@@ -1169,29 +1425,46 @@ float Actors::duration(BaneMotion motion) const {
     return clip <= clips.size() ? clips[clip - 1].duration : 0.f;
 }
 
-// Os buffers da GPU comportam cada modelo próximo uma vez; os postos dividem o que o jogador e o elenco deixaram.
-void Actors::Data::perform(std::span<const PlacedActor> poses, vec3 viewer, float dt, size_t usedV, size_t usedI) {
+// Os buffers da GPU têm tamanho fixo: criaturas e personagens postos dividem o que o jogador e o elenco deixaram.
+void Actors::Data::perform(std::span<const PlacedActor> people, std::span<const CreaturePose> creatures, vec3 viewer,
+                           float dt, size_t usedV, size_t usedI) {
     struct Candidate {
-        const PlacedActor* pose;
+        const PlacedActor* person; // Nulo em quem veio de `creatures`.
+        CreaturePose creature;
+        std::string_view id;
         size_t modelIndex;
         vec3 feet;
         float dist2;
         int lod; // -1 = fora do orçamento
     };
     std::vector<Candidate> list;
-    list.reserve(poses.size());
-    for (const auto& pose : poses) {
-        auto it = byId.find(pose.modelId);
-        if (it == byId.end()) continue;
-        const vec3 feet = finite(pose.feet) ? pose.feet : vec3{0.f};
-        list.push_back({&pose, it->second, feet, lengthSquared(feet - viewer), -1});
+    list.reserve(people.size() + creatures.size());
+    auto enlist = [&](const PlacedActor* person, const CreaturePose& creature, std::string_view id,
+                      std::string_view modelId, vec3 at) {
+        const auto it = byId.find(modelId);
+        if (it == byId.end() || !models[it->second].joints) return;
+        const auto kind = models[it->second].kind;
+        if (kind == KindPlayer || (kind == KindCharacter && !person)) return;
+        const vec3 feet = finite(at) ? at : vec3{0.f};
+        list.push_back({person, creature, id, it->second, feet, lengthSquared(feet - viewer), -1});
+    };
+    for (const auto& pose : creatures)
+        if (pose.visible) enlist(nullptr, pose, pose.id, pose.species, pose.feet);
+    for (const auto& pose : people) {
+        CreaturePose creature; // Para quando o modelo posto na planta é o de uma criatura.
+        creature.orientation = glm::angleAxis(std::isfinite(pose.yaw) ? pose.yaw : 0.f, Up);
+        creature.speed = float(pose.walking);
+        enlist(&pose, creature, pose.id, pose.modelId, pose.feet);
     }
     std::erase_if(placed, [&](const auto& entry) {
         return std::ranges::none_of(list, [&](const Candidate& c) {
-            return c.pose->id == entry.first && c.modelIndex == entry.second.model;
+            return c.id == entry.first && c.modelIndex == entry.second.model;
         });
     });
-    std::ranges::sort(list, [](const Candidate& a, const Candidate& b) { return a.dist2 < b.dist2; });
+    // Uma criatura que age sem ser vista seria injusta: ela escolhe antes de quem só compõe a cena.
+    std::ranges::sort(list, [](const Candidate& a, const Candidate& b) {
+        return !a.person != !b.person ? !a.person : a.dist2 < b.dist2;
+    });
 
     auto fits = [&](size_t v, size_t idx) { return v <= maxVertices && idx <= indices.size(); };
     // Passada 1: garante o máximo de instâncias próximas em LOD1 dentro do buffer GPU fixo.
@@ -1204,10 +1477,10 @@ void Actors::Data::perform(std::span<const PlacedActor> poses, vec3 viewer, floa
         }
     }
     // Passada 2: promove para LOD0 da mais próxima à mais distante enquanto houver folga.
-    constexpr float lod0Dist2 = 6.5f * 6.5f;
     for (auto& c : list) {
-        if (c.lod != 1 || c.dist2 > lod0Dist2) continue;
         const auto& model = models[c.modelIndex];
+        const float near = simplifies(model);
+        if (c.lod != 1 || c.dist2 > near * near) continue;
         const size_t dv = model.lods[0].count - model.lods[1].count;
         const size_t di = model.lods[0].indices.size() - model.lods[1].indices.size();
         if (fits(usedV + dv, usedI + di)) {
@@ -1218,22 +1491,27 @@ void Actors::Data::perform(std::span<const PlacedActor> poses, vec3 viewer, floa
     }
 
     for (const auto& c : list) {
-        const auto& pose = *c.pose;
         const auto& model = models[c.modelIndex];
-        const float yawAngle = std::isfinite(pose.yaw) ? pose.yaw : 0.f;
+        auto found = placed.find(c.id);
         if (c.lod < 0) {
-            placed.erase(pose.id);
+            if (found != placed.end()) placed.erase(found);
             continue;
         }
-        const auto& mesh = model.lods[c.lod];
-        if (model.kind == KindCharacter) {
+        if (found == placed.end()) {
             const auto count = uint32_t(placed.size());
-            auto& [_, seed, m] =
-                placed.try_emplace(pose.id, c.modelIndex, count, enter(model, count)).first->second;
-            const bool snap = appears(m, c.feet);
+            found = placed.emplace(c.id, Placed{c.modelIndex, count, enter(model, count)}).first;
+        }
+        auto& [_, seed, m] = found->second;
+        const auto& mesh = model.lods[c.lod];
+        const bool snap = appears(m, c.feet);
+        if (model.kind == KindCreature) {
+            advanceCreature(model, m, c.creature, dt, snap);
+            drawCreature(model, m, c.creature, c.feet, mesh, crowd, dt, snap);
+        } else {
+            const auto& pose = *c.person;
             Cue cue;
             cue.actor.feet = c.feet;
-            cue.actor.yaw = yawAngle;
+            cue.actor.yaw = std::isfinite(pose.yaw) ? pose.yaw : 0.f;
             cue.actor.talk = pose.talk;
             cue.actor.alive = true;
             if (pose.motion != ResidentMotion::Auto) {
@@ -1246,11 +1524,6 @@ void Actors::Data::perform(std::span<const PlacedActor> poses, vec3 viewer, floa
             }
             advanceResident(model, m, cue, seed, dt, snap);
             drawResident(model, m, cue, ground, mesh, crowd, dt, snap);
-        } else {
-            const mat3 yaw = glm::mat3_cast(glm::angleAxis(yawAngle, Up));
-            vec3 origin = c.feet;
-            origin.y -= model.floor;
-            crowd.add(nullptr, mesh, vec3{0.f}, origin, std::array{Transform{yaw, vec3{0.f}}});
         }
         posed.push_back(&mesh);
     }
@@ -1267,6 +1540,35 @@ std::span<const CharacterInfo> Actors::characters() const { return data->charact
 const CharacterInfo* Actors::findCharacter(std::string_view id) const {
     auto it = data->charInfoById.find(std::string(id));
     return it == data->charInfoById.end() ? nullptr : &data->characterInfos[it->second];
+}
+
+std::vector<PartBounds> Actors::partBounds(std::string_view species) const {
+    std::vector<PartBounds> result;
+    const auto found = data->byId.find(species);
+    if (found == data->byId.end()) return result;
+    const auto& model = data->models[found->second];
+    if (model.kind != KindCreature || !model.joints) return result;
+    const auto& rest = model.clips.front();
+    Skeleton local{}, world{};
+    sampleLocal(model, rest, 0.f, local);
+    solveWorld(model, local, world);
+    for (const auto& part : model.parts) {
+        vec3 low{std::numeric_limits<float>::max()}, high{std::numeric_limits<float>::lowest()};
+        for (const auto [joint, anchor] : part.joints) {
+            const auto& reach = model.lods[0].reach[joint];
+            if (reach.half.x < 0.f) continue;
+            Transform bind = model.bones[joint].bind;
+            if (!rest.stretch.empty()) bind = stretched(rest.stretch[joint], bind);
+            const auto [basis, origin] = skinTransform(world[joint], bind, mat3{1.f});
+            const vec3 center = basis * reach.center + origin - Up * model.floor;
+            const vec3 half = glm::abs(basis[0]) * reach.half.x + glm::abs(basis[1]) * reach.half.y +
+                              glm::abs(basis[2]) * reach.half.z;
+            low = glm::min(low, center - half);
+            high = glm::max(high, center + half);
+        }
+        if (low.x <= high.x) result.push_back({part.id, low, high});
+    }
+    return result;
 }
 
 std::span<const std::byte> Actors::meshes() const { return data->meshes; }

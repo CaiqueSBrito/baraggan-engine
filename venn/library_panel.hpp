@@ -1,31 +1,52 @@
 #pragma once
 
 #include <nlohmann/json_fwd.hpp>
+#include <array>
 #include <string>
 #include <vector>
 
 namespace venn {
+// Itens que o autor põe na cena. Só mostra e devolve ações; quem altera a cena é o editor.
 struct LibraryPanel {
-    nlohmann::json draw(const nlohmann::json& catalog, const nlohmann::json& d,
-                        const std::vector<std::string>& selection);
+    // Dados do editor emprestados por um quadro. `blocked` diz por que nada pode ser inserido agora e
+    // `homeless`, por que nenhuma criatura pode; `species` é a lista de espécies, nula antes de lida.
+    struct Contents {
+        const nlohmann::json &catalog, &draft, &layers, &clips;
+        const char* blocked = nullptr;
+        const nlohmann::json* species = nullptr;
+        const char* homeless = nullptr;
+    };
+    // `op`: place, instantiate, create_sound, material, blueprint, inspect, pick (escolher arquivo),
+    // species (abrir a espécie) ou new_species.
+    nlohmann::json draw(const Contents& contents);
+    // Detalhes do modelo ou prefab escolhido por último; falso se não houver.
+    bool inspector(const Contents& contents, nlohmann::json& action);
+    void inspect(); // O item escolhido na categoria aberta passa ao inspetor.
+    void release() { shown.clear(); }
+    void show(const std::string& name, bool prefab);
+    void offer(std::string path, const Contents& contents); // Arquivo escolhido: abre a janela de importar.
+    nlohmann::json importForm(const Contents& contents);
 
 private:
-    struct TabState {
-        std::string query, selected;
-    } models, prefabs;
-
-    std::string category, importPath, importId, importCategory, prefabName;
-    // Espaço reutilizado para chaves emprestadas apenas durante draw().
+    enum Category { Models, Prefabs, Materials, Sounds, Blueprints, Species, Categories };
+    struct Tab { std::string query, selected; };
+    std::array<Tab,Categories> tabs;
+    int open = Models;
+    std::string filter; // Categoria dos modelos.
+    std::string shown;
+    bool shownPrefab = false, reveal = false;
+    std::string importPath, importId, importCategory;
+    bool offered = false;
+    // Espaço reutilizado para chaves emprestadas apenas durante um quadro.
     std::vector<const std::string*> keys;
 
     std::string materialPath, materialDigest;
     std::vector<std::string> materialNames;
     bool materialsAvailable = false, usesDefaultMaterial = false;
 
-    nlohmann::json drawTab(bool prefab, const nlohmann::json& entries, const nlohmann::json& catalog,
-                           const nlohmann::json& imports, const std::vector<std::string>& selection);
-    nlohmann::json importForm(const nlohmann::json& imports);
-    nlohmann::json prefabForm(const nlohmann::json& entries, const std::vector<std::string>& selection);
+    nlohmann::json items(const Contents& contents);
+    nlohmann::json grid(const Contents& contents, bool typing);
+    bool card(const Contents& contents, const std::string& id, float width, float height);
     void updateMaterials(const nlohmann::json& model);
 };
 } // namespace venn

@@ -1,15 +1,19 @@
-"""Autoria de ocorrências pelo editor 3D: listar, gravar, preparar e jogar.
+"""Autoria de ocorrências pelo editor 3D: listar, gravar, verificar, preparar e jogar.
 
-O editor mostra a casa em coordenadas locais; o manifesto de um bairro guarda coordenadas de
-mundo. A conversão acontece aqui, e um ponto que o autor não tocou volta com o valor original.
+Vale para todas as ocorrências, estejam ou não no lugar aberto. Os pontos são sempre de mundo.
 """
 from copy import deepcopy
+from functools import cached_property
+from itertools import count
+import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
 import bake
 import construction
+import district
 import editing
 import house
 import occurrence
@@ -20,10 +24,11 @@ import studio
 SCENE = Path(__file__).resolve().parent
 
 
-def template():
-    """Ponto de partida de uma ocorrência nova; o editor preenche a abertura com a câmera."""
+def template(taken):
+    """Ponto de partida de uma ocorrência nova; o editor preenche o local e a abertura."""
+    identifier = next(name for name in (f'vig-{number:03d}' for number in count(1)) if name not in taken)
     return dict(
-        formato=1, id='', rotulo='', titulo='',
+        formato=1, id=identifier, rotulo='OCORRÊNCIA '+identifier.upper(), titulo='',
         contrato=dict(contratante='', cliente='', endereco='', pedido='', valor=300,
                       desconto_dano=occurrence.DEFAULT_DISCOUNT),
         relogio=occurrence.DEFAULT_CLOCK, elenco='',
@@ -36,45 +41,6 @@ def deposit():
     return dict(posicao=[0, 0, 0], **occurrence.DEFAULT_DEPOSIT_STATS, aviso=occurrence.DEFAULT_DEPOSIT_NOTICE)
 
 
-def _points(manifest):
-    """Cada ponto do manifesto como (dono, chave), para ler e trocar no lugar."""
-    opening = manifest['abertura']
-    yield opening, 'olho'
-    if opening.get('degrau') is not None:
-        yield opening, 'degrau'
-    if manifest['deposito'] is not None:
-        yield manifest['deposito'], 'posicao'
-    if manifest['disjuntor'] is not None:
-        yield manifest, 'disjuntor'
-    for i in range(len(manifest['vigilia'])):
-        yield manifest['vigilia'], i
-    for trace in manifest['vestigios']:
-        yield trace, 'posicao'
-
-
-def localize(manifest, offset):
-    result = deepcopy(manifest)
-    if any(offset):
-        for owner, field in _points(result):
-            owner[field] = [round(value-shift, 6) for value, shift in zip(owner[field], offset)]
-    return result
-
-
-def globalize(manifest, offset, previous=None):
-    result = deepcopy(manifest)
-    if not any(offset):
-        return result
-    # O arredondamento não pode deslocar pontos que o autor não moveu.
-    kept = {}
-    if previous is not None:
-        for (owner, field), (source, key) in zip(_points(localize(previous, offset)), _points(previous)):
-            kept[tuple(owner[field])] = source[key]
-    for owner, field in _points(result):
-        point = owner[field]
-        owner[field] = kept.get(tuple(point)) or [round(value+shift, 6) for value, shift in zip(point, offset)]
-    return result
-
-
 def _ordered(value, shape):
     """Devolve as chaves à ordem do formato; o editor não a preserva."""
     if isinstance(shape, dict):
@@ -85,144 +51,336 @@ def _ordered(value, shape):
 
 
 def _token(manifest):
-    # `prepare` troca só a revisão da residência; isso não invalida um rascunho aberto.
-    return editing.digest({key: value for key, value in manifest.items() if key != 'residencia'})
+    # `prepare` troca a revisão e regrava os números já normalizados; isso não invalida um rascunho aberto.
+    opening = manifest['abertura']
+    return editing.digest(dict(
+        manifest, abertura=dict(opening, frente=[round(v, 9) for v in opening['frente']]),
+        local={k: v for k, v in manifest['local'].items() if k != 'revisao'}))
+
+
+def _target(field):
+    """Campo de uma recusa como caminho JSON no manifesto; vazio quando ela é do arquivo inteiro."""
+    path = re.sub(r'\[(\d+)\]', r'.\1', field).removeprefix('manifesto.')
+    return '' if path in ('arquivo', 'raiz', 'manifesto') else '/' + path.replace('.', '/')
+
+
+def _problem(detail, level='error', target=None, subject=''):
+    text = f'{detail["cause"]}. {detail["fix"]}'
+    text = f'{subject}: {text}' if subject else text[:1].upper() + text[1:]
+    return dict(level=level, target=_target(detail['field']) if target is None else target, text=text)
+
+
+def _reported(issue, manifest, level):
+    """Item do relatório de verificação apontado para o ponto do manifesto ou para a peça da cena."""
+    entity, field = issue['entity'], issue['field']
+    kind, _, name = entity.partition('/')
+    if kind == 'occurrence':
+        return _problem(issue, level)
+    if kind == 'vestigio':
+        index = next(i for i, trace in enumerate(manifest['vestigios']) if trace['id'] == name)
+        return _problem(issue, level, f'/vestigios/{index}/{field}')
+    if entity == 'deposito':
+        return _problem(issue, level, '/deposito' if field == entity else f'/deposito/{field}')
+    if entity == 'disjuntor' or entity.startswith('vigilia['):
+        return _problem(issue, level, _target(entity))
+    if name.startswith('npc/'):
+        # Uma fala não é um objeto da cena: o aviso leva ao morador dela.
+        resident = '/'.join(entity.split('/')[:3])
+        return _problem(issue, level, resident, entity.removeprefix(resident).strip('/'))
+    placed = name and not entity.startswith('/')  # Um caminho absoluto é um arquivo, não uma peça.
+    return _problem(issue, level, entity if placed else '', '' if placed else entity)
+
+
+def _stamp(path):
+    try:
+        status = path.stat()
+    except FileNotFoundError:
+        return path, None
+    return path, status.st_mtime_ns, status.st_size
+
+
+class _Scene:
+    """Planta ou bairro como está no disco, relido só quando ele ou uma planta usada muda."""
+
+    def __init__(self, path):
+        self.path = path
+        self.stamps = [_stamp(path), _stamp(SCENE / 'scene.json')]
+        data = house.read_json(path)
+        neighborhood = isinstance(data, dict) and 'buildings' in data
+        if neighborhood and isinstance(data['buildings'], list):
+            plans = {row['plan'] for row in data['buildings'] if isinstance(row, dict) and isinstance(row.get('plan'), str)}
+            self.stamps.extend(_stamp(path.parent / plan) for plan in sorted(plans))
+        self.doc = editing.Document(path, neighborhood)
+        self.houses = district.homes(self.doc.buildings)
+
+    def current(self):
+        return all(_stamp(stamp[0]) == stamp for stamp in self.stamps)
+
+    @cached_property
+    def revision(self):
+        return studio.revision(self.doc)
+
+    @cached_property
+    def layout(self):
+        return house.layout(construction.plan(self.doc, self.houses[0], []).building)
 
 
 class Desk:
-    """Ocorrências da casa aberta e os processos que as preparam e jogam."""
+    """Todas as ocorrências e os processos que as verificam, preparam e jogam."""
 
     def __init__(self, directory):
-        self.directory = directory
-        self.jobs = {}
+        self.directory = Path(directory)
+        self.jobs, self.scenes, self.files = {}, {}, {}
+        self.problems = []
 
-    def request(self, doc, neighborhood, casa, action):
+    def request(self, action):
         op = action['op']
-        if op == 'status':
-            return dict(jobs=self._status())
         saved = None
         if op == 'save':
-            saved = self._save(doc, neighborhood, casa, action)
+            saved = self._save(action)
+        elif op == 'check':
+            self._check(action['manifest'])
         elif op in ('prepare', 'play'):
-            self._start(op, doc, neighborhood, casa, action['id'])
-        elif op != 'list':
+            self._start(op, action['id'])
+        elif op not in ('list', 'status'):
             raise ValueError(f'Operação de ocorrência desconhecida: {op}')
-        return dict(self._listing(doc, neighborhood, casa), saved=saved, jobs=self._status())
+        if op == 'status':
+            return dict(jobs=self._status())
+        return dict(self._listing(), saved=saved, jobs=self._status(), problems=self.problems)
 
-    def _offset(self, doc, neighborhood, casa):
-        if not neighborhood:
-            return 0., 0., 0.
-        return tuple(float(v) for v in doc.buildings[casa].entities[casa].components['position'])
+    def prepared(self, document):
+        """Pacote pronto de uma ocorrência sem casa neste bairro como ele está no disco."""
+        for _, manifest in self._manifests()[0]:
+            place = manifest['local']
+            if 'bairro' in place and place['casa'] is None and self._path(place) == document.path \
+                    and place['revisao'] == studio.revision(document) and not self._stale(manifest):
+                return self._package(manifest)
+        return None
 
-    def _belongs(self, residence, doc, neighborhood, casa):
-        path = residence.get('bairro' if neighborhood else 'planta')
-        return path is not None and occurrence._resolve_scene_path(path) == Path(doc.path).resolve() and \
-            (not neighborhood or residence['casa'] == casa)
+    @staticmethod
+    def _path(place):
+        return occurrence._resolve_scene_path(place['planta'] if 'planta' in place else place['bairro'])
 
-    def _listing(self, doc, neighborhood, casa):
-        offset = self._offset(doc, neighborhood, casa)
-        items, errors, ids = [], [], []
+    @staticmethod
+    def _package(manifest):
+        return occurrence.VIG_PACKAGE if 'planta' in manifest['local'] else \
+            occurrence.PACKAGE_ROOT / manifest['id'] / 'casa.vig'
+
+    def _scene(self, path):
+        scene = self.scenes.get(path)
+        if scene is None or not scene.current():
+            scene = self.scenes[path] = _Scene(path)
+        return scene
+
+    def _manifests(self):
+        """Manifestos válidos, como estão no arquivo e normalizados, erros dos outros e todos os identificadores."""
+        manifests, errors, ids = [], [], []
         for path in sorted(occurrence.OCCURRENCES_DIR.glob('*.json')):
             ids.append(path.stem)
             try:
                 raw = house.read_json(path)
-                occurrence.validate(raw, expected_id=path.stem)
+                manifests.append((raw, occurrence.validate(raw, expected_id=path.stem)))
             except (OSError, ValueError) as error:
                 errors.append(dict(id=path.stem, message=f'{path.name}: {error}'))
-                continue
-            if self._belongs(raw['residencia'], doc, neighborhood, casa):
-                stale = self._stale(raw, doc, neighborhood, casa)
-                items.append(dict(id=path.stem, manifest=localize(raw, offset), token=_token(raw),
-                                  ready=not stale, stale=stale))
-        return dict(items=items, errors=errors, ids=ids, template=template(), deposit=deposit())
+        return manifests, errors, ids
 
-    def _stale(self, manifest, doc, neighborhood, casa):
-        """Por que a ocorrência não pode ser jogada agora; vazio se pode."""
-        if neighborhood:
-            package = occurrence.PACKAGE_ROOT / manifest['id'] / 'casa.vig'
-            current = manifest['residencia']['revisao'] == studio.revision(doc)
+    def _listing(self):
+        manifests, errors, ids = self._manifests()
+        items = []
+        for raw, manifest in manifests:
+            stale = self._stale(manifest)
+            items.append(dict(id=manifest['id'], manifest=raw, token=_token(manifest), ready=not stale, stale=stale))
+        casts = [dict(id=cast, label=cast.capitalize() or 'Sem elenco') for cast in occurrence.CAST_RULES]
+        return dict(items=items, errors=errors, ids=ids, template=template(ids), deposit=deposit(), casts=casts,
+                    places=self._places())
+
+    def _places(self):
+        """Bairros e plantas da pasta da cena."""
+        files = {}
+        for path in sorted(occurrence.SCENE_DIR.glob('*.json')):
+            known = self.files.get(path)
+            stamp = _stamp(path)
+            files[path] = known if known and known[0] == stamp else (stamp, self._place(path))
+        self.files = files
+        return [place for _, place in files.values() if place]
+
+    @staticmethod
+    def _place(path):
+        try:
+            data = house.read_json(path)
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        if isinstance(rows := data.get('buildings'), list):
+            houses = [row['id'] for row in rows if isinstance(row, dict) and row.get('classification') == 'playable'
+                      and isinstance(row.get('id'), str)]
+        elif isinstance(data.get('rooms'), dict):
+            houses = ['A']
         else:
-            package = occurrence.VIG_PACKAGE
-            current = package.with_suffix('.studio').is_file() and \
-                package.with_suffix('.studio').stat().st_mtime >= Path(doc.path).stat().st_mtime
+            return None
+        return dict(source=path.name, neighborhood='buildings' in data, houses=houses)
+
+    def _site(self, manifest, owner):
+        """Cena do local de um manifesto; recusa um local que não existe ou não tem pacote de jogo."""
+        place = manifest['local']
+        field = 'planta' if 'planta' in place else 'bairro'
+        path = self._path(place)
+        if field == 'planta' and path != occurrence.VIG_PLAN.resolve():
+            raise Invalid(owner, 'local.planta', 'esta planta não tem pacote de jogo',
+                          'Coloque a casa em um bairro e escolha o bairro.')
+        if not path.is_file():
+            raise Invalid(owner, f'local.{field}', f'o arquivo "{place[field]}" não existe', 'Escolha outro local.')
+        try:
+            scene = self._scene(path)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            raise Invalid(owner, f'local.{field}', f'a cena "{place[field]}" tem um erro ({error})',
+                          'Corrija a cena ou escolha outro local.') from error
+        if scene.doc.neighborhood != (field == 'bairro'):
+            raise Invalid(owner, f'local.{field}', f'"{place[field]}" não é ' + ('um bairro' if field == 'bairro' else 'uma planta'),
+                          'Escolha outro local.')
+        if place.get('casa') is not None and place['casa'] not in scene.houses:
+            raise Invalid(owner, 'local.casa', f'a casa "{place["casa"]}" não está no bairro',
+                          'Escolha outra casa ou nenhuma.')
+        return scene
+
+    def _stale(self, manifest):
+        """Por que a ocorrência não pode ser jogada agora; vazio se pode."""
+        try:
+            scene = self._site(manifest, '')
+        except Invalid as error:
+            return _problem(error.detail)['text']
+        package = self._package(manifest)
+        tables = package.with_suffix('.studio')
         try:
             index = bake.require_base(package, package.with_suffix('.edit.json'))
         except ValueError:
             return 'Falta preparar a cena desta ocorrência.'
-        if not package.with_suffix('.studio').is_file():
+        if not tables.is_file():
             return 'Falta preparar a cena desta ocorrência.'
-        if not neighborhood:
-            current = current and house.layout(construction.plan(doc, casa, []).building) == index['layout']
+        if 'planta' in manifest['local']:
+            current = tables.stat().st_mtime >= scene.path.stat().st_mtime and scene.layout == index['layout']
+        else:
+            current = manifest['local']['revisao'] == scene.revision
         return '' if current else 'A cena mudou depois do preparo.'
 
-    def _save(self, doc, neighborhood, casa, action):
-        manifest, token = deepcopy(action['manifest']), action.get('token')
+    def _save(self, action):
+        """Grava o rascunho e devolve o id dele, ou None com o motivo da recusa em `problems`."""
+        try:
+            manifest, scene = self._accept(deepcopy(action['manifest']), action.get('token'))
+        except Invalid as error:
+            self.problems = [_problem(error.detail)]
+            return None
+        self.problems = occurrence.position_notices(manifest, scene.doc)
+        return manifest['id']
+
+    def _accept(self, manifest, token):
         identifier = occurrence._check_id(manifest.get('id'))
         owner, path = f'occurrence/{identifier}', occurrence._manifest_path(identifier)
-        previous = None
+        previous = {}
         if token is None:
             if path.exists():
                 raise Invalid(owner, 'id', f'ocorrência "{identifier}" já existe', 'Escolha outro identificador.')
-            if neighborhood:
-                occurrence._playable_building(doc, casa, owner)
-                residence = dict(bairro=occurrence._relative_to_scene(doc.path), casa=casa,
-                                 revisao=studio.revision(doc))
-            else:
-                if Path(doc.path).resolve() != occurrence.VIG_PLAN.resolve():
-                    raise Invalid(owner, 'residencia', 'esta planta não tem pacote de jogo',
-                                  'Coloque a casa em um bairro e abra o bairro no editor.')
-                residence = dict(planta=occurrence._relative_to_scene(doc.path))
         else:
-            previous = house.read_json(path)
-            if _token(previous) != token:
+            if not path.is_file():
+                raise Invalid(owner, 'arquivo', 'o manifesto foi apagado fora do editor',
+                              'Descarte as alterações do painel e crie a ocorrência de novo.')
+            stored = occurrence.load_file(path, expected_id=identifier)
+            if _token(stored) != token:
                 raise Invalid(owner, 'arquivo', 'o manifesto mudou fora do editor',
                               'Descarte as alterações do painel para ver a versão atual.')
-            residence = previous['residencia']
-        manifest['residencia'] = residence
-        # Valide antes de percorrer os pontos: o rascunho pode ter um vetor incompleto.
-        occurrence.validate(manifest, expected_id=identifier)
-        limits = occurrence._building_bounds(doc, casa, world=False)
-        if manifest['disjuntor'] is not None:
-            occurrence._require_inside(limits, manifest['disjuntor'], owner, 'disjuntor')
-        for i, trace in enumerate(manifest['vestigios']):
-            occurrence._require_inside(limits, trace['posicao'], owner, f'vestigios[{i}].posicao')
-        if not manifest['abertura']['cabine']:
-            occurrence._require_free_start(manifest['abertura']['olho'], (0, 0, 0), owner)
-        manifest = globalize(manifest, self._offset(doc, neighborhood, casa), previous)
-        occurrence._save_manifest(path, _ordered(manifest, occurrence.validate(manifest, expected_id=identifier)))
-        return identifier
+            previous = stored['local']
+        place = manifest.get('local')
+        if isinstance(place, dict) and 'bairro' in place:
+            # Só o preparo dá uma revisão; ela vale enquanto o lugar é o mesmo.
+            same = all(place.get(field) == previous.get(field, '') for field in ('bairro', 'casa'))
+            place['revisao'] = previous['revisao'] if same else ''
+        valid = occurrence.validate(manifest, expected_id=identifier)
+        scene = self._site(valid, owner)
+        casa = 'A' if 'planta' in place else place['casa']
+        if casa is not None and not valid['abertura']['cabine']:
+            offset = scene.doc.buildings[casa].entities[casa].components['position'] if scene.doc.neighborhood else (0, 0, 0)
+            occurrence._require_free_start(valid['abertura']['olho'], offset, owner)
+        occurrence._save_manifest(path, _ordered(manifest, valid))
+        return valid, scene
 
-    def _start(self, kind, doc, neighborhood, casa, identifier):
+    def _running(self, kind):
+        job = self.jobs.get(kind)
+        return bool(job) and job['process'] is not None and job['process'].poll() is None
+
+    def _launch(self, kind, identifier, command, report=None, **job):
+        log = self.directory / f'{kind}.log'
+        with log.open('wb') as output:
+            process = subprocess.Popen([sys.executable, *command], stdin=subprocess.DEVNULL,
+                                       stdout=report or output, stderr=output)
+        self.jobs[kind] = dict(job, id=identifier, process=process, log=log)
+
+    def _start(self, kind, identifier):
         manifest = occurrence.load(identifier)
-        owner = f'occurrence/{identifier}'
-        if not self._belongs(manifest['residencia'], doc, neighborhood, casa):
-            raise Invalid(owner, 'residencia', 'a ocorrência é de outra casa', 'Abra a casa dela no editor.')
-        for name, message in (('prepare', 'Há um preparo em andamento.'), ('play', 'A ocorrência já está aberta.')):
-            job = self.jobs.get(name)
-            if job and job['process'].poll() is None and (kind == name or kind == 'play'):
-                raise ValueError(message)
+        scene = self._site(manifest, f'occurrence/{identifier}')
+        if self._running('prepare'):
+            raise ValueError('Há um preparo em andamento.')
         if kind == 'play':
-            stale = self._stale(manifest, doc, neighborhood, casa)
+            if self._running('play'):
+                raise ValueError('A ocorrência já está aberta em outra janela.')
+            stale = self._stale(manifest)
             if stale:
                 raise ValueError(f'{stale} Use Preparar.')
             command = [SCENE / 'incident.py', '--ocorrencia', identifier]
-        elif neighborhood:
+        elif scene.doc.neighborhood:
             command = [SCENE / 'works.py', 'occurrence', 'prepare', identifier]
         else:
             command = [SCENE / 'dev.py', 'build', '--affected']
-        log = Path(self.directory) / f'{kind}.log'
-        with log.open('wb') as output:
-            process = subprocess.Popen([sys.executable, *command], stdin=subprocess.DEVNULL, stdout=output,
-                                       stderr=subprocess.STDOUT)
-        self.jobs[kind] = dict(id=identifier, process=process, log=log)
+        self._launch(kind, identifier, command)
+
+    def _check(self, draft):
+        """Começa a verificação do rascunho; o que já impede de começar é o próprio resultado."""
+        if self._running('check'):
+            raise ValueError('Há uma verificação em andamento.')
+        identifier = draft.get('id')
+        try:
+            manifest = occurrence.validate(draft, expected_id=occurrence._check_id(identifier))
+            notices = occurrence.position_notices(manifest, self._site(manifest, f'occurrence/{identifier}').doc)
+        except Invalid as error:
+            self.problems = [_problem(error.detail)]
+            self.jobs['check'] = dict(id=str(identifier or ''), process=None, problems=self.problems)
+            return
+        source, report = self.directory / 'verificar.json', self.directory / 'verificar.relatorio.json'
+        source.write_text(json.dumps(manifest, ensure_ascii=False, allow_nan=False), encoding='utf-8')
+        with report.open('wb') as output:
+            self._launch('check', identifier, [SCENE / 'works.py', 'occurrence', 'check', identifier,
+                                               '--manifesto', source, '--json'],
+                         report=output, manifest=manifest, notices=notices, path=report)
+
+    @staticmethod
+    def _findings(job):
+        """Problemas de uma verificação terminada; None se ela quebrou antes de concluir."""
+        manifest = job['manifest']
+        try:
+            report = json.loads(job['path'].read_text(encoding='utf-8'))
+        except ValueError:
+            try:
+                detail = json.loads(job['log'].read_text(encoding='utf-8', errors='replace').strip().splitlines()[-1])['error']
+            except (ValueError, IndexError, KeyError, TypeError):
+                return None
+            # `works` assina os erros internos dele; os outros são recusas do manifesto ou da cena.
+            return None if detail['entity'] == 'works' else [_reported(detail, manifest, 'error'), *job['notices']]
+        return [*(_reported(issue, manifest, 'error') for issue in report['erros']),
+                *(_reported(issue, manifest, 'notice') for issue in report['avisos']), *job['notices']]
 
     def _status(self):
         result = {}
         for kind, job in self.jobs.items():
-            code = job['process'].poll()
-            row = dict(id=job['id'], running=code is None, failed=bool(code), message='')
-            if code:
+            code = 0 if job['process'] is None else job['process'].poll()
+            if kind == 'check' and code is not None and 'problems' not in job:
+                job['problems'] = self._findings(job)
+                self.problems = job['problems'] or []
+            failed = job['problems'] is None if 'problems' in job else bool(code)
+            row = dict(id=job['id'], running=code is None, failed=failed, message='')
+            if failed:
                 lines = job['log'].read_text(errors='replace').strip().splitlines()
                 row['message'] = lines[-1] if lines else f'Processo encerrado com código {code}.'
+            if job.get('problems') is not None:
+                row['problems'] = job['problems']
             result[kind] = row
         return result

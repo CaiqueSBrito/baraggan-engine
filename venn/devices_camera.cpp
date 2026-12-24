@@ -1,5 +1,5 @@
 #include "devices_camera.hpp"
-#include "behavior.hpp"
+#include "creature.hpp"
 #include "occurrence.hpp"
 #include "renderer.hpp"
 
@@ -272,7 +272,7 @@ int detectSubject(const Room& room, const View& view, const GameState& game,
         if (depth <= .08f || depth > 12.f) return false;
         if (std::abs(glm::dot(offset, right)) > depth * tanHalfHorizontal) return false;
         if (std::abs(glm::dot(offset, cameraUp)) > depth * tanHalfVertical) return false;
-        return lineOfSight(room, view, lens, point);
+        return visible(room, view, lens, point);
     };
 
     glm::vec3 point{};

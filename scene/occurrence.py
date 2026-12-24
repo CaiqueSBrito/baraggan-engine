@@ -11,6 +11,7 @@ import case_pickup
 import construction
 import editing
 import house
+import species_schema
 import studio
 from structure import Invalid, bounds
 
@@ -34,16 +35,21 @@ CLOCK_RE = re.compile(r'^(\d{2}):(\d{2})$')
 PLAYER_RADIUS = .25
 
 TOP_KEYS = (
-    'formato', 'id', 'rotulo', 'titulo', 'contrato', 'relogio', 'residencia',
+    'formato', 'id', 'rotulo', 'titulo', 'contrato', 'relogio', 'local',
     'elenco', 'abertura', 'kit', 'deposito', 'disjuntor', 'vigilia', 'vestigios',
 )
 CONTRACT_KEYS = ('contratante', 'cliente', 'endereco', 'pedido', 'valor', 'desconto_dano')
-PLAN_RESIDENCE_KEYS = ('planta',)
-DISTRICT_RESIDENCE_KEYS = ('bairro', 'casa', 'revisao')
+PLAN_PLACE_KEYS = ('planta',)
+DISTRICT_PLACE_KEYS = ('bairro', 'casa', 'revisao')
 OPENING_KEYS = ('olho', 'frente', 'cabine', 'degrau', 'aviso')
 KIT_KEYS = ('socorro',)
 DEPOSIT_KEYS = ('posicao', 'alcance', 'cartuchos', 'socorro', 'cameras', 'sensores', 'armadilhas', 'aviso')
 TRACE_KEYS = ('id', 'titulo', 'nota', 'posicao', 'alcance')
+CREATURE_KEYS = ('id', 'especie', 'posicao', 'direcao', 'ferimentos', 'memoria', 'traumas',
+                 'adaptacoes', 'territorio', 'hospedeiro')
+CREATURE_MEMORY_KEYS = ('sentido', 'posicao')
+CREATURE_ADAPT_KEYS = ('agente', 'fator')
+CREATURE_TERRITORY_KEYS = ('centro', 'raio')
 
 DEFAULT_CLOCK = 73800
 DEFAULT_DISCOUNT = 10
@@ -235,16 +241,61 @@ def _building_bounds(doc, casa, *, world=True):
     return limits
 
 
-def _require_inside(limits, point, owner, field):
-    if not all(lo - 1e-6 <= value <= hi + 1e-6 for value, (lo, hi) in zip(point, limits)):
-        raise Invalid(
-            owner, field,
-            f'ponto {point} fora dos limites do prédio '
-            f'(X [{limits[0][0]:.2f}, {limits[0][1]:.2f}], '
-            f'Y [{limits[1][0]:.2f}, {limits[1][1]:.2f}], '
-            f'Z [{limits[2][0]:.2f}, {limits[2][1]:.2f}])',
-            'Escolha coordenadas dentro dos limites do prédio desta ocorrência.',
-        )
+def _district(path, owner, field):
+    path = _resolve_scene_path(path)
+    if not path.is_file():
+        raise Invalid(owner, field, f'bairro não encontrado: {path}', 'Confira o caminho do bairro.')
+    return editing.Document(path, neighborhood=True)
+
+
+def _site(doc, casa, owner):
+    """Planta e deslocamento da casa no bairro; sem casa, nenhuma planta e a origem do mundo."""
+    if casa is None:
+        return None, (0.0, 0.0, 0.0)
+    building = _playable_building(doc, casa, owner)
+    spec = next(b for b in doc.data['buildings'] if b['id'] == casa)
+    offset = tuple(float(v) for v in building.entities[casa].components['position'])
+    return (doc.path.parent / spec['plan']).resolve(), offset
+
+
+def points(manifest):
+    """Pontos de mundo do manifesto: (caminho JSON, nome para o autor, posição)."""
+    opening = manifest['abertura']
+    yield '/abertura/olho', 'O ponto inicial', opening['olho']
+    if opening['degrau'] is not None:
+        yield '/abertura/degrau', 'O ponto ao descer da cabine', opening['degrau']
+    if manifest['deposito'] is not None:
+        yield '/deposito/posicao', 'O depósito', manifest['deposito']['posicao']
+    if manifest['disjuntor'] is not None:
+        yield '/disjuntor', 'O quadro de luz', manifest['disjuntor']
+    for i, point in enumerate(manifest['vigilia']):
+        yield f'/vigilia/{i}', f'O ponto de vigília {i+1}', point
+    for i, trace in enumerate(manifest['vestigios']):
+        yield f'/vestigios/{i}/posicao', f'O vestígio "{trace["titulo"]}"', trace['posicao']
+
+
+def position_notices(manifest, doc=None):
+    """Avisos de posição de um manifesto válido: [{level, target, text}]. Nunca bloqueiam.
+
+    `doc` é o documento do local (com rascunho, por exemplo); ausente, é lido do disco."""
+    import neighborhood
+    place = manifest['local']
+    if doc is None:
+        doc = (editing.Document(_resolve_scene_path(place['planta'])) if 'planta' in place
+               else _district(place['bairro'], f'occurrence/{manifest["id"]}', 'local.bairro'))
+    x0, z0, x1, z1 = neighborhood.ground(doc)
+    casa = 'A' if 'planta' in place else place['casa']
+    notices = []
+    for target, label, point in points(manifest):
+        if not (x0 <= point[0] <= x1 and z0 <= point[2] <= z1):
+            text = f'{label} está fora do terreno.'
+        elif target == '/disjuntor' and casa in doc.buildings and not all(
+                lo-1e-6 <= value <= hi+1e-6 for value, (lo, hi) in zip(point, _building_bounds(doc, casa))):
+            text = f'{label} está fora do prédio.'
+        else:
+            continue
+        notices.append(dict(level='notice', target=target, text=text))
+    return notices
 
 
 def _require_free_start(eye, offset, owner):
@@ -264,13 +315,82 @@ def _check_relative_path(value, owner, field):
     return value
 
 
+def _check_creatures(value, owner):
+    """Criaturas da ocorrência: chave opcional; a espécie e o modelo são resolvidos pelo jogo."""
+    if not isinstance(value, list):
+        raise Invalid(owner, 'criaturas', 'lista inválida', 'Use uma lista de criaturas.')
+    creatures, seen = [], set()
+    for index, raw in enumerate(value):
+        field = f'criaturas[{index}]'
+        item = _require_keys(raw, owner, field, CREATURE_KEYS)
+        ident = _check_id(item['id'], owner, f'{field}.id')
+        if ident in seen:
+            raise Invalid(owner, f'{field}.id', 'id repetido', 'Cada criatura precisa de um id único.')
+        seen.add(ident)
+        species = item['especie']
+        if not isinstance(species, str) or not species_schema.ID_RE.fullmatch(species):
+            raise Invalid(owner, f'{field}.especie', 'identificador de espécie inválido',
+                          'Use o id de uma ficha em species/.')
+        if not isinstance(item['ferimentos'], dict):
+            raise Invalid(owner, f'{field}.ferimentos', 'objeto inválido', 'Use {"parte": 0.3}.')
+        wounds = {}
+        for part, share in item['ferimentos'].items():
+            share = _require_number(share, owner, f'{field}.ferimentos.{part}')
+            if not 0 <= share <= 1:
+                raise Invalid(owner, f'{field}.ferimentos.{part}', 'fora de 0 a 1', 'Use uma fração de 0 a 1.')
+            wounds[_check_id(part, owner, f'{field}.ferimentos')] = share
+        memory = []
+        for number, entry in enumerate(_items(item['memoria'], owner, f'{field}.memoria')):
+            entry = _require_keys(entry, owner, f'{field}.memoria[{number}]', CREATURE_MEMORY_KEYS)
+            memory.append({
+                'sentido': _require_text(entry['sentido'], owner, f'{field}.memoria[{number}].sentido'),
+                'posicao': _require_vec3(entry['posicao'], owner, f'{field}.memoria[{number}].posicao'),
+            })
+        traumas = [_check_id(trauma, owner, f'{field}.traumas')
+                   for trauma in _items(item['traumas'], owner, f'{field}.traumas')]
+        adaptations = []
+        for number, entry in enumerate(_items(item['adaptacoes'], owner, f'{field}.adaptacoes')):
+            entry = _require_keys(entry, owner, f'{field}.adaptacoes[{number}]', CREATURE_ADAPT_KEYS)
+            adaptations.append({
+                'agente': _check_id(entry['agente'], owner, f'{field}.adaptacoes[{number}].agente'),
+                'fator': _require_number(entry['fator'], owner, f'{field}.adaptacoes[{number}].fator'),
+            })
+        territory = item['territorio']
+        if territory is not None:
+            territory = _require_keys(territory, owner, f'{field}.territorio', CREATURE_TERRITORY_KEYS)
+            territory = {
+                'centro': _require_vec3(territory['centro'], owner, f'{field}.territorio.centro'),
+                'raio': _require_number(territory['raio'], owner, f'{field}.territorio.raio', positive=True),
+            }
+        host = item['hospedeiro']
+        creatures.append({
+            'id': ident,
+            'especie': species,
+            'posicao': _require_vec3(item['posicao'], owner, f'{field}.posicao'),
+            'direcao': _require_number(item['direcao'], owner, f'{field}.direcao'),
+            'ferimentos': wounds,
+            'memoria': memory,
+            'traumas': traumas,
+            'adaptacoes': adaptations,
+            'territorio': territory,
+            'hospedeiro': None if host is None else _check_id(host, owner, f'{field}.hospedeiro'),
+        })
+    return creatures
+
+
+def _items(value, owner, field):
+    if not isinstance(value, list):
+        raise Invalid(owner, field, 'lista inválida', f'Use uma lista em {field}.')
+    return value
+
+
 def validate(data, *, expected_id=None):
     """Valida um manifesto no formato 1 e devolve uma cópia com frente normalizada."""
     if not isinstance(data, dict):
         raise Invalid('manifesto', 'raiz', 'manifesto inválido', 'Informe um objeto JSON.')
     raw_id = data.get('id')
     owner = f'occurrence/{raw_id}' if isinstance(raw_id, str) and ID_RE.fullmatch(raw_id) else 'manifesto'
-    _require_keys(data, owner, 'manifesto', TOP_KEYS)
+    _require_keys(data, owner, 'manifesto', TOP_KEYS, optional=('criaturas',))
 
     fmt = _require_int(data['formato'], owner, 'formato')
     if fmt != 1:
@@ -295,20 +415,21 @@ def validate(data, *, expected_id=None):
 
     clock = _require_int(data['relogio'], owner, 'relogio', minimum=0, maximum=86399)
 
-    raw_res = data['residencia']
-    if not isinstance(raw_res, dict):
-        raise Invalid(owner, 'residencia', 'objeto inválido',
-                      'Use {"planta": "..."} ou {"bairro": "...", "casa": "...", "revisao": "..."}.')
-    if set(raw_res) == set(PLAN_RESIDENCE_KEYS):
-        residence = {'planta': _check_relative_path(raw_res['planta'], owner, 'residencia.planta')}
-    elif set(raw_res) == set(DISTRICT_RESIDENCE_KEYS):
-        residence = {
-            'bairro': _check_relative_path(raw_res['bairro'], owner, 'residencia.bairro'),
-            'casa': _require_text(raw_res['casa'], owner, 'residencia.casa'),
-            'revisao': _require_text(raw_res['revisao'], owner, 'residencia.revisao', nonempty=False),
+    raw_place = data['local']
+    if not isinstance(raw_place, dict):
+        raise Invalid(owner, 'local', 'objeto inválido',
+                      'Use {"planta": "..."} ou {"bairro": "...", "casa": "..." ou null, "revisao": "..."}.')
+    if set(raw_place) == set(PLAN_PLACE_KEYS):
+        place = {'planta': _check_relative_path(raw_place['planta'], owner, 'local.planta')}
+    elif set(raw_place) == set(DISTRICT_PLACE_KEYS):
+        casa = raw_place['casa']
+        place = {
+            'bairro': _check_relative_path(raw_place['bairro'], owner, 'local.bairro'),
+            'casa': None if casa is None else _require_text(casa, owner, 'local.casa'),
+            'revisao': _require_text(raw_place['revisao'], owner, 'local.revisao', nonempty=False),
         }
     else:
-        raise Invalid(owner, 'residencia', 'campos de residência inválidos',
+        raise Invalid(owner, 'local', 'campos do local inválidos',
                       'Use exclusivamente {"planta"} ou {"bairro", "casa", "revisao"}.')
 
     cast = data['elenco']
@@ -355,6 +476,9 @@ def validate(data, *, expected_id=None):
         }
 
     breaker = None if data['disjuntor'] is None else _require_vec3(data['disjuntor'], owner, 'disjuntor')
+    if breaker is not None and 'bairro' in place and place['casa'] is None:
+        raise Invalid(owner, 'disjuntor', 'quadro de luz sem casa',
+                      'Use "disjuntor": null numa ocorrência de área ou escolha a casa em local.casa.')
 
     if not isinstance(data['vigilia'], list):
         raise Invalid(owner, 'vigilia', 'lista inválida', 'Informe uma lista de posições [x, y, z].')
@@ -401,7 +525,7 @@ def validate(data, *, expected_id=None):
             'desconto_dano': discount,
         },
         'relogio': clock,
-        'residencia': residence,
+        'local': place,
         'elenco': cast,
         'abertura': {
             'olho': eye,
@@ -415,6 +539,7 @@ def validate(data, *, expected_id=None):
         'disjuntor': breaker,
         'vigilia': watch,
         'vestigios': traces,
+        **({'criaturas': _check_creatures(data['criaturas'], owner)} if 'criaturas' in data else {}),
     }
 
 
@@ -453,14 +578,16 @@ def load(identifier):
     return load_file(path, expected_id=occ_id)
 
 
-def resolve(identifier):
-    """Resolve caminhos, referencial e revisão de uma ocorrência."""
-    manifest = load(identifier)
+def resolve(identifier, manifest=None):
+    """Resolve caminhos e referencial de uma ocorrência gravada ou do rascunho em `manifest`.
+
+    `is_legacy` diz só que o local é a planta principal; `casa` None num bairro é a área inteira."""
+    manifest = load(identifier) if manifest is None else validate(manifest, expected_id=_check_id(identifier))
     occ_id = manifest['id']
     manifest_path = _manifest_path(occ_id).resolve()
-    residence = manifest['residencia']
-    if 'planta' in residence:
-        plan_path = _resolve_scene_path(residence['planta'])
+    place = manifest['local']
+    if 'planta' in place:
+        plan_path = _resolve_scene_path(place['planta'])
         return {
             'id': occ_id,
             'manifest': manifest,
@@ -476,16 +603,9 @@ def resolve(identifier):
             'offset': (0.0, 0.0, 0.0),
         }
 
-    district_path = _resolve_scene_path(residence['bairro'])
-    if not district_path.is_file():
-        raise Invalid(f'occurrence/{occ_id}', 'residencia.bairro', f'bairro não encontrado: {district_path}',
-                      'Confira o arquivo district.json referenciado pelo manifesto.')
-    doc = editing.Document(district_path, neighborhood=True)
-    casa = residence['casa']
-    building = _playable_building(doc, casa, f'occurrence/{occ_id}')
-    spec = next(b for b in doc.data['buildings'] if b['id'] == casa)
-    plan_path = (doc.path.parent / spec['plan']).resolve()
-    offset = tuple(float(v) for v in building.entities[casa].components['position'])
+    doc = _district(place['bairro'], f'occurrence/{occ_id}', 'local.bairro')
+    casa = place['casa']
+    plan_path, offset = _site(doc, casa, f'occurrence/{occ_id}')
     package_dir = (PACKAGE_ROOT / occ_id).resolve()
     return {
         'id': occ_id,
@@ -511,16 +631,17 @@ def list_occurrences():
         occ_id = path.stem
         resolved = resolve(occ_id)
         manifest = resolved['manifest']
-        residence = manifest['residencia']
+        place = manifest['local']
         prepared = all(p.is_file() for p in (resolved['package'], resolved['index'], resolved['studio']))
         items.append({
             'id': manifest['id'],
             'rotulo': manifest['rotulo'],
             'titulo': manifest['titulo'],
             'elenco': manifest['elenco'],
-            'casa': residence.get('casa'),
-            'planta': residence.get('planta'),
-            'revisao': residence.get('revisao'),
+            'casa': place.get('casa'),
+            'planta': place.get('planta'),
+            'bairro': place.get('bairro'),
+            'revisao': place.get('revisao'),
             'vestigios': len(manifest['vestigios']),
             'preparada': prepared,
             'pacote': str(resolved['package']),
@@ -557,7 +678,7 @@ def _base_defaults():
 def create(
     identifier,
     *,
-    casa,
+    casa=None,
     titulo,
     contratante,
     cliente,
@@ -588,16 +709,9 @@ def create(
     if disjuntor is not None and sem_disjuntor:
         raise Invalid(owner, 'disjuntor', 'opções conflitantes', 'Use apenas --disjuntor ou --sem-disjuntor.')
 
-    district_path = _resolve_scene_path(district)
-    if not district_path.is_file():
-        raise Invalid(owner, 'district', f'bairro não encontrado: {district_path}', 'Confira o caminho de --district.')
-    doc = editing.Document(district_path, neighborhood=True)
-    building = _playable_building(doc, casa, owner)
-    spec = next(b for b in doc.data['buildings'] if b['id'] == casa)
-    plan_path = (doc.path.parent / spec['plan']).resolve()
+    doc = _district(district, owner, 'district')
+    plan_path, offset = _site(doc, casa, owner)
     same_plan = plan_path == VIG_PLAN.resolve()
-    offset = tuple(float(v) for v in building.entities[casa].components['position'])
-    limits = _building_bounds(doc, casa, world=True)
     defaults = _base_defaults() if same_plan else None
 
     if olho is not None:
@@ -605,16 +719,17 @@ def create(
     elif same_plan:
         eye = _shift_point(defaults['olho'], offset)
     else:
-        raise Invalid(owner, 'abertura.olho', '--olho obrigatório para planta diferente da VIG-001',
+        raise Invalid(owner, 'abertura.olho', '--olho obrigatório sem casa ou com planta diferente da VIG-001',
                       'Informe --olho x,y,z.')
-    _require_free_start(eye, offset, owner)
+    if casa is not None:
+        _require_free_start(eye, offset, owner)
 
     if frente is not None:
         forward = _require_vec3(frente, owner, 'abertura.frente', normalize=True)
     elif same_plan:
         forward = list(defaults['frente'])
     else:
-        raise Invalid(owner, 'abertura.frente', '--frente obrigatório para planta diferente da VIG-001',
+        raise Invalid(owner, 'abertura.frente', '--frente obrigatório sem casa ou com planta diferente da VIG-001',
                       'Informe --frente x,y,z.')
 
     if sem_disjuntor:
@@ -625,8 +740,6 @@ def create(
         breaker = _shift_point(defaults['disjuntor'], offset)
     else:
         breaker = None
-    if breaker is not None:
-        _require_inside(limits, breaker, owner, 'disjuntor')
 
     if vigilia is not None:
         watch = [_require_vec3(p, owner, f'vigilia[{i}]') for i, p in enumerate(vigilia)]
@@ -638,11 +751,8 @@ def create(
     if not vestigios:
         raise Invalid(owner, 'vestigios', 'ao menos um vestígio é obrigatório',
                       'Informe --vestigio "id|titulo|nota|x,y,z[|alcance]".')
-    parsed_traces = []
-    for i, item in enumerate(vestigios):
-        trace = parse_trace(item, owner, f'vestigios[{i}]') if isinstance(item, str) else deepcopy(item)
-        _require_inside(limits, trace['posicao'], owner, f'vestigios[{i}].posicao')
-        parsed_traces.append(trace)
+    parsed_traces = [parse_trace(item, owner, f'vestigios[{i}]') if isinstance(item, str) else item
+                     for i, item in enumerate(vestigios)]
 
     deposit_obj = None
     if deposito is not None and not sem_deposito:
@@ -663,10 +773,10 @@ def create(
             'desconto_dano': desconto,
         },
         'relogio': relogio,
-        'residencia': {
+        'local': {
             'bairro': _relative_to_scene(doc.path),
             'casa': casa,
-            'revisao': studio.revision(doc),
+            'revisao': '',
         },
         'elenco': '',
         'abertura': {
@@ -690,26 +800,24 @@ def create(
 
 
 def prepare(identifier, *, district=None):
-    """Prepara o bairro da ocorrência em engine/build/ocorrencias/<id>/, com a casa dela como primária, e grava revisao."""
+    """Prepara o bairro da ocorrência em engine/build/ocorrencias/<id>/ e grava revisao.
+
+    A casa da ocorrência, se houver, é a primária do pacote."""
     occ_id = _check_id(identifier)
     owner = f'occurrence/{occ_id}'
     manifest_path = _manifest_path(occ_id)
     manifest = load(occ_id)
-    residence = manifest['residencia']
-    if 'planta' in residence:
-        raise Invalid(owner, 'residencia', 'esta ocorrência usa a planta principal',
+    place = manifest['local']
+    if 'planta' in place:
+        raise Invalid(owner, 'local', 'esta ocorrência usa a planta principal',
                       'Use ./engine/run build para preparar o pacote de vig-001.')
     if not LIBRARY.is_file():
         raise Invalid(owner, 'libdaylight', f'biblioteca ausente: {LIBRARY}',
                       'Prepare a engine com ./engine/run build antes de preparar ocorrências.')
 
-    district_path = _resolve_scene_path(district if district is not None else residence['bairro'])
-    if not district_path.is_file():
-        raise Invalid(owner, 'residencia.bairro', f'bairro não encontrado: {district_path}',
-                      'Confira o caminho do bairro.')
-    doc = editing.Document(district_path, neighborhood=True)
-    casa = residence['casa']
-    _playable_building(doc, casa, owner)
+    doc = _district(district if district is not None else place['bairro'], owner, 'local.bairro')
+    casa = place['casa']
+    _site(doc, casa, owner)
     token = studio.revision(doc)
     package = (PACKAGE_ROOT / occ_id).resolve() / 'casa.vig'
 
@@ -718,10 +826,10 @@ def prepare(identifier, *, district=None):
 
     token_after = studio.revision(editing.Document(doc.path, neighborhood=True))
     if token_after != token:
-        raise Invalid(owner, 'residencia.revisao', 'o bairro mudou durante a preparação',
+        raise Invalid(owner, 'local.revisao', 'o bairro mudou durante a preparação',
                       f'Execute novamente ./engine/run works occurrence prepare {occ_id}.')
 
-    manifest['residencia']['revisao'] = token_after
+    place['revisao'] = token_after
     validated = validate(manifest, expected_id=occ_id)
     _save_manifest(manifest_path, validated)
     return {

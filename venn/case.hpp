@@ -4,6 +4,8 @@
 #include "consequences.hpp"
 #include "devices.hpp"
 #include "devices_camera.hpp"
+#include "exploration.hpp"
+#include "habitat.hpp"
 #include "inventory.hpp"
 #include "notebook.hpp"
 #include "occurrence.hpp"
@@ -21,11 +23,9 @@
 namespace venn {
 class Audio;
 class CaseControl;
-class Exploration;
 class Incident;
 class Renderer;
 class Rubble;
-struct Room;
 struct Stance;
 struct View;
 namespace dialogue { struct Line; struct Topic; }
@@ -38,7 +38,18 @@ public:
     explicit Case(const Room& room, const OccurrenceSpec& spec);
     bool vennCast() const { return spec_.venn(); }
     GameState state;
-    std::vector<glm::vec3> impacts;
+    Habitat creatures; // As do manifesto; a do elenco vive em `state`.
+    // Golpe na estrutura, na ordem em que aconteceu. Os valores padrão são os de um tiro.
+    struct Impact {
+        glm::vec3 point;
+        uint32_t destruction = 5, centimeters = 46; // PD e raio do rombo.
+        bool creature = false;
+        glm::vec3 normal{}; // Só para a poeira; não vai para o save.
+    };
+    static constexpr size_t shotLimit = 12, breachLimit = 12; // Os mesmos de scene/incident.py.
+    std::vector<Impact> impacts;
+    // O golpe de uma criatura rompeu a casa.
+    void breached(const Impact& impact, const View& view);
     struct WallImpact { glm::vec3 point, normal; bool mineral, collapse; };
     std::vector<WallImpact> wallImpacts;
     uint64_t loadRevision{};
@@ -48,6 +59,12 @@ public:
     void release(SDL_Scancode scancode);
     bool escape();
     void advance(Exploration&, View&, Audio&, Incident&, float dt);
+    // `passed`: segundos decorridos neste quadro, já com a pressa da vigília.
+    void advanceCreatures(Exploration&, const View&, const Acoustics&, float passed);
+    // NPCs dos blueprints como as criaturas os deixaram.
+    std::span<const PlacedActor> people(Exploration&);
+    // NPC que não obedece mais aos blueprints: é do elenco ou morreu.
+    bool claims(std::string_view npc) const;
     // `reticle`: posição da mira na tela, de 0 a 1. Devolve o topo das legendas, em pixels.
     float draw(glm::vec2 reticle = glm::vec2(.5f));
     // O que o corpo do jogador e a câmera precisam saber do caso neste quadro.
@@ -95,13 +112,22 @@ private:
         DeviceKind kind{};
         glm::vec3 origin{}, position{};
         float elapsed{};
-        int actor = -1;
+        int actor = -1; // A partir de ActorCount, uma das `creatures`.
+    };
+    // NPC de blueprint ferido por uma criatura.
+    struct Victim {
+        std::string id;
+        float wound{}, pain{}; // 1 mata; segundos de dor na pose.
+        PlacedActor body;      // Onde ficou depois de morrer.
     };
 
     static constexpr float clockScale = 12.f;
     static constexpr float cargoRange = 2.2f; // alcance da caçamba em metros: J, prompt e painel
     static constexpr std::size_t maximumSamples = 512;
     static constexpr std::array speakers{"Mara", "Daren", "Lia", "Nilo", "Parasita"};
+    static constexpr std::array residentIds{"mara", "daren", "lia", "nilo", "parasite"};
+    // Presenças para as criaturas: o jogador, os moradores e os NPCs pela ordem na planta.
+    static constexpr int playerPresence = 0, residentPresence = 1, npcPresence = 100;
     // Pontos da casa vindos da montagem da Unity; usados pelo caso e pela integração.
     static constexpr glm::vec3 cabEye{1.25f,1.48f,-5.19f}, cabStep{2.95f,0.f,-4.15f};
     // Lado do passageiro da F-1000: chão junto à porta, janela mirada e topo do banco.
@@ -187,7 +213,18 @@ private:
     const dialogue::Topic* interviewTopicAt(int resident, int section, int index) const;
     bool interviewTopicVisible(int resident, const dialogue::Topic&) const;
     bool interviewTermsMatch(const char* title) const;
-    void sample(const View&);
+    void sample(const View&, Audio&);
+    bool sees(const View&, const Creature&, float reach) const;
+    // Fere e avisa conforme o que as criaturas fizeram; true se o jogador precisa reagir.
+    bool heedCreatures(const Exploration&, const View&, std::span<const PlacedActor> persons);
+    // O golpe com PD segue até a parede ou o piso adiante.
+    void batter(const Exploration&, const Creature&, const CreatureEvent&);
+    // O corpo é parede ou piso de uma casa, e não móvel, porta ou terreno.
+    bool structural(const Exploration&, int body, glm::vec3 contact) const;
+    void saveCreatures(nlohmann::json&) const;
+    void loadCreatures(const nlohmann::json&);
+    // Quem uma criatura percebeu; vazio quando é um som sem dono.
+    std::string presenceName(int presence) const;
     std::string_view amplifierNear(const View&, float reach) const; // a caixa na mira ou, sem mira, a que está ao alcance
     void advanceSound(const Exploration&, const View&, Audio&, float);
     void advanceReception(Exploration&, const View&, float);
@@ -227,6 +264,10 @@ private:
     CameraSurveillance cameras_;
     std::vector<Sample> samples_;
     std::vector<Sample> album_;
+    std::vector<Victim> victims_;
+    std::vector<Noise> noises_;         // Começaram neste quadro.
+    std::vector<Inhabitant> crowd_;     // Reaproveitado a cada quadro.
+    std::vector<PlacedActor> people_;
     std::array<uint8_t, Parasite> interviews_{};
     Inventory inventory_;  // ferramentas da caçamba e da mão; o save grava pelo id textual
     Consequences consequences_; // ferimentos, socorro, transporte, desfecho e pagamento

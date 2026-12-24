@@ -1,7 +1,9 @@
 #pragma once
 
+#include "habitat.hpp"
 #include <glm/vec3.hpp>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -50,6 +52,8 @@ struct OccurrenceSpec {
     std::optional<glm::vec3> breaker;
     std::vector<glm::vec3> watch;
     std::vector<OccurrenceTrace> traces;
+    std::vector<Habitat::Member> creatures;
+    std::shared_ptr<const Species> parasite; // Ficha da criatura do elenco; nula sem elenco.
 
     static OccurrenceSpec load(const std::filesystem::path& path);
     bool venn() const { return cast == "venn"; }

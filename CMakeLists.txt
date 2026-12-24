@@ -150,17 +150,19 @@ add_custom_command(OUTPUT elenco.vig
             --depfile "${CMAKE_CURRENT_BINARY_DIR}/elenco.vig.d"
     DEPFILE "${CMAKE_CURRENT_BINARY_DIR}/elenco.vig.d"
     DEPENDS duster.npz "${scene}/actors.py" "${scene}/actor_motion.py" "${scene}/bake.py"
+            "${scene}/species_mesh.py" "${scene}/species_schema.py"
+            "${scene}/characters.json" "${scene}/species/vig-001.json"
             "${assets}/Source/Bane.glb" "${assets}/Source/Daren.glb"
             "${assets}/Source/Lia.glb" "${assets}/Source/Mara.glb"
-            "${assets}/Source/Nilo.glb" "${assets}/Source/parasite.glb"
+            "${assets}/Source/Nilo.glb"
             "${assets}/Motion/motion.bin" ${animations} VERBATIM)
-add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/editor_frame.cpp venn/editor_scene.cpp
-                              venn/editor_inspector.cpp venn/workspace.cpp venn/exploration.cpp venn/devices.cpp
+add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/editor_frame.cpp venn/editor_scene.cpp venn/editor_handles.cpp venn/editor_surface.cpp
+                              venn/editor_inspector.cpp venn/editor_outline.cpp venn/editor_session.cpp venn/editor_drawer.cpp venn/editor_blueprint.cpp venn/editor_creatures.cpp venn/editor_tools.cpp venn/palette.cpp venn/workspace.cpp venn/exploration.cpp venn/devices.cpp
                               venn/devices_camera.cpp venn/audio.cpp venn/weather.cpp venn/dust.cpp
                               venn/bloom.cpp venn/bounce.cpp venn/deform.cpp venn/acoustics.cpp venn/renderer.cpp venn/upscale.cpp venn/memory.cpp venn/trace.cpp
                               venn/camera.cpp venn/replay.cpp venn/profile.cpp venn/studio.cpp venn/simplify.cpp
-                              venn/library_panel.cpp venn/graph_editor.cpp venn/floorplan.cpp venn/district_panel.cpp venn/occurrence_panel.cpp venn/blueprint.cpp
-                              venn/actors.cpp venn/avatar.cpp venn/behavior.cpp venn/navigation.cpp venn/case.cpp venn/case_ui.cpp venn/case_save.cpp venn/case_field.cpp venn/inventory.cpp
+                              venn/library_panel.cpp venn/graph_editor.cpp venn/floorplan.cpp venn/district_panel.cpp venn/occurrence_panel.cpp venn/creature_panel.cpp venn/creature_view.cpp venn/creature_lab.cpp venn/blueprint.cpp
+                              venn/actors.cpp venn/avatar.cpp venn/behavior.cpp venn/navigation.cpp venn/creature.cpp venn/creature_species.cpp venn/habitat.cpp venn/case.cpp venn/case_ui.cpp venn/case_save.cpp venn/case_field.cpp venn/case_creatures.cpp venn/inventory.cpp
                               venn/clinic.cpp venn/tutorial.cpp venn/occurrence_spec.cpp venn/dialogue.cpp
                               venn/dialogue_panel.cpp venn/notebook.cpp venn/instruments.cpp venn/consequences.cpp
                               venn/incident.cpp venn/pilot.cpp venn/finishes.cpp elenco.vig
@@ -190,8 +192,11 @@ install(FILES ${shaders} DESTINATION engine/build)
 foreach(file IN ITEMS casa.vig casa.edit.json casa.studio elenco.vig audio.pack audio_credits.txt)
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${file}" DESTINATION engine/build)
 endforeach()
+install(FILES "${assets}/Fonts/NotoSans-Regular.ttf" "${assets}/Fonts/OFL.txt" DESTINATION engine/assets/Fonts)
 # Pacotes de ocorrências em outras casas; só existem depois de `works occurrence prepare`.
 install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ocorrencias" DESTINATION engine/build OPTIONAL)
+# Modelos das espécies; só existem depois de publicar alguma na aba Criaturas da Biblioteca.
+install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/especies" DESTINATION engine/build OPTIONAL)
 install(DIRECTORY scene/ DESTINATION engine/scene
     FILES_MATCHING PATTERN "*.py" PATTERN "*.json" PATTERN "test_*" EXCLUDE
     PATTERN "__pycache__" EXCLUDE PATTERN "imports" EXCLUDE)

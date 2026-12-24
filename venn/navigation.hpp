@@ -3,6 +3,8 @@
 #include <array>
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
+#include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -18,6 +20,7 @@ struct Terrain {
 struct Traveler {
     float radius, height, doorClearance = 0;
     bool climbs = false;
+    float tread = underfoot; // Obstáculo até esta altura do piso não o segura.
 };
 
 struct Waypoint { glm::vec3 p; bool climb; };
@@ -30,6 +33,35 @@ struct Route {
     float retry{};
     bool assigned{};
     void clear() { points.clear(); next = 0; retry = 0; assigned = false; }
+};
+
+enum class Medium : uint8_t { Floor, Wall, Ceiling, Air, Count };
+
+// Viajante que também anda por parede e teto ou voa.
+struct Climber {
+    Traveler body;
+    std::array<float,size_t(Medium::Count)> speeds{}; // m/s; 0: não tem o deslocamento.
+    float speed(Medium m) const { return speeds[size_t(m)]; }
+};
+
+// Onde o corpo se apoia e para onde fica o seu alto. No ar, `up` é vertical.
+struct Hold {
+    // Como se chega aqui: pela mesma superfície, virando um canto, por um vão da laje ou voando.
+    enum class Link : uint8_t { Along, Corner, Drop, Fly, Count };
+    glm::vec3 p, up{0,1,0};
+    Medium medium = Medium::Floor;
+    Link link = Link::Along;
+};
+
+// Caminho por superfícies e pelo ar. O primeiro ponto é a partida.
+struct Trek {
+    std::vector<Hold> points;
+    glm::vec3 goal{};
+    size_t next{};
+    float retry{};
+    bool assigned{};
+    bool partial{}; // Só chega perto: o limite do planejamento acabou antes do destino.
+    void clear() { points.clear(); next = 0; retry = 0; assigned = partial = false; }
 };
 
 inline glm::vec2 xz(glm::vec3 p) { return {p.x,p.z}; }
@@ -63,6 +95,9 @@ class Navigator {
 public:
     // `low`/`high` são os limites iniciais da grade, estendidos pela geometria em rebuild.
     Navigator(Terrain terrain, glm::vec2 low, glm::vec2 high);
+    ~Navigator();
+    Navigator(Navigator&&) noexcept;
+    Navigator& operator=(Navigator&&) noexcept;
     // Reindexa a geometria inteira. Não mexe em rotas: quem chama as limpa.
     void rebuild(const Room& room);
     // Reconstrói se as contagens mudaram e atualiza os corpos móveis. Devolve true se reconstruiu.
@@ -81,7 +116,25 @@ public:
     Progress follow(Route& route, glm::vec3& feet, float& yaw, glm::vec3 goal, float dt, float speed,
                     const Traveler& traveler, float redirect);
 
+    // Trechos conferidos por planejamento de escalada ou voo; limita o tempo de um quadro.
+    static constexpr int planEffort = 4000;
+    // Rota mais rápida, contando a velocidade de cada deslocamento. Só troca de superfície entre vizinhas e
+    // com os dois deslocamentos. Devolve quanto sobrou de `effort`; sem caminho, `trek` fica vazio.
+    int plan(Trek& trek, glm::vec3 feet, glm::vec3 up, glm::vec3 goal, const Climber& climber, int effort = planEffort);
+    struct Stride { bool arrived; float traveled; glm::vec3 heading; }; // `heading`: nulo se não andou.
+    // Como o outro follow(), mas também leva `up` à normal da superfície. `pace` multiplica as velocidades.
+    Stride follow(Trek& trek, glm::vec3& feet, glm::vec3& up, glm::vec3 goal, float dt, float pace,
+                  const Climber& climber, float redirect);
+    // Apoio em que o corpo se segura agora, com o ponto trazido à superfície; nulo se não há.
+    std::optional<Hold> grip(glm::vec3 feet, glm::vec3 up, const Climber& climber);
+    // Altura da laje, do terreno, do topo de um corpo ou, sem nada disso, do solo abaixo do centro dos pés.
+    float landing(glm::vec3 feet) const;
+    // Ponto livre mais próximo ao lado do corpo que está sob os pés, no caminho deles ou os prende.
+    std::optional<glm::vec3> aside(glm::vec3 feet, const Traveler& traveler) const;
+
 private:
+    struct Surfaces;
+    Surfaces& climbing(const Climber& climber); // Em dia com a geometria viva.
     struct Node {
         glm::vec3 p;
         int column, parent = -1, heapIndex = -1;
@@ -112,5 +165,7 @@ private:
     size_t bodyCount{}, slabCount{}, flightCount{}, zoneCount{};
     unsigned search{};
     int movingCount{};
+    unsigned revision{}; // De rebuild.
+    std::unique_ptr<Surfaces> surfaces; // Nasce na primeira escalada ou voo.
 };
 } // namespace venn

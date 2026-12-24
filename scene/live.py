@@ -20,7 +20,7 @@ RUNTIME = Path(os.environ.get('XDG_RUNTIME_DIR') or tempfile.gettempdir()) / f'v
 ADDRESS = str(RUNTIME / 'control')
 UPSCALE = ('off', 'native', 'quality', 'balanced', 'performance')
 WEATHER = ('dry', 'rain', 'storm')
-SECTIONS = ('residents', 'inventory', 'contract', 'evidence', 'player', 'dialogue', 'doors', 'npcs')
+SECTIONS = ('residents', 'inventory', 'contract', 'evidence', 'player', 'dialogue', 'doors', 'npcs', 'creatures')
 CASE = ('state', 'act', 'wait', 'why')  # respondem com a falha estruturada em vez de lançar
 
 

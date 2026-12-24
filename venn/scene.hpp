@@ -532,7 +532,7 @@ struct Scene {
         bool wind = false;
         for (size_t i = 0; i < batches.size(); ++i) {
             if (batches[i].glass() || (pass == Pass::Surfaces ? camera.status[i] != Visibility::Visible :
-                batches[i].removed() || !frustum.sees(bounds[i]) || (from && from->covers(bounds[i])))) continue;
+                batches[i].skipped() || !frustum.sees(bounds[i]) || (from && from->covers(bounds[i])))) continue;
             run.add(levels[i][pass == Pass::Surfaces ? camera.level[i] : coarsest(allowed(bounds[i]))]);
             if (batches[i].motion == header.doors+3) wind = true;
             if (!work.empty()) {
@@ -545,7 +545,7 @@ struct Scene {
         run.flush();
         bool bound = false;
         for (const auto& item : studio.instances) {
-            if (!frustum.sees(item.bounds)) continue;
+            if (item.hidden || !frustum.sees(item.bounds)) continue;
             if (!bound) {
                 cmd.bindVertexBuffers(0,vk::Buffer(models->handle),vk::DeviceSize(0));
                 cmd.bindIndexBuffer(models->handle,studio.vertexBytes,vk::IndexType::eUint32);
@@ -603,7 +603,7 @@ struct Scene {
         Frustum frustum(vp);
         bool bound = false, drawn = false;
         for (const auto& item : studio.instances) {
-            if (!frustum.sees(item.bounds)) continue;
+            if (item.hidden || !frustum.sees(item.bounds)) continue;
             if (!bound) {
                 cmd.bindVertexBuffers(0,vk::Buffer(models->handle),vk::DeviceSize(0));
                 cmd.bindIndexBuffer(models->handle,studio.vertexBytes,vk::IndexType::eUint32);
@@ -661,7 +661,7 @@ struct Scene {
             cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(*walls), walls);
             const Frustum close(*walls);
             for (size_t i = 0; i < batches.size(); ++i)
-                if ((batches[i].flags & Batch::Occludes) && !batches[i].removed() && close.sees(bounds[i]))
+                if ((batches[i].flags & Batch::Occludes) && !batches[i].skipped() && close.sees(bounds[i]))
                     cmd.drawIndexed(levels[i][0].count, 1, levels[i][0].first, 0, 0);
         }
         cmd.endRendering();
@@ -889,7 +889,7 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
         !header.batches || header.batches > header.opaqueIndices/3 ||
         glm::any(glm::lessThan(header.grid, glm::uvec3(2))) || glm::any(glm::greaterThan(header.grid, glm::uvec3(256,64,64))) ||
         header.doors > 30 || header.bodies < header.doors+4 || header.bodies > 1024 ||
-        !header.zones || header.zones > 1024 ||
+        header.zones > 1024 || // Uma área só com cenário não tem setores.
         !header.opaqueIndices || header.opaqueIndices > header.indices || header.opaqueIndices % 3 ||
         header.resident < 7 || header.resident >= header.layers || header.layers > atlasLayerLimit || header.side != 1024 ||
         !(header.fov > 0 && header.fov < 180))

@@ -612,7 +612,8 @@ def arrange(doc, d, root, action):
         sounds = d.setdefault('sounds', {})
         new_id, number = _next_scoped_id(root, sounds, 'sound', 'som')
         pos, _ = _validate_position_yaw(action, new_id)
-        sounds[new_id] = dict(name=f'Som {number}', clip=acoustics.DEFAULT_CLIP, position=pos, volume=.3, range=8.0)
+        sounds[new_id] = dict(name=f'Som {number}', clip=action.get('clip', acoustics.DEFAULT_CLIP), position=pos,
+                              volume=.3, range=8.0)
         return [new_id]
     if op == 'create_object':
         pos, yaw = _validate_position_yaw(action, f'{root}/object')

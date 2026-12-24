@@ -1203,10 +1203,12 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
     if neighborhood is not None:
         plan = neighborhood.compose(layer_names, procedural_index)
         rooms = {zone[0]: zone[0] for zone in plan.zones}
-        primary = neighborhood.positions[plan.building.id]
+        # Casa que tem abajur, objetos interativos e picape; None na área do bairro.
+        home = neighborhood.primary
+        primary = (0., 0., 0.) if home is None else neighborhood.positions[home]
     else:
-        primary = (0., 0., 0.)
-    # Folhas na ordem das plantas, depois os quatro objetos interativos de A.
+        home, primary = plan.building.id, (0., 0., 0.)
+    # Folhas na ordem das plantas, depois os quatro objetos interativos da casa primária.
     bodies = list(architecture.leaves(plan.doors))
     table = len(bodies)
     moving = [[] for _ in range(table + 2)]
@@ -1284,18 +1286,19 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
             meshes.append(part)
             if flags:
                 extra_flags[id(part)] = flags
-    pickup_layers = {key: procedural_index(key) for key in case_pickup.LAYERS}
-    pickup = cached_meshes(cache, 'pickup', (source(case_pickup, grounds, make_mesh), pickup_layers),
-                           lambda: case_pickup.meshes(make_mesh, pickup_layers), label='picape')
-    if any(primary):
-        for part in pickup:
-            part.vertices[:, :3] += primary
-    meshes.extend(pickup)
-    skipped.update(map(id, pickup))
-    px, py, pz = primary
-    x, z, half_x, half_z, bottom, top = case_pickup.BODY
-    bodies.append((px+x, pz+z, half_x, half_z, 1, 0, py+bottom, py+top))
-    sounds.append(acoustics.body('metal'))
+    if home is not None:
+        pickup_layers = {key: procedural_index(key) for key in case_pickup.LAYERS}
+        pickup = cached_meshes(cache, 'pickup', (source(case_pickup, grounds, make_mesh), pickup_layers),
+                               lambda: case_pickup.meshes(make_mesh, pickup_layers), label='picape')
+        if any(primary):
+            for part in pickup:
+                part.vertices[:, :3] += primary
+        meshes.extend(pickup)
+        skipped.update(map(id, pickup))
+        px, py, pz = primary
+        x, z, half_x, half_z, bottom, top = case_pickup.BODY
+        bodies.append((px+x, pz+z, half_x, half_z, 1, 0, py+bottom, py+top))
+        sounds.append(acoustics.body('metal'))
     for i, (group, door) in enumerate(zip(moving, plan.doors)):
         brass = layer_by_key['brass']
         group.extend(cached_meshes(cache, ('door', i), (source(architecture, make_mesh), asdict(door), brass),
@@ -1318,7 +1321,12 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
         for box in boxes:
             material = box['material']
             procedural_index(material)
-    lamp = plan.building.entities[plan.building.id+'/light/abajur'].components
+    if home is None:
+        # O motor trata a primeira lâmpada como a principal: sem abajur, ela não emite nada.
+        x0, z0, x1, z1, top = plan.light_limits()
+        lamp = dict(position=((x0+x1)/2, top/2, (z0+z1)/2), power=0, radius=.22)
+    else:
+        lamp = plan.building.entities[home+'/light/abajur'].components
     resident = len(layers)
     files = {}
     pending_parts = []
@@ -1332,7 +1340,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
             unity_finishes.append_layers(layers, layer_names, Layer)
             sources_appended = True
         authored_role = spec.get('role')
-        secondary = neighborhood is not None and not spec['id'].startswith(plan.building.id + '/')
+        secondary = neighborhood is not None and (home is None or not spec['id'].startswith(home + '/'))
         role = None if secondary else authored_role
         name = spec['file']
         if name not in files:
@@ -1472,12 +1480,23 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
     for file in files.values():
         file.save_views()
     del files
+    if home is None:
+        # Os índices dos quatro objetos são fixos no motor: corpos sem volume, que o Studio marca como retirados.
+        x, _, z = lamp['position']
+        bodies[table:table+4] = [(x, z, 0, 0, 1, 0, -100, -100)] * 4
+        sounds[table:table+4] = [acoustics.body('madeira')] * 4
     if None in bodies:
         raise ValueError('a ocorrência requer table, chair, rug e radiogram')
+    if neighborhood is not None:
+        # No fim da lista, para que o cenário não mude o número de nenhum corpo das casas.
+        for box in neighborhood.volumes():
+            (x, y, z), (w, h, d) = box['center'], box['size']
+            bodies.append((x, z, w/2, d/2, 1, 0, y-h/2, y+h/2))
+            sounds.append(acoustics.body('alvenaria'))
     if len(bodies) > 1024 or len(plan.zones) > 1024:
         raise ValueError('A casa excede o limite de 1024 colisores ou ambientes do pacote')
 
-    panes = np.asarray(plan.panes, dtype='<f4')
+    panes = np.asarray(plan.panes, dtype='<f4').reshape(-1, 3, 3)
     # Conservar as malhas para desfazer e alternar casas, sem projetar
     # sombra permanente de objetos retirados na iluminação pré-calculada.
     static_indices = sum(part.indices.size for part in meshes)
@@ -1544,7 +1563,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
     # não as outras peças do mesmo material (por exemplo, a gravura).
     damp = vertices.view(np.uint8)[:, 51]
     damp[:] = 0
-    frames = np.flatnonzero(vertices[:, 8] == layer_by_key['frame_walnut'])
+    frames = np.flatnonzero(vertices[:, 8] == layer_by_key['frame_walnut']) if len(panes) else ()
     for center, horizontal, vertical in panes:
         delta = vertices[frames, :3] - center
         half = np.abs(horizontal) + np.abs(vertical)
@@ -1555,10 +1574,11 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
                                  lambda: (join_meshes(list(glazing(panes))),), label='vidraças')
     else:
         windows = Mesh(np.empty((0, solid.vertices.shape[1]), dtype='<f4'), np.empty(0, dtype='<u4'))
-    pickup_windows = case_pickup.glazing(make_mesh)
-    if any(primary):
-        pickup_windows.vertices[:, :3] += primary
-    windows = join_meshes([windows, pickup_windows])
+    if home is not None:
+        pickup_windows = case_pickup.glazing(make_mesh)
+        if any(primary):
+            pickup_windows.vertices[:, :3] += primary
+        windows = join_meshes([windows, pickup_windows])
     windows.indices += len(solid.vertices)
     vertex_count = len(solid.vertices) + len(windows.vertices)
     index_count = solid.indices.size + windows.indices.size
@@ -1620,6 +1640,8 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
         index.update(layout=layout, layers=layer_names, rooms=rooms, lamps=lamps, sound=dict(
             bodies=sounds, floors=[flooring[zone[0]] for zone in plan.zones],
             panes=[acoustics.pane(*pane) for pane in plan.panes]))
+        if home is None:
+            index['absent'] = [table, 4]  # Primeiro corpo e quantidade dos objetos interativos que não existem.
         if out.tell() != size:
             raise ValueError('tamanho inesperado ao gravar o pacote VIG9')
         report = dict(mode='room' if zone is not None else 'full', room=zone[0] if zone is not None else None,

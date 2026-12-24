@@ -73,11 +73,6 @@ def _validate_model(building, entity):
     u, h, v = half * fields['scale']
     if fields['collider'] == 'footprint' and fields['role'] != 'rug':
         building.check_footprint(entity.id, (x+a*cx-b*cz, z+b*cx+a*cz, u, v, a, b, y+cy-h, y+cy+h))
-    room = building.entities[entity.rooms[0]].components
-    x0, z0, x1, z1 = room['rect']
-    floor = 3 * room['floor']
-    if not (x0 <= x <= x1 and z0 <= z <= z1 and floor-.05 <= y < floor+3):
-        raise Invalid(entity.id, 'position', 'origem fora do cômodo', 'Use coordenadas XYZ da casa dentro do setor')
 
 
 def _replace(path, text):
@@ -111,10 +106,10 @@ def _lot_lines(lines, rows):
     return [*lines[:at[0]], *(indent+row+','+ending for row in block[:-1]), indent+block[-1]+ending, *lines[at[-1]+1:]]
 
 
-def _encode(path, data):
+def _encode(original, data):
     # As plantas e bairros do projeto usam uma linha por modelo ou construção.
     # Conservar os demais bytes, inclusive a precisão das medidas do projeto.
-    lines = path.read_text(encoding='utf-8').splitlines(keepends=True)
+    lines = original.splitlines(keepends=True)
     if 'buildings' in data:
         lines = _lot_lines(lines, data['buildings'])
         rows = iter(data['buildings'])
@@ -181,8 +176,9 @@ class Document:
             item.update(values)
         return {k: item[k] for k in house.TRANSFORM if k in item}
 
-    def _stage(self, edits, *, restore=False, require_revision=False):
-        data = deepcopy(self.data)
+    def _stage(self, edits, *, base=None, restore=False, require_revision=False):
+        """Transformações conferidas neste documento e aplicadas sobre `base`, que pode ter outros lotes."""
+        data = deepcopy((base or self).data)
         changes, inverse = [], []
         seen = set()
         for edit in edits:
@@ -245,13 +241,19 @@ class Document:
         if token != library.revision(self):
             raise Invalid('studio', 'revision', 'revisão mudou', 'Reabra a cena e gere outra prévia')
         before = library.contents(self.data)
+        # Lotes, poses e planta nesta ordem: cada etapa parte do que a anterior deixou.
+        base = self
+        if buildings is not None:
+            if not self.neighborhood:
+                raise ValueError('Uma residência isolada não tem lotes')
+            base = self._candidate(dict(self.data, buildings=buildings))
         if edits:
-            report, data, inverse = self._stage(edits, restore=restore, require_revision=require_revision)
+            report, data, inverse = self._stage(edits, base=base, restore=restore, require_revision=require_revision)
         else:
             if studio == before and layout is None and buildings in (None, self.data.get('buildings')):
                 raise ValueError('Nenhuma alteração de autoria')
             report = dict(changes=[], source=str(self.path), neighborhood=self.neighborhood, regenerate=['studio'])
-            data, inverse = deepcopy(self.data) if layout is not None else self.data.copy(), []
+            data, inverse = deepcopy(base.data) if layout is not None else base.data.copy(), []
         previous = None
         if layout is not None:
             root = layout['house']
@@ -259,9 +261,6 @@ class Document:
             construction.stage(self, data, root, layout['design'])
             report.update(construction=layout, regenerate=['geometry', 'colliders', 'lighting', 'studio'])
         if buildings is not None:
-            if not self.neighborhood:
-                raise ValueError('Uma residência isolada não tem lotes')
-            data['buildings'] = buildings
             report.update(buildings=buildings, regenerate=['geometry', 'colliders', 'lighting', 'studio'])
         if studio == library.contents({}):
             data.pop('studio', None)
@@ -275,8 +274,9 @@ class Document:
         report.update(data=studio, revision=token, affected=library.affected(before, studio))
         undo = dict(changes=inverse, data=before, revision=library.revision(candidate))
         if buildings is not None:
-            undo['buildings'] = self.data['buildings']
-        if previous is not None:
+            # As linhas anteriores já trazem as poses e a planta de cada casa.
+            undo.update(changes=[], buildings=self.data['buildings'])
+        elif previous is not None:
             undo['construction'] = previous
             for change in inverse:
                 change['revision'] = revision(*candidate.asset(change['id']))
@@ -329,7 +329,13 @@ class Document:
                                                         buildings=entry.get('buildings'),
                                                         restore=command != 'apply', require_revision=True)
             new['redo' if command == 'undo' else 'undo'].append(inverse)
-            text = _encode(self.path, data)
+            original = self.path.read_text(encoding='utf-8')
+            text = entry.get('text') if command != 'apply' else None
+            if text is None or json.loads(text) != data:
+                text = _encode(original, data)
+            if isinstance(inverse, dict) and _encode(text, current.data) != original:
+                # O arquivo mudou de forma ao receber o conteúdo: só o texto guardado volta aos mesmos bytes.
+                inverse['text'] = original
             journal = dict(before=digest(current.data), old=old, new=new)
             self.history.parent.mkdir(exist_ok=True)
             _replace(self.history, json.dumps(journal, ensure_ascii=False, allow_nan=False))

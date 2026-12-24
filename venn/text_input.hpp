@@ -22,9 +22,4 @@ inline bool inputText(const char* label, const char* hint, std::string& value, f
     return ImGui::InputTextWithHint(label, hint, value.data(), value.capacity() + 1,
                                     flags | ImGuiInputTextFlags_CallbackResize, resizeText, &value);
 }
-
-inline bool inputMultiline(const char* label, std::string& value, ImVec2 size, ImGuiInputTextFlags flags = 0) {
-    return ImGui::InputTextMultiline(label, value.data(), value.capacity() + 1, size,
-                                     flags | ImGuiInputTextFlags_CallbackResize, resizeText, &value);
-}
 } // namespace venn

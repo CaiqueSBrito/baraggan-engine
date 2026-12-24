@@ -17,6 +17,7 @@ struct Studio {
         Transform transform;
         Bounds bounds;
         uint8_t level = 0; // Nível de detalhe na câmera.
+        bool hidden = false; // Escondida na vista do editor; não é desenhada.
         Body place(glm::vec3 position, float yaw, float scale, const Model& mesh);
     };
     static constexpr size_t tileBytes = 256*256*4;

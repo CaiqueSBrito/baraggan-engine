@@ -2,7 +2,7 @@
 #include "devices.hpp"
 #include "audio.hpp"
 #include "avatar.hpp"
-#include "behavior.hpp"
+#include "creature.hpp"
 #include "dialogue.hpp"
 #include "exploration.hpp"
 #include "incident.hpp"
@@ -30,6 +30,8 @@ constexpr float heights[]{1.62f, 1.76f, 1.63f, 1.23f, .43f};
 constexpr float actorRadius[]{.28f, .31f, .26f, .24f, .33f};
 constexpr int magazine = 4;
 constexpr float reloadTime = 1.6f;
+constexpr float trapSeconds = 4.8f;
+constexpr float shellHarm = 1.f; // Vida que uma carga inteira tira de uma criatura do manifesto.
 constexpr float aimCone = .92f; // Cone de mira (~23°) para TV, amplificador e gravador.
 
 float lengthSquared(glm::vec3 v) { return glm::dot(v,v); }
@@ -70,7 +72,7 @@ bool toolHasFunction(Tool tool) {
 }
 
 Case::Case(const Room& room, const OccurrenceSpec& spec)
-    : room_(room), spec_(spec), traceCollected_(spec.traces.size()),
+    : creatures(spec.creatures), room_(room), spec_(spec), traceCollected_(spec.traces.size()),
       occurrenceId_(newOccurrenceId()),
       startSeconds(float(spec.clock)), agreedPayment(spec.payment),
       tailgate_(spec.deposit ? spec.deposit->position : glm::vec3{}),
@@ -152,16 +154,17 @@ Stance Case::stance(const View& view) const {
     s.armed = !s.carrying && clinic_.canUseShotgun();
     if (reloading_ > 0.f) s.reload = 1.f-reloading_/(reloadTime*clinic_.reloadDivisor());
     s.shots = shots_;
-    s.figure = figure(view.eye,normal(view.forward),s.figure).second;
+    const auto ahead = normal(view.forward);
+    s.figure = creatures.aim(view.eye,ahead,figure(view.eye,ahead,s.figure).second).distance;
     return s;
 }
 
 bool Case::at(const View& view, glm::vec3 point, float range) const {
-    return lengthSquared(point-view.eye) <= range*range && lineOfSight(room_,view,view.eye,point);
+    return lengthSquared(point-view.eye) <= range*range && visible(room_,view,view.eye,point);
 }
 
 bool Case::nearCargo(const View& view) const {
-    return at(view,tailgate_,cargoRange);
+    return spec_.deposit && at(view,tailgate_,cargoRange);
 }
 
 int Case::nearbyResident(const View& view, float range, bool aliveOnly) const {
@@ -173,7 +176,7 @@ int Case::nearbyResident(const View& view, float range, bool aliveOnly) const {
         const auto point = center(a,i);
         const auto distance = lengthSquared(view.eye-point);
         if (distance < best && a.visible &&
-            lineOfSight(room_,view,view.eye,point)) {
+            visible(room_,view,view.eye,point)) {
             best = distance;
             nearest = i;
         }
@@ -772,7 +775,7 @@ int Case::uncollectedTrace(const View& view) const {
             if (offset.x <= body.half.x && offset.y <= body.half.y && body.bottom <= seen.y &&
                 body.top > seen.y && body.top < trace.position.y+.6f) seen.y = body.top+.01f;
         }
-        if (lineOfSight(room_,view,view.eye,seen)) return int(i);
+        if (visible(room_,view,view.eye,seen)) return int(i);
     }
     return -1;
 }
@@ -817,10 +820,12 @@ Case::Gates Case::actionGates(SDL_Scancode key, const View& view) const {
         gates.add({"on-foot", !inCab_, "Desembarque para usar o equipamento ou abordar a família. [E]"});
     switch (key) {
     case SDL_SCANCODE_J:
+        gates.add({"has-cargo", spec_.deposit.has_value(), "Esta ocorrência não tem depósito."});
         gates.add({"available", !supplied_, "O equipamento do contrato já foi retirado."});
         gates.add({"near-cargo", nearCargo(view), "O equipamento está na caçamba, do outro lado da rua."});
         break;
     case SDL_SCANCODE_0:
+        gates.add({"has-cargo", supplied_ || spec_.deposit.has_value(), "Esta ocorrência não tem depósito de equipamento."});
         gates.add({"supplied", supplied_, "Retire o equipamento junto à caçamba. [J]"});
         break;
     case SDL_SCANCODE_P: {
@@ -830,6 +835,7 @@ Case::Gates Case::actionGates(SDL_Scancode key, const View& view) const {
         break;
     }
     case SDL_SCANCODE_B:
+        gates.add({"has-breaker", spec_.breaker.has_value(), "Esta ocorrência não tem quadro de luz."});
         gates.add({"near-breaker", at(view,breaker_,1.85f),
                    "O disjuntor fica na entrada da lavanderia, à direita de quem entra."});
         break;
@@ -1142,26 +1148,28 @@ void Case::act(Exploration& player, View& view, Audio& audio, SDL_Scancode key) 
     }
 }
 
-void Case::sample(const View& view) {
+void Case::sample(const View& view, Audio& audio) {
     const float clock = daySecond(startSeconds+state.elapsed*clockScale);
     const bool night = clock >= 21.f*hour || clock < 6.f*hour;
     if (!night) return;
     for (auto& device : devices_) {
         if (device.spent || state.elapsed < device.nextSample) continue;
         device.nextSample = state.elapsed+.24f;
-        for (int n = 0; n < ActorCount; ++n) {
-            const int i = n == 0 ? int(Parasite) : n-1;
-            auto& actor = state.actors[i];
-            if (!actor.alive || !actor.visible) continue;
+        for (int n = 0; n < ActorCount+int(creatures.size()); ++n) {
+            const int i = n == 0 ? int(Parasite) : n < ActorCount ? n-1 : n;
+            Creature* const wild = i < ActorCount ? nullptr : &creatures.creature(size_t(i-ActorCount));
+            if (wild ? !wild->alive() || !wild->manifested() : !state.actors[i].alive || !state.actors[i].visible) continue;
             const bool camera = device.kind == DeviceKind::Camera;
             const bool trap = device.kind == DeviceKind::Trap;
-            const auto point = center(actor,i);
+            const auto point = wild ? wild->center() : center(state.actors[i],i);
+            const float speed = wild ? wild->speed() : state.actors[i].speed;
+            const bool caught = wild ? !wild->species().bodiless : i == Parasite && vulnerable_ == 0.f;
             const auto offset = point-device.position;
             const float d2 = lengthSquared(offset);
             const float range = camera ? 10.f : trap ? .65f : 3.4f;
             if (d2 > range*range || (camera && glm::dot(offset,device.forward) < .60f*std::sqrt(d2)) ||
-                (!camera && actor.speed < .08f) || (trap && (i != Parasite || vulnerable_ != 0.f)) ||
-                !lineOfSight(room_,view,device.position,point)) continue;
+                (!camera && speed < .08f) || (trap && !caught) ||
+                !visible(room_,view,device.position,point)) continue;
             if (samples_.size() == maximumSamples) {
                 samples_.erase(samples_.begin());
                 sampleCursor_ = std::max(0,sampleCursor_-1);
@@ -1172,13 +1180,18 @@ void Case::sample(const View& view) {
             device.nextSample = state.elapsed+(camera ? 2.f : 1.2f);
             if (trap) {
                 device.spent = true;
-                trapHold_ = actor.feet;
-                trapped_ = 4.8f;
-                actor.hurt = 1.f;
+                if (wild) {
+                    wild->hold(trapSeconds);
+                    audio.effect(3,wild->feet());
+                } else {
+                    trapHold_ = state.actors[i].feet;
+                    trapped_ = trapSeconds;
+                    state.actors[i].hurt = 1.f;
+                }
                 feedback_ = "Uma armadilha disparou. A criatura está presa por alguns segundos.";
                 feedbackHold_ = 6.f;
             }
-            if (i == Parasite && watch_) {
+            if ((wild || i == Parasite) && watch_) {
                 watch_ = false;
                 speed_ = 0;
                 feedback_ = trap ? "A armadilha disparou; vigília interrompida." :
@@ -1197,15 +1210,16 @@ std::string_view Case::amplifierNear(const View& view, float reach) const {
 }
 
 void Case::advanceSound(const Exploration& player, const View& view, Audio& audio, float dt) {
+    state.feedback = 0.f;
+    electronics_.liveAmplifiers(speakers_);
     if (!spec_.venn()) {
-        state.feedback = 0.f;
-        audio.feedback({},0.f);
+        // Sem o elenco, a microfonia só interessa a quem veio do manifesto.
+        const bool heard = !speakers_.empty() && !creatures.empty();
+        audio.feedback(heard ? speakers_.front() : glm::vec3{},heard ? 1.f : 0.f);
         return;
     }
-    state.feedback = 0.f;
     auto& bug = state.actors[Parasite];
     auto& host = state.actors[Daren];
-    electronics_.liveAmplifiers(speakers_);
     if (!speakers_.empty()) {
         loudest_ = speakers_.front();
         if (bug.alive && !consequences_.creatureBuried()) {
@@ -1217,7 +1231,7 @@ void Case::advanceSound(const Exploration& player, const View& view, Audio& audi
                 const float distance = glm::length(point-speaker);
                 if (distance >= 8.f) return 0.f;
                 const auto* zone = room_.zone(point);
-                const bool exposed = lineOfSight(room_,view,speaker,point);
+                const bool exposed = visible(room_,view,speaker,point);
                 const float path = exposed ? 1.f : (embedded || (zone && zone == room_.zone(speaker))) ? .80f : .16f;
                 return path / (1.f+.16f*distance);
             };
@@ -1289,6 +1303,7 @@ void Case::strike(const Exploration& player, const View& view, Audio& audio) {
     ++shots_;
     audio.effect(1,view.eye);
     state.noise = 1.f;
+    noises_.push_back({view.eye,1.f});
     const auto forward = normal(view.forward);
     const auto right = normal(glm::cross(forward,up),{1,0,0});
     const auto above = glm::cross(right,forward);
@@ -1302,12 +1317,18 @@ void Case::strike(const Exploration& player, const View& view, Audio& audio) {
     RayHit wall{};
     glm::vec3 direction{}, point{};
     bool nodule = false;
+    int wild = -1;
+    float wildLife = 0;
     for (int pellet = 0; pellet < int(std::size(spread)); ++pellet) {
         const auto offset = spread[pellet];
         const auto ray = normal(aim+.026f*(right*offset.x+above*offset.y));
         const auto solid = player.sweep(view.eye,ray,36.f);
         const auto [hitActor,distance] = figure(view.eye,ray,solid.distance);
-        if (hitActor >= 0) {
+        if (const auto hit = creatures.aim(view.eye,ray,distance); hit.creature >= 0) {
+            auto& target = creatures.creature(size_t(hit.creature));
+            if (wild < 0) { wild = hit.creature; wildLife = target.wounds().life(); }
+            target.hit(hit.part,shellHarm/float(std::size(spread)),Agent::Shot);
+        } else if (hitActor >= 0) {
             const auto& actor = state.actors[hitActor];
             highest[hitActor] = std::max(highest[hitActor],view.eye.y+ray.y*distance-actor.feet.y);
             if (hitActor == Parasite && !nodule && vulnerable_ > 0.f) {
@@ -1341,6 +1362,14 @@ void Case::strike(const Exploration& player, const View& view, Audio& audio) {
     }
     if (wounded)
         feedback_ = "Disparo atingiu um morador. Aproxime-se e segure [E] para socorrer.";
+    if (wild >= 0) {
+        const auto& target = creatures.creature(size_t(wild));
+        const auto& name = target.species().name;
+        feedback_ = !target.alive() ? name+" morreu." : target.wounds().life() < wildLife ? "O tiro feriu "+name+"."
+                                                      : "O tiro não feriu "+name+".";
+        feedbackHold_ = 4.f;
+        return;
+    }
     if (std::ranges::any_of(highest,[](float height) { return height >= 0.f; })) return;
     if (wall.body == weakBody_ && weakBody_ >= 0 && !structureFailed_) {
         if (collapseGrace_ <= 0) {
@@ -1355,16 +1384,8 @@ void Case::strike(const Exploration& player, const View& view, Audio& audio) {
         feedback_ = "O apoio estalou! Afaste-se da passagem entre o jantar e a lavanderia.";
     } else {
         const auto contact = point+direction*.015f;
-        const bool onHouseWall = wall.body >= room_.radiogram()+1 &&
-            std::ranges::any_of(room_.zones,[&](const Zone& zone) {
-                const auto& b = player.body(wall.body);
-                if (b.top-b.bottom < .65f || std::min(b.half.x,b.half.y) > .30f ||
-                    contact.y < zone.floor || contact.y >= zone.floor+3.f) return false;
-                const auto offset = xz(contact)-glm::clamp(xz(contact),zone.low,zone.high);
-                return glm::dot(offset,offset) <= .25f*.25f;
-            });
-        if (wall.body == -2 || onHouseWall) {
-            impacts.push_back(contact);
+        if (structural(player,wall.body,contact)) {
+            impacts.push_back({contact});
             wallImpacts.push_back({contact,-direction,true,false});
             state.damaged = true;
             consequences_.markSiteImpact();
@@ -1374,14 +1395,40 @@ void Case::strike(const Exploration& player, const View& view, Audio& audio) {
     }
 }
 
+bool Case::structural(const Exploration& player, int body, glm::vec3 contact) const {
+    if (body == -2) return true;
+    if (body < room_.radiogram()+1) return false;
+    const auto& b = player.body(body);
+    if (b.top-b.bottom < .65f || std::min(b.half.x,b.half.y) > .30f) return false;
+    return std::ranges::any_of(room_.zones,[&](const Zone& zone) {
+        if (contact.y < zone.floor || contact.y >= zone.floor+3.f) return false;
+        const auto offset = xz(contact)-glm::clamp(xz(contact),zone.low,zone.high);
+        return glm::dot(offset,offset) <= .25f*.25f;
+    });
+}
+
+void Case::breached(const Impact& impact, const View& view) {
+    wallImpacts.push_back({impact.point,impact.normal,true,false});
+    if (audio_) audio_->effect(2,impact.point);
+    state.noise = 1.f;
+    noises_.push_back({impact.point,1.f});
+    state.damaged = true;
+    consequences_.markSiteImpact();
+    if (lengthSquared(impact.point-money) < 1.f) consequences_.applyDamageSource(kP06ReserveSite,int(impact.destruction));
+    if (lengthSquared(impact.point-view.eye) > 12.f*12.f) return;
+    feedback_ = "Um golpe atingiu a estrutura da casa.";
+    feedbackHold_ = 4.f;
+}
+
 void Case::advanceStructure(Exploration& player, const View& view, Audio& audio, float dt) {
     if (collapseGrace_ <= 0.f) return;
     collapseGrace_ = std::max(0.f,collapseGrace_-dt);
     if (collapseGrace_ > 0.f) return;
-    impacts.push_back(collapsePoint_);
+    impacts.push_back({collapsePoint_});
     wallImpacts.push_back({collapsePoint_,glm::vec3(0.f),false,true});
     audio.effect(2,collapsePoint_);
     state.noise = 1.f;
+    noises_.push_back({collapsePoint_,1.f});
     state.damaged = true;
     structureFailed_ = true;
     feedback_ = "O apoio cedeu. Verifique se há alguém nos escombros; segure [E] para socorrer.";
@@ -1424,7 +1471,10 @@ void Case::advance(Exploration& player, View& view, Audio& audio, Incident& inci
     }
     electronics_.setContext(inCab_, notebook_.visible(), clinicOpen_ || reportOpen_ || guideOpen_);
     electronics_.setMains(breakerOn_);
-    if (request_ == Request::Save) save(player,view,incident.rubble.get());
+    if (request_ == Request::Save) {
+        consumeHits(player,view); // Os golpes do quadro anterior entram no salvamento.
+        save(player,view,incident.rubble.get());
+    }
     else if (request_ == Request::Load) {
         electronics_.stopAudio(audio);
         load(player,view,incident);
@@ -1577,8 +1627,11 @@ void Case::advance(Exploration& player, View& view, Audio& audio, Incident& inci
                              clinic_.atHome() || cameras_.monitorOpen() || electronics_.windowOpen()),
         "Respiração");
     if (spec_.venn() && bug.alive) electronics_.recordEvent(Devices::CueKind::Parasite, bug.feet, bug.visible ? .8f : .55f, "Parasita");
-    const bool visibleThreat = bug.visible && bug.alive &&
+    const bool visibleParasite = bug.visible && bug.alive &&
         aiming(view,center(bug,Parasite),8.f,.73f) && at(view,center(bug,Parasite),8.f);
+    bool visibleThreat = visibleParasite;
+    for (size_t i = 0; i < creatures.size() && !visibleThreat; ++i)
+        visibleThreat = creatures.creature(i).alive() && sees(view,creatures.creature(i),8.f);
     alertTime_ = visibleThreat ? .6f : std::max(0.f,alertTime_-dt);
     if (watch_ && visibleThreat) {
         watch_ = false;
@@ -1587,7 +1640,7 @@ void Case::advance(Exploration& player, View& view, Audio& audio, Incident& inci
         feedbackHold_ = 6.f;
     }
     const bool armedTrap = trapped_ > 0.f;
-    sample(view);
+    sample(view,audio);
     if (!armedTrap && trapped_ > 0.f) audio.effect(3,trapHold_);
     // Desfecho e pagamento vêm das consequências; o tutorial observa o contexto do campo.
     if (const auto current = spec_.venn() ? consequences_.evaluateOutcome() : venn::Outcome{};

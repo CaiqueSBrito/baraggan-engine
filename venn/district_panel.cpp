@@ -1,10 +1,12 @@
 #include "district_panel.hpp"
 #include "canvas.hpp"
+#include "editor_ui.hpp"
 #include <limits>
 
 namespace venn {
 namespace {
 using namespace mapview;
+constexpr ImGuiWindowFlags scrolling = ui::fixed & ~ImGuiWindowFlags_NoScrollbar;
 constexpr double farthest = 1.5, closest = 160.; // Pixels por metro.
 constexpr double smallest = .5;                  // Menor lado de um cenário desenhado, em metros.
 
@@ -12,6 +14,17 @@ Point low(const Json& rect) { return {rect.at(0).get<double>(),rect.at(1).get<do
 Point high(const Json& rect) { return {rect.at(2).get<double>(),rect.at(3).get<double>()}; }
 bool drawable(Point a, Point b) { return b.x-a.x >= smallest && b.y-a.y >= smallest; }
 Json volume(Point a, Point b, double height) { return Json::array({b.x-a.x,height,b.y-a.y}); }
+
+template<class Body> void region(const Area& area, const char* name, ImGuiWindowFlags flags, ImVec2 padding, Body&& body) {
+    if (area.size.x <= 0.f || area.size.y <= 0.f) return;
+    ImGui::SetNextWindowPos(area.at);
+    ImGui::SetNextWindowSize(area.size);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,padding);
+    ImGui::Begin(name,nullptr,flags);
+    ImGui::PopStyleVar();
+    body();
+    ImGui::End();
+}
 } // namespace
 
 bool DistrictPanel::cancelInteraction() {
@@ -50,21 +63,46 @@ const DistrictPanel::Lot* DistrictPanel::pick(Point p) const {
 
 DistrictPanel::Point DistrictPanel::snap(Point p) const { return snapping ? snapped(p) : p; }
 
-void DistrictPanel::toolbar(bool editable) {
-    ImGui::AlignTextToFramePadding();
+void DistrictPanel::list(std::string_view open) {
     ImGui::TextColored(amber,"BAIRRO");
+    for (const auto& lot : lots) {
+        ImGui::PushID(lot.id.data(),lot.id.data()+lot.id.size());
+        const char* kind = !lot.playable ? "cenário" : lot.id == open ? "casa aberta" : "casa";
+        if (ImGui::Selectable(std::string(lot.id).c_str(),lot.id == selection)) selection = lot.id;
+        ImGui::SameLine(ImGui::GetContentRegionAvail().x+ImGui::GetStyle().WindowPadding.x-ImGui::CalcTextSize(kind).x);
+        ImGui::TextDisabled("%s",kind);
+        ImGui::PopID();
+    }
+}
+
+void DistrictPanel::toolbar(bool editable) {
+    constexpr const char *select = "Selecionar", *create = "Criar cenário", *grid = "Encaixe 0,25 m", *frame = "Enquadrar",
+                         *more = "Mais";
+    const auto& style = ImGui::GetStyle();
+    const auto width = [](const char* name) { return ImGui::CalcTextSize(name).x; };
+    const float mark = ImGui::GetFrameHeight()+style.ItemInnerSpacing.x;
+    const bool whole = 3*mark+width(select)+width(create)+width(grid)+width(frame)+2*style.FramePadding.x+3*style.ItemSpacing.x <=
+                       ImGui::GetContentRegionAvail().x;
     const auto choice = [&](const char* name, Tool next) {
-        ImGui::SameLine();
         if (ImGui::RadioButton(name,tool == next)) { tool = next; gesture = Gesture::None; }
+        ImGui::SameLine();
     };
     ImGui::BeginDisabled(!editable);
-    choice("Selecionar e mover",Tool::Select);
-    choice("Criar cenário",Tool::Create);
+    choice(select,Tool::Select);
+    choice(create,Tool::Create);
     ImGui::EndDisabled();
-    ImGui::SameLine();
-    ImGui::Checkbox("Encaixe 0,25 m",&snapping);
-    ImGui::SameLine();
-    if (ImGui::Button("Enquadrar")) fit = true;
+    if (whole) {
+        ImGui::Checkbox(grid,&snapping);
+        ImGui::SameLine();
+        if (ImGui::Button(frame)) fit = true;
+        return;
+    }
+    if (ui::menuArrow(more)) ImGui::OpenPopup("##mais");
+    if (ImGui::BeginPopup("##mais")) {
+        ImGui::MenuItem(grid,nullptr,&snapping);
+        if (ImGui::MenuItem(frame)) fit = true;
+        ImGui::EndPopup();
+    }
 }
 
 void DistrictPanel::canvas(const Canvas& map, const Json& district, bool editable, Json& action) {
@@ -78,7 +116,7 @@ void DistrictPanel::canvas(const Canvas& map, const Json& district, bool editabl
     const bool hovered = ImGui::IsItemHovered();
     const bool left = ImGui::IsMouseDown(ImGuiMouseButton_Left);
     const bool cancelled = (hovered || gesture != Gesture::None) && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
-    if (cancelled || !ImGui::IsMousePosValid()) cancelInteraction();
+    if (cancelled || (gesture != Gesture::None && !ImGui::IsMousePosValid())) cancelInteraction();
     if (!cancelled && gesture == Gesture::None && hovered && !left && ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) {
         panStart = map.world(io.MousePos);
         gesture = Gesture::Pan;
@@ -187,7 +225,7 @@ void DistrictPanel::canvas(const Canvas& map, const Json& district, bool editabl
     list.PopClipRect();
 }
 
-void DistrictPanel::inspector(const Lot* chosen, Json& action) {
+void DistrictPanel::inspector(const Lot* chosen, std::string_view open, Json& action) {
     if (tool == Tool::Create) {
         ImGui::TextColored(amber,"NOVO CENÁRIO");
         ImGui::TextWrapped("Arraste no mapa para desenhar a base do volume.");
@@ -197,12 +235,6 @@ void DistrictPanel::inspector(const Lot* chosen, Json& action) {
     }
     if (!chosen) {
         ImGui::TextColored(amber,"LOTES");
-        for (const auto& lot : lots) {
-            char name[128];
-            std::snprintf(name,sizeof(name),"%.*s   %s",int(lot.id.size()),lot.id.data(),lot.playable ? "casa jogável" : "cenário");
-            if (ImGui::Selectable(name)) selection = lot.id;
-        }
-        ImGui::Spacing();
         ImGui::TextWrapped("Arraste um lote para mudar de lugar. Puxe os cantos de um cenário para mudar o tamanho.");
         return;
     }
@@ -212,7 +244,7 @@ void DistrictPanel::inspector(const Lot* chosen, Json& action) {
         const auto plan = text(chosen->row->at("plan"));
         ImGui::TextWrapped("Planta: %.*s",int(plan.size()),plan.data());
         ImGui::Text("Pavimentos: %d",chosen->row->at("floors").get<int>());
-        if (commit("Abrir esta casa",true)) action = {{"op","open"},{"id",chosen->id}};
+        if (commit("Abrir esta casa",chosen->id != open,"Esta casa já está aberta.")) action = {{"op","open"},{"id",chosen->id}};
     }
     Values current{chosen->position};
     if (!chosen->playable) {
@@ -241,10 +273,13 @@ void DistrictPanel::inspector(const Lot* chosen, Json& action) {
         tool = tool == Tool::Duplicate ? Tool::Select : Tool::Duplicate;
     if (tool == Tool::Duplicate) ImGui::TextWrapped("Clique no mapa para colocar a cópia.");
     else if (chosen->playable) ImGui::TextWrapped("A cópia leva o conteúdo da casa.");
-    if (commit("Remover do bairro",true)) action = {{"op","remove"},{"id",chosen->id}};
+    const char* kept = lots.size() == 1 ? "É o último lote do bairro. Crie ou duplique outro antes de remover este." :
+        chosen->id == open ? "Esta casa está aberta. Para removê-la, abra o bairro inteiro ou outra casa." : nullptr;
+    if (commit("Remover do bairro",!kept)) action = {{"op","remove"},{"id",chosen->id}};
+    if (kept) ImGui::TextWrapped("%s",kept);
 }
 
-DistrictPanel::Json DistrictPanel::draw(const Json& district, bool editable) {
+DistrictPanel::Json DistrictPanel::draw(const Json& district, bool editable, const Workspace& workspace) {
     const int current = ImGui::GetFrameCount();
     if (frame+1 != current || !editable) {
         if (gesture != Gesture::Pan) gesture = Gesture::None;
@@ -252,32 +287,22 @@ DistrictPanel::Json DistrictPanel::draw(const Json& district, bool editable) {
     }
     frame = current;
     describe(district);
-    toolbar(editable);
-    if (editable) ImGui::TextDisabled("Cada mudança é gravada na hora. Ctrl+Z desfaz.");
-    else ImGui::TextColored(amber,"Salve ou descarte as alterações da cena antes de mudar o bairro.");
-    const ImVec2 available = ImGui::GetContentRegionAvail();
-    if (available.x <= 0.f || available.y <= 0.f) return {};
-    const float side = std::clamp(available.x*.32f,200.f,290.f);
-    const bool stacked = available.x < 500.f;
-    const ImVec2 size{stacked ? available.x : available.x-side-ImGui::GetStyle().ItemSpacing.x,
-                      stacked ? available.y*.55f : available.y};
+    const auto open = text(district.at("open")); // Vazio com o bairro inteiro aberto.
+    const ImVec2 padding = ImGui::GetStyle().WindowPadding;
     Json action;
-    if (ImGui::BeginChild("##bairro_mapa",size,ImGuiChildFlags_None,ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
-        const auto area = ImGui::GetContentRegionAvail();
-        if (area.x > 0.f && area.y > 0.f) {
-            ImGui::InvisibleButton("##lotes_xz",area,ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonMiddle);
-            if (ImGui::IsItemHovered()) ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
-            canvas({*ImGui::GetWindowDrawList(),ImGui::GetItemRectMin(),ImGui::GetItemRectMax(),center,scale},district,editable,action);
-        }
-    }
-    ImGui::EndChild();
-    if (!stacked) ImGui::SameLine();
-    if (ImGui::BeginChild("##bairro_inspetor",{0,0},ImGuiChildFlags_Borders)) {
+    region(workspace.outline,"##bairro_lista",scrolling,padding,[&] { list(open); });
+    region(workspace.tools,"##bairro_ferramentas",ui::fixed | ImGuiWindowFlags_NoScrollWithMouse,
+           {padding.x,(workspace.tools.size.y-ImGui::GetFrameHeight())*.5f},[&] { toolbar(editable); });
+    region(workspace.center,"##bairro_mapa",ui::fixed | ImGuiWindowFlags_NoScrollWithMouse,{},[&] {
+        ImGui::InvisibleButton("##lotes_xz",workspace.center.size,ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonMiddle);
+        if (ImGui::IsItemHovered()) ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
+        canvas({*ImGui::GetWindowDrawList(),ImGui::GetItemRectMin(),ImGui::GetItemRectMax(),center,scale},district,editable,action);
+    });
+    region(workspace.inspector,"##bairro_inspetor",scrolling,padding,[&] {
         ImGui::BeginDisabled(!editable || gesture != Gesture::None || !action.is_null());
-        inspector(find(selection),action);
+        inspector(find(selection),open,action);
         ImGui::EndDisabled();
-    }
-    ImGui::EndChild();
+    });
     return action;
 }
 } // namespace venn

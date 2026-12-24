@@ -7,15 +7,14 @@ namespace venn {
 class Acoustics;
 struct GameState;
 struct Room;
+struct Species;
 struct View;
-
-// Testa o segmento contra a geometria viva e as poses fornecidas pela vista.
-bool lineOfSight(const Room&, const View&, const glm::vec3& from, const glm::vec3& to);
 
 class Behavior {
 public:
-    // Os ruídos chegam aos ouvidos por `acoustics`, que deve acompanhar a mesma casa.
-    Behavior(const Room&, const Acoustics& acoustics, GameState&);
+    // Os ruídos chegam aos ouvidos por `acoustics`, que deve acompanhar a mesma casa. `species` é a ficha
+    // da criatura do caso: fica emprestada e precisa das partes que ele fere pelo nome.
+    Behavior(const Room&, const Species& species, const Acoustics& acoustics, GameState&);
     ~Behavior();
     // dt não escalado, em segundos; elapsed usa 20h30 como origem e escala 12x.
     // Um delta positivo de elapsed avança a simulação em passos de até .25 s;

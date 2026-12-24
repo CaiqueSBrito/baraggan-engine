@@ -1,13 +1,15 @@
 #include "library_panel.hpp"
+#include "editor_ui.hpp"
+#include "finishes.hpp"
+#include "text_input.hpp"
 
-#include <imgui.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <string_view>
@@ -17,9 +19,7 @@ namespace venn {
 namespace {
 using Json = nlohmann::json;
 using Text = std::string_view;
-constexpr ImVec4 amber{.95f,.74f,.47f,1};
-constexpr ImVec4 warning{1,.59f,.46f,1};
-constexpr float thumbnailSize = 50;
+using namespace ui;
 
 const Json& field(const Json& object, const auto& key) {
     static const Json absent;
@@ -109,18 +109,6 @@ bool hasText(Text value) {
     return false;
 }
 
-bool input(const char* label, const char* hint, std::string& value, float width = -FLT_MIN,
-           ImGuiInputTextFlags flags = 0) {
-    ImGui::SetNextItemWidth(width);
-    return ImGui::InputTextWithHint(label,hint,value.data(),value.capacity()+1,
-        flags | ImGuiInputTextFlags_CallbackResize,[](ImGuiInputTextCallbackData* data) {
-            auto& buffer = *static_cast<std::string*>(data->UserData);
-            buffer.resize(static_cast<std::size_t>(data->BufTextLen));
-            data->Buf = buffer.data();
-            return 0;
-        },&value);
-}
-
 void wrapped(const char* label, const std::string& value) {
     if (!value.empty()) ImGui::TextWrapped("%s%s",label,value.c_str());
 }
@@ -158,53 +146,33 @@ void line(ImDrawList& draw, ImVec2 pos, float right, ImU32 color, Text label) {
     draw.AddText(font,size,{pos.x+prefix,pos.y},color,ellipsis,nullptr,0,&clip);
 }
 
-bool categoryFilter(const Json& catalog, std::string& category, std::vector<const std::string*>& keys,
-                    float width) {
-    ImGui::SetNextItemWidth(width);
-    if (!ImGui::BeginCombo("##categoria",category.empty() ? "Categorias" : category.c_str(),
-                           ImGuiComboFlags_HeightLarge)) {
-        if (!category.empty() && ImGui::BeginItemTooltip()) {
-            ImGui::PushTextWrapPos(ImGui::GetFontSize()*24);
-            wrapped("Categoria: ",category);
-            ImGui::PopTextWrapPos();
-            ImGui::EndTooltip();
-        }
-        return false;
-    }
-    bool changed = false;
-    if (ImGui::Selectable("Todas as categorias",category.empty())) {
-        changed = !category.empty();
-        category.clear();
-    }
-    if (category.empty()) ImGui::SetItemDefaultFocus();
+// Categorias existentes no catálogo, em ordem e sem repetir.
+void categories(const Json& catalog, std::vector<const std::string*>& names) {
+    names.clear();
     if (catalog.is_object()) for (const auto& model : catalog) {
         const auto& name = text(model,"category");
-        if (!name.empty()) keys.push_back(&name);
+        if (!name.empty()) names.push_back(&name);
     }
-    std::sort(keys.begin(),keys.end(),[](auto a, auto b) { return *a < *b; });
-    keys.erase(std::unique(keys.begin(),keys.end(),[](auto a, auto b) { return *a == *b; }),keys.end());
-    for (const auto* name : keys) {
+    std::sort(names.begin(),names.end(),[](auto a, auto b) { return *a < *b; });
+    names.erase(std::unique(names.begin(),names.end(),[](auto a, auto b) { return *a == *b; }),names.end());
+}
+
+// Uma opção por categoria; devolve se o autor escolheu outra.
+bool categoryOptions(const std::vector<const std::string*>& names, std::string& chosen) {
+    bool changed = false;
+    for (const auto* name : names) {
         pushKey(*name);
-        const bool selected = category == *name;
+        const bool current = chosen == *name;
         const auto pos = ImGui::GetCursorScreenPos();
         const float avail = ImGui::GetContentRegionAvail().x;
-        if (ImGui::Selectable("##opcao",selected,0,{avail,0})) {
-            changed = !selected;
-            category = *name;
+        if (ImGui::Selectable("##opcao",current,0,{avail,0})) {
+            changed = !current;
+            chosen = *name;
         }
-        if (ImGui::IsItemVisible()) line(*ImGui::GetWindowDrawList(),pos,pos.x+avail,
-            ImGui::GetColorU32(ImGuiCol_Text),*name);
-        if (selected) ImGui::SetItemDefaultFocus();
-        if (ImGui::BeginItemTooltip()) {
-            ImGui::PushTextWrapPos(ImGui::GetFontSize()*24);
-            wrapped("",*name);
-            ImGui::PopTextWrapPos();
-            ImGui::EndTooltip();
-        }
+        if (ImGui::IsItemVisible()) line(*ImGui::GetWindowDrawList(),pos,pos.x+avail,ImGui::GetColorU32(ImGuiCol_Text),*name);
+        if (current) ImGui::SetItemDefaultFocus();
         ImGui::PopID();
     }
-    keys.clear();
-    ImGui::EndCombo();
     return changed;
 }
 
@@ -221,8 +189,8 @@ const Json* partThumbnail(const Json& prefab, const Json& catalog) {
     return nullptr;
 }
 
-void drawThumbnail(ImDrawList& draw, ImVec2 origin, const Json* tiles) {
-    const ImVec2 end{origin.x+thumbnailSize,origin.y+thumbnailSize};
+void drawThumbnail(ImDrawList& draw, ImVec2 origin, float size, const Json* tiles) {
+    const ImVec2 end{origin.x+size,origin.y+size};
     const auto low = draw.GetClipRectMin(), high = draw.GetClipRectMax();
     if (origin.x >= high.x || end.x <= low.x || origin.y >= high.y || end.y <= low.y) return;
     draw.AddRectFilled(origin,end,ImGui::GetColorU32(ImGuiCol_FrameBg),2);
@@ -235,9 +203,9 @@ void drawThumbnail(ImDrawList& draw, ImVec2 origin, const Json* tiles) {
         if (!tile.is_array() || tile.size() != 7) continue;
         const auto& values = tile.get_ref<const Json::array_t&>();
         if (!std::all_of(values.begin(),values.end(),[](const Json& value) { return value.is_number(); })) continue;
-        const ImVec2 a{origin.x+thumbnailSize*values[0].get<float>(),origin.y+thumbnailSize*values[1].get<float>()};
-        const ImVec2 b{origin.x+thumbnailSize*values[2].get<float>(),origin.y+thumbnailSize*values[3].get<float>()};
-        const ImVec2 c{origin.x+thumbnailSize*values[4].get<float>(),origin.y+thumbnailSize*values[5].get<float>()};
+        const ImVec2 a{origin.x+size*values[0].get<float>(),origin.y+size*values[1].get<float>()};
+        const ImVec2 b{origin.x+size*values[2].get<float>(),origin.y+size*values[3].get<float>()};
+        const ImVec2 c{origin.x+size*values[4].get<float>(),origin.y+size*values[5].get<float>()};
         if (partlyVisible && (std::min({a.x,b.x,c.x}) >= high.x || std::max({a.x,b.x,c.x}) <= low.x ||
                              std::min({a.y,b.y,c.y}) >= high.y || std::max({a.y,b.y,c.y}) <= low.y)) continue;
         auto rgba = values[6].get<ImU32>();
@@ -247,66 +215,6 @@ void drawThumbnail(ImDrawList& draw, ImVec2 origin, const Json* tiles) {
         draw.AddTriangleFilled(a,b,c,ImGui::GetColorU32(rgba));
     }
     draw.Flags = flags;
-}
-
-bool row(bool prefab, const std::string& id, const Json& entry, const Json& catalog,
-         float height, bool selected) {
-    pushKey(id);
-    const auto pos = ImGui::GetCursorScreenPos();
-    const float width = ImGui::GetContentRegionAvail().x;
-    const bool clicked = ImGui::Selectable("##item",selected,0,{width,height});
-    const auto& name = text(entry,"name");
-    const auto& title = prefab || name.empty() ? id : name;
-    const auto& duplicate = text(entry,"duplicate");
-    const auto& category = text(entry,"category");
-    const Json* tiles = nullptr;
-    if (ImGui::IsItemVisible()) {
-        tiles = prefab ? partThumbnail(entry,catalog) : thumbnail(entry);
-        auto& draw = *ImGui::GetWindowDrawList();
-        drawThumbnail(draw,{pos.x+2,pos.y+std::floor((height-thumbnailSize)*.5f)},tiles);
-        const float x = pos.x+thumbnailSize+10;
-        const float right = pos.x+width-4;
-        const float step = ImGui::GetTextLineHeight();
-        const float y = pos.y+std::floor((height-step*3)*.5f);
-        const auto muted = ImGui::GetColorU32(ImGuiCol_TextDisabled);
-        line(draw,{x,y},right,ImGui::GetColorU32(selected || clicked ? amber : ImGui::GetStyleColorVec4(ImGuiCol_Text)),title);
-        if (prefab) {
-            char count[48];
-            std::snprintf(count,sizeof(count),"Peças: %zu",field(entry,"parts").size());
-            line(draw,{x,y+step},right,muted,count);
-            line(draw,{x,y+2*step},right,muted,tiles ? "Miniatura de uma peça" : "Sem miniatura");
-        } else {
-            line(draw,{x,y+step},right,muted,category.empty() ? Text{"Sem categoria"} : Text{category});
-            if (!duplicate.empty()) {
-                const auto color = ImGui::GetColorU32(amber);
-                constexpr char prefix[] = "Duplicata de: ";
-                line(draw,{x,y+2*step},right,color,prefix);
-                line(draw,{x+ImGui::CalcTextSize(prefix).x,y+2*step},right,color,duplicate);
-            } else if (!tiles) {
-                line(draw,{x,y+2*step},right,muted,"Sem miniatura");
-            } else if (title != id) {
-                line(draw,{x,y+2*step},right,muted,id);
-            }
-        }
-    }
-    const bool dragging = ImGui::BeginDragDropSource();
-    if (dragging) {
-        ImGui::SetDragDropPayload(prefab ? "VENN_PREFAB" : "VENN_MODEL",id.c_str(),id.size()+1,ImGuiCond_Once);
-        ImGui::PushTextWrapPos(ImGui::GetFontSize()*21);
-        wrapped(prefab ? "Inserir prefab: " : "Inserir modelo: ",title);
-        ImGui::PopTextWrapPos();
-        ImGui::EndDragDropSource();
-    } else if (ImGui::BeginItemTooltip()) {
-        ImGui::PushTextWrapPos(ImGui::GetFontSize()*24);
-        wrapped("",title);
-        if (title != id) wrapped("ID: ",id);
-        if (!category.empty()) wrapped("Categoria: ",category);
-        if (!duplicate.empty()) wrapped("Duplicata de: ",duplicate);
-        ImGui::PopTextWrapPos();
-        ImGui::EndTooltip();
-    }
-    ImGui::PopID();
-    return clicked || dragging;
 }
 
 void importDetails(const Json& metadata) {
@@ -441,187 +349,332 @@ bool confirm(const char* button, const char* problem, bool enter) {
     if (ImGui::Button("Cancelar") || submit) ImGui::CloseCurrentPopup();
     return submit;
 }
-
-bool beginForm(const char* id) {
-    ImGui::SetNextWindowSizeConstraints({280,0},{320,FLT_MAX});
-    return ImGui::BeginPopup(id,ImGuiWindowFlags_AlwaysAutoResize);
-}
 } // namespace
 
-Json LibraryPanel::draw(const Json& catalog, const Json& d, const std::vector<std::string>& selection) {
-    const auto& imports = field(d,"imports");
+Json LibraryPanel::draw(const Contents& contents) {
+    constexpr const char* names[Categories] = {"Modelos","Prefabs","Materiais","Sons","Blueprints","Criaturas"};
     Json action;
-    ImGui::PushID("library_panel");
-    if (ImGui::BeginTabBar("##library")) {
-        if (ImGui::BeginTabItem("Modelos")) {
-            action = drawTab(false,catalog,catalog,imports,selection);
-            ImGui::EndTabItem();
-        }
-        if (ImGui::BeginTabItem("Prefabs")) {
-            action = drawTab(true,field(d,"prefabs"),catalog,imports,selection);
-            ImGui::EndTabItem();
-        }
-        ImGui::EndTabBar();
-    }
+    ImGui::PushID("biblioteca");
+    if (ImGui::BeginChild("##categorias",{px(118),0}))
+        for (int i = 0; i < Categories; ++i) if (ImGui::Selectable(names[i],open == i)) open = i;
+    ImGui::EndChild();
+    ImGui::SameLine();
+    if (ImGui::BeginChild("##itens")) action = items(contents);
+    ImGui::EndChild();
     ImGui::PopID();
     return action;
 }
 
-Json LibraryPanel::drawTab(bool prefab, const Json& entries, const Json& catalog, const Json& imports,
-                           const std::vector<std::string>& selection) {
-    auto& tab = prefab ? prefabs : models;
-    const float width = ImGui::GetContentRegionAvail().x;
-    bool resetList;
-    if (prefab) {
-        resetList = input("##busca","Buscar prefab",tab.query);
-    } else {
-        const float filter = width*.42f;
-        resetList = input("##busca","Buscar modelo",tab.query,std::max(1.f,width-filter-ImGui::GetStyle().ItemSpacing.x));
+Json LibraryPanel::items(const Contents& contents) {
+    constexpr const char* hints[Categories] = {"Buscar modelo","Buscar prefab","Buscar material","Buscar som","Buscar blueprint","Buscar criatura"};
+    auto& tab = tabs[open];
+    Json action;
+    ImGui::PushID(open);
+    bool changed = inputText("##busca",hints[open],tab.query,std::min(px(240),ImGui::GetContentRegionAvail().x*.4f));
+    const bool typing = ImGui::IsItemActive();
+    if (open == Models) {
         ImGui::SetItemTooltip("Buscar pelo nome, ID ou categoria do modelo.");
         ImGui::SameLine();
-        resetList |= categoryFilter(catalog,category,keys,filter);
-    }
-    const char* form = prefab ? "salvar_prefab" : "importar_modelo";
-    if (ImGui::Button(prefab ? "Salvar seleção" : "Importar modelo")) ImGui::OpenPopup(form);
-    ImGui::SameLine();
-    if (prefab) ImGui::TextDisabled("%zu na cena",selection.size());
-    else ImGui::TextDisabled(".glb / .gltf");
-    Json action = prefab ? prefabForm(entries,selection) : importForm(imports);
-
-    if (resetList) ImGui::SetNextWindowScroll({-1,0});
-    bool changed = false;
-    const float listHeight = std::max(1.f,std::floor(ImGui::GetContentRegionAvail().y*.47f));
-    if (ImGui::BeginChild("##catalogo",{0,listHeight},ImGuiChildFlags_Borders)) {
-        if (entries.is_object()) for (auto it = entries.begin(); it != entries.end(); ++it) {
-            const auto& id = it.key();
-            if (prefab) {
-                if (matches(id,tab.query)) keys.push_back(&id);
-            } else {
-                const auto& modelCategory = text(*it,"category");
-                if (!category.empty() && category != modelCategory) continue;
-                if (tab.query.empty() || matches(text(*it,"name"),tab.query) || matches(id,tab.query) ||
-                    matches(modelCategory,tab.query)) keys.push_back(&id);
+        ImGui::SetNextItemWidth(std::min(px(170),ImGui::GetContentRegionAvail().x*.4f));
+        if (ImGui::BeginCombo("##categoria",filter.empty() ? "Todas as categorias" : filter.c_str(),ImGuiComboFlags_HeightLarge)) {
+            if (ImGui::Selectable("Todas as categorias",filter.empty())) {
+                changed |= !filter.empty();
+                filter.clear();
             }
+            categories(contents.catalog,keys);
+            changed |= categoryOptions(keys,filter);
+            ImGui::EndCombo();
         }
-        if (keys.empty()) {
-            if (!entries.is_object()) state(prefab ? "Prefabs indisponíveis." : "Catálogo de modelos indisponível.");
-            else if (entries.empty()) state(prefab ? "Nenhum prefab salvo. Selecione objetos na cena para criar um." :
-                                                    "Nenhum modelo no catálogo. Use Importar modelo para adicionar um.");
-            else state(prefab ? "Nenhum prefab corresponde à busca." : "Nenhum modelo corresponde aos filtros.");
-        } else {
-            const float height = std::max(thumbnailSize+6,ImGui::GetTextLineHeight()*3+8);
-            ImGuiListClipper clipper;
-            clipper.Begin(static_cast<int>(keys.size()));
-            while (clipper.Step()) for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
-                const auto& id = *keys[i];
-                const bool selected = id == tab.selected;
-                if (row(prefab,id,field(entries,id),catalog,height,selected) && !selected) {
-                    tab.selected = id;
-                    changed = true;
-                }
-            }
-        }
-        keys.clear();
-    }
-    ImGui::EndChild();
-
-    const auto& item = field(entries,tab.selected);
-    if (!item.is_object() && entries.is_object() && !tab.selected.empty()) {
-        tab.selected.clear();
-        changed = true;
-    }
-    ImGui::Separator();
-    if (!item.is_object()) {
-        if (entries.is_object() && !entries.empty())
-            state(prefab ? "Selecione um prefab para ver as peças ou inserir na cena." :
-                           "Selecione um modelo para ver os detalhes ou inserir na cena.");
-        return action;
-    }
-
-    const auto& imported = prefab ? field(imports,"") : field(imports,tab.selected);
-    const bool isImport = !prefab && imported.is_object();
-    if (ImGui::Button(prefab ? "Inserir prefab" : "Inserir modelo") && action.is_null())
-        action = {{"op",prefab ? "instantiate" : "place"},{"name",tab.selected}};
-    if (isImport) {
         ImGui::SameLine();
-        if (ImGui::Button("Reimportar") && action.is_null()) action = {{"op","reimport"},{"name",tab.selected}};
-        ImGui::SetItemTooltip("Ler o export original (.glb/.gltf) e suas dependências. "
-                              "Mantém o ID do modelo, inclusive nos prefabs. Ctrl+S publica a revisão.");
-        updateMaterials(item);
+        ImGui::BeginDisabled(contents.blocked != nullptr);
+        if (ImGui::Button("Importar modelo")) action = {{"op","pick"}};
+        ImGui::EndDisabled();
+        ImGui::SetItemTooltip("%s",contents.blocked ? contents.blocked : "Escolher um arquivo .glb ou .gltf.");
+    } else if (open == Species) {
+        ImGui::SameLine();
+        if (ImGui::Button("Nova criatura")) action = {{"op","new_species"}};
     }
+    ImGui::SameLine();
+    const char* blocked = open == Species ? contents.homeless : contents.blocked;
+    const char* help = blocked ? blocked :
+        open == Species ? "Duplo clique abre a espécie. Arraste a publicada para a cena." :
+        open == Materials ? "Arraste até a superfície, ou Enter para a superfície escolhida." :
+        open == Blueprints ? "Arraste até o objeto, ou Enter para o objeto selecionado." :
+                             "Arraste para a cena, ou Enter para pôr na mira.";
+    const auto at = ImGui::GetCursorScreenPos();
+    const float room = ImGui::GetContentRegionAvail().x;
+    ImGui::Dummy({std::max(1.f,room),ImGui::GetFrameHeight()});
+    line(*ImGui::GetWindowDrawList(),{at.x,at.y+ImGui::GetStyle().FramePadding.y},at.x+room,
+         ImGui::GetColorU32(blocked ? amber : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled)),help);
+    ImGui::SetItemTooltip("%s",help);
+
     if (changed) ImGui::SetNextWindowScroll({-1,0});
-    if (ImGui::BeginChild("##detalhes")) {
-        const auto& name = text(item,"name");
-        ImGui::PushStyleColor(ImGuiCol_Text,amber);
-        wrapped("",prefab || name.empty() ? tab.selected : name);
-        ImGui::PopStyleColor();
-        if (prefab) {
-            const auto& parts = field(item,"parts");
-            ImGui::Text("Peças: %zu  |  Vínculos: %zu",parts.size(),field(item,"bindings").size());
-            if (parts.is_object() || parts.is_array()) for (const auto& part : parts)
-                wrapped("Peça: ",text(part,"resource"));
-        } else {
-            wrapped("ID: ",tab.selected);
-            wrapped("Categoria: ",text(item,"category"));
-            if (const auto& duplicate = text(item,"duplicate"); !duplicate.empty()) {
-                ImGui::PushStyleColor(ImGuiCol_Text,amber);
-                wrapped("Duplicata de: ",duplicate);
-                ImGui::PopStyleColor();
-            }
-            if (isImport) {
-                ImGui::SeparatorText("Importação");
-                importDetails(imported);
-                ImGui::SeparatorText("Materiais");
-                if (!materialsAvailable) state("Materiais indisponíveis: não foi possível ler os dados do GLB.");
-                else {
-                    for (const auto& material : materialNames) wrapped("",material);
-                    if (usesDefaultMaterial) ImGui::TextUnformatted("Padrão do glTF (sem material atribuído)");
-                }
-                const auto& warnings = field(imported,"warnings");
-                if (warnings.is_array() && !warnings.empty()) {
-                    ImGui::SeparatorText("Avisos");
-                    for (const auto& message : warnings) if (message.is_string()) warn(text(message).c_str());
-                }
-            }
-        }
-    }
+    if (ImGui::BeginChild("##grade"))
+        if (auto used = grid(contents,typing); !used.is_null()) action = std::move(used);
     ImGui::EndChild();
+    ImGui::PopID();
     return action;
 }
 
-Json LibraryPanel::importForm(const Json& imports) {
-    if (!beginForm("importar_modelo")) return {};
-    ImGui::TextUnformatted("Caminho do arquivo (.glb ou .gltf)");
-    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-    bool enter = input("##caminho","Digite o caminho",importPath,-FLT_MIN,ImGuiInputTextFlags_EnterReturnsTrue);
-    ImGui::TextUnformatted("ID do modelo");
-    enter |= input("##id","Sem barras ou espaços nas pontas",importId,-FLT_MIN,ImGuiInputTextFlags_EnterReturnsTrue);
-    ImGui::TextUnformatted("Categoria");
-    enter |= input("##categoria","Digite uma categoria",importCategory,-FLT_MIN,ImGuiInputTextFlags_EnterReturnsTrue);
-    const char* problem = !imports.is_object() ? "Importações indisponíveis." :
-        !hasText(importPath) ? "Informe o caminho do arquivo." :
-        !validKey(importId) ? "Informe um ID sem barras ou espaços nas pontas." :
-        imports.contains(importId) ? "Este ID já foi importado. Selecione o modelo e use Reimportar." :
-        !hasText(importCategory) ? "Informe a categoria do modelo." : nullptr;
-    const bool submit = confirm("Importar",problem,enter);
-    ImGui::EndPopup();
-    if (submit) return {{"op","import"},{"name",importId},{"source",importPath},{"category",importCategory}};
+Json LibraryPanel::grid(const Contents& contents, bool typing) {
+    auto& tab = tabs[open];
+    const auto& entries = open == Models ? contents.catalog : open == Prefabs ? field(contents.draft,"prefabs") :
+                          open == Sounds ? contents.clips : field(contents.draft,"graphs");
+    keys.clear();
+    bool any = false;
+    if (open == Materials) {
+        for (int i = 0; std::size_t(i) < contents.layers.size(); ++i) if (const auto* name = Finishes::source(contents.layers,i)) {
+            any = true;
+            if (matches(*name,tab.query)) keys.push_back(name);
+        }
+    } else if (open == Species) {
+        if (contents.species->is_object()) for (const auto& row : contents.species->at("itens")) {
+            any = true;
+            if (matches(text(row,"nome"),tab.query) || matches(text(row,"id"),tab.query)) keys.push_back(&text(row,"id"));
+        }
+    } else if (entries.is_object()) for (auto it = entries.begin(); it != entries.end(); ++it) {
+        any = true;
+        if (open == Models) {
+            const auto& category = text(*it,"category");
+            if (!filter.empty() && category != filter) continue;
+            if (!matches(text(*it,"name"),tab.query) && !matches(category,tab.query) && !matches(it.key(),tab.query)) continue;
+        } else if (!matches(it.key(),tab.query) && !(open == Sounds && matches(text(*it),tab.query))) continue;
+        keys.push_back(&it.key());
+    }
+    if (keys.empty()) {
+        constexpr const char* none[Categories] = {
+            "Nenhum modelo no catálogo. Use Importar modelo para adicionar um.",
+            "Nenhum prefab salvo. Selecione peças na cena para criar um.",
+            "Nenhum material nesta cena.",
+            "Nenhum som contínuo disponível.",
+            "Nenhum blueprint. Crie um no espaço Blueprint.",
+            "Nenhuma espécie ainda. Use Nova criatura."};
+        state(any ? "Nada corresponde à busca." : none[open]);
+        reveal = false;
+        return {};
+    }
+
+    const bool picture = open == Models || open == Prefabs;
+    const float gap = px(6), width = px(picture ? 104 : 212);
+    const float height = ImGui::GetTextLineHeight()*(open == Species ? 2.f : 1.f)+px(picture ? 82 : 12), step = height+gap;
+    const int count = int(keys.size());
+    const int columns = std::max(1,int((ImGui::GetContentRegionAvail().x+gap)/(width+gap)));
+    const auto found = std::ranges::find_if(keys,[&](const auto* id) { return *id == tab.selected; });
+    int current = found == keys.end() ? -1 : int(found-keys.begin());
+    int chosen = -1, used = -1;
+    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && (typing || !ImGui::IsAnyItemActive()) &&
+        !ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopup)) {
+        const auto pressed = [](ImGuiKey key) { return ImGui::IsKeyPressed(key); };
+        int next = current;
+        if (pressed(ImGuiKey_DownArrow)) next = current < 0 ? 0 : std::min(current+columns,count-1);
+        if (pressed(ImGuiKey_UpArrow) && current >= columns) next = current-columns;
+        if (!typing && pressed(ImGuiKey_RightArrow)) next = std::min(current+1,count-1);
+        if (!typing && pressed(ImGuiKey_LeftArrow) && current > 0) next = current-1;
+        if (ImGui::IsKeyPressed(ImGuiKey_Enter,false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter,false)) {
+            if (current < 0) next = 0;
+            else used = current;
+        }
+        if (next != current) {
+            current = chosen = next;
+            reveal = true;
+        }
+    }
+    if (reveal && current >= 0) {
+        const float top = float(current/columns)*step, scroll = ImGui::GetScrollY(), view = ImGui::GetWindowHeight();
+        if (top < scroll) ImGui::SetScrollY(top);
+        else if (top+height > scroll+view) ImGui::SetScrollY(top+height-view);
+    }
+    reveal = false;
+
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{gap,gap});
+    ImGuiListClipper clipper;
+    clipper.Begin((count+columns-1)/columns,step);
+    while (clipper.Step()) for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row)
+        for (int i = row*columns; i < std::min(count,(row+1)*columns); ++i) {
+            if (i%columns) ImGui::SameLine();
+            if (!card(contents,*keys[i],width,height)) continue;
+            chosen = i;
+            if (ImGui::IsMouseDoubleClicked(0)) used = i;
+        }
+    ImGui::PopStyleVar();
+
+    if (chosen >= 0) tab.selected = *keys[chosen];
+    if (used >= 0 && open == Species) return {{"op","species"},{"name",*keys[used]}};
+    if (used >= 0 && !contents.blocked) {
+        constexpr const char* ops[Categories] = {"place","instantiate","material","create_sound","blueprint",nullptr};
+        return {{"op",ops[open]},{open == Sounds ? "clip" : "name",*keys[used]}};
+    }
+    if (chosen >= 0 && picture) return {{"op","inspect"}};
     return {};
 }
 
-Json LibraryPanel::prefabForm(const Json& entries, const std::vector<std::string>& selection) {
-    if (!beginForm("salvar_prefab")) return {};
-    ImGui::Text("Objetos selecionados na cena: %zu",selection.size());
-    ImGui::TextUnformatted("Nome do prefab");
+bool LibraryPanel::card(const Contents& contents, const std::string& id, float width, float height) {
+    constexpr const char* payloads[Categories] = {"VENN_MODEL","VENN_PREFAB","VENN_MATERIAL","VENN_SOUND","VENN_BLUEPRINT","VENN_SPECIES"};
+    auto& tab = tabs[open];
+    const bool selected = id == tab.selected;
+    const auto& entry = open == Models ? field(contents.catalog,id) :
+                        open == Prefabs ? field(field(contents.draft,"prefabs"),id) :
+                        open == Species ? *std::ranges::find_if(contents.species->at("itens"),[&](const Json& row) { return text(row,"id") == id; }) :
+                                          field(contents.clips,id);
+    const auto& label = open == Species ? text(entry,"nome") : open == Models ? text(entry,"name") : open == Sounds ? text(entry) : id;
+    const auto& title = label.empty() ? id : label;
+    pushKey(id);
+    const auto pos = ImGui::GetCursorScreenPos();
+    const bool clicked = ImGui::Selectable("##item",selected,ImGuiSelectableFlags_AllowDoubleClick,{width,height});
+    if (ImGui::IsItemVisible()) {
+        auto& draw = *ImGui::GetWindowDrawList();
+        const float inset = px(5);
+        float y = pos.y+px(6);
+        if (open == Models || open == Prefabs) {
+            const float side = px(70);
+            drawThumbnail(draw,{pos.x+std::floor((width-side)*.5f),y},side,
+                          open == Models ? thumbnail(entry) : partThumbnail(entry,contents.catalog));
+            y += side+px(3);
+        }
+        line(draw,{pos.x+inset,y},pos.x+width-inset,ImGui::GetColorU32(selected ? amber : ImGui::GetStyleColorVec4(ImGuiCol_Text)),title);
+        if (open == Species) line(draw,{pos.x+inset,y+ImGui::GetTextLineHeight()},pos.x+width-inset,ImGui::GetColorU32(ImGuiCol_TextDisabled),text(entry,"estado"));
+        draw.AddRect(pos,{pos.x+width,pos.y+height},selected ? ImGui::GetColorU32(amber) : ImGui::GetColorU32(ImGuiCol_Border),3);
+    }
+    // Uma criatura pode ser arrastada sempre: ao soltar, o editor diz por que ela não entra.
+    if ((open == Species || !contents.blocked) && ImGui::BeginDragDropSource()) {
+        tab.selected = id;
+        ImGui::SetDragDropPayload(payloads[open],id.c_str(),id.size()+1,ImGuiCond_Once);
+        ImGui::TextUnformatted(title.c_str());
+        ImGui::EndDragDropSource();
+    } else if (ImGui::BeginItemTooltip()) {
+        ImGui::PushTextWrapPos(ImGui::GetFontSize()*24);
+        wrapped("",title);
+        if (title != id) wrapped("ID: ",id);
+        if (open == Models) {
+            wrapped("Categoria: ",text(entry,"category"));
+            wrapped("Duplicata de: ",text(entry,"duplicate"));
+            if (!thumbnail(entry)) state("Sem miniatura");
+        } else if (open == Prefabs) {
+            ImGui::Text("Peças: %zu",field(entry,"parts").size());
+            state(partThumbnail(entry,contents.catalog) ? "Miniatura de uma das peças" : "Sem miniatura");
+        } else if (open == Species) {
+            const auto& stage = text(entry,"estado");
+            state(contents.homeless ? contents.homeless : stage == "rascunho" ? "Publique na etapa 7 para pôr numa ocorrência." :
+                  stage == "alterada" ? "Mudou depois da publicação. Publique de novo antes de jogar." : "Arraste para a cena da ocorrência.");
+        }
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
+    ImGui::PopID();
+    return clicked;
+}
+
+void LibraryPanel::inspect() {
+    shown = tabs[open].selected;
+    shownPrefab = open == Prefabs;
+}
+
+void LibraryPanel::show(const std::string& name, bool prefab) {
+    open = prefab ? Prefabs : Models;
+    tabs[open] = {{},name};
+    filter.clear();
+    reveal = true;
+    inspect();
+}
+
+bool LibraryPanel::inspector(const Contents& contents, Json& action) {
+    if (shown.empty()) return false;
+    const auto& item = field(shownPrefab ? field(contents.draft,"prefabs") : contents.catalog,shown);
+    if (!item.is_object()) return false;
+    const auto& name = text(item,"name");
+    ImGui::PushID("item_da_biblioteca");
+    ImGui::PushStyleColor(ImGuiCol_Text,amber);
+    wrapped("",shownPrefab || name.empty() ? shown : name);
+    ImGui::PopStyleColor();
+    state(shownPrefab ? "Prefab da Biblioteca" : "Modelo da Biblioteca");
+    const float side = px(132);
+    const auto pos = ImGui::GetCursorScreenPos();
+    ImGui::Dummy({side,side});
+    if (ImGui::IsItemVisible()) drawThumbnail(*ImGui::GetWindowDrawList(),pos,side,
+        shownPrefab ? partThumbnail(item,contents.catalog) : thumbnail(item));
+    if (shownPrefab) {
+        const auto& parts = field(item,"parts");
+        ImGui::Text("Peças: %zu  |  Vínculos: %zu",parts.size(),field(item,"bindings").size());
+        if (section("Peças") && (parts.is_object() || parts.is_array()))
+            for (const auto& part : parts) wrapped("",text(part,"resource"));
+        ImGui::PopID();
+        return true;
+    }
+    wrapped("ID: ",shown);
+    wrapped("Categoria: ",text(item,"category"));
+    if (const auto& duplicate = text(item,"duplicate"); !duplicate.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text,amber);
+        wrapped("Duplicata de: ",duplicate);
+        ImGui::PopStyleColor();
+    }
+    const auto& imported = field(field(contents.draft,"imports"),shown);
+    if (imported.is_object()) {
+        updateMaterials(item);
+        ImGui::BeginDisabled(contents.blocked != nullptr);
+        if (ImGui::Button("Reimportar")) action = {{"op","reimport"},{"name",shown}};
+        ImGui::EndDisabled();
+        ImGui::SetItemTooltip("%s",contents.blocked ? contents.blocked :
+            "Ler o export original (.glb/.gltf) e suas dependências. "
+            "Mantém o ID do modelo, inclusive nos prefabs. Ctrl+S publica a revisão.");
+        if (const auto& warnings = field(imported,"warnings"); warnings.is_array() && !warnings.empty() && section("Avisos"))
+            for (const auto& message : warnings) if (message.is_string()) warn(text(message).c_str());
+        if (section("Importação")) importDetails(imported);
+        if (section("Materiais")) {
+            if (!materialsAvailable) state("Materiais indisponíveis: não foi possível ler os dados do GLB.");
+            else {
+                for (const auto& material : materialNames) wrapped("",material);
+                if (usesDefaultMaterial) ImGui::TextUnformatted("Padrão do glTF (sem material atribuído)");
+            }
+        }
+    }
+    ImGui::PopID();
+    return true;
+}
+
+void LibraryPanel::offer(std::string path, const Contents& contents) {
+    importPath = std::move(path);
+    auto stem = std::filesystem::path(importPath).stem().string();
+    while (!stem.empty() && !validKey(stem)) stem.pop_back();
+    if (stem.empty()) stem = "modelo";
+    const auto& imports = field(contents.draft,"imports");
+    importId = stem;
+    for (int i = 2; imports.contains(importId) || contents.catalog.contains(importId); ++i)
+        importId = stem+"-"+std::to_string(i);
+    offered = true;
+}
+
+Json LibraryPanel::importForm(const Contents& contents) {
+    constexpr const char* title = "Importar modelo";
+    if (offered) ImGui::OpenPopup(title);
+    offered = false;
+    const auto& size = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos({size.x*.5f,size.y*.5f},ImGuiCond_Appearing,{.5f,.5f});
+    ImGui::SetNextWindowSizeConstraints({px(420),0},{px(420),FLT_MAX});
+    if (!ImGui::BeginPopupModal(title,nullptr,ImGuiWindowFlags_AlwaysAutoResize)) return {};
+    const std::filesystem::path file(importPath);
+    ImGui::TextWrapped("%s",file.filename().c_str());
+    state(file.parent_path().c_str());
+    ImGui::Spacing();
+    label("ID");
     if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-    const bool enter = input("##nome","Sem barras ou espaços nas pontas",prefabName,-FLT_MIN,ImGuiInputTextFlags_EnterReturnsTrue);
-    const char* problem = !entries.is_object() ? "Prefabs indisponíveis." :
-        selection.empty() ? "Selecione na cena os objetos que deseja guardar." :
-        !validKey(prefabName) ? "Informe um nome sem barras ou espaços nas pontas." :
-        entries.contains(prefabName) ? "Já existe um prefab com este nome." : nullptr;
-    const bool submit = confirm("Salvar prefab",problem,enter);
+    bool enter = inputText("##id","Sem barras ou espaços nas pontas",importId,-FLT_MIN,ImGuiInputTextFlags_EnterReturnsTrue);
+    label("Categoria");
+    enter |= inputText("##categoria","Nova ou existente",importCategory,-ImGui::GetFrameHeight()-px(4),ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SameLine(0,px(4));
+    if (ImGui::BeginCombo("##existentes",nullptr,ImGuiComboFlags_NoPreview | ImGuiComboFlags_PopupAlignLeft | ImGuiComboFlags_HeightLarge)) {
+        categories(contents.catalog,keys);
+        categoryOptions(keys,importCategory);
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("Categorias existentes");
+    const auto& imports = field(contents.draft,"imports");
+    const char* problem = !validKey(importId) ? "Informe um ID sem barras ou espaços nas pontas." :
+        imports.contains(importId) ? "Este ID já foi importado. Escolha outro, ou use Reimportar no modelo." :
+        !hasText(importCategory) ? "Informe a categoria do modelo." : nullptr;
+    ImGui::Spacing();
+    const bool submit = confirm("Importar",problem,enter);
     ImGui::EndPopup();
-    if (submit) return {{"op","prefab"},{"name",prefabName},{"selection",selection}};
+    if (submit) return {{"op","import"},{"name",importId},{"source",importPath},{"category",importCategory}};
     return {};
 }
 

@@ -12,8 +12,8 @@ _CATALOG = Path(__file__).resolve().parents[1] / 'venn' / 'blueprint.inc'
 _POSES = Path(__file__).resolve().parents[1] / 'venn' / 'poses.inc'
 _POSE = re.compile(r'VENN_POSE\("([^"]+)",\s*([A-Za-z0-9_]+)\)')
 _NODE = re.compile(
-    r'VENN_BLUEPRINT_NODE\("([^"]+)",\s*"([^"]+)",\s*"([^"]+)",\s*(event|action|flow|value),'
-    r'\s*"([^"]*)",\s*"([^"]*)"\)'
+    r'\s*VENN_BLUEPRINT_NODE\("([^"]+)",\s*"([^"]+)",\s*"([^"]+)",\s*(event|action|flow|value),'
+    r'\s*"([^"]*)",\s*"([^"]*)",\s*"([^"]+)"\)'
 )
 _PIN = re.compile(r'([a-z_0-9]+):(exec|number|bool|text|variavel|light|asset|npc|lugar)(!?)')
 _VARIABLE_TYPES = ('number', 'bool', 'text')
@@ -58,22 +58,24 @@ def poses():
 
 @cache
 def catalog():
-    """Todos os tipos de nós, com título, grupo e pinos; o resultado é compartilhado."""
-    result = {}
-    for index, line in enumerate(_CATALOG.read_text(encoding='utf-8').splitlines(), 1):
-        line = line.strip()
-        if not line or line.startswith('//'):
-            continue
-        match = _NODE.fullmatch(line)
+    """Todos os tipos de nós, com título, grupo, pinos e descrição; o resultado é compartilhado."""
+    result, end = {}, 0
+    text = '\n'.join('' if line.startswith('//') else line
+                     for line in _CATALOG.read_text(encoding='utf-8').splitlines()).rstrip()
+    while end < len(text):
+        match = _NODE.match(text, end)
         if match is None:
-            raise ValueError(f'Catálogo de blueprints: linha {index} inválida')
-        name, title, group, kind, target, pins = match.groups()
+            line = text.count('\n', 0, len(text) - len(text[end:].lstrip())) + 1
+            raise ValueError(f'Catálogo de blueprints: linha {line} inválida')
+        end = match.end()
+        name, title, group, kind, target, pins, description = match.groups()
         if name in result:
             raise ValueError(f'Catálogo de blueprints: nó repetido: {name}')
         if (kind in ('flow', 'value') and target) or (kind == 'action' and not target):
             raise ValueError(f'Catálogo de blueprints: alvo inválido em {name}')
         inputs, outputs = _pins(pins, name)
-        result[name] = dict(title=title, group=group, kind=kind, target=target, inputs=inputs, outputs=outputs)
+        result[name] = dict(title=title, group=group, kind=kind, target=target, inputs=inputs, outputs=outputs,
+                            description=description)
     return result
 
 

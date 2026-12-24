@@ -1,13 +1,17 @@
 #include "graph_editor.hpp"
+#include "editor_ui.hpp"
+#include "text_input.hpp"
 
-#include <imgui.h>
-#include <nlohmann/json.hpp>
+#include <imgui_internal.h> // Abertura na janela para a imagem da cena e fim de um arraste.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <functional>
 #include <iterator>
+#include <map>
 #include <numeric>
+#include <set>
 #include <span>
 #include <string>
 #include <utility>
@@ -17,11 +21,10 @@ namespace {
 using Json = nlohmann::json;
 using Index = std::size_t;
 constexpr Index missing = static_cast<Index>(-1);
-constexpr ImVec4 amber{.95f,.74f,.47f,1};
-constexpr ImVec4 warning{1,.59f,.46f,1};
-constexpr float cardWidth = 222, inset = 12, columnGap = 58, panelWidth = 364;
+// Medidas do quadro a 100%, com o texto da interface em 15 px.
+constexpr float textSize = 15, cardWidth = 222, headerHeight = 44, rowHeight = 24, inset = 12, columnGap = 58;
 
-// A fonte da interface não tem ≠, ≤ e ≥; no quadro aparece a forma curta.
+// A fonte da interface pode não ter ≠, ≤ e ≥; no quadro aparece a forma curta.
 struct Operation { const char *symbol, *brief, *label; };
 constexpr Operation operations[] = {
     {"=","a = b","Igual a"},{"≠","a != b","Diferente de"},{"<","a < b","Menor que"},
@@ -30,7 +33,7 @@ struct Kind { const char *name, *label; ImVec4 color; };
 constexpr Kind kinds[] = {
     {"exec","Execução",{.93f,.9f,.82f,1}},{"number","Número",{.52f,.82f,.56f,1}},{"bool","Sim ou não",{.9f,.42f,.4f,1}},
     {"text","Texto",{.86f,.56f,.8f,1}},{"light","Luz",{.98f,.84f,.4f,1}},{"asset","Objeto",{.46f,.72f,.95f,1}},
-    {"npc","NPC",{.72f,.62f,.95f,1}},{"lugar","Lugar",{.56f,.82f,.74f,1}}};
+    {"npc","NPC",{.72f,.62f,.95f,1}},{"lugar","Lugar",{.56f,.82f,.74f,1}},{"switch","Interruptor",{.9f,.7f,.5f,1}}};
 constexpr const char* variableTypes[] = {"number","bool","text"};
 constexpr const char* referenceTypes[] = {"light","asset","npc","lugar"};
 constexpr const char* poseNames[] = {
@@ -84,7 +87,7 @@ void pushKey(std::string_view key) {
 }
 
 void issue(const char* message) {
-    ImGui::PushStyleColor(ImGuiCol_Text,warning);
+    ImGui::PushStyleColor(ImGuiCol_Text,ui::warning);
     ImGui::TextWrapped("%s",message);
     ImGui::PopStyleColor();
 }
@@ -116,24 +119,12 @@ bool choice(std::string_view label, bool selected, std::string_view detail = {})
     return pressed;
 }
 
-// InputText redimensionável sem vincular imgui_stdlib ou limitar os IDs da CLI.
-bool textInput(const char* label, std::string& value, ImGuiInputTextFlags flags = 0) {
-    return ImGui::InputText(label,value.data(),value.capacity()+1,flags | ImGuiInputTextFlags_CallbackResize,
-        [](ImGuiInputTextCallbackData* data) {
-            auto& buffer = *static_cast<std::string*>(data->UserData);
-            buffer.resize(static_cast<Index>(data->BufTextLen));
-            data->Buf = buffer.data();
-            return 0;
-        },&value);
-}
-
 bool namePopup(const char* popup, const char* prompt, std::string& draft, const Json& used,
                const std::string* original = nullptr) {
     if (!ImGui::BeginPopup(popup)) return false;
     ImGui::TextUnformatted(prompt);
     if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-    ImGui::SetNextItemWidth(240);
-    const bool enter = textInput("##nome",draft,ImGuiInputTextFlags_EnterReturnsTrue);
+    const bool enter = inputText("##nome","",draft,ui::px(240),ImGuiInputTextFlags_EnterReturnsTrue);
     const bool same = original && draft == *original;
     const bool duplicate = !same && used.contains(draft);
     if (duplicate) issue("Este ID já existe.");
@@ -213,7 +204,7 @@ bool valueInput(Json& value, std::string_view type) {
         return changed;
     }
     auto edited = text(value);
-    if (!textInput("##valor",edited)) return false;
+    if (!inputText("##valor","",edited)) return false;
     value = std::move(edited);
     return true;
 }
@@ -312,9 +303,6 @@ bool renameOrRemove(const std::string& key, const Json& used, std::string& draft
     return remove || renamed;
 }
 
-float headerHeight() { return 2*ImGui::GetTextLineHeight()+12; }
-float rowHeight() { return ImGui::GetTextLineHeight()+8; }
-
 std::string_view houseOf(std::string_view id) {
     const auto slash = id.find('/');
     return slash == id.npos ? std::string_view{} : id.substr(0,slash);
@@ -348,18 +336,223 @@ std::string_view entityName(const Json& entity, const std::string& id) {
     if (!name.empty()) return name;
     return std::string_view(id).substr(id.rfind('/')+1);
 }
+
+// Eventos dizem que tipo de objeto o blueprint aceita: a mesma regra do validador.
+std::string refusedFor(const Json& graph, const Json& types, std::string_view kind) {
+    bool events = false;
+    for (const auto& node : graph.at("nodes")) {
+        const auto& entry = field(types,text(node,"type"));
+        if (text(entry,"kind") != "event") continue;
+        events = true;
+        if (const auto& target = text(entry,"target"); !target.empty() && target != kind)
+            return std::string("reage a ")+kindLabel(target);
+    }
+    return events ? "" : "não tem nó de evento";
+}
+
+bool bindable(std::string_view kind) { return kind == "switch" || kind == "asset" || kind == "npc"; }
+
+bool accepts(const Json& d, const Json& entities, std::string_view type, const std::string& owner,
+             const std::string& target) {
+    const auto house = houseOf(owner);
+    const auto& entity = field(entities,target);
+    if (type == "asset") return target != owner && connectable(d,entity,target,house);
+    if (type == "light") return localLight(entity,target,house);
+    if (type == "npc") return localNpc(entity,target,house);
+    return localPlace(entity,target,house);
+}
+
+const char* lacking(std::string_view type) {
+    return type == "asset" ? "Falta escolher o objeto a ligar" : type == "light" ? "Falta escolher uma luz" :
+           type == "npc" ? "Falta escolher um NPC" : "Falta escolher um lugar";
+}
+
+const char* unusable(std::string_view type) {
+    return type == "asset" ? "O objeto não existe, é de outra casa ou não tem um blueprint que receba ligação" :
+           type == "light" ? "A luz não existe ou não pertence a esta casa" :
+           type == "npc" ? "O NPC não existe ou não pertence a esta casa" :
+                           "O lugar não existe, é de outra casa ou não tem o tipo certo";
+}
+
+// Vínculos de um grafo em todas as casas e nos prefabs.
+template<class Visit>
+void eachBinding(Json& d, const std::string& graph, Visit&& visit) {
+    const auto scan = [&](Json& bindings) {
+        for (auto it = bindings.begin(); it != bindings.end();)
+            it = text(*it,"graph") == graph && visit(*it) ? bindings.erase(it) : std::next(it);
+    };
+    scan(d.at("bindings"));
+    for (auto& prefab : d.at("prefabs")) scan(prefab.at("bindings"));
+}
+
+Index users(const Json& d, const std::string& graph) {
+    const auto count = [&](const Json& bindings) {
+        return static_cast<Index>(std::ranges::count_if(bindings,[&](const Json& b) { return text(b,"graph") == graph; }));
+    };
+    Index total = count(d.at("bindings"));
+    for (const auto& prefab : d.at("prefabs")) total += count(prefab.at("bindings"));
+    return total;
+}
+
+std::string plural(Index count, const char* none, const char* one, const char* many) {
+    return count == 0 ? none : count == 1 ? std::string("1 ")+one : std::to_string(count)+' '+many;
+}
+
+std::string usage(const Json& d, const std::string& graph) {
+    return plural(users(d,graph),"sem uso","objeto","objetos");
+}
+
+Json emptyGraph() {
+    return {{"formato",2},{"nodes",Json::array()},{"edges",Json::array()},
+            {"parameters",Json::object()},{"variables",Json::object()}};
+}
+
+std::string freeName(const Json& used, const std::string& base) {
+    auto name = base;
+    for (int i = 2; used.contains(name); ++i) name = base+'-'+std::to_string(i);
+    return name;
+}
+
+// Falas escritas para o NPC, com ou sem categoria.
+std::vector<const Json*> speeches(const Json& d, const std::string& id) {
+    std::vector<const Json*> lines;
+    const auto& npc = field(field(d,"npcs"),id);
+    for (const auto& category : field(npc,"categories"))
+        for (const auto& line : field(category,"lines")) lines.push_back(&line);
+    for (const auto& line : field(npc,"uncategorized")) lines.push_back(&line);
+    return lines;
+}
+
+// Objetos que este vínculo liga a partir dos próprios eventos ou, com `received`, ao ser ligado por outro.
+std::vector<std::string_view> targets(const Json& graph, const Json& types, const Json& refs, bool received) {
+    std::vector<std::string_view> reached, found;
+    const auto add = [](std::vector<std::string_view>& list, std::string_view value) {
+        if (std::ranges::find(list,value) == list.end()) list.push_back(value);
+    };
+    for (const auto& node : graph.at("nodes")) {
+        const auto& type = text(node,"type");
+        if (text(field(types,type),"kind") == "event" && (type == "objeto.ligado") == received) add(reached,text(node,"id"));
+    }
+    // Tudo o que roda depois do evento conta, mesmo com esperas e condições no meio.
+    for (Index i = 0; i < reached.size(); ++i) {
+        const auto from = reached[i];
+        for (const auto& edge : graph.at("edges")) if (nodeOf(text(edge[0])) == from) add(reached,nodeOf(text(edge[1])));
+    }
+    for (const auto& node : graph.at("nodes"))
+        if (text(node,"type") == "objeto.ligar" && std::ranges::find(reached,text(node,"id")) != reached.end())
+            add(found,text(field(refs,text(field(field(node,"values"),"objeto")))));
+    return found;
+}
+
+// Caminhos que voltam ao objeto de partida. O primeiro passo pode vir de qualquer evento dele; os
+// seguintes, só do evento que recebe a ligação. Cada conjunto de objetos aparece uma vez.
+std::vector<std::vector<std::string_view>> loops(const std::map<std::string_view,std::array<std::vector<std::string_view>,2>>& links) {
+    std::vector<std::vector<std::string_view>> result;
+    std::set<std::vector<std::string_view>> known;
+    for (const auto& [start,own] : links) {
+        std::map<std::string_view,std::string_view> parent;
+        std::vector<std::string_view> queue;
+        const auto visit = [&](std::string_view from, const std::vector<std::string_view>& next) {
+            for (const auto to : next) if (links.contains(to) && parent.emplace(to,from).second) queue.push_back(to);
+        };
+        for (const auto& next : own) visit(start,next);
+        for (Index i = 0; i < queue.size() && !parent.contains(start); ++i) {
+            const auto from = queue[i];
+            visit(from,links.at(from)[1]);
+        }
+        if (!parent.contains(start)) continue;
+        std::vector<std::string_view> path{start};
+        for (auto at = parent.at(start); at != start; at = parent.at(at)) path.push_back(at);
+        std::reverse(path.begin()+1,path.end());
+        auto members = path;
+        std::ranges::sort(members);
+        if (known.insert(std::move(members)).second) result.push_back(std::move(path));
+    }
+    return result;
+}
+
+bool region(const char* id, const Area& area, ImGuiWindowFlags flags) {
+    if (area.size.x <= 0 || area.size.y <= 0) return false;
+    ImGui::SetNextWindowPos(area.at);
+    ImGui::SetNextWindowSize(area.size);
+    ImGui::Begin(id,nullptr,flags);
+    return true;
+}
+
+bool heading(const char* title, const char* action) {
+    ImGui::PushID(title);
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(ui::amber,"%s",title);
+    ImGui::SameLine();
+    const float width = ImGui::CalcTextSize(action).x+2*ImGui::GetStyle().FramePadding.x;
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX()+std::max(0.f,ImGui::GetContentRegionAvail().x-width));
+    const bool pressed = ImGui::Button(action);
+    ImGui::PopID();
+    return pressed;
+}
+
+// Texto numa linha só, cortado em `right`; o que não coube aparece ao passar o mouse.
+void clipped(ImVec2 at, float right, ImU32 color, std::string_view value) {
+    const ImVec4 clip{at.x,at.y,right,at.y+ImGui::GetTextLineHeight()};
+    ImGui::GetWindowDrawList()->AddText(nullptr,0,at,color,value.data(),value.data()+value.size(),0,&clip);
+    if (at.x+ImGui::CalcTextSize(value.data(),value.data()+value.size()).x > right &&
+        ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(at,{right,clip.w}))
+        ImGui::SetTooltip("%.*s",static_cast<int>(value.size()),value.data());
+}
+
+bool row(std::string_view label, bool selected, std::string_view note) {
+    const float height = ImGui::GetTextLineHeight()+ui::px(6);
+    const bool pressed = ImGui::Selectable("##linha",selected,0,{0,height});
+    if (!ImGui::IsItemVisible()) return pressed;
+    const ImVec2 low = ImGui::GetItemRectMin(), high = ImGui::GetItemRectMax();
+    const float y = low.y+(high.y-low.y-ImGui::GetTextLineHeight())*.5f;
+    const float side = high.x-ui::px(4)-ImGui::CalcTextSize(note.data(),note.data()+note.size()).x;
+    clipped({low.x+ui::px(4),y},side-ui::px(8),ImGui::GetColorU32(ImGuiCol_Text),label);
+    ImGui::GetWindowDrawList()->AddText({side,y},ImGui::GetColorU32(ImGuiCol_TextDisabled),note.data(),note.data()+note.size());
+    return pressed;
+}
+
+// Área vazia: uma frase e o botão da ação seguinte.
+bool invite(const Area& area, const char* message, const char* action) {
+    const auto middle = area.middle();
+    const float wrap = std::max(1.f,area.size.x-ui::px(32));
+    const auto size = ImGui::CalcTextSize(message,nullptr,false,wrap);
+    const auto at = ImVec2{middle.x-size.x*.5f,middle.y-size.y-ui::px(6)};
+    ImGui::GetWindowDrawList()->AddText(nullptr,0,at,ImGui::GetColorU32(ImGuiCol_TextDisabled),message,nullptr,wrap);
+    const float width = ImGui::CalcTextSize(action).x+2*ImGui::GetStyle().FramePadding.x;
+    ImGui::SetCursorScreenPos({middle.x-width*.5f,middle.y+ui::px(6)});
+    return ImGui::Button(action);
+}
+
+void explain(const char* reason) {
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s",reason);
+}
+
+bool listPopup(const char* id, float width) {
+    ImGui::SetNextWindowSize({ui::px(width),0});
+    return ImGui::BeginPopup(id);
+}
 } // namespace
 
-std::size_t GraphEditor::findNode(std::string_view id) const {
+void GraphEditor::Board::clear() {
+    nodes.clear();
+    pins.clear();
+    links.clear();
+    order.clear();
+}
+
+std::size_t GraphEditor::Board::findNode(std::string_view id) const {
     if (id.empty()) return missing;
-    const auto it = std::lower_bound(nodeOrder.begin(),nodeOrder.end(),id,
+    const auto it = std::lower_bound(order.begin(),order.end(),id,
         [&](Index index, std::string_view key) { return nodes[index].id < key; });
-    if (it == nodeOrder.end() || nodes[*it].id != id ||
-        (it+1 != nodeOrder.end() && nodes[*(it+1)].id == id)) return missing;
+    if (it == order.end() || nodes[*it].id != id ||
+        (it+1 != order.end() && nodes[*(it+1)].id == id)) return missing;
     return *it;
 }
 
-std::size_t GraphEditor::findPin(std::string_view endpoint, bool output) const {
+std::size_t GraphEditor::Board::findPin(std::string_view endpoint, bool output) const {
     const auto index = findNode(nodeOf(endpoint));
     if (index == missing) return missing;
     const auto name = endpoint.substr(endpoint.rfind('.')+1);
@@ -369,16 +562,11 @@ std::size_t GraphEditor::findPin(std::string_view endpoint, bool output) const {
     return missing;
 }
 
-void GraphEditor::describe(const Json& graph, const Json& catalog) {
-    nodes.clear();
-    pins.clear();
-    links.clear();
-    const auto& items = graph.at("nodes");
-    const auto& parameters = graph.at("parameters");
+void GraphEditor::Board::describe(const Json& graph, const Json& types) {
+    clear();
     const auto& variables = graph.at("variables");
-    const float header = headerHeight(), row = rowHeight();
-    for (const auto& node : items) {
-        const auto& entry = field(catalog,text(node,"type"));
+    for (const auto& node : graph.at("nodes")) {
+        const auto& entry = field(types,text(node,"type"));
         const auto& variable = text(node,"variavel");
         const auto* operation = operationOf(text(node,"operacao"));
         const auto& id = text(node,"id");
@@ -389,71 +577,103 @@ void GraphEditor::describe(const Json& graph, const Json& catalog) {
             for (auto it = specs.begin(); it != specs.end(); ++it) {
                 std::string_view type = text(*it,"type");
                 if (type == "variavel") type = text(field(variables,variable),"tipo");
-                pins.push_back({it.key(),type,nodes.size(),header+row*(static_cast<float>(pins.size()-begin)+.5f),
-                    output,flag(*it,"required"),0});
+                pins.push_back({it.key(),type,nodes.size(),headerHeight+rowHeight*(static_cast<float>(pins.size()-begin)+.5f),
+                    output,flag(*it,"required"),0,false});
             }
             return pins.size()-begin;
         };
         const auto inputs = add("inputs",false), outputs = add("outputs",true);
         nodes.push_back({id,entry.is_object() ? text(entry,"title") : text(node,"type"),
             !variable.empty() ? std::string_view(variable) : operation ? operation->brief : std::string_view(id),
-            text(entry,"kind"),0,0,header+row*static_cast<float>(std::max(inputs,outputs))+6,first,inputs,outputs,nullptr,{}});
+            text(entry,"kind"),0,0,headerHeight+rowHeight*static_cast<float>(std::max(inputs,outputs))+6,
+            first,inputs,outputs,nullptr,{},false});
     }
-    nodeOrder.resize(nodes.size());
-    std::iota(nodeOrder.begin(),nodeOrder.end(),Index{0});
-    std::sort(nodeOrder.begin(),nodeOrder.end(),[&](Index a, Index b) { return nodes[a].id < nodes[b].id; });
-    for (Index i = 1; i < nodeOrder.size(); ++i) {
-        auto& a = nodes[nodeOrder[i-1]];
-        auto& b = nodes[nodeOrder[i]];
-        if (!a.id.empty() && a.id == b.id) a.error = b.error = "ID de nó duplicado; as ligações são ambíguas.";
+    order.resize(nodes.size());
+    std::iota(order.begin(),order.end(),Index{0});
+    std::ranges::sort(order,{},[&](Index i) { return nodes[i].id; });
+    for (Index i = 1; i < order.size(); ++i) {
+        auto &a = nodes[order[i-1]], &b = nodes[order[i]];
+        if (a.id == b.id) a.error = b.error = "Outro nó usa o mesmo ID; as ligações são ambíguas.";
     }
+    connect(graph.at("edges"));
+    check(graph,types);
+    cycles();
+    arrange(graph.at("nodes"));
+}
 
-    for (const auto& edge : graph.at("edges")) {
-        LinkView link{missing,missing,nullptr};
-        if (!edge.is_array() || edge.size() != 2) link.error = "A ligação precisa de dois pinos.";
+void GraphEditor::Board::connect(const Json& edges) {
+    for (const auto& edge : edges) {
+        Link link{findPin(text(edge[0]),true),findPin(text(edge[1]),false),nullptr};
+        if (link.from == missing || link.to == missing) link.error = "A ligação usa um nó ou pino que não existe.";
         else {
-            link.from = findPin(text(edge[0]),true);
-            link.to = findPin(text(edge[1]),false);
-            if (link.from == missing || link.to == missing) link.error = "A ligação usa um nó ou pino que não existe.";
-            else {
-                const auto& type = pins[link.to].type;
-                ++pins[link.from].links;
-                if (pins[link.from].type != type) link.error = "Os pinos ligados têm tipos diferentes.";
-                else if (++pins[link.to].links > 1 && type != "exec") link.error = "Esta entrada já recebe outro valor.";
-                else if (std::ranges::any_of(links,[&](const LinkView& old) { return old.from == link.from && old.to == link.to; }))
-                    link.error = "Ligação duplicada.";
-            }
+            const auto& type = pins[link.to].type;
+            ++pins[link.from].links;
+            if (pins[link.from].type != type) link.error = "Os pinos ligados têm tipos diferentes.";
+            else if (++pins[link.to].links > 1 && type != "exec") link.error = "Esta entrada já recebe outro valor.";
+            else if (std::ranges::any_of(links,[&](const Link& old) { return old.from == link.from && old.to == link.to; }))
+                link.error = "Ligação duplicada.";
         }
         links.push_back(link);
     }
+}
 
+void GraphEditor::Board::check(const Json& graph, const Json& types) {
+    const auto& items = graph.at("nodes");
     for (Index i = 0; i < nodes.size(); ++i) {
         auto& view = nodes[i];
         const auto& node = items[i];
-        const auto& entry = field(catalog,text(node,"type"));
+        const auto& type = text(node,"type");
+        const auto& entry = field(types,type);
         if (view.error) continue;
-        if (view.id.empty()) view.error = "Nó sem ID.";
-        else if (!entry.is_object()) view.error = "Tipo de nó fora do catálogo; troque o tipo.";
-        else if (usesVariable(entry) && !variables.contains(text(node,"variavel"))) view.error = "Escolha a variável do nó.";
-        else if (text(node,"type") == "valor.comparar" && !operationOf(text(node,"operacao"))) view.error = "Escolha a comparação.";
+        if (!entry.is_object()) view.error = "Este tipo de nó não existe mais; troque o tipo.";
+        else if (usesVariable(entry) && !graph.at("variables").contains(text(node,"variavel"))) view.error = "Escolha a variável do nó.";
+        else if (type == "valor.comparar" && !operationOf(text(node,"operacao"))) view.error = "Escolha a comparação.";
         for (Index p = view.firstPin; p < view.firstPin+view.inputs && !view.error; ++p) {
             const auto& pin = pins[p];
             const auto& value = field(field(node,"values"),pin.name);
             if (value.is_null()) {
-                if (pin.required && !pin.links) view.error = "Falta preencher ou ligar:";
+                if (pin.required && !pin.links)
+                    view.error = reference(pin.type) ? "Escolha ou crie o parâmetro da entrada:" : "Preencha ou ligue a entrada:";
             } else if (reference(pin.type)) {
-                if (text(field(parameters,text(value))) != pin.type) view.error = "Escolha um parâmetro do tipo certo:";
-            } else if (!literal(value,pin.type)) view.error = "Valor de tipo errado:";
+                if (text(field(graph.at("parameters"),text(value))) != pin.type) view.error = "Escolha um parâmetro do tipo certo na entrada:";
+            } else if (!literal(value,pin.type)) view.error = "Corrija o tipo do valor na entrada:";
             else if (pin.name == "segundos" && (view.kind == "event" ? value.get<double>() <= 0 : value.get<double>() < 0))
-                view.error = "Tempo inválido:";
+                view.error = view.kind == "event" ? "O tempo precisa ser maior que zero em:" : "O tempo não pode ser negativo em:";
+            else if (type == "npc.animar" && pin.name == "pose" &&
+                     std::ranges::none_of(poseNames,[&](const char* pose) { return text(value) == pose; }))
+                view.error = "Escolha uma pose da lista em:";
             if (view.error) view.detail = pin.name;
         }
     }
-    arrange(items);
+}
+
+// Descarta aos poucos quem não recebe ou não entrega valor; o que sobra está preso num ciclo.
+void GraphEditor::Board::cycles() {
+    std::vector<char> live(nodes.size(),true);
+    const auto carries = [&](const Link& link) { return !link.error && pins[link.from].type != "exec"; };
+    if (std::ranges::none_of(links,carries)) return;
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (Index i = 0; i < nodes.size(); ++i) {
+            if (!live[i]) continue;
+            bool in = false, out = false;
+            for (const auto& link : links) {
+                if (!carries(link)) continue;
+                const auto from = pins[link.from].node, to = pins[link.to].node;
+                in |= to == i && live[from];
+                out |= from == i && live[to];
+            }
+            if (in && out) continue;
+            live[i] = false;
+            changed = true;
+        }
+    }
+    for (Index i = 0; i < nodes.size(); ++i)
+        if (live[i] && !nodes[i].error) nodes[i].error = "O valor depende dele mesmo; desfaça uma das ligações.";
 }
 
 // Nós sem posição ficam em colunas pela ordem de execução, abaixo dos que já foram posicionados.
-void GraphEditor::arrange(const Json& items) {
+void GraphEditor::Board::arrange(const Json& items) {
     float top = inset;
     std::vector<Index> depth;
     for (Index i = 0; i < nodes.size(); ++i) {
@@ -461,7 +681,7 @@ void GraphEditor::arrange(const Json& items) {
         if (x.is_number() && y.is_number()) {
             nodes[i].x = x.get<float>();
             nodes[i].y = y.get<float>();
-            top = std::max(top,nodes[i].y+nodes[i].height+24);
+            top = std::max(top,nodes[i].y+nodes[i].height+rowHeight);
         } else depth.resize(nodes.size());
     }
     if (depth.empty()) return;
@@ -478,18 +698,32 @@ void GraphEditor::arrange(const Json& items) {
             moved = true;
         }
     }
+    // Um valor fica na coluna anterior à de quem o usa, não no começo do quadro.
+    moved = true;
+    for (Index pass = 1; moved && pass < nodes.size(); ++pass) {
+        moved = false;
+        for (Index i = 0; i < nodes.size(); ++i) {
+            if (nodes[i].kind != "value") continue;
+            Index next = missing;
+            for (const auto& link : links)
+                if (!link.error && pins[link.from].node == i) next = std::min(next,depth[pins[link.to].node]);
+            if (next == missing || next <= depth[i]+1) continue;
+            depth[i] = next-1;
+            moved = true;
+        }
+    }
     std::vector<float> column(nodes.size(),top);
     for (Index i = 0; i < nodes.size(); ++i) {
         if (field(items[i],"x").is_number() && field(items[i],"y").is_number()) continue;
         auto& y = column[depth[i]];
         nodes[i].x = inset+static_cast<float>(depth[i])*(cardWidth+columnGap);
         nodes[i].y = y;
-        y += nodes[i].height+24;
+        y += nodes[i].height+rowHeight;
     }
 }
 
 // Grava a posição automática antes de uma edição, para o quadro não se rearranjar sozinho.
-void GraphEditor::place(Json& items) const {
+void GraphEditor::Board::place(Json& items) const {
     for (Index i = 0; i < nodes.size(); ++i) {
         if (field(items[i],"x").is_number() && field(items[i],"y").is_number()) continue;
         items[i]["x"] = std::round(nodes[i].x);
@@ -497,441 +731,470 @@ void GraphEditor::place(Json& items) const {
     }
 }
 
-void GraphEditor::addNode(Json& graph, const Json& catalog, const std::string& type, float x, float y) {
-    auto& items = graph.at("nodes");
-    place(items);
-    nodeId = nextNodeId(items);
-    Json node{{"id",nodeId},{"type",type},{"x",std::round(std::max(0.f,x))},{"y",std::round(std::max(0.f,y))}};
-    fitNode(node,field(catalog,type));
-    items.push_back(std::move(node));
+std::string GraphEditor::refusal(const Json& d, const Json& types, const Json& entities, const std::string& id,
+                                 const std::string& graph) {
+    const auto& kind = text(field(entities,id),"kind");
+    if (!bindable(kind)) return "só objeto, interruptor e NPC aceitam blueprint";
+    const auto found = d.at("graphs").find(graph);
+    return found == d.at("graphs").end() ? "não existe mais" : refusedFor(*found,types,kind);
 }
 
-bool GraphEditor::canvas(Json& graph, const Json& catalog) {
-    auto& items = graph.at("nodes");
-    auto& edges = graph.at("edges");
-    const auto& io = ImGui::GetIO();
-    const float line = ImGui::GetTextLineHeight(), row = rowHeight();
-    auto origin = ImGui::GetCursorScreenPos();
-    const auto corner = origin;
-    float left = 0, top = 0;
-    for (const auto& node : nodes) {
-        left = std::min(left,node.x-inset);
-        top = std::min(top,node.y-inset);
-    }
-    origin = {origin.x-left,origin.y-top};
-    const Index output = findPin(pendingOutput,true);
-    auto* list = ImGui::GetWindowDrawList();
-    const auto accent = ImGui::GetColorU32(amber);
-    const auto muted = ImGui::GetColorU32(ImGuiCol_TextDisabled);
-    const auto errorColor = ImGui::GetColorU32(warning);
-    const auto color = [&](std::string_view type) {
-        const auto* kind = kindOf(type);
-        return kind ? ImGui::GetColorU32(kind->color) : muted;
-    };
-    const auto port = [&](Index index) -> ImVec2 {
-        const auto& pin = pins[index];
-        const auto& node = nodes[pin.node];
-        return {origin.x+node.x+(pin.output ? cardWidth : 0),origin.y+node.y+pin.y};
-    };
-    const auto wire = [&](ImVec2 a, ImVec2 b, ImU32 tint) {
-        const float bend = std::max(34.f,std::abs(b.x-a.x)*.45f);
-        list->AddBezierCubic(a,{a.x+bend,a.y},{b.x-bend,b.y},b,tint,2);
-    };
-    for (const auto& link : links) {
-        if (link.from == missing || link.to == missing) continue;
-        const auto a = port(link.from), b = port(link.to);
-        const float bend = std::max(34.f,std::abs(b.x-a.x)*.45f);
-        if (ImGui::IsRectVisible({std::min(a.x,b.x-bend),std::min(a.y,b.y)-5},{std::max(a.x+bend,b.x),std::max(a.y,b.y)+5}))
-            wire(a,b,link.error ? errorColor : color(pins[link.from].type));
-    }
+void GraphEditor::bind(Json& d, const std::string& id, const std::string& graph) {
+    d.at("bindings")[id] = {{"graph",graph},{"refs",Json::object()}};
+}
 
-    Index removeEdge = missing, connectTo = missing, moving = missing;
-    // Soltar um arraste sem ligar desiste da ligação; o clique simples a mantém.
-    const bool dropped = ImGui::IsMouseReleased(0) && io.MouseDragMaxDistanceSqr[0] > 36;
-    bool refused = false;
-    float width = 0, height = line+20;
-    for (Index i = 0; i < nodes.size(); ++i) {
-        const auto& node = nodes[i];
-        const ImVec2 a{origin.x+node.x,origin.y+node.y}, b{a.x+cardWidth,a.y+node.height};
-        width = std::max(width,b.x-corner.x);
-        height = std::max(height,b.y-corner.y);
-        const bool addressable = findNode(node.id) == i;
-        const bool selected = addressable && nodeId == node.id;
-        // O nó escolhido continua ativo ao ser arrastado para fora da área visível.
-        if (!selected && !ImGui::IsRectVisible({a.x-6,a.y},{b.x+6,b.y})) continue;
-        if (addressable) pushKey(node.id);
-        else ImGui::PushID(static_cast<int>(i));
-        ImGui::SetCursorScreenPos(a);
-        ImGui::SetNextItemAllowOverlap();
-        ImGui::InvisibleButton("##no",{cardWidth,node.height},ImGuiButtonFlags_EnableNav);
-        const bool hovered = ImGui::IsItemHovered(), focused = ImGui::IsItemFocused();
-        if (addressable && ImGui::IsItemActivated()) {
-            nodeId = node.id;
-            grabX = io.MousePos.x-a.x;
-            grabY = io.MousePos.y-a.y;
+std::vector<Problem> GraphEditor::problems(const Json& d, const Json& types, const Json& entities, std::string_view house) const {
+    std::vector<Problem> found;
+    const auto report = [&](std::string target, std::string message) {
+        found.push_back({Problem::Level::Error,std::move(target),std::move(message)});
+    };
+    const auto& graphs = d.at("graphs");
+    Board scan;
+    std::set<std::string_view> broken; // Grafos com erro próprio: as ligações entre objetos ficam para depois.
+    for (auto it = graphs.begin(); it != graphs.end(); ++it) {
+        const auto target = "blueprint:"+it.key(), title = "Blueprint "+it.key();
+        scan.describe(*it,types);
+        const auto failed = [](const auto& part) { return part.error != nullptr; };
+        if (std::ranges::any_of(scan.nodes,failed) || std::ranges::any_of(scan.links,failed)) broken.insert(it.key());
+        for (const auto& node : scan.nodes) {
+            if (!node.error) continue;
+            auto message = title+", nó "+std::string(node.title)+" ("+std::string(node.id)+"): "+node.error;
+            if (!node.detail.empty()) message.append(" ").append(node.detail).append(".");
+            report(target+'/'+std::string(node.id),std::move(message));
         }
-        if (addressable && ImGui::IsItemActive() && ImGui::IsMouseDragging(0,3)) moving = i;
-        if (ImGui::BeginItemTooltip()) {
-            ImGui::Text("ID: %.*s",static_cast<int>(node.id.size()),node.id.data());
-            if (node.error) {
-                issue(node.error);
-                if (!node.detail.empty()) ImGui::Text("%.*s",static_cast<int>(node.detail.size()),node.detail.data());
-            }
-            ImGui::EndTooltip();
+        for (Index i = 0; i < scan.links.size(); ++i) {
+            if (!scan.links[i].error) continue;
+            const auto &from = text(graphs.at(it.key()).at("edges")[i][0]), &to = text(graphs.at(it.key()).at("edges")[i][1]);
+            const auto node = scan.findNode(nodeOf(to)) != missing ? nodeOf(to) :
+                              scan.findNode(nodeOf(from)) != missing ? nodeOf(from) : std::string_view{};
+            report(node.empty() ? target : target+'/'+std::string(node),
+                   title+", "+from+" para "+to+": "+scan.links[i].error+" Remova a ligação no inspetor.");
         }
-        list->AddRectFilled(a,b,ImGui::GetColorU32(hovered ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg),4);
-        list->AddRect(a,b,selected || focused ? accent : node.error ? errorColor : ImGui::GetColorU32(ImGuiCol_Border),4,0,
-            selected ? 2.f : 1.f);
-        const auto label = [&](ImVec2 position, float right, ImU32 tint, std::string_view value) {
-            const ImVec4 clip{position.x,a.y,right,b.y};
-            list->AddText(nullptr,0,position,tint,value.data(),value.data()+value.size(),0,&clip);
+    }
+    if (house.empty()) return found;
+
+    const auto& bindings = d.at("bindings");
+    std::map<std::string_view,std::array<std::vector<std::string_view>,2>> links;
+    for (auto it = bindings.begin(); it != bindings.end(); ++it) {
+        const auto& id = it.key();
+        if (houseOf(id) != house) continue;
+        const auto& name = text(*it,"graph");
+        const auto& entity = field(entities,id);
+        const auto graph = graphs.find(name);
+        if (graph == graphs.end()) {
+            report(id,"O blueprint "+name+" não existe mais. Escolha outro ou desvincule.");
+            continue;
+        }
+        if (!entity.is_object()) {
+            report("blueprint:"+name,id+" saiu da cena, mas continua ligado a "+name+". Desvincule em Quem usa.");
+            continue;
+        }
+        const auto title = std::string(entityName(entity,id))+", blueprint "+name+": ";
+        const auto why = refusal(d,types,entities,id,name);
+        if (!why.empty()) report(id,title+"o blueprint "+why+". Troque o blueprint ou os eventos dele.");
+        const auto &refs = field(*it,"refs"), &variables = graph->at("variables"), &parameters = graph->at("parameters");
+        for (auto p = parameters.begin(); p != parameters.end(); ++p) {
+            const auto &type = text(*p), &target = text(field(refs,p.key()));
+            if (target.empty()) report(id,title+lacking(type)+" para "+p.key()+".");
+            else if (!accepts(d,entities,type,id,target)) report(id,title+unusable(type)+". Escolha outra referência para "+p.key()+".");
+        }
+        if (why.empty() && !broken.contains(name)) for (const bool received : {false,true}) {
+            auto& next = links[id][received];
+            next = targets(*graph,types,refs,received);
+            std::erase_if(next,[&](std::string_view to) { return !accepts(d,entities,"asset",id,std::string(to)); });
+        }
+        for (auto r = refs.begin(); r != refs.end(); ++r)
+            if (!parameters.contains(r.key())) report(id,title+"Remova a referência que sobrou, "+r.key()+".");
+        const auto& values = field(*it,"values");
+        for (auto v = values.begin(); v != values.end(); ++v) {
+            const auto& variable = field(variables,v.key());
+            if (!flag(variable,"ajustavel") || !literal(*v,text(variable,"tipo")))
+                report(id,title+"Remova o ajuste que sobrou, "+v.key()+".");
+        }
+        for (const auto& node : graph->at("nodes")) {
+            if (text(node,"type") != "npc.falar") continue;
+            const auto& speech = field(field(node,"values"),"fala");
+            const auto& npc = text(field(refs,text(field(field(node,"values"),"npc"))));
+            if (!speech.is_string() || !field(d,"npcs").contains(npc)) continue;
+            const auto lines = speeches(d,npc);
+            const auto count = [&](const char* key) {
+                return std::ranges::count_if(lines,[&](const Json* line) { return text(*line,key) == text(speech); });
+            };
+            auto matching = count("id");
+            if (!matching) matching = count("title");
+            if (matching == 1) continue;
+            const auto& person = field(entities,npc);
+            report("blueprint:"+name+'/'+text(node,"id"),
+                   "Blueprint "+name+", nó "+text(node,"id")+": "+(text(speech).empty() ? "Escolha a fala." :
+                   std::string(entityName(person,npc))+(matching ? " tem mais de uma fala " : " não tem a fala ")+text(speech)+
+                   ". Escolha outra."));
+        }
+    }
+    for (const auto& path : loops(links)) {
+        std::string sequence;
+        const auto name = [&](std::string_view id) {
+            const std::string key(id);
+            return std::string(entityName(field(entities,key),key));
         };
-        label({a.x+9,a.y+5},b.x-8,ImGui::GetColorU32(ImGuiCol_Text),node.title.empty() ? "Tipo ausente" : node.title);
-        label({a.x+9,a.y+5+line},b.x-8,node.error ? errorColor : muted,node.subtitle.empty() ? "Sem ID" : node.subtitle);
+        for (const auto id : path) sequence += name(id)+" > ";
+        report(std::string(path.front()),"Ligação circular: "+sequence+name(path.front())+
+               ". Troque o objeto ligado em um deles.");
+    }
+    return found;
+}
 
-        for (Index p = node.firstPin; addressable && p < node.firstPin+node.inputs+node.outputs; ++p) {
-            const auto& pin = pins[p];
-            const auto index = p-node.firstPin-(pin.output ? node.inputs : 0);
-            const bool shared = index < (pin.output ? node.inputs : node.outputs);
-            const float area = shared ? cardWidth*.5f : cardWidth;
-            const auto at = port(p);
-            const bool exec = pin.type == "exec", linkable = !reference(pin.type);
-            const bool compatible = !pin.output && output != missing && pins[output].type == pin.type &&
-                (exec || pins[output].node != i);
-            ImGui::PushID(pin.output);
-            pushKey(pin.name);
-            ImGui::SetCursorScreenPos({pin.output ? b.x-area : a.x-6,at.y-row*.5f});
-            const bool pressed = ImGui::InvisibleButton("##pino",{area+6,row},ImGuiButtonFlags_EnableNav);
-            const bool over = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
-            if (ImGui::IsItemActivated()) {
-                nodeId = node.id;
-                if (pin.output) {
-                    auto endpoint = endpointOf(node.id,pin.name);
-                    if (pendingOutput == endpoint) pendingOutput.clear();
-                    else pendingOutput = std::move(endpoint);
-                    connectionMessage = nullptr;
-                }
-            }
-            if (!pin.output && output != missing && (pressed || (over && ImGui::IsMouseReleased(0)))) {
-                if (compatible) connectTo = p;
-                else refused = true;
-            }
-            const auto tint = output == p || (compatible && over) ? accent : color(pin.type);
-            if (exec) {
-                const ImVec2 tip{at.x+6,at.y}, up{at.x-5,at.y-6}, down{at.x-5,at.y+6};
-                if (pin.links) list->AddTriangleFilled(up,tip,down,tint);
-                else list->AddTriangle(up,tip,down,tint,1.5f);
-            } else if (!linkable) list->AddRectFilled({at.x-4,at.y-4},{at.x+4,at.y+4},tint);
-            else if (pin.links) list->AddCircleFilled(at,5,tint);
-            else list->AddCircle(at,5,tint,0,1.5f);
-            // "entrada" e "saida" são os nomes comuns da execução; o triângulo já diz isso.
-            if (!exec || (pin.name != "entrada" && pin.name != "saida")) {
-                const float y = at.y-line*.5f;
-                const float size = ImGui::CalcTextSize(pin.name.data(),pin.name.data()+pin.name.size()).x;
-                if (pin.output) label({std::max(b.x-area,b.x-12-size),y},b.x-8,muted,pin.name);
-                else {
-                    const float right = a.x+area-4;
-                    label({a.x+12,y},right,muted,pin.name);
-                    const auto& value = field(field(items[i],"values"),pin.name);
-                    char number[32];
-                    std::string_view shown = text(value);
-                    if (value.is_number()) {
-                        std::snprintf(number,sizeof(number),"%.6g",value.get<double>());
-                        shown = number;
-                    } else if (value.is_boolean()) shown = value.get<bool>() ? "sim" : "não";
-                    if (!exec && !pin.links) label({a.x+20+size,y},right,ImGui::GetColorU32(ImGuiCol_Text),shown);
-                }
-            }
-            if (ImGui::BeginItemTooltip()) {
-                ImGui::Text("%.*s: %s",static_cast<int>(pin.name.size()),pin.name.data(),kindLabel(pin.type));
-                ImGui::TextDisabled("%s",!linkable ? "Escolha o parâmetro no painel do nó."
-                    : pin.output ? "Arraste até uma entrada, ou clique aqui e depois nela."
-                                 : "Botão direito: desligar.");
-                ImGui::EndTooltip();
-            }
-            if (linkable && ImGui::BeginPopupContextItem("##ligacoes")) {
-                ImGui::TextUnformatted("Desligar de");
-                ImGui::Separator();
-                for (Index j = 0; j < links.size(); ++j) {
-                    if ((pin.output ? links[j].from : links[j].to) != p) continue;
-                    ImGui::PushID(static_cast<int>(j));
-                    if (choice(text(edges[j][pin.output ? 1 : 0]),false,links[j].error ? "Ligação inválida" : "")) removeEdge = j;
-                    ImGui::PopID();
-                }
-                if (!pin.links) ImGui::TextDisabled("Nenhuma ligação neste pino.");
-                ImGui::EndPopup();
-            }
-            ImGui::PopID();
-            ImGui::PopID();
-        }
-        ImGui::PopID();
-    }
-    if (output != missing && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem))
-        wire(port(output),io.MousePos,accent);
-    ImGui::SetCursorScreenPos(corner);
-    ImGui::Dummy({width+inset,height+inset});
-    if (nodes.empty()) {
-        ImGui::SetCursorScreenPos({corner.x+inset,corner.y+line});
-        ImGui::TextDisabled("Clique com o botão direito para adicionar um nó.");
-    }
-    const std::string* added = nullptr;
-    ImVec2 position;
-    ImGui::SetNextWindowSizeConstraints({230,0},{360,420});
-    if (ImGui::BeginPopupContextWindow("##novo_no",ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
-        position = ImGui::GetMousePosOnOpeningCurrentPopup();
-        added = nodeChoice(catalog);
-        ImGui::EndPopup();
-    }
-
-    if (added) addNode(graph,catalog,*added,position.x-origin.x,position.y-origin.y);
-    else if (removeEdge != missing) {
-        place(items);
-        eraseAt(edges,removeEdge);
-        connectionMessage = nullptr;
-    } else if (connectTo != missing) {
-        const auto& pin = pins[connectTo];
-        if (std::ranges::any_of(links,[&](const LinkView& link) { return link.from == output && link.to == connectTo; })) {
-            connectionMessage = "Essa ligação já existe. Use o botão direito no pino para desligar.";
-            if (dropped) pendingOutput.clear();
-            return false;
-        }
-        place(items);
-        auto destination = endpointOf(nodes[pin.node].id,pin.name);
-        // Uma entrada de valor recebe uma só ligação; a nova substitui a anterior.
-        if (pin.type != "exec") edges.erase(std::remove_if(edges.begin(),edges.end(),[&](const Json& edge) {
-            return edge.is_array() && edge.size() == 2 && text(edge[1]) == destination;
-        }),edges.end());
-        edges.push_back(Json::array({pendingOutput,std::move(destination)}));
+void GraphEditor::open(const std::string& graph, std::string_view node) {
+    if (graphId != graph) {
+        graphId = graph;
+        nodeId.clear();
         pendingOutput.clear();
+        before = nullptr;
         connectionMessage = nullptr;
-    } else if (refused) {
-        connectionMessage = "Estes pinos têm tipos diferentes. Escolha uma entrada da mesma cor.";
-        if (dropped) pendingOutput.clear();
-        return false;
-    } else if (moving != missing) {
-        place(items);
-        items[moving]["x"] = std::round(std::max(0.f,io.MousePos.x-origin.x-grabX));
-        items[moving]["y"] = std::round(std::max(0.f,io.MousePos.y-origin.y-grabY));
-    } else {
-        if (dropped) pendingOutput.clear();
-        return false;
+        framing = true;
     }
+    if (node.empty()) return;
+    nodeId = node;
+    framing = false;
+    centering = true;
+}
+
+bool GraphEditor::cancelConnection() {
+    if (!before.is_null()) return cancelMove = true;
+    if (pendingOutput.empty()) return false;
+    pendingOutput.clear();
+    connectionMessage = nullptr;
     return true;
 }
 
-void GraphEditor::nodePanel(Json& graph, const Json& catalog, Json& d) {
-    auto& items = graph.at("nodes");
-    ImGui::SetNextItemWidth(-1);
-    if (ImGui::BeginCombo("##adicionar","Adicionar nó",ImGuiComboFlags_HeightLarge)) {
-        const auto* added = nodeChoice(catalog);
-        ImGui::EndCombo();
-        if (added) {
-            float y = inset;
-            for (const auto& node : nodes) y = std::max(y,node.y+node.height+24);
-            addNode(graph,catalog,*added,inset,y);
-            return;
-        }
-    }
-    const Index index = findNode(nodeId);
-    if (index == missing) {
-        ImGui::TextWrapped("Selecione um nó no quadro para editar seu tipo e suas entradas.");
-        return;
-    }
-    auto& node = items[index];
-    const auto& view = nodes[index];
-    pushKey(nodeId);
-    ImGui::Separator();
-    ImGui::TextWrapped("ID: %s",nodeId.c_str());
-    ImGui::TextUnformatted("Tipo de nó");
-    ImGui::SetNextItemWidth(-1);
-    const std::string* replacement = nullptr;
-    if (ImGui::BeginCombo("##tipo",view.title.empty() ? "Tipo ausente" : view.title.data(),ImGuiComboFlags_HeightLarge)) {
-        replacement = nodeChoice(catalog,text(node,"type"));
-        ImGui::EndCombo();
-    }
-    if (replacement) {
-        node["type"] = *replacement;
-        fitNode(node,field(catalog,*replacement));
-        ImGui::PopID();
-        return;
-    }
-    const auto& entry = field(catalog,text(node,"type"));
-    if (const auto& target = text(entry,"target"); view.kind == "event" && !target.empty())
-        ImGui::TextWrapped("Use em: %s",target == "switch" ? "interruptor" : target == "npc" ? "NPC" : "objeto");
-    if (usesVariable(entry)) {
-        const auto& variable = text(node,"variavel");
-        const std::string* selected = nullptr;
-        ImGui::TextUnformatted("Variável");
-        ImGui::SetNextItemWidth(-1);
-        if (ImGui::BeginCombo("##variavel",variable.empty() ? "Escolher variável" : variable.c_str())) {
-            const auto& variables = graph.at("variables");
-            if (variables.empty()) ImGui::TextDisabled("Crie uma na aba Variáveis.");
-            for (auto it = variables.begin(); it != variables.end(); ++it) {
-                pushKey(it.key());
-                if (choice(it.key(),it.key() == variable,kindLabel(text(*it,"tipo")))) selected = &it.key();
-                ImGui::PopID();
-            }
-            ImGui::EndCombo();
-        }
-        if (selected) node["variavel"] = *selected;
-    }
-    if (text(node,"type") == "valor.comparar") {
-        const auto* current = operationOf(text(node,"operacao"));
-        ImGui::TextUnformatted("Comparação");
-        ImGui::SetNextItemWidth(-1);
-        if (ImGui::BeginCombo("##operacao",current ? current->label : "Escolher comparação")) {
-            for (const auto& operation : operations)
-                if (ImGui::Selectable(operation.label,&operation == current)) node["operacao"] = operation.symbol;
-            ImGui::EndCombo();
-        }
-    }
-    for (Index p = view.firstPin; p < view.firstPin+view.inputs; ++p) {
-        const auto& pin = pins[p];
-        if (pin.type == "exec") continue;
-        pushKey(pin.name);
-        ImGui::Spacing();
-        ImGui::Text("%.*s (%s)",static_cast<int>(pin.name.size()),pin.name.data(),kindLabel(pin.type));
-        auto& values = node["values"];
-        if (!values.is_object()) values = Json::object();
-        const std::string name(pin.name);
-        if (reference(pin.type)) {
-            auto& parameters = graph.at("parameters");
-            const auto& parameter = text(field(values,name));
-            std::string selected;
-            ImGui::SetNextItemWidth(-1);
-            if (ImGui::BeginCombo("##entrada",parameter.empty() ? "Escolher parâmetro" : parameter.c_str())) {
-                for (auto it = parameters.begin(); it != parameters.end(); ++it) {
-                    if (text(*it) != pin.type) continue;
-                    pushKey(it.key());
-                    if (choice(it.key(),it.key() == parameter)) selected = it.key();
-                    ImGui::PopID();
-                }
-                if (ImGui::Selectable("Criar parâmetro")) {
-                    selected = name;
-                    for (int i = 2; parameters.contains(selected); ++i) selected = name+"_"+std::to_string(i);
-                    parameters[selected] = std::string(pin.type);
-                }
-                ImGui::EndCombo();
-            }
-            if (!selected.empty()) values[name] = selected;
-        } else if (pin.links) ImGui::TextDisabled("O valor vem da ligação.");
-        else if (text(field(field(entry,"inputs"),name),"type") == "variavel") ImGui::TextWrapped("Ligue um valor a esta entrada.");
-        else if (text(node,"type") == "npc.animar" && name == "pose") {
-            const std::string current = text(field(values,name));
-            const char* selected = nullptr;
-            ImGui::SetNextItemWidth(-1);
-            if (ImGui::BeginCombo("##pose",current.empty() ? "Escolher pose" : current.c_str())) {
-                for (const char* pose : poseNames) {
-                    pushKey(pose);
-                    if (choice(pose,current == pose)) selected = pose;
-                    ImGui::PopID();
-                }
-                ImGui::EndCombo();
-            }
-            if (selected) values[name] = selected;
-        } else if (text(node,"type") == "npc.falar" && name == "fala") {
-            const std::string current = text(field(values,name));
-            const auto& parameter = text(field(values,"npc"));
-            std::vector<const Json*> lines;
-            std::vector<std::string> npcIds;
-            const auto collect = [&](const std::string& npcId) {
-                if (std::ranges::find(npcIds,npcId) != npcIds.end()) return;
-                npcIds.push_back(npcId);
-                const auto& npc = field(field(d,"npcs"),npcId);
-                const auto add = [&](const Json& line) {
-                    if (line.is_object() && (!text(line,"id").empty() || !text(line,"title").empty()))
-                        lines.push_back(&line);
-                };
-                for (const auto& category : field(npc,"categories"))
-                    for (const auto& line : field(category,"lines")) add(line);
-                for (const auto& line : field(npc,"uncategorized")) add(line);
-            };
-            const auto& bindings = field(d,"bindings");
-            if (!parameter.empty()) for (const auto& binding : bindings) {
-                if (text(binding,"graph") != graphId) continue;
-                const auto& npcId = text(field(field(binding,"refs"),parameter));
-                if (!npcId.empty()) collect(npcId);
-            }
-            std::string chosen;
-            ImGui::SetNextItemWidth(-1);
-            if (ImGui::BeginCombo("##fala",current.empty() ? "Escolher fala" : current.c_str())) {
-                if (lines.empty()) ImGui::TextDisabled("Nenhuma fala do NPC deste parâmetro.");
-                for (std::size_t i = 0; i < lines.size(); ++i) {
-                    const auto& id = text(*lines[i],"id");
-                    const auto& title = text(*lines[i],"title");
-                    const std::string query = !id.empty() ? id : title;
-                    const std::string label = (!title.empty() ? title : query) + " - " + text(*lines[i],"text");
-                    pushKey(query + "#" + std::to_string(i));
-                    if (choice(label,query == current)) chosen = query;
-                    ImGui::PopID();
-                }
-                ImGui::EndCombo();
-            }
-            if (!chosen.empty()) values[name] = std::move(chosen);
-        } else if (Json value = field(values,name); valueInput(value,pin.type)) values[name] = std::move(value);
-        ImGui::PopID();
-    }
-    if (view.error) {
-        ImGui::Spacing();
-        issue(view.error);
-        if (!view.detail.empty()) ImGui::Text("%.*s",static_cast<int>(view.detail.size()),view.detail.data());
-    }
-    ImGui::Spacing();
-    if (ImGui::Button("Remover nó",{-1,0})) ImGui::OpenPopup("##remover_no");
-    if (ImGui::BeginPopup("##remover_no")) {
-        ImGui::TextUnformatted("Remover o nó e suas ligações?");
-        if (ImGui::Button("Remover")) {
-            auto& edges = graph.at("edges");
-            place(items);
-            edges.erase(std::remove_if(edges.begin(),edges.end(),[&](const Json& edge) { return touches(edge,nodeId); }),edges.end());
-            eraseAt(items,index);
-            if (nodeOf(pendingOutput) == nodeId) pendingOutput.clear();
-            nodeId.clear();
-            connectionMessage = nullptr;
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::EndPopup();
-    }
-    ImGui::PopID();
+Area GraphEditor::preview(const Workspace& workspace) const {
+    const auto& center = workspace.center;
+    if (object.empty() || center.size.x < ui::px(700)) return {};
+    // Múltiplos de 16 e 9: a proporção é exata e o tamanho muda pouco com a janela.
+    const float unit = std::floor(center.size.x*.28f/16), title = std::floor(ui::px(30));
+    const ImVec2 size{unit*16,unit*9};
+    if (center.size.y < title+size.y+ui::px(160)) return {};
+    return {{std::floor(center.at.x+center.size.x-size.x-ui::px(14)),std::floor(center.at.y+title)},size};
 }
 
-void GraphEditor::parametersPanel(Json& graph, Json& d) {
+float GraphEditor::scale() const { return ui::px(zoom); }
+
+ImVec2 GraphEditor::screen(const Area& area, float x, float y) const {
+    return {area.at.x+(x-panX)*scale(),area.at.y+(y-panY)*scale()};
+}
+
+// O ponto do quadro sob `anchor` continua no mesmo lugar da tela.
+void GraphEditor::zoomTo(const Area& area, float value, ImVec2 anchor) {
+    const float x = (anchor.x-area.at.x)/scale(), y = (anchor.y-area.at.y)/scale();
+    const float old = zoom;
+    zoom = std::clamp(value,.3f,2.f);
+    panX += x-x*old/zoom;
+    panY += y-y*old/zoom;
+}
+
+void GraphEditor::spawnAt(const Area& area, const Area& hole, bool cursor) {
+    const auto mouse = ImGui::GetIO().MousePos;
+    if (cursor && area.contains(mouse) && !hole.contains(mouse)) {
+        spawnX = panX+(mouse.x-area.at.x)/scale();
+        spawnY = panY+(mouse.y-area.at.y)/scale();
+    } else {
+        const float width = hole.size.x > 0 ? hole.at.x-area.at.x : area.size.x;
+        spawnX = panX+width*.5f/scale()-cardWidth*.5f;
+        spawnY = panY+area.size.y*.5f/scale()-headerHeight;
+    }
+    picking = true;
+}
+
+void GraphEditor::addNode(Json& graph, const Json& types, const std::string& type) {
+    auto& items = graph.at("nodes");
+    board.place(items);
+    nodeId = nextNodeId(items);
+    Json node{{"id",nodeId},{"type",type},{"x",std::round(spawnX)},{"y",std::round(spawnY)}};
+    fitNode(node,field(types,type));
+    items.push_back(std::move(node));
+}
+
+void GraphEditor::removeNode(Json& graph) {
+    auto& items = graph.at("nodes");
+    auto& edges = graph.at("edges");
+    board.place(items);
+    edges.erase(std::remove_if(edges.begin(),edges.end(),[&](const Json& edge) { return touches(edge,nodeId); }),edges.end());
+    eraseAt(items,board.findNode(nodeId));
+    if (nodeOf(pendingOutput) == nodeId) pendingOutput.clear();
+    nodeId.clear();
+    connectionMessage = nullptr;
+}
+
+GraphEditor::Reply GraphEditor::draw(Json& d, const Json& types, const Workspace& workspace, const Json& entities,
+                                     std::string_view house, const std::string& chosen) {
+    Reply reply;
+    constexpr auto panel = ui::fixed & ~ImGuiWindowFlags_NoScrollbar;
+    constexpr const char *left = "##blueprint_lista", *top = "##blueprint_ferramentas", *middle = "##blueprint_quadro",
+                         *right = "##blueprint_no";
+    // A lista pode abrir por cima do quadro; clicar nele não a cobre.
+    constexpr auto base = ui::fixed | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBringToFrontOnFocus;
+    ImGui::PushID(this);
+    if (house.empty()) {
+        object.clear();
+        for (const auto& [id,area] : {std::pair{left,&workspace.outline},{top,&workspace.tools},{right,&workspace.inspector}})
+            if (region(id,*area,ui::fixed)) ImGui::End();
+        if (region(middle,workspace.center,base)) {
+            if (invite(workspace.center,"Um blueprint é ligado aos objetos de uma casa. Nenhuma está aberta.","Escolher uma casa"))
+                reply.kind = Reply::Open;
+            ImGui::End();
+        }
+        ImGui::PopID();
+        return reply;
+    }
+    auto& graphs = d.at("graphs");
+    const auto follow = [&] {
+        // Desfazer pode ter levado embora o grafo ou o vínculo.
+        if (!graphs.contains(graphId)) open({});
+        object = !graphId.empty() && entities.contains(chosen) && text(field(d.at("bindings"),chosen),"graph") == graphId ? chosen : "";
+    };
+    follow();
+    if (region(left,workspace.outline,panel)) {
+        list(d,types,entities,house,reply);
+        ImGui::End();
+    }
+    dialogs(d,workspace.center);
+    follow();
+
+    const auto found = graphs.find(graphId);
+    Json* graph = found == graphs.end() ? nullptr : &*found;
+    board.clear();
+    if (graph) {
+        board.describe(*graph,types);
+        if (board.findNode(nodeId) == missing) nodeId.clear();
+        if (board.findPin(pendingOutput,true) == missing) pendingOutput.clear();
+    }
+    const auto& bindings = d.at("bindings");
+    bool used = false;
+    for (auto it = bindings.begin(); graph && !used && it != bindings.end(); ++it)
+        used = houseOf(it.key()) == house && text(*it,"graph") == graphId;
+    tools(workspace,graph,types,used,reply);
+
+    const auto& area = workspace.center;
+    const auto hole = preview(workspace);
+    const auto& io = ImGui::GetIO();
+    if (graph && !io.KeyCtrl && !io.KeyShift && !io.KeyAlt && !io.WantTextInput && !ImGui::IsAnyItemActive() &&
+        !ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopup)) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Space,false)) spawnAt(area,hole,true);
+        else if (ImGui::IsKeyPressed(ImGuiKey_Delete,false) && !nodeId.empty()) {
+            removeNode(*graph);
+            board.describe(*graph,types);
+            reply.record = true;
+        }
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{0,0});
+    const bool shown = region(middle,area,base | ImGuiWindowFlags_NoBackground);
+    ImGui::PopStyleVar();
+    if (shown) {
+        if (graph) canvas(area,hole,*graph,types,reply);
+        else {
+            ImGui::GetWindowDrawList()->AddRectFilled(area.at,{area.at.x+area.size.x,area.at.y+area.size.y},
+                                                      ImGui::GetColorU32(ImGuiCol_WindowBg));
+            if (invite(area,graphs.empty() ? "Nenhum blueprint ainda. Ele diz o que acontece quando um objeto é acionado." :
+                                             "Escolha um blueprint na lista ou crie outro.","Novo blueprint")) dialog = Dialog::Create;
+        }
+        if (hole.size.x > 0) header(area,hole,entities,reply);
+        ImGui::End();
+    }
+    if (region(right,workspace.inspector,panel)) {
+        if (graph) inspector(d,*graph,types,reply);
+        ImGui::End();
+    }
+    board.clear();
+    ImGui::PopID();
+    return reply;
+}
+
+void GraphEditor::dialogs(Json& d, const Area& center) {
+    constexpr const char *create = "##novo_blueprint", *rename = "##renomear_blueprint", *remove = "##apagar_blueprint";
+    auto& graphs = d.at("graphs");
+    if (const auto asked = std::exchange(dialog,Dialog::None); asked != Dialog::None) {
+        draftName = asked == Dialog::Rename ? graphId : "";
+        ImGui::OpenPopup(asked == Dialog::Create ? create : asked == Dialog::Rename ? rename : remove);
+    }
+    const auto place = [&] { ImGui::SetNextWindowPos(center.middle(),ImGuiCond_Appearing,{.5f,.5f}); };
+    place();
+    if (namePopup(create,"Nome do novo blueprint",draftName,graphs)) {
+        graphs[draftName] = emptyGraph();
+        open(draftName);
+    }
+    if (graphId.empty()) return;
+    place();
+    if (namePopup(rename,"Novo nome",draftName,graphs,&graphId)) {
+        eachBinding(d,graphId,[&](Json& binding) {
+            binding["graph"] = draftName;
+            return false;
+        });
+        graphs[draftName] = std::move(graphs.at(graphId));
+        graphs.erase(graphId);
+        graphId = draftName;
+    }
+    place();
+    if (!ImGui::BeginPopup(remove)) return;
+    ImGui::Text("Apagar %s?",graphId.c_str());
+    if (const auto count = users(d,graphId))
+        ImGui::TextUnformatted(plural(count,"","objeto perde o vínculo, as referências e os ajustes.",
+                                      "objetos perdem o vínculo, as referências e os ajustes.").c_str());
+    if (ImGui::Button("Apagar")) {
+        eachBinding(d,graphId,[](Json&) { return true; });
+        graphs.erase(graphId);
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancelar")) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
+void GraphEditor::list(Json& d, const Json& types, const Json& entities, std::string_view house, Reply& reply) {
+    const auto& graphs = d.at("graphs");
+    auto& bindings = d.at("bindings");
+    if (heading("Blueprints","+ Novo")) dialog = Dialog::Create;
+    inputText("##filtro","Filtrar por nome",filter);
+    ImGui::SetNextWindowSizeConstraints({0,0},{FLT_MAX,ui::px(240)});
+    if (ImGui::BeginChild("##blueprints",{0,0},ImGuiChildFlags_AutoResizeY)) {
+        const auto words = search::fold(filter);
+        const std::string* next = nullptr;
+        bool any = false;
+        for (auto it = graphs.begin(); it != graphs.end(); ++it) {
+            if (!search::matches(it.key(),words)) continue;
+            any = true;
+            pushKey(it.key());
+            if (row(it.key(),it.key() == graphId,usage(d,it.key())) && it.key() != graphId) next = &it.key();
+            ImGui::PopID();
+        }
+        if (!any) ImGui::TextDisabled("%s",graphs.empty() ? "Nenhum blueprint ainda." : "Nenhum nome corresponde.");
+        if (next) {
+            open(*next);
+            // Abre já com um objeto em que as referências e os ajustes possam ser vistos.
+            for (auto it = bindings.begin(); it != bindings.end(); ++it) {
+                if (houseOf(it.key()) != house || text(*it,"graph") != graphId || !entities.contains(it.key())) continue;
+                reply.kind = Reply::Select;
+                reply.object = it.key();
+                break;
+            }
+        }
+    }
+    ImGui::EndChild();
+    if (graphId.empty()) return;
+    if (ImGui::SmallButton("Renomear")) dialog = Dialog::Rename;
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Apagar")) dialog = Dialog::Remove;
+
+    if (ui::section("Quem usa")) {
+        Index here = 0;
+        std::string gone;
+        for (auto it = bindings.begin(); it != bindings.end(); ++it) {
+            const auto& id = it.key();
+            if (houseOf(id) != house || text(*it,"graph") != graphId) continue;
+            ++here;
+            pushKey(id);
+            const auto& entity = field(entities,id);
+            if (!entity.is_object()) {
+                issue("Este objeto saiu da cena:");
+                ImGui::TextWrapped("%s",id.c_str());
+                if (ImGui::SmallButton("Desvincular")) gone = id;
+            } else if (row(entityName(entity,id),id == object,kindLabel(text(entity,"kind")))) {
+                reply.kind = Reply::Select;
+                reply.object = id;
+            } else wrappedTooltip(id.c_str());
+            ImGui::PopID();
+        }
+        if (!gone.empty()) {
+            bindings.erase(gone);
+            reply.record = true;
+        }
+        const auto all = users(d,graphId)+(gone.empty() ? 0 : 1);
+        if (!all) ImGui::TextWrapped("Nenhum objeto usa este blueprint.");
+        else if (all > here) ImGui::TextWrapped("%s",plural(all-here,"","vínculo em outra casa ou prefab.",
+                                                          "vínculos em outras casas ou prefabs.").c_str());
+        const auto& graph = graphs.at(graphId);
+        const bool open = refusedFor(graph,types,"asset").empty() || refusedFor(graph,types,"switch").empty() ||
+                          refusedFor(graph,types,"npc").empty();
+        ImGui::BeginDisabled(!open);
+        if (ImGui::Button("Vincular a outro objeto",{-FLT_MIN,0})) {
+            std::vector<search::Entry> entries;
+            for (auto it = entities.begin(); it != entities.end(); ++it) {
+                const auto& kind = text(*it,"kind");
+                const auto& current = text(field(bindings,it.key()),"graph");
+                if (!bindable(kind) || current == graphId || !refusedFor(graph,types,kind).empty()) continue;
+                entries.push_back({.id=it.key(),.label=std::string(entityName(*it,it.key())),
+                    .detail=current.empty() ? it.key() : "troca "+current+" e limpa as escolhas dele",.note=kindLabel(kind),
+                    .extra=it.key()+' '+text(*it,"resource")});
+            }
+            box.open(std::move(entries));
+            ImGui::OpenPopup("##vincular_objeto");
+        }
+        ImGui::EndDisabled();
+        if (!open) ImGui::TextWrapped("Adicione eventos de um só tipo de objeto: eles dizem quem pode usar este blueprint.");
+        if (listPopup("##vincular_objeto",520)) {
+            if (const auto* entry = box.draw("Objeto, interruptor ou NPC desta casa")) {
+                reply.kind = Reply::Bind;
+                reply.object = entry->id;
+                reply.graph = graphId;
+            }
+            ImGui::EndPopup();
+        }
+    }
+    if (ui::section("Neste objeto")) {
+        if (object.empty()) ImGui::TextWrapped("Escolha em Quem usa o objeto que terá as referências e os ajustes mostrados aqui.");
+        else {
+            ImGui::TextWrapped("%s",std::string(entityName(field(entities,object),object)).c_str());
+            pushKey(object);
+            binding(d,types,entities,object,false,reply);
+            ImGui::PopID();
+        }
+    }
+    parameters(d,types);
+    variables(d);
+}
+
+void GraphEditor::parameters(Json& d, const Json& types) {
+    auto& graph = d.at("graphs").at(graphId);
     auto& parameters = graph.at("parameters");
-    if (ImGui::Button("Novo parâmetro",{-1,0})) {
+    ImGui::PushID("parametros");
+    if (heading("Parâmetros","+ Novo")) {
         draftName.clear();
         ImGui::OpenPopup("##novo_parametro");
     }
     if (namePopup("##novo_parametro","ID do parâmetro",draftName,parameters)) parameters[draftName] = referenceTypes[0];
-    if (parameters.empty()) ImGui::TextWrapped("Um parâmetro é a luz, o objeto, o NPC ou o lugar que cada item da cena escolhe ao usar este blueprint.");
+    if (parameters.empty()) ImGui::TextWrapped("Um parâmetro é a luz, o objeto, o NPC ou o lugar que cada objeto escolhe ao usar este blueprint.");
     for (auto it = parameters.begin(); it != parameters.end(); ++it) {
-        const auto& key = it.key();
+        const auto key = it.key();
         pushKey(key);
-        ImGui::Separator();
+        ImGui::Spacing();
         ImGui::TextWrapped("%s",key.c_str());
-        if (const auto* type = typeChoice(referenceTypes,text(*it))) *it = type;
+        if (const auto* type = typeChoice(referenceTypes,text(*it))) {
+            *it = type;
+            updateBindings(d,"refs",graphId,key,nullptr); // A escolha antiga era de outro tipo.
+        }
         bool rename = false;
         const bool changed = renameOrRemove(key,parameters,draftName,rename);
         ImGui::PopID();
         if (!changed) continue;
         updateBindings(d,"refs",graphId,key,rename ? &draftName : nullptr);
-        for (Index i = 0; i < nodes.size(); ++i) {
-            auto& node = graph.at("nodes")[i];
-            for (Index p = nodes[i].firstPin; p < nodes[i].firstPin+nodes[i].inputs; ++p) {
-                const std::string pin(pins[p].name);
-                if (!reference(pins[p].type) || text(field(field(node,"values"),pin)) != key) continue;
-                if (rename) node["values"][pin] = draftName;
-                else node["values"].erase(pin);
+        for (auto& node : graph.at("nodes")) {
+            const auto& inputs = field(field(types,text(node,"type")),"inputs");
+            for (auto pin = inputs.begin(); pin != inputs.end(); ++pin) {
+                if (!reference(text(*pin,"type")) || text(field(field(node,"values"),pin.key())) != key) continue;
+                if (rename) node["values"][pin.key()] = draftName;
+                else node["values"].erase(pin.key());
             }
         }
         if (rename) parameters[draftName] = std::move(*it);
-        parameters.erase(it);
+        parameters.erase(key);
         break;
     }
+    ImGui::PopID();
 }
 
-void GraphEditor::variablesPanel(Json& graph, Json& d) {
+void GraphEditor::variables(Json& d) {
+    auto& graph = d.at("graphs").at(graphId);
     auto& variables = graph.at("variables");
-    if (ImGui::Button("Nova variável",{-1,0})) {
+    ImGui::PushID("variaveis");
+    if (heading("Variáveis","+ Nova")) {
         draftName.clear();
         ImGui::OpenPopup("##nova_variavel");
     }
@@ -939,10 +1202,10 @@ void GraphEditor::variablesPanel(Json& graph, Json& d) {
         variables[draftName] = Json{{"tipo",variableTypes[0]},{"valor",initial(variableTypes[0])},{"ajustavel",false}};
     if (variables.empty()) ImGui::TextWrapped("Uma variável guarda um valor que os nós leem e gravam. Cada objeto tem a sua.");
     for (auto it = variables.begin(); it != variables.end(); ++it) {
-        const auto& key = it.key();
+        const auto key = it.key();
         auto& variable = *it;
         pushKey(key);
-        ImGui::Separator();
+        ImGui::Spacing();
         ImGui::TextWrapped("%s",key.c_str());
         if (const auto* type = typeChoice(variableTypes,text(variable,"tipo"))) {
             variable["tipo"] = type;
@@ -967,300 +1230,823 @@ void GraphEditor::variablesPanel(Json& graph, Json& d) {
             else node.erase("variavel");
         }
         if (rename) variables[draftName] = std::move(variable);
-        variables.erase(it);
+        variables.erase(key);
         break;
-    }
-}
-
-void GraphEditor::diagnosticsPanel(Json& graph) {
-    bool any = false;
-    for (const auto& node : nodes) {
-        if (!node.error) continue;
-        any = true;
-        ImGui::TextWrapped("%.*s",static_cast<int>(node.id.size()),node.id.data());
-        issue(node.error);
-        if (!node.detail.empty()) ImGui::Text("%.*s",static_cast<int>(node.detail.size()),node.detail.data());
-        ImGui::Separator();
-    }
-    auto& edges = graph.at("edges");
-    for (Index i = 0; i < links.size() && i < edges.size(); ++i) {
-        if (!links[i].error) continue;
-        any = true;
-        ImGui::PushID(static_cast<int>(i));
-        const auto& edge = edges[i];
-        if (edge.is_array() && edge.size() == 2) ImGui::TextWrapped("%s / %s",text(edge[0]).c_str(),text(edge[1]).c_str());
-        issue(links[i].error);
-        const bool remove = ImGui::SmallButton("Remover ligação");
-        ImGui::Separator();
-        ImGui::PopID();
-        if (remove) {
-            eraseAt(edges,i);
-            break;
-        }
-    }
-    if (!any) ImGui::TextWrapped("Nenhum problema nos nós e ligações. Use Validar para conferir os vínculos da cena.");
-}
-
-void GraphEditor::draw(Json& d, const Json& catalog) {
-    ImGui::PushID(this);
-    auto& graphs = d.at("graphs");
-    auto selectGraph = [&](const std::string& id) {
-        graphId = id;
-        nodeId.clear();
-        pendingOutput.clear();
-        connectionMessage = nullptr;
-    };
-    if (ImGui::Button("Novo blueprint")) {
-        draftName.clear();
-        ImGui::OpenPopup("##novo_blueprint");
-    }
-    if (namePopup("##novo_blueprint","ID do blueprint",draftName,graphs) && graphs.is_object()) {
-        graphs[draftName] = Json{{"formato",2},{"nodes",Json::array()},{"edges",Json::array()},
-            {"parameters",Json::object()},{"variables",Json::object()}};
-        selectGraph(draftName);
-    }
-    ImGui::SameLine();
-    const char* preview = graphId.empty() ? "Abrir blueprint" : graphId.c_str();
-    ImGui::SetNextItemWidth(-1);
-    if (ImGui::BeginCombo("##blueprints",preview,ImGuiComboFlags_HeightLarge)) {
-        if (!graphs.is_object() || graphs.empty()) ImGui::TextDisabled("Nenhum blueprint criado.");
-        else for (auto it = graphs.begin(); it != graphs.end(); ++it) {
-            pushKey(it.key());
-            if (choice(it.key(),it.key() == graphId) && it.key() != graphId) selectGraph(it.key());
-            ImGui::PopID();
-        }
-        ImGui::EndCombo();
-    }
-    if (!graphId.empty()) wrappedTooltip(graphId.c_str());
-    if (!graphs.is_object() || !catalog.is_object()) {
-        issue("Biblioteca ou catálogo indisponível.");
-    } else if (graphId.empty()) {
-        ImGui::TextWrapped("Crie um blueprint ou abra um existente para ligar eventos a ações.");
-    } else if (auto graph = graphs.find(graphId); graph != graphs.end()) {
-        if (!field(*graph,"nodes").is_array() || !field(*graph,"edges").is_array() || !field(*graph,"parameters").is_object() ||
-            !field(*graph,"variables").is_object()) {
-            issue("Estrutura inválida: o blueprint precisa de nós, ligações, parâmetros e variáveis.");
-        } else {
-            pushKey(graphId);
-            const float spacing = ImGui::GetStyle().ItemSpacing.x;
-            const float width = std::max(260.f,ImGui::GetContentRegionAvail().x-panelWidth-spacing);
-            describe(*graph,catalog);
-            if (findPin(pendingOutput,true) == missing) pendingOutput.clear();
-            if (ImGui::IsMouseClicked(0)) connectionMessage = nullptr;
-            if (connectionMessage) issue(connectionMessage);
-            else if (!pendingOutput.empty()) ImGui::TextWrapped("Saída %s: escolha a entrada. Esc cancela.",pendingOutput.c_str());
-            else ImGui::TextWrapped("Arraste de uma saída até uma entrada da mesma cor. Botão direito: adicionar nó ou desligar pino.");
-            bool changed = false;
-            if (ImGui::BeginChild("##quadro",{width,0},ImGuiChildFlags_Borders,ImGuiWindowFlags_HorizontalScrollbar))
-                changed = canvas(*graph,catalog);
-            ImGui::EndChild();
-            if (changed) describe(*graph,catalog);
-            ImGui::SameLine();
-            if (ImGui::BeginChild("##propriedades",{0,0},ImGuiChildFlags_Borders) && ImGui::BeginTabBar("##grafo")) {
-                if (ImGui::BeginTabItem("Nó")) {
-                    if (ImGui::BeginChild("##dados_no")) nodePanel(*graph,catalog,d);
-                    ImGui::EndChild();
-                    ImGui::EndTabItem();
-                }
-                if (ImGui::BeginTabItem("Parâmetros")) {
-                    if (ImGui::BeginChild("##dados_parametros")) parametersPanel(*graph,d);
-                    ImGui::EndChild();
-                    ImGui::EndTabItem();
-                }
-                if (ImGui::BeginTabItem("Variáveis")) {
-                    if (ImGui::BeginChild("##dados_variaveis")) variablesPanel(*graph,d);
-                    ImGui::EndChild();
-                    ImGui::EndTabItem();
-                }
-                const bool hasIssues = std::any_of(nodes.begin(),nodes.end(),[](const NodeView& node) { return node.error; }) ||
-                    std::any_of(links.begin(),links.end(),[](const LinkView& link) { return link.error; });
-                if (ImGui::BeginTabItem(hasIssues ? "Erros *###erros" : "Erros###erros")) {
-                    if (ImGui::BeginChild("##dados_erros")) diagnosticsPanel(*graph);
-                    ImGui::EndChild();
-                    ImGui::EndTabItem();
-                }
-                ImGui::EndTabBar();
-            }
-            ImGui::EndChild();
-            nodes.clear();
-            pins.clear();
-            ImGui::PopID();
-        }
-    } else {
-        pendingOutput.clear();
-        nodeId.clear();
-        connectionMessage = nullptr;
-        issue("Este blueprint não está mais na biblioteca. Abra outro ou restaure a alteração.");
     }
     ImGui::PopID();
 }
 
-void GraphEditor::inspector(Json& d, const Json& entities, const std::string& id) {
-    const auto& kind = text(field(entities,id),"kind");
-    if (kind != "switch" && kind != "asset" && kind != "npc") return;
-    ImGui::PushID(this);
-    pushKey(id);
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::TextColored(amber,"BLUEPRINT");
-    auto& bindings = d.at("bindings");
-    const auto& graphs = d.at("graphs");
-    if (!bindings.is_object() || !graphs.is_object()) {
-        issue("Biblioteca ou vínculos indisponíveis.");
+void GraphEditor::tools(const Workspace& workspace, Json* graph, const Json& types, bool used, Reply& reply) {
+    const auto& area = workspace.tools;
+    const float inset = ui::px(10);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{inset,std::max(0.f,(area.size.y-ImGui::GetFrameHeight())*.5f)});
+    const bool shown = region("##blueprint_ferramentas",area,ui::fixed);
+    ImGui::PopStyleVar();
+    if (!shown) return;
+    enum Tool { Add, Order, Frame, Zoom, Show, Count };
+    const bool filled = !board.nodes.empty();
+    constexpr const char *closed = "Abra um blueprint primeiro.", *vacant = "O quadro está vazio.", *more = "Mais";
+    char percent[16];
+    std::snprintf(percent,sizeof(percent),"%.0f%%",zoom*100);
+    const struct { const char* label; bool enabled; const char* why; } items[Count] = {
+        {"+ Nó  Espaço",graph != nullptr,closed},{"Organizar",filled,vacant},{"Enquadrar tudo",filled,vacant},
+        {percent,graph != nullptr,closed},{"Mostrar na Cena",!object.empty(),"Escolha um objeto em Quem usa."}};
+    const auto& style = ImGui::GetStyle();
+    const auto width = [&](const char* label) { return ImGui::CalcTextSize(label).x+2*style.FramePadding.x; };
+    const auto needs = [&](int i) { return i == Zoom ? ui::menuWidth(percent) : width(items[i].label); };
+    const char* test = area.size.x < ui::px(620) ? "Testar" : "Testar este blueprint";
+    const float gap = style.ItemSpacing.x, right = area.size.x-inset-width(test);
+    if (graph) {
+        const float name = std::min(ImGui::CalcTextSize(graphId.c_str()).x,(right-inset)*.25f);
+        const auto at = ImGui::GetCursorScreenPos();
+        clipped({at.x,at.y+style.FramePadding.y},at.x+name,ImGui::GetColorU32(ImGuiCol_Text),graphId);
+        ImGui::Dummy({name,ImGui::GetFrameHeight()});
+        ImGui::SameLine(0,2*gap);
+    }
+    float total = 0;
+    for (int i = 0; i < Count; ++i) total += needs(i)+gap;
+    const bool all = ImGui::GetCursorPosX()+total <= right;
+    const auto levels = [&] {
+        for (const int value : {50,75,100,125,150}) {
+            char text[16];
+            std::snprintf(text,sizeof(text),"%d%%",value);
+            if (ImGui::MenuItem(text,nullptr,int(std::lround(zoom*100)) == value))
+                zoomTo(workspace.center,float(value)/100,workspace.center.middle());
+        }
+    };
+    int next = 0, picked = Count;
+    for (; next < Count; ++next) {
+        if (!all && ImGui::GetCursorPosX()+needs(next)+gap+width(more)+gap > right) break;
+        ImGui::BeginDisabled(!items[next].enabled);
+        if (next == Zoom ? ui::menuArrow(percent) : ImGui::Button(items[next].label)) picked = next;
+        ImGui::EndDisabled();
+        if (!items[next].enabled) explain(items[next].why);
+        ImGui::SameLine();
+    }
+    if (picked == Zoom) ImGui::OpenPopup("##zoom");
+    if (ImGui::BeginPopup("##zoom")) {
+        levels();
+        ImGui::EndPopup();
+    }
+    if (next < Count) {
+        if (ImGui::Button(more)) ImGui::OpenPopup("##mais");
+        if (ImGui::BeginPopup("##mais")) {
+            for (; next < Count; ++next) {
+                if (next == Zoom) {
+                    if (ImGui::BeginMenu("Zoom",items[Zoom].enabled)) {
+                        levels();
+                        ImGui::EndMenu();
+                    }
+                } else if (ImGui::MenuItem(items[next].label,nullptr,false,items[next].enabled)) picked = next;
+                if (!items[next].enabled) explain(items[next].why);
+            }
+            ImGui::EndPopup();
+        }
+        ImGui::SameLine();
+    }
+    ImGui::SameLine(std::max(right,ImGui::GetCursorPosX()));
+    ImGui::BeginDisabled(!used);
+    ImGui::PushStyleColor(ImGuiCol_Button,ui::amber);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,{1,.83f,.57f,1});
+    ImGui::PushStyleColor(ImGuiCol_Text,{.06f,.09f,.1f,1});
+    if (ImGui::Button(test)) reply.kind = Reply::Test;
+    ImGui::PopStyleColor(3);
+    ImGui::EndDisabled();
+    explain(!graph ? closed : used ? "Confere a cena e começa o jogo, sem gravar." : "Nenhum objeto desta casa usa este blueprint.");
+    ImGui::End();
+
+    if (picked == Add) spawnAt(workspace.center,preview(workspace),false);
+    if (picked == Frame) framing = true;
+    if (picked == Show) reply.kind = Reply::Show;
+    if (picked == Order) {
+        auto& nodes = graph->at("nodes");
+        for (auto& node : nodes) {
+            node.erase("x");
+            node.erase("y");
+        }
+        board.describe(*graph,types);
+        board.place(nodes);
+        framing = reply.record = true;
+    }
+}
+
+void GraphEditor::canvas(const Area& area, const Area& hole, Json& graph, const Json& types, Reply& reply) {
+    auto& items = graph.at("nodes");
+    auto& edges = graph.at("edges");
+    const auto& io = ImGui::GetIO();
+    const bool escape = ImGui::IsKeyPressed(ImGuiKey_Escape,false);
+    if (!before.is_null()) {
+        if (cancelMove || escape) {
+            items = std::exchange(before,nullptr);
+            ImGui::ClearActiveID();
+            board.describe(graph,types);
+        } else if (!ImGui::IsMouseDown(0)) before = nullptr;
+    }
+    cancelMove = false;
+    if (holdingPin && escape) pendingOutput.clear();
+    holdingPin = false;
+    if (ImGui::IsMouseClicked(0)) connectionMessage = nullptr;
+    if (hole.size.x > 0) ImGui::SetWindowHitTestHole(ImGui::GetCurrentWindow(),hole.at,hole.size);
+
+    const float freeWidth = hole.size.x > 0 ? hole.at.x-area.at.x : area.size.x;
+    const auto center = [&](float x, float y) {
+        panX = x-freeWidth*.5f/scale();
+        panY = y-area.size.y*.5f/scale();
+    };
+    if (framing) {
+        float x0 = 0, y0 = 0, x1 = cardWidth, y1 = headerHeight;
+        for (Index i = 0; i < board.nodes.size(); ++i) {
+            const auto& n = board.nodes[i];
+            x0 = i ? std::min(x0,n.x) : n.x;
+            y0 = i ? std::min(y0,n.y) : n.y;
+            x1 = i ? std::max(x1,n.x+cardWidth) : n.x+cardWidth;
+            y1 = i ? std::max(y1,n.y+n.height) : n.y+n.height;
+        }
+        const float edge = ui::px(80);
+        zoom = std::clamp(std::min((freeWidth-edge)/ui::px(x1-x0),(area.size.y-edge)/ui::px(y1-y0)),.3f,1.f);
+        center((x0+x1)*.5f,(y0+y1)*.5f);
+    } else if (const auto index = centering ? board.findNode(nodeId) : missing; index != missing) {
+        const auto& n = board.nodes[index];
+        center(n.x+cardWidth*.5f,n.y+n.height*.5f);
+    }
+    framing = centering = false;
+
+    const bool over = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+    panning = ImGui::IsMouseDown(2) && (panning || (over && ImGui::IsMouseClicked(2)));
+    if (panning) {
+        panX -= io.MouseDelta.x/scale();
+        panY -= io.MouseDelta.y/scale();
+    }
+    if (over && (io.MouseWheel != 0 || io.MouseWheelH != 0)) {
+        if (io.KeyCtrl) zoomTo(area,zoom*std::pow(1.15f,io.MouseWheel),io.MousePos);
+        else {
+            const float step = 48/zoom;
+            panX -= step*(io.KeyShift ? io.MouseWheel : io.MouseWheelH);
+            if (!io.KeyShift) panY -= step*io.MouseWheel;
+        }
+    }
+
+    const float unit = scale();
+    const Index output = board.findPin(pendingOutput,true);
+    Index removeEdge = missing, connectTo = missing, moving = missing;
+    // Soltar um arraste sem ligar desiste da ligação; o clique simples a mantém.
+    const bool dropped = ImGui::IsMouseReleased(0) && io.MouseDragMaxDistanceSqr[0] > 36;
+    bool refused = false;
+    for (Index i = 0; i < board.nodes.size(); ++i) {
+        auto& node = board.nodes[i];
+        const ImVec2 a = screen(area,node.x,node.y), size{cardWidth*unit,node.height*unit};
+        // Com ID repetido o nó não pode ser apontado por uma ligação nem pelo inspetor.
+        const bool addressable = board.findNode(node.id) == i;
+        const bool selected = addressable && nodeId == node.id;
+        // O nó escolhido continua ativo ao ser arrastado para fora da área visível.
+        if (!selected && !ImGui::IsRectVisible({a.x-6*unit,a.y},{a.x+size.x+6*unit,a.y+size.y})) continue;
+        if (addressable) pushKey(node.id);
+        else ImGui::PushID(static_cast<int>(i));
+        ImGui::SetCursorScreenPos(a);
+        ImGui::SetNextItemAllowOverlap();
+        ImGui::InvisibleButton("##no",size);
+        node.hovered = ImGui::IsItemHovered();
+        if (addressable && ImGui::IsItemActivated()) {
+            nodeId = node.id;
+            grabX = (io.MousePos.x-a.x)/unit;
+            grabY = (io.MousePos.y-a.y)/unit;
+        }
+        if (addressable && ImGui::IsItemActive() && ImGui::IsMouseDragging(0,3)) moving = i;
+        if (ImGui::BeginItemTooltip()) {
+            ImGui::Text("%.*s",static_cast<int>(node.title.size()),node.title.data());
+            ImGui::TextDisabled("ID: %.*s",static_cast<int>(node.id.size()),node.id.data());
+            if (node.error) {
+                ImGui::PushTextWrapPos(ui::px(340));
+                issue(node.error);
+                if (!node.detail.empty()) ImGui::Text("%.*s",static_cast<int>(node.detail.size()),node.detail.data());
+                ImGui::PopTextWrapPos();
+            }
+            ImGui::EndTooltip();
+        }
+        for (Index p = node.firstPin; addressable && p < node.firstPin+node.inputs+node.outputs; ++p) {
+            auto& pin = board.pins[p];
+            const auto index = p-node.firstPin-(pin.output ? node.inputs : 0);
+            const float span = (index < (pin.output ? node.inputs : node.outputs) ? cardWidth*.5f : cardWidth)*unit;
+            const bool linkable = !reference(pin.type);
+            const bool compatible = !pin.output && output != missing && board.pins[output].type == pin.type &&
+                (pin.type == "exec" || board.pins[output].node != i);
+            ImGui::PushID(pin.output);
+            pushKey(pin.name);
+            ImGui::SetCursorScreenPos({pin.output ? a.x+size.x-span : a.x-6*unit,a.y+(pin.y-rowHeight*.5f)*unit});
+            const bool pressed = ImGui::InvisibleButton("##pino",{span+6*unit,rowHeight*unit});
+            const bool under = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+            if (ImGui::IsItemActivated()) {
+                nodeId = node.id;
+                if (pin.output) {
+                    auto endpoint = endpointOf(node.id,pin.name);
+                    if (pendingOutput == endpoint) pendingOutput.clear();
+                    else pendingOutput = std::move(endpoint);
+                }
+            }
+            holdingPin |= pin.output && ImGui::IsItemActive();
+            if (!pin.output && output != missing && (pressed || (under && ImGui::IsMouseReleased(0)))) {
+                if (compatible) connectTo = p;
+                else refused = true;
+            }
+            pin.hot = output == p || (compatible && under);
+            if (ImGui::BeginItemTooltip()) {
+                ImGui::Text("%.*s: %s",static_cast<int>(pin.name.size()),pin.name.data(),kindLabel(pin.type));
+                ImGui::TextDisabled("%s",!linkable ? "Escolha o parâmetro no painel do nó."
+                    : pin.output ? "Arraste até uma entrada, ou clique aqui e depois nela."
+                                 : "Botão direito: desligar.");
+                ImGui::EndTooltip();
+            }
+            if (linkable && ImGui::BeginPopupContextItem("##ligacoes")) {
+                ImGui::TextUnformatted("Desligar de");
+                ImGui::Separator();
+                for (Index j = 0; j < board.links.size(); ++j) {
+                    const auto& link = board.links[j];
+                    if ((pin.output ? link.from : link.to) != p) continue;
+                    ImGui::PushID(static_cast<int>(j));
+                    if (choice(text(edges[j][pin.output ? 1 : 0]),false,link.error ? "Ligação inválida" : "")) removeEdge = j;
+                    ImGui::PopID();
+                }
+                if (!pin.links) ImGui::TextDisabled("Nenhuma ligação neste pino.");
+                ImGui::EndPopup();
+            }
+            ImGui::PopID();
+            ImGui::PopID();
+        }
         ImGui::PopID();
+    }
+    if (ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered()) {
+        if (ImGui::IsMouseClicked(0) && pendingOutput.empty()) nodeId.clear();
+        if (ImGui::IsMouseReleased(1)) spawnAt(area,hole,true);
+    }
+
+    if (removeEdge != missing) {
+        board.place(items);
+        eraseAt(edges,removeEdge);
+        connectionMessage = nullptr;
+    } else if (connectTo != missing) {
+        const auto& pin = board.pins[connectTo];
+        if (std::ranges::any_of(board.links,[&](const Board::Link& link) { return link.from == output && link.to == connectTo; })) {
+            connectionMessage = "Essa ligação já existe. Use o botão direito no pino para desligar.";
+            connectTo = missing;
+            if (dropped) pendingOutput.clear();
+        } else {
+            board.place(items);
+            auto destination = endpointOf(board.nodes[pin.node].id,pin.name);
+            // Uma entrada de valor recebe uma só ligação; a nova substitui a anterior.
+            if (pin.type != "exec") edges.erase(std::remove_if(edges.begin(),edges.end(),[&](const Json& edge) {
+                return text(edge[1]) == destination;
+            }),edges.end());
+            edges.push_back(Json::array({pendingOutput,std::move(destination)}));
+            pendingOutput.clear();
+        }
+    } else if (refused) {
+        connectionMessage = "Estes pinos têm tipos diferentes. Escolha uma entrada da mesma cor.";
+        if (dropped) pendingOutput.clear();
+    } else if (moving != missing) {
+        if (before.is_null()) before = items;
+        board.place(items);
+        items[moving]["x"] = std::round(panX+(io.MousePos.x-area.at.x)/unit-grabX);
+        items[moving]["y"] = std::round(panY+(io.MousePos.y-area.at.y)/unit-grabY);
+    } else if (dropped) pendingOutput.clear();
+
+    constexpr const char* popup = "##novo_no";
+    if (std::exchange(picking,false)) {
+        std::vector<search::Entry> entries;
+        for (auto first = types.begin(); first != types.end(); ++first) {
+            const auto& group = text(*first,"group");
+            if (std::any_of(types.begin(),first,[&](const Json& entry) { return text(entry,"group") == group; })) continue;
+            for (auto it = first; it != types.end(); ++it)
+                if (text(*it,"group") == group) entries.push_back({.id=it.key(),.label=text(*it,"title"),.note=group,
+                                                                  .extra=it.key()+' '+text(*it,"description")});
+        }
+        box.open(std::move(entries));
+        ImGui::OpenPopup(popup);
+    }
+    // O popup inteiro cabe na janela, mesmo aberto perto da borda.
+    const auto spawn = screen(area,spawnX,spawnY);
+    ImGui::SetNextWindowPos({std::max(0.f,std::min(spawn.x,io.DisplaySize.x-ui::px(370))),
+                             std::max(0.f,std::min(spawn.y,io.DisplaySize.y-ui::px(360)))});
+    bool added = false;
+    if (listPopup(popup,360)) {
+        if (const auto* entry = box.draw("Buscar nó")) {
+            addNode(graph,types,entry->id);
+            added = reply.record = true;
+        }
+        ImGui::EndPopup();
+    }
+    if (added || removeEdge != missing || connectTo != missing || moving != missing) board.describe(graph,types);
+
+    // O canto da imagem fica sem pintura: ela está atrás da janela.
+    const float right = area.at.x+area.size.x, bottom = area.at.y+area.size.y;
+    if (hole.size.x > 0) {
+        const float x = hole.at.x-1, y = hole.at.y+hole.size.y+1;
+        paint({area.at,{x-area.at.x,area.size.y}},items);
+        paint({{x,y},{right-x,bottom-y}},items);
+        auto* list = ImGui::GetWindowDrawList();
+        list->AddRectFilled({hole.at.x+hole.size.x,hole.at.y},{right,y},ImGui::GetColorU32(ImGuiCol_WindowBg));
+        list->AddRect({x,hole.at.y-1},{hole.at.x+hole.size.x+1,y},ImGui::GetColorU32(ImGuiCol_Border));
+    } else paint(area,items);
+    if (board.nodes.empty()) {
+        if (invite({area.at,{freeWidth,area.size.y}},"Este blueprint está vazio. Comece pelo evento que o dispara.","Adicionar nó"))
+            spawnAt(area,hole,false);
+        return;
+    }
+    const auto hint = connectionMessage ? std::string(connectionMessage) :
+        !pendingOutput.empty() ? pendingOutput+": escolha a entrada. Esc cancela." :
+        "Arraste de uma saída até uma entrada da mesma cor. Botão direito: novo nó ou desligar um pino.";
+    const float wrap = std::max(1.f,area.size.x-ui::px(24));
+    const auto size = ImGui::CalcTextSize(hint.c_str(),nullptr,false,wrap);
+    const ImVec2 at{area.at.x+ui::px(12),bottom-size.y-ui::px(10)};
+    auto* list = ImGui::GetWindowDrawList();
+    list->AddRectFilled({at.x-ui::px(4),at.y-ui::px(3)},{at.x+size.x+ui::px(4),at.y+size.y+ui::px(3)},ImGui::GetColorU32(ImGuiCol_WindowBg));
+    list->AddText(nullptr,0,at,connectionMessage ? ImGui::GetColorU32(ui::warning) : ImGui::GetColorU32(ImGuiCol_TextDisabled),
+                  hint.c_str(),nullptr,wrap);
+}
+
+// Desenha a parte do quadro que cai em `area`; a posição não depende dela, só do deslocamento.
+void GraphEditor::paint(const Area& area, const Json& items) const {
+    const auto& io = ImGui::GetIO();
+    const auto origin = ImGui::GetWindowPos();
+    const Area whole{origin,ImGui::GetWindowSize()};
+    const float unit = scale(), line = textSize*unit;
+    const ImVec2 far{area.at.x+area.size.x,area.at.y+area.size.y};
+    ImGui::PushClipRect(area.at,far,true);
+    auto* list = ImGui::GetWindowDrawList();
+    list->AddRectFilled(area.at,far,ImGui::GetColorU32(ImGuiCol_WindowBg));
+    float step = 32*unit;
+    while (step < ui::px(16)) step *= 2;
+    const auto grid = ImGui::GetColorU32(ImGuiCol_Border,.3f);
+    const auto first = [&](float start, float pan, float from) {
+        const float zero = start-pan*unit;
+        return zero+std::ceil((from-zero)/step)*step;
+    };
+    for (float x = first(origin.x,panX,area.at.x); x < far.x; x += step) list->AddLine({x,area.at.y},{x,far.y},grid);
+    for (float y = first(origin.y,panY,area.at.y); y < far.y; y += step) list->AddLine({area.at.x,y},{far.x,y},grid);
+
+    const auto accent = ImGui::GetColorU32(ui::amber), muted = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+    const auto errorColor = ImGui::GetColorU32(ui::warning), ink = ImGui::GetColorU32(ImGuiCol_Text);
+    const auto color = [&](std::string_view type) {
+        const auto* kind = kindOf(type);
+        return kind ? ImGui::GetColorU32(kind->color) : muted;
+    };
+    const auto port = [&](Index index) -> ImVec2 {
+        const auto& pin = board.pins[index];
+        const auto& node = board.nodes[pin.node];
+        return screen(whole,node.x+(pin.output ? cardWidth : 0),node.y+pin.y);
+    };
+    const auto wire = [&](ImVec2 a, ImVec2 b, ImU32 tint) {
+        const float bend = std::max(34*unit,std::abs(b.x-a.x)*.45f);
+        if (!ImGui::IsRectVisible({std::min(a.x,b.x-bend),std::min(a.y,b.y)-5},{std::max(a.x+bend,b.x),std::max(a.y,b.y)+5})) return;
+        list->AddBezierCubic(a,{a.x+bend,a.y},{b.x-bend,b.y},b,tint,std::max(1.f,2*unit));
+    };
+    for (const auto& link : board.links)
+        if (link.from != missing && link.to != missing)
+            wire(port(link.from),port(link.to),link.error ? errorColor : color(board.pins[link.from].type));
+
+    for (Index i = 0; i < board.nodes.size(); ++i) {
+        const auto& node = board.nodes[i];
+        const ImVec2 a = screen(whole,node.x,node.y), b{a.x+cardWidth*unit,a.y+node.height*unit};
+        if (!ImGui::IsRectVisible({a.x-6*unit,a.y},{b.x+6*unit,b.y})) continue;
+        const bool selected = nodeId == node.id;
+        const float round = 4*unit;
+        list->AddRectFilled(a,b,ImGui::GetColorU32(node.hovered ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg),round);
+        list->AddRectFilled(a,{b.x,a.y+3*unit},node.kind == "event" ? accent : color(node.kind == "action" ? "asset" :
+                            node.kind == "value" ? "number" : "exec"),round,ImDrawFlags_RoundCornersTop);
+        list->AddRect(a,b,selected ? accent : node.error ? errorColor : ImGui::GetColorU32(ImGuiCol_Border),round,0,
+                      selected ? 2.f : 1.f);
+        const auto label = [&](ImVec2 position, float right, ImU32 tint, std::string_view value) {
+            const ImVec4 clip{position.x,a.y,right,b.y};
+            list->AddText(nullptr,line,position,tint,value.data(),value.data()+value.size(),0,&clip);
+        };
+        float titleRight = b.x-8*unit;
+        if (node.error) { // O erro também tem forma, não só cor.
+            titleRight -= 12*unit;
+            label({titleRight+4*unit,a.y+5*unit},b.x,errorColor,"!");
+        }
+        label({a.x+9*unit,a.y+5*unit},titleRight,ink,node.title);
+        label({a.x+9*unit,a.y+5*unit+line},b.x-8*unit,node.error ? errorColor : muted,node.subtitle);
+
+        for (Index p = node.firstPin; p < node.firstPin+node.inputs+node.outputs; ++p) {
+            const auto& pin = board.pins[p];
+            const auto index = p-node.firstPin-(pin.output ? node.inputs : 0);
+            const float span = (index < (pin.output ? node.inputs : node.outputs) ? cardWidth*.5f : cardWidth)*unit;
+            const auto at = port(p);
+            const bool exec = pin.type == "exec";
+            const auto tint = pin.hot ? accent : color(pin.type);
+            if (exec) {
+                const ImVec2 tip{at.x+6*unit,at.y}, up{at.x-5*unit,at.y-6*unit}, down{at.x-5*unit,at.y+6*unit};
+                if (pin.links) list->AddTriangleFilled(up,tip,down,tint);
+                else list->AddTriangle(up,tip,down,tint,1.5f);
+            } else if (reference(pin.type)) list->AddRectFilled({at.x-4*unit,at.y-4*unit},{at.x+4*unit,at.y+4*unit},tint);
+            else if (pin.links) list->AddCircleFilled(at,5*unit,tint);
+            else list->AddCircle(at,5*unit,tint,0,1.5f);
+            // "entrada" e "saida" são os nomes comuns da execução; o triângulo já diz isso.
+            if (exec && (pin.name == "entrada" || pin.name == "saida")) continue;
+            const float y = at.y-line*.5f;
+            const float size = ImGui::GetFont()->CalcTextSizeA(line,FLT_MAX,0,pin.name.data(),pin.name.data()+pin.name.size()).x;
+            if (pin.output) {
+                label({std::max(b.x-span,b.x-12*unit-size),y},b.x-8*unit,muted,pin.name);
+                continue;
+            }
+            const float right = a.x+span-4*unit;
+            label({a.x+12*unit,y},right,muted,pin.name);
+            if (exec || pin.links) continue;
+            const auto& value = field(field(items[i],"values"),pin.name);
+            char number[32];
+            std::string_view shown = text(value);
+            if (value.is_number()) {
+                std::snprintf(number,sizeof(number),"%.6g",value.get<double>());
+                shown = number;
+            } else if (value.is_boolean()) shown = value.get<bool>() ? "sim" : "não";
+            label({a.x+20*unit+size,y},right,ink,shown);
+        }
+    }
+    if (const auto output = board.findPin(pendingOutput,true); output != missing && whole.contains(io.MousePos))
+        wire(port(output),io.MousePos,accent);
+    ImGui::PopClipRect();
+}
+
+void GraphEditor::header(const Area& area, const Area& hole, const Json& entities, Reply& reply) {
+    const ImVec2 at{hole.at.x-1,area.at.y}, size{area.at.x+area.size.x-at.x,hole.at.y-1-area.at.y};
+    ImGui::SetCursorScreenPos(at);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg,ImGui::GetStyleColorVec4(ImGuiCol_WindowBg));
+    if (ImGui::BeginChild("##cena",size,0,ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+        constexpr const char* action = "Mostrar na Cena";
+        const float button = hole.at.x+hole.size.x-ImGui::CalcTextSize(action).x-2*ImGui::GetStyle().FramePadding.x;
+        const float y = at.y+(size.y-ImGui::GetTextLineHeight())*.5f;
+        clipped({at.x+ui::px(2),y},button-ui::px(8),ImGui::GetColorU32(ImGuiCol_Text),
+                "Cena · "+std::string(entityName(field(entities,object),object)));
+        ImGui::SetCursorScreenPos({button,y});
+        if (ImGui::SmallButton(action)) reply.kind = Reply::Show;
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+}
+
+// Ligações que não funcionam e as removem: todas, ou só as que tocam `node`.
+bool GraphEditor::brokenLinks(Json& graph, std::string_view node) {
+    auto& edges = graph.at("edges");
+    for (Index i = 0; i < board.links.size(); ++i) {
+        if (!board.links[i].error || (!node.empty() && !touches(edges[i],node))) continue;
+        ImGui::PushID(static_cast<int>(i));
+        ImGui::Spacing();
+        ImGui::TextWrapped("%s para %s",text(edges[i][0]).c_str(),text(edges[i][1]).c_str());
+        issue(board.links[i].error);
+        const bool remove = ImGui::SmallButton("Remover ligação");
+        ImGui::PopID();
+        if (!remove) continue;
+        eraseAt(edges,i);
+        return true;
+    }
+    return false;
+}
+
+void GraphEditor::inspector(Json& d, Json& graph, const Json& types, Reply& reply) {
+    auto& items = graph.at("nodes");
+    const Index index = board.findNode(nodeId);
+    if (index == missing) {
+        ImGui::TextColored(ui::amber,"Blueprint");
+        ImGui::TextWrapped("%s",graphId.c_str());
+        ImGui::TextDisabled("%s, %s",plural(items.size(),"Nenhum nó","nó","nós").c_str(),
+                            plural(graph.at("edges").size(),"nenhuma ligação","ligação","ligações").c_str());
+        ImGui::Spacing();
+        ImGui::TextWrapped("Selecione um nó no quadro para ver o que ele faz e editar as entradas.");
+        brokenLinks(graph,{});
+        return;
+    }
+    auto& node = items[index];
+    const auto& view = board.nodes[index];
+    const auto& entry = field(types,text(node,"type"));
+    pushKey(nodeId);
+    ImGui::TextColored(ui::amber,"Nó selecionado");
+    ImGui::TextWrapped("%.*s",static_cast<int>(view.title.size()),view.title.data());
+    if (entry.is_object()) {
+        ImGui::TextDisabled("%s · %s",text(entry,"group").c_str(),view.kind == "event" ? "evento" : view.kind == "action" ? "ação" :
+                            view.kind == "flow" ? "fluxo" : "valor");
+        if (const auto& target = text(entry,"target"); view.kind == "event" && !target.empty())
+            ImGui::TextDisabled("Use em: %s",kindLabel(target));
+    }
+    if (view.error) {
+        issue(view.error);
+        if (!view.detail.empty()) ImGui::TextWrapped("%.*s",static_cast<int>(view.detail.size()),view.detail.data());
+    }
+    ImGui::Spacing();
+    ui::label("Tipo");
+    const std::string* replacement = nullptr;
+    if (ImGui::BeginCombo("##tipo",view.title.data(),ImGuiComboFlags_HeightLarge)) {
+        replacement = nodeChoice(types,text(node,"type"));
+        ImGui::EndCombo();
+    }
+    if (replacement) {
+        node["type"] = *replacement;
+        fitNode(node,field(types,*replacement));
         ImGui::PopID();
         return;
     }
-    const auto& boundId = text(field(bindings,id),"graph");
-    ImGui::SetNextItemWidth(-1);
-    if (ImGui::BeginCombo("##vincular",boundId.empty() ? "Sem blueprint" : boundId.c_str(),ImGuiComboFlags_HeightLarge)) {
-        if (bindings.contains(id)) ImGui::TextWrapped("Trocar o blueprint limpa as referências e os ajustes.");
-        const bool remove = ImGui::Selectable("Sem blueprint",!bindings.contains(id));
-        const std::string* replacement = nullptr;
-        if (graphs.empty()) ImGui::TextDisabled("Nenhum blueprint na Biblioteca.");
-        for (auto it = graphs.begin(); it != graphs.end(); ++it) {
-            pushKey(it.key());
-            if (choice(it.key(),it.key() == boundId) && it.key() != boundId) replacement = &it.key();
-            ImGui::PopID();
-        }
-        ImGui::EndCombo();
-        if (remove) bindings.erase(id);
-        else if (replacement) {
-            auto& binding = bindings[id];
-            if (!binding.is_object()) binding = Json::object();
-            binding["graph"] = *replacement;
-            binding["refs"] = Json::object();
-            binding.erase("values");
+    ui::label("ID");
+    if (ImGui::Button("##id",{-FLT_MIN,0})) {
+        draftName = nodeId;
+        ImGui::OpenPopup("##id_no");
+    }
+    ImGui::SetItemTooltip("%s\nClique para renomear.",nodeId.c_str());
+    const auto low = ImGui::GetItemRectMin(), high = ImGui::GetItemRectMax(), padding = ImGui::GetStyle().FramePadding;
+    const ImVec4 clip{low.x,low.y,high.x-padding.x,high.y};
+    ImGui::GetWindowDrawList()->AddText(nullptr,0,{low.x+padding.x,low.y+padding.y},ImGui::GetColorU32(ImGuiCol_Text),
+                                        nodeId.c_str(),nullptr,0,&clip);
+    Json used = Json::object();
+    if (ImGui::IsPopupOpen("##id_no")) for (const auto& item : items) used[text(item,"id")] = true;
+    if (namePopup("##id_no","Novo ID do nó",draftName,used,&nodeId)) {
+        for (auto& edge : graph.at("edges")) for (auto& end : edge)
+            if (nodeOf(text(end)) == nodeId) end = endpointOf(draftName,text(end).substr(nodeId.size()+1));
+        pendingOutput.clear();
+        node["id"] = draftName;
+        nodeId = draftName;
+        ImGui::PopID();
+        return;
+    }
+    if (usesVariable(entry)) {
+        const auto variable = text(node,"variavel");
+        ui::label("Variável");
+        if (ImGui::BeginCombo("##variavel",variable.empty() ? "Escolher variável" : variable.c_str())) {
+            const auto& variables = graph.at("variables");
+            if (variables.empty()) ImGui::TextDisabled("Crie uma em Variáveis, na lista à esquerda.");
+            for (auto it = variables.begin(); it != variables.end(); ++it) {
+                pushKey(it.key());
+                if (choice(it.key(),it.key() == variable,kindLabel(text(*it,"tipo")))) node["variavel"] = it.key();
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
         }
     }
-    if (auto binding = bindings.find(id); binding != bindings.end()) {
-        const auto& graphIdNow = text(*binding,"graph");
-        const auto& graph = field(graphs,graphIdNow);
-        if (graphIdNow.empty()) issue("Vínculo sem ID de blueprint.");
-        else if (!graphs.contains(graphIdNow)) {
-            issue("Blueprint vinculado não encontrado:");
-            ImGui::TextWrapped("%s",graphIdNow.c_str());
-        } else {
-            ImGui::TextWrapped("%s",graphIdNow.c_str());
+    if (text(node,"type") == "valor.comparar") {
+        const auto* current = operationOf(text(node,"operacao"));
+        ui::label("Comparação");
+        if (ImGui::BeginCombo("##operacao",current ? current->label : "Escolher comparação")) {
+            for (const auto& operation : operations)
+                if (ImGui::Selectable(operation.label,&operation == current)) node["operacao"] = operation.symbol;
+            ImGui::EndCombo();
         }
-        const auto& parameters = field(graph,"parameters");
-        if (graphs.contains(graphIdNow) && !parameters.is_object()) issue("O blueprint não tem uma tabela de parâmetros válida.");
-        if (parameters.is_object() && parameters.empty()) ImGui::TextDisabled("Nenhuma entrada declarada.");
-        const auto house = houseOf(id);
-        if (parameters.is_object()) for (auto it = parameters.begin(); it != parameters.end(); ++it) {
-            pushKey(it.key());
-            ImGui::Spacing();
-            ImGui::TextWrapped("%s",it.key().c_str());
-            const auto& targetType = text(*it);
-            if (targetType != "asset" && targetType != "light" && targetType != "npc" && targetType != "lugar") {
-                issue("Tipo não configurável neste inspetor; use luz, objeto, NPC ou lugar.");
-                ImGui::PopID();
-                continue;
-            }
-            const bool connection = targetType == "asset";
-            const auto accepts = [&](const Json& entity, const std::string& key) {
-                if (targetType == "asset") return key != id && connectable(d,entity,key,house);
-                if (targetType == "light") return localLight(entity,key,house);
-                if (targetType == "npc") return localNpc(entity,key,house);
-                return localPlace(entity,key,house);
-            };
-            const auto& ref = field(field(*binding,"refs"),it.key());
-            const auto& targetId = text(ref);
-            const auto& target = field(entities,targetId);
-            const bool valid = accepts(target,targetId);
-            // O nome no seletor é seguido pelo ID completo, quebrado na largura da faixa.
-            const auto* label = valid ? entityName(target,targetId).data() : !targetId.empty() ? "Referência inválida" :
-                                connection ? "Escolher objeto" : targetType == "light" ? "Escolher luz" :
-                                targetType == "npc" ? "Escolher NPC" : "Escolher lugar";
-            bool clear = false;
-            const std::string* selected = nullptr;
-            ImGui::SetNextItemWidth(-1);
-            if (ImGui::BeginCombo("##alvo",label,ImGuiComboFlags_HeightLarge)) {
-                clear = ImGui::Selectable("Sem referência",ref.is_null());
-                bool any = false;
-                for (auto e = entities.begin(); e != entities.end(); ++e) {
-                    if (!accepts(*e,e.key())) continue;
-                    any = true;
-                    pushKey(e.key());
-                    if (choice(entityName(*e,e.key()),valid && e.key() == targetId,e.key())) selected = &e.key();
+    }
+    auto& values = node["values"];
+    if (view.inputs && ui::section("Entradas")) for (Index p = view.firstPin; p < view.firstPin+view.inputs; ++p) {
+        const auto& pin = board.pins[p];
+        const std::string name(pin.name);
+        pushKey(name);
+        ui::label(name.c_str());
+        if (pin.type == "exec" || pin.links)
+            ImGui::TextUnformatted(plural(static_cast<Index>(pin.links),"Nenhuma ligação","ligação","ligações").c_str());
+        else if (reference(pin.type)) {
+            auto& parameters = graph.at("parameters");
+            const auto& parameter = text(field(values,name));
+            std::string selected;
+            if (ImGui::BeginCombo("##entrada",parameter.empty() ? "Escolher parâmetro" : parameter.c_str())) {
+                for (auto it = parameters.begin(); it != parameters.end(); ++it) {
+                    if (text(*it) != pin.type) continue;
+                    pushKey(it.key());
+                    if (choice(it.key(),it.key() == parameter)) selected = it.key();
                     ImGui::PopID();
                 }
-                if (!any) ImGui::TextWrapped("%s",connection ? "Nenhum outro objeto desta casa tem um blueprint com o evento objeto.ligado."
-                                                             : targetType == "light" ? "Nenhuma luz nesta casa."
-                                                             : targetType == "npc" ? "Nenhum NPC nesta casa."
-                                                             : "Nenhum lugar desta casa.");
+                if (ImGui::Selectable("Criar parâmetro")) {
+                    selected = name;
+                    for (int i = 2; parameters.contains(selected); ++i) selected = name+"_"+std::to_string(i);
+                    parameters[selected] = std::string(pin.type);
+                }
                 ImGui::EndCombo();
             }
-            if (valid) wrappedTooltip(label);
-            if (valid) ImGui::TextWrapped("%s",targetId.c_str());
-            else if (!targetId.empty()) {
-                issue(connection ? "O objeto não existe, é de outra casa ou não tem um blueprint que receba ligação:"
-                                 : targetType == "light" ? "A luz não existe ou não pertence a esta casa:"
-                                 : targetType == "npc" ? "O NPC não existe ou não pertence a esta casa:"
-                                 : "O lugar não existe, é de outra casa ou não tem o tipo certo:");
-                ImGui::TextWrapped("%s",targetId.c_str());
-            } else if (!ref.is_null()) issue("Referência malformada.");
-            else issue(connection ? "Falta escolher o objeto a ligar."
-                                 : targetType == "light" ? "Falta escolher uma luz."
-                                 : targetType == "npc" ? "Falta escolher um NPC."
-                                 : "Falta escolher um lugar.");
-            if (selected && (!valid || *selected != targetId)) {
-                auto& refs = (*binding)["refs"];
-                if (!refs.is_object()) refs = Json::object();
-                refs[it.key()] = *selected;
-            } else if (clear) {
-                auto refs = binding->find("refs");
-                if (refs != binding->end() && refs->is_object()) refs->erase(it.key());
+            if (!selected.empty()) values[name] = selected;
+        } else if (text(field(field(entry,"inputs"),name),"type") == "variavel") ImGui::TextWrapped("Ligue um valor a esta entrada.");
+        else if (text(node,"type") == "npc.animar" && name == "pose") {
+            const std::string current = text(field(values,name));
+            if (ImGui::BeginCombo("##pose",current.empty() ? "Escolher pose" : current.c_str())) {
+                for (const char* pose : poseNames)
+                    if (ImGui::Selectable(pose,current == pose)) values[name] = pose;
+                ImGui::EndCombo();
             }
-            ImGui::PopID();
-        }
-        if (auto refs = binding->find("refs"); refs != binding->end()) {
-            if (!refs->is_object()) issue("Tabela de referências inválida; escolha um alvo para refazê-la.");
-            else for (auto it = refs->begin(); it != refs->end(); ++it) {
-                if (parameters.is_object() && parameters.contains(it.key())) continue;
-                pushKey(it.key());
-                issue("Referência obsoleta:");
-                ImGui::TextWrapped("%s / %s",it.key().c_str(),text(*it).c_str());
-                const bool remove = ImGui::SmallButton("Remover referência");
-                ImGui::PopID();
-                if (remove) {
-                    refs->erase(it);
-                    break;
+        } else if (text(node,"type") == "npc.falar" && name == "fala") {
+            const std::string current = text(field(values,name));
+            if (ImGui::BeginCombo("##fala",current.empty() ? "Escolher fala" : current.c_str())) {
+                // As falas são de cada NPC que algum vínculo põe no parâmetro deste nó.
+                const auto parameter = text(field(values,"npc"));
+                std::vector<std::string> npcs;
+                for (const auto& binding : d.at("bindings")) {
+                    if (text(binding,"graph") != graphId) continue;
+                    const auto& npc = text(field(field(binding,"refs"),parameter));
+                    if (!npc.empty() && std::ranges::find(npcs,npc) == npcs.end()) npcs.push_back(npc);
                 }
-            }
-        }
-        const auto& variables = field(graph,"variables");
-        for (auto it = variables.begin(); it != variables.end(); ++it) {
-            if (!flag(*it,"ajustavel")) continue;
-            pushKey(it.key());
-            ImGui::Spacing();
-            ImGui::TextWrapped("%s",it.key().c_str());
-            const auto& type = text(*it,"tipo");
-            const auto& adjusted = field(field(*binding,"values"),it.key());
-            const bool own = !adjusted.is_null();
-            Json value = own ? adjusted : field(*it,"valor");
-            if (valueInput(value,type)) (*binding)["values"][it.key()] = std::move(value);
-            else if (own && ImGui::SmallButton("Voltar ao valor do blueprint")) (*binding)["values"].erase(it.key());
-            ImGui::PopID();
-        }
-        if (auto values = binding->find("values"); values != binding->end() && values->is_object()) {
-            for (auto it = values->begin(); it != values->end(); ++it) {
-                const auto& variable = field(variables,it.key());
-                if (flag(variable,"ajustavel") && literal(*it,text(variable,"tipo"))) continue;
-                pushKey(it.key());
-                issue("Ajuste obsoleto:");
-                ImGui::TextWrapped("%s",it.key().c_str());
-                const bool remove = ImGui::SmallButton("Remover ajuste");
-                ImGui::PopID();
-                if (remove) {
-                    values->erase(it);
-                    break;
+                int row = 0;
+                for (const auto& npc : npcs) for (const auto* line : speeches(d,npc)) {
+                    const auto &id = text(*line,"id"), &title = text(*line,"title");
+                    const auto& query = id.empty() ? title : id;
+                    if (query.empty()) continue;
+                    ImGui::PushID(row++);
+                    if (choice((title.empty() ? query : title)+" - "+text(*line,"text"),query == current)) values[name] = query;
+                    ImGui::PopID();
                 }
+                if (!row) ImGui::TextDisabled("Nenhuma fala do NPC deste parâmetro.");
+                ImGui::EndCombo();
             }
-            if (values->empty()) binding->erase("values");
+        } else if (Json value = field(values,name); valueInput(value,pin.type)) values[name] = std::move(value);
+        ImGui::PopID();
+    }
+    if (view.outputs && ui::section("Saídas")) for (Index p = view.firstPin+view.inputs; p < view.firstPin+view.inputs+view.outputs; ++p) {
+        const auto& pin = board.pins[p];
+        ui::label(std::string(pin.name).c_str());
+        ImGui::TextUnformatted(plural(static_cast<Index>(pin.links),"Livre","ligação","ligações").c_str());
+    }
+    if (entry.is_object() && ui::section("O que faz")) ImGui::TextWrapped("%s",text(entry,"description").c_str());
+    if (brokenLinks(graph,nodeId)) {
+        ImGui::PopID();
+        return;
+    }
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+    const float half = (ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ItemSpacing.x)*.5f;
+    const bool duplicate = ImGui::Button("Duplicar",{half,0});
+    ImGui::SameLine();
+    const bool remove = ImGui::Button("Remover nó",{-FLT_MIN,0});
+    ImGui::PopID();
+    if (duplicate) {
+        board.place(items);
+        Json copy = items[index];
+        nodeId = nextNodeId(items);
+        copy["id"] = nodeId;
+        copy["x"] = copy["x"].get<float>()+rowHeight;
+        copy["y"] = copy["y"].get<float>()+rowHeight;
+        items.push_back(std::move(copy));
+        reply.record = true;
+    } else if (remove) {
+        removeNode(graph);
+        reply.record = true;
+    }
+}
+
+void GraphEditor::chooseGraph(const Json& d, const Json& types, const Json& entities, const std::string& id, const char* label,
+                              Reply& reply) {
+    const auto& graphs = d.at("graphs");
+    const auto& current = text(field(d.at("bindings"),id),"graph");
+    if (ImGui::Button(label)) {
+        std::vector<search::Entry> entries;
+        for (auto it = graphs.begin(); it != graphs.end(); ++it)
+            entries.push_back({.id=it.key(),.label=it.key(),.note=usage(d,it.key()),
+                               .why=it.key() == current ? "já é o deste objeto" : refusal(d,types,entities,id,it.key())});
+        std::ranges::stable_partition(entries,[](const search::Entry& e) { return e.why.empty(); });
+        box.open(std::move(entries));
+        ImGui::OpenPopup("##escolher_blueprint");
+    }
+    if (!listPopup("##escolher_blueprint",460)) return;
+    if (!current.empty()) ImGui::TextUnformatted("Trocar limpa as referências e os ajustes deste objeto.");
+    if (const auto* entry = box.draw("Buscar blueprint")) {
+        reply.kind = Reply::Bind;
+        reply.object = id;
+        reply.graph = entry->id;
+    }
+    ImGui::EndPopup();
+}
+
+GraphEditor::Reply GraphEditor::section(Json& d, const Json& types, const Json& entities, const std::string& id) {
+    Reply reply;
+    const auto& entity = field(entities,id);
+    const auto& kind = text(entity,"kind");
+    auto& graphs = d.at("graphs");
+    const bool bound = d.at("bindings").contains(id);
+    if (!bindable(kind) && !bound) return reply;
+    ImGui::PushID(this);
+    pushKey(id);
+    if (bound) binding(d,types,entities,id,true,reply);
+    else {
+        ImGui::TextWrapped("Diz o que acontece quando este objeto é acionado.");
+        if (ImGui::Button("Novo blueprint")) {
+            draftName = freeName(graphs,std::string(entityName(entity,id)));
+            ImGui::OpenPopup("##criar");
         }
-    } else ImGui::TextWrapped("Escolha um blueprint da Biblioteca para configurar este objeto.");
+        ImGui::SameLine();
+        ImGui::BeginDisabled(graphs.empty());
+        chooseGraph(d,types,entities,id,"Usar existente",reply);
+        ImGui::EndDisabled();
+        if (graphs.empty()) explain("Nenhum blueprint ainda.");
+        if (namePopup("##criar","Nome do blueprint",draftName,graphs)) {
+            auto graph = emptyGraph();
+            // Sem um evento do tipo do objeto o vínculo seria inválido; vale o que não pede mais nada.
+            const auto event = std::ranges::find_if(types,[&](const Json& entry) {
+                return text(entry,"kind") == "event" && text(entry,"target") == kind &&
+                       std::ranges::none_of(field(entry,"inputs"),[](const Json& pin) { return flag(pin,"required"); });
+            });
+            if (event != types.end()) {
+                Json node{{"id",nextNodeId(graph["nodes"])},{"type",event.key()},{"x",inset},{"y",inset}};
+                fitNode(node,*event);
+                graph["nodes"].push_back(std::move(node));
+            }
+            graphs[draftName] = std::move(graph);
+            bind(d,id,draftName);
+            reply = {Reply::Open,id,draftName,true};
+        }
+    }
     ImGui::PopID();
     ImGui::PopID();
+    return reply;
+}
+
+void GraphEditor::binding(Json& d, const Json& types, const Json& entities, const std::string& id, bool openable, Reply& reply) {
+    const auto& graphs = d.at("graphs");
+    auto& bound = d.at("bindings").at(id);
+    const auto name = text(bound,"graph");
+    if (openable) {
+        ImGui::TextWrapped("%s",name.c_str());
+        ImGui::BeginDisabled(!graphs.contains(name));
+        if (ImGui::Button("Abrir")) reply = {Reply::Open,id,name,false};
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+    }
+    chooseGraph(d,types,entities,id,"Trocar",reply);
+    ImGui::SameLine();
+    if (ImGui::Button("Desvincular")) {
+        d.at("bindings").erase(id);
+        reply.record = true;
+        return;
+    }
+    const auto found = graphs.find(name);
+    if (found == graphs.end()) {
+        issue("Este blueprint não existe mais. Troque ou desvincule.");
+        return;
+    }
+    if (const auto why = refusal(d,types,entities,id,name); !why.empty())
+        issue(("Este blueprint não serve mais ao objeto: "+why+".").c_str());
+    const auto &parameters = found->at("parameters"), &variables = found->at("variables");
+    auto& refs = bound.at("refs");
+    for (auto it = parameters.begin(); it != parameters.end(); ++it) {
+        pushKey(it.key());
+        ImGui::Spacing();
+        ImGui::TextWrapped("%s",it.key().c_str());
+        const auto& type = text(*it);
+        const auto targetId = text(field(refs,it.key()));
+        const auto& target = field(entities,targetId);
+        const bool valid = accepts(d,entities,type,id,targetId);
+        const auto* label = valid ? entityName(target,targetId).data() : !targetId.empty() ? "Referência inválida" :
+                            type == "asset" ? "Escolher objeto" : type == "light" ? "Escolher luz" :
+                            type == "npc" ? "Escolher NPC" : "Escolher lugar";
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::BeginCombo("##alvo",label,ImGuiComboFlags_HeightLarge)) {
+            const std::string* selected = nullptr;
+            const bool clear = ImGui::Selectable("Sem referência",targetId.empty());
+            bool any = false;
+            for (auto e = entities.begin(); e != entities.end(); ++e) {
+                if (!accepts(d,entities,type,id,e.key())) continue;
+                any = true;
+                pushKey(e.key());
+                // O nome é seguido pelo ID completo, quebrado na largura da faixa.
+                if (choice(entityName(*e,e.key()),e.key() == targetId,e.key())) selected = &e.key();
+                ImGui::PopID();
+            }
+            if (!any) ImGui::TextWrapped("%s",type == "asset" ? "Nenhum outro objeto desta casa tem um blueprint com o evento Objeto ligado."
+                                              : type == "light" ? "Nenhuma luz nesta casa."
+                                              : type == "npc" ? "Nenhum NPC nesta casa." : "Nenhum lugar nesta casa.");
+            ImGui::EndCombo();
+            if (selected) refs[it.key()] = *selected;
+            else if (clear) refs.erase(it.key());
+        }
+        if (valid) wrappedTooltip(targetId.c_str());
+        else issue(targetId.empty() ? lacking(type) : unusable(type));
+        if (!valid && !targetId.empty()) ImGui::TextWrapped("%s",targetId.c_str());
+        ImGui::PopID();
+    }
+    for (auto it = refs.begin(); it != refs.end(); ++it) {
+        if (parameters.contains(it.key())) continue;
+        pushKey(it.key());
+        issue("Referência que sobrou:");
+        ImGui::TextWrapped("%s / %s",it.key().c_str(),text(*it).c_str());
+        const bool remove = ImGui::SmallButton("Remover referência");
+        ImGui::PopID();
+        if (!remove) continue;
+        refs.erase(it);
+        break;
+    }
+    for (auto it = variables.begin(); it != variables.end(); ++it) {
+        if (!flag(*it,"ajustavel")) continue;
+        pushKey(it.key());
+        ImGui::Spacing();
+        ImGui::TextWrapped("%s",it.key().c_str());
+        const auto& adjusted = field(field(bound,"values"),it.key());
+        const bool own = !adjusted.is_null();
+        Json value = own ? adjusted : field(*it,"valor");
+        if (valueInput(value,text(*it,"tipo"))) bound["values"][it.key()] = std::move(value);
+        else if (own && ImGui::SmallButton("Voltar ao valor do blueprint")) bound["values"].erase(it.key());
+        ImGui::PopID();
+    }
+    const auto values = bound.find("values");
+    if (values == bound.end()) return;
+    for (auto it = values->begin(); it != values->end(); ++it) {
+        const auto& variable = field(variables,it.key());
+        if (flag(variable,"ajustavel") && literal(*it,text(variable,"tipo"))) continue;
+        pushKey(it.key());
+        issue("Ajuste que sobrou:");
+        ImGui::TextWrapped("%s",it.key().c_str());
+        const bool remove = ImGui::SmallButton("Remover ajuste");
+        ImGui::PopID();
+        if (!remove) continue;
+        values->erase(it);
+        break;
+    }
+    if (values->empty()) bound.erase("values");
 }
 } // namespace venn

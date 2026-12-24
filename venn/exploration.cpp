@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <numbers>
 
 namespace venn {
@@ -118,6 +119,30 @@ Exploration::Exploration(const Room& scene, const View& start)
     aim(start);
 }
 
+void Exploration::stand(View& view) {
+    std::vector<float> storeys{0.f};
+    for (const auto& zone : room.zones)
+        if (zone.floor <= view.eye.y && contains(position,zone.low,zone.high)) storeys.push_back(zone.floor);
+    std::ranges::sort(storeys,std::greater{});
+    const auto fits = [&] {
+        for (int i = 0; i < int(room.bodies.size()); ++i) {
+            const auto& solid = body(i);
+            if (room.collides(i) && solid.top > floor+underfoot && solid.bottom < floor+standing &&
+                separation(solid,position) == vec2(0)) return false;
+        }
+        return true;
+    };
+    // O forro também é laje: a procura para abaixo dele. Um móvel no caminho leva ao pavimento de baixo.
+    constexpr float ceiling = 2.8f;
+    for (const float base : storeys) {
+        floor = surface(position,std::clamp(view.eye.y,base+1e-4f,base+ceiling));
+        if (fits()) break;
+    }
+    grounded = true;
+    view.eye.y = floor+standing;
+    aim(view);
+}
+
 void Exploration::restart() {
     machine = room.blueprints ? std::make_shared<Machine>(*room.blueprints,room.lightIds) : nullptr;
     navigation.reset();
@@ -129,6 +154,7 @@ void Exploration::restart() {
         navigation->rebuild(room);
     }
     halted.clear();
+    haltAt = {};
 }
 
 void Exploration::reserve(std::function<bool(std::string_view)> cast) { reserved = std::move(cast); }
@@ -202,6 +228,7 @@ float Exploration::gaze(const View& view, float limit) const {
 void Exploration::report(std::optional<std::string> error) {
     if (!error) return;
     halted = std::move(*error);
+    haltAt = machine->lastHalt();
     std::fprintf(stderr,"%s\n",halted.c_str());
 }
 

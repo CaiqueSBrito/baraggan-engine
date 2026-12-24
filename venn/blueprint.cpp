@@ -154,7 +154,7 @@ struct CatalogEntry {
 };
 
 constexpr CatalogEntry catalogEntries[] = {
-#define VENN_BLUEPRINT_NODE(id, title, group, kind, target, pins) \
+#define VENN_BLUEPRINT_NODE(id, title, group, kind, target, pins, description) \
     {id, title, group, #kind, target, pins},
 #include "blueprint.inc"
 #undef VENN_BLUEPRINT_NODE
@@ -899,6 +899,7 @@ struct Wire {
 struct Instance {
     std::string object;
     Program* program = nullptr;
+    std::uint32_t node = Machine::kNoInstance; // Nó que executava; vazio se parou fora dele.
     std::vector<std::uint32_t> refs;
     std::vector<Value> variables;
     std::vector<Wire> wires;
@@ -1011,6 +1012,7 @@ struct NpcRuntime {
     glm::vec3 destination{};
     std::string destinationId;
     std::uint32_t owner = Machine::kNoInstance;
+    std::uint32_t node = Machine::kNoInstance; // O npc.andar da rota; vazio depois de restaurar.
     float failTime = 0;
     bool controlled = false;
 };
@@ -1025,6 +1027,7 @@ struct Machine::Impl {
     std::unordered_map<std::string, std::uint32_t> byObject;
     LightMask controlledMask = 0;
     std::optional<std::string> failure;
+    Machine::Halt haltAt; // Do primeiro erro; some no próximo avanço ou gatilho.
     std::vector<NpcDef> npcDefs;
     std::vector<LugarDef> lugarDefs;
     std::vector<NpcState> npcViews;
@@ -1284,7 +1287,11 @@ struct Machine::Impl {
         if (instance.halted) return;
         instance.halted = true;
         instance.error = "Blueprint " + instance.program->name + ", objeto " + instance.object + ": " + reason;
-        if (!failure) failure = instance.error;
+        if (!failure) {
+            failure = instance.error;
+            const bool known = instance.node != Machine::kNoInstance;
+            haltAt = {instance.program->name, known ? instance.program->ids[instance.node] : "", instance.object};
+        }
     }
 
     bool step(Instance& instance) {
@@ -1414,6 +1421,7 @@ struct Machine::Impl {
             if (wire.stack.empty()) return;
             const std::uint32_t nodeIndex = wire.stack.back();
             wire.stack.pop_back();
+            instance.node = nodeIndex;
             if (!step(instance)) return;
             const Node& node = program.nodes[nodeIndex];
             switch (node.op) {
@@ -1511,6 +1519,7 @@ struct Machine::Impl {
                 runtime.destinationId = lugarDefs[lugar].id;
                 runtime.failTime = 0;
                 runtime.owner = static_cast<std::uint32_t>(&instance - instances.data());
+                runtime.node = nodeIndex;
                 runtime.route.clear();
                 nav->plan(runtime.route, view.feet, runtime.destination, traveler);
                 if (runtime.route.points.empty()) {
@@ -1655,8 +1664,10 @@ struct Machine::Impl {
                 runtime.route.assigned = false;
                 runtime.owner = Machine::kNoInstance;
                 view.walking = false;
-                if (owner < instances.size())
+                if (owner < instances.size()) {
+                    instances[owner].node = runtime.node;
                     halt(instances[owner], "npc.andar sem suporte do host para navegação");
+                }
                 continue;
             }
             const NpcDef& def = npcDefs[index];
@@ -1682,8 +1693,10 @@ struct Machine::Impl {
                     runtime.route.assigned = false;
                     runtime.owner = Machine::kNoInstance;
                     runtime.failTime = 0;
-                    if (owner < instances.size())
+                    if (owner < instances.size()) {
+                        instances[owner].node = runtime.node;
                         halt(instances[owner], "destino inalcançável para " + def.id + ": " + runtime.destinationId);
+                    }
                 }
             } else {
                 runtime.failTime = 0;
@@ -1696,6 +1709,7 @@ struct Machine::Impl {
             const Program& program = *instance.program;
             for (std::uint32_t w = 0; w < program.events.size() && !instance.halted; ++w) {
                 if (program.events[w].op != Op::NpcNear) continue;
+                instance.node = program.events[w].node;
                 const auto player = host.player();
                 if (!player) {
                     halt(instance, "npc.perto sem suporte do host para o jogador");
@@ -1727,15 +1741,17 @@ struct Machine::Impl {
         if (instance.halted) return;
         Wire& wire = instance.wires[wireIndex];
         if (wire.waiting) return;
-        if (!step(instance)) return;
         const Program& program = *instance.program;
-        const Node& eventNode = program.nodes[program.events[wireIndex].node];
+        instance.node = program.events[wireIndex].node;
+        if (!step(instance)) return;
+        const Node& eventNode = program.nodes[instance.node];
         if (!pushOut(instance, wire, eventNode, 0)) return;
         runWire(instance, wireIndex, host);
     }
 
     std::optional<std::string> advance(double seconds, Host& host) {
         failure.reset();
+        haltAt = {};
         activeHost = &host;
         if (!std::isfinite(seconds) || seconds < 0) seconds = 0;
         updateNpcs(seconds, host);
@@ -1777,6 +1793,7 @@ struct Machine::Impl {
                 if (instance.halted) break;
                 if (program.events[w].op == Op::Interval) {
                     const Node& eventNode = program.nodes[program.events[w].node];
+                    instance.node = program.events[w].node;
                     beginConsumption(instance);
                     const double period = evalInput(instance, eventNode.a).number;
                     if (!std::isfinite(period) || period <= 0) {
@@ -1794,6 +1811,7 @@ struct Machine::Impl {
 
         for (auto& instance : instances) {
             instance.steps = 0;
+            instance.node = Machine::kNoInstance;
             for (auto& wire : instance.wires) {
                 wire.waitDue = false;
                 wire.fresh = false;
@@ -1805,6 +1823,7 @@ struct Machine::Impl {
 
     std::optional<std::string> trigger(std::uint32_t index, Host& host) {
         failure.reset();
+        haltAt = {};
         activeHost = &host;
         if (index >= instances.size()) { activeHost = nullptr; return std::nullopt; }
         Instance& instance = instances[index];
@@ -1817,6 +1836,7 @@ struct Machine::Impl {
             if (!matches) continue;
             if (!instance.wires[w].waiting) fireEvent(instance, w, host);
         }
+        for (auto& reached : instances) reached.node = Machine::kNoInstance; // objeto.ligar executa outros.
         activeHost = nullptr;
         return failure;
     }
@@ -1831,6 +1851,8 @@ Machine::Machine(const nlohmann::json& data, std::span<const std::string> lights
 
 Machine::~Machine() = default;
 Machine::Machine(Machine&&) noexcept = default;
+
+const Machine::Halt& Machine::lastHalt() const { return impl_->haltAt; }
 Machine& Machine::operator=(Machine&&) noexcept = default;
 
 bool Machine::empty() const { return impl_->instances.empty(); }
@@ -2205,6 +2227,7 @@ void Machine::restore(const nlohmann::json& in) {
     impl_->npcRuntime = std::move(stagedRuntime);
     impl_->activeHost = nullptr;
     impl_->failure.reset();
+    impl_->haltAt = {};
 }
 
 } // namespace venn

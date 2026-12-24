@@ -98,6 +98,12 @@ def load(path, *, data=None):
     return buildings
 
 
+def homes(buildings):
+    """Casas jogáveis, na ordem do arquivo."""
+    return [name for name, building in buildings.items()
+            if building.entities[name].components['classification'] == 'playable']
+
+
 def start(path):
     """Grava um bairro novo com uma casa jogável; os demais lotes nascem no editor."""
     path = Path(path).resolve()
@@ -107,7 +113,28 @@ def start(path):
         with path.open('x', encoding='utf-8') as file:
             file.write(f'{{\n  "format": {FORMAT},\n  "buildings": [\n    {json.dumps(row, ensure_ascii=False)}\n  ]\n}}\n')
     except FileExistsError as error:
-        raise Invalid(str(path), 'arquivo', 'o bairro já existe', 'Abra-o com --district') from error
+        raise Invalid(path.name, 'arquivo', 'o arquivo já existe', 'Abra-o ou escolha outro nome') from error
+
+
+_LOT = ('id', 'classification', 'position', 'plan', 'size', 'overrides', 'construction')
+
+
+def merge(rows, disk, root):
+    """Lotes do rascunho com a escrita do arquivo: o cliente ordena as chaves JSON.
+
+    O conteúdo de `root`, a casa aberta, vem sempre do disco: as peças e a planta dela viajam à parte,
+    e um passo antigo do histórico não pode trazer de volta o que valia antes de salvar."""
+    known = {row['id']: row for row in disk}
+    result = []
+    for row in rows:
+        old = known.get(row['id'], {})
+        if row['id'] == root:
+            row = {k: v for k, v in row.items() if k not in ('overrides', 'construction')} | {
+                k: old[k] for k in ('overrides', 'construction') if k in old}
+        row = {k: old[k] if k in old and old[k] == row[k] else row[k]
+               for k in (*(k for k in _LOT if k in row), *(k for k in row if k not in _LOT))}
+        result.append(old if row == old else row)
+    return result
 
 
 def _measures(values, size, owner, field):
@@ -141,8 +168,10 @@ def _rename(value, old, new):
     return value
 
 
-def edit(buildings, content, action):
-    """Aplica uma operação do editor a cópias da lista de lotes e do conteúdo de autoria."""
+def edit(buildings, content, action, draft=None):
+    """Aplica uma operação do editor a cópias da lista de lotes e do conteúdo de autoria.
+
+    `draft` é o lote da casa aberta com o que ainda não foi salvo: a cópia dela nasce dele."""
     buildings, content = deepcopy(buildings), deepcopy(content)
     rows = {row['id']: row for row in buildings}
     op = action['op']
@@ -169,14 +198,15 @@ def edit(buildings, content, action):
     elif op == 'duplicate':
         identifier = _free_id(rows)
         x, z = _measures(action.get('position'), 2, identifier, 'position')
-        buildings.append(dict(row, id=identifier, position=[x, row['position'][1], z]))
+        source = deepcopy(draft if draft is not None and draft['id'] == target else row)
+        buildings.append(dict(source, id=identifier, position=[x, row['position'][1], z]))
         for section in owned if playable else ():
             copies = {_rename(k, target, identifier) if k != target else identifier: _rename(v, target, identifier)
                       for k, v in content[section].items() if _owned(k, target)}
             content[section].update(copies)
     elif op == 'remove':
-        if playable and sum(r['classification'] == 'playable' for r in buildings) == 1:
-            raise Invalid(target, 'id', 'última casa jogável do bairro', 'Duplique a casa antes de remover esta')
+        if len(buildings) == 1:
+            raise Invalid(target, 'id', 'último lote do bairro', 'Crie ou duplique outro antes de remover este')
         buildings.remove(row)
         for section in owned if playable else ():
             content[section] = {k: v for k, v in content[section].items() if not _owned(k, target)}

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -10,6 +11,7 @@ struct Problem {
     enum class Level { Notice, Error } level = Level::Notice;
     std::string target; // ID da entidade, caminho do nó ou campo; vazio se não houver aonde ir.
     std::string text;
+    bool refusal = false; // Operação recusada que não mudou nada: o autor pode dispensar o aviso.
 };
 
 // Avisos que continuam valendo até a origem deles ser conferida de novo.
@@ -21,6 +23,11 @@ public:
         std::erase_if(entries,[&](const Entry& e) { return e.source == source; });
         for (auto& p : found) entries.push_back({std::move(p),std::string(source)});
     }
+    // Resolve as origens que começam por `prefix`.
+    void resolve(std::string_view prefix) {
+        std::erase_if(entries,[&](const Entry& e) { return e.source.starts_with(prefix); });
+    }
+    void dismiss(std::size_t index) { entries.erase(entries.begin()+std::ptrdiff_t(index)); }
     const std::vector<Entry>& all() const { return entries; }
     bool about(std::string_view target) const {
         return std::ranges::any_of(entries,[&](const Entry& e) { return e.target == target; });
@@ -42,6 +49,9 @@ public:
         const auto at = std::ranges::find(entries,task.id,&Task::id);
         if (at == entries.end()) entries.push_back(std::move(task));
         else *at = std::move(task);
+    }
+    bool running(std::string_view id) const {
+        return std::ranges::any_of(entries,[&](const Task& t) { return t.id == id && t.state == Task::State::Running; });
     }
     const std::vector<Task>& all() const { return entries; }
 

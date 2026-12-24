@@ -56,12 +56,24 @@ bool Acoustics::Solid::operator==(const Solid& o) const {
            body.bottom == o.body.bottom && body.top == o.body.top && material == o.material;
 }
 
+Acoustics::Box Acoustics::bounds(const Body& b) {
+    const vec2 reach = glm::abs(b.axis)*b.half.x+glm::abs(vec2(-b.axis.y,b.axis.x))*b.half.y;
+    return {{b.center.x-reach.x,b.bottom,b.center.y-reach.y},{b.center.x+reach.x,b.top,b.center.y+reach.y}};
+}
+
 Acoustics::Acoustics(const Room& r) : room(r) {
     vec3 high{-1e9f};
     low = vec3(1e9f);
     for (const auto& zone : room.zones) {
         low = glm::min(low,{zone.low.x,zone.floor,zone.low.y});
         high = glm::max(high,{zone.high.x,zone.floor+3.f,zone.high.y});
+    }
+    // Área só com cenário: sem cômodos, a grade cobre as construções que o som contorna.
+    if (room.zones.empty()) for (int i = 0; i < int(room.bodies.size()); ++i) {
+        if (!room.collides(i)) continue;
+        const auto box = bounds(room.bodies[i]);
+        low = glm::min(low,box.low);
+        high = glm::max(high,box.high);
     }
     // Um metro em volta das paredes deixa o som contornar a casa pelo lado de fora.
     low -= vec3(margin,0,margin);
@@ -93,11 +105,6 @@ void Acoustics::update(const View& view) {
         bodies.push_back(s);
     }
 
-    const auto bounds = [](const Solid& s) {
-        const auto& b = s.body;
-        const vec2 reach = glm::abs(b.axis)*b.half.x+glm::abs(vec2(-b.axis.y,b.axis.x))*b.half.y;
-        return Box{{b.center.x-reach.x,b.bottom,b.center.y-reach.y},{b.center.x+reach.x,b.top,b.center.y+reach.y}};
-    };
     std::vector<Box> changed;
     for (size_t list = 0; list < solids.size(); ++list) {
         auto& now = incoming[list];
@@ -106,11 +113,11 @@ void Acoustics::update(const View& view) {
         for (size_t i = 0; i < std::max(now.size(),old.size()); ++i) {
             if (i < common && now[i] == old[i]) continue;
             if (i < old.size()) changed.push_back(boxes[list][i]);
-            if (i < now.size()) changed.push_back(bounds(now[i]));
+            if (i < now.size()) changed.push_back(bounds(now[i].body));
         }
         old.swap(now);
         boxes[list].resize(old.size());
-        std::ranges::transform(old,boxes[list].begin(),bounds);
+        std::ranges::transform(old,boxes[list].begin(),[](const Solid& s) { return bounds(s.body); });
     }
     if (changed.empty()) return;
     ++changes;

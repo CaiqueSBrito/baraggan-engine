@@ -1,4 +1,4 @@
-"""Lança uma ocorrência e converte contatos em deltas do pacote da casa."""
+"""Lança uma ocorrência e converte contatos em deltas do pacote dela."""
 import argparse
 from collections import defaultdict
 from copy import copy
@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 from types import SimpleNamespace
+from typing import NamedTuple
 
 import architecture
 import bake
@@ -23,16 +24,33 @@ import house
 import live
 import neighborhood
 import occurrence
+import species_schema
 import studio
 from structure import bounds
 
 SCENE = Path(__file__).resolve().parent
 BUILD = SCENE.parent / 'build'
+# Espécies que um elenco traz sem estar em `criaturas`; o modelo delas vem no elenco.vig.
+CAST_SPECIES = {'venn': ('vig-001',)}
 WORD = struct.Struct('<I')
-POINT = struct.Struct('<3f')
+IMPACT = struct.Struct('<3f3I')
+SHOTS, BREACHES = 12, 12  # Cartuchos do kit e rombos de criatura por partida, como em case.hpp.
+# Caixas de escombro que a física guarda (Rubble::maxBoxes) e quantas ficam para cada tiro ainda não dado.
+DEBRIS, SHOT_DEBRIS = 1024, 64
+USELESS = ('Sem rombo', 'Sem dano adicional')
 
 
-def impact(plan, point):
+class Impact(NamedTuple):
+    """Um contato, no referencial do pacote. Os valores padrão são os de um tiro."""
+    x: float
+    y: float
+    z: float
+    pd: int = 5
+    centimeters: int = 46
+    creature: int = 0
+
+
+def impact(plan, point, pd=5, radius=.46):
     # O contato está alguns milímetros dentro do colisor. Use o núcleo,
     # não a moldura, para decidir se existe parede atrás do acabamento.
     # `plan` e `point` estão nas coordenadas do pacote.
@@ -54,7 +72,7 @@ def impact(plan, point):
             if entity.kind == 'wall' and not box.get('wallCore'):
                 continue
             if all(lo-1e-6 <= a <= hi+1e-6 for (lo, hi), a in zip(bounds(box), local)):
-                return dict(id=entity.id, x=x, z=z, height=height, side=side, pd=5, radius=.46)
+                return dict(id=entity.id, x=x, z=z, height=height, side=side, pd=pd, radius=radius)
     return None
 
 
@@ -84,11 +102,12 @@ class Structure:
                 if solid:
                     body += 1
         self.previous = self.base
-        self.points = ()
+        self.impacts = ()
+        self.debris = ()  # Caixas soltas por impacto.
 
-    def _impact(self, point):
+    def _impact(self, item):
         for name, plan in self.base.items():
-            hit = impact(plan, point)
+            hit = impact(plan, item[:3], item.pd, item.centimeters / 100)
             if hit:
                 return name, hit
         return None
@@ -108,18 +127,28 @@ class Structure:
             building.entities[identifier] = replace(entity, boxes=entity.boxes.copy(), components=components)
         return replace(plan, building=building, boxes=plan.boxes.copy())
 
-    def rebuild(self, points, applied):
+    def rebuild(self, impacts, applied):
+        """Refaz as casas com `impacts`; os `applied` primeiros já estão no pacote do jogo.
+
+        O impacto de criatura que não muda nada sai do histórico e volta em `inert`. Se só houver desses,
+        a resposta é apenas o evento."""
         # Uma fratura por impacto, inclusive no F9: os índices persistidos identificam
         # a ordem de criação, não a diferença entre a planta inteira e o último rombo.
         start = time.perf_counter()
-        points = tuple(points)
-        prefix = applied if applied and self.points == points[:applied] else 0
+        impacts = tuple(impacts)
+        prefix = applied if applied and self.impacts == impacts[:applied] else 0
         plans = dict(self.previous if prefix else self.base)
         hits = defaultdict(list)
         event = dict(fragments=[])
-        for i, point in enumerate(points):
-            found = self._impact(point)
+        inert, debris, shots = [], list(self.debris[:prefix]), 0
+        for i, item in enumerate(impacts):
+            shots += not item.creature
+            found = self._impact(item)
             if found is None:
+                if item.creature:
+                    inert.append(i)
+                elif i >= prefix:
+                    debris.append(0)
                 continue
             name, hit = found
             hits[name].append(hit)
@@ -127,13 +156,26 @@ class Structure:
                 continue
             before, after = plans[name], self._damage_plan(name, hits[name])
             damage.apply(after, hits[name])
-            pieces = fracture.fracture(before, after, self.index)
+            useless = after.damage['hits'][-1]['result'] in USELESS
+            pieces = None if item.creature and useless else fracture.fracture(before, after, self.index)
+            loose = sum(len(piece['boxes']) for piece in pieces['fragments']) if pieces else 0
+            if item.creature and (useless or sum(debris) + loose + SHOT_DEBRIS*(SHOTS-shots) > DEBRIS):
+                hits[name].pop()
+                inert.append(i)
+                continue
+            debris.append(loose)
             # Cada impacto recompõe a planta; o vidro já quebrado continua quebrado.
             kept = {id(pane) for pane in before.panes}
             after.panes = [pane for pane in after.panes if id(pane) in kept]
             plans[name] = after
             if i >= applied:
                 event['fragments'].extend(pieces['fragments'])
+        if inert:
+            event['inert'] = inert
+            if applied + len(inert) == len(impacts):
+                event['ms'] = 1000 * (time.perf_counter() - start)
+                return (json.dumps(event).encode(),)
+            impacts = tuple(item for i, item in enumerate(impacts) if i not in inert)
         remaining = {k: list(v) for k, v in self.static.items()}
         parts, bodies, layers = [], [], []
         for box in chain.from_iterable(plan.boxes for plan in plans.values()):
@@ -164,7 +206,7 @@ class Structure:
             mesh = bake.join_meshes(parts)
             vertices, indices = memoryview(mesh.vertices).cast('B'), memoryview(mesh.indices).cast('B')
         self.previous = plans
-        self.points = points
+        self.impacts, self.debris = impacts, tuple(debris)
         event['ms'] = 1000 * (time.perf_counter() - start)
         return json.dumps(event, allow_nan=False).encode(), nav[12:slab_end], nav[slab_end:], vertices, indices
 
@@ -173,16 +215,33 @@ def serve(channel, structure):
     with channel.makefile('rb') as stream:
         while header := stream.read(8):
             count, applied = struct.unpack('<2I', header)
-            if not 0 < count <= 12 or applied > count:
+            if not 0 < count <= SHOTS + BREACHES or applied > count:
                 raise ValueError('Histórico de impactos inválido')
-            points = POINT.iter_unpack(stream.read(count * POINT.size))
+            impacts = map(Impact._make, IMPACT.iter_unpack(stream.read(count * IMPACT.size)))
             try:
-                blocks = structure.rebuild(points, applied)
+                blocks = structure.rebuild(impacts, applied)
             except (KeyError, ValueError) as exc:
                 blocks = (json.dumps(dict(error=str(exc))).encode(),)
             for data in blocks:
                 channel.sendall(WORD.pack(len(data)))
                 channel.sendall(data)
+
+
+def require_species(manifest, directory=SCENE, packages=BUILD / 'especies'):
+    """Recusa espécie sem publicação, alterada depois dela ou sem o modelo que o jogo carrega."""
+    placed = dict.fromkeys(creature['especie'] for creature in manifest.get('criaturas', ()))
+    for ident in dict.fromkeys((*placed, *CAST_SPECIES.get(manifest['elenco'], ()))):
+        path = directory / 'species' / f'{ident}.json'
+        if not path.is_file():
+            raise ValueError(f'A espécie "{ident}" não existe em {path.parent}.')
+        value = species_schema.validate(house.read_json(path))
+        publish = 'Publique-a na etapa 7 da aba Criaturas da Biblioteca'
+        if not value['publicada']:
+            raise ValueError(f'A espécie "{ident}" ainda não foi publicada. {publish}.')
+        if value['publicada'] != species_schema.digest(value):
+            raise ValueError(f'A espécie "{ident}" mudou depois de publicada. {publish} antes de jogar.')
+        if ident in placed and not (packages / f'{ident}.vig').is_file():
+            raise ValueError(f'O modelo da espécie "{ident}" não está em {packages}. {publish} de novo.')
 
 
 def main():
@@ -200,6 +259,7 @@ def main():
     try:
         resolved = occurrence.resolve(args.ocorrencia)
         occ_id = resolved['id']
+        require_species(resolved['manifest'])
         try:
             bake.require_base(resolved['package'], resolved['index'])
         except ValueError as error:
@@ -217,7 +277,7 @@ def main():
                     f'Execute ./engine/run works occurrence prepare {occ_id}'
                 )
             doc = editing.Document(resolved['district_path'], neighborhood=True)
-            expected_rev = resolved['manifest']['residencia']['revisao']
+            expected_rev = resolved['manifest']['local']['revisao']
             if not expected_rev or studio.revision(doc) != expected_rev:
                 raise ValueError(
                     f'O bairro mudou após o preparo de "{occ_id}". '

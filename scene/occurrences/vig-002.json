@@ -12,7 +12,7 @@
     "desconto_dano": 10
   },
   "relogio": 73800,
-  "residencia": {
+  "local": {
     "bairro": "district.json",
     "casa": "B",
     "revisao": "a2a853b22461c032eb19e4f0d631a2bd1d6ea8aa6a7a71a05c5a142e61da5ce5"

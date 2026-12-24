@@ -12,7 +12,7 @@
     "desconto_dano": 15
   },
   "relogio": 10200,
-  "residencia": {
+  "local": {
     "bairro": "vila-alta.json",
     "casa": "A",
     "revisao": "915a2b9c2d9abae48e570dd365c7af52b1f5ded55f6bc76b51aa18924fab6d7a"

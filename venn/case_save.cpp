@@ -306,8 +306,10 @@ struct CaseSnapshot {
         };
         auto field = [&](const char* name, auto ptr, auto... codec) { ar.member(name, c, ptr, codec...); };
         field("estado", &Case::state, game);
-        // Cada impacto consome um dos doze cartuchos, inclusive o colapso retardado.
-        field("impactos", &Case::impacts, arrayOf(12));
+        // Tiros, o colapso retardado e os rombos de criatura, que `criaturas` distingue.
+        field("impactos", &Case::impacts, [](auto& a, auto& v) {
+            a.sequence(v, Case::shotLimit + Case::breachLimit, [](auto& item, auto& hit) { item.value(item.data, hit.point); });
+        });
         field("ponto_colapso", &Case::collapsePoint_);
         field("ponto_armadilha", &Case::trapHold_);
         field("trancas", &Case::locked_, arrayOf(32));
@@ -352,7 +354,7 @@ struct CaseSnapshot {
         expect(s.elapsed >= 0.f && s.elapsed <= 1e8f && between(s.speaking, -1, int(Parasite) - 1));
         expect(c.talkRemaining_ >= 0.f && (s.speaking >= 0) == (c.talkRemaining_ > 0.f));
         for (const auto& a : s.actors) expect(worldPoint(a.feet));
-        for (const auto point : c.impacts) expect(worldPoint(point));
+        for (const auto& hit : c.impacts) expect(worldPoint(hit.point));
         expect(worldPoint(c.collapsePoint_) && worldPoint(c.trapHold_));
         expect(c.locked_.size() == std::size_t(c.room_.doors) && c.sealed_.size() == c.locked_.size());
         for (const auto value : c.locked_) expect(value <= 1);
@@ -360,8 +362,11 @@ struct CaseSnapshot {
         expect(c.traceCollected_.size() == c.spec_.traces.size());
         for (const auto value : c.traceCollected_) expect(value <= 1);
         expect(c.outcome_ <= Case::Outcome::Failure && c.visit_ <= Case::DoorVisit::Received);
+        // Cada tiro consome um dos doze cartuchos.
+        const auto breaches = std::size_t(std::ranges::count(c.impacts, true, &Case::Impact::creature));
+        expect(breaches <= Case::breachLimit);
         expect(between(c.loaded_, 0, 4) && between(c.reserve_, 0, 12) &&
-               c.loaded_ + c.reserve_ + c.impacts.size() <= 12 && c.parasiteHits_ >= 0);
+               c.loaded_ + c.reserve_ + c.impacts.size() - breaches <= Case::shotLimit && c.parasiteHits_ >= 0);
         expect(between(c.speed_, 0, 3) && between(c.watchTarget_, 0, 86399));
         const auto validPayment = [&c](int amount) {
             return amount == 0 || amount == c.agreedPayment || amount == c.agreedPayment * (100 - c.spec_.damageDiscount) / 100;
@@ -373,7 +378,7 @@ struct CaseSnapshot {
             expect(v.kind <= Case::DeviceKind::Trap && worldPoint(v.position) && unit(v.forward) && v.nextSample >= 0.f);
         const auto checkSample = [&](const Case::Sample& v) {
             expect(v.kind <= Case::DeviceKind::Trap && between(v.elapsed, 0.f, s.elapsed) &&
-                   between(v.actor, -1, int(ActorCount) - 1) && worldPoint(v.origin) && worldPoint(v.position));
+                   between(v.actor, -1, int(ActorCount + c.creatures.size()) - 1) && worldPoint(v.origin) && worldPoint(v.position));
         };
         for (const auto& v : c.samples_) checkSample(v);
         for (const auto& v : c.album_) {
@@ -468,6 +473,7 @@ void Case::save(const Exploration& player, const View& view, const Rubble* rubbl
         Archive<false> camera{document["camera"]};
         viewFields(camera, view);
         document["aparelhos"] = electronics_.save();
+        if (!creatures.empty()) saveCreatures(document["criaturas"]);
         if (player.machine) player.machine->save(document["blueprints"]);
         if (auto surveillance = cameras_.save(); !surveillance.is_null())
             document["cameras"] = std::move(surveillance);
@@ -566,6 +572,16 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
                 return;
             }
         }
+        // Sem o campo, a sessão é anterior às criaturas do manifesto e elas começam do início.
+        if (const auto wild = document.find("criaturas"); wild != document.end()) {
+            try {
+                next.loadCreatures(*wild);
+            } catch (const std::runtime_error& error) {
+                feedback_ = std::string("Sessão salva recusada: ") + error.what() + ". A partida atual foi mantida.";
+                feedbackHold_ = 5.f;
+                return;
+            }
+        }
         Archive<true> visual{document.at("camera")};
         viewFields(visual, camera);
         CaseSnapshot::validate(next);
@@ -646,6 +662,9 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         electronics_.setMains(breakerOn_);
         electronics_.closePanel();
         cameras_.adopt(std::move(next.cameras_));
+        creatures.adopt(std::move(next.creatures));
+        victims_ = std::move(next.victims_);
+        noises_.clear();
         // Módulos da ocorrência: consequências, clínica, tutorial e caderno de papel.
         // O caderno grava fotos como PNG ao lado do arquivo de sessão.
         // Antes da v4, ferimentos e mortes ficavam junto dos campos do caso.

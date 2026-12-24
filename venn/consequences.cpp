@@ -1,5 +1,5 @@
 #include "consequences.hpp"
-#include "behavior.hpp"
+#include "creature.hpp"
 
 #include <glm/geometric.hpp>
 
@@ -288,7 +288,7 @@ bool Consequences::canWitness(int i) const {
            !(r.physical == Physical::Critical && r.remaining <= 0.f && canDie(r.cause));
 }
 bool Consequences::sightClear(const glm::vec3& from, const glm::vec3& to) const {
-    if (room_ && view_) return lineOfSight(*room_, *view_, from, to);
+    if (room_ && view_) return visible(*room_, *view_, from, to);
     return true;
 }
 bool Consequences::seesBody(int observer, int victim, bool instant) const {

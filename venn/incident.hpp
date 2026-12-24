@@ -20,10 +20,15 @@ public:
     Case game;
 private:
     friend class Case;
-    void rebuild(const std::vector<glm::vec3>& impacts, bool restore, const Rubble::Snapshot* saved = nullptr);
+    // Retira de `impacts` o golpe de criatura que não mudou nada.
+    void rebuild(std::vector<Case::Impact>& impacts, bool restore, const Rubble::Snapshot* saved = nullptr);
+    // Quem abriu um rombo afasta dele o escombro já parado, para poder passar.
+    void clearBreaches();
+    void reroute(); // A geometria mudou: refaz os caminhos de quem anda pela casa.
     Renderer& renderer;
     Acoustics& acoustics;
     int channel;
+    std::shared_ptr<const Species> parasite;
     std::optional<Behavior> behavior;
     std::optional<Room> original;
     std::unique_ptr<Rubble> rubble;

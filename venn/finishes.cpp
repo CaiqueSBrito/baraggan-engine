@@ -11,10 +11,12 @@
 namespace venn {
 namespace {
 using Json = nlohmann::json;
-constexpr int firstLayer = 6, targetLimit = 80, layerLimit = 128, decalLimit = 8;
+constexpr int firstLayer = 6, targetLimit = 80, layerLimit = 128;
 constexpr std::string_view unityPrefix = "Unity: ";
 constexpr double positionLimit = 1000, powerLimit = 1000, minRadius = .02, maxRadius = 3, minScale = .1, maxScale = 10;
 constexpr double minRange = .5, maxRange = 12, minLampRadius = .05, minAngle = 5, maxAngle = 170, maxBounce = 4;
+constexpr glm::vec3 defaultDecalNormal(0,1,0), defaultDecalColor(.12f,.09f,.07f);
+constexpr double defaultDecalRadius = .25, defaultDecalOpacity = .65;
 
 const Json& field(const Json& object, std::string_view key) {
     static const Json absent;
@@ -62,19 +64,15 @@ const std::string* targetName(const Json& layers, int i) {
     return name && !unitySource(*name) ? name : nullptr;
 }
 
-// Fontes de substituição: nativas 6..79 sem prefixo; Unity 80..127 com prefixo.
-const std::string* sourceName(const Json& layers, int i) {
-    const auto* name = layerName(layers,i);
-    if (!name) return nullptr;
-    const bool unity = unitySource(*name);
-    return (i >= targetLimit) == unity ? name : nullptr;
-}
-
 int textureIndex(const Json& layers, const Json& texture) {
     const auto* name = texture.get_ptr<const std::string*>();
     if (name) for (int i = firstLayer, end = layerCount(layers); i < end; ++i)
-        if (const auto* candidate = sourceName(layers,i); candidate && *candidate == *name) return i;
+        if (const auto* candidate = Finishes::source(layers,i); candidate && *candidate == *name) return i;
     return -1;
+}
+
+const Json& decalList(const Json& draft, const std::string& root) {
+    return field(field(field(draft,"finishes"),root),"decals");
 }
 
 bool localId(std::string_view id, std::string_view root) {
@@ -198,23 +196,20 @@ bool editColor(const char* id, glm::vec3& value) {
     return value != old;
 }
 
-int chooseLayer(const char* id, const Json& layers, int selected, bool allowOriginal, bool sources) {
-    const auto* name = sources ? sourceName(layers,selected) : targetName(layers,selected);
+int chooseTexture(const char* id, const Json& layers, int selected) {
+    const auto* name = Finishes::source(layers,selected);
     constexpr auto original = "Original da camada";
     ImGui::SetNextItemWidth(-1);
     if (ImGui::BeginCombo(id,name ? name->c_str() : original,ImGuiComboFlags_HeightLarge)) {
-        if (sources && allowOriginal && ImGui::Selectable(original,selected < 0)) selected = -1;
+        if (ImGui::Selectable(original,selected < 0)) selected = -1;
         bool nativeHeader = false, unityHeader = false;
-        const int end = sources ? layerCount(layers) : std::min(layerCount(layers),targetLimit);
-        for (int i = firstLayer; i < end; ++i) {
-            const auto* option = sources ? sourceName(layers,i) : targetName(layers,i);
+        for (int i = firstLayer, end = layerCount(layers); i < end; ++i) {
+            const auto* option = Finishes::source(layers,i);
             if (!option) continue;
-            if (sources) {
-                const bool unity = i >= targetLimit;
-                if (unity ? !unityHeader : !nativeHeader) {
-                    ImGui::SeparatorText(unity ? "Unity (PBR)" : "Nativas");
-                    (unity ? unityHeader : nativeHeader) = true;
-                }
+            const bool unity = i >= targetLimit;
+            if (unity ? !unityHeader : !nativeHeader) {
+                ImGui::SeparatorText(unity ? "Unity (PBR)" : "Nativas");
+                (unity ? unityHeader : nativeHeader) = true;
             }
             ImGui::PushID(i);
             if (ImGui::Selectable(option->c_str(),selected == i)) selected = i;
@@ -227,22 +222,8 @@ int chooseLayer(const char* id, const Json& layers, int selected, bool allowOrig
     return selected;
 }
 
-void drawMaterials(DraftEdit& edit, const Json& layers) {
-    auto* state = ImGui::GetStateStorage();
-    const auto selectionId = ImGui::GetID("Camada editada");
-    int selected = state->GetInt(selectionId,firstLayer);
-    if (!targetName(layers,selected)) {
-        selected = firstLayer;
-        while (selected < targetLimit && !targetName(layers,selected)) ++selected;
-        if (!targetName(layers,selected)) {
-            ImGui::TextDisabled("Nenhuma camada editável.");
-            return;
-        }
-    }
-    ImGui::TextUnformatted("Camada de material");
-    const int next = chooseLayer("##camada",layers,selected,false,false);
-    if (next != selected) state->SetInt(selectionId,next);
-    const Fields material{edit,"materials",targetName(layers,next)};
+void drawMaterial(DraftEdit& edit, const Json& layers, int layer) {
+    const Fields material{edit,"materials",targetName(layers,layer)};
     restoreButton(material,"Restaurar material");
     fieldLabel(material,"color","Cor linear");
     auto color = xyz(field(material.data(),"color"),0,1).value_or(glm::vec3(1));
@@ -251,10 +232,10 @@ void drawMaterials(DraftEdit& edit, const Json& layers) {
 
     ImGui::TextUnformatted("Textura");
     const int texture = textureIndex(layers,field(material.data(),"texture"));
-    const int replacement = chooseLayer("##textura",layers,texture,true,true);
+    const int replacement = chooseTexture("##textura",layers,texture);
     if (replacement != texture) {
         if (replacement < 0) material.reset("texture");
-        else material.set("texture",*sourceName(layers,replacement));
+        else material.set("texture",*Finishes::source(layers,replacement));
     }
     scalar(material,"relief","Relevo",1,.01f,0,2);
     inheritedScalar(material,"roughness","Sobrescrever rugosidade",.5);
@@ -268,83 +249,112 @@ void drawMaterials(DraftEdit& edit, const Json& layers) {
     }
 }
 
-void drawDecals(DraftEdit& edit) {
-    constexpr glm::vec3 defaultPosition(0), defaultNormal(0,1,0), defaultColor(.12f,.09f,.07f);
-    constexpr double defaultRadius = .25, defaultOpacity = .65;
-    const auto& original = edit.read("decals");
-    const auto count = original.is_array() ? original.size() : 0;
-    ImGui::BeginDisabled(count >= decalLimit);
-    const bool add = ImGui::Button("Adicionar decalque");
-    ImGui::EndDisabled();
-    ImGui::SameLine();
-    ImGui::TextDisabled("%zu / %d",count,decalLimit);
-    if (add) edit.write("decals").push_back({{"position",array(defaultPosition)},{"normal",array(defaultNormal)},
-                                             {"radius",defaultRadius},{"color",array(defaultColor)},{"opacity",defaultOpacity}});
-
-    const auto& decals = edit.read("decals");
-    for (int i = 0; decals.is_array() && std::size_t(i) < decals.size() && i < decalLimit; ++i) {
-        ImGui::PushID(i);
-        bool remove = false;
-        if (ImGui::TreeNode("##decalque","Decalque %d",i+1)) {
-            const auto& decal = decals[i];
-            ImGui::TextUnformatted("Posição (m)");
-            auto pos = xyz(field(decal,"position"),-positionLimit,positionLimit).value_or(defaultPosition);
-            if (dragVector("##posicao",pos,.01f,-positionLimit,positionLimit)) edit.write("decals")[i]["position"] = array(pos);
-            ImGui::TextUnformatted("Normal de projeção");
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Escolha uma direção diferente de (0, 0, 0).");
-            auto normal = xyz(field(decal,"normal"),-1,1).value_or(defaultNormal);
-            if (dragVector("##normal",normal,.01f,-1,1) && normal != glm::vec3(0)) edit.write("decals")[i]["normal"] = array(normal);
-            ImGui::TextUnformatted("Raio (m)");
-            if (const auto r = drag("##raio",number(field(decal,"radius"),minRadius,maxRadius).value_or(defaultRadius),
-                                    .01f,minRadius,maxRadius)) edit.write("decals")[i]["radius"] = *r;
-            ImGui::TextUnformatted("Cor linear");
-            auto color = xyz(field(decal,"color"),0,1).value_or(defaultColor);
-            if (editColor("##cor",color)) edit.write("decals")[i]["color"] = array(color);
-            ImGui::TextUnformatted("Opacidade");
-            if (const auto opacity = drag("##opacidade",number(field(decal,"opacity"),0,1).value_or(defaultOpacity),
-                                          .01f,0,1)) edit.write("decals")[i]["opacity"] = *opacity;
-            remove = ImGui::Button("Remover decalque");
-            ImGui::TreePop();
-        }
-        ImGui::PopID();
-        if (remove) {
-            edit.write("decals").erase(std::size_t(i));
-            edit.prune("decals");
-            break;
-        }
-    }
-}
 } // namespace
 
-bool Finishes::draw(Json& draft, const Json& layers, const std::string& root) {
+// Fontes de substituição: nativas 6..79 sem prefixo; Unity 80..127 com prefixo.
+const std::string* Finishes::source(const Json& layers, int index) {
+    const auto* name = layerName(layers,index);
+    if (!name) return nullptr;
+    const bool unity = unitySource(*name);
+    return (index >= targetLimit) == unity ? name : nullptr;
+}
+
+bool Finishes::editable(const Json& layers, int layer) {
+    return targetName(layers,layer) != nullptr;
+}
+
+bool Finishes::material(Json& draft, const Json& layers, const std::string& root, int layer) {
+    if (!editable(layers,layer)) return false;
     DraftEdit edit{draft,root};
-    ImGui::PushID("Acabamentos");
-    ImGui::PushID(root.c_str());
-    if (ImGui::TreeNode("Materiais")) {
-        drawMaterials(edit,layers);
-        ImGui::TreePop();
-    }
-    if (ImGui::TreeNode("Decalques")) {
-        drawDecals(edit);
-        ImGui::TreePop();
-    }
-    if (ImGui::TreeNode("Exterior")) {
-        const Fields exterior{edit,"exterior"};
-        restoreButton(exterior,"Restaurar exterior");
-        scalar(exterior,"sky","Céu",1,.01f,0,2);
-        scalar(exterior,"sun","Sol",1,.01f,0,2);
-        scalar(exterior,"wetness","Umidade",1,.01f,0,2);
-        ImGui::TreePop();
-    }
-    if (ImGui::TreeNode("Distâncias")) {
-        const Fields distances{edit,"distances"};
-        constexpr Distances original;
-        restoreButton(distances,"Restaurar distâncias");
-        scalar(distances,"facade","Detalhe das fachadas (m)",original.facade,1.f,8,500);
-        scalar(distances,"detail","Simplificação dos modelos (px)",original.detail,.05f,.25,8);
-        ImGui::TreePop();
-    }
+    ImGui::PushID("Material");
+    ImGui::PushID(layer);
+    drawMaterial(edit,layers,layer);
     ImGui::PopID();
+    ImGui::PopID();
+    return edit.changed;
+}
+
+bool Finishes::texture(Json& draft, const Json& layers, const std::string& root, int layer, const std::string& source) {
+    const auto* target = targetName(layers,layer);
+    if (!target || textureIndex(layers,Json(source)) < 0) return false;
+    DraftEdit edit{draft,root};
+    const Fields material{edit,"materials",target};
+    if (field(material.data(),"texture") == Json(source)) return false;
+    material.set("texture",source);
+    return true;
+}
+
+std::size_t Finishes::decalCount(const Json& draft, const std::string& root) {
+    const auto& decals = decalList(draft,root);
+    return decals.is_array() ? decals.size() : 0;
+}
+
+bool Finishes::decal(Json& draft, const std::string& root, std::size_t index) {
+    if (index >= decalCount(draft,root)) return false;
+    DraftEdit edit{draft,root};
+    const auto& decal = edit.read("decals")[index];
+    ImGui::PushID("Decalque");
+    ImGui::PushID(int(index));
+    ImGui::TextUnformatted("Posição (m)");
+    auto pos = xyz(field(decal,"position"),-positionLimit,positionLimit).value_or(glm::vec3(0));
+    if (dragVector("##posicao",pos,.01f,-positionLimit,positionLimit)) edit.write("decals")[index]["position"] = array(pos);
+    ImGui::TextUnformatted("Direção de projeção");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Escolha uma direção diferente de (0, 0, 0).");
+    auto normal = xyz(field(decal,"normal"),-1,1).value_or(defaultDecalNormal);
+    if (dragVector("##direcao",normal,.01f,-1,1) && normal != glm::vec3(0)) edit.write("decals")[index]["normal"] = array(normal);
+    ImGui::TextUnformatted("Raio (m)");
+    if (const auto r = drag("##raio",number(field(decal,"radius"),minRadius,maxRadius).value_or(defaultDecalRadius),
+                            .01f,minRadius,maxRadius)) edit.write("decals")[index]["radius"] = *r;
+    ImGui::TextUnformatted("Cor linear");
+    auto color = xyz(field(decal,"color"),0,1).value_or(defaultDecalColor);
+    if (editColor("##cor",color)) edit.write("decals")[index]["color"] = array(color);
+    ImGui::TextUnformatted("Opacidade");
+    if (const auto opacity = drag("##opacidade",number(field(decal,"opacity"),0,1).value_or(defaultDecalOpacity),
+                                  .01f,0,1)) edit.write("decals")[index]["opacity"] = *opacity;
+    ImGui::PopID();
+    ImGui::PopID();
+    return edit.changed;
+}
+
+std::size_t Finishes::addDecal(Json& draft, const std::string& root, glm::vec3 position, glm::vec3 normal) {
+    const std::size_t count = decalCount(draft,root);
+    if (count >= decalLimit) return decalLimit;
+    const glm::vec3 direction = glm::dot(normal,normal) > 0 ? glm::normalize(normal) : defaultDecalNormal;
+    DraftEdit edit{draft,root};
+    edit.write("decals").push_back({{"position",array(glm::clamp(position,-float(positionLimit),float(positionLimit)))},
+        {"normal",array(direction)},{"radius",defaultDecalRadius},{"color",array(defaultDecalColor)},
+        {"opacity",defaultDecalOpacity}});
+    return count;
+}
+
+bool Finishes::removeDecal(Json& draft, const std::string& root, std::size_t index) {
+    if (index >= decalCount(draft,root)) return false;
+    DraftEdit edit{draft,root};
+    edit.write("decals").erase(index);
+    edit.prune("decals");
+    return true;
+}
+
+bool Finishes::exterior(Json& draft, const std::string& root) {
+    DraftEdit edit{draft,root};
+    ImGui::PushID("Exterior");
+    const Fields exterior{edit,"exterior"};
+    restoreButton(exterior,"Restaurar exterior");
+    scalar(exterior,"sky","Céu",1,.01f,0,2);
+    scalar(exterior,"sun","Sol",1,.01f,0,2);
+    scalar(exterior,"wetness","Umidade",1,.01f,0,2);
+    ImGui::PopID();
+    return edit.changed;
+}
+
+bool Finishes::reach(Json& draft, const std::string& root) {
+    DraftEdit edit{draft,root};
+    ImGui::PushID("Alcance");
+    const Fields distances{edit,"distances"};
+    constexpr Distances original;
+    restoreButton(distances,"Restaurar distâncias");
+    scalar(distances,"facade","Detalhe das fachadas (m)",original.facade,1.f,8,500);
+    scalar(distances,"detail","Simplificação dos modelos (px)",original.detail,.05f,.25,8);
     ImGui::PopID();
     return edit.changed;
 }
@@ -472,7 +482,7 @@ void Finishes::apply(FinishData& snapshot, Room& room, const Json& finishes, con
 
     const auto& decals = field(house,"decals");
     if (decals.is_array()) for (const auto& decal : decals) {
-        if (snapshot.flags.y == decalLimit) break;
+        if (std::size_t(snapshot.flags.y) == decalLimit) break;
         const auto position = xyz(field(decal,"position"),-positionLimit,positionLimit);
         auto normal = xyz<glm::dvec3>(field(decal,"normal"),-1,1);
         const auto radius = number(field(decal,"radius"),minRadius,maxRadius);

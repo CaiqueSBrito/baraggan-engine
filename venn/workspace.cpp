@@ -1,23 +1,158 @@
 #include "workspace.hpp"
+#include <nlohmann/json.hpp>
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <system_error>
+#include <unistd.h>
 
 namespace venn {
-void Workspace::arrange(ImVec2 window) {
-    bar = {{0,0},{window.x,barHeight}};
-    status = {{0,window.y-statusHeight},{window.x,statusHeight}};
-    const float top = barHeight, height = std::max(0.f,status.at.y-top);
-    const bool whole = clean || space == Space::Play;
-    const bool wide = window.x >= 1600;
-    const float side = whole ? 0 : wide ? inspectorWidth : std::min(inspectorWidth,300.f);
-    const float list = whole || !outlineOpen ? 0 : wide ? outlineWidth : std::min(outlineWidth,220.f);
-    const float right = whole ? 0 : space == Space::Creatures ? std::min(creatureWidth,window.x*.45f) :
-                        inspectorOpen ? side : 0;
-    outline = {{0,top},{list,height}};
-    inspector = {{window.x-right,top},{right,height}};
-    const float width = std::max(0.f,window.x-list-right), strip = whole ? 0 : toolsHeight;
-    const float shelf = whole ? 0 : drawerOpen ? std::min(drawerHeight,height*.6f) : drawerTab;
-    tools = {{list,top},{width,strip}};
-    drawer = {{list,status.at.y-shelf},{width,shelf}};
-    center = {{list,top+strip},{width,std::max(0.f,height-strip-shelf)}};
+namespace {
+constexpr float listLow = 220, listHigh = 420, sideLow = 300, sideHigh = 740, shelfLow = 150;
+constexpr float shelfShare = .6f; // Parte da altura que a gaveta pode ocupar.
+constexpr float middleLow = 480;  // O centro nunca fica mais estreito que isto numa janela larga.
+constexpr float divider = 5, stripWidth = 30;
+
+std::filesystem::path preferences() {
+    if (const char* base = std::getenv("XDG_CONFIG_HOME"); base && *base == '/')
+        return std::filesystem::path(base)/"vigilia"/"editor.json";
+    if (const char* home = std::getenv("HOME"); home && *home)
+        return std::filesystem::path(home)/".config"/"vigilia"/"editor.json";
+    return {};
+}
+} // namespace
+
+void Workspace::arrange(ImVec2 window, float scale) {
+    unit = scale;
+    const float width = window.x/scale, height = std::max(0.f,window.y/scale-barHeight-statusHeight);
+    const Band next = width >= 1600 ? Band::Wide : width >= 1280 ? Band::Medium : Band::Compact;
+    // Sair da janela larga fecha a gaveta; estreitar mais fecha a lista. Voltar devolve os dois.
+    if (band == Band::Wide && next != Band::Wide) {
+        dockedDrawer = drawerOpen;
+        drawerOpen = false;
+    } else if (band != Band::Wide && next == Band::Wide) drawerOpen = dockedDrawer;
+    if (band != Band::Compact && next == Band::Compact) {
+        dockedOutline = outlineOpen;
+        outlineOpen = drawerOpen = false;
+    } else if (band == Band::Compact && next != Band::Compact) outlineOpen = dockedOutline;
+    band = next;
+    compact = band == Band::Compact;
+
+    const bool whole = clean || space == Space::Play, wide = band == Band::Wide;
+    const float list = whole ? 0 : compact ? stripWidth : !outlineOpen ? 0 : wide ? outlineWidth : listLow;
+    float side = whole ? 0 : space == Space::Creatures ? std::min(creatureWidth,width*.45f) :
+                 !inspectorOpen ? 0 : wide ? inspectorWidth : std::min(sideLow,width*.45f);
+    if (wide && side > 0) side = std::min(side,width-list-middleLow);
+    // Só a janela larga muda as larguras com o mouse; na média elas são fixas. A divisória sai da área do painel.
+    const float listEdge = wide && list > 0 ? divider : 0;
+    const float sideEdge = side > 0 && (wide || (space == Space::Creatures && !compact)) ? divider : 0;
+    const float middle = std::max(0.f,width-list-side), head = whole ? 0 : toolsHeight;
+    const float shelf = whole ? 0 : drawerOpen ? std::clamp(drawerHeight,std::min(shelfLow,height*shelfShare),
+                                                            height*shelfShare) : drawerTab;
+    // Aberta por cima, a gaveta não encolhe o centro.
+    const float reserved = compact && !whole ? drawerTab : shelf;
+    const float bottom = barHeight+height;
+
+    auto place = [&](float x, float y, float w, float h) {
+        const ImVec2 low{std::round(x*scale),std::round(y*scale)};
+        return Area{low,{std::round((x+std::max(0.f,w))*scale)-low.x,std::round((y+std::max(0.f,h))*scale)-low.y}};
+    };
+    bar = place(0,0,width,barHeight);
+    status = place(0,bottom,width,statusHeight);
+    strip = compact && !whole ? place(0,barHeight,stripWidth,height) : Area{};
+    outline = compact ? place(stripWidth,barHeight,outlineOpen && !whole ? std::min(outlineWidth,middle) : 0,height) :
+                        place(0,barHeight,list-listEdge,height);
+    inspector = place(width-side+sideEdge,barHeight,side-sideEdge,height);
+    tools = place(list,barHeight,middle,head);
+    center = place(list,barHeight+head,middle,height-head-reserved);
+    const bool shelved = !whole && !compact && drawerOpen;
+    drawer = place(list,bottom-shelf+(shelved ? divider : 0),middle,shelf-(shelved ? divider : 0));
+
+    dividers[OutlineEdge] = {listEdge > 0 ? place(list-listEdge,barHeight,listEdge,height) : Area{},true};
+    dividers[InspectorEdge] = {sideEdge > 0 ? place(width-side,barHeight,sideEdge,height) : Area{},true};
+    dividers[DrawerEdge] = {shelved ? place(list,bottom-shelf,middle,divider) : Area{},false};
+}
+
+void Workspace::drag(Edge edge, float pointer) {
+    const float right = inspector.at.x+inspector.size.x, bottom = drawer.at.y+drawer.size.y;
+    if (edge == OutlineEdge) outlineWidth = pointer/unit;
+    else if (edge == InspectorEdge) (space == Space::Creatures ? creatureWidth : inspectorWidth) = (right-pointer)/unit;
+    else drawerHeight = (bottom-pointer)/unit;
+    limit();
+    if (edge == DrawerEdge) drawerHeight = std::min(drawerHeight,(status.at.y-bar.size.y)/unit*shelfShare);
+}
+
+void Workspace::limit() {
+    outlineWidth = std::clamp(std::round(outlineWidth),listLow,listHigh);
+    inspectorWidth = std::clamp(std::round(inspectorWidth),sideLow,sideHigh);
+    creatureWidth = std::clamp(std::round(creatureWidth),sideLow,sideHigh);
+    drawerHeight = std::clamp(std::round(drawerHeight),shelfLow,2000.f);
+}
+
+void Workspace::restore() {
+    const int size = textSize;
+    static_cast<Arrangement&>(*this) = {};
+    textSize = size;
+    band = Band::Wide; // `arrange` fecha a gaveta e a lista se a janela for menor.
+    clean = false;
+}
+
+Arrangement Workspace::chosen() const {
+    Arrangement result = *this;
+    if (band == Band::Compact) result.outlineOpen = dockedOutline;
+    if (band != Band::Wide) result.drawerOpen = dockedDrawer;
+    return result;
+}
+
+void Workspace::load() {
+    const auto path = preferences();
+    std::ifstream file(path);
+    if (file) try {
+        const auto data = nlohmann::json::parse(file);
+        Arrangement read;
+        for (auto [key,value] : {std::pair{"lista",&read.outlineWidth},{"inspetor",&read.inspectorWidth},
+                                 {"criaturas",&read.creatureWidth},{"gaveta",&read.drawerHeight}}) {
+            data.at(key).get_to(*value);
+            if (!std::isfinite(*value)) throw std::domain_error(key);
+        }
+        data.at("lista_aberta").get_to(read.outlineOpen);
+        data.at("inspetor_aberto").get_to(read.inspectorOpen);
+        data.at("gaveta_aberta").get_to(read.drawerOpen);
+        read.textSize = std::clamp(data.at("texto").get<int>(),0,2);
+        static_cast<Arrangement&>(*this) = read;
+        limit();
+    } catch (const std::exception&) {} // Arquivo inválido: vale a disposição padrão.
+    written = *this;
+}
+
+bool Workspace::remember() {
+    const Arrangement current = chosen();
+    if (resizing || current == written) return true;
+    written = current;
+    const auto path = preferences();
+    if (path.empty()) return true;
+    const nlohmann::ordered_json data{
+        {"lista",current.outlineWidth},{"inspetor",current.inspectorWidth},{"criaturas",current.creatureWidth},
+        {"gaveta",current.drawerHeight},{"lista_aberta",current.outlineOpen},{"inspetor_aberto",current.inspectorOpen},
+        {"gaveta_aberta",current.drawerOpen},{"texto",current.textSize}};
+    std::error_code failure;
+    std::filesystem::create_directories(path.parent_path(),failure);
+    // O processo entra no nome: duas janelas não escrevem no mesmo arquivo temporário.
+    auto temporary = path;
+    temporary += "."+std::to_string(getpid())+".tmp";
+    {
+        std::ofstream file(temporary);
+        file << data.dump(2) << '\n';
+        if (!file.flush()) failure = std::make_error_code(std::errc::io_error);
+    }
+    if (!failure) std::filesystem::rename(temporary,path,failure);
+    if (failure) {
+        std::error_code ignored;
+        std::filesystem::remove(temporary,ignored);
+    }
+    return !failure;
 }
 } // namespace venn

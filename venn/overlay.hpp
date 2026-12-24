@@ -1,24 +1,35 @@
 #pragma once
 
 #include "mesh.hpp"
+#include "workspace.hpp"
 #include <glm/geometric.hpp>
 #include <glm/trigonometric.hpp>
 #include <imgui.h>
 #include <cmath>
 
 namespace venn {
-// Projeção da câmera do editor e traços desenhados sobre a cena 3D.
+// Projeção da câmera do editor e traços desenhados sobre a cena 3D. A cena ocupa `area` na
+// tela; os traços são recortados a ela.
 struct Overlay {
     glm::vec3 eye, forward, right, up;
     ImVec2 center;
     float focal;
     ImDrawList& list;
+    Area area;
 
-    Overlay(glm::vec3 from, glm::vec3 direction, float fov)
+    Overlay(glm::vec3 from, glm::vec3 direction, float fov, Area shown)
         : eye(from), forward(direction), right(glm::normalize(glm::cross(direction,glm::vec3(0,1,0)))),
-          up(glm::cross(right,direction)),
-          center(ImGui::GetIO().DisplaySize.x*.5f,ImGui::GetIO().DisplaySize.y*.5f),
-          focal(center.y/std::tan(glm::radians(fov)*.5f)), list(*ImGui::GetBackgroundDrawList()) {}
+          up(glm::cross(right,direction)), center(shown.middle()),
+          focal(shown.size.y*.5f/std::tan(glm::radians(fov)*.5f)), list(*ImGui::GetBackgroundDrawList()),
+          area(shown) {
+        list.PushClipRect(area.at,{area.at.x+area.size.x,area.at.y+area.size.y},true);
+    }
+    ~Overlay() { list.PopClipRect(); }
+    Overlay(const Overlay&) = delete;
+    Overlay& operator=(const Overlay&) = delete;
+
+    // Dentro da cena visível: o mouse sobre ela pode olhar, escolher e arrastar.
+    bool over(ImVec2 mouse) const { return area.contains(mouse); }
 
     // Raio do cursor com componente 1 ao longo da câmera.
     glm::vec3 ray(ImVec2 cursor) const {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "actors.hpp"
+#include "blueprint.hpp"
 #include "lights.hpp"
 #include "placement.hpp"
 #include <nlohmann/json_fwd.hpp>
@@ -118,6 +119,8 @@ struct Movement {
 class Exploration {
 public:
     Exploration(const Room& room, const View& start);
+    // Põe o jogador em pé no piso sob a câmera, de qualquer altura; sem cômodos, no terreno.
+    void stand(View& view);
     // Tempo dos blueprints: corre mesmo sem controle do jogador e só para na pausa.
     void circuits(View& view, float dt);
     void advance(View& view, Movement input, float dt, Audio& audio);
@@ -128,6 +131,8 @@ public:
     const char* observation() const;
     // Último blueprint que parou por erro; vazio enquanto todos rodam.
     const std::string& failure() const { return halted; }
+    // Grafo, nó e objeto em que `failure()` parou; vazio enquanto nada parou.
+    const Machine::Halt& haltedAt() const { return haltAt; }
     // Máquina em execução, com as falas e poses dos NPCs; nula sem blueprints.
     const Machine* blueprintMachine() const { return machine.get(); }
     // NPCs com modelo, onde os blueprints os deixaram.
@@ -183,5 +188,6 @@ private:
     // Só existe quando a cena tem NPC.
     std::shared_ptr<Navigator> navigation;
     std::string halted;
+    Machine::Halt haltAt;
 };
 } // namespace venn

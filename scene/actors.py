@@ -1,22 +1,32 @@
-"""Empacota o elenco da Casa dos Venn em VACT v4: python actors.py OUTPUT ...
+"""Empacota personagens e criaturas em VACT v5: python actors.py OUTPUT ...
 
 Os personagens vêm do catálogo data-driven (characters.json por padrão, ou
 --catalog): uma lista de personagens selecionáveis (kind=0) seguida dos
-modelos extras da ocorrência (kind=1 criatura, kind=2 jogador).
+modelos extras da ocorrência (kind=1 criatura, kind=2 jogador). A criatura do
+catálogo aponta para uma ficha de species/; `pack_species` grava o pacote de
+uma ficha só.
 
 Os GLBs são lidos do caminho indicado no catálogo, as texturas externas seguem
 os mapas HDRP -> (sRGB+roughness/alpha, normal+metallic) em 256x256 (com
 fallback para texturas PBR embutidas no GLB) e as animações vêm de
 actor_motion.py.
 
-Formato VACT v4 little-endian:
-    Header: 'VACT', version=4, model_count, layer_count.
+Formato VACT v5 little-endian (texto: tamanho u16 e UTF-8):
+    Header: 'VACT', version=5, model_count, layer_count.
     LayerInfo[layer_count]: cutoff (u8), shadow_cutoff (u8), roughness (u8), flags (u8).
-    Por modelo: kind (u8), id_len (u16), id_utf8, name_len (u16), name_utf8,
+    Por modelo: kind (u8), id (texto), name (texto),
                 default_height (f32), default_radius (f32),
-                joints (u32), floor (f32), rig+clipes (se joints > 0), LOD0, LOD1.
-    Cada clipe: frames (u32), flags (u32, bit 0 = loop), duration (f32), stride (f32),
-                samples[frames*joints] (7*f32), contact[frames] (2*f32 se stride > 0).
+                joints (u32), floor (f32), rig (se joints > 0), LOD0, LOD1.
+                Só uma criatura sem modelo tem joints = 0, com os dois LODs vazios.
+    Rig: ossos[joints] (pai i32, inverse bind 12*f32) e então
+         personagem e jogador: marcos (4*u32), pernas (2 * (3*u32 + 6*f32));
+         criatura: passada (f32), quantidade de partes (u32) e, por parte, id (texto),
+                   quantidade (u32) e juntas (junta u8, âncora u8);
+         quantidade de clipes (u32) e os clipes. O primeiro de uma criatura é o repouso.
+    Cada clipe: nome (texto), frames (u32), flags (u32), duration (f32), stride (f32),
+                samples[frames*joints] (7*f32) e, conforme as flags (bit 0 = loop),
+                contact[frames] (2*f32, bit 1), stretch[frames*joints] (6*f32, bit 2),
+                expression[frames] (3*f32, bit 3).
     Fim do arquivo: todas as camadas RGBA8 256x256 de cor, seguidas das normais.
 
 Peças com recorte por alpha (cabelo, barba, cílios, sobrancelhas) são incluídas
@@ -41,9 +51,11 @@ from PIL import Image
 
 import actor_motion
 import bake
+import species_schema
 
 
-DEFAULT_CATALOG = Path(__file__).resolve().parent / 'characters.json'
+SCENE = Path(__file__).resolve().parent
+DEFAULT_CATALOG = SCENE / 'characters.json'
 REPO_ROOT = Path(__file__).resolve().parents[2]
 KIND_CHARACTER = 0
 KIND_CREATURE = 1
@@ -51,7 +63,15 @@ KIND_PLAYER = 2
 EXTRA_KINDS = {'creature': KIND_CREATURE, 'player': KIND_PLAYER}
 REQUIRED_BONES = ('Hips', 'Spine', 'Chest', 'Head',
                   'Thigh.L', 'Shin.L', 'Foot.L', 'Thigh.R', 'Shin.R', 'Foot.R')
-PARTS = ('Mantle', 'LeftMembrane', 'RightMembrane', 'Filaments', 'Nodule')
+MAX_JOINTS = 255
+REST = 'repouso'
+LOOPING = ('parado', 'andar', 'alerta')
+CLIP_RATE = 60
+CLIP_SECONDS = 600
+NEAR_TRIANGLES = 60000
+FAR_TRIANGLES = 8000
+FINE_TRIANGLES = 16000  # Até aqui, a malha distante sai do colapso de arestas, que é lento e fiel.
+BARE_ROUGHNESS = .76
 TILE = 256
 MAX_LAYERS = 128
 MAX_LOD_VERTS = 260000
@@ -92,6 +112,28 @@ class Mesh:
     vertices: np.ndarray
     faces: np.ndarray
     morph: np.ndarray
+
+
+@dataclass
+class Clip:
+    name: str
+    duration: float
+    stride: float
+    frames: np.ndarray
+    contact: np.ndarray | None
+    loop: bool
+    stretch: np.ndarray | None = None     # por quadro e junta: xx, yy, zz, xy, xz, yz
+    expression: np.ndarray | None = None  # por quadro: os três canais de forma, de 0 a 1
+
+
+@dataclass
+class Rig:
+    parents: list
+    bind: np.ndarray
+    clips: list
+    humanoid: tuple | None = None  # marcos, pernas e solas
+    stride: float = 0.0
+    parts: tuple = ()              # (id, [(junta, âncora)])
 
 
 class SourceGlb:
@@ -840,11 +882,14 @@ class MaterialBank:
         layer = self._store_tile(color_tile, normal_tile, (0, 0, rough_u8, 0), name, key=key)
         return layer, None
 
-    def register_embedded_gltf(self, glb, mat_idx, name=''):
-        """Fallback PBR a partir de materiais e texturas embutidas no próprio GLB."""
+    def register_embedded_gltf(self, glb, mat_idx, name='', *, pbr=None, tint=None):
+        """Fallback PBR a partir de materiais e texturas embutidas no próprio GLB.
+
+        `pbr` substitui os fatores do material; `tint` é a cor linear que multiplica a textura.
+        """
         materials = glb.data.get('materials') or ()
         mat = materials[mat_idx] if mat_idx is not None and 0 <= mat_idx < len(materials) else {}
-        pbr = mat.get('pbrMetallicRoughness') or {}
+        pbr = pbr or mat.get('pbrMetallicRoughness') or {}
         base_color = tuple(float(c) for c in pbr.get('baseColorFactor', (1.0, 1.0, 1.0, 1.0)))
         metallic = float(pbr.get('metallicFactor', 1.0))
         roughness = float(pbr.get('roughnessFactor', 1.0))
@@ -852,7 +897,7 @@ class MaterialBank:
         cutoff = float(mat.get('alphaCutoff', 0.5)) if alpha_mode == 'MASK' else 0.0
         shadow_cutoff = cutoff if cutoff > 0.0 else 0.0
         normal_scale = float((mat.get('normalTexture') or {}).get('scale', 1.0))
-        key = ('gltf_embedded', str(glb.path), mat_idx)
+        key = ('gltf_embedded', str(glb.path), mat_idx, None if tint is None else tuple(tint))
         if key in self.by_key:
             return self.by_key[key], None
 
@@ -874,7 +919,8 @@ class MaterialBank:
             with Image.open(io.BytesIO(raw)) as img:
                 return np.asarray(img.convert(mode), dtype=np.float32) / 255.0
 
-        tint = np.asarray(base_color[:3], dtype=np.float32)
+        srgb_tint = (np.asarray(base_color[:3], dtype=np.float32) if tint is None
+                     else bake.linear_to_srgb(np.asarray(tint, dtype=np.float32)))
         color_tile = np.empty((TILE, TILE, 4), dtype=np.uint8)
         normal_tile = np.empty((TILE, TILE, 4), dtype=np.uint8)
         is_cutout = cutoff > 0.0
@@ -897,16 +943,16 @@ class MaterialBank:
                 rgb_dilated, _ = _dilate_masked_rgb(base_img[..., :3], alpha_raw > 0.1, iterations=6)
                 srgb = _resize_rgb_f32(rgb_dilated, (TILE, TILE))
                 alpha_small = _preserve_alpha_coverage(alpha_raw, _resize_channel_box(alpha_raw, (TILE, TILE)), cutoff)
-                lin = bake.srgb_to_linear(srgb) * bake.srgb_to_linear(tint)
+                lin = bake.srgb_to_linear(srgb) * bake.srgb_to_linear(srgb_tint)
                 color_tile[..., :3] = bake.unorm8(bake.linear_to_srgb(lin))
                 color_tile[..., 3] = bake.unorm8(alpha_small)
             else:
                 srgb = _resize_rgb_f32(base_img, (TILE, TILE))
-                lin = bake.srgb_to_linear(srgb) * bake.srgb_to_linear(tint)
+                lin = bake.srgb_to_linear(srgb) * bake.srgb_to_linear(srgb_tint)
                 color_tile[..., :3] = bake.unorm8(bake.linear_to_srgb(lin))
                 color_tile[..., 3] = bake.unorm8(rough_map)
         else:
-            color_tile[..., :3] = bake.unorm8(tint)
+            color_tile[..., :3] = bake.unorm8(srgb_tint)
             color_tile[..., 3] = bake.unorm8(np.float32(base_color[3] if is_cutout else rough_const))
 
         nrm_img = read_image(mat.get('normalTexture'), 'RGB')
@@ -1303,9 +1349,27 @@ def _resolve_model_path(raw_file, source_dir, catalog_dir):
     return (REPO_ROOT / path).resolve()
 
 
+def _catalog_species(entry, where, seen_ids):
+    ident = entry.get('species')
+    if not isinstance(ident, str) or not species_schema.ID_RE.fullmatch(ident):
+        raise ValueError(f"{where}: a criatura precisa citar uma espécie em 'species' ({ident!r}).")
+    path = SCENE / 'species' / f'{ident}.json'
+    if not path.is_file():
+        raise ValueError(f"{where}: a espécie '{ident}' não existe: {path}")
+    if ident in seen_ids:
+        raise ValueError(f"{where}: identificador de personagem duplicado: '{ident}'.")
+    seen_ids.add(ident)
+    species = species_schema.validate(json.loads(path.read_text(encoding='utf-8')))
+    if species['id'] != ident:
+        raise ValueError(f"{path}: o id {species['id']!r} não confere com o nome do arquivo.")
+    return {'id': ident, 'name': species['nome'], 'kind': KIND_CREATURE, 'file': path, 'species': species}
+
+
 def _validate_catalog_entry(entry, where, source_dir, catalog_dir, seen_ids, *, require_kind=False):
     if not isinstance(entry, dict):
         raise ValueError(f'{where}: entrada inválida no catálogo de personagens (esperado objeto JSON).')
+    if require_kind and entry.get('kind') == 'creature':
+        return _catalog_species(entry, where, seen_ids)
     char_id = entry.get('id')
     if (not isinstance(char_id, str) or not char_id.strip() or '/' in char_id or
             any(ch.isspace() for ch in char_id)):
@@ -1342,9 +1406,6 @@ def _validate_catalog_entry(entry, where, source_dir, catalog_dir, seen_ids, *, 
     animations_hint = entry.get('animations', '')
     if not isinstance(animations_hint, str):
         raise ValueError(f"Personagem '{char_id}': campo opcional 'animations' deve ser texto.")
-    core_material = entry.get('core_material', '')
-    if not isinstance(core_material, str):
-        raise ValueError(f"Personagem '{char_id}': campo opcional 'core_material' deve ser texto.")
     rescale_clips = entry.get('rescale_clips', False)
     if not isinstance(rescale_clips, bool):
         raise ValueError(f"Personagem '{char_id}': campo opcional 'rescale_clips' deve ser booleano.")
@@ -1355,11 +1416,19 @@ def _validate_catalog_entry(entry, where, source_dir, catalog_dir, seen_ids, *, 
         'kind': kind,
         'materials': materials_hint.strip(),
         'animations': animations_hint.strip(),
-        'core_material': core_material.strip(),
         'rescale_clips': rescale_clips,
         'height': float(height) if height is not None else None,
         'radius': float(radius) if radius is not None else None,
     }
+
+
+def load_finishes(catalog_path):
+    """Rugosidade dos materiais que o GLB deixa sem PBR, pelo nome do material."""
+    finishes = json.loads(Path(catalog_path).read_text(encoding='utf-8')).get('finishes', {})
+    if not isinstance(finishes, dict) or not all(type(value) in (int, float) and 0 <= value <= 1
+                                                 for value in finishes.values()):
+        raise ValueError(f'{catalog_path}: "finishes" deve levar nomes de material a números de 0 a 1.')
+    return finishes
 
 
 def load_catalog(catalog_path, source_dir):
@@ -1535,18 +1604,16 @@ def resident(entry, source_dir, assets, guid_map, motion_dir, motion_bin, bank, 
     clips = sample_resident_clips(
         char_id, glb_path, anim_prefix, motion_dir, motion_bin,
         joint_names, parents, rest_unscaled, legs, rig_scale, rig_trans, entry['rescale_clips'], deps)
-    return (KIND_CHARACTER, char_id, char_name, default_height, default_radius,
-            floor, (roles, legs, soles, parents, bind, clips), (near, far))
+    return (KIND_CHARACTER, char_id, char_name, default_height, default_radius, floor,
+            Rig(parents, bind, named_clips(actor_motion.RESIDENT_CLIPS, clips), (roles, legs, soles)), (near, far))
 
 
-def palette(glb, material, colors, core_marker):
-    mat = glb.data['materials'][material]
-    spec = mat.get('pbrMetallicRoughness')
-    if spec is None:
-        # parasite.glb omite pbrMetallicRoughness;
-        # seguir VennRoom.cs:484-487 para não cair no padrão metálico 1.0 do glTF.
-        core = bool(core_marker) and core_marker in mat.get('name', '')
-        spec = {'roughnessFactor': 0.34 if core else 0.76, 'metallicFactor': 0.0}
+def named_clips(names, clips):
+    return [Clip(name, *clip) for name, clip in zip(names, clips, strict=True)]
+
+
+def palette(spec, colors):
+    """Textura que contém as cores dos vértices, no plano em que elas mais variam, e a UV de cada uma."""
     rgb = colors * np.asarray(spec.get('baseColorFactor', (1, 1, 1, 1)))[:3]
     center = rgb.mean(axis=0)
     offset = rgb - center
@@ -1568,55 +1635,417 @@ def palette(glb, material, colors, core_marker):
     return uv, (base, normal)
 
 
-def parasite(entry, bank, deps):
-    glb_path = entry['file']
-    deps.add(glb_path.resolve())
-    glb = SourceGlb(glb_path)
+@dataclass
+class Joint:
+    """Junta de uma criatura. `offset` leva a malha ao espaço do nó; `group` são as partes que têm malha própria."""
+    node: int
+    group: frozenset
+    offset: np.ndarray
+
+
+@dataclass
+class Shell:
+    """Malha de um nó. `frame` a põe no espaço do corpo; `joints` são as juntas que a movem, uma por influência."""
+    node: int
+    primitives: list
+    targets: list
+    frame: np.ndarray
+    joints: np.ndarray
+
+
+def _target_names(mesh):
+    count = max(len(primitive.get('targets', ())) for primitive in mesh['primitives'])
+    names = mesh.get('extras', {}).get('targetNames', ())
+    return list(names) if len(names) == count else [str(i) for i in range(count)]
+
+
+def _influences(glb, attributes):
+    sets = range(sum(key.startswith('JOINTS_') for key in attributes))
+    return (np.hstack([glb.accessor(attributes[f'JOINTS_{i}']) for i in sets]).astype(np.int32),
+            np.hstack([glb.accessor(attributes[f'WEIGHTS_{i}']) for i in sets]))
+
+
+def _creature_shells(glb, tree, space, parts):
+    """Malhas da cena e as juntas que as movem, sempre do pai para o filho.
+
+    Malha rígida é movida pelo próprio nó. Uma parte marcada por malha recebe juntas só dela, para sumir
+    sem levar a vizinha que usa os mesmos ossos.
+    """
+    nodes, skins = glb.data['nodes'], glb.data.get('skins', ())
+    joints, shells = [], []
+
+    def joint(node, group, offset):
+        for number, other in enumerate(joints):
+            if (other.node, other.group) == (node, group) and np.allclose(
+                    other.offset, offset, rtol=1e-4, atol=1e-4 * np.abs(offset).max()):
+                return number
+        joints.append(Joint(node, group, offset))
+        return len(joints) - 1
+
+    bare = {}
+    for index in tree:
+        node = nodes[index]
+        primitives = [p for p in glb.data['meshes'][node['mesh']]['primitives']
+                      if p.get('mode', 4) in (4, 5, 6)] if 'mesh' in node else ()
+        if not primitives:
+            continue
+        if 'skin' in node:
+            skin = skins[node['skin']]
+            movers = skin['joints']
+            binds = (glb.inverse_binds(skin).astype(np.float64) if 'inverseBindMatrices' in skin
+                     else np.tile(np.eye(4), (len(movers), 1, 1)))
+            used = set()
+            for primitive in primitives:
+                numbers, weights = _influences(glb, primitive['attributes'])
+                used.update(np.unique(numbers[weights > 0]).tolist())
+        else:
+            movers, binds, used = [index], np.eye(4)[None], {0}
+        frame = space @ tree[movers[0]][1] @ binds[0]
+        if np.linalg.cond(frame[:3, :3]) > 1e6:
+            frame = space  # O repouso esconde a malha com escala zero.
+        offsets = binds @ np.linalg.inv(frame)
+        group = frozenset(part['id'] for part in parts if node.get('name', '') in part['malhas'])
+        shells.append(Shell(index, primitives, _target_names(glb.data['meshes'][node['mesh']]), frame, np.array(
+            [joint(mover, group, offsets[i]) if i in used else -1 for i, mover in enumerate(movers)])))
+        for mover, offset in zip(movers, offsets):
+            bare.setdefault(mover, offset)
+    if not shells:
+        raise ValueError(f'{glb.filename}: o modelo não tem malha')
+    if len(joints) > MAX_JOINTS:
+        raise ValueError(f'{glb.filename}: o modelo precisa de {len(joints)} juntas e o motor aceita {MAX_JOINTS}. '
+                         'Una ossos ou marque partes por osso em vez de por malha.')
+    # Osso que só leva outros suaviza a troca de clipes, mas não faz falta quando não cabe.
+    idle = [node for node in bare if all(node != other.node for other in joints)]
+    if len(joints) + len(idle) <= MAX_JOINTS:
+        joints += [Joint(node, frozenset(), bare[node]) for node in idle]
+
+    rank = {node: place for place, node in enumerate(tree)}
+    order = sorted(range(len(joints)), key=lambda number: rank[joints[number].node])
+    place = np.append(np.argsort(order), -1)
+    for shell in shells:
+        shell.joints = place[shell.joints]
+    return [joints[number] for number in order], shells
+
+
+def _creature_parents(joints, tree):
+    first = {}
+    for number, joint in enumerate(joints):
+        first.setdefault(joint.node, number)
+    parents = []
+    for joint in joints:
+        node = tree[joint.node][0]
+        while node != -1 and node not in first:
+            node = tree[node][0]
+        parents.append(-1 if node == -1 else first[node])
+    return parents
+
+
+def _creature_parts(glb, tree, joints, shells, parts):
+    """Juntas de cada parte. A âncora é a mais alta da mesma malha ou do mesmo osso: tudo recolhe a um ponto."""
+    nodes = glb.data['nodes']
+    bones = {joint for skin in glb.data.get('skins', ()) for joint in skin['joints']}
+    result = []
+    for part in parts:
+        label = part['nome'] or part['id']
+        found = {}
+
+        def claim(numbers):
+            anchor = min(numbers)
+            for number in numbers:
+                found[number] = min(found.get(number, anchor), anchor)
+
+        for name in part['malhas']:
+            meshes = [shell for shell in shells if nodes[shell.node].get('name', '') == name]
+            if not meshes:
+                raise ValueError(f'A parte "{label}" cita a malha "{name}", que o modelo não tem.')
+            for shell in meshes:
+                claim({int(number) for number in shell.joints if number >= 0})
+        for name in part['ossos']:
+            roots = {bone for bone in bones if nodes[bone].get('name', '') == name}
+            carried = set()
+            for number, joint in enumerate(joints):
+                node = joint.node
+                while node != -1 and node not in roots:
+                    node = tree[node][0]
+                if node != -1:
+                    carried.add(number)
+            if not carried:
+                raise ValueError(f'A parte "{label}" cita o osso "{name}", que não move nenhuma malha do modelo.')
+            claim(carried)
+        if not found:
+            raise ValueError(f'A parte "{label}" não tem malha nem osso no modelo.')
+        result.append((part['id'], sorted(found.items())))
+    return result
+
+
+def _creature_poses(worlds, joints, parents, space):
+    """Quadros rígidos de cada junta em relação ao pai e a deformação que sobra, se houver.
+
+    No repouso toda junta fica sem giro; a deformação é a escala e o cisalhamento, aplicados antes do giro.
+    """
+    count = max(len(worlds[joint.node]) for joint in joints)
+    origins = np.empty((count, len(joints), 3))
+    turns, stretch = np.empty((2, count, len(joints), 3, 3))
+    for number, joint in enumerate(joints):
+        matrix = space @ worlds[joint.node] @ joint.offset
+        anchor = np.linalg.inv(joint.offset)[:, 3]
+        origins[:, number] = (matrix @ anchor)[:, :3]
+        u, size, v = np.linalg.svd(matrix[:, :3, :3])
+        mirrored = np.linalg.det(u @ v) < 0
+        u[mirrored, :, 2] *= -1
+        size[mirrored, 2] *= -1
+        turns[:, number] = u @ v
+        stretch[:, number] = (v.transpose(0, 2, 1) * size[:, None]) @ v
+    frames = np.empty((count, len(joints), 7))
+    for number, parent in enumerate(parents):
+        origin, turn = origins[:, number], turns[:, number]
+        if parent != -1:
+            back = turns[:, parent].transpose(0, 2, 1)
+            origin = np.einsum('fij,fj->fi', back, origin - origins[:, parent])
+            turn = back @ turn
+        frames[:, number, :3] = origin
+        frames[:, number, 3:] = actor_motion._matrix_quats(turn)
+    if not np.all(np.isfinite(frames)) or not np.all(np.isfinite(stretch)):
+        raise ValueError('a animação tem valores inválidos')
+    if np.abs(stretch - np.eye(3)).max() < 1e-4:
+        return frames.astype('<f4'), None
+    rows, columns = (0, 1, 2, 0, 0, 1), (0, 1, 2, 1, 2, 2)
+    return frames.astype('<f4'), stretch[:, :, rows, columns].astype('<f4')
+
+
+def _creature_track(glb, nodes, tree, own, name, times):
+    """Movimento dos nós e das formas num clipe. Entre arquivos diferentes, os nós casam pelo nome."""
+    import species_mesh  # Ele importa este módulo.
+    animation = next(a for a in glb.data['animations'] if a.get('name') == name)
+    named = {nodes[index].get('name', ''): index for index in reversed(tree)}
+    tracks, shapes = {}, {}
+    for channel in animation['channels']:
+        target, kind = channel['target'].get('node'), channel['target']['path']
+        if target is None or kind not in (*species_mesh.CHANNELS, 'weights'):
+            continue
+        source = glb.data['nodes'][target]
+        index = target if own else named.get(source.get('name', ''))
+        if index not in tree:
+            continue
+        sampler = animation['samplers'][channel['sampler']]
+        method = sampler.get('interpolation', 'LINEAR')
+        if method not in ('LINEAR', 'STEP'):
+            raise ValueError(f'O clipe "{name}" usa interpolação {method}. Exporte com LINEAR ou STEP.')
+        keys = glb.accessor(sampler['input'])[:, 0]
+        values = glb.accessor(sampler['output']).astype(np.float64)
+        if kind == 'weights':
+            values = values.reshape(len(keys), -1)
+        sampled = species_mesh._sample(times, keys, values, kind == 'rotation', method == 'STEP')
+        if kind == 'weights':
+            # Malhas com a mesma forma se movem juntas.
+            shapes.update(zip(_target_names(glb.data['meshes'][source['mesh']]), sampled.T))
+        else:
+            tracks.setdefault(index, {})[kind] = sampled
+    if not tracks and not shapes:
+        raise ValueError(f'O clipe "{name}" não move nada neste modelo.')
+    return tracks, shapes
+
+
+def _creature_clips(glb, path, tree, joints, parents, space, movement, deps):
+    """Repouso e um clipe por ação ligada na ficha, cada um com as formas que move."""
+    import species_mesh
+    nodes = glb.data['nodes']
+    source = (SCENE / movement['animacoes']).resolve() if movement['animacoes'] else path
+    wanted = {action: name for action, name in movement['clipes'].items() if name}
+    spans = {}
+    if wanted:
+        deps.add(source)
+        spans = {name: (start, stop) for name, start, stop in species_mesh.clips(source)}
+    loaded = species_mesh.Model(nodes, tree, [], [])
+    clips, shapes = [], []
+
+    def add(action, duration, tracks, count, moved):
+        frames, stretch = _creature_poses(species_mesh._worlds(loaded, tracks, count), joints, parents, space)
+        if len(frames) == 1:  # Nenhuma junta se move: repouso ou clipe só de formas.
+            frames = np.repeat(frames, count, axis=0)
+            stretch = None if stretch is None else np.repeat(stretch, count, axis=0)
+        stride = movement['passada'] if action == 'andar' else 0.0
+        clips.append(Clip(action, duration, stride, frames, None, action in (REST, *LOOPING), stretch))
+        shapes.append(moved)
+
+    add(REST, 1.0, {}, 2, {})
+    for action, name in wanted.items():
+        if name not in spans:
+            raise ValueError(f'O clipe "{name}" não existe no arquivo de animações.')
+        start, stop = spans[name]
+        if stop - start > CLIP_SECONDS:
+            raise ValueError(f'O clipe "{name}" passa de {CLIP_SECONDS} segundos.')
+        count = max(2, math.ceil((stop - start) * CLIP_RATE) + 1)
+        tracks, moved = _creature_track(species_mesh.source(source), nodes, tree, source == path, name,
+                                        np.linspace(start, stop, count))
+        add(action, max(stop - start, 1 / CLIP_RATE), tracks, count, moved)
+    return clips, shapes
+
+
+def _creature_channels(shells, clips, shapes):
+    """Escolhe as formas que ocupam os três canais e devolve {nome: (canal, mínimo, tamanho)}.
+
+    O peso inicial gravado no GLB não conta: o repouso é a malha sem formas, como no editor.
+    """
+    names = list(dict.fromkeys(name for shell in shells for name in shell.targets))
+    moved = [name for name in names if any(np.any(shape.get(name, 0)) for shape in shapes)]
+    if len(moved) > 3:
+        raise ValueError(f'Os clipes movem {len(moved)} formas ({", ".join(moved)}); o motor aceita três por modelo.')
+    chosen = set((moved + [name for name in names if name not in moved])[:3])
+    channels = {}
+    for channel, name in enumerate(name for name in names if name in chosen):
+        values = [shape[name] for shape in shapes if name in shape]
+        low = min([0.0, *(float(v.min()) for v in values)])
+        channels[name] = channel, low, max([1.0, *(float(v.max()) for v in values)]) - low
+    for clip, shape in zip(clips, shapes):
+        expression = np.zeros((len(clip.frames), 3))
+        for name, (channel, low, size) in channels.items():
+            expression[:, channel] = (shape.get(name, 0.0) - low) / size
+        if np.any(expression):
+            clip.expression = np.clip(expression, 0, 1).astype('<f4')
+    return channels
+
+
+def _creature_mesh(glb, shell, primitive, channels, joints):
+    """Malha de uma primitiva no espaço do corpo, ainda sem material."""
+    attributes, linear = primitive['attributes'], shell.frame[:3, :3]
+    faces = primitive_faces(glb, primitive)
+    if np.linalg.det(linear) < 0:
+        faces = faces[:, ::-1]  # Reflexão troca a frente do triângulo.
+    position = glb.accessor(attributes['POSITION']).astype(np.float64)
+    v = np.zeros(len(position), dtype=VERTEX)
+    v['ao'] = 1.0
+    deltas = np.zeros((len(v), 3, 2, 3))
+    turn = np.linalg.inv(linear).T
+    normal = glb.accessor(attributes['NORMAL']) @ turn.T if 'NORMAL' in attributes else np.zeros((len(v), 3))
+    size = np.linalg.norm(normal, axis=1, keepdims=True)
+    for name, target in zip(shell.targets, primitive.get('targets', ())):
+        if name not in channels:
+            continue
+        channel, low, scale = channels[name]
+        if 'POSITION' in target:
+            shape = glb.accessor(target['POSITION'])
+            position = position + low * shape
+            deltas[:, channel, 0] = scale * shape @ linear.T
+        if 'NORMAL' in target and 'NORMAL' in attributes:
+            deltas[:, channel, 1] = np.divide(scale * glb.accessor(target['NORMAL']) @ turn.T, size,
+                                              out=np.zeros((len(v), 3)), where=size > 0)
+    v['position'] = position @ linear.T + shell.frame[:3, 3]
+    v['normal'] = bake.unit_vectors(normal)
+    if 'skin' in glb.data['nodes'][shell.node]:
+        numbers, weights = _influences(glb, attributes)
+        v['joint'], v['weight'] = quantize_weights_batch(np.where(weights > 0, shell.joints[numbers], 0), weights, joints)
+    else:
+        v['joint'][:, 0], v['weight'][:, 0] = shell.joints[0], 255
+    if 'NORMAL' not in attributes:
+        # Malha sem normais fica facetada, como pede o glTF.
+        corners = faces.ravel()
+        v, deltas, faces = v[corners], deltas[corners], np.arange(len(corners), dtype=np.int32).reshape(-1, 3)
+        v['normal'] = np.repeat(bake.unit_vectors(face_vectors(v['position'].astype(np.float64)[faces])), 3, axis=0)
+        return Mesh(v, faces, deltas.astype('<f4')), corners
+    return Mesh(v, faces, deltas.astype('<f4')), np.arange(len(v))
+
+
+def _creature_paint(glb, meshes, bank, finishes):
+    """Dá camada e UV a cada malha. `meshes` traz (primitiva, malha, vértice de origem)."""
+    materials = glb.data.get('materials') or ()
+    colored = {}
+    for primitive, mesh, origin in meshes:
+        attributes, index = primitive['attributes'], primitive.get('material')
+        material = {} if index is None else materials[index]
+        name = material.get('name', '')
+        # Sem PBR, o padrão do glTF seria metal áspero; aqui é matéria comum.
+        pbr = material.get('pbrMetallicRoughness') or dict(
+            metallicFactor=0.0, roughnessFactor=finishes.get(name, BARE_ROUGHNESS))
+        colors = glb.accessor(attributes['COLOR_0'])[origin, :3] if 'COLOR_0' in attributes else np.ones((1, 3))
+        textures = [info for info in (pbr.get('baseColorTexture'), pbr.get('metallicRoughnessTexture'),
+                                      material.get('normalTexture')) if info]
+        if not textures and np.ptp(colors, axis=0).max() > 1e-4:
+            colored.setdefault(index, (pbr, name, []))[2].append((mesh, colors))
+            continue
+        # A cor por vértice vira a média dela: com textura, o motor não tem onde guardar as duas.
+        tint = np.asarray(pbr.get('baseColorFactor', (1, 1, 1, 1))[:3]) * colors.mean(axis=0)
+        mesh.vertices['layer'], _ = bank.register_embedded_gltf(glb, index, name, pbr=pbr, tint=tint.tolist())
+        uv = textures and attributes.get(f'TEXCOORD_{textures[0].get("texCoord", 0)}')
+        if textures and uv is not None:
+            mesh.vertices['uv'] = glb.accessor(uv)[origin]
+    for index, (pbr, name, painted) in colored.items():
+        uv, tiles = palette(pbr, np.concatenate([colors for _, colors in painted]))
+        layer = bank.register_raw(*tiles, ('cores', str(glb.path), index), name)
+        for mesh, part in zip((mesh for mesh, _ in painted),
+                              np.split(uv, np.cumsum([len(colors) for _, colors in painted[:-1]]))):
+            mesh.vertices['uv'] = part
+            mesh.vertices['layer'] = layer
+
+
+def _creature_lods(meshes, joints):
+    import species_mesh
+
+    def share(limit):
+        # As malhas pequenas ficam inteiras; as grandes dividem o que sobra.
+        result, left = list(meshes), limit
+        for place, number in enumerate(sorted(range(len(meshes)), key=lambda i: len(meshes[i].faces))):
+            result[number] = species_mesh._reduce(meshes[number], left // (len(meshes) - place), joints)
+            left -= len(result[number].faces)
+        return result
+
+    meshes = share(NEAR_TRIANGLES)
+    if sum(len(mesh.faces) for mesh in meshes) <= FINE_TRIANGLES:
+        far = [reduce_mesh(mesh, .48, np.zeros(len(mesh.vertices), dtype=bool), False, joints) for mesh in meshes]
+    else:
+        far = share(FAR_TRIANGLES)
+    near, far = join_meshes(meshes), join_meshes(far)
+    if len(near.vertices) > MAX_LOD_VERTS:
+        raise ValueError(f'o modelo tem {len(near.vertices)} vértices e o motor aceita {MAX_LOD_VERTS}')
+    return near, far if len(far.vertices) <= len(near.vertices) else near
+
+
+def _creature_floor(vertices, worlds, joints, space):
+    """Altura do ponto mais baixo no repouso, que pode não ser a pose em que a malha foi presa aos ossos."""
+    rest = np.stack([space @ worlds[joint.node][0] @ joint.offset for joint in joints])[:, 1]
+    position = np.column_stack((vertices['position'], np.ones(len(vertices))))
+    height = np.einsum('vki,vi->vk', rest[vertices['joint']], position)
+    return float((height * (vertices['weight'] / 255.)).sum(axis=1).min())
+
+
+def creature(species, bank, deps, finishes):
+    """Modelo de uma ficha de espécie. Recursos são relativos a engine/scene."""
+    import species_mesh
+    spec, movement = species['corpo']['modelo'], species['movimento']
+    head = (KIND_CREATURE, species['id'], species['nome'] or species['id'], spec['altura'], spec['raio'])
+    if not spec['recurso']:
+        return (*head, 0.0, None, None)
+    if not spec['escala'] > 0:
+        raise ValueError('A escala precisa ser maior que zero.')
+    if not movement['passada'] > 0:
+        raise ValueError('A passada precisa ser maior que zero.')
+    path = (SCENE / spec['recurso']).resolve()
+    deps.add(path)
+    glb = species_mesh.source(path)
     tree = hierarchy(glb)
-    parts = {n['name']: n['mesh'] for n in glb.data['nodes'] if 'mesh' in n}
-    color_sets = {}
-    raw = []
-    axis = np.array(((1, 0, 0), (0, 0, 1), (0, -1, 0)))
-    for node, n in enumerate(glb.data['nodes']):
-        if 'mesh' in n and not np.allclose(tree[node][1], np.eye(4), atol=1e-5):
-            raise ValueError(f'{glb.filename}: transformação inesperada de {n["name"]}')
-    for name in PARTS:
-        m = glb.data['meshes'][parts[name]]
-        [p] = m['primitives']
-        a = p['attributes']
-        material = p['material']
-        rgb = glb.accessor(a['COLOR_0'])[:, :3]
-        color_sets.setdefault(material, []).append(rgb)
-        v = np.zeros(len(rgb), dtype=VERTEX)
-        v['position'] = glb.accessor(a['POSITION']) @ axis.T
-        v['normal'] = glb.accessor(a['NORMAL']) @ axis.T
-        v['ao'] = 1.
-        deltas = np.zeros((len(v), 3, 2, 3), dtype='<f4')
-        if name in ('Mantle', 'Filaments'):
-            targets = dict(zip(m['extras']['targetNames'], p['targets'], strict=True))
-            for j, target in enumerate(('Reach', 'Pull')):
-                for k, field in enumerate(('POSITION', 'NORMAL')):
-                    deltas[:, j, k] = glb.accessor(targets[target][field]) @ axis.T
-        raw.append((material, Mesh(v, primitive_faces(glb, p), deltas)))
-    slots, data = {}, {}
-    for material, colors in color_sets.items():
-        uv, tiles = palette(glb, material, np.concatenate(colors), entry['core_material'])
-        slots[material] = bank.register_raw(tiles[0], tiles[1], ('parasite', material))
-        data[material] = iter(np.split(uv, np.cumsum([len(c) for c in colors[:-1]])))
-    near, far = [], []
-    for material, mesh in raw:
-        mesh.vertices['uv'] = next(data[material])
-        mesh.vertices['layer'] = slots[material]
-        part = compact(mesh, mesh.faces)
-        near.append(part)
-        far.append(reduce_mesh(part, .48, np.zeros(len(part.vertices), dtype=bool), False))
-    original, reduced = join_meshes(near), join_meshes(far)
-    floor = float(original.vertices['position'][:, 1].min())
-    auto_height, auto_radius = compute_default_dimensions(original.vertices, floor)
-    default_height = entry['height'] if entry['height'] is not None else auto_height
-    default_radius = entry['radius'] if entry['radius'] is not None else auto_radius
-    return (KIND_CREATURE, entry['id'], entry['name'], default_height, default_radius,
-            floor, None, (original, reduced))
+    space = (species_mesh.Z_UP if spec['eixo_z_para_cima'] else np.eye(4)) * (*[spec['escala']] * 3, 1)
+    parts = species['corpo']['partes']
+    joints, shells = _creature_shells(glb, tree, space, parts)
+    parents = _creature_parents(joints, tree)
+    claimed = _creature_parts(glb, tree, joints, shells, parts)
+    clips, shapes = _creature_clips(glb, path, tree, joints, parents, space, movement, deps)
+    channels = _creature_channels(shells, clips, shapes)
+    meshes = [(primitive, *_creature_mesh(glb, shell, primitive, channels, len(joints)))
+              for shell in shells for primitive in shell.primitives]
+    _creature_paint(glb, meshes, bank, finishes)
+    near, far = _creature_lods([compact(mesh, mesh.faces) for _, mesh, _ in meshes], len(joints))
+    bind = np.tile(np.eye(4), (len(joints), 1, 1))
+    for matrix, joint in zip(bind, joints):
+        matrix[:3, 3] = -np.linalg.inv(joint.offset)[:3, 3]
+    floor = _creature_floor(near.vertices, {node: world[None] for node, (_, world) in tree.items()}, joints, space)
+    return (*head, floor, Rig(parents, bind, clips, stride=movement['passada'], parts=claimed), (near, far))
+
+
+def pack_species(species, output):
+    """Grava em `output` um pacote só com a criatura da ficha `species`."""
+    bank = MaterialBank(set())
+    model = creature(species, bank, bank.deps, load_finishes(DEFAULT_CATALOG))
+    write_package(output, [model], bank.tiles, bank.layer_info)
 
 
 def bane_duster(entry, duster_npz, source_dir, motion_dir, motion_bin, bank, deps):
@@ -1832,8 +2261,8 @@ def bane_duster(entry, duster_npz, source_dir, motion_dir, motion_bin, bank, dep
     default_height = entry['height'] if entry['height'] is not None else auto_height
     default_radius = entry['radius'] if entry['radius'] is not None else auto_radius
     clips = actor_motion.clips(entry['animations'], motion_dir, motion_bin, joint_names, parents, rest, legs)
-    return (KIND_PLAYER, entry['id'], entry['name'], default_height, default_radius,
-            floor, (roles, legs, soles, parents, bind, clips), (near, far))
+    return (KIND_PLAYER, entry['id'], entry['name'], default_height, default_radius, floor,
+            Rig(parents, bind, named_clips(actor_motion.BANE_CLIPS, clips), (roles, legs, soles)), (near, far))
 
 
 def write_package(output, models, tiles, layer_info):
@@ -1842,44 +2271,49 @@ def write_package(output, models, tiles, layer_info):
         def put(fmt, *values):
             file.write(struct.pack('<' + fmt, *values))
 
-        put('4s3I', b'VACT', 4, len(models), len(tiles))
+        def put_text(value):
+            raw = value.encode('utf-8')
+            if len(raw) > 0xFFFF:
+                raise ValueError(f'Texto longo demais para o pacote: {value[:40]}…')
+            put('H', len(raw))
+            file.write(raw)
+
+        put('4s3I', b'VACT', 5, len(models), len(tiles))
         for info in layer_info:
             put('4B', *info)
         for model_idx, (kind, char_id, char_name, default_height, default_radius,
-                        floor, rig, (near, far)) in enumerate(models):
-            id_bytes = char_id.encode('utf-8')
-            name_bytes = char_name.encode('utf-8')
-            if len(id_bytes) > 0xFFFF or len(name_bytes) > 0xFFFF:
-                raise ValueError(f"Identificador ou nome longo demais para '{char_id}'.")
-            put('BH', kind, len(id_bytes))
-            file.write(id_bytes)
-            put('H', len(name_bytes))
-            file.write(name_bytes)
+                        floor, rig, meshes) in enumerate(models):
+            put('B', kind)
+            put_text(char_id)
+            put_text(char_name)
             put('2f', float(default_height), float(default_radius))
-            put('If', len(rig[3]) if rig else 0, floor)
-            if kind == KIND_CREATURE and rig is not None:
-                raise ValueError(f"Criatura '{char_id}' não deve possuir rig.")
-            if kind == KIND_CHARACTER:
-                if rig is None or len(rig[5]) != len(actor_motion.RESIDENT_CLIPS):
-                    raise ValueError(f"Personagem '{char_id}' sem os {len(actor_motion.RESIDENT_CLIPS)} clipes esperados.")
-                if rig[5][1][1] <= 0.0:
-                    raise ValueError(f"Personagem '{char_id}' sem passada válida no clipe de caminhada.")
-            if kind == KIND_PLAYER and (rig is None or len(rig[5]) != len(actor_motion.BANE_CLIPS)):
-                raise ValueError(f"Jogador '{char_id}' sem os {len(actor_motion.BANE_CLIPS)} clipes esperados.")
-            if rig:
-                roles, legs, soles, parents, bind, clips = rig
+            put('If', len(rig.parents) if rig else 0, floor)
+            if rig is None:
+                put('6I', *(0,) * 6)  # Dois LODs vazios.
+                continue
+            for parent, matrix in zip(rig.parents, rig.bind, strict=True):
+                put('i12f', parent, *matrix[:3].T.ravel())
+            if rig.humanoid:
+                roles, legs, soles = rig.humanoid
                 put('4I', *roles)
                 for leg, points in zip(legs, soles, strict=True):
                     put('3I6f', *leg, *points.ravel())
-                for parent, matrix in zip(parents, bind, strict=True):
-                    put('i12f', parent, *matrix[:3].T.ravel())
-                put('I', len(clips))
-                for duration, stride, frames, contact, loop in clips:
-                    flags = 1 if loop else 0
-                    put('2I2f', len(frames), flags, duration, stride)
-                    file.write(np.ascontiguousarray(frames, dtype='<f4'))
-                    if stride > 0.0:
-                        file.write(np.ascontiguousarray(contact, dtype='<f4'))
+            else:
+                put('fI', rig.stride, len(rig.parts))
+                for ident, joints in rig.parts:
+                    put_text(ident)
+                    put('I', len(joints))
+                    file.write(np.asarray(joints, dtype=np.uint8).tobytes())
+            put('I', len(rig.clips))
+            for clip in rig.clips:
+                extras = clip.contact, clip.stretch, clip.expression
+                flags = clip.loop | sum(2 << bit for bit, rows in enumerate(extras) if rows is not None)
+                put_text(clip.name)
+                put('2I2f', len(clip.frames), flags, clip.duration, clip.stride)
+                for rows in (clip.frames, *extras):
+                    if rows is not None:
+                        file.write(np.ascontiguousarray(rows, dtype='<f4'))
+            near, far = meshes
             if len(far.vertices) > len(near.vertices) or len(far.faces) > len(near.faces):
                 raise ValueError(f'LOD1 maior que LOD0 no modelo {model_idx}')
             for mesh in (near, far):
@@ -1911,7 +2345,7 @@ def write_depfile(depfile_path, output_path, deps):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Empacota o elenco do catálogo em VACT v4.')
+    parser = argparse.ArgumentParser(description='Empacota o elenco do catálogo em VACT v5.')
     parser.add_argument('output_pos', nargs='?', type=Path)
     parser.add_argument('--output', dest='output_opt', type=Path)
     parser.add_argument('--catalog', type=Path, default=DEFAULT_CATALOG)
@@ -1941,7 +2375,8 @@ def main():
         ]
         for entry in extras:
             if entry['kind'] == KIND_CREATURE:
-                models.append(parasite(entry, bank, deps))
+                deps.add(entry['file'])
+                models.append(creature(entry['species'], bank, deps, load_finishes(catalog_path)))
             elif entry['kind'] == KIND_PLAYER:
                 models.append(bane_duster(entry, args.duster, source_dir, motion_dir,
                                           motion_bin, bank, deps))

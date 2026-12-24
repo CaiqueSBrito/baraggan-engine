@@ -29,8 +29,6 @@ constexpr std::array<Tutorial::RouteStep, 6> openingRoute{{
     {"Volte à cabine e vigie até o movimento aparecer.", "X VIGIA"},
 }};
 
-glm::vec2 xz(glm::vec3 v) { return {v.x, v.z}; }
-
 // Relógio HH:MM a partir dos segundos desde 00:00.
 std::string clockLabel(double seconds) {
     const int minute = int(std::fmod(std::fmod(seconds, 86400.) + 86400., 86400.) / 60.);

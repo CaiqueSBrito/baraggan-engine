@@ -303,15 +303,17 @@ struct FrameLimit {
     }
 };
 
-void panel(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor& stats) {
+// `top` é a altura ocupada pela barra do teste do editor; zero no jogo.
+void panel(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor& stats, float top = 0) {
     const auto& m = renderer.metrics;
     auto& view = camera.view;
-    ImGui::SetNextWindowSizeConstraints({0,0}, {FLT_MAX, ImGui::GetIO().DisplaySize.y - 36.f});
-    ImGui::SetNextWindowPos({18, 18}, ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSizeConstraints({0,0}, {FLT_MAX, ImGui::GetIO().DisplaySize.y - top - 36.f});
+    ImGui::SetNextWindowPos({18, top + 18}, ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowBgAlpha(.91f);
     ImGui::Begin("VIGÍLIA  /  ENGINE " VIGILIA_VERSION, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse);
+    if (const auto at = ImGui::GetWindowPos(); at.y < top) ImGui::SetWindowPos({at.x, top});
     const auto* zone = renderer.room().zone(view.eye);
-    ImGui::TextColored({.94f,.75f,.48f,1}, "CASA DOS VENN    /    %s", zone ? zone->name : "Exterior");
+    ImGui::TextColored({.94f,.75f,.48f,1}, "%s", zone ? zone->name : "Exterior");
     ImGui::Text("%s", m.adapter.c_str());
     ImGui::Text("%u x %u    %u / %u triângulos", m.width, m.height, m.visibleTriangles, m.triangles);
     if (m.innerWidth != m.width) ImGui::Text("Cena em %u x %u", m.innerWidth, m.innerHeight);
@@ -378,9 +380,62 @@ void panel(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor&
     ImGui::Separator();
     ImGui::TextDisabled("WASD andar   Shift correr   Ctrl agachar");
     ImGui::TextDisabled("Mouse direito olhar   E usar   G mover");
-    ImGui::TextDisabled("R restaurar   F1 painel   Esc sair");
+    ImGui::TextDisabled("%s",top > 0 ? "R recomeçar   F6 pausar   Esc parar" : "R restaurar   F1 painel   Esc sair");
     ImGui::End();
 }
+
+// Pacotes de modelo das espécies que a ocorrência usa.
+std::vector<std::filesystem::path> speciesPackages(const OccurrenceSpec& spec) {
+    std::vector<std::filesystem::path> packages;
+    for (const auto& member : spec.creatures) {
+        const auto path = std::filesystem::path(SDL_GetBasePath()) / "especies" / (member.species->id+".vig");
+        if (std::ranges::contains(packages,path)) continue;
+        if (!std::filesystem::exists(path))
+            throw std::runtime_error("O modelo da espécie \""+member.species->id+"\" não está em "+path.string()+
+                                     ". Publique a espécie de novo na aba Criaturas da Biblioteca.");
+        packages.push_back(path);
+    }
+    return packages;
+}
+
+// Onde cada tiro acerta: as caixas das partes, na ordem da ficha.
+void shapeCreatures(Habitat& creatures, const Actors& actors) {
+    std::vector<Habitat::PartBox> boxes;
+    for (size_t i = 0; i < creatures.size(); ++i) {
+        const auto& species = creatures.creature(i).species();
+        boxes.clear();
+        for (const auto& bounds : actors.partBounds(species.id)) {
+            const auto part = std::ranges::find(species.parts,bounds.id,&Species::Part::id);
+            if (part != species.parts.end()) boxes.push_back({int(part-species.parts.begin()),bounds.low,bounds.high});
+        }
+        creatures.shape(species.id,boxes);
+    }
+}
+
+// As criaturas de `creatures` como `Actors` as desenha.
+struct CreaturePoses {
+    std::vector<CreaturePose> poses;
+    std::vector<std::vector<std::string_view>> lost;
+
+    std::span<const CreaturePose> operator()(const Habitat& creatures) {
+        poses.clear();
+        lost.resize(creatures.size());
+        for (size_t i = 0; i < creatures.size(); ++i) {
+            const auto& c = creatures.creature(i);
+            const auto& species = c.species();
+            lost[i].clear();
+            for (size_t p = 0; p < species.parts.size(); ++p)
+                if (!c.wounds().attached(int(p))) lost[i].push_back(species.parts[p].id);
+            const auto clip = c.pose();
+            const bool free = clip == Species::Clip::Idle || clip == Species::Clip::Walk;
+            poses.push_back({.id = creatures.id(i),.species = species.id,.feet = c.feet(),
+                .orientation = c.orientation(),.action = free ? "" : idOf(clip),
+                .speed = c.speed(),.hurt = float(clip == Species::Clip::Pain),.alive = c.alive(),
+                .visible = c.manifested(),.lost = lost[i]});
+        }
+        return poses;
+    }
+};
 
 bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor& stats,
                bool show, const Exploration* player, Editor* editor, Case* game, glm::vec2 reticle) {
@@ -395,7 +450,11 @@ bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Moni
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
-    if (editor) editor->draw(camera.view);
+    if (editor) {
+        editor->draw(camera.view);
+        if (editor->statistics && editor->mode != Editor::Editing)
+            panel(renderer,limit,camera,stats,editor->workspace.bar.size.y);
+    }
     else if (show) panel(renderer,limit,camera,stats);
     // As janelas de ação e de fala empilham sobre as legendas do caso.
     float bottom = ImGui::GetIO().DisplaySize.y*.92f;
@@ -538,18 +597,32 @@ struct Benchmark {
     }
 };
 
+// Texto do editor a 100, 125 e 150%. O jogo continua com a primeira fonte do atlas.
+std::array<ImFont*,3> editorFonts() {
+    // Latim com acentos e a pontuação usada na interface.
+    static constexpr ImWchar ranges[] = {0x20,0xff,0x2013,0x2014,0x2018,0x201d,0x2022,0x2022,0x2026,0x2026,0};
+    const auto file = (std::filesystem::path(SDL_GetBasePath()) / "../assets/Fonts/NotoSans-Regular.ttf").string();
+    if (!std::filesystem::exists(file)) throw std::runtime_error("Fonte do editor ausente: "+file);
+    std::array<ImFont*,3> fonts{};
+    for (size_t i = 0; i < fonts.size(); ++i)
+        fonts[i] = ImGui::GetIO().Fonts->AddFontFromFileTTF(file.c_str(),15.f*(1.f+.25f*float(i)),nullptr,ranges);
+    return fonts;
+}
+
 void run(SDL_Window* window, const Options& opts) {
     auto load = SDL_GetTicksNS();
     std::optional<Editor> session;
     if (opts.editorFd >= 0) session.emplace(opts.editorFd);
     Editor* editor = session ? &*session : nullptr;
+    if (editor) editor->fonts = editorFonts();
     std::optional<OccurrenceSpec> occurrenceSpec;
     if (opts.caseFd >= 0) occurrenceSpec = OccurrenceSpec::load(opts.occurrence);
     // Medição, captura fixa e roteiros gravados comparam a casa pela vista do olho, sem elenco.
     std::optional<Actors> actors;
     if (editor || occurrenceSpec ||
         (!opts.benchmark && !opts.capture && (opts.routeMode.empty() || opts.routeMode == "record")))
-        actors.emplace(std::filesystem::path(SDL_GetBasePath()) / "elenco.vig");
+        actors.emplace(std::filesystem::path(SDL_GetBasePath()) / "elenco.vig",
+                       occurrenceSpec ? speciesPackages(*occurrenceSpec) : std::vector<std::filesystem::path>{});
     const bool readback = opts.capture || !opts.routeMode.empty() || opts.liveFd >= 0 || opts.rescue;
     Renderer renderer(window, opts.validation, readback, editor ? &editor->mesh : nullptr,
                       opts.package, actors ? &*actors : nullptr);
@@ -579,7 +652,9 @@ void run(SDL_Window* window, const Options& opts) {
         camera.view.eye = pose.eye;
         camera.view.forward = pose.forward;
     }
-    std::optional<Camera> workbench;
+    std::optional<Camera> workbench; // A do editor, guardada durante o teste.
+    std::optional<Camera> opening;   // A do começo do teste, para onde R volta.
+    std::string failure;             // Blueprint parado que o editor já conhece.
     const auto& m = renderer.metrics;
     std::printf("%s | %u triângulos | %s | %s | início Vulkan + cena %.0f ms\n", m.adapter.c_str(), m.triangles,
                 periods[opts.period], skies[opts.sky], (SDL_GetTicksNS() - load)*1e-6);
@@ -589,18 +664,29 @@ void run(SDL_Window* window, const Options& opts) {
     std::optional<Audio> audio;
     auto enter = [&] {
         player.emplace(renderer.room(),camera.view);
-        if (occurrenceSpec) player->reserve([&](std::string_view id) { return occurrenceSpec->embodies(id); });
     };
-    auto play = [&] {
-        enter();
+    auto listen = [&] {
         acoustics.emplace(renderer.room());
         audio.emplace();
         audio->setRoom(renderer.room(),*acoustics);
     };
-    if (!editor && (!opts.benchmark || profile) && !opts.capture) play();
+    auto begin = [&] {
+        camera = *opening;
+        enter();
+        if (editor->playHere) player->stand(camera.view);
+    };
+    if (!editor && (!opts.benchmark || profile) && !opts.capture) {
+        enter();
+        listen();
+    }
     std::optional<Incident> incident;
     if (occurrenceSpec) incident.emplace(opts.caseFd,renderer,*acoustics,*audio,*occurrenceSpec);
     Case* game = incident ? &incident->game : nullptr;
+    if (game) {
+        player->reserve([game](std::string_view npc) { return game->claims(npc); });
+        shapeCreatures(game->creatures,*actors);
+    }
+    CreaturePoses creaturePoses;
 #ifdef VIGILIA_DEVELOPMENT
     std::optional<CaseControl> control;
     if (live && game) {
@@ -687,7 +773,7 @@ void run(SDL_Window* window, const Options& opts) {
             }
             if (editor && editor->mode != Editor::Playing) {
                 if (editor->mode == Editor::Editing && event.type != SDL_EVENT_KEY_DOWN)
-                    camera.event(window,event,show,false,false,false);
+                    camera.event(window,event,show,false,!editor->over(ImGui::GetIO().MousePos),false);
                 continue;
             }
             if (!player || paused || profile || driven || (replay.active() && !replay.live())) continue;
@@ -710,7 +796,7 @@ void run(SDL_Window* window, const Options& opts) {
             }
             if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) audio->reset();
             camera.event(window,event,show,player->focused() || (game && game->paused()),
-                          show || (game && (game->pointerOpen() || game->monitorOpen())), game != nullptr);
+                          (show && !editor) || (game && (game->pointerOpen() || game->monitorOpen())), game != nullptr);
         }
         auto flags = SDL_GetWindowFlags(window);
         if (flags & SDL_WINDOW_MINIMIZED && opts.liveFd < 0) {
@@ -750,8 +836,11 @@ void run(SDL_Window* window, const Options& opts) {
         if (game && game->pointerOpen()) controls.movement = {};
         if (controls.reset) {
             SDL_SetWindowRelativeMouseMode(window,false);
-            camera = Camera(start(),opts);
-            enter();
+            if (editor) begin();
+            else {
+                camera = Camera(start(),opts);
+                enter();
+            }
             avatar.reset();
             audio->reset();
             dust.reset();
@@ -793,6 +882,7 @@ void run(SDL_Window* window, const Options& opts) {
                 bool voiced = false;
                 if (blueprint && !dialog) for (const auto& npc : blueprint->npcs()) {
                     if (npc.speechRemaining <= 0.f || !npc.speech || !npc.voice || *npc.voice < 0) continue;
+                    if (game && game->claims(npc.id)) continue;
                     audio->voice(*npc.voice,npc.feet,npc.speech->c_str(),npc.speechRemaining);
                     voiced = true;
                     break;
@@ -821,7 +911,9 @@ void run(SDL_Window* window, const Options& opts) {
             int width = 0, height = 0;
             SDL_GetWindowSizeInPixels(window,&width,&height);
             if (width > 0 && height > 0) reticle = avatar->reticle(camera.view,float(width)/float(height));
-            actors->animate(avatar->camera(),step,avatar->pose(),player->npcs(),game ? &game->state : nullptr);
+            actors->animate(avatar->camera(),step,avatar->pose(),game ? game->people(*player) : player->npcs(),
+                            game ? &game->state : nullptr,
+                            game ? creaturePoses(game->creatures) : std::span<const CreaturePose>{});
         }
         if (game) {
             Span span(Slice::Feed);
@@ -839,6 +931,13 @@ void run(SDL_Window* window, const Options& opts) {
         }();
         if (editor) {
             if (editor->quit) return;
+            if (player && player->failure() != failure) {
+                failure = player->failure();
+                const auto& at = player->haltedAt();
+                if (!failure.empty()) editor->halted(at.graph,at.node,at.object,failure);
+            }
+            // A imagem da cena já foi desenhada com esta área neste quadro; a troca de câmera não a perde.
+            const auto shown = camera.view.area;
             if (previousMode != editor->mode && camera.looking) {
                 SDL_SetWindowRelativeMouseMode(window,false);
                 camera.looking = false;
@@ -850,15 +949,25 @@ void run(SDL_Window* window, const Options& opts) {
                 acoustics.reset();
                 dust.reset();
                 camera = *workbench;
+                camera.view.area = shown;
                 workbench.reset();
             } else if (editor->mode == Editor::Playing && !player) {
                 workbench = camera;
-                auto opening = opts;
-                opening.period = editor->preview.period;
-                opening.sky = editor->preview.sky;
-                opening.upscale = Upscale(editor->preview.upscale);
-                camera = Camera(renderer.initial,opening);
-                play();
+                auto options = opts;
+                options.period = editor->preview.period;
+                options.sky = editor->preview.sky;
+                options.upscale = Upscale(editor->preview.upscale);
+                // Só o lugar vem da câmera do editor: os ajustes da vista dela não entram no teste.
+                View from = renderer.initial;
+                if (editor->playHere) {
+                    from.eye = camera.view.eye;
+                    from.forward = camera.view.forward;
+                }
+                opening.emplace(from,options);
+                failure.clear();
+                begin();
+                camera.view.area = shown;
+                listen();
                 dust.reset();
             } else if (editor->mode == Editor::Paused) {
                 audio->update(camera.view.eye,camera.view.forward,0,muted);
@@ -870,7 +979,7 @@ void run(SDL_Window* window, const Options& opts) {
                 camera.period = camera.destination = preview.period;
                 camera.progress = 1;
                 camera.sky = preview.sky;
-                view.upscale = Upscale(preview.upscale);
+                view.upscale = editor->workspace.space == Space::Scene ? Upscale(preview.upscale) : Upscale::Off;
                 view.daylight = glm::vec3(0);
                 view.daylight[preview.period] = 1;
                 view.rain = view.wetness = intensity[preview.sky];
@@ -906,7 +1015,11 @@ void run(SDL_Window* window, const Options& opts) {
             capture = live->capture();
         }
 #endif
-        if (editor && !avatar) editor->poseActors(camera.view.eye,float(dt));
+        if (editor && editor->mode == Editor::Editing) {
+            evidence = editor->sceneView(camera.view);
+            display = &evidence;
+        }
+        if (editor && !avatar) editor->poseActors(display->eye,float(dt));
         if (!renderer.draw(*display, overlay, capture)) {
             if (!replay.active() && !single && !pilot) {
                 dtMs = 0;
@@ -955,7 +1068,8 @@ void run(SDL_Window* window, const Options& opts) {
         if (pilot) trace->finish(now, dtMs, capture, route.sample(dtMs, capture, m), m);
         if (opts.benchmark) {
             if (benchmark.sample(dtMs, m, camera.view.flashlight, profile ? &*profile : nullptr, renderer)) return;
-        } else if ((!editor && show) || opts.capture || pilot) monitor.sample(dtMs, renderer);
+        } else if ((!editor && show) || (editor && editor->statistics && editor->mode != Editor::Editing) ||
+                   opts.capture || pilot) monitor.sample(dtMs, renderer);
     }
 }
 }

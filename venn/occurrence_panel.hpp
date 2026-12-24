@@ -1,16 +1,19 @@
 #pragma once
 
+#include "problems.hpp"
 #include <glm/vec3.hpp>
 #include <nlohmann/json.hpp>
 #include <functional>
+#include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace venn {
 struct Overlay;
 
-// Autoria das ocorrências da casa aberta. O rascunho fica aqui até ser salvo; o manifesto é
-// validado e gravado pelo editor em Python.
+// Autoria das ocorrências da pasta, em qualquer lugar. O rascunho fica aqui até ser salvo; o
+// manifesto é validado e gravado pelo editor em Python. Os pontos dele são de mundo.
 class OccurrencePanel {
 public:
     using Json = nlohmann::json;
@@ -19,20 +22,55 @@ public:
         std::function<glm::vec3()> stand; // Olhos de quem está em pé sob a câmera.
         std::function<glm::vec3()> aim;   // Superfície no centro da vista.
     };
+    struct Choice { std::string id, label, detail; };
+    struct Place { std::string source; bool neighborhood; std::vector<std::string> houses; };
 
-    void receive(const Json& reply);
+    // Lugar aberto no editor: `spot` tem a forma de `local` no manifesto; `corner` é a origem da vista no mundo.
+    void locate(Json spot, glm::dvec3 corner);
+    // Guarda a resposta de uma operação. Devolve {"op":"open",…} se a ocorrência foi salva em outro lugar.
+    Json receive(const Json& operation, const Json& reply);
     void expire() { stale = true; } // A cena mudou: consultar de novo antes de mostrar.
-    void reset(); // Descarta o rascunho.
-    bool dirty() const { return !draft.is_null() && draft != saved; }
-    Json save() const;
-    // Operação pedida pelo autor ou consulta pendente; nula na maior parte dos quadros.
-    Json draw(Camera camera, bool sceneDirty);
-    void viewport(const Overlay& overlay, glm::vec3& eye);
+    void reset(); // Fecha a ocorrência sem gravar.
+    // Uma vez por quadro: põe o que a lista pediu e devolve a consulta pendente, nula na maior parte deles.
+    Json update(const Camera& camera, bool sceneDirty);
+
+    std::vector<Choice> choices() const;
+    std::vector<Place> places() const; // Arquivos da pasta da cena.
+    Json choose(const std::string& id); // Abre; de outro lugar ou com rascunho pendente, devolve {"op":"open",…}.
+    void create(const Camera& camera);  // Ocorrência nova no lugar aberto, com o início na câmera.
+    bool begin(glm::vec3& eye, glm::vec3& forward) const; // Leva a câmera ao início; falso se não há ocorrência.
+
+    Json selector(float width);         // Combo da barra: todas, Nova, Preparar, Descartar.
+    Json outline();                     // Itens na lista.
+    Json inspector(Camera camera);      // Campos do item escolhido.
+    Json playMenu(bool sceneDirty);     // Preparar e Jogar a ocorrência.
+    Json createMenu(const Camera& camera); // Vestígio, vigília, depósito e quadro.
+    // Criaturas: o indivíduo fica no manifesto; a espécie é lida para saber partes, sentidos e contramedidas.
+    bool active() const { return !draft.is_null(); }
+    void bring(const std::string& species, glm::vec3 point); // Indivíduo novo no ponto da vista.
+    std::string unread() const; // Espécie citada que ainda não foi lida; vazio se não falta nenhuma.
+    // Resposta de `open`, ou nula se ela não abriu.
+    void learn(const std::string& species, const Json& reply) { kinds[species] = reply, news = true; }
+    void outdate() { kinds.clear(); } // Uma espécie mudou no disco.
+    bool viewport(const Overlay& overlay, glm::vec3& eye); // Verdadeiro se o mouse pegou um marcador.
     bool cancelInteraction();
     bool interacting() const { return dragging; }
-    bool canUndo() const { return !dragging && cursor > 0; }
-    bool canRedo() const { return !dragging && cursor+1 < steps.size(); }
-    void history(bool redo);
+
+    Json check() const; // Verificação de conclusão do rascunho; nula se não há ocorrência aberta.
+    std::string opened() const { return token.is_null() ? std::string{} : saved.at("id").get<std::string>(); } // Vazio se não há ou se é nova.
+    const std::string& selection() const { return selected; }
+    void select(std::string_view path); // Aceita o caminho de qualquer campo do item.
+    void look(glm::vec3& eye, glm::vec3 forward) const; // Enquadra o item escolhido, se ele tem posição.
+    std::vector<Problem> problems() const;
+    std::vector<Task> tasks() const;
+
+    bool dirty() const { return !draft.is_null() && draft != saved; }
+    Json save() const;
+    bool changed(); // Verdadeiro uma vez depois de `problems` ou `tasks` mudarem.
+    // Histórico, guardado pelo editor junto com os passos da cena.
+    bool renewed(); // Verdadeiro uma vez depois de o rascunho passar a ser de outra ocorrência.
+    bool settle(Json& before, bool force); // Fecha a mudança em curso; `before` recebe o rascunho anterior a ela.
+    void swap(Json& alternate);
 
 private:
     struct Marker {
@@ -43,27 +81,41 @@ private:
     };
     Json listing, jobs;
     Json draft, saved, token; // saved e token nulos numa ocorrência ainda não gravada.
-    std::vector<Json> steps;
-    size_t cursor = 0;
-    std::string selected;
-    bool stale = true, dragging = false, reveal = false;
-    glm::vec3 start{}, anchor{};
+    Json checkpoint;          // Rascunho no último passo do histórico.
+    Json spot;                // Lugar aberto no editor.
+    glm::dvec3 origin{};
+    std::vector<Problem> notes; // Do último salvamento ou da última verificação deste rascunho.
+    std::string selected, wanted; // `wanted`: item pedido na lista, à espera da câmera.
+    bool stale = true, dragging = false, reveal = false, other = false, checking = false, unsavedScene = false,
+         news = false;
+    Json start;
+    std::map<std::string,Json,std::less<>> kinds; // Espécies lidas; nula é a que não abriu.
+    glm::vec3 anchor{};
     double nextCheck = 0;
 
     void open(const Json& manifest, const Json& disk, const Json& revision);
-    void record();
-    void drop(); // Esquece a seleção que o rascunho não tem mais.
+    void align(); // Identificador e revisão são do arquivo, não do rascunho.
+    void drop();  // Esquece a seleção que o rascunho não tem mais.
+    void discard();
+    static std::vector<Problem> parse(const Json& rows);
+    const Json* find(const Json& id) const;
     const Json* entry() const;
+    bool here(const Json& local) const;
+    bool housed() const; // O local tem uma casa, e com ela o quadro de luz e a picape.
+    bool running(const char* kind) const;
+    std::string blocked(std::string_view operation, bool sceneDirty) const; // Por que não se pode; vazio se pode.
     std::vector<Marker> markers() const;
-    glm::vec3 position(const std::string& path) const;
+    glm::vec3 position(const std::string& path) const; // Na vista.
     void place(const std::string& path, glm::vec3 point);
+    void add(const std::string& kind, const Camera& camera);
+    void row(const std::string& path, const char* label);
+    void missing(const char* kind, const char* label);
     void point(const std::string& path, Camera& camera);
-    bool mark(const std::string& path, const char* label);
+    void local();
     void contract();
     void opening(Camera& camera);
     void deposit(Camera& camera);
-    void breaker(Camera& camera);
-    void watch(Camera& camera);
-    void traces(Camera& camera);
+    void trace(size_t index, Camera& camera);
+    void creature(size_t index, Camera& camera);
 };
 } // namespace venn

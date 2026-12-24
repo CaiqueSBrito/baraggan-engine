@@ -120,6 +120,21 @@ float requireFloat(const Json& value, std::string_view context, bool positive = 
     return result;
 }
 
+// Ficha publicada em `folder`; exemplares da mesma espécie dividem uma só.
+std::shared_ptr<const Species> publishedSpecies(const fs::path& folder, const std::string& id, std::string_view context,
+                                                const std::vector<Habitat::Member>& loaded) {
+    for (const auto& member : loaded) if (member.species->id == id) return member.species;
+    if (!validOccurrenceId(id)) fail(context, "identificador de espécie inválido \"" + id + "\"");
+    const auto path = folder / (id + ".json");
+    std::error_code error;
+    if (!fs::is_regular_file(path, error)) fail(context, "a espécie \"" + id + "\" não existe em " + folder.string());
+    auto species = std::make_shared<const Species>(Species::load(path.string()));
+    if (species->id != id) fail(context, "o arquivo " + path.string() + " é da espécie \"" + species->id + "\"");
+    if (species->published.empty())
+        fail(context, "a espécie \"" + id + "\" ainda não foi publicada; publique-a na aba Criaturas da Biblioteca");
+    return species;
+}
+
 glm::vec3 requireVec3(const Json& value, std::string_view context, bool normalize = false) {
     if (!value.is_array() || value.size() != 3) {
         fail(context, "esperado vetor [x, y, z] com três números finitos");
@@ -180,9 +195,9 @@ OccurrenceSpec OccurrenceSpec::load(const fs::path& path) {
     }
 
     requireKeys(data, "manifesto", {
-        "formato", "id", "rotulo", "titulo", "contrato", "relogio", "residencia",
+        "formato", "id", "rotulo", "titulo", "contrato", "relogio", "local",
         "elenco", "abertura", "kit", "deposito", "disjuntor", "vigilia", "vestigios"
-    });
+    }, {"criaturas"});
 
     const int format = requireInt(data.at("formato"), "formato");
     if (format != 1) fail("formato", "apenas formato 1 é suportado");
@@ -208,19 +223,19 @@ OccurrenceSpec OccurrenceSpec::load(const fs::path& path) {
 
     spec.clock = requireInt(data.at("relogio"), "relogio", 0, 86399);
 
-    const auto& residence = data.at("residencia");
-    if (!residence.is_object()) fail("residencia", "esperado um objeto JSON");
-    if (residence.size() == 1 && residence.contains("planta")) {
-        const auto plan = requireText(residence.at("planta"), "residencia.planta");
-        checkRelativePath(plan, "residencia.planta");
-    } else if (residence.size() == 3 && residence.contains("bairro") &&
-               residence.contains("casa") && residence.contains("revisao")) {
-        const auto district = requireText(residence.at("bairro"), "residencia.bairro");
-        checkRelativePath(district, "residencia.bairro");
-        (void)requireText(residence.at("casa"), "residencia.casa");
-        (void)requireText(residence.at("revisao"), "residencia.revisao", false);
+    const auto& place = data.at("local");
+    if (!place.is_object()) fail("local", "esperado um objeto JSON");
+    bool area = false;
+    if (place.size() == 1 && place.contains("planta")) {
+        checkRelativePath(requireText(place.at("planta"), "local.planta"), "local.planta");
+    } else if (place.size() == 3 && place.contains("bairro") &&
+               place.contains("casa") && place.contains("revisao")) {
+        checkRelativePath(requireText(place.at("bairro"), "local.bairro"), "local.bairro");
+        area = place.at("casa").is_null();
+        if (!area) (void)requireText(place.at("casa"), "local.casa");
+        (void)requireText(place.at("revisao"), "local.revisao", false);
     } else {
-        fail("residencia", "use exclusivamente {\"planta\"} ou {\"bairro\", \"casa\", \"revisao\"}");
+        fail("local", "use exclusivamente {\"planta\"} ou {\"bairro\", \"casa\", \"revisao\"}");
     }
 
     spec.cast = requireText(data.at("elenco"), "elenco", false);
@@ -269,6 +284,7 @@ OccurrenceSpec OccurrenceSpec::load(const fs::path& path) {
 
     const auto& breaker = data.at("disjuntor");
     if (!breaker.is_null()) {
+        if (area) fail("disjuntor", "quadro de luz exige uma casa em local.casa");
         spec.breaker = requireVec3(breaker, "disjuntor");
     }
 
@@ -302,6 +318,28 @@ OccurrenceSpec OccurrenceSpec::load(const fs::path& path) {
             .reach = requireFloat(item.at("alcance"), context + ".alcance", true),
         });
     }
+
+    const auto shelf = path.parent_path() / ".." / "species";
+    if (const auto creatures = data.find("criaturas"); creatures != data.end()) {
+        if (!creatures->is_array()) fail("criaturas", "esperada uma lista de criaturas");
+        for (std::size_t i = 0; i < creatures->size(); ++i) {
+            const std::string context = "criaturas[" + std::to_string(i) + "]";
+            const auto& item = (*creatures)[i];
+            requireKeys(item, context, {"id", "especie", "posicao", "direcao", "ferimentos", "memoria", "traumas",
+                                        "adaptacoes", "territorio", "hospedeiro"});
+            auto species = publishedSpecies(shelf, requireText(item.at("especie"), context + ".especie"),
+                                            context + ".especie", spec.creatures);
+            Individual who;
+            try {
+                who = Individual::parse(item);
+            } catch (const std::runtime_error& error) {
+                fail(context, error.what());
+            }
+            if (!validTraceId(who.id)) fail(context + ".id", "use de 1 a 32 caracteres: a-z, 0-9 ou hífen");
+            spec.creatures.push_back({std::move(species), std::move(who)});
+        }
+    }
+    if (spec.venn()) spec.parasite = publishedSpecies(shelf, "vig-001", "elenco", spec.creatures);
 
     if (!spec.venn() && spec.traces.empty()) {
         fail("vestigios", "ocorrência sem elenco exige ao menos um vestígio");

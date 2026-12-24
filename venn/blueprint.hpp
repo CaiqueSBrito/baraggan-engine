@@ -66,6 +66,9 @@ public:
     bool playable(std::string_view object) const;
     LightMask controlled() const;
     std::span<const NpcState> npcs() const;
+    // Onde o primeiro erro do último avanço ou gatilho parou: nó vazio se não for conhecido.
+    struct Halt { std::string graph, node, object; };
+    const Halt& lastHalt() const;
 
     // Avança um quadro (tempo do jogo) e devolve o primeiro erro; a instância que falhou para.
     std::optional<std::string> advance(double gameSeconds, Host& host);

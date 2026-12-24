@@ -27,10 +27,26 @@ vec3 turn(vec3 v, float degrees) {
 vec3 vector(const nlohmann::json& v) {
     return {v.at(0).get<float>(),v.at(1).get<float>(),v.at(2).get<float>()};
 }
+
+// Origem de um comando em Problemas: o próximo do mesmo tipo que der certo resolve o erro anterior.
+std::string origin(std::string_view command, const nlohmann::json& operation) {
+    if (command == "apply" || command == "preview") return "cena/salvar";
+    if (command == "arrange") return "cena/"+operation.at("op").get_ref<const std::string&>();
+    if (command == "construct") return "cena/planta";
+    if (command == "district") return "cena/bairro";
+    if (command == "restore" || command == "undo" || command == "redo") return "cena/histórico";
+    if (command == "show") return "vista";
+    if (command == "occurrence") return "ocorrência/"+operation.at("op").get_ref<const std::string&>();
+    if (command == "species")
+        return operation.contains("consulta") ? "criatura/consulta/"+operation.at("id").get_ref<const std::string&>() :
+                                                "criatura/"+operation.at("op").get_ref<const std::string&>();
+    return std::string(command);
+}
 } // namespace
 
 Editor::Editor(int fd) : input(fdopen(fd,"rb")), output(fdopen(dup(fd),"w")) {
     if (!input || !output) throw std::runtime_error("Falha ao conectar o editor");
+    workspace.load();
 }
 
 void Editor::read(void* data, size_t size) {
@@ -53,13 +69,26 @@ void Editor::poseActors(vec3 viewer, float dt) {
     if (!actors) return;
     std::vector<PlacedActor> placed;
     for (const auto& o : objects)
-        if (o.isNpc && !o.npcModel.empty())
+        if (o.isNpc && !o.npcModel.empty() && !hidden.count(o.id))
             placed.push_back({o.id,o.npcModel,{o.pose[0],o.pose[1],o.pose[2]},glm::radians(o.pose[3]),false,0,o.npcPose});
     actors->animate(viewer,dt,{},placed);
 }
 
 void Editor::open(Renderer& target) {
     renderer = &target;
+    enter();
+}
+
+void Editor::enter() {
+    select(-1);
+    if (const auto package = text(); !package.empty()) renderer->loadPackage(package.c_str());
+    // O pacote continua o mesmo: as peças voltam ao lugar dele antes de mudar de dono.
+    else for (auto& o : std::span(objects).first(bakedCount)) transform(o,o.baked);
+    plan = {};
+    lots = {};
+    hidden.clear();
+    locked.clear();
+    filter[0] = 0;
     source = text();
     fields.resize(integer());
     uint32_t offset = 0;
@@ -76,7 +105,8 @@ void Editor::open(Renderer& target) {
     clues = mesh.room->clues;
     bakedBodies = mesh.room->bodies;
     bakedLamp = mesh.lamp;
-    owners.resize(mesh.batches.size(),-1);
+    owners.assign(mesh.batches.size(),-1);
+    objects.clear();
     objects.resize(integer());
     for (size_t i = 0; i < objects.size(); ++i) {
         auto& o = objects[i];
@@ -100,18 +130,22 @@ void Editor::open(Renderer& target) {
     }
     bakedCount = objects.size();
     types = Json::parse(text());
-    snapshot();
+    snapshot(true);
 }
 
-void Editor::snapshot() {
+void Editor::snapshot(bool fresh) {
     house = integer();
     undos = integer();
     redos = integer();
     houses.resize(integer());
     for (auto& h : houses) h = text();
-    if (house >= houses.size()) throw std::runtime_error("Casa inválida");
-    edits.clear();
-    cursor = 0;
+    // As peças vêm no cabeçalho: só abrir um lugar passa de uma casa para o bairro inteiro.
+    if (house > houses.size() || area() != !bakedCount) throw std::runtime_error("Casa inválida");
+    if (fresh) {
+        edits.clear();
+        cursor = 0;
+        ++revision;
+    }
     occurrences.expire();
     // resources recupera a seleção por ID antes de substituir as instâncias.
     for (auto& o : std::span(objects).first(bakedCount)) {
@@ -123,6 +157,7 @@ void Editor::snapshot() {
 }
 
 void Editor::resources(bool reset) {
+    listed = false;
     auto data = Json::parse(text());
     if (data.contains("package")) {
         renderer->loadPackage(data.at("package").get_ref<const std::string&>().c_str());
@@ -150,10 +185,43 @@ void Editor::resources(bool reset) {
         }
     }
     pending = data.at("pending");
+    if (pending) tasks.update({Task::State::Running,"luz","Luz indireta","A cena ainda mostra a luz de antes da mudança."});
+    else {
+        problems.report("vista",{});
+        if (tasks.running("luz")) {
+            tasks.update({Task::State::Done,"luz","Luz indireta","Pronta."});
+            notify("Cena 3D atualizada.");
+        }
+    }
+    std::vector<Problem> found;
+    if (const auto reported = data.find("problems"); reported != data.end())
+        for (const auto& item : *reported)
+            found.push_back({item.at("level") == "error" ? Problem::Level::Error : Problem::Level::Notice,
+                             item.at("target"),item.at("text")});
+    problems.report("cena",std::move(found));
+    moved = false;
     sheet = std::move(data.at("sheet"));
+    // O índice segue o nome da camada: um pacote novo pode reordenar a tabela.
+    const int oldLayer = surface.layer;
+    std::string name;
+    if (oldLayer >= 0 && std::size_t(oldLayer) < layers.size() && layers[oldLayer].is_string()) name = layers[oldLayer].get<std::string>();
     layers = data.at("layers");
+    if (oldLayer >= 0) {
+        int index = -1;
+        for (int i = 0; !name.empty() && layers.is_array() && i < int(layers.size()); ++i)
+            if (layers[i].is_string() && layers[i].get<std::string>() == name) { index = i; break; }
+        if (index < 0) surface = {};
+        else surface.layer = index;
+    }
     clips = data.at("clips");
     district = data.contains("district") ? std::move(data.at("district")) : Json{};
+    source = data.at("source");
+    const auto [x,y,z] = data.at("origin").get<std::array<double,3>>();
+    if (district.is_null()) occurrences.locate({{"planta",source}},{x,y,z});
+    else {
+        district["open"] = area() ? Json() : Json(houses[house]);
+        occurrences.locate({{"bairro",source},{"casa",district.at("open")},{"revisao",""}},{x,y,z});
+    }
     auto& studio = *mesh.studio;
     studio.payload.resize(integer());
     if (!studio.payload.empty()) read(studio.payload.data(),studio.payload.size());
@@ -172,6 +240,11 @@ void Editor::resources(bool reset) {
     const std::string currentName = selected < 0 ? std::string{} : objects[selected].resource;
     const vec3 currentPos = selected < 0 ? vec3(0.f) : vec3(objects[selected].pose[0],objects[selected].pose[1],objects[selected].pose[2]);
     objects.resize(bakedCount);
+    if (area()) {
+        applyHidden();
+        checkBlueprints();
+        return;
+    }
     const auto prefix = houses[house].size()+1;
     auto xyz = [](const Json& p) { return vec3(p.at(0).get<float>(),p.at(1).get<float>(),p.at(2).get<float>()); };
     for (const auto& [id,item] : entities.items()) {
@@ -309,52 +382,82 @@ void Editor::resources(bool reset) {
         return idx < 0 || objects[idx].isSwitch || objects[idx].loose();
     };
     std::erase_if(selection,nonGroupable);
+    if (area() || decal >= int(Finishes::decalCount(draft,houses[house]))) decal = -1;
     if (!data.at("created").empty()) {
+        select(-1); // Solta também superfície, decalque e ponto da ocorrência.
         selection = data.at("created").get<std::vector<std::string>>();
         selected = find(selection.front());
         std::erase_if(selection,nonGroupable);
         reveal = true;
         filter[0] = 0;
     }
+    applyHidden();
+    checkBlueprints();
+}
+
+void Editor::record(Change step) {
+    edits.resize(cursor);
+    edits.push_back(std::move(step));
+    ++cursor;
+    ++revision;
+}
+
+void Editor::recordOccurrence(bool force) {
+    if (occurrences.renewed()) forget(Change::Kind::Occurrence);
+    Json before;
+    if (occurrences.settle(before,force)) record({Change::Kind::Occurrence,std::move(before)});
+}
+
+void Editor::recordCreature(bool force) {
+    if (creatures.renewed()) forget(Change::Kind::Creature);
+    Json before;
+    if (creatures.settle(before,force)) record({Change::Kind::Creature,std::move(before)});
+}
+
+// Os passos eram de outra ocorrência ou de outra espécie; os demais continuam valendo.
+void Editor::forget(Change::Kind kind) {
+    auto old = [kind](const Change& step) { return step.kind == kind; };
+    cursor -= size_t(std::count_if(edits.begin(),edits.begin()+std::ptrdiff_t(cursor),old));
+    std::erase_if(edits,old);
 }
 
 bool Editor::recordStudio() {
     if (draft == checkpoint) return false;
-    edits.resize(cursor);
-    edits.push_back({-1,{},{},std::move(checkpoint)});
-    ++cursor;
+    recordOccurrence(true); // O que já estava em curso na ocorrência e na espécie veio antes.
+    recordCreature(true);
+    record({Change::Kind::Scene,std::move(checkpoint)});
     checkpoint = draft;
     studioDirty = draft != saved;
-    error = false;
-    message.clear();
+    checkBlueprints();
     return true;
 }
 
-void Editor::arrange(Json action, vec3 p) {
+bool Editor::arrange(Json action, vec3 p) {
     const auto& op = action.at("op").get_ref<const std::string&>();
     if (op == "place" || op == "instantiate")
         action["position"] = {p.x,p.y,p.z};
-    if (request("arrange",house,action)) {
-        const bool changed = recordStudio();
-        if (op == "reimport") {
-            const auto& name = action.at("name").get_ref<const std::string&>();
-            message = name + (changed ? ": reimportado. Ctrl+Z desfaz; Ctrl+S publica." :
-                                        ": a origem não mudou.");
-        } else if (op == "duplicate") {
-            message = "Objeto duplicado. Ctrl+Z para desfazer; Ctrl+S publica.";
-        } else if (op == "create_object") {
-            message = "Objeto vazio criado. Escolha uma categoria no inspetor.";
-        } else if (op == "create_light") {
-            message = "Luz criada. Ajuste potência, cor e facho no inspetor.";
-        } else if (op == "create_sound") {
-            message = "Som criado. Escolha o som, o volume e o alcance no inspetor.";
-        } else if (op == "category") {
-            message = "Categoria atualizada. Ctrl+Z para desfazer; Ctrl+S publica.";
-        } else {
-            message = op == "remove" ? "Objeto apagado do mapa. Ctrl+Z para desfazer." :
-                                       "Biblioteca atualizada. Salve para publicar na cena.";
-        }
+    if (!request("arrange",house,action)) return false;
+    const bool changed = recordStudio();
+    if (op == "reimport") {
+        notify(action.at("name").get_ref<const std::string&>()+
+               (changed ? ": reimportado. Ctrl+Z desfaz; Ctrl+S publica." : ": a origem não mudou."));
+    } else if (op == "import") {
+        notify(action.at("name").get_ref<const std::string&>()+": importado. Arraste da Biblioteca para a cena.");
+    } else if (op == "duplicate") {
+        notify("Objeto duplicado. Ctrl+Z para desfazer; Ctrl+S publica.");
+    } else if (op == "create_object") {
+        notify("Objeto vazio criado. Escolha uma categoria no inspetor.");
+    } else if (op == "create_light") {
+        notify("Luz criada. Ajuste potência, cor e facho no inspetor.");
+    } else if (op == "create_sound") {
+        notify("Som criado. Escolha o som, o volume e o alcance no inspetor.");
+    } else if (op == "category") {
+        notify("Categoria atualizada. Ctrl+Z para desfazer; Ctrl+S publica.");
+    } else {
+        notify(op == "remove" ? "Objeto apagado do mapa. Ctrl+Z para desfazer." :
+                                "Biblioteca atualizada. Salve para publicar na cena.");
     }
+    return true;
 }
 
 bool Editor::dirty() const {
@@ -363,9 +466,16 @@ bool Editor::dirty() const {
 }
 
 bool Editor::save() {
-    // A cena primeiro: uma ocorrência nova guarda a revisão dela.
-    return (!dirty() || request("apply",house)) &&
-           (!occurrences.dirty() || request("occurrence",house,occurrences.save()));
+    recordStudio();
+    recordOccurrence(true);
+    recordCreature(true);
+    // A espécie não depende do lugar: uma recusa na cena não impede de gravá-la.
+    const bool creature = !creatures.dirty() || request("species",house,creatures.save());
+    const bool rest = (!dirty() || request("apply",house)) &&
+                      (!occurrences.dirty() || request("occurrence",house,occurrences.save()));
+    // O que deu certo depois não pode esconder a recusa.
+    if (rest && !creature) notify("A criatura não foi salva. Veja Problemas.");
+    return rest && creature;
 }
 
 bool Editor::request(const char* command, uint32_t active, const Json& operation) {
@@ -373,10 +483,10 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
     auto out = output.get();
     std::ptrdiff_t count = 0;
     bool send = action == "preview" || action == "apply" || action == "arrange" || action == "restore" ||
-                action == "construct" || action == "show";
+                action == "construct" || action == "show" || action == "district";
     if (send) count = 1+std::ranges::count_if(std::span(objects).first(bakedCount),
         [&](const Object& o) { return o.pose != o.saved && !mesh.batches[o.range.batch].removed(); });
-    else if (action == "district" || action == "occurrence") count = 1;
+    else if (action == "open" || action == "occurrence" || action == "species") count = 1;
     std::fprintf(out,"%s %u %td\n",command,active,count);
     if (send) for (size_t i = 0; i < bakedCount; ++i) {
         const auto& o = objects[i];
@@ -407,64 +517,101 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
         std::fputc('\n',out);
     }
     std::fflush(out);
+    const auto from = origin(action,operation);
     if (auto status = text(); !status.empty()) {
-        error = true;
-        message = std::move(status);
-        if (action != "shaders" && action != "ready" && action != "show" && action != "occurrence" &&
-            !(action == "arrange" && operation.at("op") == "reimport")) {
-            for (size_t i = 0; i < objects.size(); ++i)
-                if (entities.contains(objects[i].id) && message.find(objects[i].path) != std::string::npos) {
-                    select(int(i));
-                    break;
-                }
-        }
+        std::string target;
+        size_t length = 0;
+        int object = -1;
+        // O caminho mais longo é o mais específico: um cômodo também aparece no nome das peças dele.
+        auto cited = [&](const std::string& id) {
+            const auto path = std::string_view(id).substr(id.find('/')+1);
+            if (path.size() <= length || status.find(path) == std::string::npos) return false;
+            target = id;
+            length = path.size();
+            return true;
+        };
+        if (action == "species") {
+            if (operation.contains("consulta")) occurrences.learn(operation.at("id"),nullptr);
+            else {
+                creatures.refuse(operation);
+                // Abrir se refere à espécie pedida; o resto, à que está aberta.
+                const auto id = operation.at("op") == "open" ? operation.at("id").get<std::string>() : creatures.opened();
+                if (!id.empty()) target = "especie:"+id;
+            }
+        } else for (size_t i = 0; i < objects.size(); ++i)
+            if (entities.contains(objects[i].id) && cited(objects[i].id)) object = int(i);
+        if (action != "species" && sheet.is_object()) for (const char* group : {"rooms","walls","members","stairs"})
+            for (const auto& item : sheet.at(group)) if (cited(item.at("id"))) object = -1;
+        const bool imported = action == "arrange" && (operation.at("op") == "import" || operation.at("op") == "reimport");
+        if (object >= 0 && object != selected && action != "shaders" && action != "show" && action != "occurrence" &&
+            action != "open" &&
+            !imported) select(object);
+        if (action == "show" && tasks.running("luz"))
+            tasks.update({Task::State::Failed,"luz","Luz indireta","A cena mostra a luz anterior. Veja Problemas."});
+        fail(from,std::move(status),std::move(target));
         return false;
     }
     if (action == "ready") return integer() != 0;
-    if (action == "occurrence") {
-        occurrences.receive(Json::parse(text()));
-        // As consultas automáticas não apagam o diagnóstico do autor.
-        if (const auto& op = operation.at("op"); op != "list" && op != "status") {
-            error = false;
-            message = op == "save" ? "Ocorrência salva." : "";
-        }
+    problems.report(from,{});
+    if (action == "open") {
+        opened = integer() != 0;
+        if (!opened) return true;
+        problems.resolve("cena/");
+        problems.report("teste",{}); // Eram do lugar anterior.
+        enter();
         return true;
+    }
+    if (action == "species") {
+        const auto reply = Json::parse(text());
+        const auto& op = operation.at("op");
+        if (operation.contains("consulta")) occurrences.learn(operation.at("id"),reply);
+        else {
+            if (op == "open" || op == "new") problems.resolve("criatura/"); // Eram da espécie anterior.
+            creatures.receive(operation,reply);
+        }
+        if (op == "save") notify("Espécie salva.");
+        return true;
+    }
+    if (action == "occurrence") {
+        const auto reply = Json::parse(text());
+        auto follow = occurrences.receive(operation,reply);
+        if (operation.at("op") != "save") return true;
+        const bool written = !reply.at("saved").is_null();
+        notify(written ? "Ocorrência salva." : "A ocorrência não foi salva. Veja Problemas.");
+        // Salva em outro lugar: a vista vai junto, a menos que o autor já esteja indo a outro.
+        if (destination.is_null()) perform(std::move(follow));
+        return written;
     }
 #ifdef VIGILIA_DEVELOPMENT
     if (action == "shaders") {
         try {
             renderer->reloadShaders();
         } catch (const std::exception& failure) {
-            error = true;
-            message = std::string("Vulkan: não foi possível recarregar os shaders. Versão anterior mantida.\n") +
-                      failure.what();
+            fail(from,std::string("Vulkan: não foi possível recarregar os shaders. Versão anterior mantida.\n") +
+                      failure.what());
             return false;
         }
-        error = false;
-        message = "Shaders recompilados e recarregados.";
+        notify("Shaders recompilados e recarregados.");
         return true;
     }
 #endif
     if (send && action != "apply") resources(false);
-    else snapshot();
-    if (action == "show") {
-        // O poll de luz não deve apagar o diagnóstico do autor.
-        if (message.empty() && !pending) message = "Cena 3D atualizada.";
+    else snapshot(action != "apply");
+    // Reler o disco descarta o rascunho a que as recusas se referiam.
+    if (action == "undo" || action == "redo") problems.resolve("cena/");
+    if (action == "show" || action == "arrange" || action == "restore" || action == "district") return true;
+    if (action == "construct") {
+        if (!pending) notify("Cena 3D atualizada.");
         return true;
     }
-    error = false;
-    if (action == "construct" || (action == "arrange" && pending)) {
-        message = pending ? "" : "Cena 3D atualizada.";
-        return true;
-    }
-    message = action == "preview" ? "Prévia válida. Nada foi gravado." : action == "apply" ? "Alterações salvas." :
-              action == "undo" ? "Gravação desfeita." : action == "redo" ? "Gravação refeita." :
-              action == "district" ? "Bairro gravado." : "Cena recarregada.";
+    notify(action == "preview" ? "Prévia válida. Nada foi gravado." : action == "apply" ? "Alterações salvas." :
+           action == "undo" ? "Gravação desfeita." : "Gravação refeita.");
     return true;
 }
 
 void Editor::transform(Object& o, const Pose& pose) {
     if (pose == o.pose) return;
+    moved = true;
     // O Play usa a posição arrastada mesmo antes de salvar.
     if (auto dev = std::ranges::find(mesh.room->devices,o.id,&DevicePlacement::id); dev != mesh.room->devices.end()) {
         dev->position = {pose[0],pose[1],pose[2]};
@@ -563,14 +710,15 @@ void Editor::transform(Object& o, const Pose& pose) {
 }
 
 // Registro da própria luz: criada no editor ou presa a uma instância. A luz da planta não tem.
-Editor::Json* Editor::ownLight(const std::string& id) {
-    if (auto lights = draft.find("lights"); lights != draft.end())
-        if (auto it = lights->find(id); it != lights->end()) return &*it;
+Editor::Json* Editor::ownLight(const std::string& id) { return const_cast<Json*>(lightRecord(draft,id)); }
+
+const Editor::Json* Editor::lightRecord(const Json& d, const std::string& id) {
+    if (const auto* own = entry(d,"lights",id)) return own;
     constexpr std::string_view suffix = "/light";
     if (!id.ends_with(suffix)) return nullptr;
-    auto& instances = draft.at("instances");
-    const auto owner = instances.find(id.substr(0,id.size()-suffix.size()));
-    return owner != instances.end() && owner->contains("light") ? &owner->at("light") : nullptr;
+    const auto* owner = entry(d,"instances",id.substr(0,id.size()-suffix.size()));
+    const auto light = owner ? owner->find("light") : Json::const_iterator{};
+    return owner && light != owner->end() ? &*light : nullptr;
 }
 
 // O ajuste da casa prevalece sobre o registro da luz.
@@ -604,6 +752,13 @@ void Editor::carryLight(const Object& o) {
         auto& cone = mesh.room->lightCones[light->light];
         cone = {glm::normalize(turn(vector(own->at("direction")),o.pose[3])),cone.w};
     }
+}
+
+void Editor::storeInstance(const Object& o) {
+    auto& item = draft.at("instances").at(o.id);
+    item["position"] = {o.pose[0],o.pose[1],o.pose[2]};
+    item["yaw"] = o.pose[3];
+    item["scale"] = o.pose[4];
 }
 
 void Editor::finishEdit() {
@@ -649,43 +804,63 @@ void Editor::finishEdit() {
         return;
     }
     if (o.instance >= 0) {
-        auto& item = draft.at("instances").at(o.id);
-        item["position"] = {o.pose[0],o.pose[1],o.pose[2]};
-        item["yaw"] = o.pose[3];
-        item["scale"] = o.pose[4];
+        storeInstance(o);
         recordStudio();
         return;
     }
-    edits.resize(cursor);
-    edits.push_back({selected,start,o.pose});
-    ++cursor;
-    error = false;
-    message.clear();
+    recordOccurrence(true);
+    record({Change::Kind::Pose,{},selected,start,o.pose});
+}
+
+bool Editor::canUndo() const {
+    return !dragging && !occurrences.interacting() && (cursor || rewinds(false));
+}
+
+bool Editor::canRedo() const {
+    return !dragging && !occurrences.interacting() && (cursor < edits.size() || rewinds(true));
 }
 
 void Editor::history(bool redo) {
-    if (redo ? cursor < edits.size() : cursor != 0) {
-        auto& step = edits[redo ? cursor++ : --cursor];
-        if (step.index < 0) {
-            draft.swap(step.alternate);
-            if (!request("restore",house)) {
-                draft.swap(step.alternate);
-                if (redo) --cursor; else ++cursor;
-                return;
-            }
-            checkpoint = draft;
-            studioDirty = draft != saved;
-            message.clear();
-            return;
+    recordStudio();
+    recordOccurrence(true);
+    recordCreature(true);
+    problems.resolve("cena/"); // A recusa era do estado que o desfazer deixa para trás.
+    while (step(redo) && cursor < edits.size() && edits[cursor].joined) {}
+}
+
+bool Editor::step(bool redo) {
+    if (redo ? cursor == edits.size() : cursor == 0) {
+        if (rewinds(redo)) request(redo ? "redo" : "undo",house);
+        return false;
+    }
+    auto& change = edits[redo ? cursor++ : --cursor];
+    ++revision;
+    if (change.kind == Change::Kind::Occurrence) occurrences.swap(change.alternate);
+    else if (change.kind == Change::Kind::Creature) {
+        creatures.swap(change.alternate);
+        if (workspace.space != Space::Creatures) notify(redo ? "Mudança refeita na criatura." : "Mudança desfeita na criatura.");
+    }
+    else if (change.kind == Change::Kind::Scene) {
+        draft.swap(change.alternate);
+        if (!request("restore",house)) {
+            draft.swap(change.alternate);
+            if (redo) --cursor; else ++cursor;
+            return false;
         }
-        select(step.index);
-        transform(objects[selected],redo ? step.after : step.before);
-        error = false;
-        message.clear();
-    } else if (!dirty() && (redo ? redos : undos)) request(redo ? "redo" : "undo",house);
+        checkpoint = draft;
+        studioDirty = draft != saved;
+    } else {
+        select(change.index);
+        transform(objects[selected],redo ? change.after : change.before);
+    }
+    return true;
 }
 
 void Editor::select(int index, bool extend) {
+    library.release();
+    element.clear();
+    surface = {};
+    decal = -1;
     if (!extend) selection.clear();
     if (index >= 0 && !objects[index].isSwitch && !objects[index].loose()) {
         const auto& id = objects[index].id;
@@ -694,8 +869,56 @@ void Editor::select(int index, bool extend) {
         else selection.erase(it);
     }
     selected = index;
+    occurrences.select({});
     reveal = index >= 0;
-    if (reveal) filter[0] = 0;
+}
+
+bool Editor::goTo(std::string_view target, View& view) {
+    constexpr std::string_view graphMark = "blueprint:";
+    if (target.empty()) return false;
+    workspace.clean = false;
+    if (target.starts_with(graphMark)) return openNode(target);
+    if (constexpr std::string_view speciesMark = "especie:"; target.starts_with(speciesMark)) {
+        target.remove_prefix(speciesMark.size());
+        const auto slash = std::min(target.find('/'),target.size());
+        const std::string id(target.substr(0,slash)), path(target.substr(slash));
+        workspace.space = Space::Creatures;
+        if (creatures.opened() == id) creatures.select(path);
+        else openSpecies({{"op","open"},{"id",id},{"path",path}});
+        return true;
+    }
+    if (target.front() == '/') {
+        select(-1);
+        occurrences.select(target);
+        if (occurrences.selection().empty()) return false;
+        workspace.space = Space::Scene;
+        workspace.inspectorOpen = true;
+        occurrences.look(view.eye,view.forward);
+        return true;
+    }
+    if (const auto at = std::ranges::find(objects,target,&Object::id); at != objects.end()) {
+        const int index = int(at-objects.begin());
+        if (size_t(index) < bakedCount && mesh.batches[at->range.batch].removed() && !hidden.contains(at->id)) return false;
+        workspace.space = Space::Scene;
+        select(index);
+        focus(view);
+        return true;
+    }
+    const auto slash = target.find('/');
+    if (const auto home = target.substr(0,slash); slash != target.npos && (area() || home != houses[house]) &&
+        std::ranges::find(houses,home) != houses.end()) {
+        notify("Isto está na casa "+std::string(home)+". Abra essa casa para editar.");
+        return false;
+    }
+    if (area()) return false;
+    chooseElement(std::string(target));
+    if (!elementBounds()) {
+        select(-1);
+        return false;
+    }
+    districtMap = false;
+    workspace.space = Space::Plan;
+    return true;
 }
 
 } // namespace venn

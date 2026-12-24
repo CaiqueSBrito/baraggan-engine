@@ -9,16 +9,25 @@
 #include "floorplan.hpp"
 #include "district_panel.hpp"
 #include "occurrence_panel.hpp"
+#include "creature_panel.hpp"
 #include "problems.hpp"
+#include "search.hpp"
 #include "workspace.hpp"
 #include <nlohmann/json.hpp>
 #include "../scene/vertex.hpp"
 #include <array>
 #include <cstdio>
+#include <functional>
+#include <map>
 #include <memory>
+#include <optional>
+#include <set>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
+
+struct ImFont;
 
 namespace venn {
 class Actors;
@@ -37,6 +46,7 @@ struct EditMesh {
     glm::vec3 lamp{};
     float fov{};
 };
+struct Overlay;
 // Lote mais próximo no raio, ou -1; `depth` entra com o alcance e sai com a distância.
 int pick(const EditMesh& mesh, glm::vec3 eye, glm::vec3 ray, float& depth);
 
@@ -46,6 +56,7 @@ public:
     EditMesh mesh;
     bool closing = false, quit = false;
     Workspace workspace;
+    std::array<ImFont*,3> fonts{}; // Texto a 100, 125 e 150%; main.cpp carrega.
     // Hora, clima, luzes acesas e portas abertas só para olhar a cena; não são gravados.
     struct Preview { int period = 0, sky = 1, upscale = 0; bool lights = false, doors = false; } preview;
     explicit Editor(int fd);
@@ -53,21 +64,28 @@ public:
     void setActors(Actors* target);
     void poseActors(glm::vec3 viewer, float dt); // Os da planta em edição, como o jogo os abre.
     void draw(View& view);
+    bool playHere = false; // O próximo teste começa na câmera do editor.
+    bool statistics = false; // Painel de desempenho aberto no Teste.
+    bool over(ImVec2 mouse) const; // Dentro da cena visível.
+    Area sceneArea() const;
+    View sceneView(const View& view) const; // A vista pequena do Blueprint olha para o objeto escolhido.
+    void halted(std::string_view graph, std::string_view node, std::string_view object, std::string_view text);
 
 private:
     using Pose = std::array<float,5>; // XYZ, graus Y, escala uniforme
     using Json = nlohmann::json;
-    enum Panel { SceneList, Library, Blueprints, Plan, Surface, Lots, Occurrences } panel = SceneList;
     Renderer* renderer{};
     Actors* actors{};
     FloorPlan plan;
     DistrictPanel lots;
     OccurrencePanel occurrences;
+    CreaturePanel creatures;
     Json district; // Vazio fora de um bairro.
     Problems problems;
     Tasks tasks;
     bool pending = false;
     double nextCheck = 0;
+    bool moved = false; // Uma peça mudou de lugar e os avisos de posição ainda são de antes.
     enum class Command { None, Save, Quit } command = Command::None; // Espera o campo aberto entregar o texto.
     int settling = 0;
     Json sheet, layers, clips;
@@ -100,17 +118,20 @@ private:
         uint32_t offset, count;
         float low, high;
     };
+    // Um passo do histórico: a pose de uma peça da casa ou o rascunho da cena, da ocorrência ou da espécie.
     struct Change {
-        int index;
+        enum class Kind { Pose, Scene, Occurrence, Creature } kind;
+        Json alternate;  // Rascunho do outro lado do passo.
+        int index = -1;
         Pose before{}, after{};
-        Json alternate;
+        bool joined = false; // Volta e refaz junto com o passo anterior.
     };
     struct CloseFile {
         void operator()(FILE* file) const noexcept { std::fclose(file); }
     };
     using File = std::unique_ptr<FILE,CloseFile>;
     File input, output;
-    std::string source, message;
+    std::string source;
     std::vector<std::string> houses;
     std::vector<Field> fields;
     std::vector<Object> objects;
@@ -130,36 +151,201 @@ private:
     std::vector<Body> bakedBodies;
     int selected = -1;
     char filter[96]{};
-    bool error = false, reveal = false, dragging = false, snap = false;
-    bool openCategoryConfirm = false;
+    int decal = -1; // Decalque escolhido em draft/finishes/<casa>/decals.
+    std::set<std::string,std::less<>> hidden, locked; // Object::id; só na vista do editor, não gravados.
+    std::string element; // Elemento da planta escolhido, com o ID de `sheet`.
+    struct Surface { int layer = -1; glm::vec3 point{}, normal{}; std::vector<std::string> shared; } surface; // layer < 0: nada.
+    Area canvas; // Área em que a imagem da cena está; só muda com o mouse solto.
+    Space canvasSpace = Space::Play; ImVec2 canvasWindow{}; // Espaço e janela com que `canvas` foi calculada.
+    void frameScene(View& view);
+    void sceneTools(View& view);
+    void applyHidden(); // Reaplica Batch::Hidden, Studio::hidden e poseActors a partir de `hidden`.
+    void chooseElement(std::string id);
+    void surfaceInspector();
+    bool chooseSurface(int batch, glm::vec3 eye, glm::vec3 ray, float depth); // Lote sem dono atingido em eye+ray*depth.
+    bool paint(int batch, glm::vec3 eye, glm::vec3 ray, float depth, const std::string& texture);
+    bool paint(const std::string& texture); // Aplica na superfície já escolhida (`surface.layer`); show + recordStudio.
+    std::optional<Bounds> elementBounds() const; // Caixa do `element`, em metros do mundo.
+    bool districtMap = false; // Em Space::Plan: Bairro no lugar da Casa.
+    bool reveal = false, dragging = false, snap = false;
+    enum class Handle { None, Move, Turn, Scale } handle = Handle::None; // Ferramenta: quais alças aparecem; None só escolhe e arrasta no piso.
+    int grip = -1; // Alça sob o mouse ou em uso: 0..2 eixos X/Y/Z, 3 giro, 4 escala, 5 arraste no piso.
+    struct Hit { int object; int batch; float depth; }; // Objeto (-1 se for parede) e lote que o raio atinge.
+    std::vector<Hit> sceneHits(glm::vec3 eye, glm::vec3 ray, bool all) const; // Por profundidade, um por objeto.
+    void press(const View& view, glm::vec3 ray);
+    void drop(const ImGuiPayload& payload, const View& view, glm::vec3 ray);
+    bool gripAllowed(int index) const;
+    int gripUnder(const Overlay& overlay) const;
+    void drawGrips(const Overlay& overlay) const;
+    void startGrip(glm::vec3 eye, glm::vec3 ray);
+    void dragGrip(const View& view, glm::vec3 ray);
+    void constrain(Pose& pose, const Pose& from) const;
+    bool symbols = true; // Símbolos de luz, som, NPC e objeto vazio na vista do editor.
     std::string pendingCatId, pendingCatTarget;
-    std::string renameTargetId, renameSyncedName;
-    char renameBuf[128]{};
+    std::string renameTargetId, renameSyncedName, renameBuffer;
     glm::vec3 anchor{};
     Pose start{};
     void read(void* data, size_t size);
     uint32_t integer();
     std::string text();
-    void snapshot();
+    void enter();              // Lê o cabeçalho e o conteúdo de um lugar.
+    void snapshot(bool fresh); // `fresh`: a cena veio do disco e o histórico local não vale mais.
     void resources(bool reset);
+    void record(Change step);
     bool recordStudio();
-    void arrange(Json action, glm::vec3 position);
+    void recordOccurrence(bool force = false); // Sem `force`, espera o autor soltar o campo ou o marcador.
+    void recordCreature(bool force = false);
+    void forget(Change::Kind kind); // Tira do histórico os passos de um rascunho que não está mais aberto.
+    bool arrange(Json action, glm::vec3 position); // Verdadeiro se foi aceito.
     bool request(const char* command, uint32_t active, const Json& action = {});
     bool dirty() const;
-    bool save(); // A cena e a ocorrência aberta.
+    bool modified() const { return dirty() || occurrences.dirty() || creatures.dirty(); }
+    bool save(); // A cena, a ocorrência e a espécie abertas.
     void transform(Object& object, const Pose& pose);
     void finishEdit();
     Json* ownLight(const std::string& id);
+    static const Json* lightRecord(const Json& d, const std::string& id);
+    void storeInstance(const Object& object); // Pose da peça no rascunho.
     const Json* lightOverride(const std::string& id) const;
     void overrideLight(const std::string& id, Json settings);
     void carryLight(const Object& instance);
     Bounds extent(const Object& object) const;
     void history(bool redo);
+    bool step(bool redo); // Um registro do histórico; falso se não havia ou se foi recusado.
+    // Sem passos na sessão, o histórico é o das gravações da cena; o criador, onde ela não está à vista, não chega a ele.
+    bool rewinds(bool redo) const { return (redo ? redos : undos) && !dirty() && workspace.space != Space::Creatures; }
+    bool canUndo() const;
+    bool canRedo() const;
+    // Troca de lugar sem sair do editor (editor_session.cpp).
+    bool area() const { return house >= houses.size(); } // Bairro inteiro, sem uma casa em edição.
+    void perform(Json action); // Trata a resposta de um painel de ocorrência; nula não faz nada.
+    void visit(Json place);    // {"source","casa"?} ou {"new"}; pergunta sozinho sobre pendências.
+    void reopen();             // Lê de novo do disco o lugar aberto.
+    void switching(View& view); // Uma vez por quadro, no fim: pergunta, espera do pacote e câmera.
+    bool staying() const;      // O destino é o lugar já aberto.
+    void depart(View& view);
+    void abandon();
+    Json destination;          // Aonde ir quando não houver pendência nem espera; nulo se não há troca.
+    bool asking = false, opened = false; // `opened`: a resposta do último `open` já trouxe o lugar.
+    uint64_t revision = 0, consent = 0; // Mudanças feitas e a última que o autor aceitou perder.
+    double nextOpen = 0;
+    // Criaturas (editor_creatures.cpp).
+    void creatureSpace();
+    void followCreatures();          // Uma vez por quadro: consultas, histórico, avisos e troca de espécie.
+    void openSpecies(Json action);   // Resposta de `open` ou `new`; pergunta sozinho sobre pendências.
+    void editSpecies(const std::string& id); // Vai à aba Criaturas com a espécie aberta.
+    void createSpecies();
+    void placeCreature(const std::string& id, glm::vec3 at);
+    std::string placementBlocked(const std::string& id) const; // Por que a espécie não entra na ocorrência; vazio se entra.
+    bool runSpecies(const Json& job);
+    Json nextSpecies;                // Espécie a abrir quando não houver pendência.
+    bool askingSpecies = false;
+    Json speciesJob;                 // Operação demorada, à espera de a tarefa aparecer na tela.
+    int speciesDelay = 0;
+    // Blueprints (editor_blueprint.cpp).
+    void graphSpace(View& view);
+    void blueprintSection(const std::string& id); // Vínculo do objeto, dentro da janela do inspetor.
+    void openBlueprint(const std::string& id);    // O blueprint do objeto `id`, com ele escolhido.
+    bool openNode(std::string_view target);       // `blueprint:<grafo>/<nó>`; falso se o alvo é de outro tipo.
+    bool bindBlueprint(const std::string& id, const std::string& name); // Um passo do histórico; recusa com aviso.
+    void showGraph(const std::string& name, std::string_view node = {});
+    void checkBlueprints();
+    int graphFrame = -2;      // Último quadro desenhado no espaço Blueprint.
+    unsigned graphField = 0;  // Campo ativo nele; quando muda, o que foi digitado vira um passo.
+    struct Framing { std::string id; Bounds box; glm::vec3 eye, forward; };
+    mutable Framing framing;  // Câmera da vista pequena, refeita quando o objeto muda.
+    // Busca geral (palette.cpp).
+    void openPalette();
+    void palette(View& view);
+    search::Box finder;
+    int finding = 0; // Quadros até abrir, enquanto o campo em edição entrega o texto.
     void select(int index, bool extend = false);
     void fly(View& view);
     void viewport(View& view);
     void focus(View& view) const;
     bool spawnPoint(const View& view, glm::vec3& out) const;
+    // Moldura. Cada região desenha na sua área de `workspace`.
+    struct Action {
+        const char* menu;
+        std::string text;
+        const char* shortcut;
+        bool enabled;
+        std::function<void()> run;
+        const char* why = ""; // Motivo quando não está disponível.
+        bool checked = false;
+    };
+    std::vector<Action> actions(View& view); // Só com um menu ou a busca abertos.
+    void bar(View& view);
+    void outline(View& view);
     void inspector(View& view);
+    void drawer(View& view);
+    void statusBar();
+    void playBar();
+    void dividers();
+    void dialogs(); // Atalhos, sobre, nomes pedidos e confirmações.
+    void shortcuts(const View& view);
+    void go(Space space);
+    void play(const View* here = nullptr); // Do início do lugar ou da câmera `here`.
+    void validate();
+    void create(std::string_view op, View& view);
+    OccurrencePanel::Camera camera(View& view);
+    // O que se faz com a seleção, pelo inspetor, pelo menu ou pelo teclado.
+    enum class Edit { Duplicate, Remove, Rename, Prefab, Restore };
+    const char* refusal(Edit edit) const; // Motivo para não agir; vazio se pode.
+    void editSelection(Edit edit);
+    void arrangeAll(const char* op); // Cada peça da seleção, num passo só do histórico.
+    static const Json* entry(const Json& d, const char* section, const std::string& id); // Nulo se não existe.
+    bool linkChanged(const char* section, const std::string& id) const;
+    void restoreLink(const char* section, const std::string& id);
+    bool unsaved(const Object& object) const;
+    int countUnsaved() const;
+    void pieceInspector(View& view, std::function<void()>& after); // `after` roda com o painel já fechado.
+    void characterFields(Object& object, std::function<void()>& after);
+    void groupInspector(View& view, std::function<void()>& after);
+    void decalInspector(View& view, std::function<void()>& after);
+    void houseInspector(View& view);
+    void nameField(Object& object);
+    void positionFields(Object& object);
+    struct Row {
+        enum class Kind { House, Group, Object, Decal } kind;
+        int depth, index, first, last; // `first` e `last` delimitam os objetos do grupo em `members`.
+        std::string key, label;
+        bool open;
+    };
+    void listRows();
+    static bool listable(const Object& object, std::string_view query); // `query` já dobrada por search::fold.
+    std::vector<Row> rows;
+    std::vector<int> members;
+    std::map<std::string,bool,std::less<>> folds; // Grupos que o autor abriu ou fechou.
+    std::string line; // Linha em que as setas estão.
+    bool listed = false; // `rows` corresponde aos objetos, ao filtro e aos grupos abertos.
+    enum class Dialog { None, Shortcuts, About, District, Prefab, Category } dialog = Dialog::None;
+    std::string dialogName;
+    Space resume = Space::Scene; // Espaço para onde o fim do teste volta.
+    bool renaming = false;
+    int unsavedItems = 0;
+    double counted = -1;
+    std::vector<Pose> groupStart;
+    glm::vec3 groupMove{};
+    float groupTurn = 0, groupScale = 1;
+    void notify(std::string text); // Confirmação ou recusa simples; some sozinha.
+    void fail(std::string source, std::string text, std::string target = {}); // Fica em Problemas até ser resolvido.
+    const std::string& notice() const; // Aviso atual; vazio quando o tempo dele passou.
+    void showLibrary(const std::string& name, bool prefab); // Abre a gaveta na Biblioteca com o item à vista.
+    bool itemInspector(); // Item da Biblioteca na janela atual; falso se não houver.
+    // Abre o seletor de arquivos do sistema. `target` vazio é a Biblioteca; senão, "modelo" ou "animacoes" da espécie.
+    void importModel(const std::string& target = {});
+    std::string importTarget, importSpecies; // Destino do arquivo e a espécie aberta quando ele foi pedido.
+    enum class Shelf { Library, Problems, Tasks } shelf = Shelf::Library; // Aba da gaveta.
+    std::string announcement;
+    double announced = -1e9; // Quando `announcement` apareceu.
+    Json importing; // Importação ou reimportação à espera de a tarefa aparecer na tela.
+    int importDelay = 0;
+    void importWindow();
+    const char* insertBlocked() const; // Por que nada pode ser inserido agora; nulo se puder.
+    void useLibrary(Json action, const View& view);
+    void problemList(View& view);
+    void taskList();
+    bool goTo(std::string_view target, View& view); // Escolhe e enquadra o alvo de um problema ou da busca.
 };
 } // namespace venn

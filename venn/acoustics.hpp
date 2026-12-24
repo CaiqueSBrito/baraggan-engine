@@ -58,6 +58,7 @@ private:
         bool operator==(const Solid& o) const;
     };
     struct Box { glm::vec3 low, high; };
+    static Box bounds(const Body& body);
     // Linha sem obstáculo, sem contar os corpos que envolvem as pontas.
     bool clear(glm::vec3 a, glm::vec3 b) const;
     template<class F> void crossed(glm::vec3 a, glm::vec3 b, F&& hit) const;

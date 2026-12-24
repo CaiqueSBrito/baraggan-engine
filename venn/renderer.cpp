@@ -208,7 +208,11 @@ struct Renderer::State {
     vk::PresentModeKHR mode = vk::PresentModeKHR::eFifo, unlocked = vk::PresentModeKHR::eFifo;
     vk::Extent2D extent{}, windowSize{};
     vk::Extent2D inner{}; // Tamanho em que a cena é desenhada; igual a extent sem DLSS.
-    Upscale upscale = Upscale::Off;
+    vk::Extent2D shown{}; // Saída da cena: a janela, ou a área que o editor mostra numa imagem.
+    Upscale upscale = Upscale::Off, requested = Upscale::Off; // Pedido ao DLSS; `upscale` cai se o SDK não puder.
+    bool framed = false; // A cena vai para `screen` e o ImGui a mostra.
+    Image screen;
+    vk::DescriptorSet sceneSet{}; // Quinto conjunto do pool da interface, apontando para `screen`.
     bool edited = false; // A geometria mudou neste quadro.
     uint32_t serial = 0;
     bool readback, rebuild = true, gui = false;
@@ -288,6 +292,7 @@ struct Renderer::State {
                 .descriptorSetCount = 1, .pSetLayouts = &*scene.sets}).front();
             f.beam.create(gpu, beamSize, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled);
         }
+        feedLayout();
         resize(pixelSize());
     }
     ~State() {
@@ -301,6 +306,7 @@ struct Renderer::State {
     void reconstruct(Frame& frame, const View& view, const Uniforms& data, float dt);
     Uniforms camera(const View& view, float dt, vk::Extent2D area = {}) const;
     void uploadEdits(vk::CommandBuffer cmd);
+    void feedLayout(); // Layout, pool e amostrador das texturas da interface.
     uint32_t prepareWires(Frame& frame, const View& view);
     void prepareStructure(const char* path);
     void encode(Frame& frame, vk::Image target, vk::ImageView targetView, const View& view, bool panel,
@@ -363,8 +369,9 @@ bool Renderer::State::resize(vk::Extent2D size) {
     rebuild = false;
     std::printf("Vulkan | %ux%u | %s\n", extent.width, extent.height,
                 gpu.surface ? vk::to_string(mode).c_str() : "Sem tela");
-    // Mudar só a apresentação preserva os alvos da cena e o histórico do TAA.
-    if (extent != oldExtent) {
+    // Com a área do editor, o próximo quadro decide o tamanho da cena.
+    if (extent != oldExtent && !framed) {
+        shown = extent;
         retarget();
     }
     if (gui && targets.size() == oldCount) return true;
@@ -395,12 +402,20 @@ bool Renderer::State::resize(vk::Extent2D size) {
 // Recria os alvos da cena no tamanho pedido pelo modo de reconstrução. Exige GPU ociosa.
 void Renderer::State::retarget() {
     upscaler.release();
-    inner = upscaler.inner(upscale,extent);
+    inner = upscaler.inner(upscale,shown);
     if (!inner.width) {
         upscale = Upscale::Off;
-        inner = extent;
+        inner = shown;
     }
-    for (auto& f : frames) f.resize(gpu,inner,extent,upscale != Upscale::Off);
+    screen.reset();
+    if (framed) {
+        screen.create(gpu,shown,format.format,Usage::eColorAttachment | Usage::eSampled);
+        vk::DescriptorImageInfo imageInfo{*uiFeedSampler, *screen.view, sampled};
+        vk::WriteDescriptorSet write{.dstSet = sceneSet, .dstBinding = 0, .descriptorCount = 1,
+            .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &imageInfo};
+        gpu.device->updateDescriptorSets(write, {});
+    }
+    for (auto& f : frames) f.resize(gpu,inner,shown,upscale != Upscale::Off);
     describeFrames();
     historyReady = false;
 }
@@ -408,7 +423,7 @@ void Renderer::State::retarget() {
 void Renderer::State::describeFrames() {
     // Com menos pixels internos, as texturas precisam da nitidez da saída.
     const bool rebuilt = upscale != Upscale::Off;
-    active->createSurfaceSampler(gpu,rebuilt ? std::log2(float(inner.width)/extent.width) : 0.f);
+    active->createSurfaceSampler(gpu,rebuilt ? std::log2(float(inner.width)/shown.width) : 0.f);
     for (size_t i = 0; i < frames.size(); ++i)
         frames[i].describe(gpu,*active,frames[rebuilt ? i : 1-i].history);
 }
@@ -416,7 +431,7 @@ void Renderer::State::describeFrames() {
 Uniforms Renderer::State::camera(const View& view, float dt, vk::Extent2D area) const {
     const auto& scene = *active;
     const auto size = area.width ? area : inner;
-    const auto output = area.width ? area : extent;
+    const auto output = area.width ? area : shown;
     const bool rebuilt = !area.width && upscale != Upscale::Off;
     constexpr glm::vec3 up(0,1,0);
     // Halton (2,3) centrado no pixel.
@@ -615,14 +630,16 @@ uint32_t Renderer::State::prepareWires(Frame& frame, const View& view) {
                           {0,(body.top-body.bottom)*.5f,0},{-axis.y*body.half.y,0,axis.x*body.half.y},
                           moving ? vec3(1,.52,.10) : vec3(.12,.82,1));
         }
-        // A exploração sobe uma rampa de 0 a 3 m, não os degraus da malha.
-        const auto [left,right,first,last] = std::array{room.stairs.x,room.stairs.y,room.stairs.z,room.stairs.w};
-        constexpr vec3 ramp(.65,1,.22);
-        out = segment(out,{left,0,first},{left,3,last},ramp);
-        out = segment(out,{right,0,first},{right,3,last},ramp);
-        for (int i = 0; i < 4; ++i) {
-            float t = float(i)/3.f, z = std::lerp(first,last,t);
-            out = segment(out,{left,3*t,z},{right,3*t,z},ramp);
+        // A exploração sobe uma rampa de 0 a 3 m, não os degraus da malha; sem escada, não há rampa.
+        if (room.stairs != glm::vec4(0)) {
+            const auto [left,right,first,last] = std::array{room.stairs.x,room.stairs.y,room.stairs.z,room.stairs.w};
+            constexpr vec3 ramp(.65,1,.22);
+            out = segment(out,{left,0,first},{left,3,last},ramp);
+            out = segment(out,{right,0,first},{right,3,last},ramp);
+            for (int i = 0; i < 4; ++i) {
+                float t = float(i)/3.f, z = std::lerp(first,last,t);
+                out = segment(out,{left,3*t,z},{right,3*t,z},ramp);
+            }
         }
     }
     check(vmaFlushAllocation(frame.wires->allocator,frame.wires->memory,0,size_t(out-start)*sizeof(DebugVertex)));
@@ -790,7 +807,7 @@ void Renderer::State::reconstruct(Frame& frame, const View& view, const Uniforms
     transition(cmd, frame.history.handle, frame.history.range, Layout::eUndefined, Layout::eGeneral,
                Stage::eFragmentShader, {}, Stage::eComputeShader, Access::eShaderStorageWrite);
     upscaler.evaluate(cmd, {{frame.lit,hdrFormat,inner}, {frame.depth,depthFormat,inner},
-        {frame.motion,Format::eR16G16Sfloat,inner}, {frame.history,historyFormat,extent},
+        {frame.motion,Format::eR16G16Sfloat,inner}, {frame.history,historyFormat,shown},
         -glm::vec2(data.output.z,data.output.w), data.previousAir.w > 0, dt*1000});
     transition(cmd, frame.history.handle, frame.history.range, Layout::eGeneral, sampled,
                Stage::eComputeShader, Access::eShaderStorageWrite, Stage::eFragmentShader, Access::eShaderSampledRead);
@@ -802,8 +819,14 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
                              bool panel, Buffer* capture, vk::Extent2D area, bool present, bool feedFrame) {
     auto& scene = *active;
     const auto vp = area.width ? area : inner;
-    const auto output = area.width ? area : extent;
+    const auto output = area.width ? area : shown;
     const bool rebuilt = !feedFrame && upscale != Upscale::Off;
+    // A cena vai para `screen` quando o editor a mostra numa imagem; feeds têm alvo próprio.
+    const bool toScreen = framed && !area.width;
+    const vk::Image sceneImage = toScreen ? vk::Image(screen.handle) : target;
+    const vk::ImageView sceneView = toScreen ? *screen.view : targetView;
+    // Tamanho do alvo de apresentação, do feed ou da janela: usado pela interface e pela captura.
+    const auto surface = area.width ? area : extent;
     auto& overdraw = scene.pipelines.values[size_t(Pass::Overdraw)];
     auto& debugLines = scene.pipelines.values[size_t(Pass::DebugLines)];
     const bool countOverdraw = view.debug == 8;
@@ -1104,10 +1127,10 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     mark(BloomPass);
     if (rebuilt) reconstruct(frame,view,data,dt);
 
-    transition(cmd, target, colorRange, Layout::eUndefined, Layout::eColorAttachmentOptimal,
-               render, {}, render, write);
+    transition(cmd, sceneImage, colorRange, Layout::eUndefined, Layout::eColorAttachmentOptimal,
+               toScreen ? render | Stage::eFragmentShader : render, {}, render, write);
     vk::RenderingAttachmentInfo outputs[2] = {
-        {.imageView = targetView, .imageLayout = Layout::eColorAttachmentOptimal,
+        {.imageView = sceneView, .imageLayout = Layout::eColorAttachmentOptimal,
          .loadOp = vk::AttachmentLoadOp::eDontCare, .storeOp = vk::AttachmentStoreOp::eStore}};
     if (!rebuilt) outputs[1] = colorTarget(cmd, frame.history);
     info.renderArea = vk::Rect2D{{0,0}, output};
@@ -1123,9 +1146,20 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     historyReady = true;
     if (!feedFrame) edited = false;
     if (panel) {
-        transition(cmd, target, colorRange, Layout::eColorAttachmentOptimal, Layout::eColorAttachmentOptimal,
-                   render, write, render, write | Access::eColorAttachmentRead);
-        outputs[0].loadOp = vk::AttachmentLoadOp::eLoad;
+        if (toScreen) {
+            // A cena já está em `screen`: a swapchain é limpa e a imagem entra pelo ImGui.
+            transition(cmd, screen.handle, colorRange, Layout::eColorAttachmentOptimal, sampled,
+                       render, write, Stage::eFragmentShader, Access::eShaderRead);
+            transition(cmd, target, colorRange, Layout::eUndefined, Layout::eColorAttachmentOptimal,
+                       render, {}, render, write);
+            outputs[0] = {.imageView = targetView, .imageLayout = Layout::eColorAttachmentOptimal,
+                .loadOp = vk::AttachmentLoadOp::eClear, .storeOp = vk::AttachmentStoreOp::eStore};
+        } else {
+            transition(cmd, target, colorRange, Layout::eColorAttachmentOptimal, Layout::eColorAttachmentOptimal,
+                       render, write, render, write | Access::eColorAttachmentRead);
+            outputs[0].loadOp = vk::AttachmentLoadOp::eLoad;
+        }
+        info.renderArea = vk::Rect2D{{0,0}, surface};
         info.colorAttachmentCount = 1;
         cmd.beginRendering(info);
         ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
@@ -1135,7 +1169,7 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     if (capture) {
         transition(cmd, target, colorRange, Layout::eColorAttachmentOptimal, Layout::eTransferSrcOptimal,
                    render, write, Stage::eTransfer, Access::eTransferRead);
-        vk::BufferImageCopy region{.imageSubresource = {Aspect::eColor,0,0,1}, .imageExtent = {output.width,output.height,1}};
+        vk::BufferImageCopy region{.imageSubresource = {Aspect::eColor,0,0,1}, .imageExtent = {surface.width,surface.height,1}};
         cmd.copyImageToBuffer(target, Layout::eTransferSrcOptimal, capture->handle, region);
         vk::MemoryBarrier2 host{.srcStageMask = Stage::eTransfer, .srcAccessMask = Access::eTransferWrite,
             .dstStageMask = Stage::eHost, .dstAccessMask = Access::eHostRead};
@@ -1343,29 +1377,35 @@ std::vector<std::uint8_t> Renderer::takeFeed() {
     return pixels;
 }
 
+void Renderer::State::feedLayout() {
+    vk::DescriptorSetLayoutBinding binding{.binding = 0, .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+        .descriptorCount = 1, .stageFlags = vk::ShaderStageFlagBits::eFragment};
+    uiFeedLayout = gpu.device->createDescriptorSetLayoutUnique({.bindingCount = 1, .pBindings = &binding});
+    vk::DescriptorPoolSize poolSize{vk::DescriptorType::eCombinedImageSampler, 5};
+    uiFeedPool = gpu.device->createDescriptorPoolUnique({.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
+        .maxSets = 5, .poolSizeCount = 1, .pPoolSizes = &poolSize});
+    std::array<vk::DescriptorSetLayout,5> layouts;
+    layouts.fill(*uiFeedLayout);
+    auto sets = gpu.device->allocateDescriptorSets({.descriptorPool = *uiFeedPool,
+        .descriptorSetCount = uint32_t(layouts.size()), .pSetLayouts = layouts.data()});
+    for (size_t i = 0; i < uiFeed.size(); ++i) uiFeed[i].set = sets[i];
+    sceneSet = sets[uiFeed.size()];
+    vk::SamplerCreateInfo sampler{.magFilter = vk::Filter::eLinear, .minFilter = vk::Filter::eLinear,
+        .mipmapMode = vk::SamplerMipmapMode::eNearest, .addressModeU = vk::SamplerAddressMode::eClampToEdge,
+        .addressModeV = vk::SamplerAddressMode::eClampToEdge, .addressModeW = vk::SamplerAddressMode::eClampToEdge};
+    uiFeedSampler = gpu.device->createSamplerUnique(sampler);
+}
+
+std::uint64_t Renderer::picture() const {
+    return reinterpret_cast<std::uintptr_t>(static_cast<VkDescriptorSet>(state->sceneSet));
+}
+
 std::uint64_t Renderer::uploadFeedTexture(std::uint32_t slot, std::uint32_t width, std::uint32_t height,
                                           const std::uint8_t* pixels) {
     if (slot >= 4 || !width || !height || !pixels || width > 2048 || height > 2048)
         throw std::runtime_error("Textura de vigilância inválida");
     auto& s = *state;
     auto& gpu = s.gpu;
-    if (!s.uiFeedLayout) {
-        vk::DescriptorSetLayoutBinding binding{.binding = 0, .descriptorType = vk::DescriptorType::eCombinedImageSampler,
-            .descriptorCount = 1, .stageFlags = vk::ShaderStageFlagBits::eFragment};
-        s.uiFeedLayout = gpu.device->createDescriptorSetLayoutUnique({.bindingCount = 1, .pBindings = &binding});
-        vk::DescriptorPoolSize poolSize{vk::DescriptorType::eCombinedImageSampler, 4};
-        s.uiFeedPool = gpu.device->createDescriptorPoolUnique({.flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
-            .maxSets = 4, .poolSizeCount = 1, .pPoolSizes = &poolSize});
-        const vk::DescriptorSetLayout layouts[]{*s.uiFeedLayout, *s.uiFeedLayout,
-            *s.uiFeedLayout, *s.uiFeedLayout};
-        auto sets = gpu.device->allocateDescriptorSets({.descriptorPool = *s.uiFeedPool,
-            .descriptorSetCount = 4, .pSetLayouts = layouts});
-        for (size_t i = 0; i < sets.size(); ++i) s.uiFeed[i].set = sets[i];
-        vk::SamplerCreateInfo sampler{.magFilter = vk::Filter::eLinear, .minFilter = vk::Filter::eLinear,
-            .mipmapMode = vk::SamplerMipmapMode::eNearest, .addressModeU = vk::SamplerAddressMode::eClampToEdge,
-            .addressModeV = vk::SamplerAddressMode::eClampToEdge, .addressModeW = vk::SamplerAddressMode::eClampToEdge};
-        s.uiFeedSampler = gpu.device->createSamplerUnique(sampler);
-    }
     auto& t = s.uiFeed[slot];
     const vk::Extent2D extent{width, height};
     if (!t.image.handle || t.extent != extent) {
@@ -1416,6 +1456,7 @@ Resources Renderer::resources() const {
         if (f.motion.handle) r.frames += bytes(f.motion);
         r.shadows += bytes(f.beam);
     }
+    if (s.framed) r.frames += bytes(s.screen);
     for (const auto& b : scene.stream.staging) r.stagingBytes += bytes(b);
     auto storage = [](const auto& v) { return v.capacity()*sizeof(v[0]); };
     r.worldBytes = sizeof(Room) + storage(s.room.bodies) + storage(s.room.zones);
@@ -1442,7 +1483,7 @@ Resources Renderer::resources() const {
                 lo = glm::min(lo,point);
                 hi = glm::max(hi,point);
             }
-            pixels = .5f * std::max((hi.x-lo.x)*s.extent.width,(hi.y-lo.y)*s.extent.height);
+            pixels = .5f * std::max((hi.x-lo.x)*s.shown.width,(hi.y-lo.y)*s.shown.height);
         }
         r.batches.push_back({b.layer,(b.end-first)/3,w.visible,w.shadows,w.probes,pixels});
         first = b.end;
@@ -1570,10 +1611,16 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
         metrics.height = s.extent.height;
         return false;
     }
+    // Com área, a cena vai para uma imagem desse tamanho; sem painel do editor, a janela inteira.
+    const bool framedNow = panel && view.area.x && view.area.y;
+    const vk::Extent2D shownNow = framedNow ? vk::Extent2D{view.area.x, view.area.y} : s.extent;
     const auto wanted = s.upscaler.unavailable().empty() ? view.upscale : Upscale::Off;
-    if (wanted != s.upscale) {
+    if (wanted != s.requested || framedNow != s.framed || shownNow != s.shown) {
         gpu.device->waitIdle();
+        s.requested = wanted;
         s.upscale = wanted;
+        s.framed = framedNow;
+        s.shown = shownNow;
         s.retarget();
     }
     metrics.innerWidth = s.inner.width;

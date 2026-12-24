@@ -8,13 +8,15 @@
 
 namespace venn {
 namespace mapview { struct Canvas; }
+struct Workspace;
 
-// Mapa dos lotes do bairro. Cada operação devolvida é gravada na hora pelo editor.
+// Mapa dos lotes do bairro. Cada operação devolvida é um passo do rascunho da cena.
 class DistrictPanel {
 public:
     using Json = nlohmann::json;
-    // Com alterações de cena pendentes, o mapa só permite olhar e selecionar.
-    Json draw(const Json& district, bool editable);
+    // Lista em `outline`, ferramentas em `tools`, mapa em `center` e propriedades em `inspector`.
+    // Sem `editable`, só permite olhar e selecionar.
+    Json draw(const Json& district, bool editable, const Workspace& workspace);
     bool cancelInteraction();
 
 private:
@@ -46,9 +48,10 @@ private:
     Values source, value;
 
     void describe(const Json& district);
+    void list(std::string_view open);
     void toolbar(bool editable);
     void canvas(const mapview::Canvas& map, const Json& district, bool editable, Json& action);
-    void inspector(const Lot* chosen, Json& action);
+    void inspector(const Lot* chosen, std::string_view open, Json& action);
     const Lot* find(std::string_view id) const;
     const Lot* pick(Point point) const;
     Point snap(Point point) const;

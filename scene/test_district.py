@@ -113,11 +113,28 @@ class DistrictTests(unittest.TestCase):
                        dict(op='place', id='C', position=[48, float('nan')]),
                        dict(op='place', id='A', position=[0, 0], size=[1, 1, 1]),
                        dict(op='create', position=[96, 6], size=[10, 0, 12]),
-                       dict(op='remove', id='A'), dict(op='remove', id='Z')):
+                       dict(op='remove', id='Z')):
             with self.subTest(action):
                 with self.assertRaises(ValueError):
                     self.edit(**action)
                 self.assertEqual(self.path.read_bytes(), before)
+
+    def test_district_may_lose_every_house_but_not_the_last_lot(self):
+        for name in 'ABCDEFG':
+            self.edit(op='remove', id=name)
+        self.assertEqual(district.homes(self.doc.buildings), [])
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, 'último lote'):
+            self.edit(op='remove', id='H')
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_copy_shares_nothing_with_the_original(self):
+        coffee = 'room/sala/asset/coffee'
+        rows = house.read_json(self.path)['buildings']
+        rows[0]['overrides'] = {coffee: dict(yaw=23)}
+        rows, _ = district.edit(rows, studio.contents({}), dict(op='duplicate', id='A', position=[-24, 0]))
+        rows[-1]['overrides'][coffee]['yaw'] = 90
+        self.assertEqual(rows[0]['overrides'], {coffee: dict(yaw=23)})
 
     def test_package_limits_are_refused_while_editing(self):
         with self.assertRaisesRegex(ValueError, 'portas|grade'):

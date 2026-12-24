@@ -38,6 +38,7 @@ public:
 private:
     enum class Job : uint8_t { None, Press, Hold, Walk, Look, Say, Wait };
     nlohmann::json state() const;
+    nlohmann::json creature(size_t index) const;
     nlohmann::json why(const std::string& target) const;
     void act(const nlohmann::json& args);
     void expect(const nlohmann::json& args);

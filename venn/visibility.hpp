@@ -11,9 +11,11 @@ namespace venn {
 struct Batch {
     glm::vec3 center, half;
     // Removed é transitório; Detail só afeta a representação de fachadas distantes.
-    enum : uint32_t { Occludes = 1, Removed = 2, Detail = 4, Glass = 8 };
+    // Hidden é só do editor: escondida na vista de autoria, sem desenho nem oclusão.
+    enum : uint32_t { Occludes = 1, Removed = 2, Detail = 4, Glass = 8, Hidden = 16 };
     uint32_t end, motion, layer, flags;
     bool removed() const { return flags & Removed; }
+    bool skipped() const { return flags & (Removed | Hidden); }
     bool glass() const { return flags & Glass; }
 };
 static_assert(sizeof(Batch) == 40);
@@ -103,7 +105,7 @@ struct Visibility {
         eye = from;
         walls.clear();
         for (size_t i = 0; i < batches.size(); ++i)
-            if ((batches[i].flags & Batch::Occludes) && !batches[i].removed()) add(bounds[i],near);
+            if ((batches[i].flags & Batch::Occludes) && !batches[i].skipped()) add(bounds[i],near);
     }
 
     // `deviation` é o desvio tolerado a 1 m do olho; `facade`, o alcance dos lotes de detalhe.
@@ -120,7 +122,7 @@ struct Visibility {
             const float away = b.distance(eye);
             const bool distant = (batches[i].flags & Batch::Detail) && away > facade;
             level[i] = settle(level[i],deviation*away);
-            status[i] = !batches[i].removed() && !distant && frustum.sees(b) ? Visible : Outside;
+            status[i] = !batches[i].skipped() && !distant && frustum.sees(b) ? Visible : Outside;
             if (status[i] == Visible && (batches[i].flags & Batch::Occludes)) add(b,.03f);
         }
         triangles = hidden = 0;

@@ -164,6 +164,7 @@ void Navigator::rebuild(const Room& geometry) {
     }
     heap.reserve(nodes.size());
     reverse.reserve(nodes.size());
+    ++revision;
 }
 
 bool Navigator::updateGeometry(const View& view) {
@@ -185,10 +186,10 @@ bool Navigator::clear(vec3 a, vec3 b, const Traveler& traveler, bool stairs) con
     auto hits = [&](int i, const Body& box) {
         // Só o viajante que se comprime (climbs) usa a folga física sob as folhas.
         const float clearance = i < room->doors && traveler.doorClearance > 0 ? traveler.doorClearance : height;
-        if (box.top <= y0+underfoot || box.bottom >= y1+clearance || !active(*room,i)) return false;
+        if (box.top <= y0+traveler.tread || box.bottom >= y1+clearance || !active(*room,i)) return false;
         const vec2 half = box.half+radius;
         if (!segmentBox({local(box,a),a.y},{local(box,b),b.y},
-                        {-half,box.bottom-clearance},{half,box.top-underfoot})) return false;
+                        {-half,box.bottom-clearance},{half,box.top-traveler.tread})) return false;
         // Espelho final: o raio alcança sua borda antes do centro do pé.
         return !stairs || std::ranges::none_of(room->flights,[&](const auto& f) {
             if (box.top >= f.floor+3 || box.top < f.floor+2.55f ||
@@ -374,5 +375,844 @@ Navigator::Progress Navigator::follow(Route& route, vec3& feet, float& yaw, vec3
     }
     const bool arrived = (!route.points.empty() && route.next == route.points.size()) || norm2(feet-goal) < .0064f;
     return {arrived,traveled};
+}
+
+// Escalada e voo. Nada abaixo roda nem ocupa memória enquanto só há quem ande no chão.
+namespace {
+constexpr float patch = .2f;    // Passo dos pontos sobre uma superfície.
+constexpr float lattice = .25f; // Passo da malha de voo, fixa no mundo.
+constexpr float bin = .5f;      // Lado do índice dos pontos.
+constexpr float cube = .5f;     // Lado do cubo do guia de busca.
+constexpr float haste = 1.3f;   // Quanto a busca confia no guia: a rota sai pouco mais lenta e a conta, bem menor.
+constexpr float skin = .004f;   // Encostar não é bater.
+constexpr vec3 upward{0,1,0};
+
+Medium mediumOf(vec3 up) { return up.y > .7f ? Medium::Floor : up.y < -.7f ? Medium::Ceiling : Medium::Wall; }
+float side(float cosine) { return std::sqrt(std::max(0.f,1-cosine*cosine)); }
+
+// Encontro de duas superfícies vizinhas: a aresta comum e o caminho até o outro lado.
+struct Corner { vec3 edge; float length; bool convex; };
+std::optional<Corner> corner(const Hold& a, const Hold& b, float radius) {
+    const float c = glm::dot(a.up,b.up);
+    if (std::abs(c) > .95f) return std::nullopt;
+    const vec3 way = b.p-a.p;
+    const float under = glm::dot(way,b.up), over = -glm::dot(way,a.up), s = side(c);
+    const bool convex = under > -.002f && over > -.002f;
+    if (!convex && (under > 0 || over > 0)) return std::nullopt;
+    const float limit = convex ? patch : radius+1.1f*patch;
+    if (std::abs(under) > limit*s || std::abs(over) > limit*s) return std::nullopt;
+    const vec3 along = glm::cross(a.up,b.up)/s;
+    const float shift = glm::dot(way,along);
+    if (std::abs(shift) > .65f*patch) return std::nullopt;
+    const vec3 edge = a.p+(b.up-c*a.up)*(under/(s*s))+along*(shift*.5f);
+    return Corner{edge,convex ? glm::distance(a.p,edge)+glm::distance(edge,b.p) : glm::length(way),convex};
+}
+} // namespace
+
+struct Navigator::Surfaces {
+    using Link = Hold::Link;
+    struct Solid { Body box; int body; }; // -1: laje ou vidro.
+    struct Face { vec3 up; Medium medium; };
+    struct Node { vec3 p; int face; };
+    // `closed` é a ordem de fechamento, a partir de 1, ou -1 se o corpo não cabe ali; `tried`, a última já tentada como origem.
+    struct Record { uint32_t key; int parent; float cost, left; int closed, tried; Link link; bool open, checked; };
+    struct Entry { float rank, cost; int record; };
+    // Os índices menores são nós de chão e, depois deles, pontos de superfície.
+    static constexpr uint32_t startKey = 0x7fffffff, goalKey = 0x7ffffffe, airKey = 0x80000000;
+
+    const Navigator* map{};
+    unsigned revision{};
+    std::vector<uint8_t> removed;
+    std::vector<Body> panes;
+    std::vector<Solid> solids; // Os móveis primeiro.
+    int movers{};
+    std::vector<int> cellStart, cellItems;
+    std::vector<Face> faces;   // Seis por sólido, na ordem deles.
+    std::vector<Node> nodes, scratch;
+    std::array<int,33> moverNodes{};
+    std::vector<int> binStart;
+    vec3 low{};
+    glm::ivec3 bins{};
+    float ceiling{};           // Até onde faz sentido voar.
+    // Cubos de ar ligados aos vizinhos que se alcançam em linha reta: um bit por eixo.
+    glm::ivec3 roomLow{}, roomSize{};
+    std::vector<uint8_t> open;
+    std::vector<uint8_t> mediums; // Superfícies ao lado de cada cubo: um bit por Medium.
+
+    // Só valem durante uma busca.
+    const Climber* climber{};
+    Hold goal;
+    int goalNode{};
+    std::vector<Record> records;
+    std::vector<int> table;
+    std::vector<Entry> heap;
+    std::vector<int> chain;
+    std::vector<Hold> raw;
+    std::vector<uint16_t> distance; // Tempo do destino a cada cubo; `stepCost` atravessa um no meio mais rápido.
+    std::vector<int> toward;        // Cubo seguinte, mais perto do destino.
+    static constexpr unsigned stepCost = 8, slowest = 64, waves = 128;
+    std::array<std::vector<int>,waves> wave;
+
+    void refresh(const Navigator& owner) {
+        map = &owner;
+        const Room& room = *map->room;
+        const auto same = [](const Body& a, const Body& b) { return a.center == b.center && a.top == b.top; };
+        if (revision != map->revision || removed != room.removed || !std::ranges::equal(panes,room.panes,same)) return build();
+        bool moved = false;
+        for (int i = 0; i < movers; ++i) {
+            const Body& now = map->moving[solids[i].body];
+            Body& box = solids[i].box;
+            moved |= box.center != now.center || box.axis != now.axis || box.top != now.top;
+            box = now;
+        }
+        if (!moved) return;
+        nodes.resize(moverNodes[0]);
+        for (int i = 0; i < movers; ++i) emit(i);
+    }
+
+    void build() {
+        const Room& room = *map->room;
+        revision = map->revision;
+        removed = room.removed;
+        panes = room.panes;
+        solids.clear();
+        for (int i = 0; i < int(map->bodyCount); ++i) {
+            if (i == map->movingCount) movers = int(solids.size());
+            if (active(room,i)) solids.push_back({i < map->movingCount ? map->moving[i] : room.bodies[i],i});
+        }
+        if (map->movingCount == int(map->bodyCount)) movers = int(solids.size());
+        for (const auto& s : room.slabs) solids.push_back({{(s.low+s.high)*.5f,(s.high-s.low)*.5f,{1,0},s.bottom,s.top},-1});
+        for (const auto& p : panes) if (p.top > p.bottom) solids.push_back({p,-1});
+
+        const auto cells = [&](auto&& visit) {
+            for (int i = movers; i < int(solids.size()); ++i) {
+                const Body& b = solids[i].box;
+                const vec2 half = glm::abs(b.axis)*b.half.x+glm::abs(across(b.axis))*b.half.y;
+                const ivec2 lo = map->bucket(b.center-half), hi = map->bucket(b.center+half);
+                for (int y = lo.y; y <= hi.y; ++y) for (int x = lo.x; x <= hi.x; ++x) visit(x+y*map->bucketSize.x,i);
+            }
+        };
+        cellStart.assign(size_t(map->bucketSize.x)*map->bucketSize.y+1,0);
+        cells([&](int at, int) { ++cellStart[at+1]; });
+        for (size_t i = 1; i < cellStart.size(); ++i) cellStart[i] += cellStart[i-1];
+        cellItems.resize(cellStart.back());
+        std::vector<int> fill(cellStart.begin(),cellStart.end()-1);
+        cells([&](int at, int i) { cellItems[fill[at]++] = i; });
+
+        faces.assign(solids.size()*6,{});
+        nodes.clear();
+        ceiling = 0;
+        for (int i = movers; i < int(solids.size()); ++i) {
+            const size_t first = nodes.size();
+            emit(i);
+            // O que outro sólido cobre não é superfície.
+            nodes.erase(std::remove_if(nodes.begin()+std::ptrdiff_t(first),nodes.end(),[&](const Node& n) {
+                const vec3 q = n.p+faces[n.face].up*.06f;
+                return (q.y < 0 && !room.zone(point(xz(q),0))) || fixed(xz(q),xz(q),[&](const Solid& s) {
+                    return within(s,q,-.001f);
+                });
+            }),nodes.end());
+            ceiling = std::max(ceiling,solids[i].box.top);
+        }
+        low = vec3(std::numeric_limits<float>::max());
+        vec3 high(std::numeric_limits<float>::lowest());
+        for (const Node& n : nodes) low = glm::min(low,n.p), high = glm::max(high,n.p);
+        bins = nodes.empty() ? glm::ivec3(0) : glm::ivec3((high-low)/bin)+1;
+        binStart.assign(size_t(bins.x)*bins.y*bins.z+1,0);
+        const auto at = [&](const Node& n) { const glm::ivec3 b((n.p-low)/bin); return b.x+bins.x*(b.y+bins.y*b.z); };
+        for (const Node& n : nodes) ++binStart[at(n)+1];
+        for (size_t i = 1; i < binStart.size(); ++i) binStart[i] += binStart[i-1];
+        fill.assign(binStart.begin(),binStart.end()-1);
+        scratch.resize(nodes.size());
+        for (const Node& n : nodes) scratch[fill[at(n)]++] = n;
+        nodes.swap(scratch);
+        moverNodes[0] = int(nodes.size());
+        for (int i = 0; i < movers; ++i) emit(i);
+
+        roomLow = glm::ivec3(glm::floor(low/cube))-1;
+        roomSize = nodes.empty() ? glm::ivec3(0) : glm::ivec3(glm::floor((vec3(high.x,ceiling+.5f,high.z)-low)/cube))+3;
+        open.assign(size_t(roomSize.x)*roomSize.y*roomSize.z,0);
+        for (int i = 0; i < int(open.size()); ++i) {
+            const glm::ivec3 here = cubeAt(i);
+            if (inStairs(middle(here))) continue;
+            for (int axis = 0; axis < 3; ++axis) {
+                glm::ivec3 next = here;
+                if (++next[axis] < roomSize[axis] && !inStairs(middle(next))) open[i] |= uint8_t(1<<axis);
+            }
+        }
+        for (int k = movers; k < int(solids.size()); ++k) {
+            const Body& b = solids[k].box;
+            const vec2 half = glm::abs(b.axis)*b.half.x+glm::abs(across(b.axis))*b.half.y;
+            const auto cubeNear = [&](vec3 p) { return glm::ivec3(glm::floor(p/cube))-roomLow; };
+            const glm::ivec3 first = glm::max(cubeNear(point(b.center-half,b.bottom))-1,glm::ivec3(0));
+            const glm::ivec3 last = glm::min(cubeNear(point(b.center+half,b.top))+1,roomSize-1);
+            for (int z = first.z; z <= last.z; ++z) for (int y = first.y; y <= last.y; ++y) for (int x = first.x; x <= last.x; ++x) {
+                auto& ways = open[cubeIndex({x,y,z})];
+                for (int axis = 0; axis < 3; ++axis) {
+                    glm::ivec3 next(x,y,z);
+                    ++next[axis];
+                    if (ways>>axis&1 && hides(solids[k],middle({x,y,z}),middle(next))) ways &= uint8_t(~(1<<axis));
+                }
+            }
+        }
+        mediums.assign(open.size(),0);
+        const auto mark = [&](vec3 p, vec3 up, Medium medium) {
+            const glm::ivec3 c = glm::ivec3(glm::floor((p+up*(cube*.5f))/cube))-roomLow;
+            if (inRoom(c)) mediums[cubeIndex(c)] |= uint8_t(1<<int(medium));
+        };
+        for (const auto& n : map->nodes) mark(n.p,upward,Medium::Floor);
+        for (const Node& n : nodes) mark(n.p,faces[n.face].up,faces[n.face].medium);
+    }
+
+    // O guia da busca: um mapa grosseiro do ar junto às superfícies que o viajante usa, ou de todo o ar se ele
+    // voa. Mostra por qual porta ou vão se sai de um cômodo. Portas e móveis soltos não contam; quem os encontra no caminho procura outro.
+    int cubeIndex(glm::ivec3 c) const { return c.x+roomSize.x*(c.y+roomSize.y*c.z); }
+    glm::ivec3 cubeAt(int i) const { return {i%roomSize.x,i/roomSize.x%roomSize.y,i/(roomSize.x*roomSize.y)}; }
+    bool inRoom(glm::ivec3 c) const {
+        return glm::all(glm::greaterThanEqual(c,glm::ivec3(0))) && glm::all(glm::lessThan(c,roomSize));
+    }
+    vec3 middle(glm::ivec3 c) const { return (vec3(c+roomLow)+.5f)*cube; }
+    // A folga fecha frestas entre peças encostadas, por onde nenhum corpo passa.
+    static constexpr float seam = .01f;
+    static bool hides(const Solid& s, vec3 a, vec3 b) {
+        const vec2 half = s.box.half+seam;
+        return segmentBox({local(s.box,a),a.y},{local(s.box,b),b.y},{-half,s.box.bottom-seam},{half,s.box.top+seam});
+    }
+    bool sees(vec3 a, vec3 b) const {
+        return !fixed(glm::min(xz(a),xz(b))-seam,glm::max(xz(a),xz(b))+seam,[&](const Solid& s) { return hides(s,a,b); });
+    }
+    // Cubo de onde se vê o ponto; -1 se nenhum dos oito em volta.
+    int cubeOf(vec3 p) const {
+        const vec3 at = p/cube-vec3(roomLow);
+        const glm::ivec3 inside(glm::floor(at)), other = inside+glm::ivec3(glm::sign(at-vec3(inside)-.5f));
+        for (int k = 0; k < 8; ++k) {
+            const glm::ivec3 c(k&1 ? other.x : inside.x,k&4 ? other.y : inside.y,k&2 ? other.z : inside.z);
+            if (inRoom(c) && sees(p,middle(c))) return cubeIndex(c);
+        }
+        return -1;
+    }
+    // Falso quando não acha passagem: ou não há, ou é estreita demais para o mapa.
+    bool flood(vec3 from) {
+        distance.assign(open.size(),0xffff);
+        toward.resize(open.size());
+        const int first = cubeOf(goal.p+goal.up*.1f), last = cubeOf(from);
+        if (first < 0) return false;
+        for (auto& w : wave) w.clear();
+        distance[first] = 0;
+        toward[first] = first;
+        wave[0].push_back(first);
+        const std::array<int,3> stride{1,roomSize.x,roomSize.x*roomSize.y};
+        const float fastest = *std::ranges::max_element(climber->speeds);
+        // Custo de entrar em um cubo pelas superfícies que ele tem. Sem nenhuma que sirva é caro, mas não
+        // proibido: o mapa é grosseiro e pode perder um apoio estreito.
+        const auto price = [&](float speed) {
+            return speed > 0 ? std::min(slowest,unsigned(std::lround(stepCost*fastest/speed))) : slowest;
+        };
+        std::array<unsigned,8> costs;
+        for (unsigned kinds = 0; kinds < costs.size(); ++kinds) {
+            float best = climber->speed(Medium::Air);
+            for (int m = 0; m < 3; ++m) if (kinds>>m&1) best = std::max(best,climber->speeds[size_t(m)]);
+            costs[kinds] = price(best);
+        }
+        const unsigned dropping = climber->body.climbs ? price(climber->speed(Medium::Floor)) : slowest;
+        // Depois da partida ainda vale um pouco, para contornar.
+        unsigned limit = 0xfffe;
+        for (unsigned d = 0, idle = 0; idle < waves && d <= limit; ++d) {
+            auto& front = wave[d%waves];
+            idle = front.empty() ? idle+1 : 0;
+            for (size_t k = 0; k < front.size(); ++k) {
+                const int i = front[k];
+                if (distance[i] != d) continue;
+                if (i == last) limit = std::min(limit,d+8*stepCost);
+                const auto reach = [&](int j, unsigned cost) {
+                    if (distance[j] <= d+cost) return;
+                    distance[j] = uint16_t(d+cost);
+                    toward[j] = i;
+                    wave[(d+cost)%waves].push_back(j);
+                };
+                const auto pass = [&](int j, int way) {
+                    const int axis = way>>1;
+                    return way&1 ? (open[j-stride[axis]]>>axis&1) != 0 : (open[j]>>axis&1) != 0;
+                };
+                std::array<bool,6> free;
+                const glm::ivec3 c = cubeAt(i);
+                for (int way = 0; way < 6; ++way) {
+                    free[way] = (way&1 ? c[way>>1] > 0 : c[way>>1]+1 < roomSize[way>>1]) && pass(i,way);
+                    if (!free[way]) continue;
+                    const int j = i+(way&1 ? -1 : 1)*stride[way>>1];
+                    const unsigned cost = costs[mediums[j]];
+                    reach(j,way>>1 == 1 ? std::min(cost,dropping) : cost);
+                }
+                for (int a = 0; a < 4; ++a) for (int b = (a|1)+1; b < 6; ++b) if (free[a] && free[b]) {
+                    const int p = i+(a&1 ? -1 : 1)*stride[a>>1], q = i+(b&1 ? -1 : 1)*stride[b>>1];
+                    if (pass(p,b) && pass(q,a)) reach(p+q-i,costs[mediums[p+q-i]]*3/2);
+                }
+            }
+            front.clear();
+        }
+        return last >= 0 && distance[last] != 0xffff;
+    }
+    // O que falta, pelo guia ou em linha reta, o que for maior, em metros do meio mais rápido.
+    float remaining(const Hold& h) const {
+        const float straight = glm::distance(h.p,goal.p);
+        if (straight < 2*cube) return straight;
+        const int here = cubeOf(h.p+h.up*.1f);
+        if (here < 0 || distance[here] == 0xffff) return straight;
+        const int ahead = toward[toward[here]];
+        if (distance[ahead] == 0) return straight;
+        return std::max(straight,glm::distance(h.p,middle(cubeAt(ahead)))+.9f*cube/stepCost*distance[ahead]);
+    }
+
+    // Pontos das faces de um sólido, sem os topos das lajes: esses já são o chão.
+    void emit(int index) {
+        const auto& [b,body] = solids[index];
+        const float height = b.top-b.bottom, middle = (b.top+b.bottom)*.5f;
+        const auto face = [&](int k, vec3 up, vec3 center, vec3 u, float width, vec3 v, float length) {
+            const int id = index*6+k;
+            faces[id] = {up,mediumOf(up)};
+            if (std::min(width,length) < .03f) return;
+            const int nu = std::max(1,int(std::ceil(width/patch))), nv = std::max(1,int(std::ceil(length/patch)));
+            for (int j = 0; j < nv; ++j) for (int i = 0; i < nu; ++i)
+                nodes.push_back({center+u*(width*((i+.5f)/nu-.5f))+v*(length*((j+.5f)/nv-.5f)),id});
+        };
+        for (int k = 0; k < 4; ++k) {
+            const vec2 n = (k < 2 ? b.axis : across(b.axis))*(k%2 ? -1.f : 1.f);
+            face(k,point(n,0),point(b.center+n*(k < 2 ? b.half.x : b.half.y),middle),point(across(n),0),
+                 2*(k < 2 ? b.half.y : b.half.x),upward,height);
+        }
+        const vec3 u = point(b.axis,0), v = point(across(b.axis),0);
+        face(4,-upward,point(b.center,b.bottom),u,2*b.half.x,v,2*b.half.y);
+        if (body >= 0) face(5,upward,point(b.center,b.top),u,2*b.half.x,v,2*b.half.y);
+        if (index < movers) moverNodes[index+1] = int(nodes.size());
+    }
+
+    template<class F> bool any(vec2 lo, vec2 hi, F&& test) const {
+        for (int i = 0; i < movers; ++i) if (test(solids[i])) return true;
+        return fixed(lo,hi,test);
+    }
+    template<class F> bool fixed(vec2 lo, vec2 hi, F&& test) const {
+        const ivec2 first = map->bucket(lo), last = map->bucket(hi);
+        for (int y = first.y; y <= last.y; ++y) for (int x = first.x; x <= last.x; ++x) {
+            const int at = x+y*map->bucketSize.x;
+            for (int i = cellStart[at]; i < cellStart[at+1]; ++i) if (test(solids[cellItems[i]])) return true;
+        }
+        return false;
+    }
+    static bool within(const Solid& s, vec3 q, float margin) {
+        if (q.y < s.box.bottom-margin || q.y > s.box.top+margin) return false;
+        const vec2 d = glm::abs(local(s.box,q));
+        return d.x <= s.box.half.x+margin && d.y <= s.box.half.y+margin;
+    }
+    bool backed(vec3 p, vec3 up) const {
+        const vec3 q = p-up*.03f;
+        return any(xz(q)-.025f,xz(q)+.025f,[&](const Solid& s) { return within(s,q,.025f); });
+    }
+    bool standing(vec3 p) const { return support(*map->room,xz(p),p.y+.025f,map->terrain) >= p.y-.045f || backed(p,upward); }
+
+    // Leva de a até b o cilindro do corpo, erguido em `up`. `lift` é o relevo que ele ignora.
+    bool blocked(vec3 a, vec3 b, vec3 up, float lift) const {
+        const Traveler& t = climber->body;
+        const float radius = std::max(t.radius-skin,.001f), flat = side(up.y);
+        const vec2 pad(t.height*flat+radius);
+        return any(glm::min(xz(a),xz(b))-pad,glm::max(xz(a),xz(b))+pad,[&](const Solid& s) {
+            const float high = s.body >= 0 && s.body < map->room->doors && t.doorClearance > 0
+                ? std::min(t.doorClearance,t.height) : t.height;
+            const float first = std::min(lift,high*.5f), half = std::max((high-first)*.5f-skin,.001f);
+            const vec3 p = a+up*((first+high)*.5f), q = b+up*((first+high)*.5f);
+            const float tall = std::abs(up.y)*half+flat*radius;
+            if (std::max(p.y,q.y) <= s.box.bottom-tall || std::min(p.y,q.y) >= s.box.top+tall) return false;
+            const float x = glm::dot(xz(up),s.box.axis), z = glm::dot(xz(up),across(s.box.axis));
+            const vec2 reach = s.box.half+vec2(std::abs(x)*half+side(x)*radius,std::abs(z)*half+side(z)*radius);
+            return segmentBox({local(s.box,p),p.y},{local(s.box,q),q.y},{-reach,s.box.bottom-tall},{reach,s.box.top+tall});
+        });
+    }
+    // Ao virar um canto ou decolar o corpo gira: confere só a bola que cabe nele em qualquer posição.
+    bool rolls(vec3 a, vec3 b) const {
+        const Traveler& t = climber->body;
+        const float radius = std::max(.9f*std::min(t.radius,t.height*.5f)-skin,.001f);
+        return !any(glm::min(xz(a),xz(b))-radius,glm::max(xz(a),xz(b))+radius,[&](const Solid& s) {
+            if (s.body >= 0 && s.body < map->room->doors && t.doorClearance > 0) return false;
+            const vec2 reach = s.box.half+radius;
+            return segmentBox({local(s.box,a),a.y},{local(s.box,b),b.y},{-reach,s.box.bottom-radius},{reach,s.box.top+radius});
+        });
+    }
+    vec3 center(const Hold& h) const { return h.p+h.up*(climber->body.height*.5f); }
+    // Degraus são maciços do piso à rampa.
+    bool inStairs(vec3 p) const {
+        return std::ranges::any_of(map->room->flights,[&](const auto& f) {
+            return onFlight(f,xz(p)) && p.y > f.floor-.05f && p.y < ramp(f,xz(p))-.05f;
+        });
+    }
+    // Terreno, rampas e pisos sem laje não estão entre os sólidos.
+    bool sunk(const Hold& h) const {
+        const vec3 c = center(h);
+        if (inStairs(h.p) || inStairs(c)) return true;
+        const float tall = std::abs(h.up.y)*climber->body.height*.5f+side(h.up.y)*climber->body.radius;
+        return support(*map->room,xz(c),c.y,map->terrain) > c.y-tall+.03f;
+    }
+    bool fits(const Hold& h) const {
+        if (h.medium == Medium::Floor)
+            return map->walk(h.p,h.p,climber->body) || (map->clear(h.p,h.p,climber->body,true) && backed(h.p,upward));
+        if (h.medium == Medium::Air) return !blocked(h.p,h.p,upward,0) && !sunk(h);
+        return backed(h.p,h.up) && !blocked(h.p,h.p,h.up,climber->body.tread) && !sunk(h);
+    }
+    bool turns(const Hold& a, const Hold& b) const {
+        if (!fits(b)) return false;
+        const auto turn = corner(a,b,climber->body.radius);
+        if (!turn || !turn->convex) return rolls(center(a),center(b));
+        // Contorna a quina pelo lado de fora; ela precisa existir, e não ser um vão entre dois corpos.
+        const vec3 outside = turn->edge+(a.up+b.up)*(climber->body.height*.5f), inner = turn->edge-(a.up+b.up)*.03f;
+        return any(xz(inner)-.025f,xz(inner)+.025f,[&](const Solid& s) { return within(s,inner,.025f); }) &&
+            rolls(center(a),outside) && rolls(outside,center(b));
+    }
+    bool crawls(vec3 a, vec3 b, vec3 up) const {
+        const bool floor = mediumOf(up) == Medium::Floor;
+        if (floor && map->walk(a,b,climber->body)) return true;
+        if (floor ? !map->clear(a,b,climber->body,true) : blocked(a,b,up,climber->body.tread)) return false;
+        const int samples = std::max(1,int(std::ceil(glm::distance(a,b)/.1f)));
+        for (int i = 1; i <= samples; ++i) {
+            const vec3 p = a+(b-a)*(float(i)/samples);
+            if (floor ? !standing(p) : !backed(p,up)) return false;
+        }
+        return true;
+    }
+    bool valid(const Hold& a, const Hold& b, Link link) const {
+        switch (link) {
+        case Link::Along: return crawls(a.p,b.p,b.up) && !(b.medium == Medium::Floor ? inStairs(b.p) : sunk(b));
+        case Link::Corner: return turns(a,b);
+        case Link::Drop: return map->gap(a.p,b.p,climber->body);
+        default:
+            if (a.medium == Medium::Air && b.medium == Medium::Air) return !blocked(a.p,b.p,upward,0) && !sunk(b);
+            return fits(b) && rolls(center(a),center(b));
+        }
+    }
+
+    // Pés de quem solta da superfície e fica de pé no ar, com o mesmo centro.
+    vec3 released(const Hold& h) const {
+        const Traveler& t = climber->body;
+        const vec3 flat = point(xz(h.up),0);
+        return center(h)-upward*(t.height*.5f)+flat*std::max(0.f,t.radius-t.height*.5f);
+    }
+    static uint32_t airAt(glm::ivec3 i) {
+        i += glm::ivec3(1024,64,1024);
+        if (i.x < 0 || i.y < 0 || i.z < 0 || i.x >= 2048 || i.y >= 512 || i.z >= 2048) return startKey;
+        return airKey|uint32_t(i.x)|uint32_t(i.y)<<11|uint32_t(i.z)<<20;
+    }
+    static glm::ivec3 airCell(uint32_t key) {
+        return glm::ivec3(key&2047,key>>11&511,key>>20&2047)-glm::ivec3(1024,64,1024);
+    }
+    Hold hold(uint32_t key) const {
+        if (key == goalKey) return goal;
+        if (key&airKey) return {vec3(airCell(key))*lattice,upward,Medium::Air};
+        if (key < map->nodes.size()) return {map->nodes[key].p};
+        const Node& n = nodes[key-map->nodes.size()];
+        return {n.p,faces[n.face].up,faces[n.face].medium};
+    }
+    template<class F> void near(vec3 p, float reach, F&& visit) const {
+        const auto each = [&](int first, int last) {
+            for (int i = first; i < last; ++i) if (norm2(nodes[i].p-p) <= reach*reach) visit(uint32_t(i));
+        };
+        if (moverNodes[0]) {
+            const glm::ivec3 lo = glm::max(glm::ivec3(glm::floor((p-reach-low)/bin)),glm::ivec3(0));
+            const glm::ivec3 hi = glm::min(glm::ivec3(glm::floor((p+reach-low)/bin)),bins-1);
+            for (int z = lo.z; z <= hi.z; ++z) for (int y = lo.y; y <= hi.y; ++y) {
+                const int row = bins.x*(y+bins.y*z);
+                if (lo.x <= hi.x) each(binStart[row+lo.x],binStart[row+hi.x+1]);
+            }
+        }
+        for (int i = 0; i < movers; ++i) {
+            const Body& b = solids[i].box;
+            const float span = reach+glm::length(b.half);
+            if (norm2(xz(p)-b.center) <= span*span && p.y >= b.bottom-reach && p.y <= b.top+reach) each(moverNodes[i],moverNodes[i+1]);
+        }
+    }
+
+    // Vizinhos de `a`. `stranded`: caiu onde não sabe andar e só alcança o que está ao lado do corpo.
+    template<class F> void around(const Hold& a, uint32_t key, bool stranded, F&& visit) const {
+        const Traveler& t = climber->body;
+        const bool walks = climber->speed(Medium::Floor) > 0, flies = climber->speed(Medium::Air) > 0,
+            air = a.medium == Medium::Air;
+        const float turn = t.radius+1.1f*patch;
+        const auto beside = [&](const Hold& b, vec3 q) {
+            const vec3 d = glm::abs(released(b)-q);
+            return std::max({d.x,d.y,d.z}) < lattice;
+        };
+        const auto relate = [&](uint32_t other, const Hold& b) {
+            if (other == key || climber->speed(b.medium) <= 0) return;
+            const vec3 way = b.p-a.p;
+            if (stranded) visit(other,b,Link::Corner,glm::length(way));
+            else if (air) { if (beside(b,a.p)) visit(other,b,Link::Fly,glm::length(way)); }
+            else if (glm::dot(a.up,b.up) > .999f) {
+                const float rise = std::abs(glm::dot(way,a.up)), length = glm::length(way);
+                if (rise <= (a.medium == Medium::Floor ? step : t.tread)+.005f && length <= 1.6f*patch)
+                    visit(other,b,Link::Along,length);
+            } else if (const auto met = corner(a,b,t.radius)) visit(other,b,Link::Corner,met->length);
+        };
+        const auto columnsNear = [&](vec3 p, float reach, auto&& each) {
+            const ivec2 lo = map->index(xz(p)-reach), hi = map->index(xz(p)+reach);
+            for (int z = lo.y; z <= hi.y; ++z) for (int x = lo.x; x <= hi.x; ++x) {
+                if (!map->contains({x,z})) continue;
+                const auto [first,last] = map->columns[map->column({x,z})];
+                for (int i = first; i < last; ++i) each(i);
+            }
+        };
+        const float reach = stranded ? 2*t.radius+.45f : air ? t.height+t.radius+2*lattice : std::max(1.6f*patch,1.45f*turn);
+        if (key < map->nodes.size()) {
+            const ivec2 center{map->nodes[key].column%map->dimensions.x,map->nodes[key].column/map->dimensions.x};
+            for (int z = -1; z <= 1; ++z) for (int x = -1; x <= 1; ++x) {
+                if ((!x && !z) || !map->contains(center+ivec2(x,z))) continue;
+                const auto [first,last] = map->columns[map->column(center+ivec2(x,z))];
+                for (int i = first; i < last; ++i) {
+                    const Hold b{map->nodes[i].p};
+                    const float h = std::abs(a.p.y-b.p.y);
+                    if (h <= step) visit(uint32_t(i),b,Link::Along,glm::distance(a.p,b.p));
+                    else if (t.climbs) visit(uint32_t(i),b,Link::Drop,glm::distance(xz(a.p),xz(b.p))+h);
+                }
+            }
+        } else if (walks) columnsNear(a.p,stranded ? reach : air ? lattice : std::min(reach,turn),[&](int i) {
+            const Hold b{map->nodes[i].p};
+            if (norm2(b.p-a.p) <= reach*reach) relate(uint32_t(i),b);
+        });
+        near(a.p,reach,[&](uint32_t i) {
+            const Face& face = faces[nodes[i].face];
+            if (climber->speed(face.medium) > 0) relate(uint32_t(map->nodes.size())+i,{nodes[i].p,face.up,face.medium});
+        });
+        if (!flies) return;
+        const auto launch = [&](glm::ivec3 cell) {
+            const Hold b{vec3(cell)*lattice,upward,Medium::Air};
+            const uint32_t other = airAt(cell);
+            if (other == startKey || other == key || b.p.y < 0 || b.p.y > ceiling+1.5f || !inside(xz(b.p),map->terrain.low,map->terrain.high)) return;
+            visit(other,b,Link::Fly,glm::distance(a.p,b.p));
+        };
+        if (key&airKey) {
+            const glm::ivec3 cell = airCell(key);
+            for (int z = -1; z <= 1; ++z) for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x)
+                if (x || y || z) launch(cell+glm::ivec3(x,y,z));
+        } else {
+            const glm::ivec3 cell(glm::floor(released(a)/lattice));
+            for (int k = 0; k < 8; ++k) launch(cell+glm::ivec3(k&1,k>>1&1,k>>2&1));
+        }
+    }
+
+    int record(uint32_t key) {
+        if (records.size()*2 >= table.size()) {
+            table.assign(std::max<size_t>(table.size()*2,1<<14),-1);
+            for (int i = 0; i < int(records.size()); ++i) table[slot(records[i].key)] = i;
+        }
+        int& at = table[slot(key)];
+        if (at < 0) {
+            at = int(records.size());
+            records.push_back({key,-1,0,-1,0,0,Link::Along,false,false});
+        }
+        return at;
+    }
+    size_t slot(uint32_t key) const {
+        size_t at = (key*2654435769u>>7)&(table.size()-1);
+        while (table[at] >= 0 && records[table[at]].key != key) at = (at+1)&(table.size()-1);
+        return at;
+    }
+
+    // Onde a rota termina: no chão, no ar ou, para quem não tem nenhum dos dois, no ponto alcançável mais próximo.
+    bool aim(vec3 at) {
+        goalNode = -1;
+        if (climber->speed(Medium::Floor) > 0 && (goalNode = map->nearest(at,climber->body,false)) >= 0) {
+            const vec3 p = map->nodes[goalNode].p;
+            goal = {map->walk(p,at,climber->body) ? at : p};
+            return true;
+        }
+        if (climber->speed(Medium::Air) > 0) {
+            goal = {at,upward,Medium::Air};
+            if (fits(goal)) return true;
+            float best = 1.6f;
+            const glm::ivec3 cell(glm::round(at/lattice));
+            Hold found = goal;
+            for (int z = -5; z <= 5; ++z) for (int y = -2; y <= 5; ++y) for (int x = -5; x <= 5; ++x) {
+                const Hold h{vec3(cell+glm::ivec3(x,y,z))*lattice,upward,Medium::Air};
+                if (const float d = glm::distance(h.p,at); d < best && fits(h) && rolls(center(h),at+upward*.3f)) best = d, found = h;
+            }
+            goal = found;
+            return best < 1.6f;
+        }
+        const vec3 raised = at+upward*.3f;
+        for (float reach = 1; reach <= 8 && goalNode < 0; reach *= 2) {
+            float best = std::numeric_limits<float>::max();
+            near(at,reach,[&](uint32_t i) {
+                const Hold h{nodes[i].p,faces[nodes[i].face].up,faces[nodes[i].face].medium};
+                if (const float d = norm2(h.p-at); d < best && climber->speed(h.medium) > 0 && rolls(center(h),raised) && fits(h))
+                    best = d, goalNode = int(map->nodes.size())+int(i), goal = h;
+            });
+        }
+        return goalNode >= 0;
+    }
+
+    int search(Trek& trek, Hold start, vec3 at, int effort) {
+        const bool grounded = start.medium == Medium::Floor && standing(start.p);
+        if (start.medium == Medium::Floor && !grounded) start.medium = Medium::Air;
+        const bool stranded = climber->speed(start.medium) <= 0;
+        const float fastest = *std::ranges::max_element(climber->speeds);
+        // Em linha reta e pelo meio mais rápido não há o que procurar.
+        if (grounded && climber->speed(Medium::Floor) == fastest && map->walk(start.p,at,climber->body)) {
+            trek.points.assign({start,{at}});
+            return effort-1;
+        }
+        if (!aim(at)) return effort;
+        if (start.medium == Medium::Air && goal.medium == Medium::Air && !stranded && valid(start,goal,Link::Fly)) {
+            goal.link = Link::Fly;
+            trek.points.assign({start,goal});
+            return effort-1;
+        }
+        records.clear();
+        heap.clear();
+        std::ranges::fill(table,-1);
+        const auto later = [](const Entry& a, const Entry& b) { return a.rank > b.rank; };
+        const int spare = flood(start.p+start.up*.1f) ? 0 : effort/2;
+        effort -= spare;
+        const auto queue = [&](int i, const Hold& h) {
+            auto& r = records[i];
+            if (r.left < 0) r.left = remaining(h);
+            heap.push_back({r.cost+haste*r.left/fastest,r.cost,i});
+            std::ranges::push_heap(heap,later);
+        };
+        const auto seconds = [&](const Hold& b, Link link, float length) {
+            return length/climber->speed(link == Link::Fly ? Medium::Air : b.medium);
+        };
+        const auto relax = [&](int from, uint32_t key, const Hold& b, Link link, float length, bool checked) {
+            const int i = record(key);
+            const float cost = records[from].cost+seconds(b,link,length);
+            auto& r = records[i];
+            if (r.closed || (r.open && r.cost <= cost)) return;
+            r.parent = from;
+            r.cost = cost;
+            r.link = link;
+            r.checked = checked;
+            r.open = true;
+            queue(i,b);
+        };
+        const auto holdOf = [&](uint32_t key) { return key == startKey ? start : hold(key); };
+        int closest = record(startKey), last = -1, order = 0;
+        records[closest].open = records[closest].checked = true;
+        queue(closest,start);
+        float nearest = records[closest].left-.3f;
+        closest = -1;
+        while (!heap.empty()) {
+            std::ranges::pop_heap(heap,later);
+            const Entry entry = heap.back();
+            heap.pop_back();
+            const int i = entry.record;
+            if (records[i].closed || !records[i].open || entry.cost != records[i].cost) continue;
+            const uint32_t key = records[i].key;
+            const Hold here = holdOf(key);
+            if (!records[i].checked) {
+                // O trecho só é conferido quando a rota chegaria por ele; se falha, vale o melhor dos outros.
+                if (effort-- <= 0) break;
+                if (!valid(holdOf(records[records[i].parent].key),here,records[i].link)) {
+                    if (!fits(here)) { records[i].closed = -1; continue; }
+                    int parent = -1;
+                    float cost = std::numeric_limits<float>::max();
+                    Link link{};
+                    const int failed = records[i].parent, tried = std::exchange(records[i].tried,order);
+                    around(here,key,false,[&](uint32_t other, const Hold& b, Link by, float length) {
+                        const size_t found = slot(other);
+                        if (table[found] < 0 || table[found] == failed || records[table[found]].closed <= tried) return;
+                        const float sum = records[table[found]].cost+seconds(here,by,length);
+                        if (sum >= cost) return;
+                        --effort;
+                        if (valid(b,here,by)) parent = table[found], cost = sum, link = by;
+                    });
+                    records[i].open = parent >= 0;
+                    if (parent < 0) continue;
+                    records[i].parent = parent;
+                    records[i].cost = cost;
+                    records[i].link = link;
+                    records[i].checked = true;
+                    queue(i,here);
+                    continue;
+                }
+            }
+            records[i].closed = ++order;
+            if (key == goalKey) { last = i; break; }
+            if (records[i].left < nearest) nearest = records[i].left, closest = i;
+            around(here,key,stranded && key == startKey,[&](uint32_t other, const Hold& b, Link link, float length) {
+                relax(i,other,b,link,length,false);
+            });
+            if (int(key) == goalNode) relax(i,goalKey,goal,Link::Along,glm::distance(here.p,goal.p),true);
+            else if (climber->speed(Medium::Air) > 0 && here.medium == Medium::Air) {
+                const vec3 d = glm::abs(released(goal)-here.p);
+                if (std::max({d.x,d.y,d.z}) <= lattice && valid(here,goal,Link::Fly))
+                    relax(i,goalKey,goal,Link::Fly,glm::distance(here.p,goal.p),true);
+            }
+        }
+        if (last < 0) {
+            // Sem caminho não há rota; com o limite estourado, vale chegar mais perto e continuar de lá.
+            if (effort > 0 || closest < 0) return std::max(0,effort)+spare;
+            last = closest;
+            trek.partial = true;
+        }
+        chain.clear();
+        for (int i = last; i >= 0; i = records[i].parent) chain.push_back(i);
+        raw.clear();
+        for (auto k = chain.rbegin(); k != chain.rend(); ++k) {
+            Hold next = holdOf(records[*k].key);
+            next.link = records[*k].link;
+            if (!raw.empty()) {
+                const Hold before = raw.back();
+                if (next.link == Link::Drop) raw.push_back({before.p.y > next.p.y ? vec3(next.p.x,before.p.y,next.p.z)
+                    : vec3(before.p.x,next.p.y,before.p.z),upward,Medium::Floor,Link::Drop});
+                else if (next.link == Link::Corner)
+                    if (const auto turn = corner(before,next,climber->body.radius); turn && turn->convex)
+                        raw.push_back({turn->edge,before.up,before.medium,Link::Corner});
+            }
+            raw.push_back(next);
+        }
+        straighten(trek.points);
+        return std::max(0,effort)+spare;
+    }
+
+    // A malha anda em oito ou vinte e seis direções; estica cada trecho feito do mesmo jeito.
+    void straighten(std::vector<Hold>& out) const {
+        const auto same = [&](size_t a, size_t b) {
+            return raw[b].link == (raw[a].medium == Medium::Air ? Link::Fly : Link::Along) &&
+                raw[b].medium == raw[a].medium && glm::dot(raw[a].up,raw[b].up) > .999f;
+        };
+        out.assign(1,raw.front());
+        int checks = 48;
+        for (size_t i = 0; i+1 < raw.size();) {
+            size_t last = i;
+            while (last+1 < raw.size() && same(i,last+1)) ++last;
+            last = std::max(last,i+1);
+            while (last > i+1 && (checks-- <= 0 || !valid(raw[i],raw[last],raw[last].link))) last = i+(last-i)/2;
+            i = last;
+            out.push_back(raw[i]);
+        }
+    }
+};
+
+Navigator::~Navigator() = default;
+Navigator::Navigator(Navigator&&) noexcept = default;
+Navigator& Navigator::operator=(Navigator&&) noexcept = default;
+
+Navigator::Surfaces& Navigator::climbing(const Climber& climber) {
+    if (!surfaces) surfaces = std::make_unique<Surfaces>();
+    surfaces->refresh(*this);
+    surfaces->climber = &climber;
+    return *surfaces;
+}
+
+int Navigator::plan(Trek& trek, vec3 feet, vec3 up, vec3 goal, const Climber& climber, int effort) {
+    trek.points.clear(); trek.next = 0; trek.partial = false;
+    if (effort <= 0) return 0;
+    return climbing(climber).search(trek,{feet,up,mediumOf(up)},goal,effort);
+}
+
+Navigator::Stride Navigator::follow(Trek& trek, vec3& feet, vec3& up, vec3 goal, float dt, float pace,
+                                    const Climber& climber, float redirect) {
+    using Link = Hold::Link;
+    trek.retry = std::max(0.f,trek.retry-dt);
+    const bool elsewhere = !trek.assigned || norm2(goal-trek.goal) > redirect*redirect;
+    const bool over = trek.next >= trek.points.size();
+    // No meio de um canto, da decolagem ou do pouso não há de onde replanejar.
+    const auto between = [&](const Hold& target) {
+        return target.link == Link::Corner || target.link == Link::Drop || (target.link == Link::Fly && trek.next &&
+            (target.medium != Medium::Air || trek.points[trek.next-1].medium != Medium::Air));
+    };
+    const bool halfway = !over && between(trek.points[trek.next]);
+    if (trek.retry == 0 && !halfway && (trek.points.empty() || elsewhere || (over && trek.partial))) {
+        plan(trek,feet,up,goal,climber);
+        trek.assigned = true;
+        trek.goal = goal;
+        trek.retry = trek.points.empty() ? .85f : .25f;
+    }
+    auto& paths = climbing(climber);
+    Stride stride{false,0,{}};
+    float time = dt;
+    while (trek.next < trek.points.size()) {
+        const Hold target = trek.points[trek.next];
+        const vec3 way = target.p-feet;
+        const float length = glm::length(way);
+        const float speed = climber.speed(target.link == Link::Fly ? Medium::Air : target.medium);
+        if (length < .001f) { up = target.up; ++trek.next; continue; }
+        const float amount = std::min({length,speed*pace*time,.08f});
+        const vec3 p = feet+way*(amount/length);
+        const Hold from = trek.next ? trek.points[trek.next-1] : target;
+        const bool flight = target.link == Link::Fly && from.medium == Medium::Air && target.medium == Medium::Air;
+        if (speed <= 0 || !(target.link == Link::Along ? paths.crawls(feet,p,target.up)
+                            : target.link == Link::Drop ? clear(feet,p,climber.body)
+                            : flight ? !paths.blocked(feet,p,upward,0) : paths.valid(from,target,target.link))) {
+            trek.points.clear(); trek.next = 0; trek.retry = .25f;
+            break;
+        }
+        if (amount <= 0) break;
+        up = target.up;
+        feet = p;
+        time -= amount/(speed*pace);
+        stride.traveled += amount;
+        stride.heading = way/length;
+    }
+    stride.arrived = (!trek.points.empty() && trek.next == trek.points.size() && !trek.partial &&
+                      norm2(goal-trek.goal) <= redirect*redirect) || norm2(feet-goal) < .0064f;
+    return stride;
+}
+
+std::optional<Hold> Navigator::grip(vec3 feet, vec3 up, const Climber& climber) {
+    if (up.y > .999f && landing(feet) >= feet.y-.045f) return Hold{feet,up};
+    const auto& paths = climbing(climber);
+    constexpr float reach = .05f;
+    std::optional<Hold> best;
+    float worst = std::numeric_limits<float>::max();
+    paths.any(xz(feet)-reach,xz(feet)+reach,[&](const Surfaces::Solid& s) {
+        for (int k = 0, first = int(&s-paths.solids.data())*6; k < 6; ++k) {
+            const auto& face = paths.faces[first+k];
+            if (climber.speed(face.medium) <= 0 || (k == 5 && s.body < 0)) continue;
+            const Body& b = s.box;
+            const vec2 d = local(b,feet);
+            const float gap = k == 4 ? b.bottom-feet.y : k == 5 ? feet.y-b.top
+                : (k%2 ? -1.f : 1.f)*(k < 2 ? d.x : d.y)-(k < 2 ? b.half.x : b.half.y);
+            const float agree = glm::dot(up,face.up), score = std::abs(gap)+(1-agree)*reach;
+            if (std::abs(gap) > reach || score >= worst) continue;
+            const Hold h{feet-face.up*gap,face.up,face.medium};
+            if (!Surfaces::within(s,h.p,.025f) || (agree < .95f && !paths.fits(h))) continue;
+            best = h;
+            worst = score;
+        }
+        return false;
+    });
+    return best;
+}
+
+float Navigator::landing(vec3 feet) const {
+    constexpr float ground = -.12f; // O solo sob a casa, onde uma laje do térreo foi aberta.
+    float y = support(*room,xz(feet),feet.y+.025f,terrain);
+    const auto rest = [&](int i, const Body& b) {
+        if (b.top <= y || b.top > feet.y+.025f || !active(*room,i)) return;
+        const vec2 d = glm::abs(local(b,feet));
+        if (d.x <= b.half.x && d.y <= b.half.y) y = b.top;
+    };
+    for (int i = 0; i < movingCount; ++i) rest(i,moving[i]);
+    const ivec2 at = bucket(xz(feet));
+    for (const int i : buckets[at.x+at.y*bucketSize.x]) rest(i,room->bodies[i]);
+    return std::max(y,ground);
+}
+
+std::optional<vec3> Navigator::aside(vec3 feet, const Traveler& traveler) const {
+    std::optional<vec3> best;
+    float shortest = std::numeric_limits<float>::max();
+    const bool wedged = !clear(feet,feet,traveler);
+    const auto escape = [&](int i, const Body& b) {
+        const vec2 reach = b.half+traveler.radius, d = local(b,feet);
+        if (!active(*room,i) || std::abs(d.x) > reach.x || std::abs(d.y) > reach.y ||
+            b.top < feet.y-.35f || b.bottom > feet.y+(wedged ? traveler.height : 0)) return;
+        for (int k = 0; k < 4; ++k) {
+            const float sign = k%2 ? -1.f : 1.f, away = (k < 2 ? reach.x-sign*d.x : reach.y-sign*d.y)+.02f;
+            const vec3 p = feet+point((k < 2 ? b.axis : across(b.axis))*(sign*away),0);
+            if (away >= shortest || !(wedged ? clear(p,p,traveler) : clear(feet,p,traveler) && clear(p,p-vec3(0,.1f,0),traveler))) continue;
+            shortest = away;
+            best = p;
+        }
+    };
+    for (int i = 0; i < movingCount; ++i) escape(i,moving[i]);
+    const ivec2 lo = bucket(xz(feet)-traveler.radius), hi = bucket(xz(feet)+traveler.radius);
+    for (int y = lo.y; y <= hi.y; ++y) for (int x = lo.x; x <= hi.x; ++x)
+        for (const int i : buckets[x+y*bucketSize.x]) escape(i,room->bodies[i]);
+    return best;
 }
 } // namespace venn

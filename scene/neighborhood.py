@@ -107,13 +107,14 @@ def _homes(doc):
 
 
 def _playable(doc, primary):
-    """Casas jogáveis do bairro, com a primária na frente: a ordem das peças no pacote."""
+    """Casas jogáveis na ordem das peças no pacote: a primária, se houver, vai à frente."""
     keys = _homes(doc)
-    if primary not in keys:
-        raise Invalid(primary, 'classification', 'casa primária jogável ausente',
-                      f'Declare {primary} com uma planta jogável')
-    keys.remove(primary)
-    keys.insert(0, primary)
+    if primary is not None:
+        if primary not in keys:
+            raise Invalid(primary, 'classification', 'casa primária jogável ausente',
+                          f'Declare {primary} com uma planta jogável')
+        keys.remove(primary)
+        keys.insert(0, primary)
     for key in keys:
         if doc.buildings[key].entities[key].components['position'][1] != 0:
             raise Invalid(key, 'position', 'casa jogável fora do nível da rua',
@@ -133,16 +134,15 @@ def _capacity(plans, items):
 
 def check(doc, items):
     """Recusa na edição o que o preparo do pacote recusaria depois."""
-    homes = _homes(doc)
-    if not homes:
-        raise Invalid('buildings', 'classification', 'bairro sem casa jogável', 'Mantenha ao menos uma casa com planta')
-    plans = {key: construction.plan(doc, key, []) for key in _playable(doc, homes[0])}
+    homes = _playable(doc, None)
+    plans = {key: construction.plan(doc, key, []) for key in homes}
     _capacity(plans, items)
-    combined = _CombinedPlan(doc.buildings[homes[0]])
-    for key, plan in plans.items():
-        x, y, z = doc.buildings[key].entities[key].components['position']
-        combined.zones.extend((name, a+x, b+z, c+x, d+z, floor+y) for name, a, b, c, d, floor in plan.zones)
-    bake.light_grid(combined)
+    if homes:
+        combined = _CombinedPlan(doc.buildings[homes[0]])
+        for key, plan in plans.items():
+            x, y, z = doc.buildings[key].entities[key].components['position']
+            combined.zones.extend((name, a+x, b+z, c+x, d+z, floor+y) for name, a, b, c, d, floor in plan.zones)
+        bake.light_grid(combined)
     lots = {key: _lot(doc.buildings[key].entities[key].components['position']) for key in homes}
     for a, b in combinations(lots, 2):
         if _overlaps(lots[a], lots[b]):
@@ -159,11 +159,11 @@ def _overlaps(a, b):
 
 
 def _street(lots, volumes):
-    """Limites do terreno, da pista e da calçada, alinhados ao lote mais à frente."""
+    """Limites do terreno, da pista e da calçada, alinhados ao lote (sem lotes, à construção) mais à frente."""
     left, front, right, back = zip(*lots, *volumes)
     margin = _TERRAIN_MARGIN
     outer = min(left)-margin, min(front)-margin, max(right)+margin, max(back)+margin
-    street = min(lot[1] for lot in lots)
+    street = min(rect[1] for rect in lots or volumes)
     return outer, (outer[0], street-5.6, outer[2], street-1.2), (outer[0], street-1.2, outer[2], street)
 
 
@@ -176,6 +176,28 @@ def _footprint(building):
     x, _, z = root.components['position']
     w, _, d = root.boxes[0]['size']
     return x-w/2, z-d/2, x+w/2, z+d/2
+
+
+def ground(doc):
+    """Retângulo externo do terreno (x0, z0, x1, z1), do bairro ou da planta isolada."""
+    if not doc.neighborhood:
+        return _street([_lot((0, 0, 0))], [])[0]
+    lots, volumes = [], []
+    for key, building in doc.buildings.items():
+        root = building.entities[key].components
+        if root['classification'] == 'playable':
+            lots.append(_lot(root['position']))
+        else:
+            volumes.append(_footprint(building))
+    return _street(lots, volumes)[0]
+
+
+def volumes(doc):
+    """Caixas sólidas do cenário, em coordenadas do bairro e na ordem do arquivo."""
+    return [dict(box, center=_point(box['center'], building.entities[key].components['position']))
+            for key, building in doc.buildings.items()
+            if building.entities[key].components['classification'] == 'scenery'
+            for box in building.entities[key].boxes]
 
 
 def sheet(doc):
@@ -202,7 +224,9 @@ def sheet(doc):
 
 
 def houses(doc, primary):
-    """Plantas inteiras em coordenadas do bairro, na ordem do pacote, e a identidade do conjunto."""
+    """Plantas inteiras em coordenadas do bairro, na ordem do pacote, e a identidade do conjunto.
+
+    Sem primária, todas as casas entram na ordem do arquivo; pode não haver nenhuma."""
     plans, layouts, doors = {}, {}, 0
     for key in _playable(doc, primary):
         plan = construction.plan(doc, key, [])
@@ -298,12 +322,17 @@ def _scenery(building, road_z, variant):
 
 class _CombinedPlan(house.Plan):
     light_grid_max = (256, 64, 64)
+    outdoors = None
+
+    def light_limits(self):
+        # Sem cômodos, a grade guarda a luz ao ar livre: quem está fora dela usa a borda.
+        return super().light_limits() if self.zones else self.outdoors
 
 
 class _Neighborhood:
-    def __init__(self, path, impacts, primary):
+    def __init__(self, source, impacts, primary):
         self.primary = primary
-        self.doc = editing.Document(path, neighborhood=True)
+        self.doc = source if isinstance(source, editing.Document) else editing.Document(source, neighborhood=True)
         self.positions = {key: building.entities[key].components['position']
                           for key, building in self.doc.buildings.items()}
         playable = _playable(self.doc, primary)
@@ -324,6 +353,13 @@ class _Neighborhood:
         self.studio = studio.contents(self.doc.data)
         self.entities = studio.validate(self.doc, self.studio)
         _capacity(self.before, self.entities)
+        self.outer, self.road, self.sidewalk = _street(
+            [_lot(self.positions[key]) for key in playable], [_footprint(building) for building in self.scenery])
+
+    def viewpoint(self):
+        """Câmera inicial sem casa: em pé no meio da pista, de frente para as construções."""
+        x = (self.road[0]+self.road[2])/2
+        return [x, 1.7, (self.road[1]+self.road[3])/2], [x, 1.7, self.sidewalk[3]+6]
 
     def compose(self, layer_names, procedural_index):
         # Registre a planta sem dano no mesmo atlas que renderiza a geometria final.
@@ -335,7 +371,11 @@ class _Neighborhood:
                 for box in boxes:
                     procedural_index(box['material'])
         index = dict(layers=layer_names)
-        combined = _CombinedPlan(Building(self.primary, 'playable', self.positions[self.primary]))
+        # Sem primária, o prédio que reúne as peças não é nenhuma casa do bairro.
+        combined = _CombinedPlan(Building('bairro', 'playable', (0, 0, 0)) if self.primary is None else
+                                 Building(self.primary, 'playable', self.positions[self.primary]))
+        x, _, z = self.viewpoint()[0]
+        combined.outdoors = x-2, z-2, x+2, z+2, 3.
         for key, before in self.before.items():
             offset = self.positions[key]
             if self.hits[key]:
@@ -366,6 +406,9 @@ class _Neighborhood:
                 combined.lights.append(after.building.entities[key+'/light/abajur'].components)
         return combined
 
+    def volumes(self):
+        return volumes(self.doc)
+
     def lots(self):
         # As entradas e os níveis em Plan.zones continuam locais à geometria do lote.
         for key, plan in self.before.items():
@@ -387,7 +430,7 @@ class _Neighborhood:
 
     def terrain(self, make_mesh, procedural_index):
         lots = [_lot(self.positions[key]) for key in self.before]
-        outer, road, sidewalk = _street(lots, [_footprint(building) for building in self.scenery])
+        outer, road, sidewalk = self.outer, self.road, self.sidewalk
         road_z = sidewalk[3]-3.
         terrain = defaultdict(grounds._Surface)
         for material, area, masks, y in (
@@ -403,43 +446,8 @@ class _Neighborhood:
                 yield _mesh(surface, make_mesh, procedural_index(material)), flags
 
     def write_studio(self, output, index):
-        d = self.studio
-        studio.validate_finishes(self.doc, d, self.entities, layers=index['layers'])
-        world = {}
-        for name, entity in self.entities.items():
-            if name in self.lost_switches:
-                continue
-            root = name.partition('/')[0]
-            item = dict(entity, position=_point(entity['position'], self.positions[root]))
-            if item.get('role') in ('table', 'chair', 'rug', 'radiogram') and root != self.primary:
-                item['role'] = None
-            if item['kind'] == 'asset' and name in d['bindings'] and name not in d['instances']:
-                path = bake.ASSET_DIR / item['resource']
-                center, half = editing._shape(item['resource'], path.stat().st_mtime_ns)
-                item.update(center=center.tolist(), half=half.tolist())
-            if name in d['instances']:
-                item['sound'] = acoustics.instance(d, name)
-            world[name] = item
-        instances = {name: dict(item, position=world[name]['position']) for name, item in d['instances'].items()}
-        # O empacotador precisa de um único prefixo para indexar os recursos.
-        # Os IDs reais permanecem no Studio; modelos e texturas são deduplicados juntos.
-        pack = dict(d, instances={f'district/instance/{i}': item for i, item in enumerate(instances.values())})
-        names, payload = models.pack(self.doc.path, pack, 'district')
-        finishes = deepcopy(d.get('finishes', {}))
-        for key, item in finishes.items():
-            offset = self.positions[key]
-            for control in (*item.get('decals', ()), *item.get('lights', {}).values()):
-                if 'position' in control:
-                    control['position'] = _point(control['position'], offset)
-        removed = [[obj['batch'], obj['count'], obj['body'], obj['bodies']] for obj in index['objects']
-                   if obj['path'] in d.get('removed', {})]
-        bindings = {name: graph for name, graph in d['bindings'].items() if name in world}
-        npcs = {name: dict(npc, position=world[name]['position']) for name, npc in d.get('npcs', {}).items()}
-        data = dict(entities=world, names=names, removed=removed, layers=index['layers'],
-                    lamps=index['lamps'], root=self.primary, sound=acoustics.resolve(d, index, self.primary),
-                    devices=stage.devices(d, world), fragments=self.fragments,
-                    studio=dict(instances=instances, graphs=d['graphs'], bindings=bindings, finishes=finishes,
-                                npcs=npcs))
+        data, payload, _ = table(self.doc, self.studio, self.entities, index, self.primary,
+                                 fragments=self.fragments, lost=self.lost_switches)
         with bake.staged(output) as file:
             file.write(stage.block(data))
             file.write(struct.pack('<I', len(payload)))
@@ -447,16 +455,78 @@ class _Neighborhood:
             bake.replace(file, output)
 
 
-def build(path, impacts, output, library, primary='A'):
+def table(doc, d, entities, index, primary=None, previous=None, *, ready=True, fragments=(), lost=()):
+    """Tabela do Studio do bairro inteiro, em coordenadas de mundo: (dados, modelos, chave dos modelos).
+
+    Como em `stage.prepare`, `d` e `entities` podem ser de um rascunho, e a chave devolvida, passada em
+    `previous`, evita reempacotar os mesmos modelos. `index` é o do pacote preparado com a mesma primária."""
+    if ready:
+        studio.validate_finishes(doc, d, entities, layers=index['layers'])
+    positions = {key: building.entities[key].components['position'] for key, building in doc.buildings.items()}
+    world = {}
+    for name, entity in entities.items():
+        if name in lost:
+            continue
+        root = name.partition('/')[0]
+        item = dict(entity, position=_point(entity['position'], positions[root]))
+        if item.get('role') in ('table', 'chair', 'rug', 'radiogram') and root != primary:
+            item['role'] = None
+        if item['kind'] == 'asset' and name in d['bindings'] and name not in d['instances']:
+            path = bake.ASSET_DIR / item['resource']
+            center, half = editing._shape(item['resource'], path.stat().st_mtime_ns)
+            item.update(center=center.tolist(), half=half.tolist())
+        if name in d['instances']:
+            item['sound'] = acoustics.instance(d, name)
+        world[name] = item
+    instances = {name: dict(item, position=world[name]['position']) for name, item in d['instances'].items()}
+    # O empacotador precisa de um único prefixo para indexar os recursos.
+    # Os IDs reais permanecem no Studio; modelos e texturas são deduplicados juntos.
+    pack = dict(d, instances={f'district/instance/{i}': item for i, item in enumerate(instances.values())})
+    key = stage.model_key(pack, 'district')
+    if previous and previous[0] == key:
+        names, payload = previous[1], b''
+    else:
+        names, payload = models.pack(doc.path, pack, 'district')
+    finishes = deepcopy(d.get('finishes', {}))
+    for owner, item in finishes.items():
+        for control in (*item.get('decals', ()), *item.get('lights', {}).values()):
+            if 'position' in control:
+                control['position'] = _point(control['position'], positions[owner])
+        if owner != primary:
+            # O motor só lê os acabamentos da primária; nas outras casas, o ajuste vai na própria luz.
+            for name, light in item.get('lights', {}).items():
+                if name in world:
+                    world[name].update(light)
+    removed = [[obj['batch'], obj['count'], obj['body'], obj['bodies']] for obj in index['objects']
+               if obj['path'] in d.get('removed', {})]
+    if primary is None:
+        removed.append([0, 0, *index['absent']])
+    bindings = {name: graph for name, graph in d['bindings'].items() if name in world}
+    npcs = {name: dict(npc, position=world[name]['position']) for name, npc in d.get('npcs', {}).items()}
+    root = primary or ''
+    data = dict(entities=world, names=names, removed=removed, layers=index['layers'],
+                lamps=index['lamps'], root=root, sound=acoustics.resolve(d, index, root),
+                devices=stage.devices(d, world), fragments=list(fragments),
+                studio=dict(instances=instances, graphs=d['graphs'], bindings=bindings, finishes=finishes,
+                            npcs=npcs))
+    return data, payload, (key, names)
+
+
+def build(source, impacts, output, library, primary='A'):
     """Prepara o VIG9, seu índice, o Studio e o relatório isolado do bairro.
 
-    A casa primária dá a câmera inicial, o abajur, os objetos interativos e os acabamentos."""
-    neighborhood = _Neighborhood(path, impacts, primary)
+    `source` é o arquivo do bairro ou um `editing.Document` já montado, com rascunho por exemplo.
+    A casa primária dá a câmera inicial, o abajur, os objetos interativos, a picape e os acabamentos.
+    Com `primary=None` o pacote é a área do bairro: as casas, se houver, são todas secundárias."""
+    neighborhood = _Neighborhood(source, impacts, primary)
     output, library = Path(output), Path(library)
     output.parent.mkdir(parents=True, exist_ok=True)
     scene = house.read_json(bake.SCENE_DIR / 'scene.json')
-    for field in ('camera', 'target'):
-        scene[field] = _point(scene[field], neighborhood.positions[primary])
+    if primary is None:
+        scene['camera'], scene['target'] = neighborhood.viewpoint()
+    else:
+        for field in ('camera', 'target'):
+            scene[field] = _point(scene[field], neighborhood.positions[primary])
     report = bake.bake(scene, neighborhood, library, output, removed=neighborhood.studio.get('removed', {}),
                        report_path=output.with_suffix('.report.json'))
     neighborhood.write_studio(output.with_suffix('.studio'), house.read_json(output.with_suffix('.edit.json')))

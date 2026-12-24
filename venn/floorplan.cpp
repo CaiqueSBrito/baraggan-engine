@@ -1,5 +1,6 @@
 #include "floorplan.hpp"
 #include "canvas.hpp"
+#include "editor_ui.hpp"
 #include <iterator>
 #include <limits>
 #include <span>
@@ -17,6 +18,20 @@ struct Choice { const char* key; const char* label; };
 constexpr Choice cores[]{{"wood","Madeira"},{"concrete","Concreto"},{"metal","Metal"}};
 constexpr Choice finishes[]{{"parquet","Parquet"},{"limewash","Cal"},{"sage","Verde sálvia"},{"frame_walnut","Nogueira"}};
 constexpr Choice openings[]{{"none","Sem vão"},{"door","Porta"},{"window","Janela"},{"arch","Arco"},{"open","Vão total"}};
+
+constexpr ImGuiWindowFlags scrolling = ui::fixed & ~ImGuiWindowFlags_NoScrollbar;
+
+// Janela de um painel: posição e tamanho da área, sem título e com o preenchimento dado.
+template<class Body> void region(const Area& area, const char* name, ImGuiWindowFlags flags, ImVec2 padding, Body&& body) {
+    if (area.size.x <= 0.f || area.size.y <= 0.f) return;
+    ImGui::SetNextWindowPos(area.at);
+    ImGui::SetNextWindowSize(area.size);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,padding);
+    ImGui::Begin(name,nullptr,flags);
+    ImGui::PopStyleVar();
+    body();
+    ImGui::End();
+}
 
 bool flag(const Json& row, const char* key) {
     const auto& value = field(row,key);
@@ -127,17 +142,10 @@ void FloorPlan::describe(const Json& sheet) {
     if (floor > std::min(highest+1,topFloor)) chooseFloor(highest);
 }
 
-void FloorPlan::select(std::string_view id) {
-    if (selection == id) return;
-    if (tool == Tool::Move || tool == Tool::Opening) tool = Tool::Select;
-    selection = id;
-    inspected.clear();
-}
-
 void FloorPlan::chooseFloor(int level) {
     floor = level;
-    select({});
     hit.target.clear();
+    if (tool == Tool::Opening) tool = Tool::Select;
     gesture = Gesture::None;
     if ((floor > highest && tool != Tool::Room) || (floor == topFloor && tool == Tool::Stairs)) tool = Tool::Select;
     fit = true;
@@ -207,51 +215,62 @@ FloorPlan::Point FloorPlan::snap(Point p, bool guides, const Element* ignored) c
 }
 
 void FloorPlan::toolbar() {
-    const auto wrap = [](float width) {
-        const ImGuiStyle& style = ImGui::GetStyle();
-        if (ImGui::GetItemRectMax().x+style.ItemSpacing.x+width <= ImGui::GetCursorScreenPos().x+ImGui::GetContentRegionAvail().x)
-            ImGui::SameLine();
+    // Índices 0–6: ferramentas; 7: enquadrar; 8–10: opções de tela (caixas de seleção).
+    constexpr const char* labels[]{"Selecionar","Cômodo","Parede","Pilar","Viga","Escada","Teste de dano","Enquadrar","Encaixe","Apoios","Prévia 3D"};
+    constexpr int count = int(std::size(labels));
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const auto width = [&](int i) {
+        const float text = ImGui::CalcTextSize(labels[i]).x;
+        return i >= 8 ? text+ImGui::GetFrameHeight()+style.ItemInnerSpacing.x : text+style.FramePadding.x*2;
     };
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(amber,"PLANTA");
-    constexpr float floorWidth = 156.f;
-    wrap(floorWidth);
-    ImGui::SetNextItemWidth(floorWidth);
-    char level[40];
-    floorLabel(level,floor,floor > highest);
-    if (ImGui::BeginCombo("##pavimento",level)) {
-        for (int i = 0; i <= std::min(highest+1,topFloor); ++i) {
-            floorLabel(level,i,i > highest);
-            if (ImGui::Selectable(level,i == floor)) chooseFloor(i);
-            if (i == floor) ImGui::SetItemDefaultFocus();
+    const auto item = [&](int i) {
+        if (i < 7) {
+            const bool active = tool == Tool(i) || (i == 0 && tool == Tool::Opening);
+            const bool blocked = (floor > highest && i != 0 && i != int(Tool::Room)) || (floor == topFloor && i == int(Tool::Stairs));
+            if (active) ImGui::PushStyleColor(ImGuiCol_Button,{.42f,.31f,.21f,1});
+            ImGui::BeginDisabled(blocked);
+            if (ImGui::Button(labels[i])) {
+                gesture = Gesture::None;
+                tool = Tool(i);
+            }
+            ImGui::EndDisabled();
+            if (active) ImGui::PopStyleColor();
+        } else if (i == 7) {
+            if (ImGui::Button(labels[i])) {
+                gesture = Gesture::None;
+                fit = true;
+            }
+        } else {
+            bool& value = i == 8 ? snapping : i == 9 ? showSupports : showPreview;
+            ImGui::Checkbox(labels[i],&value);
+            if (i == 8 && ImGui::IsItemHovered()) ImGui::SetTooltip("Grade de 0,25 m e alinhamento aos eixos existentes.");
         }
-        ImGui::EndCombo();
-    }
-    const auto buttonWidth = [](const char* name) { return ImGui::CalcTextSize(name).x+ImGui::GetStyle().FramePadding.x*2; };
-    wrap(buttonWidth("Enquadrar"));
-    if (ImGui::Button("Enquadrar")) { gesture = Gesture::None; fit = true; }
-    const auto check = [&](const char* label, bool& value) {
-        wrap(ImGui::GetFrameHeight()+ImGui::GetStyle().ItemInnerSpacing.x+ImGui::CalcTextSize(label).x);
-        ImGui::Checkbox(label,&value);
     };
-    check("Encaixe",snapping);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Grade de 0,25 m e alinhamento aos eixos existentes.");
-    check("Apoios",showSupports);
-    ImGui::Separator();
-    constexpr const char* labels[]{"Selecionar","Cômodo","Parede","Pilar","Viga","Escada","Teste de dano"};
-    for (int i = 0; i < int(std::size(labels)); ++i) {
-        if (i) wrap(buttonWidth(labels[i]));
-        const bool active = tool == Tool(i) || (i == 0 && (tool == Tool::Move || tool == Tool::Opening));
-        if (active) ImGui::PushStyleColor(ImGuiCol_Button,{.42f,.31f,.21f,1});
-        ImGui::BeginDisabled((floor > highest && i != 0 && i != int(Tool::Room)) || (floor == topFloor && i == int(Tool::Stairs)));
-        if (ImGui::Button(labels[i])) {
-            gesture = Gesture::None;
-            tool = Tool(i);
-        }
-        ImGui::EndDisabled();
-        if (active) ImGui::PopStyleColor();
+    // Itens que não cabem na linha vão para o menu "Mais", sempre com uma linha só.
+    float full = 0.f;
+    for (int i = 0; i < count; ++i) full += width(i)+(i ? style.ItemSpacing.x : 0.f);
+    const float available = ImGui::GetContentRegionAvail().x;
+    const float more = ImGui::CalcTextSize("Mais").x+style.FramePadding.x*2;
+    const float limit = full <= available ? available : available-more-style.ItemSpacing.x;
+    float used = 0.f;
+    int inlined = 0;
+    for (; inlined < count; ++inlined) {
+        const float next = used+(inlined ? style.ItemSpacing.x : 0.f)+width(inlined);
+        if (next > limit) break;
+        used = next;
     }
-    ImGui::Separator();
+    for (int i = 0; i < inlined; ++i) {
+        if (i) ImGui::SameLine();
+        item(i);
+    }
+    if (inlined < count) {
+        ImGui::SameLine();
+        if (ImGui::Button("Mais")) ImGui::OpenPopup("##planta_mais");
+        if (ImGui::BeginPopup("##planta_mais")) {
+            for (int i = inlined; i < count; ++i) item(i);
+            ImGui::EndPopup();
+        }
+    }
 }
 
 void FloorPlan::syncInspector(const Element* chosen) {
@@ -306,7 +325,7 @@ FloorPlan::Json FloorPlan::drawShape(Point a, Point b) const {
     }
 }
 
-void FloorPlan::canvas(const Canvas& map, const Json& damage, const Element* chosen, Json& action) {
+void FloorPlan::canvas(const Canvas& map, const Json& damage, const Element* chosen, std::string& element, Json& action) {
     auto& list = map.list;
     if (fit) {
         Point a{std::numeric_limits<double>::infinity()}, b{-std::numeric_limits<double>::infinity()};
@@ -323,7 +342,7 @@ void FloorPlan::canvas(const Canvas& map, const Json& damage, const Element* cho
     const bool left = ImGui::IsMouseDown(ImGuiMouseButton_Left);
     const bool middle = ImGui::IsMouseDown(ImGuiMouseButton_Middle);
     const bool cancelled = (hovered || gesture != Gesture::None) && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
-    if (cancelled || !ImGui::IsMousePosValid()) cancelInteraction();
+    if (cancelled || (gesture != Gesture::None && !ImGui::IsMousePosValid())) cancelInteraction();
     if (!cancelled && gesture == Gesture::None && hovered && !left && ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) {
         panStart = map.world(io.MousePos);
         gesture = Gesture::Pan;
@@ -348,9 +367,16 @@ void FloorPlan::canvas(const Canvas& map, const Json& damage, const Element* cho
     const bool start = probing && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
     if (start) {
         if (tool == Tool::Select) {
-            select(under ? under->id : std::string_view{});
+            // Parede sob o cursor já entra em arraste: sem andar, o solto só mantém a escolha.
+            element = under ? std::string(under->id) : std::string{};
             chosen = under;
             syncInspector(chosen);
+            if (under && under->kind == Kind::Wall) {
+                anchor = p;
+                moveA = under->a;
+                moveB = under->b;
+                gesture = Gesture::Press;
+            }
             if (chosen && !io.KeyAlt && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) action = focus((chosen->a+chosen->b)*.5,floor);
         } else if (tool == Tool::Hit) {
             if (under) {
@@ -365,23 +391,24 @@ void FloorPlan::canvas(const Canvas& map, const Json& damage, const Element* cho
             const int axis = varying(chosen->a,chosen->b);
             opening.value.center = project(snap(p,false),chosen->a,chosen->b)[axis];
             tool = Tool::Select;
-        } else if (tool == Tool::Move && chosen && distance(p,project(p,chosen->a,chosen->b)) <= std::max(8./scale,chosen->thickness*.5)) {
-            anchor = p;
-            moveA = chosen->a;
-            moveB = chosen->b;
-            gesture = Gesture::Draw;
         } else if (hasShape) {
             anchor = hoverPoint;
             gesture = Gesture::Draw;
         }
     }
 
-    const bool drawing = gesture == Gesture::Draw;
+    // Pressionar a parede escolhida vira arraste só depois do limiar do ImGui; soltar sem mover cancela.
+    if (gesture == Gesture::Press) {
+        if (!left) gesture = Gesture::None;
+        else if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) gesture = Gesture::Move;
+    }
+    const bool moving = gesture == Gesture::Move;
+    const bool drawing = gesture == Gesture::Draw || moving;
     Point tip{}, previewA{}, previewB{};
     if (drawing && (hovered || left)) {
         const ImVec2 px{std::clamp(io.MousePos.x,map.lo.x,map.hi.x),std::clamp(io.MousePos.y,map.lo.y,map.hi.y)};
         const Point cursor = map.world(px);
-        if (tool == Tool::Move) {
+        if (moving) {
             const Point delta = cursor-anchor;
             const Point a = moveA+delta, b = moveB+delta;
             const Point snapA = snap(a,true,chosen), snapB = snap(b,true,chosen);
@@ -410,14 +437,13 @@ void FloorPlan::canvas(const Canvas& map, const Json& damage, const Element* cho
     if (drawing && !left) {
         gesture = Gesture::None;
         if (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
-            if (tool == Tool::Move && chosen) {
+            if (moving && chosen) {
                 const auto drag = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
                 if ((drag.x != 0.f || drag.y != 0.f) && chosen->a == moveA && chosen->b == moveB &&
                     finite(previewA) && finite(previewB) && previewA != moveA)
                     action = {{"op","move"},{"id",chosen->id},{"a",coordinates(previewA)},{"b",coordinates(previewB)}};
             } else if (hasShape) action = drawShape(previewA,previewB);
         }
-        if (tool == Tool::Move) tool = Tool::Select;
     }
 
     list.PushClipRect(map.lo,map.hi,true);
@@ -586,12 +612,12 @@ void FloorPlan::canvas(const Canvas& map, const Json& damage, const Element* cho
     list.PopClipRect();
 }
 
-void FloorPlan::diagnose(const Json& damage, const Element* chosen) {
+void FloorPlan::diagnose(const Json& damage, const Element* chosen, std::string& element) {
     const auto jump = [&](std::string_view id) {
         const auto* e = target(id);
         if (e) {
             if (e->floor != floor) chooseFloor(e->floor);
-            select(e->id);
+            element.assign(e->id.data(),e->id.size());
             tool = Tool::Select;
         }
     };
@@ -643,7 +669,7 @@ void FloorPlan::diagnose(const Json& damage, const Element* chosen) {
     }
 }
 
-void FloorPlan::inspector(const Json& damage, const Element* chosen, Json& action) {
+void FloorPlan::inspector(const Json& damage, const Element* chosen, std::string& element, Json& action) {
     const auto properties = [](WallProperties& value) {
         combo("Núcleo",cores,value.core);
         meters("Espessura",value.thickness);
@@ -731,7 +757,9 @@ void FloorPlan::inspector(const Json& damage, const Element* chosen, Json& actio
         if (chosen->kind == Kind::Room || chosen->kind == Kind::Stairs) ImGui::Text("%.2f × %.2f m",chosen->b.x-chosen->a.x,chosen->b.y-chosen->a.y);
         else if (chosen->kind == Kind::Pillar) ImGui::Text("X %.2f m   Z %.2f m",chosen->a.x,chosen->a.y);
         else ImGui::Text("Comprimento: %.2f m",distance(chosen->a,chosen->b));
-        if (commit("Focar em 3D",gesture == Gesture::None) && action.is_null()) action = focus((chosen->a+chosen->b)*.5,floor);
+        if (commit("Mostrar na Cena",true) && action.is_null()) action = focus((chosen->a+chosen->b)*.5,floor);
+        if (commit("Remover da planta",true) && action.is_null()) action = {{"op","remove"},{"id",chosen->id}};
+        if (chosen->kind == Kind::Room && ImGui::IsItemHovered()) ImGui::SetTooltip("Somente cômodos novos sem ativos podem ser removidos.");
         if (chosen->kind == Kind::Wall) {
             heading("Parede");
             properties(wall.value);
@@ -753,8 +781,7 @@ void FloorPlan::inspector(const Json& damage, const Element* chosen, Json& actio
             if (commit("Aplicar posição",validPosition,"Use extremidades separadas por ao menos 0,10 m.") && action.is_null())
                 action = {{"op","move"},{"id",chosen->id},{"a",coordinates(atAxis(pos.axis,std::min(pos.start,pos.end),pos.line))},
                           {"b",coordinates(atAxis(pos.axis,std::max(pos.start,pos.end),pos.line))}};
-            if (commit(tool == Tool::Move ? "Cancelar arraste" : "Mover na planta",true)) tool = tool == Tool::Move ? Tool::Select : Tool::Move;
-            if (tool == Tool::Move) ImGui::TextWrapped("Arraste pelo trecho selecionado. Botão direito cancela.");
+            ImGui::TextWrapped("Arraste a parede na planta para movê-la. Botão direito cancela.");
             heading("Abertura");
             auto& gap = opening.value;
             const int axis = varying(chosen->a,chosen->b);
@@ -793,9 +820,6 @@ void FloorPlan::inspector(const Json& damage, const Element* chosen, Json& actio
         } else if (chosen->kind != Kind::Stairs) {
             ImGui::Text("Núcleo: %s",cores[choice(cores,text(field(*chosen->row,"core")))].label);
         }
-        ImGui::Spacing();
-        if (commit("Remover da planta",true) && action.is_null()) action = {{"op","remove"},{"id",chosen->id}};
-        if (chosen->kind == Kind::Room && ImGui::IsItemHovered()) ImGui::SetTooltip("Somente cômodos novos sem ativos podem ser removidos.");
     } else {
         ImGui::TextColored(amber,"INSPETOR");
         ImGui::TextWrapped("Selecione um elemento na planta ou escolha uma ferramenta de desenho.");
@@ -814,57 +838,136 @@ void FloorPlan::inspector(const Json& damage, const Element* chosen, Json& actio
             hit.target.clear();
         }
     }
-    diagnose(damage,chosen);
+    diagnose(damage,chosen,element);
 }
 
-FloorPlan::Json FloorPlan::draw(const Json& sheet, View&) {
+// Área da prévia 3D: faixa à direita numa janela larga; embaixo, numa estreita.
+Area FloorPlan::preview(const Workspace& workspace) const {
+    const Area& center = workspace.center;
+    if (!showPreview || center.size.x <= 0.f || center.size.y <= 0.f) return {};
+    if (center.size.x >= 800.f) {
+        const float width = std::floor(center.size.x*.4f);
+        return {{center.at.x+center.size.x-width,center.at.y},{width,center.size.y}};
+    }
+    const float height = std::floor(center.size.y*.38f);
+    return {{center.at.x,center.at.y+center.size.y-height},{center.size.x,height}};
+}
+
+// Lista de pavimentos e elementos do pavimento atual; `reveal` rola até a escolha vinda de fora.
+void FloorPlan::elementList(std::string& element, bool reveal) {
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(amber,"PAVIMENTOS");
+    const int last = std::min(highest+1,topFloor);
+    for (int i = 0; i <= last; ++i) {
+        char level[40];
+        floorLabel(level,i,i > highest);
+        if (ImGui::Selectable(level,i == floor) && i != floor) {
+            chooseFloor(i);
+            element.clear();
+        }
+    }
+    ImGui::Separator();
+    struct Group { Kind kind; const char* heading; };
+    constexpr Group groups[]{{Kind::Room,"Cômodos"},{Kind::Wall,"Paredes"},{Kind::Pillar,"Pilares"},{Kind::Beam,"Vigas"},{Kind::Stairs,"Escadas"}};
+    struct Row { const Element* item; const char* heading; };
+    std::vector<Row> rows;
+    for (const auto& group : groups) {
+        bool first = true;
+        for (const auto& e : elements) {
+            if (e.floor != floor || e.kind != group.kind) continue;
+            if (first) {
+                rows.push_back({nullptr,group.heading});
+                first = false;
+            }
+            rows.push_back({&e,nullptr});
+        }
+    }
+    const float rowHeight = ImGui::GetFrameHeightWithSpacing();
+    if (reveal) {
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            if (!rows[i].item || rows[i].item->id != element) continue;
+            const float top = ImGui::GetCursorPosY()+float(i)*rowHeight;
+            ImGui::SetScrollY(std::max(0.f,top-(ImGui::GetContentRegionAvail().y-rowHeight)*.5f));
+            break;
+        }
+    }
+    ImGuiListClipper clipper;
+    clipper.Begin(int(rows.size()),rowHeight);
+    while (clipper.Step()) {
+        for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+            const Row& row = rows[std::size_t(i)];
+            if (row.heading) {
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextColored(amber,"%s",row.heading);
+                continue;
+            }
+            const Element& e = *row.item;
+            // Cômodo com nome aparece pelo nome; os demais pelo ID.
+            const auto name = e.kind == Kind::Room ? text(field(*e.row,"name")) : std::string_view{};
+            const auto label = name.empty() ? e.id : name;
+            char title[160];
+            std::snprintf(title,sizeof(title),"%.*s",int(label.size()),label.data());
+            ImGui::PushID(i);
+            if (ImGui::Selectable(title,e.id == element,0,ImVec2{0.f,ImGui::GetFrameHeight()}))
+                element.assign(e.id.data(),e.id.size());
+            ImGui::PopID();
+        }
+    }
+}
+
+FloorPlan::Json FloorPlan::draw(const Json& sheet, View&, const Workspace& workspace, std::string& element) {
     const int currentFrame = ImGui::GetFrameCount();
     if (frame+1 != currentFrame) {
         gesture = Gesture::None;
-        if (tool == Tool::Move || tool == Tool::Opening) tool = Tool::Select;
+        if (tool == Tool::Opening) tool = Tool::Select;
     }
     frame = currentFrame;
+    const ImGuiStyle& style = ImGui::GetStyle();
     if (!sheet.is_object()) {
         gesture = Gesture::None;
-        ImGui::TextDisabled("Planta indisponível para esta casa.");
+        region(workspace.center,"##planta_mapa",ui::fixed,style.WindowPadding,[] { ImGui::TextDisabled("Planta indisponível para esta casa."); });
+        shown = element;
         return {};
     }
     describe(sheet);
-    toolbar();
-    ImGui::Spacing();
-    const ImVec2 available = ImGui::GetContentRegionAvail();
-    if (available.x <= 0.f || available.y <= 0.f) { elements.clear(); return {}; }
-    const float panelWidth = std::clamp(available.x*.32f,200.f,290.f);
-    const bool stacked = available.x < 500.f;
-    const ImVec2 canvasSize{stacked ? available.x : available.x-panelWidth-ImGui::GetStyle().ItemSpacing.x,
-                            stacked ? available.y*.55f : available.y};
+    // A escolha vinda de fora (lista, Bancada, Cena) leva o pavimento junto e centraliza a vista.
+    const Element* chosen = find(element);
+    if (chosen && chosen->floor != floor) chooseFloor(chosen->floor);
+    const bool reveal = chosen && element != shown;
+    if (reveal) {
+        center = (chosen->a+chosen->b)*.5;
+        fit = false;
+    }
     const auto& damage = field(sheet,"damage");
-    const auto* chosen = find(selection);
-    if (!chosen || chosen->floor != floor) { select({}); chosen = nullptr; }
-    if (const auto* aimed = find(hit.target); !aimed || aimed->floor != floor) hit.target.clear();
-    syncInspector(chosen);
     Json action;
-    if (ImGui::BeginChild("##planta_canvas",canvasSize,ImGuiChildFlags_None,ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+    region(workspace.outline,"##planta_lista",scrolling,style.WindowPadding,[&] { elementList(element,reveal); });
+    if (const auto* aimed = find(hit.target); !aimed || aimed->floor != floor) hit.target.clear();
+    chosen = find(element);
+    syncInspector(chosen);
+    const Area scene = preview(workspace);
+    Area map = workspace.center;
+    if (scene.size.x > 0.f && scene.size.y > 0.f) {
+        if (scene.at.x > map.at.x) map.size.x = scene.at.x-map.at.x;
+        else map.size.y = scene.at.y-map.at.y;
+    }
+    region(workspace.tools,"##planta_ferramentas",ui::fixed | ImGuiWindowFlags_NoScrollWithMouse,
+        ImVec2{ui::px(8),std::max(0.f,(workspace.tools.size.y-ImGui::GetFrameHeight())*.5f)},[&] { toolbar(); });
+    region(map,"##planta_mapa",ui::fixed | ImGuiWindowFlags_NoScrollWithMouse,ImVec2{},[&] {
         const auto size = ImGui::GetContentRegionAvail();
-        if (size.x > 0.f && size.y > 0.f) {
-            ImGui::InvisibleButton("##mapa_xz",size,ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonMiddle);
-            if (ImGui::IsItemHovered()) ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
-            const Canvas map{{*ImGui::GetWindowDrawList(),ImGui::GetItemRectMin(),ImGui::GetItemRectMax(),center,scale}};
-            canvas(map,damage,chosen,action);
-        }
-    }
-    ImGui::EndChild();
-    if (!stacked) ImGui::SameLine();
-    if (const auto* next = find(selection); next != chosen) {
-        chosen = next;
-        syncInspector(chosen);
-    }
-    if (ImGui::BeginChild("##planta_inspetor",{0,0},ImGuiChildFlags_Borders)) {
+        if (size.x <= 0.f || size.y <= 0.f) return;
+        ImGui::InvisibleButton("##mapa_xz",size,ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonMiddle);
+        if (ImGui::IsItemHovered()) ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
+        const Canvas mapView{{*ImGui::GetWindowDrawList(),ImGui::GetItemRectMin(),ImGui::GetItemRectMax(),center,scale}};
+        canvas(mapView,damage,chosen,element,action);
+    });
+    chosen = find(element);
+    syncInspector(chosen);
+    region(workspace.inspector,"##planta_inspetor",scrolling,style.WindowPadding,[&] {
         ImGui::BeginDisabled(gesture != Gesture::None || !action.is_null());
-        inspector(damage,chosen,action);
+        inspector(damage,chosen,element,action);
         ImGui::EndDisabled();
-    }
-    ImGui::EndChild();
+    });
+    shown = element;
     elements.clear();
     return action;
 }

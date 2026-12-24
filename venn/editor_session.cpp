@@ -1,0 +1,172 @@
+#include "editor.hpp"
+#include "editor_ui.hpp"
+#include "renderer.hpp"
+#include <utility>
+
+namespace venn {
+namespace {
+constexpr const char* question = "Alterações não salvas";
+
+std::string title(const nlohmann::json& place) {
+    if (place.contains("new")) return place.at("new").get<std::string>();
+    auto name = place.at("source").get<std::string>();
+    if (name.ends_with(".json")) name.resize(name.size()-5);
+    const auto casa = place.find("casa");
+    if (casa == place.end()) return name;
+    return name+(casa->is_null() ? ", bairro inteiro" : ", casa "+casa->get<std::string>());
+}
+} // namespace
+
+void Editor::perform(Json action) {
+    if (action.is_null()) return;
+    const auto& op = action.at("op").get_ref<const std::string&>();
+    if (op == "open" || op == "new") visit(std::move(action));
+    else request("occurrence",house,action);
+}
+
+void Editor::visit(Json place) {
+    if (!destination.is_null()) abandon(); // Vale a última escolha.
+    destination = std::move(place);
+    consent = 0;
+    nextOpen = 0;
+}
+
+void Editor::reopen() {
+    Json place{{"op","reopen"},{"source",source}};
+    if (!district.is_null()) place["casa"] = district.at("open");
+    visit(std::move(place));
+}
+
+bool Editor::staying() const {
+    const auto op = destination.value("op","");
+    if (op == "new") return true; // Ocorrência nova no lugar aberto.
+    if (op == "reopen") return false;
+    if (destination.contains("new") || destination.at("source") != source) return false;
+    if (district.is_null()) return true;
+    const auto casa = destination.find("casa");
+    return casa != destination.end() && *casa == district.at("open");
+}
+
+void Editor::abandon() {
+    if (tasks.running("abrir")) tasks.update({Task::State::Done,"abrir","Abrir "+title(destination),"Cancelado."});
+    destination = nullptr;
+    asking = false;
+}
+
+// Vai ao destino. Sem o pacote pronto, só pede de novo mais tarde: o lugar atual segue valendo.
+void Editor::depart(View& view) {
+    const bool stays = staying(), again = destination.value("op","") == "reopen";
+    if (!stays) {
+        // Reabrir mantém o que o autor via; `enter` limpa tudo para um lugar novo.
+        const auto chosen = occurrences.opened(), path = occurrences.selection();
+        const auto unseen = hidden, fixed = locked;
+        Json place = Json::object();
+        for (const char* key : {"source","casa","new"}) if (destination.contains(key)) place[key] = destination.at(key);
+        const auto name = title(place);
+        const bool waited = tasks.running("abrir");
+        if (!request("open",house,place)) {
+            if (waited) tasks.update({Task::State::Failed,"abrir","Abrir "+name,"Não foi possível abrir. Veja Problemas."});
+            destination = nullptr;
+            return;
+        }
+        if (!opened) {
+            // O arquivo novo já existe; daqui em diante é um lugar como os outros.
+            if (place.contains("new")) destination = {{"source",place.at("new").get<std::string>()+".json"}};
+            tasks.update({Task::State::Running,"abrir","Abrindo "+title(destination),"Gerando a cena do lugar. O atual continua aberto."});
+            return;
+        }
+        if (waited) tasks.update({Task::State::Done,"abrir","Abrir "+name,"Aberto."});
+        occurrences.reset();
+        if (again) {
+            destination = nullptr;
+            hidden = unseen;
+            locked = fixed;
+            applyHidden();
+            // A lista em memória é a de antes: o manifesto também pode ter mudado no disco.
+            if (!chosen.empty() && request("occurrence",house,{{"op","list"}})) perform(occurrences.choose(chosen));
+            occurrences.select(path);
+            notify("Lugar lido de novo do disco.");
+            return;
+        }
+        view.eye = renderer->initial.eye;
+        view.forward = renderer->initial.forward;
+    }
+    const Json target = std::exchange(destination,nullptr);
+    const auto id = target.find("id");
+    if (stays && (id != target.end() || target.contains("op")) && occurrences.dirty()) occurrences.reset();
+    if (target.value("op","") == "new") occurrences.create(camera(view));
+    else if (id != target.end()) {
+        occurrences.choose(id->get<std::string>());
+        if (!stays) occurrences.begin(view.eye,view.forward);
+    }
+}
+
+void Editor::switching(View& view) {
+    // Escolher no painel ou no marcador solta o que estava escolhido na cena; o contrário acontece em `select`.
+    if (!occurrences.selection().empty() && (selected >= 0 || !element.empty() || surface.layer >= 0 || decal >= 0)) {
+        const auto path = occurrences.selection();
+        select(-1);
+        occurrences.select(path);
+    }
+    const auto query = occurrences.update(camera(view),dirty());
+    recordOccurrence();
+    if (!query.is_null()) request("occurrence",house,query);
+    if (occurrences.changed()) {
+        problems.report("ocorrência",occurrences.problems());
+        for (auto& task : occurrences.tasks()) tasks.update(std::move(task));
+    }
+    if (destination.is_null()) return;
+
+    if (!asking) {
+        if (ImGui::GetTime() < nextOpen || dragging || occurrences.interacting() || ImGui::IsAnyItemActive() ||
+            ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopup)) return;
+        nextOpen = ImGui::GetTime()+.5;
+        recordStudio();
+        recordOccurrence(true);
+        const bool stays = staying();
+        const bool pendingWork = (!stays && dirty()) ||
+            (occurrences.dirty() && (!stays || destination.contains("op")));
+        // Quem mexeu em algo depois de aceitar perder as alterações é perguntado de novo.
+        if (!pendingWork || consent == revision) return depart(view);
+        asking = true;
+        ImGui::OpenPopup(question);
+    }
+    const ImVec2 size = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos({size.x*.5f,size.y*.5f},ImGuiCond_Appearing,{.5f,.5f});
+    if (ImGui::BeginPopupModal(question,nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
+        const bool stays = staying(), scene = !stays && dirty();
+        ImGui::TextUnformatted(!occurrences.dirty() ? "Há alterações não salvas na cena." :
+                               scene ? "Há alterações não salvas na cena e na ocorrência." :
+                                       "Há alterações não salvas na ocorrência.");
+        if (!stays) ImGui::TextDisabled(destination.value("op","") == "reopen" ? "Reabrir do disco: %s" : "Destino: %s",
+                                        title(destination).c_str());
+        ImGui::Spacing();
+        if (ImGui::Button("Cancelar")) {
+            ImGui::CloseCurrentPopup();
+            abandon();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Descartar")) {
+            ImGui::CloseCurrentPopup();
+            consent = revision;
+            asking = false;
+            nextOpen = 0;
+        }
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button,ui::amber);
+        ImGui::PushStyleColor(ImGuiCol_Text,{.06f,.09f,.1f,1});
+        const bool write = ImGui::Button("Salvar");
+        ImGui::PopStyleColor(2);
+        if (write) {
+            ImGui::CloseCurrentPopup();
+            // O destino continua marcado durante a gravação: salvar em outro local não muda para onde se vai.
+            if (stays ? request("occurrence",house,occurrences.save()) : save()) {
+                asking = false;
+                nextOpen = 0;
+            } else abandon();
+        }
+        ImGui::EndPopup();
+    }
+    if (asking && !ImGui::IsPopupOpen(question)) abandon(); // Esc fechou a pergunta.
+}
+} // namespace venn

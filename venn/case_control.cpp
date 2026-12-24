@@ -20,9 +20,8 @@ using glm::vec2;
 using glm::vec3;
 using nlohmann::json;
 
-constexpr const char* residents[]{"mara","daren","lia","nilo","parasite"};
 constexpr const char* outcomes[]{"open","success","partial","failure"};
-constexpr const char* sections[]{"residents","inventory","contract","evidence","player","dialogue","doors","npcs"};
+constexpr const char* sections[]{"residents","inventory","contract","evidence","player","dialogue","doors","npcs","creatures"};
 constexpr const char* evidence[]{"denial","appetite","fever","television","party","clock","laundry","bed",
                                  "seal","trail","work","darenRecovered","body","meal"};
 constexpr Traveler walker{.25f,Exploration::standing,.5f,true};
@@ -105,7 +104,7 @@ bool CaseControl::command(const std::string& name, const json& args) {
             const auto section = args["section"].get<std::string>();
             if (std::ranges::find(sections,section) == std::end(sections)) {
                 fail("state","section","seção desconhecida: "+section,
-                     "Use residents, inventory, contract, evidence, player, dialogue, doors ou npcs");
+                     "Use residents, inventory, contract, evidence, player, dialogue, doors, npcs ou creatures");
                 return true;
             }
             if (!full.contains(section)) {
@@ -123,6 +122,26 @@ bool CaseControl::command(const std::string& name, const json& args) {
     return true;
 }
 
+json CaseControl::creature(size_t index) const {
+    const auto& c = game.creatures.creature(index);
+    const auto& species = c.species();
+    const auto id = [](const auto& list, int i) { return i < 0 ? json() : json(list[size_t(i)].id); };
+    json lost = json::array(), percepts = json::array();
+    for (size_t i = 0; i < species.parts.size(); ++i) if (c.wounds().lost(int(i))) lost.push_back(species.parts[i].id);
+    for (const auto& p : c.percepts()) {
+        const auto who = game.presenceName(p.presence);
+        percepts.push_back({{"sense",idOf(p.sense)},{"presence",who.empty() ? json() : json(who)},{"strength",p.strength},
+                            {"distance",p.distance},{"position",xyz(p.point)}});
+    }
+    const auto* zone = room.zone(c.center());
+    return {{"species",species.id},{"name",species.name},{"position",xyz(c.feet())},{"room",zone ? zone->name : "Exterior"},
+            {"alive",c.alive()},{"visible",c.manifested()},{"life",c.wounds().life()},{"speed",c.speed()},
+            {"decision",label(c.decision())},{"reason",reason(c.decision())},{"clip",idOf(c.pose())},
+            {"stage",id(species.stages,c.stage())},{"form",id(species.forms,c.form())},
+            {"mutation",id(species.mutations,c.mutation())},{"mutationProgress",c.mutationProgress()},
+            {"lost",std::move(lost)},{"percepts",std::move(percepts)}};
+}
+
 json CaseControl::state() const {
     const auto place = [&](vec3 eye) {
         const auto* zone = room.zone(eye);
@@ -138,6 +157,7 @@ json CaseControl::state() const {
     if (machine) for (const auto& npc : machine->npcs())
         s["npcs"][npc.id] = {{"position",xyz(npc.feet)},{"room",place(npc.feet+vec3(0,1,0))},{"walking",npc.walking},
                              {"speech",npc.speechRemaining > 0.f && npc.speech ? json(*npc.speech) : json()}};
+    for (size_t i = 0; i < game.creatures.size(); ++i) s["creatures"][game.creatures.id(i)] = creature(i);
     s["doors"] = json::array();
     for (int i = 0; i < room.doors; ++i) {
         const auto& door = player.doors[i];
@@ -150,7 +170,7 @@ json CaseControl::state() const {
         json one{{"alive",actor.alive},{"visible",actor.visible},{"position",xyz(actor.feet)},
                  {"room",place(actor.feet+vec3(0,1,0))}};
         if (i < Parasite) one.update({{"speaking",game.state.speaking == i},{"interviews",game.interviews_[i]}});
-        s["residents"][residents[i]] = std::move(one);
+        s["residents"][Case::residentIds[i]] = std::move(one);
     }
     s["inventory"] = game.inventory_.toJson();
     s["inventory"].update({{"loaded",game.loaded_},{"reserve",game.reserve_},
@@ -171,7 +191,7 @@ json CaseControl::state() const {
             topics.push_back({{"id",t->id},{"title",t->title}});
         }
         s["dialogue"] = {{"open",game.interview_},
-            {"resident",game.interview_ ? json(residents[game.interviewResident_]) : json()},
+            {"resident",game.interview_ ? json(Case::residentIds[game.interviewResident_]) : json()},
             {"section",game.interview_ ? json(Case::interviewSectionName(game.interviewSection_)) : json()},
             {"topics",std::move(topics)}};
     } else for (size_t i = 0; i < game.spec_.traces.size(); ++i)
@@ -301,8 +321,11 @@ void CaseControl::step(ReplayInput& controls) {
 
 vec3 CaseControl::target(const std::string& id) const {
     if (game.vennCast()) for (int i = 0; i < ActorCount; ++i)
-        if (id == residents[i]) return game.state.actors[i].feet+vec3(0,i == Parasite ? .12f : 1.1f,0);
+        if (id == Case::residentIds[i]) return game.state.actors[i].feet+vec3(0,i == Parasite ? .12f : 1.1f,0);
     for (const auto& trace : game.spec_.traces) if (id == trace.id) return trace.position;
+    for (size_t i = 0; i < game.creatures.size(); ++i) if (id == game.creatures.id(i)) {
+        return game.creatures.creature(i).center();
+    }
     if (id.starts_with("door/")) {
         int door = -1;
         const auto [end,error] = std::from_chars(id.data()+5,id.data()+id.size(),door);
@@ -323,7 +346,7 @@ void CaseControl::look(const json& args) {
     try {
         at = args.at("at").is_string() ? target(args["at"]) : vector(args["at"]);
     } catch (const std::runtime_error& error) {
-        return fail("look","at",error.what(),"Use um morador, um vestígio, door/N, um personagem ou objeto do editor ou X Y Z");
+        return fail("look","at",error.what(),"Use um morador, uma criatura, um vestígio, door/N, um personagem ou objeto do editor ou X Y Z");
     }
     vec3 delta = at-view.eye;
     if (norm2(delta) < 1e-6f) return fail("look","at","o ponto coincide com o olho","Escolha um ponto à frente");
@@ -336,7 +359,7 @@ void CaseControl::say(const json& args) {
     const auto id = args.at("line").get<std::string>();
     topic = game.vennCast() ? Case::topic(id) : nullptr;
     if (!topic) return fail("say","line","fala inexistente nesta ocorrência: "+id,"Consulte live state --section dialogue");
-    const char* resident = residents[topic->line->actor];
+    const char* resident = Case::residentIds[topic->line->actor];
     if (!game.interview_ || game.interviewResident_ != topic->line->actor)
         return fail(id,"line",std::string("a conversa com ")+resident+" não está aberta",
                     std::string("Aproxime-se, use look --at ")+resident+" e press talk");

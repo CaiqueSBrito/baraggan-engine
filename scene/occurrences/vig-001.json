@@ -12,7 +12,7 @@
     "desconto_dano": 10
   },
   "relogio": 73800,
-  "residencia": {
+  "local": {
     "planta": "plan.json"
   },
   "elenco": "venn",

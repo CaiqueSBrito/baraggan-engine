@@ -1,5 +1,6 @@
 #pragma once
 
+#include "workspace.hpp"
 #include <glm/vec2.hpp>
 #include <nlohmann/json_fwd.hpp>
 #include <array>
@@ -13,14 +14,18 @@ struct View;
 class FloorPlan {
 public:
     using Json = nlohmann::json;
-    Json draw(const Json& sheet, View& view);
+    // Desenha as três áreas da planta; `element` é a escolha única (ID da planta ou de objeto).
+    Json draw(const Json& sheet, View& view, const Workspace& workspace, std::string& element);
+    // Área da prévia 3D dentro de `workspace.center`; vazia quando a prévia está desligada.
+    Area preview(const Workspace& workspace) const;
     bool cancelInteraction();
 
 private:
     using Point = glm::dvec2;
     enum class Kind { Room, Wall, Pillar, Beam, Stairs };
-    enum class Tool { Select, Room, Wall, Pillar, Beam, Stairs, Hit, Move, Opening };
-    enum class Gesture { None, Draw, Pan };
+    enum class Tool { Select, Room, Wall, Pillar, Beam, Stairs, Hit, Opening };
+    // Press: botão sobre a parede já escolhida, à espera do limiar de arraste; Move: arrastando a parede.
+    enum class Gesture { None, Draw, Pan, Press, Move };
 
     struct Element {
         const Json* row;
@@ -68,13 +73,14 @@ private:
 
     // Apenas referências ao sheet do quadro; nunca gravam dados de autoria.
     std::vector<Element> elements;
-    std::string house, selection, inspected;
+    std::string house, inspected;
+    std::string shown; // Escolha vista no quadro anterior; diferença = escolha vinda de fora.
     int floor = 0, highest = 0, frame = -1;
     Tool tool = Tool::Select;
     Gesture gesture = Gesture::None;
     Point center{}, anchor{}, panStart{}, moveA{}, moveB{};
     double scale = 48.;
-    bool fit = true, snapping = true, showSupports = true;
+    bool fit = true, snapping = true, showSupports = true, showPreview = true;
     WallProperties newWall;
     int memberCore = 0;
     std::array<char, 96> roomName{};
@@ -85,13 +91,13 @@ private:
     Hit hit;
 
     void describe(const Json& sheet);
-    void select(std::string_view id);
     void chooseFloor(int level);
     void toolbar();
+    void elementList(std::string& element, bool reveal);
     void syncInspector(const Element* chosen);
-    void canvas(const Canvas& map, const Json& damage, const Element* chosen, Json& action);
-    void inspector(const Json& damage, const Element* chosen, Json& action);
-    void diagnose(const Json& damage, const Element* chosen);
+    void canvas(const Canvas& map, const Json& damage, const Element* chosen, std::string& element, Json& action);
+    void inspector(const Json& damage, const Element* chosen, std::string& element, Json& action);
+    void diagnose(const Json& damage, const Element* chosen, std::string& element);
     const Element* find(std::string_view id) const;
     const Element* target(std::string_view id) const;
     const Element* pick(Point point, bool impact, const Element* ignored = nullptr) const;

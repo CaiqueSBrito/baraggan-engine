@@ -1,6 +1,6 @@
 #include "pilot.hpp"
-#include "behavior.hpp"
 #include "case.hpp"
+#include "creature.hpp"
 #include <SDL3/SDL_keyboard.h>
 #include "renderer.hpp"
 
@@ -38,8 +38,6 @@ constexpr const char* phases[]{"cabine", "desembarque", "caçamba", "estoque", "
 constexpr vec2 bearings[]{ {1,0}, {.7071f,.7071f}, {0,1}, {-.7071f,.7071f},
                             {-1,0}, {-.7071f,-.7071f}, {0,-1}, {.7071f,-.7071f} };
 
-vec2 xz(vec3 v) { return {v.x,v.z}; }
-vec3 point(vec2 p, float y) { return {p.x,y,p.y}; }
 float squared(vec2 v) { return glm::dot(v,v); }
 float squared(vec3 v) { return glm::dot(v,v); }
 vec3 midpoint(const Body& body) { return point(body.center,(body.bottom+body.top)*.5f); }
@@ -966,7 +964,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         if (ticks_ == 1) {
             const auto hit = player.sweep(view.eye,view.forward,3.f);
             require(hit.body >= 0 && squared(view.eye+view.forward*hit.distance-bedroomWall) < .01f &&
-                    !lineOfSight(room,view,view.eye,behind),"a divisória de Lia já estava aberta ou inacessível");
+                    !visible(room,view,view.eye,behind),"a divisória de Lia já estava aberta ou inacessível");
             flashlight_ = !view.flashlight;
             wall_ = hit.body;
             originalBodies_ = room.bodies.size();
@@ -982,7 +980,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         } else if (ticks_ == 16) {
             capture_ = "09b-queda";
         } else if (ticks_ > 60 && room.bodies.size() > brokenBodies_) {
-            require(lineOfSight(room,view,view.eye,behind) &&
+            require(visible(room,view,view.eye,behind) &&
                     player.sweep(view.eye,view.forward,3.f).distance > glm::length(behind-view.eye),
                     "o rombo não abriu a visão e a linha de tiro");
             std::printf("Escombros em repouso: %zu colisores após %u passos.\n",
@@ -1003,7 +1001,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         if (ticks_ == 1) game.key(SDL_SCANCODE_F9);
         else {
             require(game.impacts.empty() && !game.state.damaged && room.bodies.size() == originalBodies_ &&
-                    room.collides(wall_) && !lineOfSight(room,view,view.eye,bedroomWall+vec3(.32f,0,0)),
+                    room.collides(wall_) && !visible(room,view,view.eye,bedroomWall+vec3(.32f,0,0)),
                     "F9 não restaurou a divisória intacta ou deixou colisores dos escombros");
             require(game.loadRevision == revision_+1 && game.inventory_.equipped() == Tool::Shotgun &&
                     game.loaded_ == savedLoaded_ && carrying() && game.electronics_.center(speaker_) == savedAmplifier_ &&
