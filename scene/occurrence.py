@@ -34,6 +34,14 @@ TRACE_RE = re.compile(r'^[a-z0-9-]{1,32}$')
 CLOCK_RE = re.compile(r'^(\d{2}):(\d{2})$')
 PLAYER_RADIUS = .25
 
+# Regras por elenco: hospedeiro (chave de morador em when) e catálogo de provas do C++.
+# Elenco vazio não tem hospedeiro nem catálogo; um elenco novo entra aqui.
+CAST_RULES = {
+    '': dict(host=None, catalog=None),
+    'venn': dict(host='daren', catalog=dict(header=ENGINE_DIR / 'venn' / 'case.hpp', enum='Evidence',
+                                            titles='evidenceTitles', notes='evidenceNotes')),
+}
+
 TOP_KEYS = (
     'formato', 'id', 'rotulo', 'titulo', 'contrato', 'relogio', 'local',
     'elenco', 'abertura', 'kit', 'deposito', 'disjuntor', 'vigilia', 'vestigios',

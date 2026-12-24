@@ -1,0 +1,140 @@
+"""Ocorrência numa área do bairro, sem casa: manifesto, avisos de posição, verificação e dano."""
+from contextlib import redirect_stdout
+import io
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest import mock
+
+import editing
+import incident
+import neighborhood
+import occurrence
+import occurrence_check
+import studio
+import works
+
+SCENE = Path(__file__).resolve().parent
+SCENERY = [
+    dict(id='A', classification='scenery', position=[0, 0, 6], size=[10, 6, 14]),
+    dict(id='B', classification='scenery', position=[16, 0, 4], size=[9, 3, 9]),
+]
+
+
+def trace(position, identifier='marca'):
+    return dict(id=identifier, titulo='Marca', nota='Nota', posicao=position, alcance=1.6)
+
+
+class AreaTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.scenery = self.root / 'cenario.json'
+        self.scenery.write_text(json.dumps(dict(format=1, buildings=SCENERY)), encoding='utf-8')
+        patch = mock.patch.object(occurrence, 'OCCURRENCES_DIR', self.root / 'occurrences')
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def create(self, identifier='area', **fields):
+        options = dict(titulo='Terreno', contratante='C', cliente='C', endereco='E', pedido='P', valor=500,
+                       olho=[8, 1.6, -2.5], frente=[0, 0, 1], vestigios=[trace([9, 1, 2])], district=self.scenery)
+        return occurrence.create(identifier, **options | fields)
+
+    def assertArea(self, identifier, district):
+        resolved = occurrence.resolve(identifier)
+        self.assertIsNone(resolved['casa'])
+        self.assertIsNone(resolved['plan_path'])
+        self.assertEqual(resolved['offset'], (0, 0, 0))
+        self.assertFalse(resolved['is_legacy'])
+        self.assertEqual(resolved['district_path'], Path(district).resolve())
+        report = occurrence_check.check(identifier)
+        self.assertTrue(report['ok'], report['erros'])
+
+    def test_scenery_only_district_is_a_valid_place(self):
+        doc = editing.Document(self.scenery, neighborhood=True)
+        neighborhood.check(doc, {})
+        self.assertEqual(neighborhood.houses(doc, None)[0], {})
+        created = self.create()
+        self.assertEqual(created['local'], dict(bairro=str(self.scenery.resolve()), casa=None, revisao=''))
+        self.assertEqual(occurrence.load('area'), created)
+        self.assertArea('area', self.scenery)
+
+    def test_area_of_a_district_with_houses_walks_past_all_of_them(self):
+        district = SCENE / 'district.json'
+        doc = editing.Document(district, neighborhood=True)
+        self.assertEqual(list(neighborhood.houses(doc, None)[0]), ['A', 'B'])
+        # Um vestígio diante de cada ponta do bairro, a mais de 60 m um do outro.
+        self.create(olho=[14, 1.6, -9], district=district,
+                    vestigios=[trace([-9, 1, -10], 'oeste'), trace([80, 1, -10], 'leste')])
+        self.assertArea('area', district)
+
+    def test_scenery_volumes_stop_the_player_and_hide_the_trace(self):
+        self.create(vestigios=[trace([0, 1, 6])])
+        report = occurrence_check.check('area')
+        self.assertEqual([(e['entity'], e['field']) for e in report['erros']], [('vestigio/marca', 'posicao')])
+
+    def test_breaker_needs_a_house(self):
+        with self.assertRaisesRegex(ValueError, 'quadro de luz sem casa'):
+            self.create(disjuntor=[1, 1, 1])
+        self.assertFalse((occurrence.OCCURRENCES_DIR / 'area.json').exists())
+
+    def test_eye_and_forward_have_no_default_without_a_house(self):
+        for field in ('olho', 'frente'):
+            with self.subTest(field), self.assertRaisesRegex(ValueError, f'--{field} obrigatório'):
+                self.create(**{field: None})
+
+    def test_position_outside_the_ground_only_warns(self):
+        far = self.create(vestigios=[trace([9, 1, 2]), trace([500, 1, 2], 'longe')])
+        self.assertEqual([(n['level'], n['target']) for n in occurrence.position_notices(far)],
+                         [('notice', '/vestigios/1/posicao')])
+
+    def test_breaker_outside_the_building_only_warns(self):
+        # A casa com a planta principal toma os padrões da VIG-001.
+        occurrence.OCCURRENCES_DIR.mkdir()
+        (occurrence.OCCURRENCES_DIR / 'vig-001.json').write_bytes((SCENE / 'occurrences' / 'vig-001.json').read_bytes())
+        house = self.create(casa='B', olho=[26.95, 1.48, -4.15], disjuntor=[30.1, 1.48, 60], sem_deposito=True,
+                            vestigios=[trace([28.53, 1, -.76])], vigilia=[], district=SCENE / 'district.json')
+        near = dict(house, disjuntor=[30.1, 1.48, 19])
+        for manifest, text in ((house, 'terreno'), (near, 'prédio')):
+            notice, = occurrence.position_notices(manifest)
+            self.assertEqual(notice['target'], '/disjuntor')
+            self.assertIn(text, notice['text'])
+
+    def test_draft_is_checked_without_being_saved(self):
+        saved = self.create()
+        draft = self.root / 'rascunho.json'
+        draft.write_text(json.dumps(dict(saved, vestigios=[trace([0, 1, 6])])), encoding='utf-8')
+        output = io.StringIO()
+        with redirect_stdout(output):
+            code = works.main(['occurrence', 'check', 'area', '--manifesto', str(draft), '--json'])
+        self.assertEqual(code, 1)
+        self.assertFalse(json.loads(output.getvalue())['ok'])
+        self.assertTrue(occurrence_check.check('area')['ok'])
+
+    def test_cast_is_allowed_but_the_check_says_it_needs_its_house(self):
+        manifest = occurrence.validate(dict(self.create(), elenco='venn'))
+        report = occurrence_check.check('area', manifest)
+        self.assertIn('elenco', [e['field'] for e in report['erros']])
+
+    def test_area_table_keeps_the_light_settings_of_every_house(self):
+        doc = editing.Document(SCENE / 'district.json', neighborhood=True)
+        content = studio.contents(doc.data)
+        lamp = 'B/light/abajur'
+        content['finishes'] = dict(B=dict(lights={lamp: dict(power=.1, position=[1, 2, 3])}))
+        entities = studio.validate(doc, content)
+        index = dict(layers=[], lamps=[], objects=[], absent=[8, 4], sound=dict(bodies=[], floors=[], panes=[]))
+        data, _, key = neighborhood.table(doc, content, entities, index, ready=False)
+        self.assertEqual((data['entities'][lamp]['power'], data['entities'][lamp]['position']), (.1, [25, 2, 3]))
+        self.assertEqual(data['removed'], [[0, 0, 8, 4]])
+        self.assertEqual(neighborhood.table(doc, content, entities, index, previous=key, ready=False)[0], data)
+
+    def test_impact_on_an_area_without_houses_changes_nothing(self):
+        structure = incident.Structure({}, dict(layers=[]))
+        event = json.loads(structure.rebuild([incident.Impact(0, 1, -1)], 0)[0])
+        self.assertFalse(any(event[field] for field in ('hidden', 'removed', 'bodies', 'fragments', 'broken_panes')))
+
+
+if __name__ == '__main__':
+    unittest.main()

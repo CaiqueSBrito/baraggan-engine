@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from types import SimpleNamespace
 import ast
 import ctypes as ct
 import hashlib
@@ -33,6 +34,10 @@ AUTH_TEST_COMMAND = shlex.join(['python3', '-m', 'unittest', 'discover', '-s', s
 VULKAN_REQUIREMENTS = ['Vulkan 1.3', 'dynamicRendering', 'synchronization2', 'textureCompressionBC', 'VK_KHR_swapchain',
                        'fila com gráficos, compute, timestamps e apresentação na superfície SDL']
 INCLUDE = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.M)
+CMAKE_COMMAND = re.compile(r'(\w+)\s*\(([^()]*)\)')
+CMAKE_INCLUDE = re.compile(r'(?m)^\s*include\(\s*([\w./-]+\.cmake)\s*\)')
+CMAKE_CPP = re.compile(r'[\w${}./*-]+\.cpp\b')
+CMAKE_KEYWORDS = {'PRIVATE', 'PUBLIC', 'INTERFACE'}
 
 
 def _name(path):
@@ -236,6 +241,136 @@ def _module(args):
                 evidence='Capture e meça no runtime; a inspeção de fontes não confirma renderização ou desempenho.')
 
 
+def _cmake_files(path=None, seen=None):
+    """Manifesto e .cmake incluídos por ele, com o texto sem comentários."""
+    seen = set() if seen is None else seen
+    path = (MANIFEST if path is None else path).resolve()
+    if path in seen:
+        return []
+    seen.add(path)
+    text = re.sub(r'(?m)^\s*#.*$', '', path.read_text(encoding='utf-8'))
+    files = [(path, text)]
+    for name in CMAKE_INCLUDE.findall(text):
+        files.extend(_cmake_files(path.parent / name, seen))
+    return files
+
+
+def _cmake_sources(token, base):
+    """Fontes .cpp de um argumento CMake com caminho literal ou glob; variáveis não resolvidas são ignoradas."""
+    text = token.replace('${CMAKE_CURRENT_LIST_DIR}/', '').replace('${CMAKE_CURRENT_SOURCE_DIR}/', '').replace('${scene}/', 'scene/')
+    if '${' in text or not (text.endswith('.cpp') or '*' in text):
+        return []
+    if '*' in text:
+        return [p.resolve() for p in base.glob(text) if p.suffix == '.cpp' and p.is_file()]
+    return [(base / text).resolve()]
+
+
+def _wiring_sources():
+    """Fontes citadas pelos manifestos e fontes do alvo vigilia-engine com as bibliotecas que ele liga."""
+    files = _cmake_files()
+    commands, cited = [], set()
+    for path, text in files:
+        commands.extend((name, [arg.strip('"') for arg in args.split()], path.parent) for name, args in CMAKE_COMMAND.findall(text))
+        for token in CMAKE_CPP.findall(text):
+            cited.update(_cmake_sources(token, path.parent))
+    sources, links = {}, {}
+    for name, args, base in commands:
+        if not args:
+            continue
+        target, *items = args
+        items = [item for item in items if item not in CMAKE_KEYWORDS]
+        if name in ('add_executable', 'add_library', 'target_sources'):
+            for token in items:
+                sources.setdefault(target, set()).update(_cmake_sources(token, base))
+        elif name == 'target_link_libraries':
+            links.setdefault(target, set()).update(items)
+    executable, pending, seen = set(), ['vigilia-engine'], set()
+    while pending:
+        target = pending.pop()
+        if target in seen:
+            continue
+        seen.add(target)
+        executable.update(sources.get(target, ()))
+        pending.extend(links.get(target, ()))
+    return files, cited, executable
+
+
+def _header_of(unit):
+    """Cabeçalho próprio ou do módulo cujo nome é prefixo da unidade (case_save.cpp -> case.hpp)."""
+    parts = unit.stem.split('_')
+    for size in range(len(parts), 0, -1):
+        candidate = unit.with_name('_'.join(parts[:size]) + '.hpp')
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _reach(roots, implementers):
+    """Alcance de includes com aspas; alcançar um cabeçalho alcança as unidades que o implementam."""
+    reached, pending = set(), list(roots)
+    while pending:
+        path = pending.pop()
+        if path in reached:
+            continue
+        reached.add(path)
+        for name in INCLUDE.findall(path.read_text(encoding='utf-8')):
+            target = (path.parent / name).resolve()
+            if target.is_file():
+                pending.append(target)
+        pending.extend(implementers.get(path, ()))
+    return reached
+
+
+def _includers():
+    """Arquivos de venn/ e scene/ que incluem cada cabeçalho, por caminho resolvido."""
+    result = {}
+    for folder in (ENGINE / 'venn', SCENE):
+        for path in folder.iterdir():
+            if path.suffix not in ('.hpp', '.cpp') or not path.is_file():
+                continue
+            for name in INCLUDE.findall(path.read_text(encoding='utf-8')):
+                result.setdefault((path.parent / name).resolve(), []).append(_name(path))
+    return result
+
+
+def _inspect_wiring(args):
+    files, cited, executable = _wiring_sources()
+    units = sorted(p for p in executable if p.suffix == '.cpp' and p.is_file())
+    entry = [p for p in units if 'int main(' in p.read_text(encoding='utf-8')]
+    if len(entry) != 1:
+        raise ValueError(f'Fonte de entrada inválida: esperado 1 .cpp com int main( entre as fontes de vigilia-engine, encontrado {len(entry)}. Correção: confira o alvo vigilia-engine em engine/CMakeLists.txt.')
+    units = [p for p in units if p != entry[0]]
+    implementers, without_header = {}, []
+    for unit in units:
+        header = _header_of(unit)
+        if header is None:
+            without_header.append(unit)
+        else:
+            implementers.setdefault(header, []).append(unit)
+    reached = _reach(entry, implementers)
+    includers = _includers()
+    unused = [dict(path=_name(group[0]), units=[_name(u) for u in group], header=_name(header),
+                   included_by=includers.get(header, []), fix='Ligar ao consumidor no jogo ou remover do CMake.')
+              for header, group in sorted(implementers.items(), key=lambda item: _name(item[0])) if header not in reached]
+    outside = []
+    for unit in sorted((ENGINE / 'venn').glob('*.cpp')) + sorted(SCENE.glob('*.cpp')):
+        if unit in cited:
+            continue
+        header = _header_of(unit)
+        outside.append(dict(path=_name(unit), header=_name(header) if header else None,
+                            included_by=includers.get(header, []) if header else [], fix='Acrescentar ao CMake ou remover.'))
+    without = [dict(path=_name(unit), fix='Sem cabeçalho próprio nem módulo associado: o alcance por include não se aplica. Confirme o consumidor ou remova do CMake.')
+               for unit in without_header]
+    result = dict(entry=_name(entry[0]), executable_units=len(units) + 1, manifests=[_name(path) for path, _ in files],
+                  unused_modules=unused, outside_build=outside, without_header=without,
+                  other_targets=[_name(p) for p in sorted(cited - executable)],
+                  reached_headers=sorted(_name(p) for p in reached if p.suffix == '.hpp'),
+                  limitation='Include alcançado não prova que o jogo chama o módulo: a consulta lê fontes e manifestos, sem compilar nem executar.')
+    for key in ('unused_modules', 'outside_build', 'without_header', 'other_targets', 'reached_headers'):
+        result[key] = [item for item in result[key] if _filter(args.filter, item)]
+    return result
+
+
 def _inspect_dependencies(args):
     source, _, _, _ = _manifest()
     return dict(manifest=_name(MANIFEST), dependencies=[d for d in _dependencies(source) if _filter(args.filter, d)])
@@ -328,6 +463,147 @@ def _lighting(args):
                 commands=[_command('build'), _command('rebuild', 'lighting', '--room', 'sala'),
                           _command('--capture', STATE / 'lighting.png', '--time', '3', '--no-hud'),
                           _command('profile', 'gpu', '--output', STATE / 'gpu.json'), AUTH_TEST_COMMAND])
+
+
+P03 = 'Fechamentos/01-Casa-dos-Venn/P03-Interacoes-do-VIG-001.md'
+P06 = 'Fechamentos/01-Casa-dos-Venn/P06-Consequencias-ferimentos-e-desfechos.md'
+# Sistemas de context feature e context dependencies: dados da consulta, não regra do jogo.
+_SYSTEMS = {
+    'clinic': dict(
+        roots=['engine/venn/clinic.cpp', 'engine/venn/consequences.cpp', 'engine/venn/case.cpp'],
+        modules=['clinic', 'consequences'], data=[], build=[],
+        design=[('VIGILIA_Design.md', '### Saúde, ferimentos e esforço'), (P06, '## 1. Receber uma mordida ou perfuração'),
+                (P06, '## 2. Examinar e tratar Bane'), (P06, '## 5. Socorrer um morador')],
+        interfaces=['venn::Clinic', 'venn::Consequences', 'venn::Case'], tests=[], commands=[], proofs=[],
+        notes=['Regras de ferimento e tratamento estão em C++; não há dados de autoria.',
+               'O bloco "Proposta técnica" do P06 não é regra aprovada e não é citado.',
+               'Nenhuma prova executável cobre a clínica de Bane; ./engine/run case --resgate DIR não a exercita.']),
+    'dialogue': dict(
+        roots=['engine/venn/dialogue.cpp', 'engine/venn/dialogue_panel.cpp', 'engine/venn/case.cpp', 'engine/scene/voices.py'],
+        modules=['dialogue', 'dialogue_panel'], data=['engine/scene/plan.json', 'engine/scene/interviews.json'],
+        build=['engine/voices.cmake: voices.py gera dialogue.inc (incluído por case.cpp) e audio.pack a partir de plan.json'],
+        design=[('VIGILIA_Design.md', '### Memória e depoimentos'), ('VIGILIA_Design.md', '#### A denúncia')],
+        interfaces=['venn::dialogue::NpcDialogue', 'venn::Case::openInterview', 'studio.validate'],
+        tests=['engine/scene/test_scene_content.py', 'engine/scene/test_occurrence.py'],
+        commands=[_command('scene', 'dialogue', '--entity', 'ID_DO_NPC'), _command('works', 'occurrence', 'check', 'vig-001')],
+        proofs=[dict(command=_command('case', '--resgate', 'DIR'), covers=['entrevista'])],
+        notes=['As falas vêm de studio.npcs em plan.json; os leitores de cada dado aparecem em readers.']),
+    'ai': dict(
+        roots=['engine/venn/behavior.cpp'], modules=['behavior'], data=[], build=[],
+        design=[('VIGILIA_Design.md', '### Inteligência e percepção'), ('VIGILIA_Design.md', '### Percepção e iluminação'),
+                (P03, '## 2. Saída e retorno ao corpo de Daren'), (P03, '## 4. Ataque defensivo e contato com personagens')],
+        interfaces=['venn::Behavior', 'venn::GameState', 'venn::lineOfSight'], tests=[], commands=[],
+        proofs=[dict(command=_command('case', '--resgate', 'DIR'), covers=['expulsão', 'abate'])],
+        notes=['Agenda e percepção estão em behavior.cpp; não há dados de autoria.',
+               'A prova de caso não isola o módulo behavior.']),
+    'audio': dict(
+        roots=['engine/venn/audio.cpp', 'engine/scene/voices.py'], modules=['audio'],
+        data=['engine/scene/sounds.json', 'engine/scene/plan.json', 'engine/voices', 'engine/assets/Sounds'],
+        build=['engine/voices.cmake: voices.py gera audio.pack, dialogue.inc e audio_credits.txt'],
+        design=[('VIGILIA_Design.md', '## 8. Direção visual e sonora'), ('Fechamentos/01-Casa-dos-Venn/README.md', '### Autoria do áudio'),
+                ('VIGILIA_Engine.md', '### Exploração, áudio e imagem na 0.6')],
+        interfaces=['venn::Audio', 'voices.build_pack'], tests=[], commands=[_command('build')], proofs=[],
+        notes=['Nenhuma prova executável automática cobre o áudio.']),
+}
+
+
+def _level(line):
+    hashes = len(line) - len(line.lstrip('#'))
+    return hashes if hashes and line[hashes:hashes + 1] == ' ' else 0
+
+
+def _section(field, file, heading):
+    """Linha e trecho da seção de título exato; título ausente interrompe a consulta com correção."""
+    path = ROOT / file
+    if not path.is_file():
+        raise ValueError(f'{field}: arquivo {file} ausente. Causa: o documento foi movido ou renomeado. Correção: atualize o caminho em _SYSTEMS de engine/scene/diagnostics.py.')
+    lines = path.read_text(encoding='utf-8').splitlines()
+    for number, line in enumerate(lines, 1):
+        if line.rstrip() == heading:
+            break
+    else:
+        raise ValueError(f'{field}: título {heading!r} ausente em {file}. Causa: a seção foi renomeada ou removida. Correção: confirme o título no documento e atualize _SYSTEMS em engine/scene/diagnostics.py.')
+    level = _level(heading)
+    body = []
+    for text in lines[number:]:
+        if _level(text) and _level(text) <= level:
+            break
+        body.append(text)
+    return dict(file=file, heading=heading, line=number, excerpt=' '.join(' '.join(body).split())[:600])
+
+
+def _readers(path):
+    """Fontes de engine/ que citam o nome do dado; a própria consulta não conta como leitor."""
+    skip = {SCENE / 'diagnostics.py', SCENE / 'test_diagnostics.py'}
+    readers = []
+    for source in sorted(ENGINE.rglob('*')):
+        if (source.suffix not in {'.py', '.cpp', '.hpp', '.cmake', '.txt', '.inc'} or source in skip or not source.is_file()
+                or 'build' in source.relative_to(ENGINE).parts or '__pycache__' in source.parts):
+            continue
+        if path.name in source.read_text(encoding='utf-8', errors='replace'):
+            readers.append(_name(source))
+    return readers
+
+
+def _data_entries(paths):
+    result = []
+    for name in paths:
+        path = ROOT / name
+        result.append(dict(path=name, exists=path.exists(), readers=_readers(path) if path.is_file() else None))
+    return result
+
+
+def _feature(args):
+    if args.feature == 'destruction':
+        return _destruction(args)
+    return _system_feature(args.feature, args)
+
+
+def _pending(system):
+    """Módulos compilados e não alcançados pelo executável, com a correção do wiring."""
+    wiring = _inspect_wiring(SimpleNamespace(filter=None))
+    return [f"{item['path']} compilado, mas o cabeçalho {item['header']} não é alcançado pelo executável. {item['fix']}"
+            for item in wiring['unused_modules'] if Path(item['path']).stem in system['modules']]
+
+
+def _system_feature(key, args):
+    system = _SYSTEMS[key]
+    _, _, executable = _wiring_sources()
+    tests = [dict(path=name, exists=(ROOT / name).is_file()) for name in system['tests']]
+    return dict(feature=key,
+                design=[_section(f'{key}.design', file, heading) for file, heading in system['design']],
+                sources=[dict(path=name, exists=(ROOT / name).is_file(), in_executable=(ROOT / name).resolve() in executable)
+                         for name in system['roots'] if _filter(args.filter, name)],
+                data=[item for item in _data_entries(system['data']) if _filter(args.filter, item['path'])],
+                tests=tests, tests_status='existentes' if tests else 'nenhum teste existente cobre este sistema; lista vazia',
+                interfaces=system['interfaces'], commands=system['commands'], proofs=system['proofs'],
+                notes=system['notes'], pending=_pending(system),
+                limitation='Fontes, dados e pendências vêm de leitura estática; compilação e execução não foram verificadas.')
+
+
+def _dependencies_of(args):
+    if args.dependency == 'lighting':
+        return _lighting(args)
+    return _system_dependencies(args.dependency, args)
+
+
+def _system_dependencies(key, args):
+    system = _SYSTEMS[key]
+    graph = _local_files([ROOT / name for name in system['roots']])
+    modules = set(system['modules'])
+    module_headers = {(ROOT / item).resolve() for item in graph['files']
+                      if item.endswith('.hpp') and Path(item).stem in modules}
+    includers = _includers()
+    consumers = {name for header in module_headers for name in includers.get(header, [])}
+    consumers = sorted(name for name in consumers
+                       if Path(name).stem not in modules and _header_of((ROOT / name).resolve()) not in module_headers)
+    data = _data_entries(system['data'])
+    graph['files'] = [p for p in graph['files'] if _filter(args.filter, p)]
+    graph['edges'] = {p: ds for p, ds in graph['edges'].items() if _filter(args.filter, [p, ds])}
+    return dict(dependency=key, graph=graph, data=data, build=system['build'], pending=_pending(system),
+                consumers=[name for name in consumers if _filter(args.filter, name)], tests=system['tests'],
+                limitation='Include alcançado não prova que o jogo chama o módulo. consumers são includes dos cabeçalhos dos módulos do sistema, sem as unidades do próprio módulo; leitores de dados estão em data[].readers.')
+
 
 
 def _entity(args):
@@ -884,6 +1160,7 @@ def register(subparsers):
     _leaf(inspect.add_parser('engine', help='Manifesto e fontes da engine'), _inspect_engine)
     module = _leaf(inspect.add_parser('module', help='Fontes e interfaces de um módulo'), _module)
     module.add_argument('module', choices=['renderer'])
+    _leaf(inspect.add_parser('wiring', help='Fontes fora do build, módulos não usados e ligações de cabeçalhos'), _inspect_wiring)
     errors = _leaf(inspect.add_parser('errors', help='Mensagens encontradas nos logs recentes'), _inspect_errors)
     errors.add_argument('--log', metavar='TEXTO', help='Filtra pelo nome do log')
     errors.add_argument('--severity', choices=['error', 'warning'], help='Filtra pela gravidade')
@@ -899,10 +1176,10 @@ def register(subparsers):
     source = entity.add_mutually_exclusive_group()
     source.add_argument('--plan', metavar='ARQUIVO', help='Consulta uma planta')
     source.add_argument('--district', metavar='ARQUIVO', help='Consulta um bairro')
-    feature = _leaf(context.add_parser('feature', help='Regra de design e estado nativo de uma funcionalidade'), _destruction)
-    feature.add_argument('feature', choices=['destruction'])
-    dependency = _leaf(context.add_parser('dependencies', help='Cadeia de dependências de um sistema'), _lighting)
-    dependency.add_argument('dependency', choices=['lighting'])
+    feature = _leaf(context.add_parser('feature', help='Regra de design e estado nativo de uma funcionalidade'), _feature)
+    feature.add_argument('feature', choices=['destruction', *_SYSTEMS])
+    dependency = _leaf(context.add_parser('dependencies', help='Cadeia de dependências de um sistema'), _dependencies_of)
+    dependency.add_argument('dependency', choices=['lighting', *_SYSTEMS])
 
     validate = subparsers.add_parser('validate', help='Valida fontes, referências e pacote sem build').add_subparsers(dest='subject', required=True)
     project = _leaf(validate.add_parser('project', help='Valida o projeto nativo'), _validate, filtering=False)

@@ -34,6 +34,7 @@ OPERATIONS = {
     'move': ('id', 'a', 'b'),
     'properties': ('id', 'core', 'bearing', 'thickness', 'height'),
     'opening': ('id', 'opening', 'center', 'width', 'reverse'),
+    'switch': ('id', 'clearance'),
     'remove': ('id',),
 }
 
@@ -180,6 +181,10 @@ def _execute_occurrence(args):
         return occurrence.show(args.id)
     if action == 'prepare':
         return occurrence.prepare(args.id, district=args.district)
+    if action == 'check':
+        import occurrence_check  # NumPy só entra neste ramo
+        draft = None if args.manifesto is None else occurrence.load_file(args.manifesto, expected_id=args.id)
+        return occurrence_check.check(args.id, draft)
     owner = f'occurrence/{args.id}'
     return occurrence.create(
         args.id,
@@ -282,7 +287,12 @@ def _parser():
     occ_show = occ_sub.add_parser('show', help='Mostrar manifesto completo de uma ocorrência', allow_abbrev=False)
     occ_show.add_argument('id', help='ID da ocorrência (ex.: vig-001)')
     occ_show.add_argument('--json', action='store_true', help='Emitir JSON em uma linha')
-    occ_prepare = occ_sub.add_parser('prepare', help='Gerar pacote da casa para a ocorrência', allow_abbrev=False)
+    occ_check = occ_sub.add_parser('check', help='Verificar se a ocorrência pode ser concluída', allow_abbrev=False)
+    occ_check.add_argument('id', help='ID da ocorrência (ex.: vig-001)')
+    occ_check.add_argument('--manifesto', type=Path, default=None, metavar='ARQUIVO',
+                           help='Verificar este rascunho em vez do manifesto gravado')
+    occ_check.add_argument('--json', action='store_true', help='Emitir JSON em uma linha')
+    occ_prepare = occ_sub.add_parser('prepare', help='Gerar o pacote da ocorrência', allow_abbrev=False)
     occ_prepare.add_argument('id', help='ID da ocorrência')
     occ_prepare.add_argument('--district', type=Path, default=None, help='Arquivo do bairro (padrão: do manifesto)')
     occ_prepare.add_argument('--json', action='store_true', help='Emitir JSON em uma linha')
@@ -318,7 +328,12 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     try:
         args = _parser().parse_args(argv)
-        print(json.dumps(execute(args), ensure_ascii=False, allow_nan=False, indent=None if args.json else 2))
+        result = execute(args)
+        if args.command == 'occurrence' and args.occurrence_command == 'check':
+            import occurrence_check  # NumPy só entra neste ramo
+            print(json.dumps(result, ensure_ascii=False, allow_nan=False) if args.json else occurrence_check.format_report(result))
+            return 0 if result['ok'] else 1
+        print(json.dumps(result, ensure_ascii=False, allow_nan=False, indent=None if args.json else 2))
     except (OSError, ValueError, TypeError, KeyError, OverflowError) as error:
         if not isinstance(error, Invalid):
             error = Invalid('works', 'source', str(error), 'Confira a origem e o formato JSON')

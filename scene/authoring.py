@@ -1,6 +1,7 @@
 """API de autoria. O adaptador de terminal não conhece a geometria da planta."""
 import argparse
 from collections import Counter
+from copy import deepcopy
 import json
 from pathlib import Path
 import sys
@@ -8,11 +9,14 @@ import sys
 import district
 import editing
 import house
+import studio
 from structure import Invalid, RESISTANCE, STRUCTURAL
 
 
 SOURCES = ('plan', 'district')
 FILTERS = ('house', 'room', 'entity', 'resource', 'kind')
+CATEGORIES = ('npc', *studio.DEVICE_KINDS)
+PROPOSALS = ('preview', 'add', 'duplicate', 'remove', 'dialogue', 'category')
 OPTIONS = {
     'plan': ('path', 'Planta individual, como instância A (padrão: Casa dos Venn).'),
     'district': ('path', 'Bairro; caminhos das plantas são relativos a este arquivo.'),
@@ -28,6 +32,11 @@ OPTIONS = {
     'revision': ('string', 'Revisão da entidade consultada, para detectar alterações desde query.'),
     'changes': ('path', 'Lista JSON de operações {id, after, revision opcional}; - para stdin.'),
     'proposal': ('path', 'Saída de preview --json da mesma fonte; - para stdin.'),
+    'name': ('string', 'Nome do objeto ou NPC.'),
+    'category': ('enum', 'Categoria: npc, tv, amplificador, gravador ou nenhuma (remove a categoria).'),
+    'model': ('id', 'Modelo de personagem do catálogo; exige --category npc.'),
+    'offset': ('vec3', 'Deslocamento XYZ em metros da cópia em relação ao original.'),
+    'lines': ('path', 'Objeto JSON {categories, uncategorized?} com as falas do NPC; - para stdin.'),
 }
 COMMANDS = {
     'catalog': ('Listar comandos, componentes, tipos e limites.', (), 'catalog --json'),
@@ -40,6 +49,16 @@ COMMANDS = {
     'apply': ('Salvar uma prévia inteira sob controle de revisão.', SOURCES+('proposal',), 'apply --proposal -'),
     'undo': ('Desfazer a última alteração salva.', SOURCES, 'undo'),
     'redo': ('Refazer a última alteração desfeita.', SOURCES, 'redo'),
+    'add': ('Propor objeto ou NPC em uma casa, sem gravar.', SOURCES+('house', 'name', 'category', 'position', 'yaw', 'model', 'revision'),
+            'add --house A --category npc --name Visitante --position 1 0 2 --yaw 90 --json'),
+    'duplicate': ('Propor cópia de um objeto ou NPC, sem gravar.', SOURCES+('entity', 'offset', 'revision'),
+                  'duplicate --entity A/room/sala/asset/coffee --offset 0.5 0 0 --json'),
+    'remove': ('Propor remoção de objeto, NPC ou modelo da casa, sem gravar.', SOURCES+('entity', 'revision'),
+               'remove --entity A/room/sala/asset/coffee --json'),
+    'dialogue': ('Consultar ou propor as falas de um NPC, sem gravar.', SOURCES+('entity', 'lines', 'revision'),
+                 'dialogue --entity ID_DO_NPC --lines falas.json --json'),
+    'category': ('Propor troca de categoria de objeto, NPC ou aparelho, sem gravar. Tirar um NPC da categoria apaga suas falas; undo as recupera.', SOURCES+('entity', 'category', 'revision'),
+                 'category --entity A/object/objeto-001 --category npc --json'),
 }
 KINDS = sorted(STRUCTURAL.keys() | {'building', 'foundation', 'room', 'asset', 'fixtures', 'switch', 'outlet',
                                     'passage', 'arch', 'light'})
@@ -185,6 +204,8 @@ def execute(command, **options):
     if source is not None and plan is not None:
         raise Invalid('scene', 'source', 'duas fontes de dados', 'Use plan ou district')
     document = editing.Document(source if source is not None else plan or district.DEFAULT_PLAN, source is not None)
+    if command in ('add', 'duplicate', 'remove', 'dialogue', 'category'):
+        return result | _draft(command, document, options)
     if command == 'query':
         return result | select(document.buildings, **options)
     if command == 'validate':
@@ -194,6 +215,133 @@ def execute(command, **options):
     if command == 'apply' and 'proposal' not in options:
         raise Invalid('scene', 'proposal', 'prévia ausente', 'Informe --proposal arquivo ou --proposal -')
     return result | document.publish(command, _input(options['proposal']) if command == 'apply' else None)
+
+
+_DRAFT_FIX = 'Consulte query ou dialogue, corrija o valor e gere outra prévia'
+
+
+def _draft(command, document, options):
+    """Monta a proposta sobre cópia da planta. Só `apply` grava, com a revisão consultada."""
+    data = deepcopy(studio.contents(document.data))
+    token = studio.revision(document)
+    if options.get('revision') not in (None, token):
+        raise Invalid('studio', 'revision', 'revisão mudou', 'Consulte novamente antes de gerar outra prévia')
+    if command in ('duplicate', 'remove', 'dialogue', 'category') and 'entity' not in options:
+        raise Invalid('scene', 'entity', 'alvo ausente', 'Informe --entity ID')
+    subject = options.get('entity', options.get('house', 'studio'))
+    if command == 'add':
+        created = _add(document, data, options)
+    elif command == 'dialogue':
+        if 'lines' not in options:
+            npc = _npc(data, subject)
+            return dict(npc=subject, revision=token, **{k: npc[k] for k in ('categories', 'uncategorized') if k in npc})
+        created = _dialogue(data, options)
+    else:
+        root = _house_of(document, subject)
+        action = dict(op=command, id=subject)
+        if command == 'duplicate':
+            action['offset'] = options.get('offset', [0.0, 0.0, 0.0])
+        elif command == 'category':
+            action['category'] = category_value(subject, options)
+        created = _arrange(document, data, root, action, subject, 'entity')
+    report = _preview(document, data, token, subject)
+    report['created'] = created
+    return report
+
+
+def _add(document, data, options):
+    if 'house' not in options:
+        raise Invalid('scene', 'house', 'casa ausente', 'Informe --house ID')
+    root = options['house']
+    if root not in document.buildings:
+        raise Invalid(root, 'house', 'casa inexistente', 'Consulte query sem filtros para ver as casas')
+    for field, cause in (('name', 'Informe --name NOME'), ('position', 'Informe --position X Y Z'),
+                         ('yaw', 'Informe --yaw GRAUS')):
+        if field not in options:
+            raise Invalid(root, field, 'campo ausente', cause)
+    category, model = options.get('category', ''), options.get('model')
+    if model is not None and category != 'npc':
+        raise Invalid(root, 'model', 'modelo só se aplica a NPC', 'Informe --category npc ou remova --model')
+    if model is not None:
+        _check_model(model)
+    action = dict(op='create_object', name=options.get('name'), position=options['position'],
+                  yaw=options['yaw'])
+    created = _arrange(document, data, root, action, root, 'object')
+    if category:
+        # Trocar para NPC gera novo ID; aparelho mantém o ID do objeto e studio devolve [].
+        action = dict(op='category', id=created[0], category=category)
+        created = _arrange(document, data, root, action, created[0], 'category') or created
+    if model is not None:
+        # studio.arrange não tem operação de modelo: o campo é gravado aqui e validado por studio no preview.
+        data['npcs'][created[0]]['model'] = model
+    return created
+
+
+def _check_model(model):
+    import actors  # NumPy e PIL entram só quando há --model
+    try:
+        _, characters, extras = actors.load_catalog(actors.DEFAULT_CATALOG, actors.DEFAULT_CATALOG.parent)
+    except ValueError as error:
+        raise Invalid(model, 'model', str(error), 'Corrija engine/scene/characters.json') from error
+    if model not in {item['id'] for item in (*characters, *extras)}:
+        raise Invalid(model, 'model', 'modelo ausente do catálogo de personagens',
+                      'Use um id definido em engine/scene/characters.json')
+
+
+def category_value(entity, options):
+    # 'nenhuma' tira a categoria; studio recebe '' para objeto sem categoria.
+    if 'category' not in options:
+        raise Invalid(entity, 'category', 'categoria ausente', 'Informe --category npc|tv|amplificador|gravador|nenhuma')
+    return '' if options['category'] == 'nenhuma' else options['category']
+
+
+def _npc(data, entity):
+    npcs = data.get('npcs')
+    if not isinstance(npcs, dict) or entity not in npcs:
+        raise Invalid(entity, 'entity', 'NPC inexistente ou entidade que não é NPC',
+                      'Use o ID completo de um NPC, no formato CASA/npc/NOME')
+    return npcs[entity]
+
+
+def _dialogue(data, options):
+    entity = options['entity']
+    npc = _npc(data, entity)
+    lines = _input(options['lines'])
+    if not isinstance(lines, dict) or 'categories' not in lines or lines.keys() - {'categories', 'uncategorized'}:
+        raise Invalid(entity, 'lines', 'formato de falas inválido',
+                      'Envie um objeto com categories e, opcional, uncategorized')
+    npc['categories'] = lines['categories']
+    if 'uncategorized' in lines:
+        npc['uncategorized'] = lines['uncategorized']
+    else:
+        npc.pop('uncategorized', None)
+    return []
+
+
+def _house_of(document, entity):
+    root = entity.partition('/')[0]
+    if root not in document.buildings:
+        raise Invalid(entity, 'entity', 'entidade fora das casas carregadas',
+                      'Use o ID completo, por exemplo A/room/sala/asset/coffee')
+    return root
+
+
+def _arrange(document, data, root, action, entity, field):
+    try:
+        return studio.arrange(document, data, root, action)
+    except Invalid:
+        raise
+    except ValueError as error:
+        raise Invalid(entity, field, str(error), _DRAFT_FIX) from error
+
+
+def _preview(document, data, token, entity):
+    try:
+        return document.preview([], studio=data, token=token)
+    except Invalid:
+        raise
+    except ValueError as error:
+        raise Invalid(entity, 'studio', str(error), _DRAFT_FIX) from error
 
 
 class Parser(argparse.ArgumentParser):
@@ -212,7 +360,9 @@ def _parser():
             kwargs = {'action': 'store_true'} if arg == 'json' else {'default': argparse.SUPPRESS}
             if arg == 'kind':
                 kwargs['choices'] = KINDS
-            elif arg == 'position':
+            elif arg == 'category':
+                kwargs['choices'] = CATEGORIES + (('nenhuma',) if name == 'category' else ())
+            elif arg in ('position', 'offset'):
                 kwargs.update(nargs=3, type=float, metavar=('X', 'Y', 'Z'))
             elif arg in ('yaw', 'scale'):
                 kwargs['type'] = float
@@ -236,14 +386,24 @@ def _print(result):
             print('{id} · {classification} · {entities} {noun} · {rooms} ambientes · '
                   '{damage} peças destrutíveis · {supports} apoios'.format(noun=noun, **row))
         print('Estrutura válida.')
+    elif 'npc' in result:
+        print(f"{result['npc']} · revisão {result['revision']}")
+        for category in result['categories']:
+            print(f"{category['name']}:")
+            for line in category['lines']:
+                print(' ', json.dumps(line, ensure_ascii=False))
+        for line in result.get('uncategorized', []):
+            print('sem categoria:', json.dumps(line, ensure_ascii=False))
     elif 'changes' in result:
-        print('Prévia, sem gravação.' if result['command'] == 'preview' else 'Gravado:', result['source'])
+        print('Prévia, sem gravação.' if result['command'] in PROPOSALS else 'Gravado:', result['source'])
         for row in result['changes']:
             print(row['id'])
             for field, value in row['after'].items():
                 if value != row['before'][field]:
                     print(f"  {field}: {row['before'][field]} → {value}")
         print('Regenerar:', ', '.join(result['regenerate']))
+        if result.get('created'):
+            print('Criados:', ', '.join(result['created']))
     else:
         for row in result['entities']:
             print(f"{row['id']} · {row['kind']}  {', '.join(row['rooms'])}")

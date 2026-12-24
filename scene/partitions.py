@@ -166,8 +166,10 @@ def edit(data, building, action):
         patch.update(a=list(a), b=list(b))
         if c['gapKind'] in _PARTIAL:
             patch['center'] = _transfer(c['gapCenter'], c['a'], c['b'], a, b)
+    elif op == 'switch':
+        patch['entrySwitchClearance'] = number(action.get('clearance'), owner, 'clearance')
     else:
-        raise Invalid(owner, 'op', 'edição de parede desconhecida', 'Use move, properties, opening ou remove')
+        raise Invalid(owner, 'op', 'edição de parede desconhecida', 'Use move, properties, opening, switch ou remove')
     data.setdefault('walls', {})[path] = patch
 
 
