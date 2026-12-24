@@ -2,6 +2,7 @@
 #include "editor_ui.hpp"
 #include "actors.hpp"
 #include "blueprint.hpp"
+#include "motion.hpp"
 #include "renderer.hpp"
 #include "text_input.hpp"
 #include <algorithm>
@@ -244,6 +245,134 @@ void Editor::characterFields(Object& o, std::function<void()>& after) {
     ImGui::SetItemTooltip("As gravações são achadas pela voz e pelo texto da fala. Sem voz, a fala sai só na legenda.");
 }
 
+void Editor::motionFields(const std::string& key, const std::string& model, const char* heir, const View& view) {
+    using Path = Json::json_pointer;
+    const auto* now = entry(draft,"motion",key);
+    const auto* was = entry(saved,"motion",key);
+    Json own = now ? *now : Json::object();
+    Json rest = draft.value("motion",Json::object());
+    rest.erase(key);
+    const Json given = actors->motionProfile(key,model,rest); // O que vale sem nada próprio.
+    static const Json none;
+    auto at = [](const Json& from, const Path& path) -> const Json& { return from.contains(path) ? from.at(path) : none; };
+    auto value = [&](const Path& path) -> const Json& { return at(own.contains(path) ? own : given,path); };
+    // Nulo volta a herdar; o que esvazia sai do rascunho.
+    auto put = [&](const Path& path, Json next) {
+        if (next.is_null()) {
+            if (!own.contains(path)) return;
+            auto& group = own.at(path.parent_pointer());
+            group.erase(path.back());
+            if (group.empty() && !path.parent_pointer().empty()) own.erase(path.parent_pointer().back());
+        } else own[path] = std::move(next);
+        if (!own.empty()) {
+            draft["motion"][key] = own;
+            return;
+        }
+        const auto table = draft.find("motion");
+        if (table == draft.end()) return;
+        table->erase(key);
+        if (table->empty()) draft.erase(table);
+    };
+    auto set = [&](const Path& path, Json next) {
+        const Json& inherited = at(given,path);
+        const bool same = next == inherited || (next.empty() && inherited.empty());
+        put(path,same ? Json{} : std::move(next));
+    };
+    auto back = [&](const char* text, const Path& path) {
+        const Json& before = was ? at(*was,path) : none;
+        if (!label(text,at(own,path) != before)) return;
+        put(path,before);
+        recordStudio();
+    };
+    const auto styles = actors->motionStyles();
+    const auto tags = motion::tags();
+    for (size_t t = 0; t < tags.size(); ++t) {
+        const Path path = Path("/styles")/std::string(tags[t].key);
+        ImGui::PushID(int(t));
+        back(tags[t].text.data(),path);
+        const Json chosen = value(path);
+        const bool mine = own.contains(path), needed = t <= size_t(motion::Tag::Run);
+        auto uses = [&](const std::string& id) { return std::ranges::find(chosen,Json(id)) != chosen.end(); };
+        std::string shown;
+        for (const auto& style : styles) if (uses(style.id)) shown += (shown.empty() ? "" : ", ")+style.label;
+        if (shown.empty()) shown = "Nenhum";
+        if (ImGui::BeginCombo("##estilos",(mine ? shown : heir+(" · "+shown)).c_str(),ImGuiComboFlags_HeightLarge)) {
+            auto choose = [&](Json next) {
+                set(path,std::move(next));
+                recordStudio();
+            };
+            if (ImGui::Selectable(heir,!mine) && mine) choose({});
+            if (!needed && ImGui::Selectable("Nenhum",mine && chosen.empty())) choose(Json::array());
+            ImGui::Separator();
+            const bool several = ImGui::GetIO().KeyCtrl;
+            for (const auto& style : styles) {
+                const bool used = uses(style.id);
+                if (ImGui::Selectable(style.label.c_str(),used,several ? ImGuiSelectableFlags_NoAutoClosePopups : 0)) {
+                    Json next = Json::array();
+                    if (several) for (const auto& other : styles) {
+                        if (uses(other.id) != (other.id == style.id)) next.push_back(other.id);
+                    } else next.push_back(style.id);
+                    if (!needed || !next.empty()) choose(std::move(next));
+                }
+                ImGui::SetItemTooltip("%s",style.description.c_str());
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SetItemTooltip("Capturas de onde sai o movimento. Ctrl + clique soma ou tira um estilo.");
+        ImGui::PopID();
+    }
+    auto number = [&](const Path& path) { const Json& v = value(path); return v.is_number() ? v.get<float>() : 0.f; };
+    auto rounded = [](float v) { return std::round(double(v)*100)/100; };
+    auto drag = [&](const char* text, const Path& path, float low, float high, const char* format, const char* hint) {
+        ImGui::PushID(text);
+        back(text,path);
+        float v = number(path);
+        if (ImGui::DragFloat("##valor",&v,.01f,low,high,format,ImGuiSliderFlags_AlwaysClamp) && std::isfinite(v)) set(path,rounded(v));
+        if (ImGui::IsItemDeactivatedAfterEdit()) recordStudio();
+        ImGui::SetItemTooltip("%s",hint);
+        ImGui::PopID();
+    };
+    drag("Corre a partir de",Path("/speeds/run"),number(Path("/speeds/walk"))+.1f,8,"%.2f m/s","Abaixo desta velocidade ele anda.");
+    const Path pace("/rate");
+    back("Ritmo",pace);
+    float limits[] = {number(pace/0),number(pace/1)};
+    const float gap = px(4), width = std::floor((ImGui::GetContentRegionAvail().x-gap)/2);
+    for (int i = 0; i < 2; ++i) {
+        ImGui::PushID(i);
+        if (i) ImGui::SameLine(0,gap);
+        ImGui::SetNextItemWidth(width);
+        if (ImGui::DragFloat("##ritmo",limits+i,.01f,i ? 1.f : .5f,i ? 2.f : 1.f,i ? "até %.2f x" : "de %.2f x",
+                             ImGuiSliderFlags_AlwaysClamp) && std::isfinite(limits[i]))
+            set(pace,{rounded(limits[0]),rounded(limits[1])});
+        if (ImGui::IsItemDeactivatedAfterEdit()) recordStudio();
+        ImGui::SetItemTooltip("Quanto a passada pode desacelerar ou acelerar para acompanhar o corpo.");
+        ImGui::PopID();
+    }
+    drag("Desce ao agachar",Path("/depth"),0,.5f,"%.2f m","Quanto o corpo desce além da captura.");
+    if (section("Pesos da escolha",false))
+        for (const auto& weight : motion::weights())
+            drag(weight.text.data(),Path("/weights")/std::string(weight.key),0,10,"%.2f",
+                 "Quanto isto pesa na escolha do próximo trecho da captura.");
+
+    ImGui::Spacing();
+    auto& show = rehearsal;
+    const bool on = show.running && show.id == key;
+    int posture = int(show.posture);
+    label("Postura");
+    if (ImGui::Combo("##postura",&posture,"Normal\0Agachado\0Mancando\0Mirando\0")) {
+        show.posture = Posture(posture);
+        show.seconds = 0;
+        show.cut = on;
+    }
+    if (ImGui::Button(on ? "Parar" : "Ver movimento",{-1,0})) {
+        vec3 center{};
+        if (!on && !entry(draft,"npcs",key) && !spawnPoint(view,center)) notify("Aponte a câmera para um piso livre.");
+        else show = {key,model,center,show.posture,0,0,!on,true};
+    }
+    ImGui::SetItemTooltip("Ele anda, faz curva, corre, recua, vai de lado e vira, sem mudar nada na cena.");
+    if (show.id == key) show.frame = ImGui::GetFrameCount();
+}
+
 void Editor::pieceInspector(View& view, std::function<void()>& after) {
     auto& o = objects[selected];
     // O blueprint pode refazer `objects`: o que vem depois dele usa cópias.
@@ -409,6 +538,7 @@ void Editor::pieceInspector(View& view, std::function<void()>& after) {
 
     if (o.isNpc) {
         if (section("Aparência")) characterFields(o,after);
+        if (actors && !o.npcModel.empty() && section("Movimento",false)) motionFields(id,o.npcModel,"Do personagem",view);
         if (dialoguePanel.draw(draft,id)) recordStudio();
     }
 
@@ -534,10 +664,7 @@ void Editor::decalInspector(View& view, std::function<void()>& after) {
 
 void Editor::houseInspector(View& view) {
     if (area()) {
-        ImGui::TextColored(amber,"Bairro inteiro");
-        ImGui::TextWrapped("Nenhuma casa aberta para edição. Escolha uma casa na barra para mexer nas peças dela, "
-                           "ou mude os lotes em Planta.");
-        if (ImGui::Button("Abrir o mapa do bairro",{-1,0})) workspace.space = Space::Plan;
+        reshape(lots.properties(district));
         return;
     }
     ImGui::TextColored(amber,"Casa %s",houses[house].c_str());
@@ -564,6 +691,23 @@ void Editor::houseInspector(View& view) {
     if (section("Exterior")) changed |= Finishes::exterior(draft,houses[house]);
     if (section("Distâncias")) changed |= Finishes::reach(draft,houses[house]);
     if (changed) request("show",house);
+    if (actors && section("Movimento dos personagens",false)) {
+        const auto bodies = actors->motionBodies();
+        auto body = std::ranges::find(bodies,mover,&MotionBody::id);
+        if (body == bodies.end()) body = bodies.begin();
+        if (body == bodies.end()) return;
+        label("Personagem");
+        if (ImGui::BeginCombo("##personagem",body->name.data())) {
+            for (auto other = bodies.begin(); other != bodies.end(); ++other)
+                if (ImGui::Selectable(other->name.data(),other == body)) mover = other->id;
+            ImGui::EndCombo();
+        }
+        ImGui::SetItemTooltip("Vale para todos com este corpo, em todas as casas deste lugar.");
+        const std::string key(body->id);
+        ImGui::PushID(key.c_str());
+        motionFields(key,key,"Padrão",view);
+        ImGui::PopID();
+    }
 }
 
 void Editor::inspector(View& view) {
@@ -581,6 +725,7 @@ void Editor::inspector(View& view) {
     else if (decal >= 0) decalInspector(view,after);
     else if (surface.layer >= 0 || !element.empty()) surfaceInspector();
     else if (!occurrences.selection().empty()) perform(occurrences.inspector(camera(view)));
+    else if (lots.active()) reshape(lots.properties(district));
     else if (!itemInspector()) houseInspector(view);
     ImGui::EndDisabled();
     ImGui::PopID();

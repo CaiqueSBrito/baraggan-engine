@@ -1,0 +1,239 @@
+{
+ "format": 1,
+ "source": {
+  "doi": "10.1145/3522618",
+  "authors": "Ian Mason, Sebastian Starke, Taku Komura",
+  "license": "CC BY 4.0",
+  "url": "https://zenodo.org/records/8127870"
+ },
+ "styles": [
+  {
+   "id": "Neutral",
+   "label": "Neutro",
+   "description": "Passo normal, sem trejeito.",
+   "symmetric": true,
+   "gaits": {
+    "idle": {
+     "seconds": 15.97
+    },
+    "walk": {
+     "seconds": 131.03,
+     "speed": 0.735
+    },
+    "run": {
+     "seconds": 185.9,
+     "speed": 1.006
+    }
+   }
+  },
+  {
+   "id": "StartStop",
+   "label": "Parar e partir",
+   "description": "Pausa breve depois de cada passo.",
+   "symmetric": true,
+   "gaits": {
+    "idle": {
+     "seconds": 132.33
+    },
+    "walk": {
+     "seconds": 305.3,
+     "speed": 0.264
+    },
+    "run": {
+     "seconds": 260.7,
+     "speed": 0.437
+    }
+   }
+  },
+  {
+   "id": "Swat",
+   "label": "Tático",
+   "description": "Como quem segura um rifle e vasculha um prédio.",
+   "symmetric": false,
+   "gaits": {
+    "idle": {
+     "seconds": 13.1
+    },
+    "walk": {
+     "seconds": 159.53,
+     "speed": 0.817
+    },
+    "run": {
+     "seconds": 174.23,
+     "speed": 1.098
+    }
+   }
+  },
+  {
+   "id": "LimpLeft",
+   "label": "Manca esquerda",
+   "description": "Perna esquerda estendida, andar mancando.",
+   "symmetric": false,
+   "gaits": {
+    "idle": {
+     "seconds": 13.3
+    },
+    "walk": {
+     "seconds": 102.73,
+     "speed": 0.528
+    },
+    "run": {
+     "seconds": 201.53,
+     "speed": 0.839
+    }
+   }
+  },
+  {
+   "id": "LimpRight",
+   "label": "Manca direita",
+   "description": "Perna direita estendida, andar mancando.",
+   "symmetric": false,
+   "gaits": {
+    "idle": {
+     "seconds": 14.27
+    },
+    "walk": {
+     "seconds": 78.27,
+     "speed": 0.554
+    },
+    "run": {
+     "seconds": 132.7,
+     "speed": 0.804
+    }
+   }
+  },
+  {
+   "id": "Crouched",
+   "label": "Agachado",
+   "description": "Corpo agachado e levemente inclinado para trás.",
+   "symmetric": true,
+   "gaits": {
+    "idle": {
+     "seconds": 12.1
+    },
+    "walk": {
+     "seconds": 83.63,
+     "speed": 0.63
+    },
+    "run": {
+     "seconds": 154.63,
+     "speed": 0.97
+    }
+   }
+  },
+  {
+   "id": "OnToesCrouched",
+   "label": "Agachado na ponta",
+   "description": "Como agachado, mas apoiado nas pontas dos pés.",
+   "symmetric": true,
+   "gaits": {
+    "idle": {
+     "seconds": 6.73
+    },
+    "walk": {
+     "seconds": 47.53,
+     "speed": 0.584
+    },
+    "run": {
+     "seconds": 162.4,
+     "speed": 0.944
+    }
+   }
+  },
+  {
+   "id": "Old",
+   "label": "Curvado",
+   "description": "Corcunda, andar muito lento.",
+   "symmetric": false,
+   "gaits": {
+    "idle": {
+     "seconds": 100.17
+    },
+    "walk": {
+     "seconds": 239.77,
+     "speed": 0.249
+    },
+    "run": {
+     "seconds": 27.57,
+     "speed": 0.447
+    }
+   }
+  },
+  {
+   "id": "Depressed",
+   "label": "Abatido",
+   "description": "Cabeça baixa, braços balançando.",
+   "symmetric": true,
+   "gaits": {
+    "idle": {
+     "seconds": 22.97
+    },
+    "walk": {
+     "seconds": 147.13,
+     "speed": 0.486
+    },
+    "run": {
+     "seconds": 158.83,
+     "speed": 0.951
+    }
+   }
+  },
+  {
+   "id": "Tiptoe",
+   "label": "Ponta dos pés",
+   "description": "Andar nas pontas, calcanhares levantados.",
+   "symmetric": true,
+   "gaits": {
+    "idle": {
+     "seconds": 20.23
+    },
+    "walk": {
+     "seconds": 74.0,
+     "speed": 0.685
+    },
+    "run": {
+     "seconds": 165.2,
+     "speed": 0.949
+    }
+   }
+  },
+  {
+   "id": "InTheDark",
+   "label": "No escuro",
+   "description": "Apalpando o caminho, como no escuro.",
+   "symmetric": true,
+   "gaits": {
+    "idle": {
+     "seconds": 30.8
+    },
+    "walk": {
+     "seconds": 128.6,
+     "speed": 0.371
+    },
+    "run": {
+     "seconds": 202.93,
+     "speed": 0.971
+    }
+   }
+  },
+  {
+   "id": "Rushed",
+   "label": "Apressado",
+   "description": "Passo rápido, com os braços ajudando.",
+   "symmetric": true,
+   "gaits": {
+    "idle": {
+     "seconds": 9.0
+    },
+    "walk": {
+     "seconds": 40.07,
+     "speed": 0.865
+    },
+    "run": {
+     "seconds": 245.0,
+     "speed": 1.455
+    }
+   }
+  }
+ ]
+}

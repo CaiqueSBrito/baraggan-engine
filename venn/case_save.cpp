@@ -7,6 +7,7 @@
 #include <SDL3/SDL.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -84,6 +85,7 @@ bool validOccurrenceId(std::string_view id) {
 // Um esquema para escrever e ler: nenhum campo de sessão depende do layout binário de um tipo.
 template<bool Reading>
 struct Archive {
+    static constexpr bool reading = Reading;
     Json& data;
 
     Json& child(const char* name) {
@@ -226,6 +228,24 @@ constexpr auto door = [](auto& ar, auto& v) {
     ar.field("abrindo", v.open);
     ar.field("obstruida", v.blocked);
 };
+// Índices das luzes acesas. Sessões anteriores guardavam um número com um bit por luz.
+constexpr auto circuits = [](auto& ar, auto& mask) {
+    if constexpr (ar.reading) {
+        mask.reset();
+        if (ar.data.is_number_unsigned()) {
+            for (auto bits = ar.data.template get<std::uint64_t>(); bits; bits &= bits - 1) mask.set(std::countr_zero(bits));
+            return;
+        }
+        expect(ar.data.is_array() && ar.data.size() <= maxLights);
+        for (const auto& item : ar.data) {
+            expect(item.is_number_unsigned() && item.template get<std::uint64_t>() < maxLights);
+            mask.set(item.template get<std::size_t>());
+        }
+    } else {
+        ar.data = Json::array();
+        for (std::size_t i = 0; i < maxLights; ++i) if (mask[i]) ar.data.push_back(i);
+    }
+};
 constexpr auto viewFields = [](auto& ar, auto& v) {
     ar.field("olho", v.eye);
     ar.field("frente", v.forward);
@@ -240,7 +260,7 @@ constexpr auto viewFields = [](auto& ar, auto& v) {
     ar.field("relampago", v.lightning);
     ar.field("autoexposicao", v.autoExposure);
     ar.field("zoom", v.zoom);
-    ar.field("circuitos", v.circuits);
+    ar.field("circuitos", v.circuits, circuits);
     ar.field("movimento", v.motion, arrayOf(v.motion.size()));
 };
 
@@ -555,11 +575,13 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
                 return;
             }
         }
-        // Sessões anteriores guardavam 32 circuitos.
-        if (auto& circuits = document.at("exploracao").at("estados_dos_circuitos"); circuits.is_array() && circuits.size() == 32)
-            for (std::size_t i = circuits.size(); i < maxLights; ++i) circuits.push_back(0);
+        // Poses acrescentadas depois da gravação ficam em repouso.
+        if (auto& motion = document.at("camera").at("movimento"); motion.is_array())
+            while (motion.size() < View{}.motion.size()) motion.push_back({1,0,0,0});
         Archive<true> exploration{document.at("exploracao")};
         explorationSnapshot(exploration, restored);
+        // Sessões anteriores guardavam um número fixo de circuitos, maior que o de luzes.
+        restored.states.resize(player.room.lights.size());
         restored.restart();
         // Sem o campo, a sessão é anterior aos blueprints com estado e eles começam do zero.
         if (const auto blueprints = document.find("blueprints"); blueprints != document.end()) {

@@ -20,11 +20,10 @@ float filterDisk(Sampler2DShadow map, float3 coord, float2 radius, float2 axis) 
     return sum / float(count);
 }
 
-float visibility(float3 shadow, float2 pixel) {
-    if (frame.sun.w == 0.) return 1.;
+float nearSun(float3 shadow, float2 pixel) {
     float3 coord = shadow - float3(0,0,.0176/frame.sunScale.z);
 #ifdef PROBE
-    return depthMap.SampleCmpLevelZero(coord.xy,coord.z);
+    return sunMap.SampleCmpLevelZero(coord.xy,coord.z);
 #else
     float2 scale = frame.sunScale.xy;
     float2 axis = diskAxis(pixel);
@@ -36,9 +35,16 @@ float visibility(float3 shadow, float2 pixel) {
         axis = rotateDisk(axis);
     }
     float radius = min(.038,.009 * blockers.x / max(1.,blockers.y));
-    if (radius < .002) return depthMap.SampleCmpLevelZero(coord.xy,coord.z);
-    return filterDisk(depthMap,coord,scale*radius,axis);
+    if (radius < .002) return sunMap.SampleCmpLevelZero(coord.xy,coord.z);
+    return filterDisk(sunMap,coord,scale*radius,axis);
 #endif
+}
+
+float visibility(float3 shadow, float3 world, float3 n, float2 pixel) {
+    if (frame.sun.w == 0.) return 1.;
+    float far = sunEdge(shadow.xy);
+    float clear = far < 1. ? nearSun(shadow,pixel) : 0.;
+    return far > 0. ? lerp(clear,distantSun(world,n),far) : clear;
 }
 
 // d: da luz ao ponto; n: normal geométrica. Todas as camadas usam near 5 cm e far 12 m.

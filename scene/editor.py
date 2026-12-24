@@ -150,6 +150,9 @@ class Packages:
         if not {'absent', 'lamps', 'sound'} <= index.keys() or index['bytes'] != path.stat().st_size:
             path.unlink()
             return None
+        streets = source.with_suffix('.sectors')
+        if streets.is_file():
+            path.with_suffix('.sectors').hardlink_to(streets)
         self.items[key] = Package(key, path, index)
         return self.items[key]
 

@@ -55,7 +55,7 @@ const Editor::Json* Editor::entry(const Json& d, const char* section, const std:
 
 bool Editor::unsaved(const Object& o) const {
     if (o.pose != o.saved) return true;
-    for (const char* section : {"instances","npcs","objects","sounds","devices","acoustics","bindings"})
+    for (const char* section : {"instances","npcs","objects","sounds","devices","acoustics","motion","bindings"})
         if (differs(entry(draft,section,o.id),entry(saved,section,o.id))) return true;
     if (!o.isLight) return false;
     if (differs(lightRecord(draft,o.id),lightRecord(saved,o.id))) return true;
@@ -191,6 +191,7 @@ void Editor::outline(View& view) {
 
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{px(4),0});
     ImGui::BeginChild("##linhas",{0,0},ImGuiChildFlags_None);
+    if (area()) lots.items(district);
     const float height = ImGui::GetTextLineHeight()+px(6), indent = px(13), full = ImGui::GetContentRegionAvail().x;
     auto& list = *ImGui::GetWindowDrawList();
     int go = -1;    // Linha escolhida neste quadro.

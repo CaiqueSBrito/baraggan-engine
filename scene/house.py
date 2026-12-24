@@ -34,6 +34,10 @@ class Plan:
         _, x0, z0, x1, z1, top = zip(*self.zones)
         return min(x0)-.04, min(z0)-.04, max(x1)+.04, max(z1)+.04, max(top)+2.93
 
+    def light_volumes(self):
+        """Limites de cada grade de luz: numa planta só, a da casa."""
+        return [self.light_limits()]
+
 
 def _wall(plan, segment, floors, ceilings, crossings):
     building = plan.building

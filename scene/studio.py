@@ -1,5 +1,6 @@
 """Autoria da biblioteca e dos circuitos, na própria planta ou bairro."""
 from copy import deepcopy
+import json
 from math import cos, isfinite, radians, sin
 from pathlib import Path
 
@@ -33,6 +34,9 @@ _EXTERIOR_FIELDS = {'sky': (0, 2), 'sun': (0, 2), 'wetness': (0, 2)}
 # `facade` é até onde aparece o detalhe das fachadas de cenário, em metros; `detail` é o
 # desvio aceito na silhueta dos modelos simplificados, em pixels.
 _DISTANCE_FIELDS = {'facade': (8, 500), 'detail': (.25, 8)}
+# Bairro inteiro: visão em metros, multiplicador das distâncias de detalhe e memória de vídeo em MiB.
+# Campo: (padrão, mínimo, máximo).
+EXTERIOR_RANGE = {'view': (260., 60, 400), 'detail': (1., .25, 4), 'budget': (192, 64, 1024)}
 
 
 def contents(source):
@@ -328,6 +332,26 @@ def _validate_acoustics(chosen, items):
             raise Invalid(owner, 'acoustics', 'material acústico desconhecido', f'Use {acoustics.NAMES}')
 
 
+def _validate_motion(table, npcs):
+    """Perfis de movimento por cima dos do catálogo: de um NPC da cena, de um personagem, de uma espécie ou de todos."""
+    if not table:
+        return
+    # Importado aqui para manter `studio` carregável sem numpy: só a validação de movimento pede a base.
+    import motion_base
+    motion_base.validate(table)
+    catalog = json.loads(motion_base.CATALOG.read_text(encoding='utf-8'))
+    known = {entry.get('id', entry.get('species')) for entry in (*catalog['characters'], *catalog.get('extras', ()))}
+    known |= {'*', *catalog['motion'], *(path.stem for path in motion_base.CATALOG.with_name('species').glob('*.json'))}
+    for owner in table:
+        if owner not in known and owner not in npcs:
+            raise Invalid(owner, 'motion', 'perfil de movimento sem dono',
+                          'Use o ID de um NPC desta cena, de um personagem ou de uma espécie')
+    # O NPC herda do personagem dele: cada perfil pode servir sozinho e os dois juntos não.
+    whole = motion_base.overlay(motion_base.catalog(), table)
+    motion_base.validate({owner: motion_base.effective(whole, owner, npcs[owner].get('model', ''))
+                          for owner in table if owner in npcs})
+
+
 def _next_instance_id(root, instances, number=1):
     while (owner := f'{root}/instance/item-{number:03}') in instances:
         number += 1
@@ -373,7 +397,7 @@ def _validate_position_yaw(action, owner):
 def entities(doc, d):
     if (not isinstance(d, dict) or
             set(d) - {'removed', 'finishes', 'npcs', 'devices', 'objects',
-                      'lights', 'sounds', 'acoustics'} != set(SECTIONS) or
+                      'lights', 'sounds', 'acoustics', 'exterior', 'motion'} != set(SECTIONS) or
             not all(isinstance(v, dict) for k, v in d.items() if k != 'finishes')):
         raise ValueError('Estrutura de biblioteca inválida')
     result = originals(doc)
@@ -419,6 +443,9 @@ def entities(doc, d):
         result.update(_validate_npcs(doc, d['npcs']))
     if 'objects' in d:
         result.update(_validate_objects(doc, d['objects']))
+    if 'exterior' in d:
+        _finish_controls(d['exterior'], 'exterior', 'exterior',
+                         {name: limits for name, (_, *limits) in EXTERIOR_RANGE.items()})
     return result
 
 
@@ -516,6 +543,7 @@ def validate(doc, d, *, layers=None):
     items = entities(doc, d)
     _validate_devices(doc, d, items)
     _validate_acoustics(d.get('acoustics', {}), items)
+    _validate_motion(d.get('motion', {}), d.get('npcs', {}))
     validate_finishes(doc, d, items, layers=layers)
     blueprint.validate(d, items)
     resources = {e['resource'] for e in originals(doc).values() if e['kind'] == 'asset'} | d['imports'].keys()
@@ -564,6 +592,7 @@ def affected(old, new):
     targets.update(changed('lights'))
     targets.update(changed('sounds'))
     targets.update(changed('acoustics'))
+    targets.update(changed('motion'))
     for d in (old, new):
         targets.update(k for k, v in d['bindings'].items() if v['graph'] in graphs)
         targets.update(k for k, v in d['instances'].items() if v['resource'] in models)
@@ -663,6 +692,7 @@ def arrange(doc, d, root, action):
             if not npcs:
                 d.pop('npcs', None)
             _remove_device(d, owner)
+            _remove_entry(d, 'motion', owner)
             obj_map = d.setdefault('objects', {})
             new_id, _ = _next_scoped_id(root, obj_map, 'object', 'objeto')
             obj_map[new_id] = dict(
@@ -700,6 +730,7 @@ def arrange(doc, d, root, action):
             if not d['npcs']:
                 d.pop('npcs', None)
             _remove_device(d, owner)
+            _remove_entry(d, 'motion', owner)
             return []
         if owner in d.get('sounds', {}):
             if not owner.startswith(root + '/'):
@@ -794,6 +825,8 @@ def arrange(doc, d, root, action):
             if 'uncategorized' in src:
                 copied['uncategorized'] = _copy_lines(src['uncategorized'])
             d['npcs'][new_id] = copied
+            if owner in d.get('motion', {}):
+                d['motion'][new_id] = deepcopy(d['motion'][owner])
             return [new_id]
         if owner in d.get('sounds', {}):
             src = d['sounds'][owner]

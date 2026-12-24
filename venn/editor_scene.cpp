@@ -4,6 +4,7 @@
 #include "renderer.hpp"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <string_view>
 
 namespace venn {
@@ -55,23 +56,6 @@ static int pickAfter(const EditMesh& mesh, vec3 eye, vec3 ray, float after, floa
 }
 
 int pick(const EditMesh& mesh, vec3 eye, vec3 ray, float& depth) { return pickAfter(mesh,eye,ray,.025f,depth); }
-
-static bool intersects(const Bounds& box, vec3 eye, vec3 ray, float& depth) {
-    float enter = .025f, leave = depth;
-    for (int i = 0; i < 3; ++i) {
-        float d = box.center[i]-eye[i];
-        if (std::abs(ray[i]) < 1e-7f) {
-            if (std::abs(d) > box.half[i]) return false;
-        } else {
-            float t = d/ray[i], r = box.half[i]/std::abs(ray[i]);
-            enter = std::max(enter,t-r);
-            leave = std::min(leave,t+r);
-        }
-    }
-    if (enter > leave) return false;
-    depth = enter;
-    return true;
-}
 
 Bounds Editor::extent(const Object& o) const {
     if (o.point()) return {{o.pose[0],o.pose[1],o.pose[2]},vec3(.12f)};
@@ -238,6 +222,7 @@ void Editor::focus(View& view) const {
     if (selected >= 0) box = extent(objects[selected]);
     else if (const auto bounds = elementBounds()) box = *bounds;
     else if (surface.layer >= 0) box = {surface.point,vec3(.25f)};
+    else if (const auto* lot = lots.chosenBounds()) box = *lot;
     else return;
     // A esfera da caixa cabe em 35% do menor lado da área.
     const float side = std::max(1.f,std::min(canvas.size.x,canvas.size.y));
@@ -294,14 +279,16 @@ bool Editor::spawnPoint(const View& view, vec3& out) const {
 
 void Editor::fly(View& view) {
     const auto& io = ImGui::GetIO();
-    if (io.WantCaptureKeyboard || io.KeyCtrl || dragging || occurrences.interacting()) return;
+    if (io.WantCaptureKeyboard || io.KeyCtrl || dragging || lots.interacting() || occurrences.interacting()) return;
     // Voa só com o mouse sobre a cena ou com o botão direito olhando.
     if (!over(io.MousePos) && !ImGui::IsMouseDown(1)) return;
     auto axis = [](ImGuiKey a, ImGuiKey b) { return float(ImGui::IsKeyDown(a)-ImGui::IsKeyDown(b)); };
     const vec3 right = normalize(cross(view.forward,vec3(0,1,0)));
     auto delta = right*axis(ImGuiKey_D,ImGuiKey_A) + view.forward*axis(ImGuiKey_W,ImGuiKey_S);
     delta.y += axis(ImGuiKey_E,ImGuiKey_Q);
-    view.eye += delta*((io.KeyShift ? 6.f : 2.f)*std::min(io.DeltaTime,.1f)/std::max(1.f,length(delta)));
+    // Do alto, um bairro pede passos maiores que um cômodo.
+    const float pace = std::max(1.f,view.eye.y/4.f)*(io.KeyShift ? 6.f : 2.f);
+    view.eye += delta*(pace*std::min(io.DeltaTime,.1f)/std::max(1.f,length(delta)));
     if (ImGui::IsKeyPressed(ImGuiKey_F,false)) focus(view);
 }
 
@@ -338,6 +325,17 @@ void Editor::viewport(View& view) {
         finishEdit();
     }
     if (!dragging) grip = inside ? gripUnder(overlay) : -1;
+    if (!district.empty() && !ImGui::GetDragDropPayload()) {
+        const bool open = inside && !dragging && grip < 0 && !io.KeyAlt;
+        float reach = std::numeric_limits<float>::infinity();
+        if (open && ImGui::IsMouseClicked(0))
+            if (const auto found = sceneHits(view.eye,ray,false); !found.empty()) reach = found.front().depth;
+        Json action;
+        const bool taken = lots.scene(district,overlay,ray,open,reach,action);
+        if (taken && (selected >= 0 || decal >= 0 || surface.layer >= 0 || !element.empty() || !occurrences.selection().empty())) select(-1);
+        reshape(action);
+        if (taken) return;
+    }
     if (const auto* payload = ImGui::GetDragDropPayload(); !marker && payload && ImGui::IsMouseReleased(0) &&
         over(io.MousePos) && !ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
         drop(*payload,view,ray);

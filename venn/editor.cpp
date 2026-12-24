@@ -2,6 +2,7 @@
 #include "editor_ui.hpp"
 #include "actors.hpp"
 #include "blueprint.hpp"
+#include "motion.hpp"
 #include "renderer.hpp"
 #include <algorithm>
 #include <charconv>
@@ -67,11 +68,50 @@ void Editor::setActors(Actors* target) { actors = target; }
 
 void Editor::poseActors(vec3 viewer, float dt) {
     if (!actors) return;
+    // Arrastar, desfazer e recarregar passam todos por aqui.
+    if (const auto now = draft.find("motion"); now == draft.end() ? !profiles.empty() : *now != profiles) {
+        profiles = now == draft.end() ? Json::object() : *now;
+        try { actors->setMotion(profiles); }
+        catch (const motion::ProfilesError& error) { notify(error.what()); }
+    }
+    auto& show = rehearsal;
+    if (show.running && ImGui::GetFrameCount()-show.frame > 1) {
+        show.running = false;
+        show.cut = true;
+    }
+    const bool cut = std::exchange(show.cut,false);
     std::vector<PlacedActor> placed;
-    for (const auto& o : objects)
-        if (o.isNpc && !o.npcModel.empty() && !hidden.count(o.id))
-            placed.push_back({o.id,o.npcModel,{o.pose[0],o.pose[1],o.pose[2]},glm::radians(o.pose[3]),false,0,o.npcPose});
-    actors->animate(viewer,dt,{},placed);
+    bool present = false; // Quem ensaia está na planta, e não só no elenco.
+    for (const auto& o : objects) {
+        if (!o.isNpc || o.npcModel.empty()) continue;
+        const vec3 at{o.pose[0],o.pose[1],o.pose[2]};
+        if (o.id == show.id) {
+            present = true;
+            if (cut) continue;
+            if (show.running) {
+                placed.push_back(rehearse(o.id,o.npcModel,at,show.posture,show.seconds));
+                continue;
+            }
+        }
+        if (!hidden.count(o.id)) placed.push_back({o.id,o.npcModel,at,glm::radians(o.pose[3]),false,0,o.npcPose});
+    }
+    BanePose player;
+    if (show.running && !present && !cut) {
+        auto actor = rehearse("ensaio",show.model,show.center,show.posture,show.seconds);
+        const auto bodies = actors->motionBodies();
+        const auto body = std::ranges::find(bodies,show.model,&MotionBody::id);
+        if (body != bodies.end() && body->player) {
+            player.feet = actor.feet;
+            player.yaw = actor.yaw;
+            player.visible = true;
+            player.crouched = show.posture == Posture::Crouched;
+            player.aiming = show.posture == Posture::Armed;
+            player.aimTime = player.aiming ? show.seconds : 0.f;
+            player.hurt = show.posture == Posture::Limping;
+        } else placed.push_back(std::move(actor));
+    }
+    if (show.running && !cut) show.seconds += dt;
+    actors->animate(viewer,dt,player,placed);
 }
 
 void Editor::open(Renderer& target) {
@@ -869,6 +909,7 @@ void Editor::select(int index, bool extend) {
         else selection.erase(it);
     }
     selected = index;
+    if (index >= 0) lots.release();
     occurrences.select({});
     reveal = index >= 0;
 }

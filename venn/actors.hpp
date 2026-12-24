@@ -5,6 +5,7 @@
 #include <glm/mat3x4.hpp>
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
+#include <nlohmann/json_fwd.hpp>
 #include <array>
 #include <cstddef>
 #include <filesystem>
@@ -18,21 +19,19 @@
 
 namespace venn {
 struct GameState;
+namespace motion { struct Style; }
 
 enum class ResidentMotion {
-    Auto, Idle, Walk, Carried, Clean, Die, Drink, Eat, Fall, Fear, Lie, Limp, Pain, Shock, Sit, Sleep, Stand,
-    Talk, Turn, Wake
+    Auto, Walk, Limp, Idle, Carried, Clean, Die, Drink, Eat, Fall, Fear, Lie, Pain, Shock, Sit, Sleep, Stand, Talk,
+    Turn, Wake
 };
-enum class BaneMotion {
-    Auto, Idle, Walk, Run, Quiet, Retreat, Left, Right, Raise, Recoil, Pump, Reload1, Reload2, Reload3, Reload4,
-    Strike, Carry
-};
+enum class BaneMotion { Auto, Idle, Raise, Recoil, Pump, Reload1, Reload2, Reload3, Reload4, Strike, Carry };
+// Como o corpo anda e espera; que estilos cada uma usa está no perfil de movimento.
+enum class Posture { Normal, Crouched, Limping, Armed };
+// O andar, a direção e o giro saem do deslocamento de `feet` e `yaw` entre os quadros.
 struct BanePose {
     glm::vec3 feet{};
     float yaw{}; // 0 aponta para +Z; giro em torno de +Y.
-    // Deslocamento local efetivo desde o último passo, em metros: x para a direita, y para a frente.
-    // Equivale a InverseTransformDirection(pos - before) com y zerado no Unity (VennPlayer.cs:272-290).
-    glm::vec2 travel{};
     // Radianos, positivo para cima (convenção nativa equivalente a view.forward, não o pitch
     // positivo-para-baixo do Unity). O chamador deve fornecer o pitch já positivo-para-cima;
     // aplicado ao Spine após a pose só com aimTime > 0 e escalado por clamp01(aimTime / .55 s).
@@ -40,8 +39,9 @@ struct BanePose {
     // Segundos no estado de mira do chamador, no mesmo sentido de VennPlayer.aimTime; > 0 mantém
     // a camada superior em Raise quando não há gesto explícito e habilita o pitch do tronco.
     float aimTime{};
-    bool visible{}, sprint{}, cautious{};
-    // Raise..Reload4 sobrepõem o gesto, no instante `seconds`, ao tronco; a locomoção vem de travel.
+    bool visible{}, crouched{}, aiming{};
+    float hurt{}; // 0 a 1; ferido, manca.
+    // Raise..Reload4 sobrepõem o gesto, no instante `seconds`, ao tronco.
     BaneMotion action{};
     float seconds{};
     // Camada de apoio mascarada só em ShoulderR, com peso suavizado.
@@ -57,11 +57,15 @@ struct PlacedActor {
     std::string id, modelId; // O objeto na planta e o personagem que ele mostra.
     glm::vec3 feet{};
     float yaw = 0.f; // radianos; 0 aponta para +Z.
-    bool walking{};  // A passada acompanha o deslocamento de `feet`.
+    bool walking{};  // Só para criaturas: as pessoas andam pelo deslocamento de `feet`.
     float talk = 0.f;
     ResidentMotion motion = ResidentMotion::Auto; // Pose escolhida; Auto anda, fala ou fica parado.
     float seconds = -1.f; // Tempo desde o início da pose escolhida; negativo: ele já está nela.
+    Posture posture = Posture::Normal;
 };
+// Quem percorre em torno de `center` o circuito que mostra um perfil de movimento: parado, andar, curva, correr,
+// recuar, lateral e virar. Só depende do tempo, em segundos, e recomeça a cada volta.
+PlacedActor rehearse(std::string id, std::string modelId, glm::vec3 center, Posture, float seconds);
 // Uma criatura neste quadro. Os textos só precisam durar a chamada.
 struct CreaturePose {
     std::string_view id, species;       // O exemplar e o modelo dele; espécie sem modelo não aparece.
@@ -78,6 +82,10 @@ struct CreaturePose {
 struct PartBounds {
     std::string_view id; // Dura enquanto Actors durar.
     glm::vec3 low, high;
+};
+struct MotionBody {
+    std::string_view id, name; // Duram enquanto Actors durar.
+    bool player{};             // Atua por BanePose; os demais, por PlacedActor.
 };
 // Altura do piso visível sob um ponto dado na altura dos pés.
 using Ground = std::function<float(glm::vec3)>;
@@ -108,6 +116,16 @@ public:
     ~Actors();
 
     void setGround(Ground); // Sem ela, cada corpo pisa num plano na altura dos próprios pés.
+    // Perfis de movimento por cima dos do pacote, chave a chave e campo a campo, já no próximo quadro; vazio, volta a
+    // eles. Tabela inválida lança motion::ProfilesError, com o motivo em português, e nada muda.
+    void setMotion(const nlohmann::json& profiles);
+    [[nodiscard]] std::span<const motion::Style> motionStyles() const;
+    // Quem pode andar pela base: os personagens, o jogador e as criaturas com corpo de gente.
+    [[nodiscard]] std::vector<MotionBody> motionBodies() const;
+    // Perfil inteiro de `instance`, um objeto na planta, ou só o do modelo, como ficaria com setMotion(profiles): o que
+    // falta na instância vem do modelo, e o que falta neles, do padrão. Não aplica nada.
+    [[nodiscard]] nlohmann::json motionProfile(std::string_view instance, std::string_view model,
+                                               const nlohmann::json& profiles) const;
     // Atua o jogador, o elenco da ocorrência, se houver, os personagens postos na planta e as criaturas.
     void animate(glm::vec3 viewer, float dt, const BanePose&, std::span<const PlacedActor>, const GameState* cast = nullptr,
                  std::span<const CreaturePose> creatures = {});

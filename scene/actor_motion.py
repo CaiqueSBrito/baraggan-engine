@@ -4,6 +4,9 @@ Os clipes dos residentes são lidos de engine/assets/Motion, em .anim.xz. Os
 clipes do Bane usam motion.bin como pose base e sobrepõem as curvas específicas
 exportadas pelo Unity. As poses devolvidas estão em coordenadas nativas do GLB
 (Y para cima, +Z para frente), na ordem de juntas do rig.
+
+Aqui só há gestos: andar, correr e mancar vêm da base de capturas (motion_base.py),
+cujo esqueleto está em JOINTS e PARENTS.
 """
 
 from pathlib import Path
@@ -16,20 +19,21 @@ import numpy as np
 
 SUFFIX = '.anim.xz'
 RESIDENT_CLIPS = (
-    'idle', 'walk', 'Carried', 'Clean', 'Die', 'Drink', 'Eat', 'Fall', 'Fear',
-    'Lie', 'Limp', 'Pain', 'Shock', 'Sit', 'Sleep', 'Stand', 'Talk', 'Turn', 'Wake',
+    'idle', 'Carried', 'Clean', 'Die', 'Drink', 'Eat', 'Fall', 'Fear', 'Lie',
+    'Pain', 'Shock', 'Sit', 'Sleep', 'Stand', 'Talk', 'Turn', 'Wake',
 )
 BANE_CLIPS = (
-    'idle', 'walk', 'run', 'quiet', 'retreat', 'left', 'right', 'raise', 'recoil',
-    'pump', 'reload1', 'reload2', 'reload3', 'reload4', 'strike', 'Bane_Carry',
+    'idle', 'raise', 'recoil', 'pump', 'reload1', 'reload2', 'reload3', 'reload4',
+    'strike', 'Bane_Carry',
 )
-_RESIDENTS = ('Mara', 'Daren', 'Lia', 'Nilo')
 _BIN_CLIPS = BANE_CLIPS[:-1]
-# Para onde o corpo vai em cada andar do Bane, no plano (x, z) nativo; a esquerda dele é +X.
-_BANE_GAITS = {
-    'walk': (0.0, 1.0), 'run': (0.0, 1.0), 'quiet': (0.0, 1.0), 'retreat': (0.0, -1.0),
-    'left': (1.0, 0.0), 'right': (-1.0, 0.0),
-}
+# Esqueleto da base de capturas. Sem giro nenhum, é a pose em T, com os pés para +Z e a esquerda em +X.
+JOINTS = ('Hips', 'Chest', 'Chest2', 'Chest3', 'Chest4', 'Neck', 'Head',
+          'RightCollar', 'RightShoulder', 'RightElbow', 'RightWrist',
+          'LeftCollar', 'LeftShoulder', 'LeftElbow', 'LeftWrist',
+          'RightHip', 'RightKnee', 'RightAnkle', 'RightToe',
+          'LeftHip', 'LeftKnee', 'LeftAnkle', 'LeftToe')
+PARENTS = (-1, 0, 1, 2, 3, 4, 5, 4, 7, 8, 9, 4, 11, 12, 13, 0, 15, 16, 17, 0, 19, 20, 21)
 _BIN_FPS = 30
 _OUTPUT_RATE = 60.0
 
@@ -551,14 +555,11 @@ def _load_motion_bin(motion_bin):
             duration = (frames - 1) / float(fps)
             clips[label] = _BinClip(label, names, array, duration)
 
-    expected = set(_BIN_CLIPS)
-    missing = sorted(expected - set(clips))
-    extra = sorted(set(clips) - expected)
+    # O arquivo ainda traz os andares, que ninguém mais usa.
+    missing = sorted(set(_BIN_CLIPS) - set(clips))
     if missing:
         raise ValueError(f'{path}: clipes ausentes no motion.bin: {missing}')
-    if extra:
-        raise ValueError(f'{path}: clipes inesperados no motion.bin: {extra}')
-    return fps, clips
+    return clips
 
 
 def _bin_baseline(bin_clip, relative_times, duration, joint_index, where):
@@ -696,54 +697,6 @@ def _finish_frames(frames, parents, where):
     return np.ascontiguousarray(frames, dtype='<f4')
 
 
-def _smoothstep(low, high, values):
-    t = np.clip((values - low) / (high - low), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
-
-
-def _parent_order(parents):
-    n = len(parents)
-    order = []
-    done = [False] * n
-    while len(order) < n:
-        progressed = False
-        for j in range(n):
-            if not done[j] and (parents[j] == -1 or done[parents[j]]):
-                order.append(j)
-                done[j] = True
-                progressed = True
-        if not progressed:
-            raise ValueError('ciclo na hierarquia de juntas')
-    return order
-
-
-def _world_matrices(frames, parents):
-    count, joints, _ = frames.shape
-    data = frames.astype(np.float64, copy=False)
-    q = data[:, :, 3:7]
-    x, y, z, w = q[:, :, 0], q[:, :, 1], q[:, :, 2], q[:, :, 3]
-    local = np.zeros((count, joints, 4, 4), dtype=np.float64)
-    local[:, :, 0, 0] = 1.0 - 2.0 * (y * y + z * z)
-    local[:, :, 0, 1] = 2.0 * (x * y - z * w)
-    local[:, :, 0, 2] = 2.0 * (x * z + y * w)
-    local[:, :, 1, 0] = 2.0 * (x * y + z * w)
-    local[:, :, 1, 1] = 1.0 - 2.0 * (x * x + z * z)
-    local[:, :, 1, 2] = 2.0 * (y * z - x * w)
-    local[:, :, 2, 0] = 2.0 * (x * z - y * w)
-    local[:, :, 2, 1] = 2.0 * (y * z + x * w)
-    local[:, :, 2, 2] = 1.0 - 2.0 * (x * x + y * y)
-    local[:, :, :3, 3] = data[:, :, :3]
-    local[:, :, 3, 3] = 1.0
-    world = np.empty_like(local)
-    for j in _parent_order(parents):
-        parent = parents[j]
-        if parent == -1:
-            world[:, j] = local[:, j]
-        else:
-            world[:, j] = world[:, parent] @ local[:, j]
-    return world
-
-
 def _matrix_quats(matrices):
     """Quaternions (x, y, z, w) de rotações 3x3, pelo maior componente de cada uma."""
     m = matrices
@@ -761,150 +714,34 @@ def _matrix_quats(matrices):
     return quats / np.linalg.norm(quats, axis=-1, keepdims=True)
 
 
-def _mirror_legs(frames, source, parents, names, rest):
-    """Refaz as pernas de um passo lateral pelo espelho do outro, meio ciclo adiante."""
-    side = {'L': 'R', 'R': 'L'}
-    legs = [j for j, name in enumerate(names) if name[:-1] in ('Thigh', 'Shin', 'Foot', 'Toe') and name[-1] in side]
-    mate = {j: names.index(names[j][:-1] + side[names[j][-1]]) for j in legs}
-    count = len(frames) - 1
-    other = _world_matrices(source, parents)[(np.arange(count + 1) + count // 2) % count]
-    bind = _world_matrices(np.asarray(rest)[None], parents)[0]
-    flip = np.diag((-1.0, 1.0, 1.0))
-    world = _world_matrices(frames, parents)[:, :, :3, :3]
-    for j in _parent_order(parents):
-        if j not in mate:
-            continue
-        delta = other[:, mate[j], :3, :3] @ bind[mate[j], :3, :3].T
-        world[:, j] = flip @ delta @ flip @ bind[j, :3, :3]
-        frames[:, j, 3:7] = _matrix_quats(np.swapaxes(world[:, parents[j]], 1, 2) @ world[:, j])
-    return frames
-
-
-def _level_stance(frames, parents, legs, contact, ankle):
-    """Devolve ao quadril a inclinação perdida na exportação.
-
-    Num andar plano o pé de apoio corre na horizontal. Se ele desce uma rampa em
-    relação ao quadril, o corpo todo está girado por esse ângulo.
-    """
-    root = parents.index(-1)
-    feet = _world_matrices(frames, parents)[..., :3, 3][:, [leg[2] for leg in legs]]
-    step = np.diff(feet, axis=0)
-    weight = contact[:-1]
-    angle = math.atan2(np.sum(-step[:, :, 1] * weight), np.sum(-step[:, :, 2] * weight))
-    turn = np.array(((1.0, 0.0, 0.0), (0.0, math.cos(angle), -math.sin(angle)),
-                     (0.0, math.sin(angle), math.cos(angle))))
-    world = _world_matrices(frames, parents)[:, root, :3, :3]
-    frames[:, root, 3:7] = _matrix_quats(turn @ world)
-    feet = _world_matrices(frames, parents)[:, [leg[2] for leg in legs], 1, 3]
-    frames[:, root, 1] += ankle - np.sum(feet * contact) / np.sum(contact)
-    return frames
-
-
-def _contact_and_stride(frames, parents, legs, duration, where, forward=(0.0, 1.0)):
-    try:
-        leg_array = np.asarray(legs)
-    except (TypeError, ValueError):
-        raise ValueError(f'{where}: pernas inválidas') from None
-    if leg_array.shape != (2, 3):
-        raise ValueError(f'{where}: pernas devem ter formato 2x3')
-    try:
-        leg_index = leg_array.astype(np.int64)
-    except (TypeError, ValueError):
-        raise ValueError(f'{where}: pernas inválidas') from None
-    if not np.all(leg_array == leg_index):
-        raise ValueError(f'{where}: pernas inválidas')
-    joints = frames.shape[1]
-    if np.any(leg_index < 0) or np.any(leg_index >= joints):
-        raise ValueError(f'{where}: junta de perna fora do rig')
-    world = _world_matrices(frames, parents)
-    contact = np.empty((len(frames), 2), dtype='<f4')
-    travel = 0.0
-    support = 0.0
-    for side in range(2):
-        foot = int(leg_index[side, 2])
-        z = world[:-1, foot, 0, 3] * forward[0] + world[:-1, foot, 2, 3] * forward[1]
-        if len(z) < 2:
-            raise ValueError(f'{where}: clipe curto para contato')
-        backward = (np.roll(z, 1) - np.roll(z, -1)) * (len(z) / (2.0 * duration))
-        weight = _smoothstep(-0.04, 0.19, backward)
-        contact[:-1, side] = weight
-        travel += float(np.dot(np.maximum(backward, 0.0), weight))
-        support += float(np.sum(weight))
-        contact[-1, side] = contact[0, side]
-    if not support > 1e-6:
-        raise ValueError(f'{where}: passada sem apoio')
-    stride = duration * travel / support
-    if not (0.1 < stride < 4.0):
-        raise ValueError(f'{where}: passada fora da faixa: {stride}')
-    return float(stride), _ease_contact(contact)
-
-
-def _ease_contact(contact, share=0.12):
-    """Prepara a pisada e solta o pé aos poucos, sem encurtar o tempo de apoio."""
-    cycle = contact[:-1]
-    reach = max(1, round(len(cycle) * share))
-    eased = cycle.copy()
-    for offset in range(1, reach):
-        weight = _smoothstep(0.0, 1.0, 1.0 - offset / reach)
-        for side in (offset, -offset):
-            eased = np.maximum(eased, np.roll(cycle, side, axis=0) * weight)
-    return np.concatenate((eased, eased[:1])).astype('<f4')
-
-
-def clips(name, motion_dir, motion_bin, joint_names, parents, rest, legs):
-    """Amostra os clipes de um residente ou do Bane em coordenadas nativas."""
-    if name not in _RESIDENTS and name != 'Bane':
-        raise ValueError(f'ator desconhecido: {name}')
+def clips(name, motion_dir, motion_bin, joint_names, parents, rest):
+    """Clipes de um residente (`name` é o prefixo dos arquivos) ou do Bane, em coordenadas nativas:
+    (duração, quadros, repete), na ordem de RESIDENT_CLIPS ou BANE_CLIPS."""
     directory = Path(motion_dir)
     names, parent_list, rest_array, joint_index = _prepare_rig(joint_names, parents, rest)
-    n = len(names)
-    result = []
-
+    bin_clips = {}
     if name == 'Bane':
         _require_bane_pump(parent_list, joint_index)
-        _, bin_clips = _load_motion_bin(motion_bin)
-        for clip_name in BANE_CLIPS:
-            # Os clipes do Bane são gravados sem prefixo; Bane_Carry já traz o seu no nome.
-            anim_path = directory / f'{clip_name}{SUFFIX}'
-            animation = _parse_animation(anim_path, names, parent_list, joint_index)
-            duration = animation.duration
-            rate = max(_OUTPUT_RATE, animation.rate)
-            count = max(2, int(round(duration * rate)) + 1)
-            timeline = np.linspace(animation.start, animation.stop, count)
-            frames = _base_frames(rest_array, count)
-            if clip_name in _BIN_CLIPS:
-                perm, positions, quats = _bin_baseline(
-                    bin_clips[clip_name], timeline - animation.start, duration, joint_index, str(anim_path))
-                frames[:, perm, :3] = positions
-                frames[:, perm, 3:7] = quats
-            _apply_animation(frames, animation, timeline, str(anim_path))
-            stride, contact = 0.0, None
-            if forward := _BANE_GAITS.get(clip_name):
-                if clip_name == 'right':
-                    frames = _mirror_legs(frames, result[BANE_CLIPS.index('left')][2], parent_list, names, rest_array)
-                if clip_name == 'quiet':
-                    _, contact = _contact_and_stride(frames, parent_list, legs, duration, str(anim_path))
-                    idle = _world_matrices(result[0][2], parent_list)[:, [leg[2] for leg in legs], 1, 3]
-                    frames = _level_stance(frames, parent_list, legs, contact, float(idle.mean()))
-                stride, contact = _contact_and_stride(
-                    frames, parent_list, legs, duration, str(anim_path), forward)
-            frames = _finish_frames(frames, parent_list, str(anim_path))
-            result.append((float(duration), stride, frames, contact, bool(animation.loop)))
-        return result
-
-    for clip_name in RESIDENT_CLIPS:
-        anim_path = directory / f'{name}_{clip_name}{SUFFIX}'
+        bin_clips = _load_motion_bin(motion_bin)
+        # Os clipes do Bane são gravados sem prefixo; Bane_Carry já traz o seu no nome.
+        files = [(clip, f'{clip}{SUFFIX}') for clip in BANE_CLIPS]
+    else:
+        files = [(clip, f'{name}_{clip}{SUFFIX}') for clip in RESIDENT_CLIPS]
+    result = []
+    for clip_name, file_name in files:
+        anim_path = directory / file_name
         animation = _parse_animation(anim_path, names, parent_list, joint_index)
         duration = animation.duration
         rate = max(_OUTPUT_RATE, animation.rate)
         count = max(2, int(round(duration * rate)) + 1)
         timeline = np.linspace(animation.start, animation.stop, count)
         frames = _base_frames(rest_array, count)
+        if clip_name in _BIN_CLIPS and bin_clips:
+            perm, positions, quats = _bin_baseline(
+                bin_clips[clip_name], timeline - animation.start, duration, joint_index, str(anim_path))
+            frames[:, perm, :3] = positions
+            frames[:, perm, 3:7] = quats
         _apply_animation(frames, animation, timeline, str(anim_path))
         frames = _finish_frames(frames, parent_list, str(anim_path))
-        stride = 0.0
-        contact = None
-        if clip_name == 'walk':
-            stride, contact = _contact_and_stride(frames, parent_list, legs, duration, str(anim_path))
-        result.append((float(duration), float(stride), frames, contact, bool(animation.loop)))
+        result.append((float(duration), frames, bool(animation.loop)))
     return result

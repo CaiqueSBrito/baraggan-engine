@@ -3,6 +3,7 @@
 #include "exploration.hpp"
 #include "visibility.hpp"
 #include "finishes.hpp"
+#include "sectors.hpp"
 #include <nlohmann/json_fwd.hpp>
 #include <filesystem>
 #include <span>
@@ -29,6 +30,7 @@ struct Studio {
     uint32_t materials{};
     FinishData finish;
     Distances distances;
+    ExteriorRange exterior;
     bool changed = false;
     void load(Room& room, std::span<Batch> batches, const std::filesystem::path& path);
     void update(Room& room, std::span<Batch> batches, const nlohmann::json& data);

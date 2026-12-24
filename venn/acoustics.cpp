@@ -10,6 +10,9 @@ namespace venn {
 namespace {
 using glm::vec2, glm::vec3, glm::ivec3;
 constexpr float side = .25f, margin = 1.f;
+constexpr float together = 64;   // Até este lado, em metros, uma grade só cobre todas as casas.
+constexpr float neighbors = 4;   // Cômodos mais perto que isso são da mesma casa.
+constexpr float nearer = 3;      // Folga para trocar de casa.
 constexpr float gap = .02f;      // Frestas menores que isso contam como fechadas.
 constexpr int straightCost = 5, diagonalCost = 7;
 constexpr float costLength = side/straightCost;
@@ -62,19 +65,46 @@ Acoustics::Box Acoustics::bounds(const Body& b) {
 }
 
 Acoustics::Acoustics(const Room& r) : room(r) {
-    vec3 high{-1e9f};
-    low = vec3(1e9f);
-    for (const auto& zone : room.zones) {
-        low = glm::min(low,{zone.low.x,zone.floor,zone.low.y});
-        high = glm::max(high,{zone.high.x,zone.floor+3.f,zone.high.y});
-    }
+    const auto wide = [](const Area& a) { return std::max(a.high.x-a.low.x,a.high.y-a.low.y) > together; };
+    const auto merge = [](const Area& a, const Area& b) { return Area{glm::min(a.low,b.low),glm::max(a.high,b.high)}; };
+    for (const auto& zone : room.zones) areas.push_back({zone.low,zone.high});
     // Área só com cenário: sem cômodos, a grade cobre as construções que o som contorna.
     if (room.zones.empty()) for (int i = 0; i < int(room.bodies.size()); ++i) {
         if (!room.collides(i)) continue;
         const auto box = bounds(room.bodies[i]);
-        low = glm::min(low,box.low);
-        high = glm::max(high,box.high);
+        areas.push_back({{box.low.x,box.low.z},{box.high.x,box.high.z}});
     }
+    if (areas.empty()) areas.push_back({});
+    Area all = areas[0];
+    for (const auto& a : areas) all = merge(all,a);
+    if (!wide(all)) areas = {all};
+    else for (bool joined = true; joined;) {
+        joined = false;
+        for (size_t i = 0; i < areas.size(); ++i) for (size_t k = i+1; k < areas.size();) {
+            const vec2 gap = glm::max(areas[i].low-areas[k].high,areas[k].low-areas[i].high);
+            if (std::max(gap.x,gap.y) >= neighbors || wide(merge(areas[i],areas[k]))) { ++k; continue; }
+            areas[i] = merge(areas[i],areas[k]);
+            areas.erase(areas.begin()+std::ptrdiff_t(k));
+            joined = true;
+        }
+    }
+    enter(0);
+}
+
+void Acoustics::enter(size_t area) {
+    current = area;
+    const auto [a,b] = areas[area];
+    low = {a.x,1e9f,a.y};
+    vec3 high{b.x,-1e9f,b.y};
+    const auto raise = [&](float bottom, float top) { low.y = std::min(low.y,bottom); high.y = std::max(high.y,top); };
+    for (const auto& zone : room.zones)
+        if (glm::all(glm::greaterThanEqual(zone.low,a)) && glm::all(glm::lessThanEqual(zone.high,b))) raise(zone.floor,zone.floor+3.f);
+    if (room.zones.empty()) for (int i = 0; i < int(room.bodies.size()); ++i) {
+        if (!room.collides(i)) continue;
+        const auto box = bounds(room.bodies[i]);
+        if (box.low.x >= a.x && box.low.z >= a.y && box.high.x <= b.x && box.high.z <= b.y) raise(box.low.y,box.high.y);
+    }
+    if (low.y > high.y) low.y = high.y = 0;
     // Um metro em volta das paredes deixa o som contornar a casa pelo lado de fora.
     low -= vec3(margin,0,margin);
     high += vec3(margin,0,margin);
@@ -119,6 +149,17 @@ void Acoustics::update(const View& view) {
         boxes[list].resize(old.size());
         std::ranges::transform(old,boxes[list].begin(),[](const Solid& s) { return bounds(s.body); });
     }
+    if (areas.size() > 1) {
+        const vec2 eye(view.eye.x,view.eye.z);
+        const auto away = [&](size_t i) { return glm::distance(eye,glm::clamp(eye,areas[i].low,areas[i].high)); };
+        size_t best = current;
+        for (size_t i = 0; i < areas.size(); ++i) if (away(i) < away(best)) best = i;
+        if (away(best)+nearer < away(current)) {
+            enter(best);
+            ++changes;
+            return;
+        }
+    }
     if (changed.empty()) return;
     ++changes;
     // Muitas mudanças juntas: uma passada na região inteira sai mais barata que várias sobrepostas.
@@ -149,7 +190,8 @@ void Acoustics::refresh(const Box& changed) {
     }
     for (size_t list = 0; list < solids.size(); ++list) for (size_t i = 0; i < solids[list].size(); ++i) {
         const auto& b = boxes[list][i];
-        if (b.low == b.high) continue;
+        if (b.low == b.high || b.high.x < low.x || b.high.z < low.z || b.low.x > low.x+side*float(size.x) ||
+            b.low.z > low.z+side*float(size.z)) continue;
         const ivec3 first = glm::max(from,locate(b.low-gap)-1), last = glm::min(to,locate(b.high+gap)+1);
         if (glm::all(glm::lessThanEqual(first,last))) block(solids[list][i],first,last);
     }
@@ -178,15 +220,19 @@ void Acoustics::block(const Solid& solid, ivec3 first, ivec3 last) {
 
 template<class F> void Acoustics::crossed(vec3 a, vec3 b, F&& hit) const {
     const vec3 least = glm::min(a,b), most = glm::max(a,b);
-    for (size_t list = 0; list < solids.size(); ++list) for (size_t i = 0; i < boxes[list].size(); ++i) {
+    const auto test = [&](size_t list, size_t i) {
         const auto& box = boxes[list][i];
         if (box.low.x > most.x || box.high.x < least.x || box.low.y > most.y || box.high.y < least.y ||
-            box.low.z > most.z || box.high.z < least.z) continue;
+            box.low.z > most.z || box.high.z < least.z) return false;
         const auto& s = solids[list][i];
         const vec3 from = local(s.body,a), to = local(s.body,b), half = halves(s.body);
-        if (!meets(from,to-from,half) || contains(s.body,a) || contains(s.body,b)) continue;
-        if (hit(s)) return;
-    }
+        return meets(from,to-from,half) && !contains(s.body,a) && !contains(s.body,b) && hit(s);
+    };
+    const auto [slabs,panes,bodies] = std::array{boxes[0].size(),boxes[1].size(),boxes[2].size()};
+    for (size_t i = 0; i < slabs; ++i) if (test(0,i)) return;
+    for (size_t i = 0; i < panes; ++i) if (test(1,i)) return;
+    room.bodiesNear({a.x,a.z},{b.x,b.z},gap,crossing);
+    for (const int i : crossing) if (size_t(i) < bodies && test(2,size_t(i))) return;
 }
 
 bool Acoustics::clear(vec3 a, vec3 b) const {
@@ -221,6 +267,7 @@ size_t Acoustics::Field::bytes() const {
 void Acoustics::start(Field& f, vec3 origin, float range) const {
     f.origin = origin;
     f.revision = changes;
+    f.area = current;
     f.complete = false;
     f.distance.assign(open.size(),unreached);
     f.previous.resize(open.size());
@@ -243,7 +290,7 @@ void Acoustics::start(Field& f, vec3 origin, float range) const {
 }
 
 bool Acoustics::expand(Field& f, int cells) const {
-    if (f.complete) return true;
+    if (f.complete || !fits(f)) return f.complete = true;
     int empty = 0;
     for (; f.wave <= f.limit && empty < 8; ++f.wave) {
         auto& bucket = f.buckets[f.wave%8];
@@ -321,6 +368,7 @@ Acoustics::Sound Acoustics::hear(Field& f, vec3 ear, vec3 source) const {
         return through < 1e-3f;
     });
     if (free) return {1,1,source};
+    if (!fits(f)) return {through,dull,source};
     const float straight = glm::distance(ear,source);
     const vec3 ahead = straight > 1e-4f ? (source-ear)/straight : vec3(0,1,0);
     const auto& r = route(f,source);

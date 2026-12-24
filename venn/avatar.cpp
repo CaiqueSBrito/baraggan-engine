@@ -60,17 +60,12 @@ void Avatar::advance(const Exploration& player, const View& eye, const Stance& s
     const auto forward = glm::normalize(eye.forward), right = across(forward), above = glm::cross(right,forward);
     gesture(stance,actors,dt);
 
-    // Passo no referencial do corpo. Carregar partida ou sair de um veículo é salto, não caminhada.
-    const auto feet = player.feet();
-    const glm::vec2 step{feet.x-bane.feet.x,feet.z-bane.feet.z};
-    const glm::vec2 beside{right.x,right.z}, ahead{right.z,-right.x};
-    bane.travel = placed && glm::dot(step,step) < .36f ? glm::vec2{glm::dot(step,beside),glm::dot(step,ahead)}
-                                                       : glm::vec2{};
-    bane.feet = feet;
-    bane.yaw = std::atan2(ahead.x,ahead.y);
+    bane.feet = player.feet();
+    bane.yaw = std::atan2(right.z,-right.x);
     bane.pitch = std::asin(std::clamp(forward.y,-1.f,1.f));
-    bane.sprint = input.sprint;
-    bane.cautious = input.crouch || stance.aiming;
+    bane.crouched = input.crouch;
+    bane.aiming = stance.aiming;
+    bane.hurt = stance.hurt;
     bane.carrying = stance.carrying;
     bane.armed = stance.armed;
 

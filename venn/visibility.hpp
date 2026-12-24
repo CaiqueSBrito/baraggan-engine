@@ -2,6 +2,7 @@
 
 #include "simplify.hpp"
 #include <glm/glm.hpp>
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -101,18 +102,20 @@ struct Visibility {
     }
     // Paredes vistas de uma luz ou sonda; o recorte de cada face fica com quem desenha.
     // `near` é o plano próximo da projeção: o que ele corta não pode ocultar nada.
-    void gather(const std::vector<Batch>& batches, const std::vector<Bounds>& bounds, glm::vec3 from, float near) {
+    // Além de `reach`, o fim da projeção, uma parede também não.
+    void gather(const std::vector<Batch>& batches, const std::vector<Bounds>& bounds, glm::vec3 from, float near,
+                float reach) {
         eye = from;
         walls.clear();
         for (size_t i = 0; i < batches.size(); ++i)
-            if ((batches[i].flags & Batch::Occludes) && !batches[i].skipped()) add(bounds[i],near);
+            if ((batches[i].flags & Batch::Occludes) && !batches[i].skipped() && bounds[i].distance(from) < reach*1.75f)
+                add(bounds[i],near);
     }
 
-    // `deviation` é o desvio tolerado a 1 m do olho; `facade`, o alcance dos lotes de detalhe.
-    void select(const std::vector<Batch>& batches, const std::vector<Bounds>& bounds,
-                const std::vector<MeshLevels>& levels, const glm::mat4& vp, glm::vec3 from, float deviation,
-                float facade) {
-        Frustum frustum(vp);
+    // `deviation` é o desvio tolerado a 1 m do olho; `facade`, o alcance dos lotes de detalhe; `reach`, o da vista.
+    // Quem mais ocultar a cena entra em `walls` antes de `hide`.
+    void select(const std::vector<Batch>& batches, const std::vector<Bounds>& bounds, const Frustum& frustum,
+                glm::vec3 from, float deviation, float facade, float reach) {
         eye = from;
         walls.clear();
         status.resize(batches.size());
@@ -120,13 +123,23 @@ struct Visibility {
         for (size_t i = 0; i < batches.size(); ++i) {
             const auto& b = bounds[i];
             const float away = b.distance(eye);
-            const bool distant = (batches[i].flags & Batch::Detail) && away > facade;
+            const bool distant = away > (batches[i].flags & Batch::Detail ? facade : reach);
             level[i] = settle(level[i],deviation*away);
             status[i] = !batches[i].skipped() && !distant && frustum.sees(b) ? Visible : Outside;
             if (status[i] == Visible && (batches[i].flags & Batch::Occludes)) add(b,.03f);
         }
+    }
+
+    void hide(const std::vector<Bounds>& bounds, const std::vector<MeshLevels>& levels) {
+        // Poucas paredes grandes escondem quase tudo; testar todas as de várias casas custa mais do que poupa.
+        constexpr size_t limit = 192;
+        if (walls.size() > limit) {
+            const auto size = [](const Occluder& w) { return (w.high.x-w.low.x)*(w.high.y-w.low.y); };
+            std::ranges::nth_element(walls,walls.begin()+limit,std::greater{},size);
+            walls.resize(limit);
+        }
         triangles = hidden = 0;
-        for (size_t i = 0; i < batches.size(); ++i) {
+        for (size_t i = 0; i < bounds.size(); ++i) {
             if (status[i] != Visible) continue;
             if (covers(bounds[i])) {
                 status[i] = Occluded;

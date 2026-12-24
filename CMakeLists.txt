@@ -88,8 +88,14 @@ foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert sh
     if(source MATCHES "^(glass|dust)\\.")
         list(APPEND extra venn/geometry.slang)
     endif()
+    if(source MATCHES "^(room|blend|lighting|dust)\\.frag")
+        list(APPEND extra venn/sun.slang)
+    endif()
+    if(source MATCHES "^(room|blend|lighting)\\.frag")
+        list(APPEND extra venn/valley.slang)
+    endif()
     if(source STREQUAL "room.frag.slang" OR source STREQUAL "blend.frag.slang")
-        list(APPEND extra venn/room.slang venn/grain.slang venn/penumbra.slang venn/runoff.slang venn/rain.slang)
+        list(APPEND extra venn/lights.slang venn/room.slang venn/grain.slang venn/penumbra.slang venn/runoff.slang venn/rain.slang)
         if(source STREQUAL "blend.frag.slang")
             list(APPEND extra venn/room.frag.slang)
         endif()
@@ -156,16 +162,20 @@ add_custom_command(OUTPUT elenco.vig
             "${assets}/Source/Lia.glb" "${assets}/Source/Mara.glb"
             "${assets}/Source/Nilo.glb"
             "${assets}/Motion/motion.bin" ${animations} VERBATIM)
+add_custom_command(OUTPUT movimento.vig
+    COMMAND Python3::Interpreter "${scene}/motion_base.py" pack "${CMAKE_CURRENT_BINARY_DIR}/movimento.vig"
+    DEPENDS "${scene}/motion_base.py" "${scene}/actor_motion.py" "${scene}/characters.json"
+            "${assets}/Motion/locomocao.vmot.xz" "${assets}/Motion/locomocao.json" VERBATIM)
 add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/editor_frame.cpp venn/editor_scene.cpp venn/editor_handles.cpp venn/editor_surface.cpp
                               venn/editor_inspector.cpp venn/editor_outline.cpp venn/editor_session.cpp venn/editor_drawer.cpp venn/editor_blueprint.cpp venn/editor_creatures.cpp venn/editor_tools.cpp venn/palette.cpp venn/workspace.cpp venn/exploration.cpp venn/devices.cpp
                               venn/devices_camera.cpp venn/audio.cpp venn/weather.cpp venn/dust.cpp
                               venn/bloom.cpp venn/bounce.cpp venn/deform.cpp venn/acoustics.cpp venn/renderer.cpp venn/upscale.cpp venn/memory.cpp venn/trace.cpp
-                              venn/camera.cpp venn/replay.cpp venn/profile.cpp venn/studio.cpp venn/simplify.cpp
+                              venn/camera.cpp venn/replay.cpp venn/profile.cpp venn/studio.cpp venn/simplify.cpp venn/sectors.cpp venn/screen_lights.cpp
                               venn/library_panel.cpp venn/graph_editor.cpp venn/floorplan.cpp venn/district_panel.cpp venn/occurrence_panel.cpp venn/creature_panel.cpp venn/creature_view.cpp venn/creature_lab.cpp venn/blueprint.cpp
                               venn/actors.cpp venn/avatar.cpp venn/behavior.cpp venn/navigation.cpp venn/creature.cpp venn/creature_species.cpp venn/habitat.cpp venn/case.cpp venn/case_ui.cpp venn/case_save.cpp venn/case_field.cpp venn/case_creatures.cpp venn/inventory.cpp
                               venn/clinic.cpp venn/tutorial.cpp venn/occurrence_spec.cpp venn/dialogue.cpp
                               venn/dialogue_panel.cpp venn/notebook.cpp venn/instruments.cpp venn/consequences.cpp
-                              venn/incident.cpp venn/pilot.cpp venn/finishes.cpp elenco.vig
+                              venn/incident.cpp venn/pilot.cpp venn/finishes.cpp venn/motion.cpp elenco.vig movimento.vig
                               casa.studio casa.vig casa.edit.json ${shaders})
 if(VIGILIA_DEVELOPMENT)
     target_compile_definitions(vigilia-engine PRIVATE VIGILIA_DEVELOPMENT)
@@ -189,9 +199,10 @@ install(PROGRAMS run DESTINATION engine)
 install(TARGETS vigilia-engine RUNTIME DESTINATION engine/build)
 list(TRANSFORM shaders PREPEND "${CMAKE_CURRENT_BINARY_DIR}/")
 install(FILES ${shaders} DESTINATION engine/build)
-foreach(file IN ITEMS casa.vig casa.edit.json casa.studio elenco.vig audio.pack audio_credits.txt)
+foreach(file IN ITEMS casa.vig casa.edit.json casa.studio elenco.vig movimento.vig audio.pack audio_credits.txt)
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${file}" DESTINATION engine/build)
 endforeach()
+install(FILES "${assets}/Motion/Creditos-Movimento.txt" DESTINATION engine/build)
 install(FILES "${assets}/Fonts/NotoSans-Regular.ttf" "${assets}/Fonts/OFL.txt" DESTINATION engine/assets/Fonts)
 # Pacotes de ocorrências em outras casas; só existem depois de `works occurrence prepare`.
 install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ocorrencias" DESTINATION engine/build OPTIONAL)

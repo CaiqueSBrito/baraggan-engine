@@ -66,7 +66,7 @@ class AreaTests(unittest.TestCase):
         doc = editing.Document(district, neighborhood=True)
         self.assertEqual(list(neighborhood.houses(doc, None)[0]), ['A', 'B'])
         # Um vestígio diante de cada ponta do bairro, a mais de 60 m um do outro.
-        self.create(olho=[14, 1.6, -9], district=district,
+        self.create(olho=[14, 1.6, -7.8], district=district,
                     vestigios=[trace([-9, 1, -10], 'oeste'), trace([80, 1, -10], 'leste')])
         self.assertArea('area', district)
 
@@ -74,6 +74,11 @@ class AreaTests(unittest.TestCase):
         self.create(vestigios=[trace([0, 1, 6])])
         report = occurrence_check.check('area')
         self.assertEqual([(e['entity'], e['field']) for e in report['erros']], [('vestigio/marca', 'posicao')])
+
+    def test_start_inside_a_parked_car_is_an_error(self):
+        self.create(olho=[14, 1.6, -9.8], district=SCENE / 'district.json')
+        report = occurrence_check.check('area')
+        self.assertIn('abertura.olho', [e['field'] for e in report['erros']])
 
     def test_breaker_needs_a_house(self):
         with self.assertRaisesRegex(ValueError, 'quadro de luz sem casa'):

@@ -11,7 +11,7 @@ constexpr Sources sources[] = {
     {"room.vert.spv","blend.frag.spv"},
     {"dust.vert.spv","dust.frag.spv"}, {"dust.vert.spv","dust.frag.spv"}, {"glass.vert.spv","glass.frag.spv"},
     {"meter.comp.spv",nullptr}, {"screen.vert.spv","resolve.frag.spv"},
-    {"tv_program.vertex.spv","tv_program.fragment.spv"},
+    {"tv_program.vertex.spv","tv_program.fragment.spv"}, {"shadow.vert.spv", nullptr},
     {"glass.vert.spv","dust.frag.spv"}, {"glass.vert.spv","dust.frag.spv"},
     {"shadow_cutout.vert.spv","shadow_cutout.frag.spv"},
     {"screen.vert.spv","motion.frag.spv"}, {"moving.vert.spv","moving.frag.spv"},
@@ -59,12 +59,13 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Forma
         return gpu.device->createComputePipelineUnique({}, info).value;
     }
     const bool surface = pass == Pass::Surfaces, shadow = pass == Pass::Shadows, cube = pass == Pass::Probe;
+    const bool prepass = pass == Pass::Depth;
     const bool shadowCutout = pass == Pass::ShadowsCutout;
     const bool pane = pass == Pass::Glass;
     const bool blendPass = pass == Pass::Blend;
     const bool countOverdraw = pass == Pass::Overdraw, lines = pass == Pass::DebugLines;
     const bool geometryDebug = countOverdraw || lines;
-    const bool geometryPass = shadow || shadowCutout || surface || cube || pane || blendPass;
+    const bool geometryPass = shadow || prepass || shadowCutout || surface || cube || pane || blendPass;
     const bool dustPass = pass == Pass::Dust;
     const bool cloudPass = pass == Pass::DustCloud;
     const bool program = pass == Pass::Television;
@@ -109,7 +110,7 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Forma
         .vertexBindingDescriptionCount = movingActors ? 2u : geometryPass || geometryDebug || moving ? 1u : 0u,
         .pVertexBindingDescriptions = vertexBindings,
         .vertexAttributeDescriptionCount = surface || cube || blendPass ? uint32_t(std::size(attributes)) :
-                                           pane || geometryDebug || shadowCutout ? 5u : shadow || moving ? 3u :
+                                           pane || geometryDebug || shadowCutout ? 5u : shadow || prepass || moving ? 3u :
                                            movingActors ? 2u : 0u,
         .pVertexAttributeDescriptions = lines ? lineAttributes : shadowCutout ? shadowCutoutAttributes :
                                         movingActors ? actorAttributes :
@@ -118,12 +119,14 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Forma
         .topology = lines ? vk::PrimitiveTopology::eLineList : vk::PrimitiveTopology::eTriangleList};
     vk::PipelineViewportStateCreateInfo window{.viewportCount = 1, .scissorCount = 1};
     vk::PipelineRasterizationStateCreateInfo raster{.polygonMode = vk::PolygonMode::eFill,
-        .cullMode = vk::CullModeFlagBits::eNone, .depthBiasEnable = shadow || shadowCutout,
-        .depthBiasConstantFactor = 1.5f, .depthBiasSlopeFactor = 1.5f, .lineWidth = 1};
+        .cullMode = vk::CullModeFlagBits::eNone, .depthBiasEnable = shadow || shadowCutout || prepass,
+        .depthBiasConstantFactor = prepass ? -1.5f : 1.5f, .depthBiasSlopeFactor = prepass ? -1.5f : 1.5f, .lineWidth = 1};
     vk::PipelineMultisampleStateCreateInfo samples{.rasterizationSamples = vk::SampleCountFlagBits::e1};
     vk::PipelineDepthStencilStateCreateInfo depth{.depthTestEnable = depthTest,
                                                    .depthWriteEnable = (geometryPass && !blendPass) || program,
-                                                   .depthCompareOp = vk::CompareOp::eLess};
+                                                   // A câmera usa z invertido; sombras e sonda, não.
+                                                   .depthCompareOp = shadow || shadowCutout || cube ?
+                                                       vk::CompareOp::eLess : vk::CompareOp::eGreater};
     using C = vk::ColorComponentFlagBits;
     vk::PipelineColorBlendAttachmentState rgba{.colorWriteMask = C::eR | C::eG | C::eB | C::eA};
     vk::PipelineColorBlendAttachmentState attachments[] = {rgba, rgba, rgba};
@@ -158,13 +161,13 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Forma
     if (pass == Pass::Reconstructed) formats[0] = output;
     if (pass == Pass::Motion || moving || movingActors) formats[0] = Format::eR16G16Sfloat;
     if (pane) formats[0] = materialFormat;
-    uint32_t count = shadow || shadowCutout ? 0u : surface ? 3u : pane || pass == Pass::Resolve ? 2u : 1u;
+    uint32_t count = shadow || prepass || shadowCutout ? 0u : surface ? 3u : pane || pass == Pass::Resolve ? 2u : 1u;
     vk::PipelineColorBlendStateCreateInfo blend{.attachmentCount = count, .pAttachments = attachments};
     vk::DynamicState states[] = {vk::DynamicState::eViewport, vk::DynamicState::eScissor};
     vk::PipelineDynamicStateCreateInfo dynamic{.dynamicStateCount = 2, .pDynamicStates = states};
     vk::PipelineRenderingCreateInfo target{.colorAttachmentCount = count,
         .pColorAttachmentFormats = formats, .depthAttachmentFormat = depthTest ? depthFormat : Format::eUndefined};
-    vk::GraphicsPipelineCreateInfo info{.pNext = &target, .stageCount = shadow ? 1u : 2u, .pStages = shaders,
+    vk::GraphicsPipelineCreateInfo info{.pNext = &target, .stageCount = shadow || prepass ? 1u : 2u, .pStages = shaders,
         .pVertexInputState = &vertex, .pInputAssemblyState = &assembly, .pViewportState = &window,
         .pRasterizationState = &raster, .pMultisampleState = &samples, .pDepthStencilState = &depth,
         .pColorBlendState = &blend, .pDynamicState = &dynamic, .layout = *layout};

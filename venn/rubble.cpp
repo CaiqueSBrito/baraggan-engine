@@ -508,6 +508,7 @@ void Rubble::sync(Room& room) {
     p.publishedCount = room.bodies.size()-p.baseCount;
     p.publishedRoom = &room;
     p.collisionDirty = false;
+    room.reindex();
 }
 
 bool Rubble::clear(vec3 origin, vec3 direction, float reach) {

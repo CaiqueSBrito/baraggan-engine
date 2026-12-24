@@ -444,6 +444,9 @@ def check(identifier, manifest=None):
     if not EYE_RANGE[0] <= eye <= EYE_RANGE[1]:
         errors.append(_issue(owner, 'abertura.olho', f'altura dos olhos {eye:.2f} m sobre o piso fora de 1,00 a 2,00 m',
                              'Ajuste abertura.olho para a altura em pé'))
+    if walk._blocked(cell, floor):
+        errors.append(_issue(owner, 'abertura.olho', 'início dentro de um volume sólido, como um carro ou uma parede',
+                             'Comece num ponto livre'))
     walk.explore(cell, start[1], eye)
 
     reachable = []

@@ -11,6 +11,7 @@ struct Stance {
     bool firstPerson = false; // a cena pede o olho: conversa, foto, cabine
     bool hidden = false;      // o personagem não está no lugar
     bool aiming = false;      // arma firme no ombro
+    float hurt = 0;           // de 0 a 1; ferido, manca
     bool placing = false;     // instala algo na superfície à frente
     bool carrying = false;
     bool armed = true;                 // mãos livres para a arma

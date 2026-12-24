@@ -77,7 +77,7 @@ struct Frame {
     Deform::Target characters;
     WorldMesh debris{MemoryKind::Destruction};
     vk::UniqueQueryPool timestamps;
-    Buffer uniforms{MemoryKind::Upload};
+    Buffer uniforms{MemoryKind::Upload}, lights{MemoryKind::Upload};
     vk::DescriptorSet set;
     Image beam{MemoryKind::Shadows};
     Image depth, radiance, surfaces, pigments, lit, history;
@@ -88,6 +88,12 @@ struct Frame {
     bool used = false, beamReady = false;
     glm::mat4 cachedBeam{0.f};
     double beamTime = -1;
+
+    void createBuffers(const GPU& gpu) {
+        constexpr auto written = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+        uniforms.create(gpu, sizeof(Uniforms), vk::BufferUsageFlagBits::eUniformBuffer, written);
+        lights.create(gpu, ScreenLights::bytes, vk::BufferUsageFlagBits::eStorageBuffer, written);
+    }
 
     void resize(const GPU& gpu, vk::Extent2D extent, vk::Extent2D output, bool reconstruct) {
         constexpr auto usage = Usage::eColorAttachment | Usage::eSampled;
@@ -133,6 +139,9 @@ struct Frame {
         vk::DescriptorImageInfo fixedImage{*scene.depthSampler, *scene.fixedShadow.view, sampled};
         vk::DescriptorImageInfo bounce[] = {{*scene.linearSampler, *scene.bounce[0].view, sampled},
                                             {*scene.linearSampler, *scene.bounce[1].view, sampled}};
+        vk::DescriptorBufferInfo lists[] = {{lights.handle, 0, ScreenLights::lightBytes},
+                                            {lights.handle, ScreenLights::lightBytes, VK_WHOLE_SIZE}};
+        vk::DescriptorImageInfo farImage{*scene.depthSampler, *scene.farShadow.view, sampled};
         vk::WriteDescriptorSet writes[] = {
             {.dstSet = set, .descriptorCount = textureCount,
              .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = images},
@@ -155,7 +164,11 @@ struct Frame {
             {.dstSet = set, .dstBinding = textureCount+9, .descriptorCount = 1,
              .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &fixedImage},
             {.dstSet = set, .dstBinding = textureCount+10, .descriptorCount = 2,
-             .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = bounce}};
+             .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = bounce},
+            {.dstSet = set, .dstBinding = textureCount+12, .descriptorCount = 2,
+             .descriptorType = vk::DescriptorType::eStorageBuffer, .pBufferInfo = lists},
+            {.dstSet = set, .dstBinding = textureCount+14, .descriptorCount = 1,
+             .descriptorType = vk::DescriptorType::eCombinedImageSampler, .pImageInfo = &farImage}};
         gpu.device->updateDescriptorSets(writes, {});
     }
 };
@@ -220,19 +233,28 @@ struct Renderer::State {
     uint64_t lastFrame = 0;
     View previous{};
     double probeTime = -1;
-    Uniforms probed{}; // Luzes e acabamento no último reflexo do editor.
+    // Luzes e acabamento no último reflexo do editor.
+    struct { std::vector<glm::vec4> lights, colors, cones; FinishData finish; } probed;
+    glm::vec3 streamedFrom{FLT_MAX}; // De onde os setores foram pedidos no quadro anterior.
     double packageMs{}, pipelinesMs{};
-    // Luz indireta conforme a casa está agora: o último estado pedido e a troca entre os dois campos.
+    // Luz indireta conforme cada casa está agora: o último estado pedido e a troca entre os dois campos.
     struct Reaction {
-        std::unique_ptr<Bounce> solver;
-        Bounce::Scene reference;
+        struct House {
+            std::unique_ptr<Bounce> solver; // Só perto da vista.
+            Bounce::Scene reference;
+            std::vector<Bounce::Lamp> lamps, lit;
+            std::vector<Body> leaves, posed;
+            glm::vec3 daylight{};
+            bool stale = true;              // Os corpos mudaram desde o último pedido.
+            Bounce::Field field;            // Último resultado, para igualar as duas imagens.
+            uint32_t version = 0;
+            std::array<uint32_t,2> written{};
+            std::array<glm::vec2,2> least{};
+        };
+        std::vector<House> houses;          // Uma por volume do pacote.
         std::vector<Body> bodies;
         std::vector<uint8_t> removed;
         std::vector<NavSlab> slabs;
-        std::vector<Bounce::Lamp> lamps, lit;
-        decltype(View::motion) motion{};
-        glm::vec3 daylight{};
-        std::array<glm::vec2,2> least{};
         int shown = 0;
         float blend = 1;
         bool ready = false, moving = false;
@@ -286,8 +308,7 @@ struct Renderer::State {
             f.acquired = gpu.device->createSemaphoreUnique({});
             f.submitted = gpu.device->createFenceUnique({});
             f.timestamps = gpu.device->createQueryPoolUnique({.queryType = vk::QueryType::eTimestamp, .queryCount = EffectCount+1});
-            f.uniforms.create(gpu, sizeof(Uniforms), vk::BufferUsageFlagBits::eUniformBuffer,
-                VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+            f.createBuffers(gpu);
             f.set = gpu.device->allocateDescriptorSets({.descriptorPool = *scene.descriptors,
                 .descriptorSetCount = 1, .pSetLayouts = &*scene.sets}).front();
             f.beam.create(gpu, beamSize, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled);
@@ -313,7 +334,7 @@ struct Renderer::State {
                 Buffer* capture, vk::Extent2D area = {}, bool present = true, bool feedFrame = false);
     Feed& prepareFeed(vk::Extent2D size);
     void uploadFeeds(vk::CommandBuffer cmd);
-    bool powered(const View& view, int light) const;
+    float sectorScale() const { return active->studio.exterior.detail*active->studio.distances.facade/Distances{}.facade; }
     void prepareReaction();
     void react(vk::CommandBuffer cmd, const View& view);
 };
@@ -445,7 +466,10 @@ Uniforms Renderer::State::camera(const View& view, float dt, vk::Extent2D area) 
     const uint32_t phase = temporal ? serial % phases : 0;
     const glm::vec2 jitter = !temporal ? glm::vec2(0) :
         rebuilt ? glm::vec2(halton(phase+1,2),halton(phase+1,3)) - .5f : steps[phase];
-    auto projection = glm::perspective(glm::radians(scene.header.fov), float(size.width)/size.height, .025f, 80.f);
+    auto projection = glm::perspective(glm::radians(scene.header.fov), float(size.width)/size.height, cameraNear, cameraFar);
+    // Z invertido: 1 no plano próximo, 0 no distante.
+    projection[2][2] = cameraNear/(cameraFar-cameraNear);
+    projection[3][2] = cameraNear*cameraFar/(cameraFar-cameraNear);
     projection[0][0] *= view.zoom;
     projection[1][1] *= view.zoom;
     projection[1][1] *= -1;
@@ -491,9 +515,10 @@ Uniforms Renderer::State::camera(const View& view, float dt, vk::Extent2D area) 
         center = {middle.x,zone->floor+1.42f,middle.y};
         half = {size.x,1.42f,size.y};
     }
-    Uniforms data{vp, glm::inverse(vp), previousVP, scene.sunVP, flashVP,
+    Uniforms data{vp, glm::mat4(glm::inverse(glm::dmat4(vp))), previousVP, scene.sun.vp,
+        {scene.sunFar[0].vp,scene.sunFar[1].vp}, flashVP,
         {view.eye, view.exposure}, {scene.header.lamp + view.bulbOffset * up, float(view.lamp && room.mainLight >= 0)},
-        {scene.sunDirection, float(view.shadows)}, {beam, float(view.flashlight)},
+        {scene.sun.direction, float(view.shadows)}, {beam, float(view.flashlight)},
         {view.indirect, view.ao, view.reflections, view.atmosphere},
         {size.width, size.height, phase, still ? 2.f : float(reuse)},
         {-projection[2][2], projection[3][2], -scene.lampProjection[2][2], scene.lampProjection[3][2]},
@@ -501,7 +526,8 @@ Uniforms Renderer::State::camera(const View& view, float dt, vk::Extent2D area) 
         {dt, view.autoExposure, !historyReady || !previous.autoExposure || previous.debug != 0, temporal}, {center, 0.f},
         {view.daylight, view.lightning},
         {view.rain, view.wetness, float(view.time != previous.time), std::abs(view.lightning - previous.lightning)},
-        view.motion, scene.sunScale, {half,0.f}, {scene.header.origin.x,0,scene.header.origin.y,0}};
+        view.motion, scene.sunScale, {half,0.f},
+        {scene.sectors.active() ? scene.studio.exterior.view : 0.f,.0017f,streetLevel(view),0}, scene.lights.grid()};
     data.finish = scene.studio.finish;
     const float earlier = float(previous.time);
     data.previousMotion = continuous ? previous.motion : view.motion;
@@ -516,19 +542,16 @@ Uniforms Renderer::State::camera(const View& view, float dt, vk::Extent2D area) 
     data.debug.z = view.lamp && view.mains;
     data.debug.w = scene.studio.materials;
     if (!view.mains) data.lamp.w = 0;
-    const auto least = glm::mix(reaction.least[!reaction.shown],reaction.least[reaction.shown],reaction.blend);
-    data.bounce = {least,reaction.shown ? reaction.blend : 1-reaction.blend,0};
-    data.lampColor = room.mainLight < 0 ? glm::vec4(venn::tungsten,0) : room.lightColors[room.mainLight];
-    // O índice também é a camada do mapa de sombras. Potência negativa marca a fonte
-    // apagada, cujo bulbo escurece; zero, a principal acesa, que vem em data.lamp.
-    for (int i = 0; i < int(room.lights.size()); ++i) {
-        data.lights[i] = room.lights[i];
-        data.lightColors[i] = room.lightColors[i];
-        data.lightCones[i] = room.lightCones[i];
-        if (!powered(view,i)) data.lights[i].w = -1;
-        else if (i == room.mainLight) data.lights[i].w = 0;
-        else data.debug.y = i+1;
+    data.bounce = {0,0,reaction.shown ? reaction.blend : 1-reaction.blend,0};
+    data.debug.y = int(scene.volumes.size());
+    for (size_t i = 0; i < scene.volumes.size(); ++i) {
+        const auto& v = scene.volumes[i];
+        const auto least = i < reaction.houses.size() ? glm::mix(reaction.houses[i].least[!reaction.shown],
+            reaction.houses[i].least[reaction.shown],reaction.blend) : glm::vec2(0);
+        data.volumes[i] = {v.at,v.width,scene.header.grid.y,v.depth};
+        data.volumeLight[i] = {v.origin,least};
     }
+    data.lampColor = room.mainLight < 0 ? glm::vec4(venn::tungsten,0) : room.lightColors[room.mainLight];
     return data;
 }
 
@@ -553,7 +576,7 @@ void Renderer::State::uploadEdits(vk::CommandBuffer cmd) {
     vk::MemoryBarrier2 ready{.srcStageMask = Stage::eTransfer, .srcAccessMask = Access::eTransferWrite,
         .dstStageMask = Stage::eVertexInput, .dstAccessMask = Access::eVertexAttributeRead};
     cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &ready});
-    scene.sunDirection = {};
+    scene.resun();
     scene.relight();
     probeTime = -1;
     for (auto& f : frames) f.beamTime = -1;
@@ -646,105 +669,159 @@ uint32_t Renderer::State::prepareWires(Frame& frame, const View& view) {
     return uint32_t(out-start);
 }
 
-bool Renderer::State::powered(const View& view, int light) const {
-    if (!view.mains || room.lights[light].w <= 0) return false;
-    // Uma luminária sem interruptor fica acesa enquanto houver energia.
-    return light == room.mainLight ? view.lamp : ((view.circuits | ~room.controlled) & lightBit(light)) != 0;
-}
-
 // Folhas, mesa e poltrona se movem e não entraram na luz pré-calculada; tapete e acabamentos sem volume, também não.
 void Renderer::State::prepareReaction() {
     const auto& scene = *active;
-    Bounce::Scene reference;
-    for (size_t i = size_t(room.rug())+1; i < scene.studio.baseBodies; ++i)
-        if (room.collides(int(i))) reference.bodies.push_back(room.bodies[i]);
-    reference.slabs = room.slabs;
-    for (const auto& lamp : room.bakedLamps)
-        reference.lamps.push_back({lamp.position,lamp.power,lamp.radius,{venn::tungsten,7}});
-    if (!reference.lamps.empty()) reference.lamps[0].dome = true;
     auto& r = reaction;
+    r.houses.resize(scene.volumes.size());
+    r.bodies.clear();
     const auto same = [](const auto& a, const auto& b) {
         return a.size() == b.size() && std::memcmp(a.data(),b.data(),a.size()*sizeof(Body)) == 0;
     };
-    if (r.solver && same(reference.bodies,r.reference.bodies) && reference.slabs == r.reference.slabs &&
-        reference.lamps == r.reference.lamps) return;
-    r.reference = std::move(reference);
-    std::array<Bounce::Period,3> periods;
-    for (int i = 0; i < 3; ++i) periods[i] = {skyColor(i),sunColor(i),scene.header.sun[i]};
-    r.solver = std::make_unique<Bounce>(scene.header.grid,glm::vec3(scene.header.origin.x,0,scene.header.origin.y),
-                                        periods,r.reference);
-    r.bodies.clear();
+    for (size_t v = 0; v < r.houses.size(); ++v) {
+        auto& house = r.houses[v];
+        Bounce::Scene reference;
+        for (size_t i = size_t(room.rug())+1; i < scene.studio.baseBodies; ++i)
+            if (room.collides(int(i)) && scene.holds(v,room.bodies[i])) reference.bodies.push_back(room.bodies[i]);
+        reference.slabs = scene.held(v,room.slabs);
+        for (const auto& lamp : room.bakedLamps)
+            if (scene.holds(v,lamp.position,7)) {
+                reference.lamps.push_back({lamp.position,lamp.power,lamp.radius,{venn::tungsten,7}});
+                if (&lamp == &room.bakedLamps.front()) reference.lamps.back().dome = true;
+            }
+        if (house.solver && same(reference.bodies,house.reference.bodies) && reference.slabs == house.reference.slabs &&
+            reference.lamps == house.reference.lamps) continue;
+        house.reference = std::move(reference);
+        house.solver.reset();
+        house.stale = true;
+    }
 }
 
 void Renderer::State::react(vk::CommandBuffer cmd, const View& view) {
     auto& scene = *active;
     auto& r = reaction;
     r.moving = false;
-    if (!r.solver) return;
-    r.lit.clear();
-    for (int i = 0; i < int(room.lights.size()); ++i) {
-        if (!powered(view,i)) continue;
-        const bool main = i == room.mainLight;
-        r.lit.push_back({main ? scene.header.lamp : vec3(room.lights[i]),room.lights[i].w*room.lightBounce[i],
-                         main && !room.bakedLamps.empty() ? room.bakedLamps[0].radius : room.lightRadii[i],
-                         room.lightColors[i],room.lightCones[i],main});
-    }
+    if (r.houses.empty()) return;
     const bool bodies = room.bodies.size() != r.bodies.size() || room.removed != r.removed || room.slabs != r.slabs ||
         std::memcmp(room.bodies.data(),r.bodies.data(),room.bodies.size()*sizeof(Body)) != 0;
-    if (bodies || r.lit != r.lamps || view.motion != r.motion || glm::distance(view.daylight,r.daylight) > .02f) {
-        if (bodies) {
-            r.bodies = room.bodies;
-            r.removed = room.removed;
-            r.slabs = room.slabs;
+    if (bodies) {
+        r.bodies = room.bodies;
+        r.removed = room.removed;
+        r.slabs = room.slabs;
+        for (auto& house : r.houses) house.stale = true;
+    }
+    // Só a casa em que a vista está, e as vizinhas dela, acompanham as mudanças; as outras guardam a última luz.
+    constexpr float close = 14, away = 30;
+    Reaction::House* here = nullptr;
+    float nearest = FLT_MAX;
+    for (size_t v = 0; v < r.houses.size(); ++v) {
+        auto& house = r.houses[v];
+        const float distance = r.houses.size() == 1 ? 0 : scene.box(v).distance(view.eye);
+        if (distance > (house.solver ? away : close)) {
+            house.solver.reset();
+            continue;
         }
-        r.lamps = r.lit;
-        r.motion = view.motion;
-        r.daylight = view.daylight;
-        Bounce::Scene now{.slabs = room.slabs, .lamps = r.lamps, .daylight = view.daylight};
-        for (int i = 0; i < int(room.bodies.size()); ++i) {
+        if (!house.solver) {
+            std::array<Bounce::Period,3> periods;
+            for (int i = 0; i < 3; ++i) periods[i] = {skyColor(i),sunColor(i),scene.header.sun[i]};
+            const auto& volume = scene.volumes[v];
+            house.solver = std::make_unique<Bounce>(glm::uvec3(volume.width,scene.header.grid.y,volume.depth),
+                glm::vec3(volume.origin.x,0,volume.origin.y),periods,house.reference);
+            house.stale = true;
+        }
+        if (distance < nearest) {
+            nearest = distance;
+            here = &house;
+        }
+        house.lit.clear();
+        for (int i = 0; i < int(room.lights.size()); ++i) {
+            const float level = room.lit(view,i);
+            const bool main = i == room.mainLight;
+            const vec3 place = main ? scene.header.lamp : vec3(room.lights[i]);
+            if (level <= 0 || !scene.holds(v,place,room.lightColors[i].w)) continue;
+            house.lit.push_back({place,room.lights[i].w*level*room.lightBounce[i],
+                                 main && !room.bakedLamps.empty() ? room.bakedLamps[0].radius : room.lightRadii[i],
+                                 room.lightColors[i],room.lightCones[i],main});
+        }
+        house.posed.clear();
+        for (int i = 0; i < room.rug(); ++i) {
             if (!room.collides(i)) continue;
             auto body = room.bodies[i];
-            if (i >= room.rug()) {
-                now.bodies.push_back(body);
-                continue;
-            }
+            if (!scene.holds(v,body)) continue;
             const auto pose = view.motion[i];
             const glm::mat2 rotation(pose.x,pose.y,-pose.y,pose.x);
             body.center = rotation*body.center + glm::vec2(pose.z,pose.w);
             body.axis = rotation*body.axis;
-            now.leaves.push_back(body);
+            house.posed.push_back(body);
         }
-        r.solver->request(std::move(now));
+        const bool turned = house.posed.size() != house.leaves.size() ||
+            std::memcmp(house.posed.data(),house.leaves.data(),house.posed.size()*sizeof(Body)) != 0;
+        if (!house.stale && !turned && house.lit == house.lamps && glm::distance(view.daylight,house.daylight) <= .02f) continue;
+        house.stale = false;
+        house.lamps = house.lit;
+        house.leaves = house.posed;
+        house.daylight = view.daylight;
+        Bounce::Scene now{.slabs = scene.held(v,room.slabs), .leaves = house.leaves, .lamps = house.lamps, .daylight = view.daylight};
+        for (int i = room.rug(); i < int(room.bodies.size()); ++i)
+            if (room.collides(i) && scene.holds(v,room.bodies[i])) now.bodies.push_back(room.bodies[i]);
+        house.solver->request(std::move(now));
     }
     // O primeiro campo chega com a imagem; os seguintes, sem parar o quadro.
-    const bool first = !r.ready;
-    if (first) r.solver->wait();
+    const bool first = !r.ready && !historyReady;
+    if (first && here) here->solver->wait();
     if (r.blend < 1) {
         r.blend = std::min(1.f,r.blend + float((SDL_GetTicksNS()-lastFrame)*1e-9)/.15f);
         r.moving = true;
         if (r.blend == 1) probeTime = -1;
         return;
     }
-    const auto field = r.solver->take();
-    if (!field) return;
-    auto& image = scene.bounce[!r.shown];
-    const auto grid = scene.header.grid;
+    bool arrived = false;
+    for (auto& house : r.houses) {
+        if (!house.solver) continue;
+        if (auto field = house.solver->take()) {
+            house.field = std::move(*field);
+            ++house.version;
+            arrived = true;
+        }
+    }
+    if (!arrived) return;
+    // A imagem que vai entrar recebe também o que a outra casa ganhou na troca anterior.
+    const int target = !r.shown;
+    auto& image = scene.bounce[target];
+    std::vector<vk::BufferImageCopy> regions;
+    size_t bytes = 0;
+    for (size_t v = 0; v < r.houses.size(); ++v) {
+        const auto& house = r.houses[v];
+        if (house.written[target] == house.version) continue;
+        const auto& volume = scene.volumes[v];
+        const size_t slice = size_t(volume.width)*scene.header.grid.y*volume.depth*sizeof(uint64_t);
+        for (uint32_t f = 0; f < Bounce::slices; ++f)
+            regions.push_back({.bufferOffset = bytes+f*slice, .imageSubresource = {Aspect::eColor,0,0,1},
+                               .imageOffset = {int(volume.at),0,int(f*scene.header.grid.z)},
+                               .imageExtent = {volume.width,scene.header.grid.y,volume.depth}});
+        bytes += slice*Bounce::slices;
+    }
     auto staging = std::make_shared<Buffer>(MemoryKind::Upload);
-    const size_t bytes = field->texels.size()*sizeof(uint64_t);
     staging->create(gpu,bytes,vk::BufferUsageFlagBits::eTransferSrc,
                     VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
-    std::memcpy(staging->mapped,field->texels.data(),bytes);
+    auto* dest = static_cast<std::byte*>(staging->mapped);
+    for (auto& house : r.houses) {
+        if (house.written[target] != house.version) {
+            const size_t size = house.field.texels.size()*sizeof(uint64_t);
+            std::memcpy(dest,house.field.texels.data(),size);
+            dest += size;
+            house.written[target] = house.version;
+        }
+        house.least[target] = house.field.floor;
+    }
     check(vmaFlushAllocation(staging->allocator,staging->memory,0,bytes));
     transition(cmd,image.handle,image.range,sampled,Layout::eTransferDstOptimal,
                Stage::eVertexShader,Access::eShaderSampledRead,Stage::eTransfer,Access::eTransferWrite);
-    vk::BufferImageCopy region{.imageSubresource = {Aspect::eColor,0,0,1},
-                               .imageExtent = {grid.x,grid.y,grid.z*Bounce::slices}};
-    cmd.copyBufferToImage(staging->handle,image.handle,Layout::eTransferDstOptimal,region);
+    cmd.copyBufferToImage(staging->handle,image.handle,Layout::eTransferDstOptimal,regions);
     transition(cmd,image.handle,image.range,Layout::eTransferDstOptimal,sampled,
                Stage::eTransfer,Access::eTransferWrite,Stage::eVertexShader,Access::eShaderSampledRead);
     retired.emplace_back(serial,std::move(staging));
-    r.shown = !r.shown;
-    r.least[r.shown] = field->floor;
+    r.shown = target;
     r.blend = first ? 1.f : 0.f;
     r.moving = r.ready = true;
     if (first) probeTime = -1;
@@ -889,27 +966,49 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     auto weights = view.daylight;
     auto direction = glm::normalize(weights.x*scene.header.sun[0] + weights.y*scene.header.sun[1] +
                                     weights.z*scene.header.sun[2]);
-    if (direction != scene.sunDirection || (view.shadows && (moving || !previous.shadows || stale(scene.sunTime,60))))
-        scene.castSun(cmd, direction, view.time);
-    mark(Sun);
     const auto now = SDL_GetTicksNS();
     float dt = std::min(.1f, float((now - lastFrame)*1e-9));
     lastFrame = now;
+    // A vista pulou: nada entra ou sai aos poucos.
+    const bool jumped = !historyReady || glm::distance(view.eye,previous.eye) > 2.f;
+    if (scene.sectors.active() && !feedFrame) {
+        Span span(Slice::Streaming);
+        scene.sectors.stream(cmd,view.eye,sectorScale(),dt,serial,jumped);
+        for (const auto& box : scene.sectors.arrived) {
+            scene.dirtySun(box);
+            scene.dirtyLamp(box);
+            scene.dirtyFixed(box);
+        }
+        scene.sectors.arrived.clear();
+    }
+    if (direction != scene.sun.direction || scene.sectors.active() ||
+        (view.shadows && (moving || !previous.shadows || stale(scene.sunTime,60))))
+        scene.castSun(cmd, direction, view.eye, view.time);
+    mark(Sun);
     auto data = camera(view, dt, area);
     scene.select(data.viewProjection,view.eye,output);
+    scene.lights.choose(room,view,Frustum(data.viewProjection),scene.sectors.active() ? scene.studio.exterior.view : FLT_MAX,dt,jumped);
     {
         Span span(Slice::Streaming);
-        scene.stream.update(cmd,data,scene.batches,scene.bounds,scene.camera,scene.albedo,scene.normals);
+        scene.stream.update(cmd,data,scene.albedo,scene.normals,[&](auto&& want) {
+            for (size_t i = 0; i < scene.batches.size(); ++i)
+                if (scene.camera.status[i] == Visibility::Visible) want(scene.batches[i].layer,scene.bounds[i]);
+            for (const auto& s : scene.sectors.seen) {
+                const auto& b = scene.sectors.batch(s.batch);
+                want(b.layer,{b.center,b.half});
+            }
+        });
     }
-    std::memcpy(frame.uniforms.mapped, &data, sizeof(data));
-    check(vmaFlushAllocation(frame.uniforms.allocator, frame.uniforms.memory, 0, sizeof(data)));
     mark(Streaming);
     if (scene.lampTime < 0 || (data.lamp.w > 0 && view.shadows &&
         (moving || view.bulbOffset != scene.cachedBulb || stale(scene.lampTime,30))))
         scene.castLamp(cmd, view.bulbOffset, view.time);
     if (view.shadows)
-        scene.castFixed(cmd, std::span(data.lights).first(size_t(data.debug.y)), room.lightRadii,
-                        room.lightColors, view.eye, data.viewProjection);
+        scene.castFixed(cmd, room, view.eye, data.viewProjection, dt, !feedFrame, jumped);
+    scene.lights.write(room,view.eye,scene.cubeOf,scene.cubeStrength,view.shadows,frame.lights);
+    data.lightGrid = scene.lights.grid();
+    std::memcpy(frame.uniforms.mapped, &data, sizeof(data));
+    check(vmaFlushAllocation(frame.uniforms.allocator, frame.uniforms.memory, 0, sizeof(data)));
     mark(Lamp);
     if (view.flashlight && view.shadows && (frame.cachedBeam != data.flashVP || stale(frame.beamTime,60))) {
         frame.cachedBeam = data.flashVP;
@@ -917,7 +1016,7 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
         transition(cmd, frame.beam.handle, frame.beam.range, Layout::eUndefined, Layout::eDepthStencilAttachmentOptimal,
                    Stage::eNone, {}, depthStages, Access::eDepthStencilAttachmentWrite);
         const auto from = glm::inverse(data.flashVP) * glm::vec4(0,0,1,0);
-        scene.light.gather(scene.batches,scene.bounds,glm::vec3(from)/from.w,.06f);
+        scene.light.gather(scene.batches,scene.bounds,glm::vec3(from)/from.w,.06f,15.f);
         scene.cast(cmd, *frame.beam.view, beamSize, data.flashVP, {}, &scene.light);
         readable(cmd, frame.beam);
     } else if (!frame.beamReady) {
@@ -933,9 +1032,9 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
         glm::vec3(data.probeCenter) != scene.probeCenter : glm::distance(view.eye,scene.probeCenter) > 1.f;
     // No editor o relógio fica parado: corte de hora ou clima e edição de luz ou acabamento refazem o reflexo.
     bool cut = glm::distance(view.daylight,previous.daylight) > .1f || std::abs(view.rain-previous.rain) > .1f;
-    if (edit && (data.lights != probed.lights || data.lightColors != probed.lightColors || data.lightCones != probed.lightCones ||
-                 data.lampColor != probed.lampColor || std::memcmp(&data.finish,&probed.finish,sizeof(data.finish)) != 0)) {
-        probed = data;
+    if (edit && (room.lights != probed.lights || room.lightColors != probed.colors || room.lightCones != probed.cones ||
+                 std::memcmp(&data.finish,&probed.finish,sizeof(data.finish)) != 0)) {
+        probed = {room.lights,room.lightColors,room.lightCones,data.finish};
         cut = true;
     }
     if (probeTime < 0 || (view.reflections && (changedRoom || cut || !previous.reflections || view.lamp != previous.lamp ||
@@ -956,7 +1055,7 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
         colorTarget(cmd,frame.surfaces,true), colorTarget(cmd,frame.pigments,true)};
     vk::RenderingAttachmentInfo depth{.imageView = *frame.depth.view, .imageLayout = Layout::eDepthStencilAttachmentOptimal,
         .loadOp = vk::AttachmentLoadOp::eClear, .storeOp = vk::AttachmentStoreOp::eStore,
-        .clearValue = vk::ClearDepthStencilValue{1.f,0}};
+        .clearValue = vk::ClearDepthStencilValue{0.f,0}};
     vk::RenderingInfo info{.renderArea = {{0,0}, vp}, .layerCount = 1,
         .colorAttachmentCount = 3, .pColorAttachments = buffers, .pDepthAttachment = &depth};
     if (!countOverdraw) {
@@ -1219,7 +1318,7 @@ void Renderer::placeModel(std::string_view id, vec3 position, float yaw, float s
     const auto before = item->transform;
     item->place(position,yaw,scale,studio.models[item->model]);
     if (item->transform.positionScale == before.positionScale && item->transform.rotation == before.rotation) return;
-    scene.sunDirection = {};
+    scene.resun();
     scene.relight();
     s.probeTime = -1;
     for (auto& f : s.frames) f.beamTime = -1;
@@ -1243,7 +1342,7 @@ void Renderer::fracture(const Breach& breach) {
         scene.remnants->upload(s.gpu,breach.vertices,breach.indices,breach.vertices.size(),breach.indices.size());
     }
     scene.worldMeshes[2] = scene.remnants.get();
-    scene.sunDirection = {};
+    scene.resun();
     scene.relight();
     s.probeTime = -1;
     for (auto& f : s.frames) f.beamTime = -1;
@@ -1272,12 +1371,11 @@ Feed& Renderer::State::prepareFeed(vk::Extent2D size) {
     f.frame.submitted = gpu.device->createFenceUnique({});
     f.frame.timestamps = gpu.device->createQueryPoolUnique(
         {.queryType = vk::QueryType::eTimestamp, .queryCount = EffectCount + 1});
-    f.frame.uniforms.create(gpu, sizeof(Uniforms), vk::BufferUsageFlagBits::eUniformBuffer,
-        VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+    f.frame.createBuffers(gpu);
     vk::DescriptorPoolSize sizes[] = {
-        {vk::DescriptorType::eCombinedImageSampler, textureCount + 10},
+        {vk::DescriptorType::eCombinedImageSampler, samplerCount},
         {vk::DescriptorType::eUniformBuffer, 1},
-        {vk::DescriptorType::eStorageBuffer, 1}};
+        {vk::DescriptorType::eStorageBuffer, 3}};
     f.descriptors = gpu.device->createDescriptorPoolUnique(
         {.maxSets = 1, .poolSizeCount = uint32_t(std::size(sizes)), .pPoolSizes = sizes});
     f.frame.set = gpu.device->allocateDescriptorSets({.descriptorPool = *f.descriptors,
@@ -1443,12 +1541,12 @@ Resources Renderer::resources() const {
     r.vertexBytes = sizeof(Vertex);
     r.packageMs = s.packageMs;
     r.pipelinesMs = s.pipelinesMs;
-    r.geometry = bytes(scene.geometry);
+    r.geometry = bytes(scene.geometry) + scene.sectors.reserved();
     r.textures = bytes(scene.albedo) + bytes(scene.normals);
     r.thumbnails = bytes(scene.smallColor) + bytes(scene.smallNormal);
     r.panorama = bytes(scene.valley);
     r.indirect = bytes(scene.irradiance) + bytes(scene.bounce[0]) + bytes(scene.bounce[1]);
-    r.shadows = bytes(scene.shadow) + bytes(scene.lampShadow) + bytes(scene.fixedShadow);
+    r.shadows = bytes(scene.shadow) + bytes(scene.lampShadow) + bytes(scene.fixedShadow) + bytes(scene.farShadow);
     r.probes = bytes(scene.probe) + bytes(scene.probeDepth);
     for (const auto& f : s.frames) {
         r.frames += bytes(f.depth) + bytes(f.radiance) + bytes(f.surfaces) + bytes(f.pigments)
@@ -1500,7 +1598,7 @@ void Renderer::reloadShaders() {
     for (auto& f : s.frames) f.bloom.reload(s.gpu);
     if (s.feed && s.feed->ready) s.feed->frame.bloom.reload(s.gpu);
     if (s.deform) s.deform->reload(s.gpu);
-    scene.sunDirection = {};
+    scene.resun();
     scene.relight();
     s.probeTime = -1;
     for (auto& f : s.frames) f.beamTime = -1;
@@ -1523,7 +1621,7 @@ bool Renderer::loadPackage(const char* path) {
     auto next = std::make_unique<Scene>();
     next->load(s.gpu,room,s.edit,path,{});
     const auto& old = s.room;
-    bool reset = room.doors != old.doors || room.reversed != old.reversed ||
+    bool reset = room.doors != old.doors || room.latchLeft != old.latchLeft ||
         room.bodies.size() != old.bodies.size() || room.slabs != old.slabs || room.flights != old.flights ||
         room.stairs != old.stairs || room.clues != old.clues || room.removed != old.removed ||
         std::memcmp(room.bodies.data(),old.bodies.data(),room.bodies.size()*sizeof(Body)) != 0;
@@ -1536,6 +1634,7 @@ bool Renderer::loadPackage(const char* path) {
     s.active.swap(next);
     s.room = std::move(room);
     s.reaction = {};
+    s.streamedFrom = vec3(FLT_MAX);
     if (s.edit) s.edit->room = &s.room;
     else s.prepareReaction();
     s.fractured.clear();
@@ -1669,11 +1768,24 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
         }
         scene.studio.changed = false;
         s.prepareReaction();
-        scene.sunDirection = {};
+        scene.resun();
         scene.relight();
         s.probeTime = -1;
         for (auto& f : s.frames) f.beamTime = -1;
         s.historyReady = false;
+    }
+    if (scene.sectors.active()) {
+        if (const auto& wanted = scene.studio.exterior; wanted != scene.sectors.range()) {
+            if (scene.sectors.resized(wanted)) gpu.device->waitIdle();
+            scene.sectors.limit(gpu,wanted);
+            s.streamedFrom = vec3(FLT_MAX);
+        }
+        // Entrada na cena ou salto da vista: o que estiver à volta chega antes do quadro.
+        if (glm::distance(view.eye,s.streamedFrom) > 24) {
+            gpu.device->waitIdle();
+            scene.sectors.settle(gpu,view.eye,s.sectorScale(),s.serial);
+        }
+        s.streamedFrom = view.eye;
     }
     metrics.fenceMs = (beforeAcquire-beforeWait)*1e-6;
     const uint32_t presents = s.chain ? 1 : 0;

@@ -46,7 +46,7 @@ float3 resolve(int2 pixel, float2 uv, float z, float3 color, bool glass) {
         // A folga mantém o acúmulo da cena parada; só cai o que não pertence mais a este ponto.
         return max(float3(0.),lerp(color,clip(uv,color,old.rgb,.25),.875 * confidence));
     }
-    if (z >= 1.) return color;
+    if (z <= 0.) return color;
     float4 prev = mul(frame.previousVP, float4(positionAt(uv,z),1.));
     if (prev.w <= 0.) return color;
     float2 oldUV = prev.xy * (.5/prev.w) + .5;
@@ -87,7 +87,7 @@ Output main(float4 position : SV_Position) {
     float z = depthMap.Sample(uv).r;
     // Sem pigmento difuso no vidro. Guardar o movimento no sinal da profundidade
     // para rejeitar também o caso inverso: a cortina passa na frente do vidro.
-    bool glass = z < 1. && frame.weather.z > 0. && all(pigments.Load(int3(pixel,0)).rgb == 0.);
+    bool glass = z > 0. && frame.weather.z > 0. && all(pigments.Load(int3(pixel,0)).rgb == 0.);
     float3 x = resolve(pixel,uv,z,lighting.Sample(uv).rgb,glass);
     // Histórico linear antes de exposição e composição do diagnóstico.
     result.nextHistory = float4(x,glass ? -linearDepth(z) : linearDepth(z));

@@ -145,7 +145,8 @@ struct Replay::State {
     int yardDoor = -1;
     const Zone* kitchen = nullptr;
     glm::vec3 evidenceEye{}, evidenceForward{};
-    LightMask yardLight = 0, initialCircuits = 0;
+    int yardLight = -1;
+    LightMask initialCircuits, expectedCircuits; // Antes e depois de acender a arandela.
     bool crossedYardDoor = false;
     int neighborDoor = -1;
     const Zone* neighborEntrance = nullptr;
@@ -259,8 +260,8 @@ struct Replay::State {
         const auto light = std::ranges::find_if(room.lightIds, [](std::string_view id) { return id == kitchenLight; });
         if (light == room.lightIds.end()) throw std::runtime_error("Use o pacote da casa B com a arandela do quintal");
         const auto lightIndex = light - room.lightIds.begin();
-        yardLight = lightBit(lightIndex);
-        if (!(room.controlled & yardLight)) throw std::runtime_error("A arandela da casa B não está vinculada");
+        yardLight = int(lightIndex);
+        if (!room.controlled[lightIndex]) throw std::runtime_error("A arandela da casa B não está vinculada");
         const auto lamp = glm::vec3(room.lights[lightIndex]);
         for (int i = 0; i < room.doors; ++i) {
             const auto& door = room.bodies[i];
@@ -581,21 +582,22 @@ struct Replay::State {
         const auto& door = room.bodies[yardDoor];
         const unsigned doorBit = 1u << yardDoor;
         if (number == 1) {
-            initialCircuits = view.circuits;
-            const bool ok = observed.zone == kitchen && !(view.circuits & yardLight) && (observed.closed & doorBit) &&
+            initialCircuits = expectedCircuits = view.circuits;
+            expectedCircuits.set(size_t(yardLight));
+            const bool ok = observed.zone == kitchen && !view.circuits[size_t(yardLight)] && (observed.closed & doorBit) &&
                             view.daylight.z == 1.f && view.rain == 0.f && view.wetness == 0.f &&
                             std::abs(view.time - Replay::step) < 1e-8;
             auto failed = prove("início na cozinha, à noite e sem chuva", ok,
-                                {{"zona", zoneName(observed.zone)}, {"luz_ligada", bool(view.circuits & yardLight)},
+                                {{"zona", zoneName(observed.zone)}, {"luz_ligada", bool(view.circuits[size_t(yardLight)])},
                                  {"porta_fechada", bool(observed.closed & doorBit)}, {"periodos", vec(view.daylight)},
                                  {"chuva", view.rain}, {"tempo_s", view.time}});
             return failed.empty() ? "antes" : failed;
         }
         if (number == 2) {
             auto failed = prove("interruptor acionado por E",
-                                chosen.interact && (observed.closed & doorBit) && view.circuits == (initialCircuits | yardLight),
-                                {{"luz", std::string(kitchenLight)}, {"máscara_inicial", initialCircuits},
-                                 {"máscara_esperada", initialCircuits | yardLight}, {"máscara_observada", view.circuits},
+                                chosen.interact && (observed.closed & doorBit) && view.circuits == expectedCircuits,
+                                {{"luz", std::string(kitchenLight)}, {"circuitos_iniciais", initialCircuits.count()},
+                                 {"circuitos_esperados", expectedCircuits.count()}, {"circuitos_acesos", view.circuits.count()},
                                  {"porta_fechada", bool(observed.closed & doorBit)}});
             return failed.empty() ? "arandela ligada, porta fechada" : failed;
         }
@@ -614,10 +616,10 @@ struct Replay::State {
         if (!terminal) return {};
         const bool outside = crossedYardDoor && !observed.zone && player.position.y > door.center.y + .3f;
         auto failed = prove("atravessou da cozinha ao quintal",
-                            outside && (observed.open & doorBit) && view.circuits == (initialCircuits | yardLight),
+                            outside && (observed.open & doorBit) && view.circuits == expectedCircuits,
                             {{"cruzou_vão", crossedYardDoor}, {"posição_xz", vec(player.position)},
                              {"zona", zoneName(observed.zone)}, {"soleira_z", door.center.y},
-                             {"luz_ligada", bool(view.circuits & yardLight)}, {"porta_aberta", bool(observed.open & doorBit)}});
+                             {"luz_ligada", bool(view.circuits[size_t(yardLight)])}, {"porta_aberta", bool(observed.open & doorBit)}});
         return failed.empty() ? "depois" : failed;
     }
 

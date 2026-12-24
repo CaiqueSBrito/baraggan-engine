@@ -5,12 +5,31 @@
 #include <glm/geometric.hpp>
 #include <glm/trigonometric.hpp>
 #include <imgui.h>
+#include <algorithm>
 #include <cmath>
 
 namespace venn {
+// Entrada do raio na caixa, se vier antes de `depth`.
+inline bool intersects(const Bounds& box, glm::vec3 eye, glm::vec3 ray, float& depth) {
+    float enter = .025f, leave = depth;
+    for (int i = 0; i < 3; ++i) {
+        float d = box.center[i]-eye[i];
+        if (std::abs(ray[i]) < 1e-7f) {
+            if (std::abs(d) > box.half[i]) return false;
+        } else {
+            float t = d/ray[i], r = box.half[i]/std::abs(ray[i]);
+            enter = std::max(enter,t-r);
+            leave = std::min(leave,t+r);
+        }
+    }
+    if (enter > leave) return false;
+    depth = enter;
+    return true;
+}
 // Projeção da câmera do editor e traços desenhados sobre a cena 3D. A cena ocupa `area` na
 // tela; os traços são recortados a ela.
 struct Overlay {
+    static constexpr float nearest = .025f;
     glm::vec3 eye, forward, right, up;
     ImVec2 center;
     float focal;
@@ -38,11 +57,16 @@ struct Overlay {
     bool project(glm::vec3 world, ImVec2& out) const {
         const glm::vec3 p = world-eye;
         const float z = glm::dot(p,forward);
-        if (z <= .025f) return false;
+        if (z <= nearest) return false;
         out = {center.x+glm::dot(p,right)*focal/z,center.y-glm::dot(p,up)*focal/z};
         return true;
     }
+    // O trecho atrás da câmera é cortado.
     void stroke(glm::vec3 from, glm::vec3 to, ImU32 color, float width = 1.6f) const {
+        constexpr float cut = 2*nearest;
+        const float start = glm::dot(from-eye,forward), end = glm::dot(to-eye,forward);
+        if (start < cut && end >= cut) from += (to-from)*((cut-start)/(end-start));
+        else if (end < cut && start >= cut) to += (from-to)*((cut-end)/(start-end));
         ImVec2 a,b;
         if (!project(from,a) || !project(to,b)) return;
         list.AddLine(a,b,IM_COL32(8,16,23,150),width+1.4f);
@@ -63,13 +87,8 @@ struct Overlay {
         stroke(tip,tip-facing*.16f-side*.1f,color);
     }
     void box(const Bounds& bounds, ImU32 color, float width) const {
-        ImVec2 corners[8];
-        for (int k = 0; k < 8; ++k)
-            if (!project(bounds.center+bounds.half*glm::vec3(k&1 ? 1:-1,k&2 ? 1:-1,k&4 ? 1:-1),corners[k])) return;
-        for (int k = 0; k < 8; ++k) for (int bit : {1,2,4}) if (!(k&bit)) {
-            list.AddLine(corners[k],corners[k|bit],IM_COL32(8,16,23,145),width+1.6f);
-            list.AddLine(corners[k],corners[k|bit],color,width);
-        }
+        const auto corner = [&](int k) { return bounds.center+bounds.half*glm::vec3(k&1 ? 1:-1,k&2 ? 1:-1,k&4 ? 1:-1); };
+        for (int k = 0; k < 8; ++k) for (int bit : {1,2,4}) if (!(k&bit)) stroke(corner(k),corner(k|bit),color,width);
     }
 };
 } // namespace venn

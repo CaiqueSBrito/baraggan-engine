@@ -63,7 +63,7 @@ COMMANDS = {
 KINDS = sorted(STRUCTURAL.keys() | {'building', 'foundation', 'room', 'asset', 'fixtures', 'switch', 'outlet',
                                     'passage', 'arch', 'light'})
 COMPONENTS = {
-    'classification': {'type': 'enum', 'values': ['playable', 'scenery']},
+    'classification': {'type': 'enum', 'values': ['playable', 'scenery', 'street']},
     'name': {'type': 'string'},
     'position': {'type': 'vec3', 'unit': 'm', 'axes': 'XYZ'},
     'rect': {'type': 'vec4', 'unit': 'm', 'axes': 'x0 z0 x1 z1 (stairs: x0 x1 z0 z1)'},

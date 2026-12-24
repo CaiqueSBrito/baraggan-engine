@@ -181,6 +181,8 @@ const char* Editor::refusal(Edit edit) const {
         }
         return "";
     }
+    if (!chosen && lots.chosenBounds())
+        return edit == Edit::Duplicate || edit == Edit::Remove ? "" : "Ruas, construções e casas mudam no inspetor.";
     if (!chosen) return "Escolha uma peça.";
     const auto& o = objects[selected];
     if (o.isSwitch) return edit == Edit::Rename ? "O interruptor não tem nome próprio." :
@@ -220,6 +222,12 @@ void Editor::arrangeAll(const char* op) {
         if (std::ranges::find(made,objects[i].id) != made.end()) select(int(i),true);
 }
 
+void Editor::reshape(const Json& action) {
+    if (action.is_null()) return;
+    if (action.at("op") == "open") visit({{"source",source},{"casa",action.at("id")}});
+    else if (request("district",house,action)) recordStudio();
+}
+
 void Editor::editSelection(Edit edit) {
     if (const char* why = refusal(edit); *why) {
         notify(why);
@@ -233,6 +241,11 @@ void Editor::editSelection(Edit edit) {
     if (edit == Edit::Rename) {
         renaming = workspace.inspectorOpen = true;
         workspace.clean = false;
+        return;
+    }
+    if (selected < 0 && decal < 0) { // Lote do bairro, escolhido na cena.
+        if (edit == Edit::Duplicate) lots.duplicate();
+        else reshape({{"op","remove"},{"id",lots.chosen()}});
         return;
     }
     if (decal >= 0) {
@@ -262,7 +275,7 @@ void Editor::editSelection(Edit edit) {
             transform(o,o.saved);
             finishEdit();
         }
-        for (const char* section : {"instances","npcs","objects","lights","sounds","devices","acoustics","bindings"})
+        for (const char* section : {"instances","npcs","objects","lights","sounds","devices","acoustics","motion","bindings"})
             if (entry(draft,section,id) || entry(saved,section,id)) restoreLink(section,id);
         if (o.isLight) {
             const auto fixed = Json::json_pointer("/finishes")/houses[house]/"lights"/id;
@@ -325,6 +338,17 @@ std::vector<Editor::Action> Editor::actions(View& view) {
     make("Som","create_sound",closed);
     make("Decalque","create_decal",*closed ? closed : Finishes::decalCount(draft,houses[house]) >= Finishes::decalLimit ?
          "Esta casa já tem 8 decalques." : "");
+    const char* alone = district.empty() ? "Abra um bairro para criar casas, construções e ruas." : "";
+    auto found = [&](const char* text, DistrictPanel::Start what) {
+        add("Criar",text,"",[this,what] {
+            select(-1);
+            if (workspace.space != Space::Plan || !districtMap) workspace.space = Space::Scene;
+            lots.begin(what);
+        },alone);
+    };
+    found("Casa no bairro",DistrictPanel::Start::House);
+    found("Construção de cenário",DistrictPanel::Start::Scenery);
+    found("Rua",DistrictPanel::Start::Street);
 
     for (const auto& tab : tabs) if (tab.space != Space::Play)
         add("Ver",tab.name,tab.shortcut,[this,space = tab.space] { go(space); },"",workspace.space == tab.space);
@@ -385,7 +409,7 @@ void Editor::shortcuts(const View& view) {
 #endif
     if (workspace.space != Space::Scene) return;
     if (pressed(ImGuiKey_F2)) editSelection(Edit::Rename);
-    if (pressed(ImGuiKey_Delete) && (selected >= 0 || decal >= 0)) editSelection(Edit::Remove);
+    if (pressed(ImGuiKey_Delete) && (selected >= 0 || decal >= 0 || lots.chosenBounds())) editSelection(Edit::Remove);
     for (const auto& [key,tool] : {std::pair{ImGuiKey_1,Handle::Move},{ImGuiKey_2,Handle::Turn},{ImGuiKey_3,Handle::Scale}})
         if (pressed(key)) handle = handle == tool ? Handle::None : tool;
 }
@@ -711,8 +735,9 @@ void Editor::statusBar() {
             }
             text += snap ? "  ·  Alt: sem ímã  ·  " : "  ·  ";
         } else if (selected >= 0 && locked.contains(objects[selected].id)) text = "Peça travada  ·  ";
-        if (selected >= 0) text += "F: enquadrar  ·  ";
-        if (selected >= 0 || decal >= 0 || !element.empty() || surface.layer >= 0 || !occurrences.selection().empty())
+        if (lots.chosenBounds()) text = "Arraste para mover  ·  Puxe os cantos para mudar o tamanho  ·  ";
+        if (selected >= 0 || lots.chosenBounds()) text += "F: enquadrar  ·  ";
+        if (selected >= 0 || decal >= 0 || !element.empty() || surface.layer >= 0 || !occurrences.selection().empty() || lots.active())
             text += "Esc: soltar a seleção  ·  ";
         else text = "Clique numa peça ou superfície  ·  ";
         text += "Botão direito: olhar  ·  WASD, Q e E: voar";
@@ -940,11 +965,7 @@ void Editor::draw(View& view) {
                 drawing.tools.size.x = std::max(0.f,drawing.tools.size.x-corner.size.x);
             }
             if (districtMap) {
-                const auto action = lots.draw(district,true,drawing);
-                if (!action.is_null()) {
-                    if (action.at("op") == "open") visit({{"source",source},{"casa",action.at("id")}});
-                    else if (request("district",house,action)) recordStudio();
-                }
+                reshape(lots.draw(district,true,drawing));
             } else {
                 const std::string before = element;
                 const auto action = plan.draw(sheet,view,drawing,element);
@@ -992,6 +1013,7 @@ void Editor::draw(View& view) {
             else if (workspace.space != Space::Scene) workspace.space = Space::Scene;
             else if (selected >= 0 || decal >= 0 || !element.empty() || surface.layer >= 0 || !occurrences.selection().empty())
                 select(-1);
+            else if (lots.active()) lots.release();
             else {
                 select(-1); // Solta também o item da Biblioteca.
                 workspace.clean = false;

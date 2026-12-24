@@ -164,14 +164,17 @@ private:
 
 bool visible(const Room& room, const View& view, vec3 from, vec3 to) {
     if (norm2(from-to) < 1e-10f) return true;
-    for (const auto& slab : room.slabs)
-        if (segmentBox(from,to,point(slab.low,slab.bottom),point(slab.high,slab.top),1e-4f,.9999f)) return false;
-    for (int i = 0; i < int(room.bodies.size()); ++i) {
-        if (!active(room,i)) continue;
+    if (room.slabsAlong(xz(from),xz(to),0,[&](int i) {
+        const auto& slab = room.slabs[i];
+        return segmentBox(from,to,point(slab.low,slab.bottom),point(slab.high,slab.top),1e-4f,.9999f);
+    })) return false;
+    const auto hides = [&](int i) {
+        if (!active(room,i)) return false;
         const auto b = posed(room,view,i);
-        if (segmentBox({local(b,from),from.y},{local(b,to),to.y},{-b.half,b.bottom},{b.half,b.top},1e-4f,.9999f))
-            return false;
-    }
+        return segmentBox({local(b,from),from.y},{local(b,to),to.y},{-b.half,b.bottom},{b.half,b.top},1e-4f,.9999f);
+    };
+    for (int i = 0; i < std::min(room.rug(),int(room.bodies.size())); ++i) if (hides(i)) return false;
+    if (room.bodiesAlong(xz(from),xz(to),0,hides)) return false;
     // Sem lajes no pacote, o piso de cada cômodo é o que separa os andares.
     if (!room.hasNavigation && from.y != to.y) for (const auto& zone : room.zones) {
         const float t = (zone.floor-from.y)/(to.y-from.y);

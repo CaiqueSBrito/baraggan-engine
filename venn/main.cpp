@@ -663,6 +663,8 @@ void run(SDL_Window* window, const Options& opts) {
     std::optional<Acoustics> acoustics;
     std::optional<Audio> audio;
     auto enter = [&] {
+        const auto& profiles = renderer.room().profiles;
+        if (actors) actors->setMotion(profiles ? *profiles : nlohmann::json{});
         player.emplace(renderer.room(),camera.view);
     };
     auto listen = [&] {
@@ -983,7 +985,7 @@ void run(SDL_Window* window, const Options& opts) {
                 view.daylight = glm::vec3(0);
                 view.daylight[preview.period] = 1;
                 view.rain = view.wetness = intensity[preview.sky];
-                view.circuits = preview.lights ? ~venn::LightMask(0) : 0;
+                preview.lights ? view.circuits.set() : view.circuits.reset();
                 view.lamp = preview.lights || renderer.initial.lamp;
                 view.motion = renderer.initial.motion;
                 const auto& room = renderer.room();

@@ -11,4 +11,5 @@ struct Surface {
     [[vk::location(8)]] nointerpolation float blend;
     [[vk::location(9)]] nointerpolation float cutout;
     [[vk::location(10)]] nointerpolation float cutoutRoughness;
+    [[vk::location(11)]] nointerpolation float fade; // Blocos do exterior em transição: opacidade, ou a negativa do que os cobre.
 };

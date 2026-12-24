@@ -1025,7 +1025,7 @@ struct Machine::Impl {
     std::vector<Program> programs;
     std::vector<Instance> instances;
     std::unordered_map<std::string, std::uint32_t> byObject;
-    LightMask controlledMask = 0;
+    LightMask controlledMask;
     std::optional<std::string> failure;
     Machine::Halt haltAt; // Do primeiro erro; some no próximo avanço ou gatilho.
     std::vector<NpcDef> npcDefs;
@@ -1261,7 +1261,7 @@ struct Machine::Impl {
                 if (node.op == Op::LightOn || node.op == Op::LightOff || node.op == Op::LightToggle) {
                     if (node.a.kind == Input::Kind::Parameter) {
                         const std::uint32_t light = instance.refs[node.a.source];
-                        if (light < maxLights) controlledMask |= lightBit(light);
+                        if (light < maxLights) controlledMask.set(light);
                     }
                 } else if (node.op == Op::Connect && node.a.kind == Input::Kind::Parameter) {
                     const std::uint32_t target = instance.refs[node.a.source];

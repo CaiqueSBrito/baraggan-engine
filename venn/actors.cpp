@@ -1,4 +1,5 @@
 #include "actors.hpp"
+#include "motion.hpp"
 #include "occurrence.hpp"
 
 #include <glm/geometric.hpp>
@@ -32,6 +33,7 @@ constexpr uint32_t MaxBones = 255;
 constexpr uint32_t MaxChannels = MaxBones + 2; // Depois das juntas, a pegada de cada mão na arma.
 constexpr uint32_t MaxLayers = 128;
 constexpr size_t MaxClips = 19;
+constexpr int Roam = -1; // No lugar de um clipe, a base de movimento: parado, andando, virando, mancando.
 constexpr uint8_t KindCharacter = 0;
 constexpr uint8_t KindCreature = 1;
 constexpr uint8_t KindPlayer = 2;
@@ -41,28 +43,28 @@ constexpr float Tau = 2 * std::numbers::pi_v<float>;
 constexpr float HalfPi = std::numbers::pi_v<float> * .5f;
 constexpr vec3 Up{0, 1, 0}, Forward{0, 0, 1}, Right{1, 0, 0};
 constexpr size_t LargestCreatures = 4; // Quantas da maior espécie cabem de perto ao mesmo tempo.
-constexpr float Settle = .3f; // Segundos para uma troca de pose se completar.
+constexpr float Settle = .1f; // Segundos em que uma troca de pose fica pela metade.
+constexpr float Give = .04f;  // Metros que o quadril desce, no plano, para um pé apoiado alcançar o chão.
+constexpr float Reach = .975f; // Parte da perna esticada que um pé apoiado usa.
+constexpr float Hurt = .12f;  // Ferimento a partir do qual o corpo manca.
 constexpr float Leap = 1.5f;  // Acima disto o corpo foi posto em outro lugar, e não se moveu até lá.
 
 enum ResidentClip : uint32_t {
-    RIdle, RWalk, RCarried, RClean, RDie, RDrink, REat, RFall, RFear, RLie, RLimp, RPain, RShock, RSit, RSleep,
-    RStand, RTalk, RTurn, RWake, ResidentClipCount
+    RIdle, RCarried, RClean, RDie, RDrink, REat, RFall, RFear, RLie, RPain, RShock, RSit, RSleep, RStand, RTalk,
+    RTurn, RWake, ResidentClipCount
 };
 enum BaneClip : uint32_t {
-    BIdle, BWalk, BRun, BQuiet, BRetreat, BLeft, BRight, BRaise, BRecoil, BPump, BReload1, BReload2, BReload3,
-    BReload4, BStrike, BCarry, BaneClipCount
+    BIdle, BRaise, BRecoil, BPump, BReload1, BReload2, BReload3, BReload4, BStrike, BCarry, BaneClipCount
 };
-static_assert(ResidentClipCount == 19 && BaneClipCount == 16);
-static_assert(uint32_t(ResidentMotion::Wake) == ResidentClipCount &&
+static_assert(uint32_t(ResidentMotion::Wake) - uint32_t(ResidentMotion::Idle) == RWake &&
               uint32_t(BaneMotion::Carry) == BaneClipCount);
 // Nomes no pacote, na ordem dos enums acima.
 constexpr std::array<std::string_view, ResidentClipCount> ResidentClips{
-    "idle", "walk", "Carried", "Clean", "Die", "Drink", "Eat", "Fall", "Fear", "Lie", "Limp", "Pain", "Shock", "Sit",
-    "Sleep", "Stand", "Talk", "Turn", "Wake"
+    "idle", "Carried", "Clean", "Die", "Drink", "Eat", "Fall", "Fear", "Lie", "Pain", "Shock", "Sit", "Sleep",
+    "Stand", "Talk", "Turn", "Wake"
 };
 constexpr std::array<std::string_view, BaneClipCount> BaneClips{
-    "idle", "walk", "run", "quiet", "retreat", "left", "right", "raise", "recoil", "pump", "reload1", "reload2",
-    "reload3", "reload4", "strike", "Bane_Carry"
+    "idle", "raise", "recoil", "pump", "reload1", "reload2", "reload3", "reload4", "strike", "Bane_Carry"
 };
 
 struct LayerInfo {
@@ -109,11 +111,12 @@ struct Limb {
 };
 struct Leg {
     Limb limb;
+    float length{};
     std::array<vec3, 2> sole{};
     quat rest{1.f, 0.f, 0.f, 0.f};
 };
 struct Clip {
-    enum : uint32_t { Loops = 1, Contacts = 2, Stretches = 4, Expressions = 8, Known = 15 };
+    enum : uint32_t { Loops = 1, Stretches = 4, Expressions = 8, Known = Loops | Stretches | Expressions };
     std::string name;
     uint32_t frames{}, flags{};
     float duration{}, stride{};
@@ -121,7 +124,6 @@ struct Clip {
     std::vector<std::array<float, 2>> contact; // Quanto cada pé se apoia em cada quadro.
     std::vector<Stretch> stretch;              // Deformação de cada junta; vazio quando só giram e andam.
     std::vector<vec3> expression;
-    float lead{}; // Parcela do ciclo em que o primeiro pé está no meio do apoio.
     bool loops() const { return (flags & Loops) != 0; }
 };
 // Parte de uma criatura. Fora do corpo, cada junta dela se recolhe à junta-âncora.
@@ -130,23 +132,42 @@ struct Part {
     std::string id;
     std::vector<Joint> joints;
 };
+// O que separa a pose exibida da que a fonte dá, e com que rapidez isso muda.
+struct Drift { vec3 place, placeRate, turn, turnRate; };
+// Um pé no mundo. Apoiado, o ponto da sola que toca o chão não sai do lugar: a diferença para a pose se acumula
+// em `gap` e `turn`, e se desfaz com o pé no ar.
+struct Foothold {
+    bool held{}, touching{};
+    float plant{};
+    float ground{}, level{}; // Altura do piso onde o pé pisa, no mundo, e a que o pé já alcançou.
+    float step = -1.f; // Avanço do passo que reposiciona o pé, de 0 a 1; negativo sem passo.
+    vec2 gap{}, gapRate{};
+    float turn{}, turnRate{}, heading{};
+    float away{}; // Do quadril ao pé apoiado, no plano.
+    std::array<vec2, 2> sole{}; // Onde a pose punha o calcanhar e a ponta no último quadro.
+};
 // O que um corpo em cena leva de um quadro para o outro.
 struct Motion {
-    std::array<float, MaxClips> clipTime{}, clipWeight{};
+    std::array<float, MaxClips> clipTime{};
     float walkPhase{}, voicePhase{}, move{}, wound{}, talk{}, blink{}, blinkClock{};
-    float upperWeight{}, upperTime{}, carryWeight{}, carryTime{}, armed{}, posed{};
-    int upperClip = -1, action = -1;
-    // Troca de fonte da pose: o que separava a última pose exibida da nova se desfaz em `span` segundos.
-    int source = -1;
-    bool changed{};
-    float left{}, span = Settle;
-    std::vector<Pose> shown, gap;
+    float upperWeight{}, upperTime{}, carryWeight{}, carryTime{}, grip{}, armed{}, low{}, posed{};
+    int upperClip = -1;
+    motion::Mover mover;
+    const motion::Profile* profile{};
+    uint32_t profileRevision{};
+    // Velocidade medida entre quadros, em duas etapas: a simulação pode andar a outro passo que o do desenho.
+    std::array<vec3, 2> velocity{}; // x e z no mundo; em y, o giro.
+    // Troca de fonte da pose: a diferença some aos poucos, pela metade a cada `half` segundos.
+    int source = Roam;
+    bool changed{}, jumped{};
+    float since{}, half = Settle, step{};
+    std::vector<Pose> shown, before;
+    std::vector<Drift> drift;
     std::vector<Stretch> stretched, stretchGap;
     vec3 expression{}, expressionGap{};
-    vec3 feet{}, feetGap{};
-    float yaw{}, yawGap{};
-    // Apoio dos pés: altura do piso sob cada um, descida do quadril e quanto a correção vale.
-    std::array<float, 2> tread{};
+    vec3 at{}, feet{}, feetGap{}; // Onde o corpo está, e onde se vê.
+    float facing{}, yaw{}, yawGap{};
+    std::array<Foothold, 2> footholds{};
     float sink{}, footing{};
     bool seen{};
 };
@@ -156,15 +177,19 @@ struct Model {
     float height = 1.7f, radius = 0.25f;
     std::array<Lod, 2> lods;
     float floor{};
-    uint32_t joints{}, channels{}, hips{}, spine{}, chest{}, head{};
+    uint32_t joints{}, channels{}, hips{}, spine{}, chest{};
     // Só no personagem jogável: a arma, o que se move nela e os braços, o de apoio primeiro.
     uint32_t weapon{};
     std::vector<uint8_t> weaponMask;
+    std::vector<float> sway; // Quanto do balanço da captura chega a cada junta do tronco com a arma nas mãos.
     std::array<Limb, 2> arms;
     std::vector<Bone> bones;
     std::vector<uint32_t> order;
-    std::array<Leg, 2> legs;
+    std::array<Leg, 2> legs; // Esquerda e direita.
     std::vector<uint8_t> spineMask;
+    std::vector<motion::Bind> binds; // Vazio em quem não tem corpo de gente.
+    std::optional<motion::Mapping> mapping;
+    std::vector<Pose> rest;
     std::vector<Clip> clips;
     // Só na criatura. O primeiro clipe dela é a pose de repouso.
     float stride{};
@@ -243,7 +268,6 @@ float smooth(float low, float high, float value) {
 }
 float wrap(float v) { return v - std::floor(v); }
 float seconds(float value) { return std::isfinite(value) ? std::max(0.f, value) : 0.f; }
-float motionOf(const Actor& actor) { return std::isfinite(actor.speed) ? std::max(0.f, actor.speed) : 0.f; }
 float approach(float dt, float rate, bool snap) {
     return snap ? 1.f : -std::expm1(-std::max(0.f, dt) * rate);
 }
@@ -365,7 +389,6 @@ void readClip(Reader& input, Clip& clip, uint32_t joints) {
                   std::isfinite(clip.duration) && clip.duration > 0.f && clip.duration <= 3600.f &&
                   std::isfinite(clip.stride) && clip.stride >= 0.f, "clipe de animação inválido");
     input.block(clip.samples, size_t(clip.frames) * joints);
-    if (clip.flags & Clip::Contacts) input.block(clip.contact, clip.frames);
     if (clip.flags & Clip::Stretches) input.block(clip.stretch, size_t(clip.frames) * joints);
     if (clip.flags & Clip::Expressions) input.block(clip.expression, clip.frames);
     for (const auto& sample : clip.samples) {
@@ -373,8 +396,6 @@ void readClip(Reader& input, Clip& clip, uint32_t joints) {
         input.require(finite(sample.origin) && std::isfinite(norm) && std::abs(norm - 1.f) < .002f,
                       "quadro de animação inválido");
     }
-    for (const auto& contact : clip.contact)
-        for (float weight : contact) input.require(weight >= 0.f && weight <= 1.f, "peso de apoio inválido");
     for (const auto& stretch : clip.stretch)
         input.require(finite(stretch[0]) && finite(stretch[1]), "deformação de junta inválida");
     for (const auto& expression : clip.expression)
@@ -387,15 +408,13 @@ void readClips(Reader& input, Model& model) {
     for (auto& clip : model.clips) readClip(input, clip, model.joints);
 }
 // Deixa em `model.clips` os clipes que o código usa, na ordem do enum deles.
-void pickClips(Reader& input, Model& model, std::span<const std::string_view> names, auto gait) {
+void pickClips(Reader& input, Model& model, std::span<const std::string_view> names) {
     std::vector<Clip> picked;
     picked.reserve(names.size());
-    for (uint32_t c = 0; c < names.size(); ++c) {
-        const auto found = std::ranges::find(model.clips, names[c], &Clip::name);
+    for (auto name : names) {
+        const auto found = std::ranges::find(model.clips, name, &Clip::name);
         if (found == model.clips.end())
-            input.require(false, "\"" + model.id + "\" não tem o clipe \"" + std::string(names[c]) + "\"");
-        input.require(gait(c) ? found->stride > .01f && found->stride < 10.f && !found->contact.empty()
-                              : found->stride == 0.f, "passada de locomoção inválida");
+            input.require(false, "\"" + model.id + "\" não tem o clipe \"" + std::string(name) + "\"");
         picked.push_back(std::move(*found));
     }
     model.clips = std::move(picked);
@@ -463,9 +482,8 @@ void readHumanoid(Reader& input, Model& model) {
     model.hips = input.get<uint32_t>();
     model.spine = input.get<uint32_t>();
     model.chest = input.get<uint32_t>();
-    model.head = input.get<uint32_t>();
-    input.require(model.hips < n && model.spine < n && model.chest < n && model.head < n,
-                  "marcos do rig inválidos");
+    const auto head = input.get<uint32_t>();
+    input.require(model.hips < n && model.spine < n && model.chest < n && head < n, "marcos do rig inválidos");
     for (auto& leg : model.legs) {
         leg.limb.joints = input.get<std::array<uint32_t, 3>>();
         leg.sole = input.get<std::array<vec3, 2>>();
@@ -473,6 +491,22 @@ void readHumanoid(Reader& input, Model& model) {
                       finite(leg.sole[0]) && finite(leg.sole[1]), "referências do pé inválidas");
     }
     input.require(model.legs[0].limb.joints[0] != model.legs[1].limb.joints[0], "cadeia de locomoção duplicada");
+    model.binds.resize(n);
+    model.sway.assign(n, 0.f);
+    std::array<uint32_t, motion::Joints> bones;
+    for (uint32_t c = 0; c < motion::Joints; ++c) {
+        const auto j = bones[c] = input.get<uint32_t>();
+        const auto q = input.get<vec4>();
+        if (j == motion::None) continue;
+        input.require(j < n && model.binds[j].joint == motion::None && std::abs(glm::dot(q, q) - 1.f) < .002f,
+                      "mapa de movimento inválido");
+        model.binds[j] = {c, {q.w, q.x, q.y, q.z}};
+        // O quadril balança inteiro; daí até a cabeça, cada vez menos, para a arma não acompanhar o passo.
+        if (c >= motion::Chest && c <= motion::Head) model.sway[j] = .7f - .1f * float(c - motion::Chest);
+    }
+    if (bones[motion::LeftAnkle] == model.legs[1].limb.joints[2]) std::swap(model.legs[0], model.legs[1]);
+    input.require(bones[motion::Hips] == model.hips && bones[motion::LeftAnkle] == model.legs[0].limb.joints[2] &&
+                  bones[motion::RightAnkle] == model.legs[1].limb.joints[2], "o mapa de movimento não chega às pernas");
     if (model.kind == KindPlayer) model.channels += uint32_t(model.arms.size());
     model.spineMask.assign(model.channels, 1); // A pegada segue as camadas do tronco.
     std::fill_n(model.spineMask.begin(), n, uint8_t(0));
@@ -519,11 +553,6 @@ void readHumanoid(Reader& input, Model& model) {
                       "coxa, canela e pé fora de sequência");
         leg.limb = limbOf(model.bones, leg.limb.joints);
     }
-    readClips(input, model);
-    if (model.kind == KindPlayer)
-        pickClips(input, model, BaneClips, [](uint32_t c) { return c >= BWalk && c <= BRight; });
-    else
-        pickClips(input, model, ResidentClips, [](uint32_t c) { return c == RWalk; });
 }
 
 // Um arquivo de personagens. As texturas ficam por ler até se saber quais modelos valem.
@@ -531,8 +560,8 @@ struct Package {
     Package(const std::filesystem::path& path, bool creatures) : input(path) {
         const auto magic = input.get<std::array<char, 4>>();
         const auto [version, count, layers] = input.get<std::array<uint32_t, 3>>();
-        input.require(magic == std::array{'V', 'A', 'C', 'T'} && version == 5 && count >= 1 && count <= input.remaining() &&
-                      layers <= MaxLayers, "cabeçalho ou versão incompatível (esperado VACT v5)");
+        input.require(magic == std::array{'V', 'A', 'C', 'T'} && version == 6 && count >= 1 && count <= input.remaining() &&
+                      layers <= MaxLayers, "cabeçalho ou versão incompatível (esperado VACT v6)");
         input.block(looks, layers);
         used.resize(layers);
         models.resize(count);
@@ -557,8 +586,15 @@ struct Package {
                           (model.joints || model.kind == KindCreature), "rig do modelo incompatível");
             if (model.joints) {
                 readBones(input, model);
+                const bool humanoid = input.get<uint8_t>() != 0;
+                input.require(humanoid || model.kind == KindCreature, "personagem sem mapa de movimento");
+                if (humanoid) readHumanoid(input, model);
                 if (model.kind == KindCreature) readCreature(input, model);
-                else readHumanoid(input, model);
+                else {
+                    readClips(input, model);
+                    if (model.kind == KindPlayer) pickClips(input, model, BaneClips);
+                    else pickClips(input, model, ResidentClips);
+                }
             }
             for (size_t k = 0; k < 2; ++k) readLod(input, model.lods[k], model.joints, looks, rests[i][k]);
             const auto& [near, far] = model.lods;
@@ -597,33 +633,6 @@ void sampleLocal(const Model& model, const Clip& clip, float time, Skeleton& loc
     const Cursor c = cursor(clip, time);
     for (uint32_t j = 0; j < model.channels; ++j) local[j] = sample(clip, c, j, model.channels);
 }
-void composeWeighted(const Model& model, const Motion& m, Skeleton& local) {
-    std::array<Cursor, MaxClips> cursors{};
-    float total = 0.f;
-    for (uint32_t c = 0; c < model.clips.size(); ++c)
-        if (m.clipWeight[c] > 1e-4f) {
-            cursors[c] = cursor(model.clips[c], m.clipTime[c]);
-            total += m.clipWeight[c];
-        }
-    if (!(total > 0.f)) {
-        sampleLocal(model, model.clips[0], 0.f, local);
-        return;
-    }
-    for (uint32_t j = 0; j < model.channels; ++j) {
-        vec3 position{0.f};
-        quat rotation{1.f, 0.f, 0.f, 0.f};
-        float accumulated = 0.f;
-        for (uint32_t c = 0; c < model.clips.size(); ++c) {
-            if (m.clipWeight[c] <= 1e-4f) continue;
-            const float w = m.clipWeight[c] / total;
-            const Pose p = sample(model.clips[c], cursors[c], j, model.channels);
-            position += p.origin * w;
-            rotation = accumulated == 0.f ? p.rotation : blend(rotation, p.rotation, w / (accumulated + w));
-            accumulated += w;
-        }
-        local[j] = {position * (1.f / accumulated), glm::normalize(rotation)};
-    }
-}
 void solveWorld(const Model& model, const Skeleton& local, Skeleton& world) {
     for (uint32_t j : model.order) {
         Pose p = local[j];
@@ -637,19 +646,43 @@ void solveWorld(const Model& model, const Skeleton& local, Skeleton& world) {
 float bottom(const Leg& leg, const Pose& foot) {
     return foot.origin.y + std::min((foot.rotation * leg.sole[0]).y, (foot.rotation * leg.sole[1]).y);
 }
+// Mede o corpo em repouso e o veste com o mapa.
+void fit(Model& model, const motion::Library& library) {
+    Skeleton local{}, world{};
+    for (uint32_t j = 0; j < model.joints; ++j) {
+        const Sample& rest = model.clips.front().samples[j];
+        local[j] = {rest.origin, unpack(rest)};
+    }
+    solveWorld(model, local, world);
+    model.rest.assign(local.begin(), local.begin() + model.joints);
+    motion::Build build;
+    for (auto& leg : model.legs) {
+        const auto [thigh, shin, foot] = leg.limb.joints;
+        leg.rest = world[foot].rotation;
+        leg.length = glm::distance(world[thigh].origin, world[shin].origin) +
+                     glm::distance(world[shin].origin, world[foot].origin);
+        build.leg += .5f * leg.length;
+        build.drop += .5f * (world[model.hips].origin.y - world[thigh].origin.y);
+        build.ankle += .5f * (world[foot].origin.y - bottom(leg, world[foot]) + model.floor);
+    }
+    std::vector<int32_t> parents;
+    std::vector<quat> rotations;
+    for (uint32_t j = 0; j < model.joints; ++j) {
+        parents.push_back(model.bones[j].parent);
+        rotations.push_back(local[j].rotation);
+    }
+    model.mapping.emplace(library, std::move(model.binds), std::move(parents), model.order, std::move(rotations), build);
+}
 // O que só se sabe com o corpo montado: a pegada das mãos na arma e o apoio dos pés em cada quadro.
 void prepare(Model& model) {
     Skeleton local{}, world{};
     for (auto& clip : model.clips) {
         const auto source = std::exchange(clip.samples, {});
         clip.samples.reserve(size_t(clip.frames) * model.channels);
-        const bool derive = clip.contact.empty();
         for (uint32_t f = 0; f < clip.frames; ++f) {
             const auto frame = std::span{source}.subspan(size_t(f) * model.joints, model.joints);
             for (uint32_t j = 0; j < model.joints; ++j) local[j] = {frame[j].origin, unpack(frame[j])};
             solveWorld(model, local, world);
-            if (&clip == model.clips.data() && f == 0)
-                for (auto& leg : model.legs) leg.rest = world[leg.limb.joints[2]].rotation;
             clip.samples.insert(clip.samples.end(), frame.begin(), frame.end());
             for (uint32_t i = 0; i < model.channels - model.joints; ++i) {
                 const Pose& weapon = world[model.weapon];
@@ -657,8 +690,7 @@ void prepare(Model& model) {
                 const quat inverse = glm::conjugate(weapon.rotation), grip = glm::normalize(inverse * hand.rotation);
                 clip.samples.push_back({inverse * (hand.origin - weapon.origin), {grip.x, grip.y, grip.z, grip.w}});
             }
-            if (!derive) continue;
-            // Sem passada, apoia-se o pé mais baixo e o que estiver quase à altura dele.
+            // Apoia-se o pé mais baixo e o que estiver quase à altura dele.
             std::array<float, 2> height{};
             for (size_t i = 0; i < height.size(); ++i)
                 height[i] = bottom(model.legs[i], world[model.legs[i].limb.joints[2]]);
@@ -666,35 +698,7 @@ void prepare(Model& model) {
             clip.contact.push_back({1.f - smooth(.03f, .1f, height[0] - lowest),
                                     1.f - smooth(.03f, .1f, height[1] - lowest)});
         }
-        if (derive) continue;
-        vec2 cycle{};
-        for (uint32_t f = 0; f + 1 < clip.frames; ++f) {
-            const float angle = Tau * float(f) / float(clip.frames - 1);
-            cycle += (clip.contact[f][0] - clip.contact[f][1]) * vec2{std::cos(angle), std::sin(angle)};
-        }
-        clip.lead = wrap(std::atan2(cycle.y, cycle.x) / Tau);
     }
-}
-void smoothWeights(const Model& model, Motion& m, const std::array<float, MaxClips>& target, float dt, bool snap,
-                   float rate) {
-    const float amount = approach(dt, rate, snap);
-    for (uint32_t c = 0; c < model.clips.size(); ++c) {
-        float value = m.clipWeight[c] + (target[c] - m.clipWeight[c]) * amount;
-        if (std::abs(value - target[c]) < 1e-4f) value = target[c];
-        m.clipWeight[c] = value;
-    }
-}
-// Quanto o pé `leg` se apoia na mistura atual.
-float planted(const Model& model, const Motion& m, size_t leg) {
-    float sum = 0.f, total = 0.f;
-    for (uint32_t c = 0; c < model.clips.size(); ++c) {
-        if (m.clipWeight[c] <= 1e-4f) continue;
-        const auto& clip = model.clips[c];
-        const Cursor at = cursor(clip, m.clipTime[c]);
-        sum += m.clipWeight[c] * std::lerp(clip.contact[at.frame][leg], clip.contact[at.frame + 1][leg], at.amount);
-        total += m.clipWeight[c];
-    }
-    return total > 0.f ? sum / total : 1.f;
 }
 // Em pé, quem sustenta o corpo é o chão; nas demais, um assento, a cama ou outra pessoa.
 bool standing(int clip) {
@@ -706,7 +710,7 @@ bool standing(int clip) {
     }
 }
 
-// Clipe imposto pelo estado do morador; -1 deixa a escolha para fala, ferimento e locomoção.
+// Clipe imposto pelo estado do morador; Roam deixa a escolha para fala, ferimento e locomoção.
 int stateClip(const GameState& state, int id) {
     if (state.carried == id) return RCarried;
     if (state.support[id] == 0) return RSit;
@@ -714,81 +718,99 @@ int stateClip(const GameState& state, int id) {
     if (!state.actors[id].alive) return RDie;
     if (state.physical[id] == Physical::Critical) return RFall;
     if (state.physical[id] == Physical::Stabilized) return RSleep;
-    return -1;
+    return Roam;
 }
 // O que um morador faz neste quadro.
 struct Cue {
     Actor actor;
-    int imposed = -1;     // Clipe posto por quem chama; -1 deixa a escolha para fala, ferimento e locomoção.
+    int imposed = Roam;   // Clipe posto por quem chama; Roam deixa a escolha para fala, ferimento e locomoção.
     float seconds = -1.f; // Instante do clipe imposto; negativo corre sozinho.
-    float distance{};     // Metros andados desde o último quadro.
     bool seat{};          // Sentado, `feet` é o assento, e não o chão diante dele.
+    float march{};        // Metros por segundo de quem anda sem sair do lugar.
+    motion::Tag posture = motion::Tag::Idle;
 };
 // O corpo surge pronto quando entra em cena ou é posto em outro lugar.
 bool appears(const Motion& m, vec3 feet) { return !m.seen || lengthSquared(feet - m.feet) > Leap * Leap; }
 
-// Os andares seguem a distância percorrida, todos no mesmo ponto do ciclo; os demais clipes, o relógio.
-void advanceClips(const Model& model, Motion& m, float dt, float distance) {
-    float stride = 0.f, total = 0.f;
-    for (uint32_t c = 0; c < model.clips.size(); ++c) {
-        if (m.clipWeight[c] <= 1e-4f || !(model.clips[c].stride > 0.f)) continue;
-        stride += m.clipWeight[c] * model.clips[c].stride;
-        total += m.clipWeight[c];
+// O que o corpo faz de fato, medido por onde ele passou, no referencial dele.
+motion::Intent measure(Motion& m, vec3 feet, float yaw, float dt, bool snap) {
+    if (snap) {
+        m.velocity = {};
+        m.mover = {};
+        m.source = Roam;
+    } else if (dt > 0.f) {
+        vec3 rate = (feet - m.at) / dt;
+        rate.y = 0.f;
+        // Um tranco de centímetros num quadro é correção de posição, e não corrida.
+        if (const float speed = glm::length(rate); speed > 8.f) rate *= 8.f / speed;
+        rate.y = std::clamp(std::remainder(yaw - m.facing, Tau) / dt, -8.f, 8.f);
+        const float amount = approach(dt, 30.f, false);
+        m.velocity[0] += (rate - m.velocity[0]) * amount;
+        m.velocity[1] += (m.velocity[0] - m.velocity[1]) * amount;
     }
-    if (total > 0.f) m.walkPhase = wrap(m.walkPhase + distance * total / stride);
-    for (uint32_t c = 0; c < model.clips.size(); ++c) {
-        const auto& clip = model.clips[c];
-        float& time = m.clipTime[c];
-        if (clip.stride > 0.f) time = wrap(m.walkPhase + clip.lead) * clip.duration;
-        else if (m.clipWeight[c] <= 1e-4f) continue;
-        else if (clip.loops()) time = std::fmod(time + dt, clip.duration);
-        else time = std::min(time + dt, clip.duration);
-    }
+    m.at = feet;
+    m.facing = yaw;
+    const auto& v = m.velocity[1];
+    const float s = std::sin(yaw), c = std::cos(yaw);
+    return {{v.z * s - v.x * c, v.x * s + v.z * c}, v.y, motion::Tag::Idle};
 }
-void advanceResident(const Model& model, Motion& m, const Cue& cue, uint32_t seed, float dt, bool snap) {
+// A base de movimento e os perfis de quem está em cena.
+struct Captures {
+    motion::Library library;
+    motion::Profiles profiles;
+    explicit Captures(const std::filesystem::path& path) : library(path), profiles(library) {}
+
+    void advance(const Model& model, Motion& m, const motion::Intent& intent, std::string_view instance, float dt) {
+        if (m.profileRevision != profiles.revision()) {
+            m.profile = &profiles.find(instance, model.id);
+            m.profileRevision = profiles.revision();
+        }
+        const float depth = intent.tag == motion::Tag::Crouch ? m.profile->depth : 0.f;
+        m.low += (depth - m.low) * approach(dt, 9.f, !m.seen);
+        m.jumped = m.mover.advance(library, *m.profile, intent, model.mapping->scale(), dt);
+    }
+};
+
+void advanceResident(const Model& model, Motion& m, const Cue& cue, std::string_view id, Captures& captures,
+                     uint32_t seed, float dt, bool snap) {
     const Actor& actor = cue.actor;
     const float response = approach(dt, 11.f, snap);
     const float targetWound = scalar(actor.hurt);
-    const float speed = motionOf(actor);
+    motion::Intent intent = measure(m, actor.feet, actor.yaw, dt, snap);
+    const float speed = glm::length(intent.velocity);
     m.wound += (targetWound - m.wound) * response;
     m.talk += (scalar(actor.talk) - m.talk) * approach(dt, 19.f, snap);
     // A entrada do jogo prevalece; quando zerada, pisca espontaneamente.
     const float autoBlink = spontaneousBlink(m.blinkClock, seed, dt);
     m.blink = std::max(scalar(actor.blink), autoBlink);
     m.voicePhase = std::fmod(m.voicePhase + dt, 100.f);
-    m.changed = cue.imposed != m.source || (cue.seconds >= 0.f && cue.seconds + .02f < m.posed);
-    if (m.changed) m.span = standing(cue.imposed) && standing(m.source) ? Settle : 2.f * Settle;
-    m.source = cue.imposed;
-    m.posed = cue.seconds;
-    std::array<float, MaxClips> target{};
-    int action = cue.imposed;
-    if (action < 0) {
-        const bool hurt = m.wound > .12f || targetWound > .12f;
-        if (speed > .025f) action = hurt ? int(RLimp) : -1;
-        else if (m.talk > .08f) action = RTalk;
-        else if (hurt) action = RPain;
+    const bool hurt = m.wound > Hurt || targetWound > Hurt;
+    int source = cue.imposed;
+    if (source == Roam && !cue.march && speed < (m.source == Roam ? .06f : .15f)) {
+        if (m.talk > .08f) source = RTalk;
+        else if (hurt) source = RPain;
     }
-    if (action != m.action) {
-        // Sentar no banco, estados recém-carregados e quem já estava no chão começam na pose final.
-        const bool down = m.action == RFall || m.action == RDie || m.action == RCarried || m.action == RSit ||
-                          m.action == RSleep;
-        const bool settled = snap || action == RSit || (down && (action == RFall || action == RDie));
-        if (action >= 0) m.clipTime[action] = settled ? model.clips[action].duration : 0.f;
-        m.action = action;
-    }
-    if (action >= 0) {
-        target[action] = 1.f;
+    m.changed = source != m.source || (source != Roam && cue.seconds >= 0.f && cue.seconds + .02f < m.posed);
+    if (m.changed) m.half = standing(source) && standing(m.source) ? Settle : 2.f * Settle;
+    if (source == Roam) {
+        if (cue.march) intent.velocity = {0.f, cue.march};
+        intent.tag = hurt ? motion::Tag::Limp : cue.posture;
+        captures.advance(model, m, intent, id, dt);
     } else {
-        const float locomotion = smooth(.025f, .64f, speed);
-        m.move += (locomotion - m.move) * response;
-        target[RIdle] = 1.f - m.move;
-        target[RWalk] = m.move;
+        const Clip& clip = model.clips[source];
+        float& time = m.clipTime[source];
+        if (source != m.source) {
+            // Sentar no banco, estados recém-carregados e quem já estava no chão começam na pose final.
+            const bool down = m.source == RFall || m.source == RDie || m.source == RCarried || m.source == RSit ||
+                              m.source == RSleep;
+            time = snap || source == RSit || (down && (source == RFall || source == RDie)) ? clip.duration : 0.f;
+        }
+        time = cue.seconds >= 0.f ? cue.seconds // cursor() limita ao clipe.
+             : clip.loops()       ? std::fmod(time + dt, clip.duration)
+                                  : std::min(time + dt, clip.duration);
     }
-    // Misturar em pé com deitado ou carregado deformaria o corpo: o estado troca a pose de uma vez, e
-    // settle() leva o corpo de uma à outra.
-    smoothWeights(model, m, target, dt, snap || m.changed || cue.imposed >= 0, 17.f);
-    advanceClips(model, m, dt, cue.distance);
-    if (action >= 0 && cue.seconds >= 0.f) m.clipTime[action] = cue.seconds; // cursor() limita ao clipe.
+    m.source = source;
+    m.posed = cue.seconds;
 }
 // Clipe da ação; sem ele, o de andar ou o de ficar parada e, por fim, o repouso.
 int creatureClip(const Model& model, const CreaturePose& pose, bool moving) {
@@ -809,7 +831,7 @@ void advanceCreature(const Model& model, Motion& m, const CreaturePose& pose, fl
     const int source = creatureClip(model, pose, speed > .025f);
     const Clip& clip = model.clips[source];
     m.changed = source != m.source || (pose.seconds >= 0.f && pose.seconds + .02f < m.posed);
-    m.span = clip.loops() ? Settle : .5f * Settle; // O que acontece uma vez só precisa aparecer inteiro.
+    m.half = clip.loops() ? Settle : .5f * Settle; // O que acontece uma vez só precisa aparecer inteiro.
     m.source = source;
     m.posed = pose.seconds;
     float& time = m.clipTime[source];
@@ -819,11 +841,17 @@ void advanceCreature(const Model& model, Motion& m, const CreaturePose& pose, fl
     else if (clip.loops()) time = std::fmod(time + dt, clip.duration);
     else time = std::min(time + dt, clip.duration);
 }
-void advanceBane(const Model& model, Motion& m, const BanePose& pose, float dt, bool snap) {
+void advanceBane(const Model& model, Motion& m, const BanePose& pose, Captures& captures, float dt, bool snap) {
     m.blink = spontaneousBlink(m.blinkClock, 99u, dt);
-    const vec2 travel = finite(pose.travel) ? pose.travel : vec2{0.f};
-    const float distance = glm::length(travel);
-    const bool moving = distance > .001f;
+    motion::Intent intent = measure(m, pose.feet, pose.yaw, dt, snap);
+    intent.tag = scalar(pose.hurt) > Hurt ? motion::Tag::Limp
+               : pose.crouched            ? motion::Tag::Crouch
+               : pose.aiming              ? motion::Tag::Armed
+                                          : motion::Tag::Idle;
+    captures.advance(model, m, intent, model.id, dt);
+    m.half = Settle;
+    float& idle = m.clipTime[BIdle];
+    idle = std::fmod(idle + dt, model.clips[BIdle].duration);
     const bool gesture = pose.action >= BaneMotion::Raise && pose.action <= BaneMotion::Reload4;
     const float aimTime = seconds(pose.aimTime);
     m.changed = false;
@@ -831,7 +859,7 @@ void advanceBane(const Model& model, Motion& m, const BanePose& pose, float dt, 
         const int clip = gesture ? int(pose.action) - 1 : int(BRaise);
         const float time = gesture ? seconds(pose.seconds) : aimTime;
         m.changed = clip != m.upperClip || (gesture && time + .02f < m.upperTime);
-        m.span = .5f * Settle; // O recuo do tiro precisa aparecer.
+        if (m.changed) m.half = .5f * Settle; // O recuo do tiro precisa aparecer.
         m.upperClip = clip;
         m.upperTime = time;
         m.upperWeight = snap ? 1.f : moveToward(m.upperWeight, 1.f, dt * 9.f);
@@ -841,51 +869,85 @@ void advanceBane(const Model& model, Motion& m, const BanePose& pose, float dt, 
     if (m.carryWeight <= 0.f) m.carryTime = 0.f;
     m.carryTime = std::fmod(m.carryTime + dt, model.clips[BCarry].duration);
     m.carryWeight = snap ? float(pose.carrying) : moveToward(m.carryWeight, float(pose.carrying), dt * 5.f);
-    m.armed = snap ? float(pose.armed) : moveToward(m.armed, float(pose.armed), dt * 6.f);
-    uint32_t gait = BIdle;
-    if (moving) {
-        if (std::abs(travel.x) > std::abs(travel.y)) gait = travel.x < 0.f ? BLeft : BRight;
-        else if (travel.y < 0.f) gait = BRetreat;
-        else if (pose.cautious) gait = BQuiet;
-        else if (pose.sprint && !pose.carrying) gait = BRun;
-        else gait = BWalk;
-    }
-    m.move = snap ? float(moving) : moveToward(m.move, float(moving), dt * 7.f);
-    std::array<float, MaxClips> target{};
-    target[BIdle] = 1.f - m.move;
-    target[gait] += m.move;
-    smoothWeights(model, m, target, dt, snap, 8.f);
-    advanceClips(model, m, dt, distance);
+    m.grip = snap ? float(pose.armed) : moveToward(m.grip, float(pose.armed), dt * 3.f);
+    m.armed = smooth(0.f, 1.f, m.grip);
 }
 
-// Leva a pose exibida até a nova fonte sem salto. `feet` e `yaw` entram com o lugar do corpo e saem com o exibido.
-// Devolve quanto da diferença ainda aparece.
-float settle(Motion& m, std::span<Pose> local, vec3& feet, float& yaw, float dt, bool snap) {
-    float w = 0.f;
-    if (snap) {
-        m.left = 0.f;
-    } else if (m.changed) {
-        m.gap.resize(local.size());
-        for (size_t j = 0; j < local.size(); ++j)
-            m.gap[j] = {m.shown[j].origin - local[j].origin, m.shown[j].rotation * glm::conjugate(local[j].rotation)};
-        m.feetGap = m.feet - feet;
-        m.yawGap = std::remainder(m.yaw - yaw, Tau);
-        m.left = m.span;
+vec3 rotationOf(quat q) {
+    if (q.w < 0.f) q = -q;
+    const vec3 v{q.x, q.y, q.z};
+    const float n = glm::length(v);
+    return n > 1e-7f ? v * (2.f * std::atan2(n, q.w) / n) : 2.f * v;
+}
+quat rotate(vec3 v) {
+    const float angle = glm::length(v);
+    if (angle < 1e-6f) return glm::normalize(quat{1.f, .5f * v.x, .5f * v.y, .5f * v.z});
+    const vec3 axis = v * (std::sin(.5f * angle) / angle);
+    return {std::cos(.5f * angle), axis.x, axis.y, axis.z};
+}
+// Mola crítica que zera `value`: exata para qualquer `dt`, sem passar do ponto.
+struct Spring {
+    float rate, keep, dt;
+    Spring(float half, float dt) : rate(2.f * std::numbers::ln2_v<float> / half), keep(std::exp(-rate * dt)), dt(dt) {}
+    template<class T> void operator()(T& value, T& speed) const {
+        const T pull = speed + value * rate;
+        value = (value + pull * dt) * keep;
+        speed = (speed - pull * (rate * dt)) * keep;
     }
-    if (m.left > 0.f) {
-        m.left = std::max(0.f, m.left - dt);
-        w = smooth(0.f, m.span, m.left);
-        for (size_t j = 0; j < local.size(); ++j)
-            local[j] = {local[j].origin + m.gap[j].origin * w,
-                        blend(quat{1.f, 0.f, 0.f, 0.f}, m.gap[j].rotation, w) * local[j].rotation};
-        feet += m.feetGap * w;
-        yaw += m.yawGap * w;
+};
+// Leva a pose exibida até a nova fonte sem salto de posição nem de velocidade. `compose` dá a pose da fonte há
+// tantos segundos. `feet` e `yaw` entram com o lugar do corpo e saem com o exibido. Devolve quanto da troca de
+// fonte ainda aparece.
+float settle(Motion& m, uint32_t count, auto&& compose, Skeleton& local, vec3& feet, float& yaw, float dt, bool snap) {
+    compose(0.f, local);
+    float left = 0.f;
+    if (snap || m.shown.size() != count) {
+        m.shown.assign(local.begin(), local.begin() + count);
+        m.before = m.shown;
+        m.drift.assign(count, {});
+        m.feetGap = {};
+        m.yawGap = 0.f;
+        m.since = 1e3f;
+    } else {
+        if (m.changed || m.jumped) {
+            Skeleton past;
+            compose(dt, past);
+            const float now = dt > 0.f ? 1.f / dt : 0.f, then = m.step > 0.f ? 1.f / m.step : 0.f;
+            for (uint32_t j = 0; j < count; ++j) {
+                const Pose &shown = m.shown[j], &before = m.before[j];
+                m.drift[j] = {shown.origin - past[j].origin,
+                              (shown.origin - before.origin) * then - (local[j].origin - past[j].origin) * now,
+                              rotationOf(shown.rotation * glm::conjugate(past[j].rotation)),
+                              rotationOf(shown.rotation * glm::conjugate(before.rotation)) * then -
+                                  rotationOf(local[j].rotation * glm::conjugate(past[j].rotation)) * now};
+            }
+        }
+        if (m.changed) {
+            m.feetGap = m.feet - feet;
+            m.yawGap = std::remainder(m.yaw - yaw, Tau);
+            m.since = 0.f;
+        }
+        m.since += dt;
+        const Spring spring(m.half, dt);
+        for (uint32_t j = 0; j < count; ++j) {
+            auto& drift = m.drift[j];
+            spring(drift.place, drift.placeRate);
+            spring(drift.turn, drift.turnRate);
+            local[j] = {local[j].origin + drift.place, glm::normalize(rotate(drift.turn) * local[j].rotation)};
+        }
+        left = (1.f + spring.rate * m.since) * std::exp(-spring.rate * m.since);
+        feet += m.feetGap * left;
+        yaw += m.yawGap * left;
+        if (dt > 0.f) {
+            m.before.swap(m.shown);
+            m.step = dt;
+        }
+        std::copy_n(local.begin(), count, m.shown.begin());
     }
-    m.shown.assign(local.begin(), local.end());
     m.feet = feet;
     m.yaw = yaw;
     m.seen = true;
-    return w;
+    return left;
 }
 quat turn(vec3 from, vec3 to) {
     from = unit(from, Forward);
@@ -927,37 +989,192 @@ quat level(quat foot, quat rest) {
     const float n = delta.w * delta.w + delta.y * delta.y;
     return n > 1e-6f ? quat{delta.w / std::sqrt(n), 0.f, delta.y / std::sqrt(n), 0.f} * rest : rest;
 }
-// Apoia cada pé no piso que há sob ele e desce o quadril até o pé mais baixo alcançar.
+vec3 frontOf(const Model& model, std::span<const Pose> world) {
+    return world[model.hips].rotation * glm::quat_cast(model.bones[model.hips].bind.basis) * Forward;
+}
+// A pose da base `ago` segundos atrás, vestida no corpo e já com as pernas fechadas.
+void roam(const Model& model, const motion::Library& library, const Motion& m, float ago, Skeleton& local,
+          Skeleton& world) {
+    motion::Pose pose;
+    vec3 hips;
+    m.mover.sample(library, ago, pose, hips);
+    std::array<quat, MaxBones> turned;
+    auto target = model.mapping->apply(library, pose, hips, m.mover.stretch(), m.mover.heading(), turned);
+    target.hips.y -= m.low * model.mapping->scale();
+    for (uint32_t j : model.order) {
+        const int32_t parent = model.bones[j].parent;
+        world[j] = {j == model.hips ? target.hips
+                    : parent >= 0   ? world[parent].origin + world[parent].rotation * model.rest[j].origin
+                                    : model.rest[j].origin, turned[j]};
+    }
+    const vec3 front = frontOf(model, world);
+    for (size_t i = 0; i < model.legs.size(); ++i) {
+        const auto& limb = model.legs[i].limb;
+        reach(limb, world, {target.ankles[i], world[limb.joints[2]].rotation}, front);
+    }
+    for (uint32_t j = 0; j < model.joints; ++j) {
+        const int32_t parent = model.bones[j].parent;
+        if (parent < 0) { local[j] = world[j]; continue; }
+        const quat inverse = glm::conjugate(world[parent].rotation);
+        local[j] = {inverse * (world[j].origin - world[parent].origin), glm::normalize(inverse * world[j].rotation)};
+    }
+}
+vec2 flat(vec3 v) { return {v.x, v.z}; }
+// Perto da perna esticada, um nada de distância dobraria o joelho de repente: o fim do curso é gradual.
+Pose within(const Leg& leg, vec3 hip, Pose foot) {
+    const float from = .96f * leg.length, rest = .035f * leg.length;
+    const vec3 along = foot.origin - hip;
+    const float distance = glm::length(along);
+    if (distance > from)
+        foot.origin = hip + along * ((from - rest * std::expm1((from - distance) / rest)) / distance);
+    return foot;
+}
+// Longe demais para o pé plano, o calcanhar sobe em torno da ponta, que não sai do lugar.
+Pose tiptoe(const Leg& leg, vec3 hip, Pose foot, float amount) {
+    const float excess = glm::distance(hip, foot.origin) - Reach * leg.length;
+    if (amount <= 0.f || excess <= 0.f) return foot;
+    const vec3 along = foot.rotation * glm::conjugate(leg.rest) * Forward;
+    const vec3 axis = unit(glm::cross(Up, along), Right);
+    // Só o pé que ficou para trás: no da frente, erguer o calcanhar afastaria o tornozelo do quadril.
+    amount *= smooth(0.f, .25f * leg.length, glm::dot(hip - foot.origin, glm::cross(axis, Up)));
+    // Com o pé já inclinado pela captura, sobra menos para subir.
+    const float most = std::max(0.f, .8f - std::asin(std::clamp(-along.y, 0.f, 1.f)));
+    const quat pitch = glm::angleAxis(amount * std::min(10.f * excess, most), axis);
+    const vec3 toe = foot.origin + foot.rotation * leg.sole[1];
+    return {toe + pitch * (foot.origin - toe), pitch * foot.rotation};
+}
+// Segura no mundo o ponto da sola que toca o chão. `foot` é a pose do pé no espaço do corpo e sai corrigida;
+// `busy` diz que o outro pé está dando um passo; `alone`, que ele está no ar; `far`, quanto o pé pode se afastar da pose, e `reach`, do quadril.
+// Devolve a altura do passo em curso.
+float hold(const Leg& leg, Foothold& h, Pose& foot, vec3 feet, float yaw, vec3 hip, float far, float reach,
+           bool contact, bool busy, bool alone, float dt, bool snap) {
+    constexpr float Twisted = .6f, StepTime = .28f, StepHeight = .045f;
+    constexpr float Landed = 2.f, Alone = 2.f; // m/s com que o pé já conta como pousado; folga de quem é o único apoio.
+    const quat facing = glm::angleAxis(yaw, Up);
+    const quat delta = foot.rotation * glm::conjugate(leg.rest);
+    const float heading = yaw + 2.f * std::atan2(delta.y, delta.w);
+    const float twist = std::remainder(heading - h.heading, Tau);
+    h.heading = heading;
+    if (h.held && !snap) h.turn -= twist;
+    const auto place = [&] {
+        const quat turned = facing * glm::angleAxis(h.turn, Up) * foot.rotation;
+        const vec2 ankle = flat(feet + facing * foot.origin);
+        return std::array{ankle + flat(turned * leg.sole[0]), ankle + flat(turned * leg.sole[1])};
+    };
+    const auto sole = place();
+    const Spring spring(Settle, dt);
+    // A captura dá o contato um instante antes de o pé parar: travá-lo ainda em movimento o deixaria para trás.
+    const bool still = std::min(glm::distance(sole[0], h.sole[0]), glm::distance(sole[1], h.sole[1])) <= Landed * dt;
+    if (snap) {
+        h.held = contact;
+        h.gap = h.gapRate = {};
+        h.turn = h.turnRate = 0.f;
+        h.step = -1.f;
+    } else if (h.held) {
+        // O apoio rola do calcanhar para a ponta: vale o ponto mais baixo, ou os dois com a sola plana.
+        const float tilt = (foot.rotation * leg.sole[0]).y - (foot.rotation * leg.sole[1]).y;
+        const float toe = smooth(-.012f, .012f, tilt);
+        const vec2 slid = glm::mix(sole[0] - h.sole[0], sole[1] - h.sole[1], toe);
+        const vec2 before = h.gap;
+        h.gap -= slid;
+        if (dt > 0.f) {
+            h.gapRate = (h.gap - before) / dt;
+            if (const float speed = glm::length(h.gapRate); speed > 1.f) h.gapRate /= speed;
+            h.turnRate = std::clamp(-twist / dt, -3.f, 3.f);
+        }
+        if (alone) far *= Alone; // Sozinho no chão ele aguenta mais: um passo deixaria o corpo no ar.
+        const bool strained = glm::dot(h.gap, h.gap) > far * far || std::abs(h.turn) > Twisted;
+        // Fora do alcance da perna, o corpo já passou: o pé vai atrás dele, em vez de puxar o quadril para baixo.
+        const float away = glm::length(flat(facing * (foot.origin - hip)) + h.gap);
+        const bool late = away > reach && away > h.away;
+        h.away = away;
+        if (!contact || (late && busy)) h.held = false;
+        else if (late || (strained && !busy)) {
+            h.held = false;
+            h.step = 0.f;
+        }
+    } else {
+        spring(h.gap, h.gapRate);
+        spring(h.turn, h.turnRate);
+        const bool stepped = h.step >= 0.f && (h.step += dt / StepTime) >= 1.f;
+        if (stepped) h.step = -1.f;
+        if (contact && still && h.step < 0.f && (!h.touching || stepped || glm::dot(h.gap, h.gap) < 1e-4f)) {
+            h.held = true;
+            h.away = std::numeric_limits<float>::infinity();
+        }
+    }
+    h.touching = contact && (h.touching || h.held);
+    h.sole = place();
+    foot.origin += glm::conjugate(facing) * vec3{h.gap.x, 0.f, h.gap.y};
+    foot.rotation = glm::normalize(glm::angleAxis(h.turn, Up) * foot.rotation);
+    return h.step >= 0.f ? StepHeight * std::sin(std::numbers::pi_v<float> * h.step) : 0.f;
+}
+// Trava os pés apoiados, assenta cada um no piso que há sob ele e desce o quadril até as pernas alcançarem.
+// `anchored`: o corpo sai do lugar com os próprios pés.
 void stand(const Model& model, Motion& m, std::span<Pose> world, vec3 feet, float yaw, const Ground& ground,
-           bool upright, float dt, bool snap) {
-    m.footing = snap ? float(upright) : moveToward(m.footing, float(upright), dt / Settle);
+           bool upright, bool anchored, float dt, bool snap) {
+    m.footing = snap ? float(upright) : moveToward(m.footing, float(upright), dt / (3.f * Settle));
     if (m.footing <= 0.f) {
-        m.tread = {};
+        m.footholds = {};
+        for (auto& h : m.footholds) h.ground = h.level = feet.y;
         m.sink = 0.f;
         return;
     }
-    const quat facing = glm::angleAxis(yaw, Up);
+    vec2 contact = m.mover.contact();
+    if (m.source != Roam && !model.clips[m.source].contact.empty()) {
+        const auto& clip = model.clips[m.source];
+        const Cursor at = cursor(clip, m.clipTime[m.source]);
+        const auto &a = clip.contact[at.frame], &b = clip.contact[at.frame + 1];
+        contact = {std::lerp(a[0], b[0], at.amount), std::lerp(a[1], b[1], at.amount)};
+    }
     std::array<Pose, 2> target{};
     float sink = 0.f;
     for (size_t i = 0; i < model.legs.size(); ++i) {
         const auto& leg = model.legs[i];
-        const Pose& foot = world[leg.limb.joints[2]];
-        const vec3 under = feet + facing * vec3{foot.origin.x, 0.f, foot.origin.z};
-        const float tread = ground ? ground(under) - feet.y : 0.f;
-        m.tread[i] += (tread - m.tread[i]) * approach(dt, 16.f, snap);
-        const float plant = planted(model, m, i);
-        target[i] = {foot.origin, blend(foot.rotation, level(foot.rotation, leg.rest), plant * m.footing)};
-        const float clearance = bottom(leg, target[i]) - model.floor;
+        auto& h = m.footholds[i];
+        Pose& foot = target[i] = world[leg.limb.joints[2]];
+        const bool down = anchored && upright && contact[int(i)] > .5f;
+        h.plant += (contact[int(i)] - h.plant) * approach(dt, 30.f, snap);
+        const float plant = h.plant;
+        // O pé quase plano assenta; o que já rolou para a ponta ou chega de calcanhar conserva a inclinação.
+        const quat sole = level(foot.rotation, leg.rest);
+        const float tilt = 2.f * std::acos(std::min(1.f, std::abs(glm::dot(sole, foot.rotation))));
+        foot.rotation = blend(foot.rotation, sole, plant * m.footing * (1.f - smooth(.2f, .5f, tilt)));
+        const vec3 hip = world[leg.limb.joints[0]].origin;
+        const float reachable = Reach * leg.length;
+        // Quanto o quadril pode descer por causa deste pé: pouco no plano, e o desnível de um degrau.
+        float tread = h.level - feet.y;
+        const float give = Give - std::min(0.f, tread);
+        const bool arrived = !h.held;
+        const float raise = .6f * std::max(0.f, (leg.rest * leg.sole[1]).z); // O que o calcanhar erguido alcança a mais.
+        const float tall = hip.y - give - raise - (foot.origin.y - bottom(leg, foot) + model.floor + tread);
+        const float arc = hold(leg, h, foot, feet, yaw, hip, m.source == Roam ? .12f : .06f,
+                               std::sqrt(std::max(0.f, reachable * reachable - tall * tall)), down,
+                               m.footholds[1 - i].step >= 0.f, contact[int(1 - i)] <= .5f, dt, snap);
+        // O piso é o da sola, não o do tornozelo, que avança com a ponta parada: num degrau, vale o ponto mais alto.
+        const auto under = [&](vec2 p) { return ground({p.x, feet.y, p.y}); };
+        if (!h.held || arrived || snap) h.ground = ground ? std::max(under(h.sole[0]), under(h.sole[1])) : feet.y;
+        h.level += (h.ground - h.level) * approach(dt, 16.f, snap);
+        tread = h.level - feet.y;
+        const float clearance = bottom(leg, foot) - model.floor;
         // Em balanço a ponta não atravessa o piso; apoiado, o pé encosta nele.
-        const float lift = m.footing * (m.tread[i] - (clearance > 0.f ? clearance * plant : clearance));
-        target[i].origin.y += lift;
-        sink = std::min(sink, lift * plant);
+        const float lift = m.footing * (tread + arc - (clearance > 0.f ? clearance * plant : clearance));
+        foot.origin.y += lift;
+        sink = std::min(sink, std::max(lift, -give) * plant);
+        // Longe demais para a perna, o quadril desce.
+        const float away = glm::distance(flat(hip), flat(foot.origin));
+        const float height = std::sqrt(std::max(0.f, reachable * reachable - away * away));
+        sink = std::min(sink, std::max(foot.origin.y + height - hip.y, -give) * plant * m.footing);
     }
     m.sink += (std::max(sink, -.25f) - m.sink) * approach(dt, 12.f, snap);
     for (uint32_t j = 0; j < model.joints; ++j) world[j].origin.y += m.sink;
     // O joelho dobra para a frente do quadril, inclusive com o corpo no chão.
-    const vec3 front = world[model.hips].rotation * glm::quat_cast(model.bones[model.hips].bind.basis) * Forward;
-    for (size_t i = 0; i < model.legs.size(); ++i) reach(model.legs[i].limb, world, target[i], front);
+    const vec3 front = frontOf(model, world);
+    for (size_t i = 0; i < model.legs.size(); ++i) {
+        const auto& leg = model.legs[i];
+        const vec3 hip = world[leg.limb.joints[0]].origin;
+        reach(leg.limb, world, within(leg, hip, tiptoe(leg, hip, target[i], m.footholds[i].plant * m.footing)), front);
+    }
 }
 
 Transform stretched(const Stretch& value, const Transform& bind) {
@@ -1007,12 +1224,14 @@ struct Crowd {
     }
 };
 
-void drawCreature(const Model& model, Motion& m, const CreaturePose& pose, vec3 feet, const Lod& mesh, Crowd& out,
-                  float dt, bool snap) {
-    const auto& clip = model.clips[m.source];
-    const Cursor at = cursor(clip, m.clipTime[m.source]);
+void drawCreature(const Model& model, Motion& m, const CreaturePose& pose, vec3 feet, const motion::Library& library,
+                  const Ground& ground, const Lod& mesh, Crowd& out, float dt, bool snap) {
+    // Pela base de movimento, rosto e malha ficam como no repouso.
+    const bool roams = m.source == Roam;
+    const auto& clip = model.clips[roams ? 0 : m.source];
+    const float time = roams ? 0.f : m.clipTime[m.source];
+    const Cursor at = cursor(clip, time);
     Skeleton local{}, world{};
-    for (uint32_t j = 0; j < model.joints; ++j) local[j] = sample(clip, at, j, model.joints);
     vec3 expression = clip.expression.empty() ? vec3{0.f}
                                               : glm::mix(clip.expression[at.frame], clip.expression[at.frame + 1], at.amount);
     float height = 1.f;
@@ -1026,8 +1245,12 @@ void drawCreature(const Model& model, Motion& m, const CreaturePose& pose, vec3 
     }
     // Quem chama conduz o corpo: só a pose se ajeita aos poucos, não o lugar.
     m.feet = feet;
+    m.yaw = 0.f;
     float yaw = 0.f;
-    const float fresh = settle(m, std::span{local}.first(model.joints), feet, yaw, dt, snap);
+    const float fresh = settle(m, model.joints, [&](float ago, Skeleton& out) {
+        if (roams) roam(model, library, m, ago, out, world);
+        else sampleLocal(model, clip, time - ago, out);
+    }, local, feet, yaw, dt, snap);
     auto ease = [&]<class T>(T& shown, T& gap, T& value) {
         if (snap) gap = T{0.f};
         else if (m.changed) gap = shown - value;
@@ -1040,6 +1263,10 @@ void drawCreature(const Model& model, Motion& m, const CreaturePose& pose, vec3 
     const float norm = glm::dot(pose.orientation, pose.orientation);
     const quat orientation = std::isfinite(norm) && norm > 1e-6f ? pose.orientation * (1.f / std::sqrt(norm))
                                                                  : quat{1.f, 0.f, 0.f, 0.f};
+    if (model.mapping) {
+        const vec3 front = orientation * Forward;
+        stand(model, m, world, feet, std::atan2(front.x, front.z), ground, roams, true, dt, snap);
+    }
     const mat3 facing = glm::mat3_cast(orientation);
     std::array<Transform, MaxBones> transforms{};
     if (model.stretches) {
@@ -1089,17 +1316,19 @@ void lower(const Model& model, int clip, bool seat, Skeleton& local) {
     for (uint32_t j = 0; j < model.joints; ++j)
         if (model.bones[j].parent < 0) local[j] = {to + turned * (local[j].origin - from), turned * local[j].rotation};
 }
-void drawResident(const Model& model, Motion& m, const Cue& cue, const Ground& ground, const Lod& mesh, Crowd& out,
-                  float dt, bool snap) {
+void drawResident(const Model& model, Motion& m, const Cue& cue, const motion::Library& library, const Ground& ground,
+                  const Lod& mesh, Crowd& out, float dt, bool snap) {
     const Actor& actor = cue.actor;
     Skeleton local{}, world{};
-    composeWeighted(model, m, local);
-    lower(model, m.source, cue.seat, local);
     vec3 feet = actor.feet;
     float yaw = actor.yaw;
-    settle(m, std::span{local}.first(model.channels), feet, yaw, dt, snap);
+    settle(m, model.channels, [&](float ago, Skeleton& out) {
+        if (m.source == Roam) return roam(model, library, m, ago, out, world);
+        sampleLocal(model, model.clips[m.source], m.clipTime[m.source] - ago, out);
+        lower(model, m.source, cue.seat, out);
+    }, local, feet, yaw, dt, snap);
     solveWorld(model, local, world);
-    stand(model, m, world, feet, yaw, ground, standing(m.source), dt, snap);
+    stand(model, m, world, feet, yaw, ground, standing(m.source), !cue.march, dt, snap);
     const mat3 facing = glm::mat3_cast(glm::angleAxis(yaw, Up));
     std::array<Transform, MaxBones> transforms{};
     for (uint32_t j = 0; j < model.joints; ++j)
@@ -1118,26 +1347,49 @@ void drawResident(const Model& model, Motion& m, const Cue& cue, const Ground& g
     out.add(&m, mesh, expression, feet - Up * model.floor, std::span{transforms}.first(model.joints));
 }
 
-void drawBane(const Model& model, Motion& m, const BanePose& bane, const Ground& ground, const Lod& mesh, Crowd& out,
-              float dt, bool snap) {
-    Skeleton local{}, overlay{}, world{};
-    composeWeighted(model, m, local);
+// Com a arma nas mãos, tronco e braços vêm do repouso ou do gesto, com um resto do balanço da captura; as pernas e o
+// quadril são dela.
+void arm(const Model& model, const Motion& m, float ago, Skeleton& local, const Skeleton& world) {
+    Skeleton held, overlay, still;
+    const auto& idle = model.clips[BIdle];
+    sampleLocal(model, idle, m.clipTime[BIdle] - ago, held);
     if (m.upperWeight > 1e-4f) {
-        sampleLocal(model, model.clips[m.upperClip], m.upperTime, overlay);
+        sampleLocal(model, model.clips[m.upperClip], m.upperTime - ago, overlay);
         for (uint32_t j = 0; j < model.channels; ++j)
-            if (model.spineMask[j]) local[j] = blendPose(local[j], overlay[j], m.upperWeight); // A arma desliza no tronco.
+            held[j] = blendPose(held[j], overlay[j], m.upperWeight); // A arma desliza no tronco.
     }
+    solveWorld(model, held, still);
+    std::array<quat, MaxBones> turned;
+    for (uint32_t j : model.order) {
+        const int32_t parent = model.bones[j].parent;
+        turned[j] = world[j].rotation;
+        if (!model.spineMask[j] || parent < 0) continue;
+        const float sway = model.sway[j] * (1.f - .8f * m.upperWeight);
+        const bool trunk = model.sway[j] > 0.f || j == model.spine;
+        const quat steady = trunk ? glm::conjugate(turned[parent]) * blend(still[j].rotation, world[j].rotation, sway)
+                                  : held[j].rotation;
+        local[j] = blendPose(local[j], {held[j].origin, steady}, m.armed);
+        turned[j] = turned[parent] * local[j].rotation;
+    }
+    std::copy(held.begin() + model.joints, held.begin() + model.channels, local.begin() + model.joints);
     if (m.carryWeight > 1e-4f) {
         const auto& clip = model.clips[BCarry];
-        const uint32_t arm = model.arms[0].joints[0];
-        const Pose pair = sample(clip, cursor(clip, m.carryTime), arm, model.channels);
-        local[arm].rotation = blend(local[arm].rotation, pair.rotation, m.carryWeight);
+        const uint32_t j = model.arms[0].joints[0];
+        const Pose pair = sample(clip, cursor(clip, m.carryTime - ago), j, model.channels);
+        local[j].rotation = blend(local[j].rotation, pair.rotation, m.carryWeight);
     }
-    vec3 feet = finite(bane.feet) ? bane.feet : vec3{0.f};
-    float yaw = std::isfinite(bane.yaw) ? bane.yaw : 0.f;
+}
+void drawBane(const Model& model, Motion& m, const BanePose& bane, const motion::Library& library, const Ground& ground,
+              const Lod& mesh, Crowd& out, float dt, bool snap) {
+    Skeleton local{}, world{};
+    vec3 feet = bane.feet;
+    float yaw = bane.yaw;
     m.feet = feet; // A câmera acompanha o corpo: só a pose se ajeita aos poucos, não o lugar.
     m.yaw = yaw;
-    settle(m, std::span{local}.first(model.channels), feet, yaw, dt, snap);
+    settle(m, model.channels, [&](float ago, Skeleton& out) {
+        roam(model, library, m, ago, out, world);
+        arm(model, m, ago, out, world);
+    }, local, feet, yaw, dt, snap);
     solveWorld(model, local, world);
     const float aimFactor = std::min(seconds(bane.aimTime) / .55f, 1.f);
     const float pitch = std::isfinite(bane.pitch) ? std::clamp(bane.pitch, -HalfPi, HalfPi) * aimFactor : 0.f;
@@ -1154,14 +1406,16 @@ void drawBane(const Model& model, Motion& m, const BanePose& bane, const Ground&
             p.rotation = glm::normalize(delta * p.rotation);
         }
     }
-    stand(model, m, world, feet, yaw, ground, true, dt, snap);
+    stand(model, m, world, feet, yaw, ground, true, true, dt, snap);
     // As misturas afastam as mãos da arma; cada uma volta à pegada que os clipes dão a ela.
     const Pose weapon = world[model.weapon];
+    const vec3 elbows = -Up - .5f * frontOf(model, world); // Com o braço caído, só para baixo não diria o lado.
     for (size_t i = 0; i < model.arms.size(); ++i) {
         const Pose& grip = local[model.joints + i];
         const Pose held{weapon.origin + weapon.rotation * grip.origin, weapon.rotation * grip.rotation};
-        const float hold = i ? 1.f : 1.f - m.carryWeight; // O braço de apoio solta a arma para carregar.
-        reach(model.arms[i], world, blendPose(world[model.arms[i].joints[2]], held, hold), -Up);
+        // Ao empunhar, a mão só se prende à arma quando já está perto; o braço de apoio a solta para carregar.
+        const float hold = smooth(.5f, 1.f, m.armed) * (i ? 1.f : 1.f - m.carryWeight);
+        if (hold > 0.f) reach(model.arms[i], world, blendPose(world[model.arms[i].joints[2]], held, hold), elbows);
     }
     const mat3 facing = glm::mat3_cast(glm::angleAxis(yaw, Up));
     const vec3 chest = facing * world[model.chest].origin;
@@ -1181,7 +1435,6 @@ Motion enter(const Model& model, size_t index) {
         m.walkPhase = wrap(.37f * float(index));
         return m;
     }
-    if (!model.clips.empty()) m.clipTime[RIdle] = std::fmod(.17f * float(index), 1.f) * model.clips[RIdle].duration;
     m.voicePhase = .23f * float(index);
     m.blinkClock = .75f * float(index);
     return m;
@@ -1199,6 +1452,7 @@ struct Actors::Data {
     ById<size_t> charInfoById;
     std::optional<size_t> castCreature; // A que ocupa o slot da criatura no estado.
     std::optional<size_t> playerModel;
+    std::optional<Captures> captures;
     // Personagens postos na planta e criaturas: o mesmo modelo pode aparecer várias vezes.
     struct Placed { size_t model; uint32_t seed; Motion motion; };
     ById<Placed> placed;
@@ -1207,12 +1461,23 @@ struct Actors::Data {
     std::vector<uint32_t> indices;
     Crowd crowd;
     std::vector<const Lod*> posed, layout; // Malhas do quadro atual e as que geraram `indices`.
+    struct Candidate {
+        const PlacedActor* person; // Nulo em quem veio de `creatures`.
+        CreaturePose creature;
+        std::string_view id;
+        size_t modelIndex;
+        vec3 feet;
+        float dist2;
+        int lod; // -1 = fora do orçamento
+    };
+    std::vector<Candidate> list; // Quem disputa os buffers neste quadro.
     std::vector<std::byte> tiles;
     uint32_t maxVertices{}, indexCount{};
     uint64_t indexRevision{};
     void perform(const GameState&, vec3 viewer, float dt);
     void perform(std::span<const PlacedActor>, std::span<const CreaturePose>, vec3 viewer, float dt,
                  size_t reservedVertices, size_t reservedIndices);
+    void act(const Model&, Motion&, const CreaturePose&, std::string_view id, vec3 feet, const Lod&, float dt, bool snap);
     void arrange();
 };
 
@@ -1241,6 +1506,7 @@ Actors::Actors(const std::filesystem::path& package, std::span<const std::filesy
     packages.reserve(1 + species.size());
     packages.emplace_back(package, false);
     for (const auto& path : species) packages.emplace_back(path, true);
+    data->captures.emplace(package.parent_path() / "movimento.vig");
     struct Origin { Package* package; size_t index; };
     std::vector<Origin> origins;
     for (auto& from : packages)
@@ -1317,6 +1583,7 @@ Actors::Actors(const std::filesystem::path& package, std::span<const std::filesy
             vertices = {};
         }
         const auto& near = model.lods[0];
+        if (!model.binds.empty()) fit(model, data->captures->library);
         if (model.kind == KindCreature) {
             creatureVertices += near.count;
             creatureIndices += near.indices.size();
@@ -1347,13 +1614,45 @@ Actors::Actors(const std::filesystem::path& package, std::span<const std::filesy
 Actors::~Actors() = default;
 
 void Actors::setGround(Ground ground) { data->ground = std::move(ground); }
+void Actors::setMotion(const nlohmann::json& profiles) { data->captures->profiles.overlay(profiles); }
+std::span<const motion::Style> Actors::motionStyles() const { return data->captures->library.styles(); }
+std::vector<MotionBody> Actors::motionBodies() const {
+    std::vector<MotionBody> result;
+    for (const auto& model : data->models)
+        if (model.mapping) result.push_back({model.id, model.name, model.kind == KindPlayer});
+    return result;
+}
+nlohmann::json Actors::motionProfile(std::string_view instance, std::string_view model,
+                                     const nlohmann::json& profiles) const {
+    return data->captures->profiles.preview(profiles, instance, model);
+}
 
 // Distância a partir da qual o corpo troca para a malha simples.
 float simplifies(const Model& model) { return model.kind == KindCreature ? std::max(4.6f, 4.f * model.height) : 6.5f; }
 
+// Quem tem corpo de gente e perfil próprio anda pela base, enquanto está de pé e sem ação a cumprir.
+void Actors::Data::act(const Model& model, Motion& m, const CreaturePose& pose, std::string_view id, vec3 feet,
+                       const Lod& mesh, float dt, bool snap) {
+    const vec3 front = pose.orientation * Forward;
+    const auto intent = measure(m, feet, std::atan2(front.x, front.z), dt, snap);
+    if (model.mapping && pose.alive && pose.action.empty() && (pose.orientation * Up).y > .97f &&
+        captures->profiles.owns(id, model.id)) {
+        m.wound = std::lerp(m.wound, scalar(pose.hurt), approach(dt, 11.f, snap));
+        m.changed = m.source != Roam;
+        m.half = Settle;
+        m.source = Roam;
+        captures->advance(model, m, {intent.velocity, intent.turn, m.wound > Hurt ? motion::Tag::Limp : motion::Tag::Idle},
+                          id, dt);
+    } else {
+        m.jumped = false;
+        advanceCreature(model, m, pose, dt, snap);
+    }
+    drawCreature(model, m, pose, feet, captures->library, ground, mesh, crowd, dt, snap);
+}
+
 void Actors::Data::perform(const GameState& state, vec3 viewer, float dt) {
     // Só os quatro residentes ocupam slot de estado; extras do catálogo entram apenas pela planta.
-    auto act = [&](size_t index, size_t slot) {
+    auto play = [&](size_t index, size_t slot) {
         auto& model = models[index];
         auto& m = model.motion;
         if (!state.actors[slot].visible) {
@@ -1373,23 +1672,21 @@ void Actors::Data::perform(const GameState& state, vec3 viewer, float dt) {
             pose.speed = actor.speed;
             pose.hurt = actor.hurt;
             pose.alive = actor.alive;
-            advanceCreature(model, m, pose, dt, snap);
-            drawCreature(model, m, pose, feet, geometry, crowd, dt, snap);
+            act(model, m, pose, model.id, feet, geometry, dt, snap);
         } else {
             Cue cue{state.actors[slot], stateClip(state, int(slot))};
             cue.actor.feet = feet;
             if (!std::isfinite(cue.actor.yaw)) cue.actor.yaw = 0.f;
             if (slot == Daren && state.critical) cue.actor.hurt = std::max(scalar(cue.actor.hurt), .68f);
-            cue.distance = dt * motionOf(cue.actor);
             cue.seat = cue.imposed == RSit;
-            advanceResident(model, m, cue, uint32_t(slot), dt, snap);
-            drawResident(model, m, cue, ground, geometry, crowd, dt, snap);
+            advanceResident(model, m, cue, model.id, *captures, uint32_t(slot), dt, snap);
+            drawResident(model, m, cue, captures->library, ground, geometry, crowd, dt, snap);
         }
         posed.push_back(&geometry);
     };
     for (size_t slot = 0; slot < std::min(characterModels.size(), size_t(Parasite)); ++slot)
-        act(characterModels[slot], slot);
-    if (castCreature && models[*castCreature].joints) act(*castCreature, Parasite);
+        play(characterModels[slot], slot);
+    if (castCreature && models[*castCreature].joints) play(*castCreature, Parasite);
 }
 
 void Actors::animate(vec3 viewer, float dt, const BanePose& bane, std::span<const PlacedActor> placed,
@@ -1402,9 +1699,13 @@ void Actors::animate(vec3 viewer, float dt, const BanePose& bane, std::span<cons
         auto& player = data->models[*data->playerModel];
         if (!bane.visible) player.motion.seen = false;
         else {
-            const bool snap = appears(player.motion, finite(bane.feet) ? bane.feet : vec3{0.f});
-            advanceBane(player, player.motion, bane, dt, snap);
-            drawBane(player, player.motion, bane, data->ground, player.lods[0], data->crowd, dt, snap);
+            BanePose pose = bane;
+            if (!finite(pose.feet)) pose.feet = {};
+            if (!std::isfinite(pose.yaw)) pose.yaw = 0.f;
+            const bool snap = appears(player.motion, pose.feet);
+            advanceBane(player, player.motion, pose, *data->captures, dt, snap);
+            drawBane(player, player.motion, pose, data->captures->library, data->ground, player.lods[0], data->crowd, dt,
+                     snap);
             data->posed.push_back(&player.lods[0]);
         }
     }
@@ -1428,17 +1729,7 @@ float Actors::duration(BaneMotion motion) const {
 // Os buffers da GPU têm tamanho fixo: criaturas e personagens postos dividem o que o jogador e o elenco deixaram.
 void Actors::Data::perform(std::span<const PlacedActor> people, std::span<const CreaturePose> creatures, vec3 viewer,
                            float dt, size_t usedV, size_t usedI) {
-    struct Candidate {
-        const PlacedActor* person; // Nulo em quem veio de `creatures`.
-        CreaturePose creature;
-        std::string_view id;
-        size_t modelIndex;
-        vec3 feet;
-        float dist2;
-        int lod; // -1 = fora do orçamento
-    };
-    std::vector<Candidate> list;
-    list.reserve(people.size() + creatures.size());
+    list.clear();
     auto enlist = [&](const PlacedActor* person, const CreaturePose& creature, std::string_view id,
                       std::string_view modelId, vec3 at) {
         const auto it = byId.find(modelId);
@@ -1505,8 +1796,7 @@ void Actors::Data::perform(std::span<const PlacedActor> people, std::span<const 
         const auto& mesh = model.lods[c.lod];
         const bool snap = appears(m, c.feet);
         if (model.kind == KindCreature) {
-            advanceCreature(model, m, c.creature, dt, snap);
-            drawCreature(model, m, c.creature, c.feet, mesh, crowd, dt, snap);
+            act(model, m, c.creature, c.id, c.feet, mesh, dt, snap);
         } else {
             const auto& pose = *c.person;
             Cue cue;
@@ -1514,19 +1804,53 @@ void Actors::Data::perform(std::span<const PlacedActor> people, std::span<const 
             cue.actor.yaw = std::isfinite(pose.yaw) ? pose.yaw : 0.f;
             cue.actor.talk = pose.talk;
             cue.actor.alive = true;
-            if (pose.motion != ResidentMotion::Auto) {
-                cue.imposed = int(pose.motion) - 1;
+            constexpr std::array postures{motion::Tag::Idle, motion::Tag::Crouch, motion::Tag::Limp, motion::Tag::Armed};
+            cue.posture = postures[size_t(pose.posture)];
+            if (pose.motion == ResidentMotion::Walk) cue.march = 1.2f * model.mapping->scale();
+            else if (pose.motion == ResidentMotion::Limp) {
+                cue.march = .7f * model.mapping->scale();
+                cue.posture = motion::Tag::Limp;
+            } else if (pose.motion == ResidentMotion::Idle) cue.actor.talk = 0.f;
+            else if (pose.motion != ResidentMotion::Auto) {
+                cue.imposed = int(pose.motion) - int(ResidentMotion::Idle);
                 cue.seconds = pose.seconds;
-            } else if (pose.walking) {
-                // O passo da simulação não é o do desenho: a passada segue os pés, e o ritmo só diz que ele anda.
-                cue.actor.speed = 1.f;
-                if (!snap) cue.distance = glm::distance(vec2{c.feet.x, c.feet.z}, vec2{m.feet.x, m.feet.z});
             }
-            advanceResident(model, m, cue, seed, dt, snap);
-            drawResident(model, m, cue, ground, mesh, crowd, dt, snap);
+            advanceResident(model, m, cue, c.id, *captures, seed, dt, snap);
+            drawResident(model, m, cue, captures->library, ground, mesh, crowd, dt, snap);
         }
         posed.push_back(&mesh);
     }
+}
+
+PlacedActor rehearse(std::string id, std::string modelId, vec3 center, Posture posture, float seconds) {
+    constexpr float Pi = std::numbers::pi_v<float>;
+    // Deslocamento de cada trecho no referencial do corpo, em metros, giro em radianos e duração; a curva é um
+    // semicírculo. Somados, levam de volta ao começo.
+    struct Leg { vec2 travel; float turn, time; };
+    const bool brisk = posture == Posture::Normal || posture == Posture::Armed;
+    const float walk = posture == Posture::Crouched ? .82f : brisk ? 1.4f : .9f;
+    const float run = posture == Posture::Normal ? 3.4f : walk;
+    const std::array<Leg, 8> circuit{{
+        {{}, 0.f, 1.5f}, {{0.f, 2.6f}, 0.f, 2.6f / walk}, {{0.f, Pi}, Pi, Pi / walk}, {{0.f, 5.1f}, 0.f, 5.1f / run},
+        {{}, 0.f, 1.2f}, {{0.f, -2.5f}, 0.f, 2.5f / (.8f * walk)}, {{-2.f, 0.f}, 0.f, 2.f / (.8f * walk)}, {{}, Pi, 1.4f}
+    }};
+    float lap = 0.f;
+    for (const auto& leg : circuit) lap += leg.time;
+    float left = std::isfinite(seconds) ? std::fmod(std::max(0.f, seconds), lap) : 0.f, yaw = 0.f;
+    vec2 at{-1.f, -.55f}; // O circuito fica em torno do centro.
+    for (const auto& leg : circuit) {
+        const float part = std::min(1.f, left / leg.time), angle = leg.turn * part;
+        const bool arc = leg.turn != 0.f && leg.travel.y != 0.f;
+        const float radius = arc ? leg.travel.y / leg.turn : 0.f;
+        const vec2 step = arc ? vec2{-radius * (1.f - std::cos(angle)), radius * std::sin(angle)} : leg.travel * part;
+        const float s = std::sin(yaw), c = std::cos(yaw);
+        at += vec2{-step.x * c + step.y * s, step.x * s + step.y * c};
+        yaw += angle;
+        if ((left -= leg.time) <= 0.f) break;
+    }
+    PlacedActor actor{std::move(id), std::move(modelId), center + vec3{at.x, 0.f, at.y}, std::remainder(yaw, Tau)};
+    actor.posture = posture;
+    return actor;
 }
 
 std::optional<ResidentMotion> residentMotion(std::string_view name) {

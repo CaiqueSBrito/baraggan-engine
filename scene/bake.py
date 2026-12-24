@@ -30,6 +30,9 @@ import drapery
 import evidence
 import grounds
 import house
+import scenery
+import sectors
+import streets
 import unity_finishes
 import upholstery
 from structure import bounds as box_bounds
@@ -45,6 +48,7 @@ CACHE_DIR = BUILD_DIR / 'bake-cache'
 REPORT = BUILD_DIR / 'bake-report.json'
 LAYER_SIZE = 1024
 MAX_LAYERS = 128
+MAX_BODIES = 8192
 HEADER = struct.Struct('<4s5I19f9I2f')
 VERTEX_SIZE = 60
 PANORAMA_SIZE = (4096, 1536)
@@ -712,9 +716,11 @@ def box_grid(nu, nv):
 
 
 def grain_family(material):
-    """Microdetalhe do shader: 3 madeira, 4 cal, 5 tecido, 6 cal com tinta descascada."""
+    """Microdetalhe do shader: 3 madeira, 4 cal, 5 tecido, 6 cal com tinta descascada, 7 superfície acesa."""
     if material.get('peeling'):
         return 6
+    if material.get('emission'):
+        return 7
     return {'wood': 3, 'parquet': 3, 'plaster': 4, 'linen': 5}.get(material.get('pattern'), 0)
 
 
@@ -810,39 +816,50 @@ def diffuse_reflectance(mesh, layers):
     return reflectance
 
 
-def solve_light(library, mesh, shadow_indices, panes, lighting, lamps, reflectance, grid, limits,
-                vertex_mask, cell_mask):
+def solve_light(library, mesh, yard, order, shadow_indices, panes, lighting, lamps, posts, reflectance, grid, volumes,
+                vertex_mask, cell_mask, tail_light=1):
     daylight = ctypes.CDLL(str(library.resolve())).bake_daylight
     floats = np.ctypeslib.ndpointer(dtype='<f4', flags='C_CONTIGUOUS')
     indices = np.ctypeslib.ndpointer(dtype='<u4', flags='C_CONTIGUOUS')
-    daylight.argtypes = (floats, ctypes.c_uint32, indices, ctypes.c_uint32, floats, ctypes.c_uint32,
-                         floats, floats, ctypes.c_uint32, floats, indices, indices, floats,
-                         ctypes.c_void_p, ctypes.c_void_p)
+    daylight.argtypes = (floats, ctypes.c_uint32, ctypes.c_uint32, indices, ctypes.c_uint32, indices, ctypes.c_uint32, floats,
+                         ctypes.c_uint32, floats, floats, ctypes.c_uint32, ctypes.c_uint32, floats, indices, indices, ctypes.c_char_p, ctypes.c_uint32,
+                         ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32)
     daylight.restype = ctypes.c_int
     field = np.empty((4, 6, *grid[::-1]), dtype='<u4')
     # Móveis e folhas recebem luz, mas não deixam sombras permanentes no piso.
     shadow_indices = np.ascontiguousarray(shadow_indices, dtype='<u4')
-    result = daylight(mesh.vertices, len(mesh.vertices), shadow_indices, shadow_indices.size // 3, panes, len(panes),
-                      lighting, lamps, len(lamps), reflectance, grid, field, limits,
+    order = np.ascontiguousarray(order, dtype='<u4')
+    result = daylight(mesh.vertices, len(mesh.vertices), yard, order, len(order), shadow_indices, shadow_indices.size // 3,
+                      panes, len(panes), lighting, lamps, len(lamps) - posts, posts, reflectance, grid, field,
+                      b''.join(struct.pack('<5f3I', *volume) for volume in volumes), len(volumes),
                       vertex_mask.ctypes.data if vertex_mask is not None else None,
-                      cell_mask.ctypes.data if cell_mask is not None else None)
+                      cell_mask.ctypes.data if cell_mask is not None else None, tail_light)
     if result:
         raise ValueError(f'falha na preparação de luz com Embree: {result}')
     return field
 
 
+# Células de 25 cm por casa (X, altura, Z): o terreno inteiro e cinco pavimentos.
+VOLUME_CELLS = 72, 64, 104
+
+
 def light_grid(plan):
-    limits = np.asarray(plan.light_limits(), dtype='<f4')
-    grid = np.ceil(4 * np.array([limits[2]-limits[0], limits[4], limits[3]-limits[1]])).astype('<u4')
-    maximum = getattr(plan, 'light_grid_max', None)
-    if maximum is None:
-        if np.any(grid > 64):
-            raise ValueError('grade de luz excede o volume de 16 m por eixo')
-    elif np.any(grid > maximum):
-        (width, height, depth), (x, y, z) = grid / 4, (n // 4 for n in maximum)
-        raise ValueError(f'As casas jogáveis juntas ocupam {width:.0f} m de largura, {depth:.0f} m de profundidade e '
-                         f'{height:.0f} m de altura; o máximo é {x} × {z} × {y} m. Aproxime as casas.')
-    return grid, limits
+    """Atlas da luz indireta: (células do atlas, volumes). Cada casa ocupa uma faixa dele em X.
+
+    Um volume é (x0, z0, x1, z1, topo, célula inicial, largura, profundidade)."""
+    volumes, at = [], 0
+    height = 0
+    for limits in plan.light_volumes():
+        x0, z0, x1, z1, top = np.asarray(limits, dtype='<f4')
+        cells = np.ceil(4 * np.array([x1-x0, top, z1-z0])).astype(int).tolist()
+        if any(n > most for n, most in zip(cells, VOLUME_CELLS)):
+            (width, tall, depth), (x, y, z) = (n / 4 for n in cells), (n // 4 for n in VOLUME_CELLS)
+            raise ValueError(f'A casa ocupa {width:.0f} m de largura, {depth:.0f} m de profundidade e {tall:.0f} m de '
+                             f'altura; o máximo é {x} × {z} × {y} m.')
+        volumes.append((*map(float, (x0, z0, x1, z1, top)), at, cells[0], cells[2]))
+        at += cells[0]
+        height = max(height, cells[1])
+    return np.array([at, height, max(volume[-1] for volume in volumes)], dtype='<u4'), volumes
 
 
 def baked_lamps(lamp, plan, removed):
@@ -852,16 +869,18 @@ def baked_lamps(lamp, plan, removed):
               if l.get('mount') not in removed]]
 
 
-def prepare_light(cache, library, mesh, shadow_indices, panes, lighting, lamps, layers, grid, limits,
-                  vertex_mask, cell_mask):
-    reflectance = diffuse_reflectance(mesh, layers)
+def prepare_light(cache, library, mesh, yard, order, shadow_indices, panes, lighting, lamps, posts, layers, grid,
+                  volumes, vertex_mask, cell_mask, tail_light=1, reflectance=None):
+    """Grava a luz indireta nos vértices e devolve a grade. As `posts` últimas lâmpadas são da rua."""
+    if reflectance is None:
+        reflectance = diffuse_reflectance(mesh, layers)
     lamps = np.array(lamps, dtype='<f4')
     vertices = mesh.vertices.view(np.uint8)
 
     def calculate():
         metadata = vertices[:, [47, 51, 55, 59]].copy()
-        field = solve_light(library, mesh, shadow_indices, panes, lighting, lamps, reflectance, grid, limits,
-                            vertex_mask, cell_mask)
+        field = solve_light(library, mesh, yard, order, shadow_indices, panes, lighting, lamps, posts, reflectance,
+                            grid, volumes, vertex_mask, cell_mask, tail_light)
         vertices[:, [47, 51, 55, 59]] = metadata
         return field
 
@@ -875,7 +894,7 @@ def prepare_light(cache, library, mesh, shadow_indices, panes, lighting, lamps, 
 
     key = digest(library.read_bytes(), source(solve_light),
                  mesh.vertices[:, :6], mesh.vertices[:, 8:10], shadow_indices,
-                 panes, lighting, lamps, reflectance, grid, limits)
+                 panes, lighting, lamps, posts, reflectance, grid, volumes, yard, order, tail_light)
     data, field = cache.arrays('lighting', str(library.resolve()), key, build, label='luz global')
     for columns in LIGHT_BYTES:
         vertices[:, columns] = data[:, columns.start - 36:columns.stop - 36]
@@ -919,6 +938,16 @@ def navigation(plan):
     data = bytearray(struct.pack('<4s2I', b'NAV1', len(slabs), len(flights)))
     data.extend(np.asarray(slabs, dtype='<f4').tobytes())
     data.extend(np.asarray(flights, dtype='<f4').tobytes())
+    return data
+
+
+def light_table(volumes, doors):
+    """Seções VOL1 e DOR1: o lugar de cada casa no atlas de luz e o lado do trinco de cada folha."""
+    data = bytearray(struct.pack('<4sI', b'VOL1', len(volumes)))
+    for x0, z0, *_, at, width, depth in volumes:
+        data.extend(struct.pack('<2f3I', x0, z0, at, width, depth))
+    data.extend(struct.pack('<4sI', b'DOR1', len(doors)))
+    data.extend(bytes(door.latch_side < 0 for door in doors))
     return data
 
 
@@ -1149,7 +1178,7 @@ def write_package(out, prefix, solid, windows, layers, layer_names, resident, fi
             out.write(blocks)
 
 
-def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REPORT):
+def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REPORT, houses=()):
     cache = Cache()
     neighborhood = plan if hasattr(plan, 'compose') else None
     if neighborhood is not None and room is not None:
@@ -1185,7 +1214,8 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
             layer_names.append(label)
         return layer_by_key[key]
 
-    materials = scene['materials'] | architecture.MATERIALS | grounds.MATERIALS | case_pickup.MATERIALS
+    materials = (scene['materials'] | architecture.MATERIALS | grounds.MATERIALS | case_pickup.MATERIALS |
+                 scenery.MATERIALS | streets.MATERIALS)
 
     def procedural_index(material):
         def create():
@@ -1282,11 +1312,11 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
             neighborhood.place_lot(outside, position, ground_layers[grounds._IRON])
         meshes.extend(outside)
         skipped.update(map(id, outside))
+    outside = []
     if neighborhood is not None:
-        for part, flags in neighborhood.terrain(make_mesh, procedural_index):
-            meshes.append(part)
-            if flags:
-                extra_flags[id(part)] = flags
+        meshes.append(neighborhood.plain(make_mesh, procedural_index))
+        for material in neighborhood.PALETTE:
+            procedural_index(material)
     if home is not None:
         pickup_layers = {key: procedural_index(key) for key in case_pickup.LAYERS}
         pickup = cached_meshes(cache, 'pickup', (source(case_pickup, grounds, make_mesh), pickup_layers),
@@ -1457,6 +1487,9 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
                 clues[2] = instance[:3] @ (-.266, .896, 0, 1)
     if not sources_appended:
         unity_finishes.append_layers(layers, layer_names, Layer)
+    if neighborhood is not None:
+        # Os materiais só da rua ficam depois da faixa editável, que os cômodos já ocupam.
+        outside = neighborhood.chunks(cache, procedural_index)
     aux_layers = {}
     for index in sorted({index for _, index in pending_parts}):
         layer = layers[index]
@@ -1495,9 +1528,9 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
         for box in neighborhood.volumes():
             (x, y, z), (w, h, d) = box['center'], box['size']
             bodies.append((x, z, w/2, d/2, 1, 0, y-h/2, y+h/2))
-            sounds.append(acoustics.body('alvenaria'))
-    if len(bodies) > 1024 or len(plan.zones) > 1024:
-        raise ValueError('A casa excede o limite de 1024 colisores ou ambientes do pacote')
+            sounds.append(acoustics.body(box['sound']))
+    if len(bodies) > MAX_BODIES or len(plan.zones) > 1024:
+        raise ValueError(f'O lugar passa do limite de {MAX_BODIES} colisores ou de 1024 ambientes do pacote')
 
     panes = np.asarray(plan.panes, dtype='<f4').reshape(-1, 3, 3)
     # Conservar as malhas para desfazer e alternar casas, sem projetar
@@ -1521,7 +1554,47 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
             record.update(batch=batch, vertex=vertex)
         vertex += len(part.vertices)
     vertex_mask = zone_vertices(meshes, zone[1], skipped, slabs) if zone is not None else None
-    solid = join_meshes(meshes)
+    inside = len(meshes)
+    meshes.extend(mesh for chunk in outside for _, mesh in chunk.parts)
+    ends = [vertices := 0] + [vertices := vertices + len(mesh.vertices) for mesh in meshes]
+    index_ends = [indices := 0] + [indices := indices + mesh.indices.size for mesh in meshes]
+    # Uma malha só para o cálculo da luz: o pacote, o exterior que faz sombra e, por fim, o detalhe dele.
+    everything = join_meshes(meshes)
+    shading = inside + sum(len(chunk.parts) for chunk in outside if chunk.kind != sectors.NEAR)
+    yard, solved = ends[inside], ends[shading]
+    # Bairros com várias casas jogáveis resolvem cada uma em um processo
+    # próprio: o solver cuida do que é compartilhado e as casas ficam na
+    # Fase A, luz de base remendada depois, casa a casa, pelo house_light.
+    points = everything.vertices[:, :3]
+    house_masks = {}
+    if houses and zone is None:
+        shared = np.zeros(len(points), bool)
+        shared[:solved] = True
+        for key in houses:
+            mask = np.zeros(len(points), bool)
+            for name, x0, z0, x1, z1, floor in plan.zones:
+                if not name.startswith(key + '/'):
+                    continue
+                mask |= ((points[:, 0] >= x0 - .5) & (points[:, 0] <= x1 + .5)
+                         & (points[:, 2] >= z0 - .5) & (points[:, 2] <= z1 + .5)
+                         & (points[:, 1] >= floor - 1) & (points[:, 1] <= floor + 3.05))
+            mask[yard:] = False
+            house_masks[key] = mask
+        for mask in house_masks.values():
+            shared &= ~mask
+        order = np.flatnonzero(shared).astype('<u4')
+    else:
+        order = np.arange(solved, dtype='<u4')
+    solid = Mesh(everything.vertices[:ends[inside]], everything.indices[:index_ends[inside]])
+    outdoors = everything.indices[index_ends[inside]:index_ends[shading]]
+    part = inside
+    for i, chunk in enumerate(outside):
+        placed = []
+        for flags, mesh in chunk.parts:
+            # Vistas da malha conjunta: recebem a luz calculada sem outra cópia.
+            placed.append((flags, Mesh(everything.vertices[ends[part]:ends[part+1]], mesh.indices)))
+            part += 1
+        outside[i] = chunk._replace(parts=placed)
     del meshes
     if blend_ranges:
         chunks = []
@@ -1535,6 +1608,8 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
         shadow_indices = np.concatenate(chunks) if chunks else np.empty(0, dtype='<u4')
     else:
         shadow_indices = solid.indices[:static_indices]
+    if outdoors.size:
+        shadow_indices = np.concatenate((shadow_indices, outdoors))
     lighting = scene['lighting']
     directions = np.asarray(lighting['directional_toward_source'], dtype='<f4').reshape(3, 3)
     motion = solid.vertices.view(np.uint8)[:, 55]
@@ -1551,9 +1626,9 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
             family[index] = grain_family(materials[key] if key != 'linen' else {'pattern': 'linen'})
         elif Path(key[1]).stem not in ('pendant', 'kilim', 'lamp'):
             family[index] = 3
+    everything.vertices.view(np.uint8)[:, 47] = family[everything.vertices[:, 8].astype(np.intp)]
     vertices = solid.vertices
     detail = vertices.view(np.uint8)[:, 47]
-    detail[:] = family[vertices[:, 8].astype(np.intp)]
     for key, index in layer_by_key.items():
         if isinstance(key, str) or not (regions := TEXTILE_REGIONS.get(Path(key[1]).stem)):
             continue
@@ -1585,14 +1660,13 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
     windows.indices += len(solid.vertices)
     vertex_count = len(solid.vertices) + len(windows.vertices)
     index_count = solid.indices.size + windows.indices.size
-    grid, limits = light_grid(plan)
-    origin = limits[:2]
+    grid, volumes = light_grid(plan)
+    origin = volumes[0][:2]
     cell_mask = zone_cells(zone[1], grid, origin) if zone is not None else None
     prefix = bytearray(HEADER.pack(b'VIG9', vertex_count, index_count, solid.indices.size, len(layers), LAYER_SIZE,
                                    *scene['camera'], *scene['target'], *lamp['position'], *directions.flat,
                                    lighting['vertical_fov_degrees'], len(bodies), len(batches) // 40, *grid,
-                                   resident, table, sum(1 << i for i, door in enumerate(plan.doors)
-                                                        if door.latch_side < 0), len(plan.zones), *origin))
+                                   resident, table, 0, len(plan.zones), *origin))
     prefix.extend(clues.tobytes())
     prefix.extend(struct.pack('<4f', *(plan.stairs if plan.stairs is not None else (0., 0., 0., 0.))))
     for name, *bounds in plan.zones:
@@ -1603,6 +1677,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
     prefix.extend(np.asarray(bodies, dtype='<f4').tobytes())
     prefix.extend(batches)
     prefix.extend(navigation(plan))
+    prefix.extend(light_table(volumes, plan.doors))
 
     streamed = len(layers) - resident
     volume_offset = len(prefix) + vertex_count * VERTEX_SIZE + index_count * 4
@@ -1619,8 +1694,36 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
             with mmap.mmap(base.fileno(), 0, access=mmap.ACCESS_READ) as data:
                 validate_base(data, prefix, solid, windows, base_index, objects, layer_names, rooms, size)
         lamps = baked_lamps(lamp, plan, removed)
-        field = prepare_light(cache, library, solid, shadow_indices, panes, directions, lamps,
-                              layers, grid, limits, vertex_mask, cell_mask)
+        posts = neighborhood.posts() if neighborhood is not None else []
+        reflectance = diffuse_reflectance(everything, layers) if house_masks else None
+        if house_masks:
+            # Sidecar do solver: sem compose, cada casa é resolvida em um
+            # processo mínimo que remenda os bytes de luz do pacote publicado.
+            # Sai antes da resolução para o filho partir da luz inicial, sem
+            # acumular a occlusão que o pacote base aplica às casas.
+            sidecar = output.parent / (output.name + '.solve')
+            sidecar.mkdir(exist_ok=True)
+            np.save(sidecar / 'mesh.npy', everything.vertices)
+            np.save(sidecar / 'shadow.npy', shadow_indices)
+            np.save(sidecar / 'reflectance.npy', reflectance)
+            np.savez(sidecar / 'inputs.npz', panes=np.asarray(panes, dtype='<f4').reshape(-1, 9),
+                     lighting=directions)
+            for key, mask in house_masks.items():
+                house_cells = np.zeros(grid[::-1], bool)
+                for name, x0, z0, x1, z1, floor in plan.zones:
+                    if name.startswith(key + '/'):
+                        house_cells |= zone_cells((None, x0, z0, x1, z1, floor), grid, origin)
+                np.save(sidecar / f'{key}.write.npy', mask)
+                np.save(sidecar / f'{key}.cells.npy', house_cells)
+                np.save(sidecar / f'{key}.order.npy', np.flatnonzero(shared | mask).astype('<u4'))
+            (sidecar / 'houses.json').write_bytes(encode(dict(
+                prefix=len(prefix), volume_offset=volume_offset, yard=int(yard), vertex_size=VERTEX_SIZE,
+                grid=grid.tolist(), volumes=[list(volume) for volume in volumes], vertices=vertex_count,
+                cells=math.prod(grid.tolist()),
+                lamps=lamps + posts, posts=len(posts), keys=list(house_masks))))
+        field = prepare_light(cache, library, everything, yard, order, shadow_indices, panes, directions,
+                              lamps + posts, len(posts), layers, grid, volumes, vertex_mask, cell_mask,
+                              reflectance=reflectance)
         out = stack.enter_context(staged(output))
         if base is not None:
             shutil.copyfileobj(base, out, length=1024 * 1024)
@@ -1648,6 +1751,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
         if out.tell() != size:
             raise ValueError('tamanho inesperado ao gravar o pacote VIG9')
         report = dict(mode='room' if zone is not None else 'full', room=zone[0] if zone is not None else None,
+                      houses=list(house_masks) if house_masks else None,
                       output=str(output), index=str(index_path), report=str(report_path), bytes=size,
                       affected=affected, cache=cache.report(),
                       lighting='cached' if cache.stats.get('lighting', {}).get('hits') else 'computed')
@@ -1655,12 +1759,18 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
         index_file.write(encode(index))
         report_file = stack.enter_context(staged(report_path))
         report_file.write(encode(report) + b'\n')
-        files = ((out, output), (index_file, index_path), (report_file, report_path))
+        files = [(out, output), (index_file, index_path), (report_file, report_path)]
+        if outside:
+            sector_file = stack.enter_context(staged(output.with_suffix('.sectors')))
+            sectors.write(sector_file, outside, size)
+            files.insert(0, (sector_file, output.with_suffix('.sectors')))
         # Um erro de escrita dos temporários não deve publicar só o pacote.
         for file, _ in files:
             file.close()
         for file, destination in files:
             os.replace(file.name, destination)
+        if not outside:
+            output.with_suffix('.sectors').unlink(missing_ok=True)
     return report
 
 

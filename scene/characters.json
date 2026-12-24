@@ -1,13 +1,35 @@
 {
   "characters": [
-    {"id": "mara",  "name": "Mara",  "file": "engine/assets/Source/Mara.glb",  "rescale_clips": true},
-    {"id": "daren", "name": "Daren", "file": "engine/assets/Source/Daren.glb", "rescale_clips": true},
-    {"id": "lia",   "name": "Lia",   "file": "engine/assets/Source/Lia.glb",   "rescale_clips": true},
-    {"id": "nilo",  "name": "Nilo",  "file": "engine/assets/Source/Nilo.glb",  "rescale_clips": true}
+    {"id": "mara",  "name": "Mara",  "file": "engine/assets/Source/Mara.glb"},
+    {"id": "daren", "name": "Daren", "file": "engine/assets/Source/Daren.glb"},
+    {"id": "lia",   "name": "Lia",   "file": "engine/assets/Source/Lia.glb"},
+    {"id": "nilo",  "name": "Nilo",  "file": "engine/assets/Source/Nilo.glb"}
   ],
   "finishes": {"Nódulo de contração": 0.34},
   "extras": [
     {"species": "vig-001", "kind": "creature"},
     {"id": "bane",     "name": "Bane",     "file": "engine/assets/Source/Bane.glb",     "kind": "player", "animations": "Bane"}
-  ]
+  ],
+  "motion": {
+    "*": {
+      "styles": {
+        "idle": ["Neutral"],
+        "walk": ["Neutral"],
+        "run": ["Rushed"],
+        "crouch": ["Crouched"],
+        "limp": ["LimpLeft"]
+      },
+      "speeds": {"walk": 0.06, "run": 2.2},
+      "rate": [0.8, 1.4],
+      "depth": 0.27,
+      "weights": {"feet": 1, "steps": 1, "hips": 1, "path": 1, "facing": 1}
+    },
+    "bane": {
+      "styles": {
+        "walk": ["Neutral", "Rushed"],
+        "limp": ["LimpLeft", "LimpRight"],
+        "armed": ["Swat"]
+      }
+    }
+  }
 }

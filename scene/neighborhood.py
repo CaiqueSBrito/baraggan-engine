@@ -1,10 +1,16 @@
-"""Monta as residências jogáveis e o cenário no mesmo pacote VIG9."""
+"""Monta as residências jogáveis no pacote VIG9 e as ruas e o cenário nos setores ao lado dele."""
 from collections import defaultdict
 from copy import deepcopy
 from dataclasses import replace
+from functools import cached_property
 from itertools import combinations
 from pathlib import Path
 import struct
+import subprocess
+import sys
+from typing import NamedTuple
+
+import numpy as np
 
 import acoustics
 import bake
@@ -14,13 +20,17 @@ import fracture
 import grounds
 import house
 import models
+import scenery
+import sectors
 import stage
+import streets
 import studio
 from structure import Building, Invalid, carve
 
 
-_DETAIL = 4
-_TERRAIN_MARGIN = 12.
+_MARGIN = 16.  # Terra em volta do último lote ou rua.
+_PLAIN = 260., -.09  # O chão liso que continua até o horizonte: alcance e altura.
+MAX_DOORS, MAX_SOUNDS = 120, 32
 _GATE_HINGE = 3.10, grounds._STREET+.09
 
 
@@ -124,12 +134,11 @@ def _playable(doc, primary):
 
 def _capacity(plans, items):
     doors = sum(len(plan.doors) for plan in plans.values())
-    if doors > 30:
-        raise ValueError(f'O bairro tem {doors} portas articuladas; o máximo do pacote é 30')
-    for kind, name, limit in (('light', 'luzes', 64), ('sound', 'sons', 32)):
-        total = sum(item['kind'] == kind for item in items.values())
-        if total > limit:
-            raise ValueError(f'O bairro soma {total} {name} nas casas jogáveis; o máximo do pacote é {limit}')
+    if doors > MAX_DOORS:
+        raise ValueError(f'O bairro tem {doors} portas articuladas; o máximo do pacote é {MAX_DOORS}')
+    sounds = sum(item['kind'] == 'sound' for item in items.values())
+    if sounds > MAX_SOUNDS:
+        raise ValueError(f'O bairro soma {sounds} sons nas casas jogáveis; o máximo do pacote é {MAX_SOUNDS}')
 
 
 def check(doc, items):
@@ -137,34 +146,23 @@ def check(doc, items):
     homes = _playable(doc, None)
     plans = {key: construction.plan(doc, key, []) for key in homes}
     _capacity(plans, items)
-    if homes:
-        combined = _CombinedPlan(doc.buildings[homes[0]])
-        for key, plan in plans.items():
-            x, y, z = doc.buildings[key].entities[key].components['position']
-            combined.zones.extend((name, a+x, b+z, c+x, d+z, floor+y) for name, a, b, c, d, floor in plan.zones)
-        bake.light_grid(combined)
-    lots = {key: _lot(doc.buildings[key].entities[key].components['position']) for key in homes}
-    for a, b in combinations(lots, 2):
-        if _overlaps(lots[a], lots[b]):
+    for plan in plans.values():
+        bake.light_grid(plan)
+    outdoors = Outdoors(doc)
+    for a, b in combinations(outdoors.lots, 2):
+        if _overlaps(outdoors.lots[a], outdoors.lots[b]):
             raise Invalid(b, 'position', f'terreno sobre o de {a}', 'Afaste os terrenos das casas')
-    scenery = {key: _footprint(building) for key, building in doc.buildings.items() if key not in lots}
-    _, road, sidewalk = _street(lots.values(), scenery.values())
-    for key, rect in scenery.items():
-        if _overlaps(rect, road) or _overlaps(rect, sidewalk):
-            raise Invalid(key, 'position', 'construção sobre a rua', 'Deixe livres a pista e a calçada')
+    for a, b in combinations(outdoors.streets, 2):
+        if a.turn == b.turn and _overlaps(outdoors.roads[a.id], outdoors.roads[b.id]):
+            raise Invalid(b.id, 'position', f'rua sobre a rua {a.id}', 'Separe as ruas paralelas ou use uma só')
+    for key, rect in (*outdoors.lots.items(), *outdoors.scenery.items()):
+        for road in outdoors.streets:
+            if any(_overlaps(rect, paved) for paved in (outdoors.roads[road.id], *outdoors.walks[road.id])):
+                raise Invalid(key, 'position', f'construção sobre a rua {road.id}', 'Deixe livres a pista e a calçada')
 
 
 def _overlaps(a, b):
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
-
-
-def _street(lots, volumes):
-    """Limites do terreno, da pista e da calçada, alinhados ao lote (sem lotes, à construção) mais à frente."""
-    left, front, right, back = zip(*lots, *volumes)
-    margin = _TERRAIN_MARGIN
-    outer = min(left)-margin, min(front)-margin, max(right)+margin, max(back)+margin
-    street = min(rect[1] for rect in lots or volumes)
-    return outer, (outer[0], street-5.6, outer[2], street-1.2), (outer[0], street-1.2, outer[2], street)
 
 
 def _lot(position):
@@ -178,49 +176,164 @@ def _footprint(building):
     return x-w/2, z-d/2, x+w/2, z+d/2
 
 
+class Site(NamedTuple):
+    """Lugar de uma construção de cenário: quartos de volta da frente e folgas até a calçada e os vizinhos."""
+    turn: int
+    yard: float | None
+    left: float
+    right: float
+
+
+def _gap(rect, other, turn):
+    """Distância do lado `turn` de `rect` até `other`, ou None se ele não estiver diante desse lado."""
+    x0, z0, x1, z1 = rect
+    a, b, c, d = other
+    across = min(x1, c)-max(x0, a) if turn % 2 == 0 else min(z1, d)-max(z0, b)
+    gap = (z0-d, a-x1, b-z1, x0-c)[turn]
+    return gap if across > .5 and gap > -1e-6 else None
+
+
+_REACH = 14.  # Até onde uma construção procura a rua para se virar.
+_SIDE = 2.5  # Avanço máximo do muro para cada lado da casa.
+
+
+class Outdoors:
+    """Ruas, terrenos e construções de cenário de um bairro, com o que se deduz da posição deles."""
+
+    def __init__(self, doc):
+        self.streets, self.lots, self.scenery, self.fields = [], {}, {}, {}
+        for key, building in doc.buildings.items():
+            fields = building.entities[key].components
+            self.fields[key] = fields
+            if fields['classification'] == 'street':
+                self.streets.append(streets.street(key, fields))
+            elif fields['classification'] == 'playable':
+                self.lots[key] = _lot(fields['position'])
+            else:
+                self.scenery[key] = _footprint(building)
+        self.roads, self.walks = streets.layout(self.streets)
+
+    @cached_property
+    def outer(self):
+        """Retângulo externo do terreno (x0, z0, x1, z1)."""
+        x0, z0, x1, z1 = zip(*self.lots.values(), *self.scenery.values(), *self.roads.values(),
+                             *(walk for walks in self.walks.values() for walk in walks))
+        return min(x0)-_MARGIN, min(z0)-_MARGIN, max(x1)+_MARGIN, max(z1)+_MARGIN
+
+    @cached_property
+    def gates(self):
+        """Faixas livres diante dos portões das casas jogáveis, até o outro lado da rua."""
+        hinge = _GATE_HINGE[0]
+        return [(x0-grounds._LOT_LEFT+hinge-.6, z0-14., x0-grounds._LOT_LEFT+hinge+2.6, z0)
+                for x0, z0, *_ in self.lots.values()]
+
+    @cached_property
+    def furniture(self):
+        return {road.id: streets.furniture(road, self.streets, self.gates) for road in self.streets}
+
+    @cached_property
+    def sites(self):
+        edges = [edge for road in self.streets for edge in (self.walks[road.id] or [self.roads[road.id]])]
+        paved = [*edges, *self.roads.values()]
+        result = {}
+        for key, rect in self.scenery.items():
+            fronts = {turn: min((gap for edge in edges if (gap := _gap(rect, edge, turn)) is not None), default=None)
+                      for turn in range(4)}
+            near = [(gap, turn) for turn, gap in fronts.items() if gap is not None and gap <= _REACH]
+            turn = self.fields[key].get('turn')
+            if turn is None:
+                turn = min(near)[1] if near else 0
+            neighbours = [*self.lots.values(), *(r for other, r in self.scenery.items() if other != key)]
+            sides = []
+            for side in (turn+3) % 4, (turn+1) % 4:
+                room = min((gap/2 for other in neighbours if (gap := _gap(rect, other, side)) is not None), default=_SIDE)
+                road = min((gap for other in paved if (gap := _gap(rect, other, side)) is not None), default=_SIDE)
+                sides.append(max(0., min(room, road, _SIDE)))
+            result[key] = Site(turn, fronts[turn], *sides)
+        return result
+
+    def shape(self, key):
+        """Tipo, cor, medidas locais (frente, altura, fundo) e luz na porta de uma construção."""
+        fields = self.fields[key]
+        w, h, d = fields['size']
+        if self.sites[key].turn % 2:
+            w, d = d, w
+        return fields.get('kind', 'casa'), fields.get('color'), w, h, d, fields.get('lamp')
+
+    def solids(self):
+        """Caixas sólidas do exterior, em coordenadas do bairro e na ordem do arquivo."""
+        result = []
+        for key, fields in self.fields.items():
+            if key not in self.scenery:
+                continue
+            x, _, z = fields['position']
+            site = self.sites[key]
+            kind, _, w, h, d, _ = self.shape(key)
+            boxes = scenery.solids(key, kind, w, h, d)
+            if scenery.fenced(kind, site.yard):
+                boxes += scenery.yard_solids(w, -d/2, site.yard, site.left, site.right)
+            result.extend((*scenery.world_box(box, x, z, site.turn), 'alvenaria') for box in boxes)
+        for road in self.streets:
+            result.extend(streets.solids(road, self.furniture[road.id]))
+        return [dict(center=[(x0+x1)/2, (y0+y1)/2, (z0+z1)/2], size=[x1-x0, y1-y0, z1-z0], sound=sound, solid=True)
+                for x0, x1, y0, y1, z0, z1, sound in result]
+
+    def lamps(self):
+        """Luzes dos postes e das portas, por ID, em coordenadas do bairro."""
+        result = {}
+        for road in self.streets:
+            result.update(streets.lights(road, self.furniture[road.id]))
+        for key, site in self.sites.items():
+            kind, _, *shape = self.shape(key)
+            if spot := scenery.porch(key, kind, *shape):
+                x, _, z = self.fields[key]['position']
+                result.update(scenery.lights(key, spot, x, z, site.turn))
+        return result
+
+
 def ground(doc):
     """Retângulo externo do terreno (x0, z0, x1, z1), do bairro ou da planta isolada."""
     if not doc.neighborhood:
-        return _street([_lot((0, 0, 0))], [])[0]
-    lots, volumes = [], []
-    for key, building in doc.buildings.items():
-        root = building.entities[key].components
-        if root['classification'] == 'playable':
-            lots.append(_lot(root['position']))
-        else:
-            volumes.append(_footprint(building))
-    return _street(lots, volumes)[0]
+        x0, z0, x1, z1 = _lot((0, 0, 0))
+        return x0-12., z0-12., x1+12., z1+12.
+    return Outdoors(doc).outer
 
 
 def volumes(doc):
-    """Caixas sólidas do cenário, em coordenadas do bairro e na ordem do arquivo."""
-    return [dict(box, center=_point(box['center'], building.entities[key].components['position']))
-            for key, building in doc.buildings.items()
-            if building.entities[key].components['classification'] == 'scenery'
-            for box in building.entities[key].boxes]
+    """Caixas sólidas do cenário e das ruas, em coordenadas do bairro."""
+    return Outdoors(doc).solids()
 
 
 def sheet(doc):
-    """Planta do bairro para o editor: lotes, cômodos do térreo, pista, calçada e terreno de uma casa na origem."""
-    rows, lots, volumes = [], [], []
+    """Planta do bairro para o editor: lotes, ruas, cômodos do térreo e terreno de uma casa na origem."""
+    outdoors = Outdoors(doc)
+    rows, roads = [], []
     for key, building in doc.buildings.items():
-        root = building.entities[key]
-        playable = root.components['classification'] == 'playable'
-        position = root.components['position']
-        row = dict(id=key, playable=playable, position=[position[0], position[2]])
-        if playable:
+        fields = outdoors.fields[key]
+        position = fields['position']
+        row = dict(id=key, type=fields['classification'], position=[position[0], position[2]])
+        if key in outdoors.lots:
             rooms = [e.components for e in building.entities.values() if e.kind == 'room']
-            rect = _lot(position)
-            lots.append(rect)
-            row.update(plan=root.components['resource'], floors=1+max(room['floor'] for room in rooms),
+            row.update(rect=outdoors.lots[key], plan=fields['resource'], floors=1+max(room['floor'] for room in rooms),
                        rooms=[_rect(room['rect'], position) for room in rooms if room['floor'] == 0])
+        elif key in outdoors.scenery:
+            site = outdoors.sites[key]
+            row.update(rect=outdoors.scenery[key], size=fields['size'], kind=fields.get('kind', 'casa'),
+                       color=fields.get('color'), turn=fields.get('turn'), lamp=fields.get('lamp'), front=site.turn)
         else:
-            rect = _footprint(building)
-            volumes.append(rect)
-            row['size'] = root.boxes[0]['size']
-        rows.append(dict(row, rect=rect))
-    _, road, sidewalk = _street(lots, volumes)
-    return dict(lots=rows, road=road, sidewalk=sidewalk, terrain=_lot((0, 0, 0)))
+            road = next(road for road in outdoors.streets if road.id == key)
+            items = outdoors.furniture[key]
+            row.update(rect=road.rect(road.length/2, road.width/2), size=fields['size'],
+                       fields={name: fields[name] for name in streets.FIELDS if name in fields},
+                       lamps=[road.point(s, -(road.width/2+.36)) for s in items.poles],
+                       trees=[road.point(s, t) for s, t, _ in items.trees],
+                       cars=[road.point(s, road.width/2-1.02) for s, *_ in items.cars])
+            roads.append(dict(road=outdoors.roads[key], walks=outdoors.walks[key]))
+        rows.append(row)
+    return dict(lots=rows, roads=roads, terrain=_lot((0, 0, 0)), exterior=doc.data.get('studio', {}).get('exterior', {}),
+                options=dict(kinds=list(scenery.KINDS.items()), colors=list(scenery.COLORS.items()),
+                             props=list(streets.PROPS.items()), controls=streets.CONTROLS, color=streets.LAMP_COLOR,
+                             width=streets.WIDTH, exterior=studio.EXTERIOR_RANGE))
 
 
 def houses(doc, primary):
@@ -241,84 +354,53 @@ def _mesh(surface, make_mesh, layer):
     return make_mesh(surface.positions, surface.normals, surface.uv, layer, surface.ao, surface.faces)
 
 
-def _scenery(building, road_z, variant):
-    root = building.entities[building.id]
-    x, y, z = root.components['position']
-    w, h, d = root.boxes[0]['size']
-    west, east, north, south = x-w/2, x+w/2, z-d/2, z+d/2
-    base, detail = defaultdict(grounds._Surface), defaultdict(grounds._Surface)
-    wall = 'limewash' if variant % 3 != 1 else 'sage'
-    plaster, clay, iron = grounds._CONCRETE, grounds._CLAY, grounds._IRON
-    top = y+h
-    base[wall].block(west, east, y, top, north, south, .94)
-    skirt = min(.34, h*.13)
-    base[plaster].block(west-.06, east+.06, y-.025, y+skirt, north-.06, south+.06, .85)
-    base[clay].block(west-.25, east+.25, top-.09, top+.06, north-.25, south+.25, .91)
-    # Águas largas em cerâmica, com oitões sólidos; nenhum interior é gerado.
-    xm, xp, zm, zp = west-.31, east+.31, north-.31, south+.31
-    eave, ridge = top+.059, top+.059+min(w, d)*(.12+.035*(variant % 3))
-    a, b, c, e = (xm, eave, zm), (xp, eave, zm), (xm, eave, zp), (xp, eave, zp)
-    p, q = (xm, ridge, z), (xp, ridge, z)
-    base[clay].polygon((a, p, q, b), .96)
-    base[clay].polygon((p, c, e, q), .89)
-    base[wall].polygon((a, c, p), .89)
-    base[wall].polygon((b, q, e), .89)
-
-    def facade(along, start, length, line, side, entrance):
-        def panel(group, material, u, v, width, height, inset, depth, ao=1.):
-            u0, u1 = start+u-width/2, start+u+width/2
-            lo, hi = sorted((line + side*inset, line + side*(inset+depth)))
-            coords = (u0, u1, y+v, y+v+height, lo, hi) if along else (lo, hi, y+v, y+v+height, u0, u1)
-            group[material].block(*coords, ao)
-
-        stories = max(1, round(h/3))
-        spacing = h/stories
-        bays = max(1, round(length/3.15))
-        pitch = length/bays
-        v = min(2.13, spacing*.73)
-        for level in range(stories):
-            for bay in range(bays):
-                u = (bay+.5)*pitch
-                if entrance and not level and bay == bays//2:
-                    width = min(1.19, pitch*.61)
-                    panel(base, 'frame_recess', u, skirt*.27, width, v, .006, .065, .82)
-                    panel(detail, 'frame_walnut', u, skirt*.27+v-.07, width+.16, .14, .065, .041)
-                    panel(detail, 'brass', u+width*.29, v*.49, width*.09, .037, .073, .035)
-                    continue
-                sill, height = (level+.35)*spacing, spacing*.38
-                width = min(pitch*.57, 1.48)
-                panel(base, 'frame_recess', u, sill, width, height, .007, .068, .79)
-                panel(detail, plaster, u, sill-.07, width+.23, .078, .054, .082)
-                panel(detail, 'frame_walnut', u, sill, min(.068, width*.12), height, .07, .019)
-                panel(detail, 'frame_walnut', u, sill+height*.62, width, min(.05, height*.12), .072, .02)
-        panel(detail, iron, length/2, h-.16, length, .052, .056, .066, .89)
-
-    facade(True, west, w, north, -1, road_z <= z)
-    facade(True, west, w, south, 1, road_z > z)
-    facade(False, north, d, west, -1, False)
-    facade(False, north, d, east, 1, False)
-    for flags, group in ((0, base), (_DETAIL, detail)):
-        for material, surface in group.items():
-            yield material, surface, flags
-
-
 class _CombinedPlan(house.Plan):
-    light_grid_max = (256, 64, 64)
-    outdoors = None
+    outdoors, volumes = None, ()
 
     def light_limits(self):
-        # Sem cômodos, a grade guarda a luz ao ar livre: quem está fora dela usa a borda.
-        return super().light_limits() if self.zones else self.outdoors
+        # Sem casas, a grade guarda a luz ao ar livre: quem está fora dela usa a borda.
+        return self.light_volumes()[0]
+
+    def light_volumes(self):
+        return self.volumes or [self.outdoors]
+
+
+def _pieces(cache, key, dependencies, create):
+    """Malhas de um `scenery.Model` do cache: [(sinalizadores, material, malha)]."""
+    def build():
+        model = create()
+        items = [(flags, material, surface) for (flags, material), surface in model.surfaces.items() if surface.faces]
+        yield np.array([flags for flags, *_ in items], dtype='<u4')
+        yield np.array([material for _, material, _ in items])
+        for *_, s in items:
+            mesh = bake.make_mesh(s.positions, s.normals, s.uv, 0, s.ao, s.faces)
+            yield mesh.vertices
+            yield mesh.indices
+
+    flags, materials, *arrays = cache.arrays('exterior', key, dependencies, build, label='ruas e cenário')
+    return [(int(flag), str(material), bake.Mesh(*arrays[2*i:2*i+2]))
+            for i, (flag, material) in enumerate(zip(flags, materials))]
+
+
+def _placed(vertices, x, z, turn):
+    """Leva uma malha local ao lote, em quartos de volta."""
+    a, b = scenery.turned(1, 0, turn)
+    rotation = np.array([[a, b], [-b, a]], dtype='<f4')  # Linhas: imagens de +X e +Z.
+    vertices[:, [0, 2]] = vertices[:, [0, 2]] @ rotation + np.array([x, z], dtype='<f4')
+    vertices[:, [3, 5]] = vertices[:, [3, 5]] @ rotation
 
 
 class _Neighborhood:
+    # Materiais do exterior que as casas também usam.
+    PALETTE = (*grounds.MATERIALS, *scenery.COLORS, 'frame_recess', 'frame_walnut', 'interior_worktop', 'brass',
+               'electrical_ivory', 'pickup_enamel', 'pickup_steel', 'pickup_rubber')
+
     def __init__(self, source, impacts, primary):
         self.primary = primary
         self.doc = source if isinstance(source, editing.Document) else editing.Document(source, neighborhood=True)
         self.positions = {key: building.entities[key].components['position']
                           for key, building in self.doc.buildings.items()}
         playable = _playable(self.doc, primary)
-        self.scenery = [building for key, building in self.doc.buildings.items() if key not in playable]
         self.hits = defaultdict(list)
         if not isinstance(impacts, (list, tuple)):
             raise ValueError('Informe uma sequência ordenada de impactos do bairro')
@@ -335,13 +417,16 @@ class _Neighborhood:
         self.studio = studio.contents(self.doc.data)
         self.entities = studio.validate(self.doc, self.studio)
         _capacity(self.before, self.entities)
-        self.outer, self.road, self.sidewalk = _street(
-            [_lot(self.positions[key]) for key in playable], [_footprint(building) for building in self.scenery])
+        self.outdoors = Outdoors(self.doc)
 
     def viewpoint(self):
-        """Câmera inicial sem casa: em pé no meio da pista, de frente para as construções."""
-        x = (self.road[0]+self.road[2])/2
-        return [x, 1.7, (self.road[1]+self.road[3])/2], [x, 1.7, self.sidewalk[3]+6]
+        """Câmera inicial sem casa: em pé no meio da primeira rua, olhando ao longo dela."""
+        if not self.outdoors.streets:
+            x0, z0, x1, z1 = self.outdoors.outer
+            return [(x0+x1)/2, 1.7, z0+4.], [(x0+x1)/2, 1.7, z1]
+        road = self.outdoors.streets[0]
+        (x, z), (u, v) = road.point(0., 0.), road.point(8., 0.)
+        return [x, 1.7, z], [u, 1.7, v]
 
     def compose(self, layer_names, procedural_index):
         # Registre a planta sem dano no mesmo atlas que renderiza a geometria final.
@@ -356,6 +441,7 @@ class _Neighborhood:
         # Sem primária, o prédio que reúne as peças não é nenhuma casa do bairro.
         combined = _CombinedPlan(Building('bairro', 'playable', (0, 0, 0)) if self.primary is None else
                                  Building(self.primary, 'playable', self.positions[self.primary]))
+        combined.volumes = []
         x, _, z = self.viewpoint()[0]
         combined.outdoors = x-2, z-2, x+2, z+2, 3.
         for key, before in self.before.items():
@@ -376,6 +462,8 @@ class _Neighborhood:
             _world(after, offset, len(combined.doors))
             combined.building.entities.update(after.building.entities)
             x, y, z = offset
+            x0, z0, x1, z1, top = after.light_limits()
+            combined.volumes.append((x0+x, z0+z, x1+x, z1+z, top+y))
             combined.zones.extend((names[name], a+x, b+z, c+x, d+z, floor+y)
                                   for name, a, b, c, d, floor in after.zones)
             for attr in ('boxes', 'doors', 'panes', 'curtains', 'lights', 'assets'):
@@ -389,7 +477,11 @@ class _Neighborhood:
         return combined
 
     def volumes(self):
-        return volumes(self.doc)
+        return self.outdoors.solids()
+
+    def posts(self):
+        """Postes e luzes de porta para o rebote da luz na rua: posição, potência e raio."""
+        return [[*lamp['position'], lamp['power'], lamp['radius']] for lamp in self.outdoors.lamps().values()]
 
     def lots(self):
         # As entradas e os contornos continuam locais à geometria do lote.
@@ -410,22 +502,60 @@ class _Neighborhood:
             if any(offset):
                 vertices[:, :3] += offset
 
-    def terrain(self, make_mesh, procedural_index):
-        lots = [_lot(self.positions[key]) for key in self.before]
-        outer, road, sidewalk = self.outer, self.road, self.sidewalk
-        road_z = sidewalk[3]-3.
-        terrain = defaultdict(grounds._Surface)
-        for material, area, masks, y in (
-                (grounds._EARTH, outer, (*lots, road, sidewalk), -.016),
-                (grounds._EARTH, road, lots, -.028),
-                (grounds._CONCRETE, sidewalk, lots, 0.)):
-            for x0, z0, x1, z1 in carve(area, masks):
-                grounds._ground(terrain[material], x0, x1, z0, z1, y=y, ao=.94)
-        for material, surface in terrain.items():
-            yield _mesh(surface, make_mesh, procedural_index(material)), 0
-        for variant, building in enumerate(self.scenery):
-            for material, surface, flags in _scenery(building, road_z, variant):
-                yield _mesh(surface, make_mesh, procedural_index(material)), flags
+    def plain(self, make_mesh, procedural_index):
+        """Chão liso em volta e por baixo de tudo: fecha o horizonte e o que ainda não carregou."""
+        surface = grounds._Surface()
+        x0, z0, x1, z1 = self.outdoors.outer
+        reach, level = _PLAIN
+        scenery.floor(surface, x0-reach, x1+reach, z0-reach, z1+reach, y=level, ao=.94, sample=40.)
+        return _mesh(surface, make_mesh, procedural_index(grounds._EARTH))
+
+    def chunks(self, cache, procedural_index):
+        """Ruas, terreno e construções, com a camada de cada material, repartidos em setores."""
+        outdoors = self.outdoors
+        code = bake.source(streets, scenery, grounds, bake.make_mesh)
+        pieces = []
+
+        def add(items, x, z, turn=None):
+            for flags, material, mesh in items:
+                mesh.vertices[:, 8] = procedural_index(material)
+                if turn is not None:
+                    _placed(mesh.vertices, x, z, turn)
+                pieces.append((x, z, flags, mesh))
+
+        for key in outdoors.scenery:
+            x, _, z = self.positions[key]
+            site, shape = outdoors.sites[key], outdoors.shape(key)
+            yard = site.yard if scenery.fenced(shape[0], site.yard) else None
+            arguments = (*shape, yard, site.left, site.right)
+            add(_pieces(cache, ('construção', key), (code, arguments), lambda: scenery.build(key, *arguments)),
+                x, z, site.turn)
+        size = sectors.SIZE
+        roads = {}
+
+        def street_sector(cell):
+            if not roads:
+                roads.update(streets.build(outdoors.streets, outdoors.gates, size))
+            return roads.get(cell, scenery.Model())
+
+        # As ruas se cruzam: a malha delas vale para o conjunto, guardada setor por setor.
+        x0, z0, x1, z1 = outdoors.outer
+        paved = [*outdoors.roads.values(), *(walk for walks in outdoors.walks.values() for walk in walks)]
+        plazas = [rect for key, rect in outdoors.scenery.items() if outdoors.shape(key)[0] == 'praca']
+        masks = [*outdoors.lots.values(), *paved, *plazas]
+        layout = bake.digest([(*road[:-1], sorted(road.props)) for road in outdoors.streets], [outdoors.gates, size], code)
+        for i in range(int(x0//size), int(x1//size)+1):
+            for j in range(int(z0//size), int(z1//size)+1):
+                at = (i+.5)*size, (j+.5)*size
+                add(_pieces(cache, ('ruas', i, j), (code, layout), lambda: street_sector((i, j))), *at)
+                cell = max(x0, i*size), max(z0, j*size), min(x1, (i+1)*size), min(z1, (j+1)*size)
+                near = [mask for mask in masks if _overlaps(mask, cell)]
+                earth = scenery.Model()
+                for a, b, c, d in carve(cell, near):
+                    scenery.floor(earth[grounds._EARTH], a, c, b, d, y=-.016, ao=.94, sample=6.)
+                add(((0, material, _mesh(surface, bake.make_mesh, 0))
+                     for (_, material), surface in earth.surfaces.items() if surface.faces), *at)
+        return sectors.group(pieces, bake.join_meshes)
 
     def write_studio(self, output, index):
         data, payload, _ = table(self.doc, self.studio, self.entities, index, self.primary,
@@ -460,6 +590,7 @@ def table(doc, d, entities, index, primary=None, previous=None, *, ready=True, f
         if name in d['instances']:
             item['sound'] = acoustics.instance(d, name)
         world[name] = item
+    world.update(Outdoors(doc).lamps())
     instances = {name: dict(item, position=world[name]['position']) for name, item in d['instances'].items()}
     # O empacotador precisa de um único prefixo para indexar os recursos.
     # Os IDs reais permanecem no Studio; modelos e texturas são deduplicados juntos.
@@ -489,8 +620,9 @@ def table(doc, d, entities, index, primary=None, previous=None, *, ready=True, f
     data = dict(entities=world, names=names, removed=removed, layers=index['layers'],
                 lamps=index['lamps'], root=root, sound=acoustics.resolve(d, index, root),
                 devices=stage.devices(d, world), fragments=list(fragments),
+                exterior=d.get('exterior', {}),
                 studio=dict(instances=instances, graphs=d['graphs'], bindings=bindings, finishes=finishes,
-                            npcs=npcs))
+                            npcs=npcs, motion=d.get('motion', {})))
     return data, payload, (key, names)
 
 
@@ -509,7 +641,17 @@ def build(source, impacts, output, library, primary='A'):
     else:
         for field in ('camera', 'target'):
             scene[field] = _point(scene[field], neighborhood.positions[primary])
+    # Com três ou mais casas jogáveis o solver único não cabe na memória: o bake
+    # grava a base com a luz compartilhada e cada casa vem de um processo próprio.
+    playable = list(neighborhood.before)
     report = bake.bake(scene, neighborhood, library, output, removed=neighborhood.studio.get('removed', {}),
-                       report_path=output.with_suffix('.report.json'))
+                       report_path=output.with_suffix('.report.json'),
+                       houses=playable if len(playable) > 2 else ())
     neighborhood.write_studio(output.with_suffix('.studio'), house.read_json(output.with_suffix('.edit.json')))
+    if report.get('houses'):
+        del scene, neighborhood
+        sidecar = output.parent / (output.name + '.solve')
+        for key in report['houses']:
+            subprocess.run([sys.executable, str(bake.SCENE_DIR / 'house_light.py'), str(library.resolve()),
+                            str(sidecar), key, str(output)], check=True)
     return report

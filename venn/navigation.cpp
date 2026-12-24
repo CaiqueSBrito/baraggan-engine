@@ -16,6 +16,11 @@ constexpr float pi = std::numbers::pi_v<float>;
 constexpr float cell = .16f;
 constexpr float missing = -std::numeric_limits<float>::infinity();
 constexpr float step = .18f;
+constexpr int wholeTiles = 64;       // Até aqui a grade inteira nasce em rebuild.
+constexpr size_t nodeLimit = 400000; // De um terreno grande; acima disso, recomeça.
+constexpr float farAway = 24;        // m: daqui em diante a rota anda a passos largos onde o chão é livre.
+constexpr int stride = 8;            // Colunas de um passo largo.
+constexpr float farHaste = 1.5f;     // Quanto a procura longa confia na linha reta.
 } // namespace
 
 bool active(const Room& room, int i) {
@@ -71,15 +76,20 @@ float support(const Room& room, vec2 p, float maximum, const Terrain& terrain) {
         if (h <= maximum) y = std::max(y,h);
     }
     if (room.hasNavigation) {
-        for (const auto& slab : room.slabs)
+        room.slabsAlong(p,p,0,[&](int i) {
+            const auto& slab = room.slabs[i];
             if (slab.top > y && slab.top <= maximum && inside(p,slab.low,slab.high)) y = slab.top;
+            return false;
+        });
     } else {
-        for (const auto& zone : room.zones) {
-            if (zone.floor <= y || zone.floor > maximum || !inside(p,zone.low,zone.high)) continue;
+        room.zonesAt(p,[&](int i) {
+            const auto& zone = room.zones[i];
+            if (zone.floor <= y || zone.floor > maximum || !inside(p,zone.low,zone.high)) return false;
             if (std::ranges::none_of(room.flights,[&](const auto& f) {
                 return zone.floor == f.floor+3.f && onFlight(f,p);
             })) y = zone.floor;
-        }
+            return false;
+        });
     }
     if (y < 0 && maximum >= 0 && inside(p,terrain.low,terrain.high) && !room.zone(point(p,0))) y = 0;
     return y;
@@ -115,6 +125,7 @@ Navigator::Navigator(Terrain terrain, vec2 low, vec2 high) : terrain(terrain), g
 
 void Navigator::rebuild(const Room& geometry) {
     room = &geometry;
+    room->reindex();
     bodyCount = room->bodies.size();
     slabCount = room->slabs.size();
     flightCount = room->flights.size();
@@ -140,11 +151,34 @@ void Navigator::rebuild(const Room& geometry) {
         for (int y = lo.y; y <= hi.y; ++y)
             for (int x = lo.x; x <= hi.x; ++x) buckets[x+y*bucketSize.x].push_back(i);
     }
-    columns.resize(size_t(dimensions.x)*dimensions.y);
+    tileCount = (dimensions+tileSide-1)/tileSide;
+    tiles.resize(size_t(tileCount.x)*tileCount.y);
+    whole = int(tiles.size()) <= wholeTiles;
+    forget();
+    if (whole) for (int y = 0; y < dimensions.y; y += tileSide)
+        for (int x = 0; x < dimensions.x; x += tileSide) column({x,y});
+    heap.reserve(nodes.size());
+    reverse.reserve(nodes.size());
+    ++revision;
+}
+
+void Navigator::forget() {
     nodes.clear();
-    for (int i = 0; i < int(columns.size()); ++i) {
-        const vec2 p = origin+cell*(vec2(i%dimensions.x,i/dimensions.x)+.5f);
-        auto& range = columns[i];
+    columns.clear();
+    std::ranges::fill(tiles,-1);
+}
+
+void Navigator::build(ivec2 at, int& tile) const {
+    tile = int(columns.size())/(tileSide*tileSide);
+    columns.resize(columns.size()+tileSide*tileSide);
+    const size_t first = columns.size()-tileSide*tileSide;
+    std::vector<int> slabs;
+    for (int k = 0; k < tileSide*tileSide; ++k) {
+        const ivec2 pos = at*tileSide+ivec2(k%tileSide,k/tileSide);
+        if (!contains(pos)) continue;
+        const int i = pos.x+pos.y*dimensions.x;
+        const vec2 p = origin+cell*(vec2(pos)+.5f);
+        auto& range = columns[first+size_t(k)];
         range.begin = int(nodes.size());
         auto add = [&](float y) {
             if (y == missing) return;
@@ -155,16 +189,15 @@ void Navigator::rebuild(const Room& geometry) {
         if (inside(p,terrain.low,terrain.high) && !room->zone(point(p,0))) add(0);
         for (const auto& f : room->flights) if (onFlight(f,p)) add(ramp(f,p));
         if (room->hasNavigation) {
-            for (const auto& s : room->slabs) if (inside(p,s.low,s.high)) add(s.top);
+            slabs.clear();
+            room->slabsAlong(p,p,0,[&](int s) { slabs.push_back(s); return false; });
+            for (const int s : slabs) if (inside(p,room->slabs[s].low,room->slabs[s].high)) add(room->slabs[s].top);
         } else {
             for (const auto& z : room->zones)
                 if (inside(p,z.low,z.high)) add(support(*room,p,z.floor+.001f,terrain));
         }
         range.end = int(nodes.size());
     }
-    heap.reserve(nodes.size());
-    reverse.reserve(nodes.size());
-    ++revision;
 }
 
 bool Navigator::updateGeometry(const View& view) {
@@ -180,9 +213,11 @@ bool Navigator::clear(vec3 a, vec3 b, const Traveler& traveler, bool stairs) con
     const float y0 = std::min(a.y,b.y), y1 = std::max(a.y,b.y);
     // As lajes definem o apoio e o teto. Não alargar a laje no plano:
     // o patamar toca a lateral do lance, não o centro dos pés.
-    for (const auto& s : room->slabs)
-        if (s.top > y0+.026f && s.bottom < y1+height &&
-            segmentBox(a,b,point(s.low,s.bottom-height),point(s.high,s.top-.026f))) return false;
+    if (room->slabsAlong(xz(a),xz(b),0,[&](int i) {
+        const auto& s = room->slabs[i];
+        return s.top > y0+.026f && s.bottom < y1+height &&
+            segmentBox(a,b,point(s.low,s.bottom-height),point(s.high,s.top-.026f));
+    })) return false;
     auto hits = [&](int i, const Body& box) {
         // Só o viajante que se comprime (climbs) usa a folga física sob as folhas.
         const float clearance = i < room->doors && traveler.doorClearance > 0 ? traveler.doorClearance : height;
@@ -239,7 +274,7 @@ int Navigator::nearest(vec3 at, const Traveler& traveler, bool start) const {
     for (int z = -extent; z <= extent; ++z) for (int x = -extent; x <= extent; ++x) {
         const auto pos = center+ivec2(x,z);
         if (!contains(pos)) continue;
-        const auto [begin,end] = columns[column(pos)];
+        const auto [begin,end] = column(pos);
         for (int i = begin; i < end; ++i) {
             const auto p = nodes[i].p;
             if (const float d = norm2(at-p); d < distance && std::abs(at.y-p.y) <= step &&
@@ -286,11 +321,12 @@ int Navigator::pop() {
 }
 
 void Navigator::plan(Route& route, vec3 from, vec3 goal, const Traveler& traveler) {
-    route.points.clear(); route.next = 0;
+    route.points.clear(); route.next = 0; route.partial = false;
     if (walk(from,goal,traveler)) {
         route.points.push_back({goal,false});
         return;
     }
+    if (!whole && nodes.size() > nodeLimit) forget();
     const int start = nearest(from,traveler,true), end = nearest(goal,traveler,false);
     if (start < 0 || end < 0) return;
     heap.clear();
@@ -298,6 +334,23 @@ void Navigator::plan(Route& route, vec3 from, vec3 goal, const Traveler& travele
         for (auto& n : nodes) n.search = 0;
         ++search;
     }
+    const vec3 aim = nodes[end].p;
+    const bool far = !whole && norm2(nodes[start].p-aim) > farAway*farAway;
+    const float haste = far ? farHaste : 1;
+    int effort = farEffort << std::min(route.trials,farTrials), closest = start;
+    float least = glm::length(nodes[start].p-aim)-.5f;
+    const auto finish = [&](int last) {
+        reverse.clear();
+        for (int j = last; j >= 0; j = nodes[j].parent) reverse.push_back(j);
+        vec3 previous = nodes[start].p;
+        for (auto k = reverse.rbegin(); k != reverse.rend(); ++k) {
+            const vec3 q = nodes[*k].p;
+            const bool climb = std::abs(previous.y-q.y) > step;
+            if (climb) route.points.push_back({previous.y > q.y ? vec3(q.x,previous.y,q.z) : vec3(previous.x,q.y,previous.z),true});
+            route.points.push_back({q,climb});
+            previous = q;
+        }
+    };
     auto queue = [&](int i, int parent, float cost) {
         auto& n = nodes[i];
         if (n.search != search || n.heapIndex < 0) {
@@ -307,41 +360,51 @@ void Navigator::plan(Route& route, vec3 from, vec3 goal, const Traveler& travele
         n.search = search;
         n.parent = parent;
         n.cost = cost;
-        n.rank = cost+glm::length(n.p-nodes[end].p);
+        n.rank = cost+haste*glm::length(n.p-aim);
         promote(n.heapIndex);
     };
     queue(start,-1,0);
     while (!heap.empty()) {
         const int i = pop();
-        const auto& n = nodes[i];
         if (i == end) {
-            reverse.clear();
-            for (int j = i; j >= 0; j = nodes[j].parent) reverse.push_back(j);
-            vec3 previous = nodes[start].p;
-            for (auto k = reverse.rbegin(); k != reverse.rend(); ++k) {
-                const vec3 q = nodes[*k].p;
-                const bool climb = std::abs(previous.y-q.y) > step;
-                if (climb) route.points.push_back({previous.y > q.y ? vec3(q.x,previous.y,q.z) : vec3(previous.x,q.y,previous.z),true});
-                route.points.push_back({q,climb});
-                previous = q;
-            }
-            if (walk(nodes[end].p,goal,traveler)) route.points.push_back({goal,false});
+            finish(i);
+            if (walk(aim,goal,traveler)) route.points.push_back({goal,false});
+            return;
+        }
+        const Node n = nodes[i]; // Um ladrilho novo pode mover o vetor.
+        const float left = glm::length(n.p-aim);
+        if (left < least) least = left, closest = i;
+        if (!whole && --effort < 0) {
+            route.partial = closest != start;
+            ++route.trials;
+            if (route.partial) finish(closest);
             return;
         }
         const ivec2 center{n.column%dimensions.x,n.column/dimensions.x};
-        for (int z = -1; z <= 1; ++z) for (int x = -1; x <= 1; ++x) {
-            if (!x && !z) continue;
-            const auto pos = center+ivec2(x,z);
-            if (!contains(pos)) continue;
-            const auto [first,last] = columns[column(pos)];
+        // Verdadeiro se há passagem no mesmo nível.
+        const auto reach = [&](ivec2 pos, bool level) {
+            bool free = false;
+            if (!contains(pos)) return free;
+            const auto [first,last] = column(pos);
             for (int j = first; j < last; ++j) {
                 const auto& m = nodes[j];
                 const float h = std::abs(n.p.y-m.p.y);
                 const float cost = n.cost+(h <= step ? glm::length(n.p-m.p) : glm::length(xz(n.p-m.p))+h);
-                if (m.search == search && cost >= m.cost) continue;
-                if (h <= step ? walk(n.p,m.p,traveler) : traveler.climbs && gap(n.p,m.p,traveler)) queue(j,i,cost);
+                if (m.search == search && cost >= m.cost) { free |= h <= step; continue; }
+                if (h <= step ? walk(n.p,m.p,traveler) : !level && traveler.climbs && gap(n.p,m.p,traveler)) {
+                    queue(j,i,cost);
+                    free = true;
+                }
             }
-        }
+            return free;
+        };
+        // Longe de tudo, os passos largos bastam; ao lado de um obstáculo ou do destino, também os miúdos.
+        bool open = far;
+        if (far) for (int z = -1; z <= 1; ++z) for (int x = -1; x <= 1; ++x)
+            if (x || z) open &= reach(center+stride*ivec2(x,z),true);
+        if (open && left > 2*stride*cell) continue;
+        for (int z = -1; z <= 1; ++z) for (int x = -1; x <= 1; ++x)
+            if (x || z) reach(center+ivec2(x,z),false);
     }
 }
 
@@ -351,9 +414,10 @@ Navigator::Progress Navigator::follow(Route& route, vec3& feet, float& yaw, vec3
     if (!route.assigned || norm2(goal-route.goal) > redirect*redirect) {
         route.clear(); route.assigned = true; route.goal = goal;
     }
+    if (route.partial && route.next == route.points.size()) route.points.clear();
     if (route.points.empty() && route.retry == 0) {
         plan(route,feet,goal,traveler);
-        route.retry = .85f;
+        route.retry = whole || !route.points.empty() ? .85f : 3.f; // Uma procura longa sem saída custa caro.
     }
     float budget = speed*dt, traveled = 0;
     while (route.next < route.points.size()) {
@@ -373,7 +437,7 @@ Navigator::Progress Navigator::follow(Route& route, vec3& feet, float& yaw, vec3
         budget -= amount;
         traveled += amount;
     }
-    const bool arrived = (!route.points.empty() && route.next == route.points.size()) || norm2(feet-goal) < .0064f;
+    const bool arrived = (!route.partial && !route.points.empty() && route.next == route.points.size()) || norm2(feet-goal) < .0064f;
     return {arrived,traveled};
 }
 
@@ -417,11 +481,15 @@ struct Navigator::Surfaces {
     // `closed` é a ordem de fechamento, a partir de 1, ou -1 se o corpo não cabe ali; `tried`, a última já tentada como origem.
     struct Record { uint32_t key; int parent; float cost, left; int closed, tried; Link link; bool open, checked; };
     struct Entry { float rank, cost; int record; };
-    // Os índices menores são nós de chão e, depois deles, pontos de superfície.
-    static constexpr uint32_t startKey = 0x7fffffff, goalKey = 0x7ffffffe, airKey = 0x80000000;
+    // Chaves sem marca são nós de chão.
+    static constexpr uint32_t startKey = 0x7fffffff, goalKey = 0x7ffffffe, airKey = 0x80000000, surfaceKey = 0x40000000;
 
     const Navigator* map{};
-    unsigned revision{};
+    unsigned revision{}, used{};
+    // Trecho coberto, no plano: o terreno inteiro ou um quadrado em volta de quem o pediu.
+    static constexpr float windowHalf = 32, windowEdge = 8;
+    Terrain window{};
+    bool covers(vec2 p, float margin = 0) const { return inside(p,window.low+margin,window.high-margin); }
     std::vector<uint8_t> removed;
     std::vector<Body> panes;
     std::vector<Solid> solids; // Os móveis primeiro.
@@ -429,7 +497,7 @@ struct Navigator::Surfaces {
     std::vector<int> cellStart, cellItems;
     std::vector<Face> faces;   // Seis por sólido, na ordem deles.
     std::vector<Node> nodes, scratch;
-    std::array<int,33> moverNodes{};
+    std::array<int,Room::maxMotion+1> moverNodes{};
     std::vector<int> binStart;
     vec3 low{};
     glm::ivec3 bins{};
@@ -453,11 +521,14 @@ struct Navigator::Surfaces {
     static constexpr unsigned stepCost = 8, slowest = 64, waves = 128;
     std::array<std::vector<int>,waves> wave;
 
-    void refresh(const Navigator& owner) {
+    void refresh(const Navigator& owner, vec2 feet) {
         map = &owner;
         const Room& room = *map->room;
         const auto same = [](const Body& a, const Body& b) { return a.center == b.center && a.top == b.top; };
-        if (revision != map->revision || removed != room.removed || !std::ranges::equal(panes,room.panes,same)) return build();
+        if (map->whole) window = {vec2(-1e5f),vec2(1e5f)};
+        const bool away = !covers(feet,windowEdge);
+        if (away) window = {feet-windowHalf,feet+windowHalf};
+        if (away || revision != map->revision || removed != room.removed || !std::ranges::equal(panes,room.panes,same)) return build();
         bool moved = false;
         for (int i = 0; i < movers; ++i) {
             const Body& now = map->moving[solids[i].body];
@@ -476,13 +547,18 @@ struct Navigator::Surfaces {
         removed = room.removed;
         panes = room.panes;
         solids.clear();
+        const auto include = [&](const Body& b, int body) {
+            const vec2 half = glm::abs(b.axis)*b.half.x+glm::abs(across(b.axis))*b.half.y;
+            const vec2 lo = b.center-half, hi = b.center+half;
+            if (lo.x <= window.high.x && lo.y <= window.high.y && hi.x >= window.low.x && hi.y >= window.low.y) solids.push_back({b,body});
+        };
         for (int i = 0; i < int(map->bodyCount); ++i) {
             if (i == map->movingCount) movers = int(solids.size());
-            if (active(room,i)) solids.push_back({i < map->movingCount ? map->moving[i] : room.bodies[i],i});
+            if (active(room,i)) include(i < map->movingCount ? map->moving[i] : room.bodies[i],i);
         }
         if (map->movingCount == int(map->bodyCount)) movers = int(solids.size());
-        for (const auto& s : room.slabs) solids.push_back({{(s.low+s.high)*.5f,(s.high-s.low)*.5f,{1,0},s.bottom,s.top},-1});
-        for (const auto& p : panes) if (p.top > p.bottom) solids.push_back({p,-1});
+        for (const auto& s : room.slabs) include({(s.low+s.high)*.5f,(s.high-s.low)*.5f,{1,0},s.bottom,s.top},-1);
+        for (const auto& p : panes) if (p.top > p.bottom) include(p,-1);
 
         const auto cells = [&](auto&& visit) {
             for (int i = movers; i < int(solids.size()); ++i) {
@@ -560,7 +636,11 @@ struct Navigator::Surfaces {
             const glm::ivec3 c = glm::ivec3(glm::floor((p+up*(cube*.5f))/cube))-roomLow;
             if (inRoom(c)) mediums[cubeIndex(c)] |= uint8_t(1<<int(medium));
         };
-        for (const auto& n : map->nodes) mark(n.p,upward,Medium::Floor);
+        const ivec2 from = glm::max(map->index(window.low),ivec2(0)), to = glm::min(map->index(window.high),map->dimensions-1);
+        for (int y = from.y; y <= to.y; ++y) for (int x = from.x; x <= to.x; ++x) {
+            const auto [first,last] = map->column({x,y});
+            for (int i = first; i < last; ++i) mark(map->nodes[i].p,upward,Medium::Floor);
+        }
         for (const Node& n : nodes) mark(n.p,faces[n.face].up,faces[n.face].medium);
     }
 
@@ -672,8 +752,10 @@ struct Navigator::Surfaces {
             faces[id] = {up,mediumOf(up)};
             if (std::min(width,length) < .03f) return;
             const int nu = std::max(1,int(std::ceil(width/patch))), nv = std::max(1,int(std::ceil(length/patch)));
-            for (int j = 0; j < nv; ++j) for (int i = 0; i < nu; ++i)
-                nodes.push_back({center+u*(width*((i+.5f)/nu-.5f))+v*(length*((j+.5f)/nv-.5f)),id});
+            for (int j = 0; j < nv; ++j) for (int i = 0; i < nu; ++i) {
+                const vec3 p = center+u*(width*((i+.5f)/nu-.5f))+v*(length*((j+.5f)/nv-.5f));
+                if (covers(xz(p))) nodes.push_back({p,id});
+            }
         };
         for (int k = 0; k < 4; ++k) {
             const vec2 n = (k < 2 ? b.axis : across(b.axis))*(k%2 ? -1.f : 1.f);
@@ -804,8 +886,8 @@ struct Navigator::Surfaces {
     Hold hold(uint32_t key) const {
         if (key == goalKey) return goal;
         if (key&airKey) return {vec3(airCell(key))*lattice,upward,Medium::Air};
-        if (key < map->nodes.size()) return {map->nodes[key].p};
-        const Node& n = nodes[key-map->nodes.size()];
+        if (!(key&surfaceKey)) return {map->nodes[key].p};
+        const Node& n = nodes[key&~surfaceKey];
         return {n.p,faces[n.face].up,faces[n.face].medium};
     }
     template<class F> void near(vec3 p, float reach, F&& visit) const {
@@ -852,16 +934,16 @@ struct Navigator::Surfaces {
             const ivec2 lo = map->index(xz(p)-reach), hi = map->index(xz(p)+reach);
             for (int z = lo.y; z <= hi.y; ++z) for (int x = lo.x; x <= hi.x; ++x) {
                 if (!map->contains({x,z})) continue;
-                const auto [first,last] = map->columns[map->column({x,z})];
+                const auto [first,last] = map->column({x,z});
                 for (int i = first; i < last; ++i) each(i);
             }
         };
         const float reach = stranded ? 2*t.radius+.45f : air ? t.height+t.radius+2*lattice : std::max(1.6f*patch,1.45f*turn);
-        if (key < map->nodes.size()) {
+        if (key < surfaceKey) {
             const ivec2 center{map->nodes[key].column%map->dimensions.x,map->nodes[key].column/map->dimensions.x};
             for (int z = -1; z <= 1; ++z) for (int x = -1; x <= 1; ++x) {
                 if ((!x && !z) || !map->contains(center+ivec2(x,z))) continue;
-                const auto [first,last] = map->columns[map->column(center+ivec2(x,z))];
+                const auto [first,last] = map->column(center+ivec2(x,z));
                 for (int i = first; i < last; ++i) {
                     const Hold b{map->nodes[i].p};
                     const float h = std::abs(a.p.y-b.p.y);
@@ -875,13 +957,13 @@ struct Navigator::Surfaces {
         });
         near(a.p,reach,[&](uint32_t i) {
             const Face& face = faces[nodes[i].face];
-            if (climber->speed(face.medium) > 0) relate(uint32_t(map->nodes.size())+i,{nodes[i].p,face.up,face.medium});
+            if (climber->speed(face.medium) > 0) relate(surfaceKey|i,{nodes[i].p,face.up,face.medium});
         });
         if (!flies) return;
         const auto launch = [&](glm::ivec3 cell) {
             const Hold b{vec3(cell)*lattice,upward,Medium::Air};
             const uint32_t other = airAt(cell);
-            if (other == startKey || other == key || b.p.y < 0 || b.p.y > ceiling+1.5f || !inside(xz(b.p),map->terrain.low,map->terrain.high)) return;
+            if (other == startKey || other == key || b.p.y < 0 || b.p.y > ceiling+1.5f || !inside(xz(b.p),map->terrain.low,map->terrain.high) || !covers(xz(b.p))) return;
             visit(other,b,Link::Fly,glm::distance(a.p,b.p));
         };
         if (key&airKey) {
@@ -939,7 +1021,7 @@ struct Navigator::Surfaces {
             near(at,reach,[&](uint32_t i) {
                 const Hold h{nodes[i].p,faces[nodes[i].face].up,faces[nodes[i].face].medium};
                 if (const float d = norm2(h.p-at); d < best && climber->speed(h.medium) > 0 && rolls(center(h),raised) && fits(h))
-                    best = d, goalNode = int(map->nodes.size())+int(i), goal = h;
+                    best = d, goalNode = int(surfaceKey|i), goal = h;
             });
         }
         return goalNode >= 0;
@@ -955,7 +1037,21 @@ struct Navigator::Surfaces {
             trek.points.assign({start,{at}});
             return effort-1;
         }
-        if (!aim(at)) return effort;
+        if (!covers(xz(at))) {
+            // O destino está além do trecho: vai até o ponto alcançável mais perto da borda, na direção dele.
+            const vec2 way = xz(at-start.p);
+            const vec2 span = (windowHalf-1.f)/glm::max(glm::abs(way),vec2(1e-3f));
+            const float edge = std::min(span.x,span.y);
+            bool found = false;
+            for (float t = 1; t > .3f && !found; t -= .1f) {
+                vec3 near = start.p+(at-start.p)*(edge*t);
+                if (climber->speed(Medium::Floor) > 0)
+                    near.y = support(*map->room,xz(near),std::max(start.p.y,at.y)+.5f,map->terrain);
+                found = covers(xz(near)) && near.y != missing && aim(near);
+            }
+            if (!found) return effort;
+            trek.partial = true;
+        } else if (!aim(at)) return effort;
         if (start.medium == Medium::Air && goal.medium == Medium::Air && !stranded && valid(start,goal,Link::Fly)) {
             goal.link = Link::Fly;
             trek.points.assign({start,goal});
@@ -1091,17 +1187,27 @@ Navigator::~Navigator() = default;
 Navigator::Navigator(Navigator&&) noexcept = default;
 Navigator& Navigator::operator=(Navigator&&) noexcept = default;
 
-Navigator::Surfaces& Navigator::climbing(const Climber& climber) {
-    if (!surfaces) surfaces = std::make_unique<Surfaces>();
-    surfaces->refresh(*this);
-    surfaces->climber = &climber;
-    return *surfaces;
+Navigator::Surfaces& Navigator::climbing(const Climber& climber, vec3 feet) {
+    auto* chosen = &surfaces[0];
+    if (!whole) {
+        const auto rank = [&](const std::unique_ptr<Surfaces>& s) {
+            return !s ? -1.0 : s->covers(xz(feet),Surfaces::windowEdge) ? -2.0 : double(s->used);
+        };
+        for (auto& s : surfaces) if (rank(s) < rank(*chosen)) chosen = &s;
+    }
+    if (!*chosen) *chosen = std::make_unique<Surfaces>();
+    auto& paths = **chosen;
+    paths.refresh(*this,xz(feet));
+    paths.climber = &climber;
+    paths.used = ++uses;
+    return paths;
 }
 
 int Navigator::plan(Trek& trek, vec3 feet, vec3 up, vec3 goal, const Climber& climber, int effort) {
     trek.points.clear(); trek.next = 0; trek.partial = false;
     if (effort <= 0) return 0;
-    return climbing(climber).search(trek,{feet,up,mediumOf(up)},goal,effort);
+    if (!whole && nodes.size() > nodeLimit) forget();
+    return climbing(climber,feet).search(trek,{feet,up,mediumOf(up)},goal,effort);
 }
 
 Navigator::Stride Navigator::follow(Trek& trek, vec3& feet, vec3& up, vec3 goal, float dt, float pace,
@@ -1122,7 +1228,7 @@ Navigator::Stride Navigator::follow(Trek& trek, vec3& feet, vec3& up, vec3 goal,
         trek.goal = goal;
         trek.retry = trek.points.empty() ? .85f : .25f;
     }
-    auto& paths = climbing(climber);
+    auto& paths = climbing(climber,feet);
     Stride stride{false,0,{}};
     float time = dt;
     while (trek.next < trek.points.size()) {
@@ -1155,7 +1261,7 @@ Navigator::Stride Navigator::follow(Trek& trek, vec3& feet, vec3& up, vec3 goal,
 
 std::optional<Hold> Navigator::grip(vec3 feet, vec3 up, const Climber& climber) {
     if (up.y > .999f && landing(feet) >= feet.y-.045f) return Hold{feet,up};
-    const auto& paths = climbing(climber);
+    const auto& paths = climbing(climber,feet);
     constexpr float reach = .05f;
     std::optional<Hold> best;
     float worst = std::numeric_limits<float>::max();

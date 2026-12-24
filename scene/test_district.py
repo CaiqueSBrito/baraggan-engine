@@ -3,6 +3,7 @@ from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 
 import construction
 import district
@@ -29,7 +30,7 @@ class DistrictTests(unittest.TestCase):
         path.with_name('plan.json').unlink()
         district.start(path)
         doc = editing.Document(path, neighborhood=True)
-        self.assertEqual(list(doc.buildings), ['A'])
+        self.assertEqual(list(doc.buildings), ['A', 'R1'])
         self.assertEqual(doc.buildings['A'].entities['A'].components['classification'], 'playable')
         written = path.read_bytes()
         with self.assertRaisesRegex(ValueError, 'já existe'):
@@ -81,7 +82,8 @@ class DistrictTests(unittest.TestCase):
         self.edit(op='create', position=[96, 6], size=[10, 6, 12])
         after = self.path.read_text(encoding='utf-8').splitlines()
         self.assertEqual(len(after), len(before)+1)
-        self.assertEqual(self.row('I'), dict(id='I', classification='scenery', position=[96, 0, 6], size=[10, 6, 12]))
+        self.assertEqual(self.row('I'), dict(id='I', classification='scenery', position=[96, 0, 6], size=[10, 6, 12],
+                                             kind='casa'))
         self.assertLessEqual(len(set(before)-set(after)), 1)  # Só a vírgula do antigo último lote.
 
     def test_duplicated_house_owns_a_copy_of_the_content(self):
@@ -148,7 +150,7 @@ class DistrictTests(unittest.TestCase):
                 self.assertEqual(self.path.read_bytes(), before)
 
     def test_district_may_lose_every_house_but_not_the_last_lot(self):
-        for name in 'ABCDEFG':
+        for name in (*'ABCDEFG', 'R1'):
             self.edit(op='remove', id=name)
         self.assertEqual(district.homes(self.doc.buildings), [])
         before = self.path.read_bytes()
@@ -165,7 +167,8 @@ class DistrictTests(unittest.TestCase):
         self.assertEqual(rows[0]['overrides'], {coffee: dict(yaw=23)})
 
     def test_package_limits_are_refused_while_editing(self):
-        with self.assertRaisesRegex(ValueError, 'portas|Aproxime as casas'):
+        with (mock.patch.object(neighborhood, 'MAX_DOORS', 11),
+              self.assertRaisesRegex(ValueError, 'portas articuladas; o máximo do pacote é 11')):
             for x in (-24, -48, -72, -96):
                 self.edit(op='duplicate', id='A', position=[x, 0])
 
@@ -173,9 +176,9 @@ class DistrictTests(unittest.TestCase):
         sheet = neighborhood.sheet(self.doc)
         lots = {row['id']: row for row in sheet['lots']}
         self.assertEqual(lots['C']['rect'], (43, -1, 53, 13))
-        self.assertEqual([key for key, row in lots.items() if row['playable']], ['A', 'B'])
+        self.assertEqual([key for key, row in lots.items() if row['type'] == 'playable'], ['A', 'B'])
         self.assertTrue(lots['A']['rooms'])
-        self.assertLess(sheet['road'][3], lots['A']['rect'][1])
+        self.assertLess(sheet['roads'][0]['road'][3], lots['A']['rect'][1])
 
     def test_distances_are_optional_and_bounded(self):
         content = studio.contents(self.doc.data)

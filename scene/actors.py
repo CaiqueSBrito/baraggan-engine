@@ -1,4 +1,4 @@
-"""Empacota personagens e criaturas em VACT v5: python actors.py OUTPUT ...
+"""Empacota personagens e criaturas em VACT v6: python actors.py OUTPUT ...
 
 Os personagens vêm do catálogo data-driven (characters.json por padrão, ou
 --catalog): uma lista de personagens selecionáveis (kind=0) seguida dos
@@ -11,22 +11,27 @@ os mapas HDRP -> (sRGB+roughness/alpha, normal+metallic) em 256x256 (com
 fallback para texturas PBR embutidas no GLB) e as animações vêm de
 actor_motion.py.
 
-Formato VACT v5 little-endian (texto: tamanho u16 e UTF-8):
-    Header: 'VACT', version=5, model_count, layer_count.
+Formato VACT v6 little-endian (texto: tamanho u16 e UTF-8):
+    Header: 'VACT', version=6, model_count, layer_count.
     LayerInfo[layer_count]: cutoff (u8), shadow_cutoff (u8), roughness (u8), flags (u8).
     Por modelo: kind (u8), id (texto), name (texto),
                 default_height (f32), default_radius (f32),
                 joints (u32), floor (f32), rig (se joints > 0), LOD0, LOD1.
                 Só uma criatura sem modelo tem joints = 0, com os dois LODs vazios.
-    Rig: ossos[joints] (pai i32, inverse bind 12*f32) e então
-         personagem e jogador: marcos (4*u32), pernas (2 * (3*u32 + 6*f32));
+    Rig: ossos[joints] (pai i32, inverse bind 12*f32), humanoid (u8) e então
+         humanoid = 1 (todo personagem e jogador; criatura de esqueleto reconhecido):
+                   marcos (4*u32: quadril, coluna, peito, cabeça),
+                   pernas (2 * (3*u32 coxa, canela, pé + 6*f32 sola)), a esquerda (+X) primeiro,
+                   mapa[23] (junta u32 ou 0xFFFFFFFF, correção xyzw 4*f32), na ordem de
+                   actor_motion.JOINTS: giro_junta = giro_base * correção, no espaço do corpo;
          criatura: passada (f32), quantidade de partes (u32) e, por parte, id (texto),
                    quantidade (u32) e juntas (junta u8, âncora u8);
-         quantidade de clipes (u32) e os clipes. O primeiro de uma criatura é o repouso.
+         quantidade de clipes (u32) e os clipes. O primeiro, repouso ou idle, dá a pose
+         das juntas que o mapa não move.
     Cada clipe: nome (texto), frames (u32), flags (u32), duration (f32), stride (f32),
                 samples[frames*joints] (7*f32) e, conforme as flags (bit 0 = loop),
-                contact[frames] (2*f32, bit 1), stretch[frames*joints] (6*f32, bit 2),
-                expression[frames] (3*f32, bit 3).
+                stretch[frames*joints] (6*f32, bit 2), expression[frames] (3*f32, bit 3).
+                stride só é maior que zero no andar de uma criatura.
     Fim do arquivo: todas as camadas RGBA8 256x256 de cor, seguidas das normais.
 
 Peças com recorte por alpha (cabelo, barba, cílios, sobrancelhas) são incluídas
@@ -61,8 +66,22 @@ KIND_CHARACTER = 0
 KIND_CREATURE = 1
 KIND_PLAYER = 2
 EXTRA_KINDS = {'creature': KIND_CREATURE, 'player': KIND_PLAYER}
-REQUIRED_BONES = ('Hips', 'Spine', 'Chest', 'Head',
-                  'Thigh.L', 'Shin.L', 'Foot.L', 'Thigh.R', 'Shin.R', 'Foot.R')
+# Nomes de osso de Unity, Mixamo, Blender e Unreal, sem lado, número nem prefixo. Vale o primeiro que
+# houver: "shoulder" só é o braço onde nada mais é, e "spine" só é o quadril no esqueleto do Rigify.
+BONES = {
+    'hips': ('hips', 'pelvis', 'hip', 'spine'),
+    'head': ('head',),
+    'thigh': ('thigh', 'upleg', 'upperleg', 'hip'),
+    'shin': ('shin', 'calf', 'lowerleg', 'leg', 'knee'),
+    'foot': ('foot', 'ankle'),
+    'toe': ('toebase', 'toes', 'toe', 'ball'),
+    'upper_arm': ('upperarm', 'arm', 'shoulder'),
+    'forearm': ('forearm', 'lowerarm', 'elbow'),
+    'hand': ('hand', 'wrist'),
+}
+BONE_PREFIXES = ('mixamorig', 'def', 'org', 'bip')
+BONE_SIDES = {'l': 'l', 'left': 'l', 'r': 'r', 'right': 'r'}
+UNMAPPED = 0xFFFFFFFF
 MAX_JOINTS = 255
 REST = 'repouso'
 LOOPING = ('parado', 'andar', 'alerta')
@@ -118,10 +137,9 @@ class Mesh:
 class Clip:
     name: str
     duration: float
-    stride: float
     frames: np.ndarray
-    contact: np.ndarray | None
     loop: bool
+    stride: float = 0.0
     stretch: np.ndarray | None = None     # por quadro e junta: xx, yy, zz, xy, xz, yz
     expression: np.ndarray | None = None  # por quadro: os três canais de forma, de 0 a 1
 
@@ -131,7 +149,7 @@ class Rig:
     parents: list
     bind: np.ndarray
     clips: list
-    humanoid: tuple | None = None  # marcos, pernas e solas
+    humanoid: tuple | None = None  # marcos, pernas, solas e mapa
     stride: float = 0.0
     parts: tuple = ()              # (id, [(junta, âncora)])
 
@@ -1163,25 +1181,119 @@ def resolve_character_material(char_id, glb, mat_idx, mat_name, source_dir, asse
     return layer, ao, kind
 
 
-def compute_soles(vertices, legs, bind):
+def compute_soles(vertices, legs, parents, bind):
     floor = float(vertices['position'][:, 1].min())
+    skin, position = vertices['joint'][:, 0], vertices['position']
+    low = position[:, 1] < floor + 0.04
     soles = []
-    for _, _, foot in legs:
-        select = (vertices['joint'][:, 0] == foot) & (vertices['position'][:, 1] < floor + 0.04)
-        shoe = vertices['position'][select]
-        if len(shoe) < 2:
-            select = vertices['joint'][:, 0] == foot
-            shoe = vertices['position'][select]
-        if len(shoe) < 2:
-            raise ValueError(f'sola sem influência do pé {foot}')
-        mid = 0.5 * (shoe[:, 2].min() + shoe[:, 2].max())
-        heel, toe = shoe[shoe[:, 2] < mid], shoe[shoe[:, 2] >= mid]
+    for _, shin, foot in legs:
+        shoe = position[low & (skin == foot)]
+        # Há calçado em que o osso do pé só leva o peito do pé: o salto vai com a canela e a sola, com os dedos.
+        heel = position[low & (skin == shin)]
+        toe = position[low & np.isin(skin, [joint for joint, parent in enumerate(parents) if parent == foot])]
+        if len(shoe) >= 2 or len(heel) == 0 or len(toe) == 0:
+            if len(shoe) < 2:
+                shoe = position[skin == foot]
+            if len(shoe) < 2:
+                raise ValueError(f'sola sem influência do pé {foot}')
+            mid = 0.5 * (shoe[:, 2].min() + shoe[:, 2].max())
+            heel, toe = shoe[shoe[:, 2] < mid], shoe[shoe[:, 2] >= mid]
         if len(heel) == 0 or len(toe) == 0:
             points = np.asarray([shoe[np.argmin(shoe[:, 1])], shoe[np.argmax(shoe[:, 2])]])
         else:
             points = np.asarray([half[np.argmin(half[:, 1])] for half in (heel, toe)])
         soles.append(points @ bind[foot, :3, :3].T + bind[foot, :3, 3])
     return floor, soles
+
+
+def _bone_key(name):
+    """Parte e lado de um osso: 'mixamorig:LeftUpLeg', 'DEF-upleg.L.001' e 'upleg_l' dão ('upleg', 'l')."""
+    words = [word.lower() for word in re.findall(r'[A-Z]+(?![a-z])|[A-Z]?[a-z]+', name.rsplit(':', 1)[-1])]
+    side = next((BONE_SIDES[word] for word in words if word in BONE_SIDES), '')
+    return ''.join(word for word in words if word not in BONE_SIDES and word not in BONE_PREFIXES), side
+
+
+def _swing(a, b):
+    """Menor giro que leva a direção `a` ao vetor unitário `b`."""
+    size = np.linalg.norm(a)
+    if size < 1e-6:
+        return np.eye(3)
+    a = a / size
+    x, y, z = np.cross(a, b)
+    skew = np.array(((0, -z, y), (z, 0, -x), (-y, x, 0)))
+    return np.eye(3) + skew + skew @ skew / (1 + a @ b)
+
+
+def map_skeleton(names, parents, bind):
+    """Marcos, pernas e mapa de movimento de um esqueleto humanoide; None se faltar alguma parte.
+
+    O mapa tem, para cada junta de actor_motion.JOINTS, a junta do modelo e a correção que, com a base
+    em pose de T, deixa o modelo em pose de T. O lado sai da posição, e não do nome: esquerda é +X, e há
+    modelos com os lados trocados.
+    """
+    found, last = {}, {}
+    for joint, name in enumerate(names):
+        key = _bone_key(name)
+        found.setdefault(key, joint)
+        last[key] = joint
+
+    def bone(part, side=''):
+        return next((found[name, side] for name in BONES[part] if (name, side) in found), None)
+
+    def chain(top, bottom):
+        """Juntas abaixo de `top` até `bottom`; vazia se uma não leva à outra."""
+        path = []
+        while bottom not in (top, -1):
+            path.append(bottom)
+            bottom = parents[bottom]
+        return path[::-1] if bottom == top else []
+
+    hips, head = bone('hips'), bone('head')
+    if head is None:
+        head = last.get(('spine', ''))  # No Rigify, a coluna numerada vai do quadril à cabeça.
+    limbs = {side: [bone(part, side) for part in ('thigh', 'shin', 'foot', 'upper_arm', 'forearm', 'hand')]
+             for side in 'lr'}
+    if None in (hips, head, *limbs['l'], *limbs['r']):
+        return None
+    trunk = [a for a, b in zip(chain(hips, limbs['l'][3]), chain(hips, limbs['r'][3])) if a == b]
+    neck = chain(trunk[-1], head) if trunk else []
+    if not neck:
+        return None
+    for thigh, shin, foot, upper, fore, hand in limbs.values():
+        if (parents[shin] != thigh or parents[foot] != shin or not chain(hips, thigh) or
+                not chain(upper, fore) or not chain(fore, hand)):
+            return None
+
+    rest = np.linalg.inv(bind)
+    at = rest[:, :3, 3]
+    used, turns = {'Hips': hips, 'Head': head}, {}
+    if len(neck) > 1:
+        used['Neck'] = neck[-2]
+    # A coluna da base tem quatro juntas; a última é sempre o peito.
+    count = min(len(trunk), 4)
+    for k in range(1, count + 1):
+        used[('Chest', 'Chest2', 'Chest3', 'Chest4')[round(4 * k / count) - 1]] = trunk[round(len(trunk) * k / count) - 1]
+    order = 'lr' if at[limbs['l'][0], 0] > at[limbs['r'][0], 0] else 'rl'
+    for side, label, out in zip(order, ('Left', 'Right'), (1., -1.)):
+        thigh, shin, foot, upper, fore, hand = limbs[side]
+        used |= {f'{label}Hip': thigh, f'{label}Knee': shin, f'{label}Ankle': foot,
+                 f'{label}Shoulder': upper, f'{label}Elbow': fore, f'{label}Wrist': hand}
+        if len(shoulder := chain(trunk[-1], upper)) > 1:
+            used[f'{label}Collar'] = shoulder[-2]
+        for (first, second, third), way in (((upper, fore, hand), (out, 0, 0)), ((thigh, shin, foot), (0, -1, 0))):
+            turns[first] = _swing(at[second] - at[first], np.array(way))
+            turns[second] = _swing(turns[first] @ (at[third] - at[second]), np.array(way)) @ turns[first]
+        turns[hand] = turns[fore]
+        toe = bone('toe', side)
+        if toe is not None and chain(foot, toe):
+            used[f'{label}Toe'] = toe
+            turns[foot] = turns[toe] = _swing((at[toe] - at[foot]) * (1, 0, 1), np.array((0, 0, 1)))
+    table = []
+    for name in actor_motion.JOINTS:
+        joint = used.get(name)
+        table.append((UNMAPPED, (0., 0., 0., 1.)) if joint is None else
+                     (joint, actor_motion._matrix_quats(turns.get(joint, np.eye(3)) @ rest[joint, :3, :3])))
+    return [hips, trunk[0], trunk[-1], head], [limbs[side][:3] for side in order], table
 
 
 def _has_all_resident_clips(directory, prefix):
@@ -1205,8 +1317,7 @@ def discover_animation_prefix(directory, candidates):
 
 
 def sample_resident_clips(char_id, glb_path, anim_prefix, motion_dir, motion_bin,
-                          joint_names, parents, rest_unscaled, legs, rig_scale, rig_trans,
-                          rescale_clips, deps):
+                          joint_names, parents, rest_unscaled, rig_scale, rig_trans, deps):
     """Amostra clipes do personagem e converte traduções para o espaço rígido em metros."""
     directory = Path(motion_dir).resolve()
     if not anim_prefix or not _has_all_resident_clips(directory, anim_prefix):
@@ -1217,47 +1328,11 @@ def sample_resident_clips(char_id, glb_path, anim_prefix, motion_dir, motion_bin
     deps.update((directory / f'{anim_prefix}_{clip}{actor_motion.SUFFIX}').resolve()
                 for clip in actor_motion.RESIDENT_CLIPS)
 
-    if rescale_clips and 0.2 < rig_scale < 5.0:
-        raw_clips = actor_motion.clips(anim_prefix, directory, motion_bin, joint_names, parents, rest_unscaled, legs)
-        out = []
-        for idx, (duration, stride, frames, contact, loop) in enumerate(raw_clips):
-            scaled = frames.copy()
-            scaled[:, :, :3] *= rig_scale
-            for j, p in enumerate(parents):
-                if p == -1:
-                    scaled[:, j, :3] += rig_trans
-            if idx == 1:
-                stride, contact = actor_motion._contact_and_stride(
-                    scaled, parents, legs, duration, f'{anim_prefix}_walk')
-            out.append((duration, stride, np.ascontiguousarray(scaled, dtype='<f4'), contact, loop))
-        return out
-
-    # Personagens em centímetros ou fora da lista interna de actor_motion.clips.
-    names, parent_list, rest_array, joint_index = actor_motion._prepare_rig(joint_names, parents, rest_unscaled)
-    out = []
-    for clip_name in actor_motion.RESIDENT_CLIPS:
-        anim_path = directory / f'{anim_prefix}_{clip_name}{actor_motion.SUFFIX}'
-        animation = actor_motion._parse_animation(anim_path, names, parent_list, joint_index)
-        duration = animation.duration
-        rate = max(actor_motion._OUTPUT_RATE, animation.rate)
-        count = max(2, int(round(duration * rate)) + 1)
-        timeline = np.linspace(animation.start, animation.stop, count)
-        frames = actor_motion._base_frames(rest_array, count)
-        actor_motion._apply_animation(frames, animation, timeline, str(anim_path))
-        frames = actor_motion._finish_frames(frames, parent_list, str(anim_path))
-        frames = frames.copy()
+    result = actor_motion.clips(anim_prefix, directory, motion_bin, joint_names, parents, rest_unscaled)
+    for _, frames, _ in result:
         frames[:, :, :3] *= rig_scale
-        for j, p in enumerate(parent_list):
-            if p == -1:
-                frames[:, j, :3] += rig_trans
-        stride = 0.0
-        contact = None
-        if clip_name == 'walk':
-            stride, contact = actor_motion._contact_and_stride(
-                frames, parent_list, legs, duration, str(anim_path))
-        out.append((float(duration), float(stride), np.ascontiguousarray(frames, dtype='<f4'),
-                    contact, bool(animation.loop)))
-    return out
+        frames[:, np.asarray(parents) == -1, :3] += rig_trans
+    return result
 
 
 def extract_gltf_morphs(glb, mesh_spec, prim, vertex_count):
@@ -1406,9 +1481,6 @@ def _validate_catalog_entry(entry, where, source_dir, catalog_dir, seen_ids, *, 
     animations_hint = entry.get('animations', '')
     if not isinstance(animations_hint, str):
         raise ValueError(f"Personagem '{char_id}': campo opcional 'animations' deve ser texto.")
-    rescale_clips = entry.get('rescale_clips', False)
-    if not isinstance(rescale_clips, bool):
-        raise ValueError(f"Personagem '{char_id}': campo opcional 'rescale_clips' deve ser booleano.")
     return {
         'id': char_id,
         'name': name.strip(),
@@ -1416,7 +1488,6 @@ def _validate_catalog_entry(entry, where, source_dir, catalog_dir, seen_ids, *, 
         'kind': kind,
         'materials': materials_hint.strip(),
         'animations': animations_hint.strip(),
-        'rescale_clips': rescale_clips,
         'height': float(height) if height is not None else None,
         'radius': float(radius) if radius is not None else None,
     }
@@ -1497,15 +1568,7 @@ def resident(entry, source_dir, assets, guid_map, motion_dir, motion_bin, bank, 
         )
     joints = [idx for idx in tree if idx in source]
     remap = {nid: i for i, nid in enumerate(joints)}
-    by_name = {nodes[nid].get('name', ''): i for nid, i in remap.items()}
-    missing_bones = [bone for bone in REQUIRED_BONES if bone not in by_name]
-    if missing_bones:
-        raise ValueError(
-            f"Modelo incompatível para '{char_id}' ({glb_path}): esqueleto humanoide incompleto; "
-            f"faltam os ossos obrigatórios: {', '.join(missing_bones)}."
-        )
-    roles = [by_name[k] for k in ('Hips', 'Spine', 'Chest', 'Head')]
-    legs = [[by_name[f'{j}.{side}'] for j in ('Thigh', 'Shin', 'Foot')] for side in ('L', 'R')]
+    joint_names = [nodes[nid].get('name', '') for nid in joints]
 
     # Valida atributos JOINTS_0 / WEIGHTS_0 antes de processar geometria.
     for node_id in skin_nodes:
@@ -1556,6 +1619,13 @@ def resident(entry, source_dir, assets, guid_map, motion_dir, motion_bin, bank, 
                 f"Modelo incompatível para '{char_id}' ({glb_path}): matriz de vinculação inversa "
                 f"incompatível no osso '{node.get('name', i)}' (erro={err:.5f})."
             )
+    skeleton = map_skeleton(joint_names, parents, bind)
+    if skeleton is None:
+        raise ValueError(
+            f"Modelo incompatível para '{char_id}' ({glb_path}): esqueleto humanoide incompleto; são precisos "
+            f"quadril, coluna, cabeça, braços e pernas com os nomes de Unity, Mixamo, Blender ou Unreal."
+        )
+    roles, legs, table = skeleton
 
     parts_by_kind = []
     mat_prefixes = []
@@ -1594,18 +1664,17 @@ def resident(entry, source_dir, assets, guid_map, motion_dir, motion_bin, bank, 
         lod1_hair_fraction=0.15,
     )
 
-    floor, soles = compute_soles(near.vertices, legs, bind)
+    floor, soles = compute_soles(near.vertices, legs, parents, bind)
     auto_height, auto_radius = compute_default_dimensions(near.vertices, floor)
     default_height = entry['height'] if entry['height'] is not None else auto_height
     default_radius = entry['radius'] if entry['radius'] is not None else auto_radius
-    joint_names = [nodes[nid]['name'] for nid in joints]
     anim_candidates = [entry['animations'], glb_path.stem, *mat_prefixes]
     anim_prefix = discover_animation_prefix(Path(motion_dir).resolve(), anim_candidates)
     clips = sample_resident_clips(
         char_id, glb_path, anim_prefix, motion_dir, motion_bin,
-        joint_names, parents, rest_unscaled, legs, rig_scale, rig_trans, entry['rescale_clips'], deps)
+        joint_names, parents, rest_unscaled, rig_scale, rig_trans, deps)
     return (KIND_CHARACTER, char_id, char_name, default_height, default_radius, floor,
-            Rig(parents, bind, named_clips(actor_motion.RESIDENT_CLIPS, clips), (roles, legs, soles)), (near, far))
+            Rig(parents, bind, named_clips(actor_motion.RESIDENT_CLIPS, clips), (roles, legs, soles, table)), (near, far))
 
 
 def named_clips(names, clips):
@@ -1732,7 +1801,10 @@ def _creature_parents(joints, tree):
     for number, joint in enumerate(joints):
         first.setdefault(joint.node, number)
     parents = []
-    for joint in joints:
+    for number, joint in enumerate(joints):
+        if first[joint.node] != number:
+            parents.append(first[joint.node])  # Cópia do osso para uma parte: acompanha o original.
+            continue
         node = tree[joint.node][0]
         while node != -1 and node not in first:
             node = tree[node][0]
@@ -1865,7 +1937,7 @@ def _creature_clips(glb, path, tree, joints, parents, space, movement, deps):
             frames = np.repeat(frames, count, axis=0)
             stretch = None if stretch is None else np.repeat(stretch, count, axis=0)
         stride = movement['passada'] if action == 'andar' else 0.0
-        clips.append(Clip(action, duration, stride, frames, None, action in (REST, *LOOPING), stretch))
+        clips.append(Clip(action, duration, frames, action in (REST, *LOOPING), stride, stretch))
         shapes.append(moved)
 
     add(REST, 1.0, {}, 2, {})
@@ -2008,6 +2080,24 @@ def _creature_floor(vertices, worlds, joints, space):
     return float((height * (vertices['weight'] / 255.)).sum(axis=1).min())
 
 
+def _creature_humanoid(glb, joints, parents, bind, vertices):
+    """Marcos, pernas, solas e mapa, se o esqueleto for de gente; senão, a criatura só tem os clipes dela."""
+    first = {}
+    owner = np.array([first.setdefault(joint.node, number) for number, joint in enumerate(joints)])
+    # As cópias de um osso seguem o original e não entram no mapa.
+    names = [glb.data['nodes'][joint.node].get('name', '') if owner[number] == number else ''
+             for number, joint in enumerate(joints)]
+    skeleton = map_skeleton(names, parents, bind)
+    if skeleton is None:
+        return None
+    roles, legs, table = skeleton
+    skin = vertices.copy()
+    skin['joint'] = owner[skin['joint']]
+    if any(np.count_nonzero(skin['joint'][:, 0] == leg[2]) < 2 for leg in legs):
+        return None  # Pé sem malha não tem sola.
+    return roles, legs, compute_soles(skin, legs, parents, bind)[1], table
+
+
 def creature(species, bank, deps, finishes):
     """Modelo de uma ficha de espécie. Recursos são relativos a engine/scene."""
     import species_mesh
@@ -2038,7 +2128,8 @@ def creature(species, bank, deps, finishes):
     for matrix, joint in zip(bind, joints):
         matrix[:3, 3] = -np.linalg.inv(joint.offset)[:3, 3]
     floor = _creature_floor(near.vertices, {node: world[None] for node, (_, world) in tree.items()}, joints, space)
-    return (*head, floor, Rig(parents, bind, clips, stride=movement['passada'], parts=claimed), (near, far))
+    humanoid = _creature_humanoid(glb, joints, parents, bind, near.vertices)
+    return (*head, floor, Rig(parents, bind, clips, humanoid, movement['passada'], claimed), (near, far))
 
 
 def pack_species(species, output):
@@ -2090,8 +2181,10 @@ def bane_duster(entry, duster_npz, source_dir, motion_dir, motion_bin, bank, dep
     rest[slide_idx] = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
     total_joints = len(joint_names)
 
-    roles = [by_name[k] for k in ('Hips', 'Spine', 'Chest', 'Head')]
-    legs = [[by_name[f'{j}{side}'] for j in ('Thigh', 'Shin', 'Foot')] for side in ('L', 'R')]
+    skeleton = map_skeleton(joint_names, parents, bind)
+    if skeleton is None:
+        raise ValueError(f'{glb.filename}: esqueleto humanoide incompleto')
+    roles, legs, table = skeleton
 
     # 1. Carrega duster.npz (todos os vértices com joint < 66).
     with np.load(duster_path, allow_pickle=False) as duster:
@@ -2256,13 +2349,13 @@ def bane_duster(entry, duster_npz, source_dir, motion_dir, motion_bin, bank, dep
         lod1_hair_fraction=0.15,
     )
 
-    floor, soles = compute_soles(duster_floor_verts, legs, bind)
+    floor, soles = compute_soles(duster_floor_verts, legs, parents, bind)
     auto_height, auto_radius = compute_default_dimensions(near.vertices, floor)
     default_height = entry['height'] if entry['height'] is not None else auto_height
     default_radius = entry['radius'] if entry['radius'] is not None else auto_radius
-    clips = actor_motion.clips(entry['animations'], motion_dir, motion_bin, joint_names, parents, rest, legs)
+    clips = actor_motion.clips(entry['animations'], motion_dir, motion_bin, joint_names, parents, rest)
     return (KIND_PLAYER, entry['id'], entry['name'], default_height, default_radius, floor,
-            Rig(parents, bind, named_clips(actor_motion.BANE_CLIPS, clips), (roles, legs, soles)), (near, far))
+            Rig(parents, bind, named_clips(actor_motion.BANE_CLIPS, clips), (roles, legs, soles, table)), (near, far))
 
 
 def write_package(output, models, tiles, layer_info):
@@ -2278,7 +2371,7 @@ def write_package(output, models, tiles, layer_info):
             put('H', len(raw))
             file.write(raw)
 
-        put('4s3I', b'VACT', 5, len(models), len(tiles))
+        put('4s3I', b'VACT', 6, len(models), len(tiles))
         for info in layer_info:
             put('4B', *info)
         for model_idx, (kind, char_id, char_name, default_height, default_radius,
@@ -2293,12 +2386,15 @@ def write_package(output, models, tiles, layer_info):
                 continue
             for parent, matrix in zip(rig.parents, rig.bind, strict=True):
                 put('i12f', parent, *matrix[:3].T.ravel())
+            put('B', rig.humanoid is not None)
             if rig.humanoid:
-                roles, legs, soles = rig.humanoid
+                roles, legs, soles, table = rig.humanoid
                 put('4I', *roles)
                 for leg, points in zip(legs, soles, strict=True):
                     put('3I6f', *leg, *points.ravel())
-            else:
+                for joint, turn in table:
+                    put('I4f', joint, *turn)
+            if kind == KIND_CREATURE:
                 put('fI', rig.stride, len(rig.parts))
                 for ident, joints in rig.parts:
                     put_text(ident)
@@ -2306,8 +2402,8 @@ def write_package(output, models, tiles, layer_info):
                     file.write(np.asarray(joints, dtype=np.uint8).tobytes())
             put('I', len(rig.clips))
             for clip in rig.clips:
-                extras = clip.contact, clip.stretch, clip.expression
-                flags = clip.loop | sum(2 << bit for bit, rows in enumerate(extras) if rows is not None)
+                extras = clip.stretch, clip.expression
+                flags = clip.loop | sum(4 << bit for bit, rows in enumerate(extras) if rows is not None)
                 put_text(clip.name)
                 put('2I2f', len(clip.frames), flags, clip.duration, clip.stride)
                 for rows in (clip.frames, *extras):
@@ -2345,7 +2441,7 @@ def write_depfile(depfile_path, output_path, deps):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Empacota o elenco do catálogo em VACT v5.')
+    parser = argparse.ArgumentParser(description='Empacota o elenco do catálogo em VACT v6.')
     parser.add_argument('output_pos', nargs='?', type=Path)
     parser.add_argument('--output', dest='output_opt', type=Path)
     parser.add_argument('--catalog', type=Path, default=DEFAULT_CATALOG)

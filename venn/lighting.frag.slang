@@ -1,52 +1,12 @@
 #include "light.slang"
-[[vk::binding(2)]] Sampler2DShadow sunMap;
+#include "sun.slang"
 [[vk::binding(4)]] Sampler2DShadow beamMap;
 [[vk::binding(5)]] Sampler2D<float4> radiance;
 [[vk::binding(6)]] Sampler2D<float4> surfaces;
 [[vk::binding(7)]] Sampler2D<float4> pigments;
 [[vk::binding(8)]] Sampler2D<float4> depthMap;
 [[vk::binding(11)]] SamplerCube<float4> roomProbe;
-[[vk::binding(18)]] Sampler2DArray<float4> panoramaMap;
-
-float2 valleyUV(float3 ray, float3 eye) {
-    // O raio sai do olho; o azimute zero do bake olha para -Z.
-    float horizontal = length(ray.xz);
-    float slope = ray.y / max(horizontal,1e-4);
-    // Uma casca contínua aproxima o casario e o chão sem mover o céu.
-    // O vale não tem mapa de profundidade: entre copas e serras a distância é estimada.
-    float nearWeight = 1. - smoothstep(-.025,.065,slope);
-    float inverseRadius = lerp(1./72.,1./23.,smoothstep(.002,.10,-slope)) * nearWeight;
-    float3 origin = float3(2.5,1.54,6.5);
-    float3 point = ray + (horizontal * inverseRadius) * (eye - origin);
-    return float2(.5 + atan2(point.x,-point.z) / 6.2831853,
-                clamp(.5 - atan2(point.y,length(point.xz)) / radians(105.),.001,.999));
-}
-
-float3 outside(float2 uv, float film) {
-    // Derivadas de U na menor distância circular, inclusive na emenda do atan.
-    float2 dx = ddx(uv), dy = ddy(uv);
-    dx.x -= round(dx.x);
-    dy.x -= round(dy.x);
-    // O alfa segue a mesma projeção, mas não recebe o desfoque da película.
-    float mask = panoramaMap.SampleGrad(float3(uv,0.),dx,dy).a;
-    float phase = 3.1 * frame.air.x + (13. * 6.2831853) * uv.x + 33. * uv.y;
-    float sway = frame.air.w + (.05 + .22 * frame.weather.x) * sin(phase);
-    uv += mask * float2(-.0011 * sway,.0008 * abs(sway));
-    float blur = exp2(1.85 * film);
-    dx *= blur;
-    dy *= blur;
-    float3 day = float3(0.);
-    if (frame.daylight.x > 0. || frame.daylight.w > 0.)
-        day = panoramaMap.SampleGrad(float3(uv,0.),dx,dy).rgb;
-    float3 valley = day * (2.6 * frame.daylight.x);
-    if (frame.daylight.y > 0.)
-        valley += panoramaMap.SampleGrad(float3(uv,1.),dx,dy).rgb * (1.5 * frame.daylight.y);
-    if (frame.daylight.z > 0.)
-        valley += panoramaMap.SampleGrad(float3(uv,2.),dx,dy).rgb * (.72 * frame.daylight.z);
-    valley *= lerp(float3(1.),float3(.32,.44,.57),frame.weather.x);
-    valley += day * float3(2.4,3.9,6.) * frame.daylight.w;
-    return scaleSky(valley);
-}
+#include "valley.slang"
 
 // Só a lanterna precisa de transporte difuso em tela; as fontes fixas já
 // chegam com três rebatidas e não devem contribuir uma segunda vez.
@@ -141,6 +101,11 @@ float3 reflection(float3 p, float3 n, float3 V, float3 f0, float rough, float2 n
 float3 atmosphere(float3 p, float3 V, float noise, float3 light) {
     float3 eye = frame.eyeExposure.xyz;
     float distanceToEye = length(p-eye);
+    // Ao ar livre, a poeira iluminada só se nota perto; daí em diante vale o véu do horizonte.
+    if (frame.exterior.x > 0. && distanceToEye > 9.) {
+        p = eye - 9.*V;
+        distanceToEye = 9.;
+    }
     float fog = 1. - exp(-.0075 * distanceToEye);
     float3 mist = lerp(light,skyLight()*float3(.013,.018,.020),fog);
     // O mapa ortográfico inclui caixilhos, cortinas e móveis. Interpolar em
@@ -191,7 +156,7 @@ float4 main(float4 position : SV_Position) : SV_Target0 {
     float2 uv = position.xy / frame.screen.xy;
     float z = depthMap.Sample(uv).r;
     int mode = frame.debug.x;
-    if (z >= 1.) {
+    if (z <= 0.) {
         if (mode != 0) {
             return float4(0.,0.,0.,1.);
         }
@@ -235,11 +200,11 @@ float4 main(float4 position : SV_Position) : SV_Target0 {
         float3 axis = abs(n.x) > abs(n.z) ? float3(sign(n.x),0,0) : float3(0,0,sign(n.z));
         float4 clip = mul(frame.viewProjection, float4(p + .06 * (n-axis),1.));
         float2 q = clamp(.5 + .5 * clip.xy / clip.w,float2(0.),float2(1.));
-        if (depthMap.SampleLevel(q,0.).r < z - .0002) q = uv;
+        if (depthMap.SampleLevel(q,0.).r > z + min(.0002,.02*z)) q = uv;
         light = radiance.SampleLevel(q,0.).rgb;
         if (all(light == 0.)) {
             float3 eye = frame.eyeExposure.xyz;
-            light = outside(valleyUV(normalize(positionAt(q,1.)-eye),eye),film);
+            light = outside(valleyUV(normalize(positionAt(q,0.)-eye),eye),film);
         }
         float3 sky = skyLight();
         light = lerp(light,sky*.35,.33*film) + pigment.a * (.38 * sky + float3(.045,.066,.095));
@@ -256,7 +221,8 @@ float4 main(float4 position : SV_Position) : SV_Target0 {
     float3 reflected = float3(0.);
     if (frame.effects.z > 0. && mode != 6) {
         float2 jitter = float2(seed,frac(seed*19.33)) * 2. - 1.;
-        reflected = reflection(p,n,V,lerp(float3(.04),base,pigment.a),surface.a,jitter);
+        float2 far = horizonWeight(distance(p,frame.eyeExposure.xyz));
+        reflected = reflection(p,n,V,lerp(float3(.04),base,pigment.a),surface.a,jitter) * ((1. - far.x) * (1. - far.y));
         light += reflected;
     }
     if (mode == 7) light = reflected;

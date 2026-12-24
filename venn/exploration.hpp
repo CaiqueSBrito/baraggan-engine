@@ -3,6 +3,7 @@
 #include "actors.hpp"
 #include "blueprint.hpp"
 #include "lights.hpp"
+#include "nearby.hpp"
 #include "placement.hpp"
 #include <nlohmann/json_fwd.hpp>
 #include <array>
@@ -59,8 +60,10 @@ struct BakedLamp {
     float power, radius;
 };
 struct Room {
+    static constexpr int maxDoors = 120;
+    static constexpr size_t maxMotion = 128; // Folhas, mesa e poltrona; o byte do vértice vai até 255.
     int doors{};
-    uint32_t reversed{};
+    std::vector<uint8_t> latchLeft; // Por porta: o trinco fica à esquerda.
     int table() const { return doors; }
     int chair() const { return doors+1; }
     int rug() const { return doors+2; }
@@ -91,17 +94,49 @@ struct Room {
     std::vector<Trigger> triggers;
     // Grafos e vínculos desta casa; nulo quando nenhum objeto tem blueprint.
     std::shared_ptr<const nlohmann::json> blueprints;
+    // Perfis de movimento desta cena, para Actors::setMotion; nulo, valem os do pacote.
+    std::shared_ptr<const nlohmann::json> profiles;
     std::vector<glm::vec4> lights;
     // Meia aresta do cubo que contém a própria luminária; ela não faz sombra em si.
     std::vector<float> lightRadii;
     std::vector<float> lightBounce;     // multiplica só a luz que rebate nas superfícies
     std::vector<glm::vec4> lightColors; // RGB linear e alcance em metros
     std::vector<glm::vec4> lightCones;  // direção e cosseno da borda do cone; -2 ilumina em volta
+    std::vector<uint8_t> lightPublic;   // energia da rua: não dependem do disjuntor e acendem pela hora
     std::vector<std::string> lightIds;
-    LightMask controlled = 0;
+    // Quanto a luz `light` está acesa agora, de 0 a 1.
+    float lit(const View& view, int light) const;
+    LightMask controlled;
     int mainLight = -1;
     std::vector<DevicePlacement> devices;
+
+    // Índices do plano do piso. Quem muda corpos, lajes ou zonas chama reindex(); com outra contagem, valem todos.
+    void reindex() const;
+    // Visitam, sem ordem e às vezes de novo, quem está perto; param quando `f` devolve verdadeiro.
+    template<class F> bool bodiesAlong(glm::vec2 a, glm::vec2 b, float pad, F&& f) const {
+        return bodyIndex.count() == bodies.size() ? bodyIndex.along(a,b,pad,f) : all(bodies.size(),f);
+    }
+    template<class F> bool slabsAlong(glm::vec2 a, glm::vec2 b, float pad, F&& f) const {
+        return slabIndex.count() == slabs.size() ? slabIndex.along(a,b,pad,f) : all(slabs.size(),f);
+    }
+    template<class F> bool zonesAt(glm::vec2 p, F&& f) const {
+        return zoneIndex.count() == zones.size() ? zoneIndex.in(p,p,f) : all(zones.size(),f);
+    }
+    // Cada corpo uma vez, em ordem. Os que se movem entram sempre.
+    void bodiesIn(glm::vec2 low, glm::vec2 high, std::vector<int>& out) const;
+    void bodiesNear(glm::vec2 a, glm::vec2 b, float pad, std::vector<int>& out) const;
+
+private:
+    template<class F> static bool all(size_t count, F&& f) {
+        for (int i = 0; i < int(count); ++i) if (f(i)) return true;
+        return false;
+    }
+    template<class F> void pick(std::vector<int>& out, F&& found) const;
+    mutable Nearby bodyIndex, slabIndex, zoneIndex; // O índice de corpos deixa de fora os que se movem.
 };
+
+// Quanto a iluminação da rua está acesa: do fim da tarde ao amanhecer.
+float streetLevel(const View& view);
 
 // Primeiro contato de um raio: distância, normal da face e corpo de Room (-2 laje, -3 terreno, -1 nenhum).
 struct RayHit { float distance; glm::vec3 normal{}; int body = -1; };
@@ -157,6 +192,7 @@ private:
 
     const Room& room;
     std::vector<Body> moving;
+    mutable std::vector<int> close, touching; // Rascunho das buscas por corpos.
     const Body& body(int i) const { return i < room.rug() ? moving[i] : room.bodies[i]; }
     bool clear(int index, const Body& candidate, glm::vec2 player) const;
     void swing(View& view, int index, float dt);
@@ -180,7 +216,7 @@ private:
     std::vector<Door> doors;
     int target = -1, evidence = -1, held = -1, inspection = -1;
     int trigger = -1;
-    std::array<uint8_t,maxLights> states{};
+    std::vector<uint8_t> states; // Um por luz da planta.
     // Copiar a exploração compartilha a máquina; a cópia chama restart() antes de alterá-la.
     std::shared_ptr<Machine> machine;
     std::vector<PlacedActor> bodies;

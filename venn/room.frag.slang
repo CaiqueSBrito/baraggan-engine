@@ -1,7 +1,6 @@
 #include "light.slang"
 [[vk::binding(0)]] Sampler2DArray<float4> colorMap;
 [[vk::binding(1)]] Sampler2DArray<float4> normalMap;
-[[vk::binding(2)]] Sampler2DShadow depthMap;
 [[vk::binding(3)]] SamplerCubeShadow lampMap;
 [[vk::binding(4)]] Sampler2DShadow beamMap;
 [[vk::binding(19)]] Sampler2DArray<float4> smallColor;
@@ -11,9 +10,12 @@
 [[vk::binding(24)]] SamplerCubeArrayShadow fixedMap;
 
 #include "room.slang"
+#include "lights.slang"
+#include "sun.slang"
 #include "penumbra.slang"
 #include "runoff.slang"
 #ifndef PROBE
+#include "valley.slang"
 #include "grain.slang"
 #endif
 
@@ -109,6 +111,11 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
 #else
     if (s.blend < .5) discard;
 #endif
+    if (s.fade != 0.) {
+        // Pontilhado que muda a cada quadro: o acúmulo temporal o vê como transparência.
+        float grain = frac(52.982 * frac(dot(s.position.xy,float2(.06711056,.00583715))) + frame.screen.z*.618034);
+        if (s.fade > 0. ? grain >= s.fade : grain < -s.fade) discard;
+    }
     float3 world = s.world;
     float3 tex = s.tex;
     float3 diffuse = s.diffuse;
@@ -194,6 +201,12 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
         if (params.y >= 0.) albedo.a = params.y;
         if (params.z >= 0.) detail.a = params.z;
     }
+    float3 emitted = float3(0.);
+    if (s.grainLayer == 7.) {
+        // Janela acesa ou luminária da rua: a cor da camada é a luz; por baixo dela, vidro escuro.
+        emitted = albedo.rgb * (.8 * frame.exterior.z);
+        albedo.rgb = float3(.03,.032,.034);
+    }
     float3 sky = skyLight();
     float wet = frame.weather.y;
     if (diffuse.z * wet > 0.) {
@@ -231,7 +244,7 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
     float3 light = albedo.rgb * (1. - detail.a) * ambient * contact;
     float3 clear = float3(0.);
     if (dot(N,frame.sun.xyz) > 0.) {
-        clear.r = visibility(s.shadow,pixel);
+        clear.r = visibility(s.shadow,world,basis.n,pixel);
         light += shade(N,V,frame.sun.xyz,albedo.rgb,albedo.a,detail.a,unityOcclusion) * directLight() * clear.r;
     }
     if (tex.z < 1.5) {
@@ -253,19 +266,31 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
         float cloth = smoothstep(.12,.22,length(delta.xz)) * (1. - smoothstep(.375,.40,length(delta.xz)));
         light += frame.lampColor.rgb * (lamp.w * cloth) * (1. - detail.a) * exp(-9. * delta.y * delta.y) * (.64 + 1.45 * albedo.rgb);
     }
-    for (int i = 0; i < frame.debug.y; ++i) {
-        if (frame.lights[i].w <= 0.) continue;
-        float3 delta = frame.lights[i].xyz - world;
+    float glow = 1.;
+    uint2 near = lightsAt(world);
+    for (uint item = near.x; item < near.x + near.y; ++item) {
+        ScreenLight lamp = screenLights[lightLists[item]];
+        float3 delta = lamp.position.xyz - world;
         float r2 = dot(delta,delta);
-        float4 color = frame.lightColors[i];
+        if (lamp.position.w < 0.) {
+            // O bulbo pertence à fonte que está dentro dele e apaga com ela.
+            if (r2 < bulbReach*bulbReach) glow = 0.;
+            continue;
+        }
+        float4 color = lamp.color;
         float reach = color.w * color.w;
         if (r2 < reach && dot(N,delta) > 0. && dot(basis.n,delta) > 0.) {
             // O brilho cheio termina em 5/7 do alcance.
-            float power = 1.6 * frame.lights[i].w * (1. - smoothstep(reach * (25./49.),reach,r2)) / (.16 + r2);
-            float4 cone = frame.lightCones[i];
+            float power = 1.6 * lamp.position.w * (1. - smoothstep(reach * (25./49.),reach,r2)) / (.16 + r2);
+            float4 cone = lamp.cone;
             float3 L = normalize(delta);
             power *= smoothstep(cone.w,lerp(cone.w,1.,.25),-dot(L,cone.xyz));
-            if (power > 0.) power *= fixedVisibility(i,-delta,basis.n,pixel);
+            if (power > 0. && lamp.shadow.z > 0. && lamp.shadow.y < 1.) {
+                // Luz da rua ainda sem mapa de sombra: não entra onde não se vê o céu.
+                float open = smoothstep(.02,.16,diffuse.y);
+                if (lamp.shadow.y > 0.) open = lerp(open,fixedVisibility(int(lamp.shadow.x),-delta,basis.n,pixel),lamp.shadow.y);
+                power *= open;
+            } else if (power > 0.) power *= fixedVisibility(int(lamp.shadow.x),-delta,basis.n,pixel);
             if (power > 0.)
                 light += shade(N,V,L,albedo.rgb,albedo.a,detail.a,unityOcclusion) * color.rgb * power;
         }
@@ -288,20 +313,16 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
     // O reflexo direto da fonte ofusca sem apagar o que está atrás do vidro.
     light /= 1. + 2.5 * luminance(light);
 #endif
-    if (any(aux.rgb > 0.)) {
-        // O bulbo pertence à fonte que está dentro dele e apaga com ela.
-        float glow = 1.;
-        for (int i = 0; i < lightLimit; ++i) {
-            float3 delta = frame.lights[i].xyz - world;
-            if (frame.lights[i].w < 0. && dot(delta,delta) < .2) glow = 0.;
-        }
-        light += aux.rgb * glow;
-    }
+    if (any(aux.rgb > 0.)) light += aux.rgb * glow;
+    light += emitted;
 #ifdef BLEND
     float nv = max(dot(N,V),0.);
     float3 f0 = lerp(float3(.04),albedo.rgb,detail.a);
     float3 fresnel = f0 + (1. - f0) * pow(1. - nv,5.);
     light += fresnel * sky * ((1. - saturate(albedo.a)) * .35 * frame.effects.z);
+#endif
+#ifndef PROBE
+    light = horizon(light,world,eye);
 #endif
 #if !defined(PROBE) && !defined(BLEND)
     result.normalRough = float4(encodeNormal(N),sqrt(min(1.,beamLight * .25)),albedo.a);

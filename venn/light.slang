@@ -1,6 +1,5 @@
 // Lâmpada incandescente da lanterna, com luminância próxima de 0,9.
 static const float3 torch = float3(1.,.86,.66);
-static const int lightLimit = 64; // maxLights em lights.hpp.
 
 struct FinishMaterial {
     float4 tint;    // RGB linear; W é a camada substituta + 1 (positivo nativo, negativo Unity), ou zero.
@@ -26,6 +25,7 @@ struct Frame {
     float4x4 inverseVP;
     float4x4 previousVP;
     float4x4 sunVP;
+    float4x4 sunFarVP[2];
     float4x4 flashVP;
     float4 eyeExposure;
     float4 lamp;
@@ -39,25 +39,25 @@ struct Frame {
     float4 probeCenter;
     float4 daylight;    // Pesos de dia, entardecer, noite; pulso do relâmpago.
     float4 weather;     // Chuva, umidade acumulada, tempo em movimento, variação do pulso.
-    float4 motion[32];  // Rotação e deslocamento XZ de portas, mesa e poltrona.
+    float4 motion[128]; // Rotação e deslocamento XZ de portas, mesa e poltrona.
     float4 sunScale;    // XY: UV por metro; Z: profundidade ortográfica em metros.
     float4 probeExtent;
-    float4 gridOrigin;
+    float4 exterior;    // Alcance da vista em metros (zero: sem exterior), véu por metro, luz da rua.
+    float4 lightGrid;   // Canto da grade de luzes, células por metro, células por lado.
     int4 pages[32];  // >= 0: camada residente; < 0: -(miniatura + 1); camadas 0..127.
-    int4 debug;      // X: modo diagnóstico; Z: circuito das luzes pré-calculadas.
-    float4 lights[lightLimit]; // Até debug.y há fontes ativas; XYZ em metros, potência em W (< 0: apagada).
+    int4 debug;      // X: modo diagnóstico; Y: casas no atlas de luz; Z: circuito das luzes pré-calculadas.
     FinishData finish;
     float4 dustFeet;   // XYZ dos pés, W intensidade 0..1.
     float4 dustMotion; // XYZ direção da deriva, W ação (velocidade*0.06).
     float4 dustBreach[16]; // 8 eventos × (centro+início, eixo+semente/flags).
     float4 bloom; // Intensidade, bit ligado, limiar, espalhamento.
-    float4 lightColors[lightLimit]; // RGB linear, alcance em metros.
-    float4 lightCones[lightLimit]; // Direção e cosseno da borda do cone; -2 ilumina em volta.
     float4 lampColor;       // RGB linear do abajur.
-    float4 bounce;          // Luz mínima do dia e das lâmpadas, peso do segundo campo.
-    float4 previousMotion[32];
+    float4 bounce;          // Z: peso do segundo campo.
+    float4 previousMotion[128];
     float4 previousAir;     // Tempo, rajada e chuva do quadro anterior; W: reinício.
     float4 output;          // Largura e altura da saída, deslocamento subpixel.
+    int4 volumes[64];       // Por casa: deslocamento X no atlas e células em X, Y e Z.
+    float4 volumeLight[64]; // Origem X e Z; luz mínima do dia e das lâmpadas.
 };
 [[vk::binding(15)]] ConstantBuffer<Frame> frame;
 

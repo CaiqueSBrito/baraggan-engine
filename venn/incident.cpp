@@ -118,6 +118,7 @@ void Incident::rebuild(std::vector<Case::Impact>& impacts, bool restore, const R
     }
     for (const auto& layer : result.at("layers")) target.soundMaterials.push_back(target.layerSounds.at(layer.get<size_t>()));
     for (const auto& id : result.at("broken_panes")) target.panes.at(id.get<size_t>()) = {};
+    target.reindex();
     std::unique_ptr<Rubble> replacement;
     auto& simulation = restore ? replacement : rubble;
     if (!simulation) simulation = std::make_unique<Rubble>(target);

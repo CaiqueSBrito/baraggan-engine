@@ -19,11 +19,11 @@ constexpr float pi = std::numbers::pi_v<float>;
 constexpr float stepUp = .17f, stepDown = .07f;
 
 struct Lights final : Host {
-    std::array<uint8_t,maxLights>& states;
+    std::vector<uint8_t>& states;
     vec3 feet;
     Navigator* map;
     const std::function<bool(std::string_view)>& reserved;
-    Lights(std::array<uint8_t,maxLights>& target, vec3 player, Navigator* navigation,
+    Lights(std::vector<uint8_t>& target, vec3 player, Navigator* navigation,
            const std::function<bool(std::string_view)>& cast)
         : states(target), feet(player), map(navigation), reserved(cast) {}
     std::optional<vec3> player() override { return feet; }
@@ -100,15 +100,58 @@ RayHit rayBox(vec3 from, vec3 direction, vec3 low, vec3 high, float limit) {
 }
 
 const Zone* Room::zone(vec3 eye) const {
-    for (const auto& z : zones)
+    const Zone* found = nullptr;
+    zonesAt(xz(eye),[&](int i) {
+        const auto& z = zones[i];
         if (eye.y >= z.floor && eye.y < z.floor+3.f && eye.x >= z.low.x && eye.x < z.high.x &&
-            eye.z >= z.low.y && eye.z < z.high.y) return &z;
-    return nullptr;
+            eye.z >= z.low.y && eye.z < z.high.y) found = &z;
+        return found != nullptr;
+    });
+    return found;
+}
+
+void Room::reindex() const {
+    const auto same = [](const auto& box) { return [&](size_t i) { return std::pair(box[i].low,box[i].high); }; };
+    slabIndex.build(slabs.size(),same(slabs));
+    zoneIndex.build(zones.size(),same(zones));
+    bodyIndex.build(bodies.size(),[&](size_t i) {
+        // Os que se movem ficam num ponto da própria caixa e entram à parte em toda busca.
+        const auto& b = bodies[i];
+        const vec2 half = int(i) < rug() ? vec2(0) : glm::abs(b.axis)*b.half.x+glm::abs(across(b.axis))*b.half.y;
+        return std::pair(b.center-half,b.center+half);
+    });
+}
+
+template<class F> void Room::pick(std::vector<int>& out, F&& found) const {
+    out.clear();
+    if (bodyIndex.count() != bodies.size()) {
+        for (int i = 0; i < int(bodies.size()); ++i) out.push_back(i);
+        return;
+    }
+    for (int i = 0; i < std::min(rug(),int(bodies.size())); ++i) out.push_back(i);
+    found();
+}
+void Room::bodiesIn(vec2 low, vec2 high, std::vector<int>& out) const {
+    pick(out,[&] { bodyIndex.gather(low,high,out); });
+}
+void Room::bodiesNear(vec2 a, vec2 b, float pad, std::vector<int>& out) const {
+    pick(out,[&] { bodyIndex.gather(a,b,pad,out); });
+}
+
+float streetLevel(const View& view) { return glm::smoothstep(.35f,.65f,view.daylight.y+view.daylight.z); }
+
+float Room::lit(const View& view, int light) const {
+    if (lights[light].w <= 0) return 0;
+    if (lightPublic[light]) return streetLevel(view);
+    if (!view.mains) return 0;
+    // Uma luminária sem interruptor fica acesa enquanto houver energia.
+    return light == mainLight ? view.lamp : view.circuits[light] || !controlled[light];
 }
 
 Exploration::Exploration(const Room& scene, const View& start)
     : room(scene), moving(scene.bodies.begin(),scene.bodies.begin()+scene.rug()),
-      position(xz(start.eye)), doors(scene.doors) {
+      position(xz(start.eye)), doors(scene.doors), states(scene.lights.size()) {
+    room.reindex(); // O editor pode ter arrastado móveis desde a abertura.
     if (const auto* zone = scene.zone(start.eye)) floor = zone->floor;
     const float support = surface(position,floor+1e-4f);
     grounded = support >= floor-stepDown;
@@ -125,7 +168,8 @@ void Exploration::stand(View& view) {
         if (zone.floor <= view.eye.y && contains(position,zone.low,zone.high)) storeys.push_back(zone.floor);
     std::ranges::sort(storeys,std::greater{});
     const auto fits = [&] {
-        for (int i = 0; i < int(room.bodies.size()); ++i) {
+        room.bodiesIn(position,position,close);
+        for (const int i : close) {
             const auto& solid = body(i);
             if (room.collides(i) && solid.top > floor+underfoot && solid.bottom < floor+standing &&
                 separation(solid,position) == vec2(0)) return false;
@@ -200,16 +244,20 @@ Body Exploration::volume(const Room::Trigger& trigger) const {
 
 RayHit Exploration::sweep(vec3 origin, vec3 direction, float limit, float radius) const {
     RayHit nearest{limit};
-    for (int i = 0; i < int(room.bodies.size()); ++i) {
+    const vec2 from = xz(origin), to = xz(origin+direction*limit);
+    room.bodiesNear(from,to,radius,close);
+    for (const int i : close) {
         if (!room.collides(i)) continue;
         const auto hit = cast(body(i),origin,direction,nearest.distance,radius);
         if (hit.distance < nearest.distance) nearest = {hit.distance,hit.normal,i};
     }
-    for (const auto& slab : room.slabs) {
+    room.slabsAlong(from,to,radius,[&](int i) {
+        const auto& slab = room.slabs[i];
         const auto hit = rayBox(origin,direction,vec3(slab.low.x,slab.bottom,slab.low.y)-radius,
                                 vec3(slab.high.x,slab.top,slab.high.y)+radius,nearest.distance);
         if (hit.distance < nearest.distance) nearest = {hit.distance,hit.normal,-2};
-    }
+        return false;
+    });
     if (direction.y < -1e-6f && origin.y > radius) {
         const float ground = (radius-origin.y)/direction.y;
         if (ground < nearest.distance) nearest = {ground,{0,1,0},-3};
@@ -237,11 +285,10 @@ void Exploration::circuits(View& view, float dt) {
     if (navigation) navigation->updateGeometry(view);
     Lights host(states,feet(),navigation.get(),reserved);
     report(machine->advance(dt,host));
-    if (!room.controlled) return;
-    view.circuits = 0;
-    for (size_t i = 0; i < room.lights.size(); ++i)
-        view.circuits |= LightMask(states[i]) << i;
-    if (room.mainLight >= 0 && (room.controlled & lightBit(room.mainLight)))
+    if (room.controlled.none()) return;
+    view.circuits.reset();
+    for (size_t i = 0; i < room.lights.size(); ++i) view.circuits[i] = states[i];
+    if (room.mainLight >= 0 && room.controlled[room.mainLight])
         view.lamp = states[room.mainLight];
 }
 
@@ -251,14 +298,16 @@ bool Exploration::clear(int index, const Body& candidate, vec2 player) const {
         dot(d,d) < radius*radius - 1e-6f) return false;
     auto raised = candidate;
     raised.bottom += underfoot;
-    for (int i = 0; i < int(room.bodies.size()); ++i)
+    const float reach = length(raised.half);
+    room.bodiesIn(raised.center-reach,raised.center+reach,touching);
+    for (const int i : touching)
         if (i != index && room.collides(i) && overlap(raised,body(i))) return false;
     return true;
 }
 
 glm::vec4 Room::swung(int door, float angle) const {
     const auto& closed = bodies[door];
-    const float sign = reversed & (1u << door) ? -1.f : 1.f;
+    const float sign = size_t(door) < latchLeft.size() && latchLeft[door] ? -1.f : 1.f;
     const vec2 hinge = closed.center - closed.axis*closed.half.x + across(closed.axis)*(sign*closed.half.y);
     const vec2 axis(std::cos(angle),sign*std::sin(angle));
     return {axis,hinge - glm::mat2(axis,across(axis))*hinge};
@@ -298,13 +347,15 @@ float Exploration::surface(vec2 point, float maximum) const {
         rampNearby |= maximum-y <= stepUp+radius;
     }
     if (room.hasNavigation) {
-        for (const auto& slab : room.slabs) {
-            if (slab.top <= level || slab.top > maximum) continue;
+        room.slabsAlong(point,point,radius,[&](int i) {
+            const auto& slab = room.slabs[i];
             // Fora dos lances, o pé ainda apoia na borda de um vão estreito.
             // No lance, a laje ao lado não toma o lugar do degrau.
-            if (rampNearby ? contains(point,slab.low,slab.high) : touches(point,slab.low,slab.high,radius))
+            if (slab.top > level && slab.top <= maximum &&
+                (rampNearby ? contains(point,slab.low,slab.high) : touches(point,slab.low,slab.high,radius)))
                 level = slab.top;
-        }
+            return false;
+        });
     } else {
         // Pacotes antigos descrevem apenas setores e o lance inicial.
         for (const auto& zone : room.zones) {
@@ -338,10 +389,12 @@ void Exploration::walk(View& view, vec2 delta) {
     const float height = standing - .70f*glm::smoothstep(0.f,1.f,lowered) + .12f;
     for (int step = 0; step < steps; ++step) {
         vec2 next = position + delta;
+        // As projeções abaixo levam o pé a menos de três raios daqui.
+        room.bodiesIn(next-4*radius,next+4*radius,close);
         // Projetar para fora na normal de contato, conservando a componente tangente.
         for (int pass = 0; pass < 4; ++pass) {
             bool free = true;
-            for (int i = 0; i < int(room.bodies.size()); ++i) {
+            for (const int i : close) {
                 if (i == held || !room.collides(i)) continue;
                 const auto& obstacle = body(i);
                 if (obstacle.top <= floor + underfoot || obstacle.bottom >= floor + height) continue;
@@ -367,7 +420,8 @@ void Exploration::walk(View& view, vec2 delta) {
         const float support = surface(next,floor+(grounded ? stepUp : 1e-4f));
         const bool canStep = grounded && support >= floor-stepDown;
         const float level = canStep ? support : floor;
-        if (std::ranges::any_of(room.slabs, [&](const auto& slab) {
+        if (room.slabsAlong(next,next,0,[&](int i) {
+            const auto& slab = room.slabs[i];
             return slab.top > level+1e-4f && slab.bottom < level+height && contains(next,slab.low,slab.high);
         })) return;
         if (held >= 0) {
@@ -400,7 +454,8 @@ void Exploration::aim(const View& view) {
     float nearest = reach;
     target = evidence = -1;
     oldDirection = view.forward;
-    for (int i = 0; i < int(room.bodies.size()); ++i) {
+    room.bodiesNear(xz(view.eye),xz(view.eye+view.forward*reach),0,close);
+    for (const int i : close) {
         if (!room.collides(i)) continue;
         float distance = hit(body(i),view);
         if (distance < nearest) {

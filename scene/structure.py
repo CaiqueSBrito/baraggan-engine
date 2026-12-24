@@ -107,12 +107,14 @@ class Building:
     def validate(self):
         root = self.entities[self.id]
         classification = root.components['classification']
+        if classification == 'street':
+            return
         if classification == 'scenery':
             if len(self.entities) != 1 or not root.boxes or 'damage' in root.components or 'supports' in root.components:
                 raise Invalid(self.id, 'classification', 'cenário com interior ou sem volume', 'Forneça só o volume externo')
             return
         if classification != 'playable':
-            raise Invalid(self.id, 'classification', 'classificação desconhecida', 'Use playable ou scenery')
+            raise Invalid(self.id, 'classification', 'classificação desconhecida', 'Use playable, scenery ou street')
         base = f'{self.id}/foundation'
         if base not in self.entities or self.entities[base].kind != 'foundation':
             raise Invalid(self.id, 'foundation', 'fundação ausente', 'Defina a raiz da estrutura jogável')

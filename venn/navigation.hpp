@@ -32,7 +32,9 @@ struct Route {
     size_t next{};
     float retry{};
     bool assigned{};
-    void clear() { points.clear(); next = 0; retry = 0; assigned = false; }
+    bool partial{}; // Só chega perto: a procura acabou antes do destino.
+    int trials{};   // Procuras seguidas que acabaram assim; cada uma dá mais fôlego à próxima.
+    void clear() { points.clear(); next = 0; retry = 0; assigned = partial = false; trials = 0; }
 };
 
 enum class Medium : uint8_t { Floor, Wall, Ceiling, Air, Count };
@@ -90,7 +92,8 @@ void turn(float& yaw, float target, float dt);
 // Gira `yaw` para `target` a partir dos pés; sobre o alvo não gira.
 void face(glm::vec3 feet, float& yaw, glm::vec3 target, float dt);
 
-// Grade de navegação sobre a geometria: nós por coluna, corpos móveis e A*.
+// Grade de navegação sobre a geometria: nós por coluna, corpos móveis e A*. Num terreno grande, só existe
+// o trecho por onde as procuras passam, e cada uma tem limite: se ele acaba, a rota chega perto e continua de lá.
 class Navigator {
 public:
     // `low`/`high` são os limites iniciais da grade, estendidos pela geometria em rebuild.
@@ -102,7 +105,8 @@ public:
     void rebuild(const Room& room);
     // Reconstrói se as contagens mudaram e atualiza os corpos móveis. Devolve true se reconstruiu.
     bool updateGeometry(const View& view);
-    size_t nodeCount() const { return nodes.size(); }
+    // Pontos da grade, ou o limite de uma procura quando ela não cabe inteira.
+    size_t nodeCount() const { return whole ? nodes.size() : size_t(farEffort) << farTrials; }
 
     bool clear(glm::vec3 a, glm::vec3 b, const Traveler& traveler, bool stairs = false) const;
     bool walk(glm::vec3 a, glm::vec3 b, const Traveler& traveler) const;
@@ -118,6 +122,8 @@ public:
 
     // Trechos conferidos por planejamento de escalada ou voo; limita o tempo de um quadro.
     static constexpr int planEffort = 4000;
+    // Pontos abertos por rota no chão de um terreno grande; dobram a cada procura que não chega.
+    static constexpr int farEffort = 3000, farTrials = 2;
     // Rota mais rápida, contando a velocidade de cada deslocamento. Só troca de superfície entre vizinhas e
     // com os dois deslocamentos. Devolve quanto sobrou de `effort`; sem caminho, `trek` fica vazio.
     int plan(Trek& trek, glm::vec3 feet, glm::vec3 up, glm::vec3 goal, const Climber& climber, int effort = planEffort);
@@ -134,7 +140,7 @@ public:
 
 private:
     struct Surfaces;
-    Surfaces& climbing(const Climber& climber); // Em dia com a geometria viva.
+    Surfaces& climbing(const Climber& climber, glm::vec3 feet); // Em dia com a geometria viva, em volta de `feet`.
     struct Node {
         glm::vec3 p;
         int column, parent = -1, heapIndex = -1;
@@ -143,7 +149,16 @@ private:
     };
     struct Column { int begin{}, end{}; };
 
-    int column(glm::ivec2 i) const { return i.x+i.y*dimensions.x; }
+    static constexpr int tileSide = 32; // Colunas por lado de um ladrilho.
+    // Nós da coluna; monta o ladrilho dela na primeira vez, o que pode mover `nodes`.
+    Column column(glm::ivec2 i) const {
+        const glm::ivec2 t = i/tileSide, in = i-t*tileSide;
+        int& tile = tiles[t.x+t.y*tileCount.x];
+        if (tile < 0) build(t,tile);
+        return columns[size_t(tile)*tileSide*tileSide+in.x+in.y*tileSide];
+    }
+    void build(glm::ivec2 at, int& tile) const;
+    void forget();
     glm::ivec2 index(glm::vec2 p) const;
     bool contains(glm::ivec2 i) const { return i.x >= 0 && i.y >= 0 && i.x < dimensions.x && i.y < dimensions.y; }
     glm::ivec2 bucket(glm::vec2 p) const;
@@ -153,19 +168,24 @@ private:
     Terrain terrain;
     glm::vec2 gridLow, gridHigh;
     const Room* room{};
-    std::vector<Node> nodes;
-    std::vector<Column> columns;
+    mutable std::vector<Node> nodes;
+    mutable std::vector<Column> columns; // Dos ladrilhos montados, na ordem em que foram.
+    mutable std::vector<int> tiles;      // Por ladrilho: o lugar em `columns`, ou -1.
+    glm::ivec2 tileCount{};
+    bool whole{};                        // Terreno pequeno: tudo montado de uma vez.
     std::vector<int> heap, reverse;
     // Índice métrico para obstáculos estáticos. Folhas e os dois móveis
     // manipuláveis usam sempre a pose de View, fora desse índice.
     std::vector<std::vector<int>> buckets;
-    std::array<Body,32> moving{};
+    std::array<Body,Room::maxMotion> moving{};
     glm::vec2 origin{};
     glm::ivec2 dimensions{}, bucketSize{};
     size_t bodyCount{}, slabCount{}, flightCount{}, zoneCount{};
     unsigned search{};
     int movingCount{};
     unsigned revision{}; // De rebuild.
-    std::unique_ptr<Surfaces> surfaces; // Nasce na primeira escalada ou voo.
+    // Nascem na primeira escalada ou voo. Num terreno grande, cada uma cobre a vizinhança de um viajante.
+    std::array<std::unique_ptr<Surfaces>,3> surfaces;
+    unsigned uses{};
 };
 } // namespace venn

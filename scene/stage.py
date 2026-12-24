@@ -71,6 +71,8 @@ def build(source, output, root='A', neighborhood=False):
     data['studio'] = {k: d[k] for k in ('instances', 'graphs', 'bindings')}
     if 'finishes' in d:
         data['studio']['finishes'] = d['finishes']
+    if 'motion' in d:
+        data['studio']['motion'] = d['motion']
     if 'npcs' in d:
         npcs = {k: v for k, v in d['npcs'].items() if k.startswith(root+'/npc/')}
         if npcs:

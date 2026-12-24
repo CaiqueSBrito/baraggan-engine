@@ -39,8 +39,17 @@ void exteriorWet(inout float4 albedo, inout float3 normalDetail,
     float soak = wet * exposure;
     // Sem atributo de porosidade no fragmento: o critério é apenas exposição.
     albedo.rgb *= 1. - .34 * soak;
-    albedo.a = lerp(albedo.a,min(albedo.a,.26),soak);
-    float stream = soak * saturate(rain);
+    float pool = 1., gloss = .26;
+    if (frame.exterior.x > 0.) {
+        // No bairro aberto a água junta nas baixas do terreno; o resto só escurece.
+        float broad = .65 * rainSmoothNoise(world.xz * .31 + 5.3) + .35 * rainSmoothNoise(world.xz * 1.3 + 2.1);
+        pool = smoothstep(.46,.66,broad);
+        gloss = lerp(.62,.26,pool);
+        // Longe, a ondulação é menor que um pixel e só cintila.
+        pool = lerp(.22,1.,pool) * (1. - smoothstep(8.,30.,distance(world,frame.eyeExposure.xyz)));
+    }
+    albedo.a = lerp(albedo.a,min(albedo.a,gloss),soak);
+    float stream = soak * saturate(rain) * pool;
     if (stream <= 0.) return;
     // Repetição de 2 por metro no plano XZ, como o _DetailMap do calçamento.
     float2 uv = world.xz * 2.;

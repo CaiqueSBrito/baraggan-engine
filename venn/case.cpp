@@ -153,6 +153,7 @@ Stance Case::stance(const View& view) const {
     s.placing = placingCamera();
     s.carrying = consequences_.carrying();
     s.armed = !s.carrying && clinic_.canUseShotgun();
+    s.hurt = clinic_.impairment().legs;
     if (reloading_ > 0.f) s.reload = 1.f-reloading_/(reloadTime*clinic_.reloadDivisor());
     s.shots = shots_;
     const auto ahead = normal(view.forward);

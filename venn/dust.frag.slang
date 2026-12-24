@@ -2,7 +2,7 @@
 #include "light.slang"
 #include "geometry.slang"
 
-[[vk::binding(2)]] Sampler2DShadow sunMap;
+#include "sun.slang"
 [[vk::binding(4)]] Sampler2DShadow beamMap;
 [[vk::binding(8)]] Sampler2D<float4> depthMap;
 
@@ -15,7 +15,7 @@ float4 main(Geometry g) : SV_Target0 {
     float z = depthMap.Load(int3(int2(g.position.xy),0)).r;
     if (geometryDebug == 2) {
         // Manter os volumes ocultos legíveis sem confundi-los com a face visível.
-        return float4(world * (g.position.z <= z + .0002 ? 1. : .38),1.);
+        return float4(world * (g.position.z >= z - .0002 ? 1. : .38),1.);
     }
     float gap = linearDepth(z) - 1./g.position.w;
     float edge = max(0.,1.-dot(g.uv,g.uv));

@@ -67,6 +67,7 @@ Room makeRoom() {
         room.lightBounce.push_back(1);
         room.lightColors.push_back({1,.8f,.6f,9});
         room.lightCones.push_back({0,-1,0,-2});
+        room.lightPublic.push_back(0);
         room.lightIds.push_back(x < 0 ? "oeste" : "leste");
     }
     return room;

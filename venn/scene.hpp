@@ -7,11 +7,13 @@
 #include "visibility.hpp"
 #include "editor.hpp"
 #include "dust.hpp"
+#include "screen_lights.hpp"
 #include "../scene/vertex.hpp"
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <array>
 #include <bit>
+#include <cfloat>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -31,46 +33,54 @@ struct Header {
     float fov;
     uint32_t bodies, batches;
     glm::uvec3 grid;
-    uint32_t resident, doors, reversed, zones;
+    uint32_t resident, doors, unused, zones;
     glm::vec2 origin;
 };
+// VOL1: lugar de uma casa no atlas de luz, em células de 25 cm.
+struct LightVolume {
+    glm::vec2 origin;
+    uint32_t at, width, depth;
+};
+constexpr size_t volumeLimit = 64;
 // Disposição std140 de Frame em light.slang; cada quadro em voo possui sua cópia.
 struct Uniforms {
-    glm::mat4 viewProjection, inverseVP, previousVP, sunVP, flashVP;
+    glm::mat4 viewProjection, inverseVP, previousVP, sunVP;
+    std::array<glm::mat4,2> sunFarVP;
+    glm::mat4 flashVP;
     glm::vec4 eyeExposure, lamp, sun, beam;
     glm::vec4 effects, screen, projection, air, meter, probeCenter, daylight, weather;
     decltype(View::motion) motion;
-    glm::vec4 sunScale, probeExtent, gridOrigin;
+    glm::vec4 sunScale, probeExtent, exterior, lightGrid;
     std::array<glm::ivec4,32> pages;
     glm::ivec4 debug{};
-    std::array<glm::vec4,maxLights> lights;
     FinishData finish;
     glm::vec4 dustFeet{}, dustMotion{};
     std::array<glm::vec4, dust::breachFloats> dustBreach{};
     glm::vec4 bloom{};
-    std::array<glm::vec4,maxLights> lightColors, lightCones;
     glm::vec4 lampColor;
-    glm::vec4 bounce; // Luz mínima do dia e das lâmpadas, peso do segundo campo.
+    glm::vec4 bounce; // Z: peso do segundo campo.
     decltype(View::motion) previousMotion;
     glm::vec4 previousAir; // Tempo, rajada e chuva do quadro anterior; W: reinício.
     glm::vec4 output;      // Largura e altura da saída, deslocamento subpixel.
+    std::array<glm::ivec4,volumeLimit> volumes;
+    std::array<glm::vec4,volumeLimit> volumeLight;
 };
 static_assert(std::endian::native == std::endian::little);
-static_assert(sizeof(Header) == 144 && offsetof(Uniforms,finish) == 2624 && sizeof(Uniforms) == 8544);
-static_assert(offsetof(Uniforms, lightColors) == 5920 && offsetof(Uniforms, lampColor) == 7968);
-static_assert(offsetof(Uniforms, dustFeet) == 5616);
-static_assert(offsetof(Uniforms, eyeExposure) == 320 && offsetof(Uniforms, meter) == 448 &&
-              offsetof(Uniforms, motion) == 512 && offsetof(Uniforms, pages) == 1072 &&
-              offsetof(Uniforms, debug) == 1584 && offsetof(Uniforms, lights) == 1600);
+static_assert(sizeof(Header) == 144 && sizeof(LightVolume) == 20 && sizeof(Uniforms) == 10736);
+static_assert(offsetof(Uniforms, eyeExposure) == 448 && offsetof(Uniforms, meter) == 576 &&
+              offsetof(Uniforms, motion) == 640 && offsetof(Uniforms, pages) == 2752 &&
+              offsetof(Uniforms, finish) == 3280 && offsetof(Uniforms, dustFeet) == 6272 &&
+              offsetof(Uniforms, lampColor) == 6576 && offsetof(Uniforms, volumes) == 8688);
 static_assert(sizeof(glm::mat4) + sizeof(Studio::Transform) == 96); // Placement em wind.slang.
 enum class Pass { Shadows, Surfaces, Probe, Lighting, Blend, Dust, DustCloud, Glass, Meter, Resolve,
-                  Television, Overdraw, DebugLines, ShadowsCutout,
+                  Television, Depth, Overdraw, DebugLines, ShadowsCutout,
                   Motion, Moving, MovingActors, Reconstructed };
 struct DebugVertex { glm::vec3 position, color; };
 constexpr auto hdrFormat = Format::eB10G11R11UfloatPack32;
 constexpr auto materialFormat = Format::eR8G8B8A8Unorm;
 constexpr auto historyFormat = Format::eR16G16B16A16Sfloat;
 constexpr uint32_t textureCount = 15;
+constexpr uint32_t bindingCount = textureCount+15, samplerCount = bindingCount-4;
 constexpr uint32_t atlasLayerLimit = 128;
 constexpr uint32_t nativeLayerLimit = std::extent_v<decltype(FinishData::materials)>;
 constexpr vk::Extent2D probeSize{256,256};
@@ -78,12 +88,19 @@ constexpr vk::Extent2D valleySize{4096,1536};
 constexpr glm::vec3 cubeDirections[] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
 constexpr glm::vec3 cubeUp[] = {{0,-1,0},{0,-1,0},{0,0,1},{0,0,-1},{0,-1,0},{0,-1,0}};
 constexpr vk::Extent2D lampSize{768, 768}, beamSize{1536, 1536};
-constexpr float lampNear = .42f;
-// Luminárias fixas com sombra: um cubo por luz, todos com a mesma escala de profundidade.
-// O jogo reserva só os cubos das luzes do pacote; o editor, todos, porque nele surgem luzes novas.
+constexpr float lampNear = .42f, lampFar = 12.f, probeFar = 36.f;
+// Luminárias fixas com sombra: uma reserva de cubos, todos com a mesma escala de profundidade,
+// que passa às luzes mais próximas. O jogo reserva só os que o pacote usa; o editor, todos, porque nele surgem luzes novas.
+constexpr size_t cubeLimit = 24;
 constexpr vk::Extent2D fixedSize{512, 512};
 constexpr float fixedNear = .05f, fixedFar = 12.f; // repetidos em penumbra.slang; 12 m é o maior alcance de uma luz
-constexpr vk::Extent2D shadowSize{4096, 4096};
+constexpr vk::Extent2D shadowSize{4096, 4096}, farShadowSize{2048, 2048};
+// Meia largura do mapa de sol próximo e dos dois largos, e quanto a vista anda antes de refazê-los.
+// Sem exterior há só o próximo, ajustado à casa.
+constexpr float sunHalf = 20, sunDrift = 3;
+constexpr std::array<glm::vec2,2> sunFarHalf{glm::vec2{72,12},glm::vec2{0,28}}; // o último cobre o alcance da vista
+// Planos da câmera; o z invertido em ponto flutuante mantém a precisão relativa em toda a distância.
+constexpr float cameraNear = .025f, cameraFar = 1000.f;
 constexpr auto pixelStages = vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eCompute;
 constexpr auto depthStages = Stage::eEarlyFragmentTests | Stage::eLateFragmentTests;
 
@@ -201,9 +218,9 @@ struct TextureStream {
         });
     }
 
-    void update(vk::CommandBuffer cmd, Uniforms& data, const std::vector<Batch>& batches,
-                const std::vector<Bounds>& bounds, const Visibility& camera,
-                const Image& color, const Image& normal) {
+    // `visible` chama a função recebida com a camada e a caixa de cada lote à vista.
+    template<class Visible>
+    void update(vk::CommandBuffer cmd, Uniforms& data, const Image& color, const Image& normal, Visible&& visible) {
         auto page = [&](uint32_t i) -> int& { return data.pages[i/4][i%4]; };
         const uint32_t atlas = std::min(layers, atlasLayerLimit);
         std::array<float,atlasLayerLimit> cost;
@@ -212,9 +229,7 @@ struct TextureStream {
         for (uint32_t i = 0; i < atlasLayerLimit; ++i)
             // Camadas além do atlas apontam para a residente 0, sem amostrar fora dele.
             page(i) = i < resident ? int(i) : i < atlas ? int(resident)-int(i)-1 : 0;
-        for (size_t i = 0; i < batches.size(); ++i) {
-            auto layer = batches[i].layer;
-            if (camera.status[i] != Visibility::Visible) continue;
+        visible([&](uint32_t layer, const Bounds& box) {
             uint32_t source = layer;
             if (layer >= 6 && layer < nativeLayerLimit && data.finish.flags.x > 0) {
                 const auto& material = data.finish.materials[layer];
@@ -223,10 +238,10 @@ struct TextureStream {
                     if (selected >= 0 && selected < int(atlas)) source = uint32_t(selected);
                 }
             }
-            if (source < resident || source >= atlas) continue;
-            auto d = glm::max(glm::abs(bounds[i].center-glm::vec3(data.eyeExposure))-bounds[i].half, glm::vec3(0));
+            if (source < resident || source >= atlas) return;
+            auto d = glm::max(glm::abs(box.center-glm::vec3(data.eyeExposure))-box.half, glm::vec3(0));
             cost[source] = std::min(cost[source],glm::dot(d,d));
-        }
+        });
         // Margem de troca: não alternar texturas de móveis quase equidistantes.
         uint32_t victim = 0;
         for (uint32_t i = 0; i < capacity; ++i) {
@@ -274,10 +289,10 @@ struct TextureStream {
 // Limites em pixels do mapa ortográfico. Incluir a posição antiga e a nova
 // evita deixar a sombra de uma porta depois que ela sai do recorte.
 struct SunRegion {
-    glm::vec2 low{shadowSize.width,shadowSize.height}, high{0};
+    glm::vec2 low{FLT_MAX}, high{0};
 
-    void include(const Bounds& b, const glm::mat4& vp) {
-        constexpr glm::vec2 scale = .5f * glm::vec2(shadowSize.width,shadowSize.height);
+    void include(const Bounds& b, const glm::mat4& vp, vk::Extent2D size) {
+        const glm::vec2 scale = .5f * glm::vec2(size.width,size.height);
         auto center = (glm::vec2(vp * glm::vec4(b.center,1)) + 1.f) * scale;
         auto half = (glm::abs(glm::vec2(vp[0])) * b.half.x + glm::abs(glm::vec2(vp[1])) * b.half.y +
                      glm::abs(glm::vec2(vp[2])) * b.half.z) * scale + 1.f;
@@ -285,12 +300,33 @@ struct SunRegion {
         high = glm::max(high,center+half);
     }
 
-    vk::Rect2D area() const {
-        auto a = glm::ivec2(glm::max(low,glm::vec2(0)));
-        auto b = glm::ivec2(glm::ceil(glm::min(high,glm::vec2(shadowSize.width,shadowSize.height))));
+    vk::Rect2D area(vk::Extent2D size) const {
+        auto a = glm::ivec2(glm::clamp(low,glm::vec2(0),glm::vec2(size.width,size.height)));
+        auto b = glm::ivec2(glm::ceil(glm::min(high,glm::vec2(size.width,size.height))));
         if (a.x >= b.x || a.y >= b.y) return {};
         return {{a.x,a.y},{uint32_t(b.x-a.x),uint32_t(b.y-a.y)}};
     }
+};
+
+// Um mapa de sombra do sol e o trecho dele a refazer.
+struct SunMap {
+    vk::Extent2D size;
+    glm::mat4 vp{0};
+    SunRegion wind, dirty;
+    glm::vec3 direction{};
+    glm::vec2 center{FLT_MAX}; // No plano do sol.
+    float half = 0;            // Zero: ajustado à cena.
+
+    void include(const Bounds& b) { dirty.include(b,vp,size); }
+};
+
+// Cubo de sombra emprestado a uma luz do mapa.
+struct Cube {
+    int light = -1;
+    glm::vec4 place{};     // xyz e raio desenhados; raio zero: nunca desenhada
+    float range{};         // mudanças além deste alcance não marcam faces
+    uint8_t dirty = 0x3f, drawn = 0;
+    std::array<uint32_t,6> age{};
 };
 
 struct Pipelines {
@@ -339,6 +375,9 @@ struct Scene {
     Image smallColor{MemoryKind::SceneTextures}, smallNormal{MemoryKind::SceneTextures};
     Image shadow{MemoryKind::Shadows}, lampShadow{MemoryKind::Shadows};
     Image probe{MemoryKind::Lighting}, probeDepth{MemoryKind::Lighting}, irradiance{MemoryKind::Lighting};
+    std::vector<LightVolume> volumes; // Uma por casa.
+    Sectors sectors;
+    ScreenLights lights;
     std::array<Image,2> bounce{Image{MemoryKind::Lighting},Image{MemoryKind::Lighting}}; // Campo exibido e o próximo.
     Studio studio;
     std::unique_ptr<Buffer> models;
@@ -348,15 +387,18 @@ struct Scene {
     std::array<vk::UniqueImageView, 6> lampFaces, probeFaces;
     Image fixedShadow{MemoryKind::Shadows};
     std::vector<vk::UniqueImageView> fixedFaces;
-    std::array<glm::vec4,maxLights> fixedPlace{}; // xyz e raio desenhados; raio zero: nunca desenhada
-    std::array<float,maxLights> fixedRange{};     // mudanças além deste alcance não marcam faces
-    std::array<uint8_t,maxLights> fixedDirty{};   // uma marca por face
-    std::array<std::array<uint32_t,6>,maxLights> fixedAge{};
-    glm::mat4 sunVP{}, lampProjection;
-    glm::vec3 sunDirection{};
+    std::vector<Cube> cubes;
+    std::vector<int16_t> cubeOf;       // Por luz: o cubo dela ou -1.
+    std::vector<float> cubeStrength;   // Por luz: 1 quando o cubo já está inteiro; sobe aos poucos.
+    std::vector<std::pair<float,int>> claims;
+    glm::mat4 lampProjection;
+    SunMap sun{shadowSize};
+    std::array<SunMap,2> sunFar{SunMap{farShadowSize},SunMap{farShadowSize}};
+    Image farShadow{MemoryKind::Shadows};
+    std::array<vk::UniqueImageView,2> farFaces;
     glm::vec4 sunScale{};
-    SunRegion sunWind, sunDirty;
     double sunTime = -1, lampTime = -1;
+    uint32_t farTurn = 0;
     float cachedBulb = 0;
     vk::UniqueSampler surfaceSampler, depthSampler, pointSampler, linearSampler, probeSampler;
     vk::UniqueDescriptorSetLayout sets;
@@ -369,7 +411,7 @@ struct Scene {
         constexpr auto type = vk::DescriptorType::eCombinedImageSampler;
         constexpr auto uniform = vk::DescriptorType::eUniformBuffer;
         constexpr auto storage = vk::DescriptorType::eStorageBuffer;
-        vk::DescriptorSetLayoutBinding bindings[textureCount + 12];
+        vk::DescriptorSetLayoutBinding bindings[bindingCount];
         for (uint32_t i = 0; i < textureCount; ++i)
             bindings[i] = vk::DescriptorSetLayoutBinding{i, type, 1, pixelStages};
         bindings[textureCount] = {textureCount, uniform, 1, pixelStages | vk::ShaderStageFlagBits::eVertex};
@@ -378,12 +420,38 @@ struct Scene {
         for (uint32_t i = textureCount + 3; i < std::size(bindings); ++i)
             bindings[i] = {i, type, 1, i < textureCount + 10 ? vk::ShaderStageFlagBits::eFragment
                                                          : vk::ShaderStageFlagBits::eVertex};
+        // Luzes do quadro, listas da grade e sombra distante do sol.
+        bindings[textureCount + 12] = {textureCount + 12, storage, 1, vk::ShaderStageFlagBits::eFragment};
+        bindings[textureCount + 13] = {textureCount + 13, storage, 1, vk::ShaderStageFlagBits::eFragment};
+        bindings[textureCount + 14] = {textureCount + 14, type, 1, vk::ShaderStageFlagBits::eFragment};
         sets = gpu.device->createDescriptorSetLayoutUnique({.bindingCount = uint32_t(std::size(bindings)), .pBindings = bindings});
-        vk::DescriptorPoolSize sizes[] = {{type, 2 * (textureCount + 10)}, {uniform, 2}, {storage, 2}};
+        vk::DescriptorPoolSize sizes[] = {{type, 2 * samplerCount}, {uniform, 2}, {storage, 6}};
         descriptors = gpu.device->createDescriptorPoolUnique({.maxSets = 2, .poolSizeCount = 3, .pPoolSizes = sizes});
         vk::PushConstantRange constants{vk::ShaderStageFlagBits::eVertex, 0, sizeof(glm::mat4)+sizeof(Studio::Transform)};
         layout = gpu.device->createPipelineLayoutUnique({.setLayoutCount = 1, .pSetLayouts = &*sets,
             .pushConstantRangeCount = 1, .pPushConstantRanges = &constants});
+    }
+
+    // Caixa de uma casa do atlas de luz e o que conta para a luz dela: tudo, quando há uma só.
+    Bounds box(size_t volume) const {
+        const auto& v = volumes[volume];
+        const glm::vec3 half = glm::vec3(v.width,header.grid.y,v.depth)*.125f;
+        return {glm::vec3(v.origin.x,0,v.origin.y)+half,half};
+    }
+    bool holds(size_t volume, glm::vec3 place, float reach) const {
+        return volumes.size() == 1 || box(volume).distance(place) < reach;
+    }
+    bool holds(size_t volume, const Body& body) const {
+        constexpr float margin = 4; // Muros e vizinhos junto da parede também fecham o céu.
+        return holds(volume,{body.center.x,1.f,body.center.y},margin+glm::length(body.half));
+    }
+    std::vector<NavSlab> held(size_t volume, const std::vector<NavSlab>& slabs) const {
+        std::vector<NavSlab> out;
+        for (const auto& s : slabs) {
+            const auto center = (s.low+s.high)*.5f, half = (s.high-s.low)*.5f;
+            if (holds(volume,Body{center,half,{1,0},s.bottom,s.top})) out.push_back(s);
+        }
+        return out;
     }
 
     void bindGeometry(vk::CommandBuffer cmd) const {
@@ -460,20 +528,28 @@ struct Scene {
     // Refazer todas as sombras das luzes da casa após uma mudança de geometria.
     void relight() {
         lampTime = -1;
-        fixedDirty.fill(0x3f);
+        for (auto& cube : cubes) cube.dirty = 0x3f;
+    }
+    void resun() {
+        sun.direction = {};
+        for (auto& map : sunFar) map.direction = {};
+    }
+    void dirtySun(const Bounds& b) {
+        sun.include(b);
+        if (sectors.active()) for (auto& map : sunFar) map.include(b);
     }
 
     // Marca as faces das luminárias fixas cuja pirâmide a caixa pode tocar.
     void dirtyFixed(const Bounds& b) {
-        for (size_t l = 0; l < maxLights; ++l) {
-            if (fixedPlace[l].w == 0.f || fixedDirty[l] == 0x3f) continue;
-            const auto d = b.center - glm::vec3(fixedPlace[l]);
+        for (auto& cube : cubes) {
+            if (cube.place.w == 0.f || cube.dirty == 0x3f) continue;
+            const auto d = b.center - glm::vec3(cube.place);
             const auto gap = glm::max(glm::abs(d) - b.half,glm::vec3(0));
-            if (glm::dot(gap,gap) > fixedRange[l]*fixedRange[l]) continue;
+            if (glm::dot(gap,gap) > cube.range*cube.range) continue;
             for (int face = 0; face < 6; ++face) {
                 const int a = face/2;
                 const float reach = (face & 1 ? -d[a] : d[a]) + b.half[a];
-                if (reach > 0 && gap[(a+1)%3] <= reach && gap[(a+2)%3] <= reach) fixedDirty[l] |= uint8_t(1u << face);
+                if (reach > 0 && gap[(a+1)%3] <= reach && gap[(a+2)%3] <= reach) cube.dirty |= uint8_t(1u << face);
             }
         }
     }
@@ -491,7 +567,7 @@ struct Scene {
     void dirty(const WorldMesh* mesh) {
         if (!mesh) return;
         for (const auto& part : mesh->parts) {
-            sunDirty.include(part.bounds,sunVP);
+            dirtySun(part.bounds);
             dirtyLamp(part.bounds);
             dirtyFixed(part.bounds);
         }
@@ -503,8 +579,8 @@ struct Scene {
             if (!b.motion || b.motion > header.doors+2 || motion[b.motion-1] == previous[b.motion-1]) continue;
             Bounds old = bounds[i];
             bounds[i].place(b, motion[b.motion-1]);
-            sunDirty.include(old,sunVP);
-            sunDirty.include(bounds[i],sunVP);
+            dirtySun(old);
+            dirtySun(bounds[i]);
             dirtyFixed(old);
             dirtyFixed(bounds[i]);
             dirtyLamp(old);
@@ -515,7 +591,12 @@ struct Scene {
     // O que a câmera principal vê, e com que nível de detalhe, vale para todos os seus passes.
     void select(const glm::mat4& vp, glm::vec3 eye, vk::Extent2D size) {
         const float deviation = studio.distances.detail*pixelSize(vp,float(size.width),float(size.height));
-        camera.select(batches,bounds,levels,vp,eye,deviation,studio.distances.facade);
+        const Frustum frustum(vp);
+        camera.select(batches,bounds,frustum,eye,deviation,studio.distances.facade,
+                      sectors.active() ? studio.exterior.view : FLT_MAX);
+        if (sectors.active()) sectors.gather(frustum,camera);
+        camera.hide(bounds,levels);
+        if (sectors.active()) sectors.cull(camera);
         for (auto& item : studio.instances)
             item.level = settle(item.level,deviation*item.bounds.distance(eye)/item.transform.positionScale.w);
     }
@@ -567,22 +648,27 @@ struct Scene {
             if (surfaces) camera.triangles += drawn/3;
             bound |= drawn > 0;
         }
+        if (sectors.active() && pass == Pass::Surfaces) {
+            sectors.draw(cmd,false);
+            bound = true;
+        }
         if (bound) bindGeometry(cmd);
         return wind;
     }
 
     // Só a profundidade dos lotes visíveis, para não sombrear o que ficará encoberto.
-    // O pequeno afastamento deixa a própria superfície passar em eLess mesmo que os
+    // O pequeno afastamento deixa a própria superfície passar em eGreater mesmo que os
     // dois shaders de vértice arredondem diferente; o resultado do passe não muda.
     void drawDepth(vk::CommandBuffer cmd, glm::mat4 vp) {
-        vp = glm::translate(glm::mat4(1),glm::vec3(0,0,1e-6f)) * vp;
-        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelines[Pass::Shadows]);
+        vp = glm::scale(glm::mat4(1),glm::vec3(1,1,1-4e-6f)) * vp;
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelines[Pass::Depth]);
         bindGeometry(cmd);
         cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
         Run run{cmd};
         for (size_t i = 0; i < batches.size(); ++i)
             if (camera.status[i] == Visibility::Visible && !batches[i].glass()) run.add(levels[i][camera.level[i]]);
         run.flush();
+        if (sectors.active()) sectors.draw(cmd,true);
     }
 
     // Há vidro da casa à vista? Evita abrir o passe transparente à toa.
@@ -620,7 +706,7 @@ struct Scene {
 
     bool cast(vk::CommandBuffer cmd, vk::ImageView face, vk::Extent2D size, const glm::mat4& vp,
               vk::Rect2D area = {}, const Visibility* from = nullptr,
-              float nearest = 0, const glm::mat4* walls = nullptr) {
+              float nearest = 0, const glm::mat4* walls = nullptr, bool distant = false) {
         auto cull = vp;
         if (area.extent.width) {
             // O recorte só muda o teste dos lotes, não a projeção usada no desenho.
@@ -641,6 +727,11 @@ struct Scene {
             studio.distances.shadow()*pixelSize(vp,float(size.width),float(size.height)), from);
         bool cutoutBound = false;
         const Frustum shadowFrustum(cull);
+        if (sectors.active()) {
+            // Peças menores que dois texels do mapa largo só fariam ruído.
+            sectors.cast(cmd,shadowFrustum,distant,distant ? 2*pixelSize(vp,float(size.width),float(size.height)) : 0.f,from);
+            bindGeometry(cmd);
+        }
         for (size_t i = 0; i < worldMeshes.size(); ++i) {
             const auto* mesh = worldMeshes[i];
             if (!mesh || std::ranges::none_of(mesh->parts,[](const auto& part) { return part.count[WorldMesh::Cutout] > 0; }))
@@ -668,38 +759,71 @@ struct Scene {
         return wind;
     }
 
-    void castSun(vk::CommandBuffer cmd, glm::vec3 direction, double time) {
+    // Refaz o que mudou nos mapas do sol. Sem exterior, um só mapa ajustado à cena; com ele,
+    // o próximo acompanha a vista e os largos cobrem o resto do alcance.
+    void castSun(vk::CommandBuffer cmd, glm::vec3 direction, glm::vec3 eye, double time) {
         sunTime = time;
-        const bool full = direction != sunDirection;
-        vk::Rect2D area{};
-        if (full) {
-            sunDirection = direction;
-            const auto view = glm::lookAt(direction, glm::vec3(0), glm::vec3(0,1,0));
-            const glm::mat3 extent{glm::abs(glm::vec3(view[0])),glm::abs(glm::vec3(view[1])),
-                                   glm::abs(glm::vec3(view[2]))};
-            glm::vec3 low(FLT_MAX), high(-FLT_MAX);
-            for (const auto& box : bounds) {
-                const glm::vec3 center = view * glm::vec4(box.center,1), half = extent*box.half + .20f;
-                low = glm::min(low,center-half);
-                high = glm::max(high,center+half);
+        const auto view = glm::lookAt(direction, glm::vec3(0), glm::vec3(0,1,0));
+        const auto extent = [&](const Bounds& box, float margin) {
+            const glm::mat3 m{glm::abs(glm::vec3(view[0])),glm::abs(glm::vec3(view[1])),glm::abs(glm::vec3(view[2]))};
+            const glm::vec3 center = view * glm::vec4(box.center,1), half = m*box.half + margin;
+            return std::pair{center-half,center+half};
+        };
+        const auto update = [&](SunMap& map, const Image& image, vk::ImageView face, uint32_t layer, float half,
+                                float drift, bool distant) {
+            const glm::vec2 now(view * glm::vec4(eye,1));
+            const bool full = direction != map.direction || map.half != half ||
+                (half > 0 && glm::any(glm::greaterThan(glm::abs(now-map.center),glm::vec2(drift))));
+            vk::Rect2D area{};
+            if (full) {
+                glm::vec3 low(FLT_MAX), high(-FLT_MAX);
+                const auto add = [&](const Bounds& box, float margin) {
+                    const auto [a,b] = extent(box,margin);
+                    low = glm::min(low,a);
+                    high = glm::max(high,b);
+                };
+                for (const auto& box : bounds) add(box,.20f);
+                map.direction = direction;
+                map.half = half;
+                if (half > 0) {
+                    add(sectors.bounds,.20f);
+                    map.center = now;
+                    low = {now-half,low.z};
+                    high = {now+half,high.z};
+                }
+                map.vp = glm::ortho(low.x,high.x,low.y,high.y,-high.z,-low.z) * view;
+                if (!distant) sunScale = {1.f/glm::vec2(high-low), high.z-low.z, 0.f};
+                map.wind = {};
+                if (!distant) for (size_t i = 0; i < batches.size(); ++i)
+                    if (batches[i].motion == header.doors+3) map.wind.include(bounds[i],map.vp,map.size);
+            } else {
+                area = map.dirty.area(map.size);
+                if (!area.extent.width) return false;
             }
-            sunVP = glm::ortho(low.x,high.x,low.y,high.y,-high.z,-low.z) * view;
-            sunScale = {1.f/glm::vec2(high-low), high.z-low.z, 0.f};
-            sunWind = {};
-            for (size_t i = 0; i < batches.size(); ++i)
-                if (batches[i].motion == header.doors+3) sunWind.include(bounds[i],sunVP);
-        } else {
-            area = sunDirty.area();
-            if (!area.extent.width) return;
+            map.dirty = map.wind;
+            // CLEAR só afeta renderArea. Preservar os demais texels entre atualizações.
+            const vk::ImageSubresourceRange range{Aspect::eDepth,0,1,layer,1};
+            transition(cmd, image.handle, range, full ? Layout::eUndefined : Layout::eShaderReadOnlyOptimal,
+                       Layout::eDepthStencilAttachmentOptimal,
+                       Stage::eFragmentShader, Access::eShaderSampledRead, depthStages, Access::eDepthStencilAttachmentWrite);
+            cast(cmd, face, map.size, map.vp, area, nullptr, 0, nullptr, distant);
+            transition(cmd, image.handle, range, Layout::eDepthStencilAttachmentOptimal, Layout::eShaderReadOnlyOptimal,
+                       depthStages, Access::eDepthStencilAttachmentWrite, Stage::eFragmentShader, Access::eShaderSampledRead);
+            return true;
+        };
+        const bool wide = sectors.active();
+        update(sun,shadow,*shadow.view,0,wide ? sunHalf : 0.f,sunDrift,false);
+        if (!wide) return;
+        // Um mapa largo por quadro; no primeiro, os dois.
+        for (uint32_t i = 0; i < sunFar.size(); ++i) {
+            const uint32_t k = (i+farTurn)%sunFar.size();
+            const bool fresh = sunFar[k].half == 0;
+            const auto [half,drift] = std::pair{sunFarHalf[k].x,sunFarHalf[k].y};
+            if (update(sunFar[k],farShadow,*farFaces[k],k,half > 0 ? half : studio.exterior.view+drift,drift,true) && !fresh) {
+                farTurn = k+1;
+                break;
+            }
         }
-        sunDirty = sunWind;
-        // CLEAR só afeta renderArea. Preservar os demais texels entre atualizações.
-        transition(cmd, shadow.handle, shadow.range, full ? Layout::eUndefined : Layout::eShaderReadOnlyOptimal,
-                   Layout::eDepthStencilAttachmentOptimal,
-                   Stage::eFragmentShader, Access::eShaderSampledRead, depthStages, Access::eDepthStencilAttachmentWrite);
-        cast(cmd, *shadow.view, shadowSize, sunVP, area);
-        transition(cmd, shadow.handle, shadow.range, Layout::eDepthStencilAttachmentOptimal, Layout::eShaderReadOnlyOptimal,
-                   depthStages, Access::eDepthStencilAttachmentWrite, Stage::eFragmentShader, Access::eShaderSampledRead);
     }
 
     // O cubo é compartilhado: esperar leituras do quadro anterior antes de mover a lâmpada.
@@ -708,7 +832,7 @@ struct Scene {
         lampTime = time;
         cachedBulb = offset;
         auto center = header.lamp + glm::vec3(0,offset,0);
-        light.gather(batches,bounds,center,lampNear);
+        light.gather(batches,bounds,center,lampNear,lampFar);
         for (uint32_t i = 0; i < lampFaces.size(); ++i) {
             if (!all && !lampWind[i] && !lampDirty[i]) continue;
             lampDirty[i] = false;
@@ -722,24 +846,26 @@ struct Scene {
         }
     }
 
-    // Luz nova ou movida é desenhada inteira na hora. As demais dividem um orçamento de
-    // faces por quadro, só entre as que iluminam algo dentro da visão; ao esperar, uma
-    // face distante ganha prioridade e também é atendida.
-    void castFixed(vk::CommandBuffer cmd, std::span<const glm::vec4> lights, std::span<const float> radii,
-                   std::span<const glm::vec4> colors, glm::vec3 eye, const glm::mat4& viewProjection) {
+    // Reparte os cubos entre as luzes acesas mais próximas. Luz que acaba de acender ou se moveu é desenhada
+    // inteira na hora. As demais dividem um orçamento de faces por quadro: primeiro as de quem ainda não tem
+    // sombra; depois, só entre as que iluminam algo dentro da visão. Ao esperar, uma face distante ganha
+    // prioridade e também é atendida. `assign` falso mantém os donos, para uma vista secundária.
+    void castFixed(vk::CommandBuffer cmd, const Room& room, glm::vec3 eye, const glm::mat4& viewProjection,
+                   float dt, bool assign, bool cut) {
         const auto wall = glm::perspective(glm::radians(90.f), 1.f, fixedNear, fixedFar);
-        const size_t count = std::min({lights.size(),radii.size(),fixedFaces.size()/6});
-        auto draw = [&](size_t l, uint32_t selected) {
-            const auto center = glm::vec3(fixedPlace[l]);
-            const float close = fixedPlace[l].w;
+        const auto placed = [&](int l) { return glm::vec4(glm::vec3(room.lights[l]),std::max(room.lightRadii[l],fixedNear)); };
+        auto draw = [&](size_t c, uint32_t selected) {
+            auto& cube = cubes[c];
+            const auto center = glm::vec3(cube.place);
+            const float close = cube.place.w;
             const auto projection = glm::perspective(glm::radians(90.f), 1.f, close, fixedFar);
             // Leva a profundidade deste plano próximo à escala comum lida no shader.
             const float nearest = 1.f - (1.f/close - 1.f/fixedFar) / (1.f/fixedNear - 1.f/fixedFar);
-            light.gather(batches,bounds,center,close);
+            light.gather(batches,bounds,center,close,fixedFar);
             for (uint32_t f = 0; f < 6; ++f) {
                 if (!(selected & (1u << f))) continue;
-                fixedAge[l][f] = 0;
-                const auto layer = uint32_t(l)*6 + f;
+                cube.age[f] = 0;
+                const auto layer = uint32_t(c)*6 + f;
                 vk::ImageSubresourceRange face{Aspect::eDepth,0,1,layer,1};
                 transition(cmd, fixedShadow.handle, face, Layout::eUndefined, Layout::eDepthStencilAttachmentOptimal,
                            Stage::eFragmentShader, Access::eShaderSampledRead, depthStages, Access::eDepthStencilAttachmentWrite);
@@ -749,41 +875,92 @@ struct Scene {
                 transition(cmd, fixedShadow.handle, face, Layout::eDepthStencilAttachmentOptimal, Layout::eShaderReadOnlyOptimal,
                            depthStages, Access::eDepthStencilAttachmentWrite, Stage::eFragmentShader, Access::eShaderSampledRead);
             }
-            fixedDirty[l] &= uint8_t(~selected);
+            cube.dirty &= uint8_t(~selected);
+            cube.drawn |= uint8_t(selected);
         };
-        for (size_t l = 0; l < count; ++l) {
-            if (lights[l].w <= 0) continue;
-            const glm::vec4 now(glm::vec3(lights[l]),std::max(radii[l],fixedNear));
+        if (cubeOf.size() != room.lights.size()) {
+            cubeOf.assign(room.lights.size(),-1);
+            cubeStrength.assign(room.lights.size(),0);
+            for (auto& cube : cubes) cube = {};
+        }
+        if (assign) {
+            claims.clear();
+            // Quem já tem cubo só o perde para uma luz claramente mais próxima.
+            for (const auto& item : lights.lit())
+                claims.emplace_back(item.away-(cubeOf[item.light] >= 0 ? 2.f : 0.f),item.light);
+            const size_t count = std::min(claims.size(),cubes.size());
+            std::ranges::partial_sort(claims,claims.begin()+count);
+            for (size_t k = 0; k < count; ++k) {
+                const int l = claims[k].second;
+                if (cubeOf[l] >= 0) continue;
+                // Vago ou, na falta, o mais distante entre os que não estão na lista.
+                size_t best = cubes.size();
+                float farthest = -1;
+                for (size_t c = 0; c < cubes.size() && farthest < FLT_MAX; ++c) {
+                    const int owner = cubes[c].light;
+                    if (owner >= 0 && std::ranges::any_of(claims.begin(),claims.begin()+count,
+                        [&](const auto& claim) { return claim.second == owner; })) continue;
+                    const float away = owner < 0 ? FLT_MAX : glm::distance(glm::vec3(room.lights[owner]),eye);
+                    if (away <= farthest) continue;
+                    farthest = away;
+                    best = c;
+                }
+                auto& cube = cubes[best];
+                if (cube.light >= 0) {
+                    cubeOf[cube.light] = -1;
+                    cubeStrength[cube.light] = 0;
+                }
+                cube = {.light = l, .place = placed(l), .range = room.lightColors[l].w};
+                cubeOf[l] = int16_t(best);
+                if (!cut && !(lights.started(l) && claims[k].first < 15)) continue;
+                draw(best,0x3f);
+                cubeStrength[l] = 1;
+            }
+        }
+        const auto lit = [&](int l) {
+            return std::ranges::any_of(lights.lit(),[&](const auto& item) { return item.light == l; });
+        };
+        std::array<bool,cubeLimit> awake{};
+        for (size_t c = 0; c < cubes.size(); ++c) {
+            auto& cube = cubes[c];
+            if (cube.light < 0 || !(awake[c] = lit(cube.light))) continue;
+            const auto now = placed(cube.light);
+            const float range = room.lightColors[cube.light].w;
             // Alcance maior inclui geometria cujas mudanças foram ignoradas até aqui.
-            if (fixedPlace[l] == now && colors[l].w <= fixedRange[l]) continue;
-            fixedPlace[l] = now;
-            fixedRange[l] = colors[l].w;
-            draw(l,0x3f);
+            if (cube.place == now && range <= cube.range) continue;
+            cube.place = now;
+            cube.range = range;
+            draw(c,0x3f);
         }
         const Frustum seen(viewProjection);
         for (int budget = 2; budget > 0; --budget) {
-            size_t best = count;
+            size_t best = cubes.size();
             uint32_t face = 0;
             float score = 0;
-            for (size_t l = 0; l < count; ++l) {
-                if (lights[l].w <= 0 || !fixedDirty[l]) continue;
-                const auto d = glm::vec3(lights[l]) - eye;
+            for (size_t c = 0; c < cubes.size(); ++c) {
+                const auto& cube = cubes[c];
+                if (!awake[c] || !cube.dirty) continue;
+                const auto center = glm::vec3(cube.place);
+                const auto d = center - eye;
                 for (uint32_t f = 0; f < 6; ++f) {
-                    if (!(fixedDirty[l] & (1u << f))) continue;
-                    const auto axis = cubeDirections[f] * (.5f*colors[l].w);
-                    const float s = float(fixedAge[l][f]+1) / (1.f + glm::dot(d,d));
-                    if (s <= score || !seen.sees({glm::vec3(lights[l])+axis,
-                        glm::vec3(colors[l].w) - glm::abs(axis)})) continue;
+                    if (!(cube.dirty & (1u << f))) continue;
+                    const bool owed = !(cube.drawn & (1u << f));
+                    const auto axis = cubeDirections[f] * (.5f*cube.range);
+                    const float s = float(cube.age[f]+1) / (1.f + glm::dot(d,d)) * (owed ? 1e3f : 1.f);
+                    if (s <= score || (!owed && !seen.sees({center+axis,glm::vec3(cube.range) - glm::abs(axis)}))) continue;
                     score = s;
-                    best = l;
+                    best = c;
                     face = f;
                 }
             }
-            if (best == count) break;
+            if (best == cubes.size()) break;
             draw(best,1u << face);
         }
-        for (size_t l = 0; l < count; ++l)
-            for (uint32_t f = 0; f < 6; ++f) if (fixedDirty[l] & (1u << f)) ++fixedAge[l][f];
+        for (auto& cube : cubes) {
+            for (uint32_t f = 0; f < 6; ++f) if (cube.dirty & (1u << f)) ++cube.age[f];
+            if (cube.light >= 0 && cube.drawn == 0x3f)
+                cubeStrength[cube.light] = std::min(1.f,cubeStrength[cube.light]+dt/.3f);
+        }
     }
 
     void reflectRoom(vk::CommandBuffer cmd, glm::vec3 sky) {
@@ -797,8 +974,8 @@ struct Scene {
         vk::RenderingAttachmentInfo depth{.imageView = *probeDepth.view, .imageLayout = Layout::eDepthStencilAttachmentOptimal,
             .loadOp = vk::AttachmentLoadOp::eClear, .storeOp = vk::AttachmentStoreOp::eDontCare,
             .clearValue = vk::ClearDepthStencilValue{1.f,0}};
-        const auto projection = glm::perspective(glm::radians(90.f), 1.f, .025f, 36.f);
-        light.gather(batches,bounds,probeCenter,.025f);
+        const auto projection = glm::perspective(glm::radians(90.f), 1.f, .025f, probeFar);
+        light.gather(batches,bounds,probeCenter,.025f,probeFar);
         viewport(cmd, probeSize);
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelines[Pass::Probe]);
         bindGeometry(cmd);
@@ -813,6 +990,11 @@ struct Scene {
             auto vp = projection * glm::lookAt(probeCenter, probeCenter + cubeDirections[i], cubeUp[i]);
             cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
             drawVisible(cmd, vp, Pass::Probe, studio.distances.detail*pixelSize(vp,probeSize.width,probeSize.height), &light);
+            if (sectors.active()) {
+                // Grão menor que meio texel da sonda a esta distância não se vê no reflexo.
+                sectors.cast(cmd,Frustum(vp),true,.08f,&light);
+                bindGeometry(cmd);
+            }
             cmd.endRendering();
         }
         mipmaps(cmd, probe, probeSize, probe.range, true);
@@ -829,7 +1011,8 @@ struct Scene {
     vk::UniquePipeline createPipeline(const GPU& gpu, Pass pass, Format output = Format::eUndefined) const;
 };
 
-inline void readNavigation(std::istream& file, Room& room, std::streamoff bytes) {
+inline void readNavigation(std::istream& file, Room& room, const Header& header, std::vector<LightVolume>& volumes,
+                           std::streamoff bytes) {
     auto finite = [](glm::vec2 point) { return std::isfinite(point.x) && std::isfinite(point.y); };
     auto validFlight = [&](glm::vec4 rect) {
         return finite({rect.x,rect.z}) && finite({rect.y,rect.w}) &&
@@ -837,22 +1020,21 @@ inline void readNavigation(std::istream& file, Room& room, std::streamoff bytes)
     };
     const bool initial = room.stairs != glm::vec4(0.f);
     if (initial && !validFlight(room.stairs)) throw std::runtime_error("Lance inicial inválido");
-    room.hasNavigation = bytes != 0;
-    room.slabs.clear();
-    room.flights.clear();
-    if (!room.hasNavigation) {
-        if (initial) room.flights.push_back({room.stairs,0.f});
-        return;
-    }
+    const auto outdated = [] {
+        return std::runtime_error("Pacote de um formato anterior ao bairro inteiro. Refaça o preparo: ./engine/run build "
+            "ou, em outra ocorrência, ./engine/run works occurrence prepare <id>");
+    };
+    if (!bytes) throw outdated();
     struct {
         char magic[4];
         uint32_t slabs, flights;
     } nav{};
     static_assert(sizeof(nav) == 12);
     if (bytes < std::streamoff(sizeof(nav)) || !file.read(reinterpret_cast<char*>(&nav), sizeof(nav)) ||
-        std::string_view(nav.magic,4) != "NAV1" || nav.flights > 4 ||
-        bytes != std::streamoff(sizeof(nav) + size_t(nav.slabs)*sizeof(NavSlab) + size_t(nav.flights)*sizeof(StairFlight)))
+        std::string_view(nav.magic,4) != "NAV1" || nav.flights > 64 || nav.slabs > 16384 ||
+        bytes < std::streamoff(sizeof(nav) + size_t(nav.slabs)*sizeof(NavSlab) + size_t(nav.flights)*sizeof(StairFlight)))
         throw std::runtime_error("Seção de navegação de casa.vig inválida");
+    bytes -= std::streamoff(sizeof(nav) + size_t(nav.slabs)*sizeof(NavSlab) + size_t(nav.flights)*sizeof(StairFlight));
     room.slabs.resize(nav.slabs);
     room.flights.resize(nav.flights);
     if ((nav.slabs && !file.read(reinterpret_cast<char*>(room.slabs.data()), size_t(nav.slabs)*sizeof(NavSlab))) ||
@@ -875,6 +1057,25 @@ inline void readNavigation(std::istream& file, Room& room, std::streamoff bytes)
         if (flight.floor == 0 && flight.rect == room.stairs) found = true;
     }
     if (initial && !found) throw std::runtime_error("Lance inicial inconsistente");
+
+    struct Section { char magic[4]; uint32_t count; };
+    const auto section = [&](const char* magic, uint32_t low, uint32_t high, size_t item) {
+        Section head{};
+        if (bytes < std::streamoff(sizeof(head)) || !file.read(reinterpret_cast<char*>(&head),sizeof(head)) ||
+            std::string_view(head.magic,4) != magic) throw outdated();
+        bytes -= std::streamoff(sizeof(head)+head.count*item);
+        if (head.count < low || head.count > high || bytes < 0)
+            throw std::runtime_error(std::string("Seção ")+magic+" de casa.vig inválida");
+        return head.count;
+    };
+    volumes.resize(section("VOL1",1,volumeLimit,sizeof(LightVolume)));
+    file.read(reinterpret_cast<char*>(volumes.data()),std::streamsize(volumes.size()*sizeof(LightVolume)));
+    room.latchLeft.resize(section("DOR1",header.doors,header.doors,1));
+    file.read(reinterpret_cast<char*>(room.latchLeft.data()),std::streamsize(room.latchLeft.size()));
+    if (!file || bytes) throw std::runtime_error("Seção de navegação de casa.vig inválida");
+    for (const auto& v : volumes)
+        if (!finite(v.origin) || v.width < 2 || v.depth < 2 || v.depth > header.grid.z ||
+            v.width > header.grid.x || v.at > header.grid.x-v.width) throw std::runtime_error("Volume de luz inválido");
 }
 
 inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* path,
@@ -887,8 +1088,8 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
     if (!file.read(reinterpret_cast<char*>(&header), sizeof(header)) ||
         std::string_view(header.magic, 4) != "VIG9" || !header.vertices || !header.indices || header.indices % 3 ||
         !header.batches || header.batches > header.opaqueIndices/3 ||
-        glm::any(glm::lessThan(header.grid, glm::uvec3(2))) || glm::any(glm::greaterThan(header.grid, glm::uvec3(256,64,64))) ||
-        header.doors > 30 || header.bodies < header.doors+4 || header.bodies > 1024 ||
+        glm::any(glm::lessThan(header.grid, glm::uvec3(2))) || glm::any(glm::greaterThan(header.grid, glm::uvec3(4096,64,64))) ||
+        header.doors > uint32_t(Room::maxDoors) || header.bodies < header.doors+4 || header.bodies > 8192 ||
         header.zones > 1024 || // Uma área só com cenário não tem setores.
         !header.opaqueIndices || header.opaqueIndices > header.indices || header.opaqueIndices % 3 ||
         header.resident < 7 || header.resident >= header.layers || header.layers > atlasLayerLimit || header.side != 1024 ||
@@ -911,7 +1112,6 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
     if (navigationBytes < 0) throw std::runtime_error("Tamanho inválido de casa.vig");
     const size_t pagesOffset = pagesWithoutNavigation + size_t(navigationBytes);
     room.doors = int(header.doors);
-    room.reversed = header.reversed;
     room.zones.resize(header.zones);
     room.bodies.resize(header.bodies);
     batches.resize(header.batches);
@@ -928,7 +1128,8 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
             !std::isfinite(zone.high.x) || !std::isfinite(zone.high.y) ||
             !(zone.floor >= 0 && zone.floor <= 12) || std::fmod(zone.floor,3.f) != 0.f)
             throw std::runtime_error("Setor inválido");
-    readNavigation(file,room,navigationBytes);
+    readNavigation(file,room,header,volumes,navigationBytes);
+    sectors.open(fs::path(package).replace_extension(".sectors"),uint64_t(bytes));
     camera.status.resize(header.batches);
     camera.level.resize(header.batches);
     camera.walls.reserve(std::ranges::count_if(batches, [](const Batch& b) { return b.flags & Batch::Occludes; }));
@@ -998,10 +1199,16 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
                      1, 1, false, header.grid.z*Bounce::slices);
     shadow.create(gpu, shadowSize, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled);
     lampShadow.create(gpu, lampSize, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled, 1, 6, true);
-    fixedFaces.resize(6 * (edit ? maxLights : std::max(room.lights.size(),size_t(1))));
+    cubes.resize(edit ? cubeLimit : std::clamp(room.lights.size(),size_t(1),cubeLimit));
+    fixedFaces.resize(6 * cubes.size());
     fixedShadow.create(gpu, fixedSize, depthFormat, Usage::eDepthStencilAttachment | Usage::eSampled, 1, uint32_t(fixedFaces.size()), true);
     for (uint32_t i = 0; i < fixedFaces.size(); ++i)
         fixedFaces[i] = gpu.device->createImageViewUnique({.image = fixedShadow.handle,
+            .viewType = vk::ImageViewType::e2D, .format = depthFormat, .subresourceRange = {Aspect::eDepth,0,1,i,1}});
+    farShadow.create(gpu, sectors.active() ? farShadowSize : vk::Extent2D{1,1}, depthFormat,
+                     Usage::eDepthStencilAttachment | Usage::eSampled, 1, uint32_t(farFaces.size()));
+    for (uint32_t i = 0; i < farFaces.size(); ++i)
+        farFaces[i] = gpu.device->createImageViewUnique({.image = farShadow.handle,
             .viewType = vk::ImageViewType::e2D, .format = depthFormat, .subresourceRange = {Aspect::eDepth,0,1,i,1}});
     probe.create(gpu, probeSize, hdrFormat, usage | Usage::eTransferSrc | Usage::eColorAttachment, std::bit_width(probeSize.width), 6, true);
     probeDepth.create(gpu, probeSize, depthFormat, Usage::eDepthStencilAttachment);
@@ -1013,7 +1220,7 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
             .viewType = vk::ImageViewType::e2D, .format = hdrFormat, .subresourceRange = {Aspect::eColor,0,1,i,1}});
     }
     // A cúpula de tecido (raio 37,4 cm) transmite luz; não é um oclusor opaco.
-    lampProjection = glm::perspective(glm::radians(90.f), 1.f, lampNear, 12.f);
+    lampProjection = glm::perspective(glm::radians(90.f), 1.f, lampNear, lampFar);
     for (auto& direction : header.sun) direction = glm::normalize(direction);
     createSurfaceSampler(gpu, 0.f);
     constexpr auto clamp = vk::SamplerAddressMode::eClampToBorder;
@@ -1039,8 +1246,9 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
         transition(cmd,atlas->handle,empty,Layout::eUndefined,Layout::eShaderReadOnlyOptimal,
                    Stage::eNone,{},Stage::eFragmentShader,Access::eShaderSampledRead);
     }
-    transition(cmd, fixedShadow.handle, fixedShadow.range, Layout::eUndefined, Layout::eShaderReadOnlyOptimal,
-               Stage::eNone, {}, Stage::eFragmentShader, Access::eShaderSampledRead);
+    for (const Image* image : {&fixedShadow,&farShadow})
+        transition(cmd, image->handle, image->range, Layout::eUndefined, Layout::eShaderReadOnlyOptimal,
+                   Stage::eNone, {}, Stage::eFragmentShader, Access::eShaderSampledRead);
     const size_t textures = start + mesh;
     uploadBlocks(cmd, albedo, staging.handle, textures, tile, 0, header.resident);
     uploadBlocks(cmd, normals, staging.handle, textures + maps, tile, 0, header.resident);
@@ -1070,5 +1278,6 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
     gpu.queue.waitIdle();
     gpu.device->freeCommandBuffers(*gpu.pool, cmd);
     stream.start(gpu, std::move(file), pagesOffset, header.resident, header.layers);
+    sectors.limit(gpu,studio.exterior);
 }
 }

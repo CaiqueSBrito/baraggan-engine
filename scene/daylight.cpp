@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <memory>
 #include <numbers>
+#include <span>
 #include <vector>
 
 namespace {
@@ -24,6 +25,12 @@ struct Lamp {
     float power, radius;
 };
 static_assert(sizeof(Lamp) == 20);
+// Grade de luz de uma casa: limites em metros e lugar, em células, no atlas que reúne todas.
+struct Volume {
+    float left, front, right, back, top;
+    uint32_t at, width, depth;
+};
+static_assert(sizeof(Volume) == 32);
 constexpr float pi = std::numbers::pi_v<float>;
 
 RTCRay ray(vec3 p, vec3 d, float end) {
@@ -120,7 +127,7 @@ void unbury(Vertex* vertices, uint32_t count, const uint32_t* indices, uint32_t 
 // O alfa no plano do dia guarda o céu visível.
 using Light = glm::mat4x3;
 void volume(RTCScene scene, const uint32_t* indices, const Light* source, const Pane* windows,
-            uint32_t panes, glm::uvec3 grid, uint32_t* data, const float* limits, const uint8_t* cellMask) {
+            uint32_t panes, glm::uvec3 grid, uint32_t* data, std::span<const Volume> volumes, const uint8_t* cellMask) {
     constexpr int rays = 256;
     std::array<vec3,rays> sphere;
     for (int j = 0; j < rays; ++j) {
@@ -131,7 +138,14 @@ void volume(RTCScene scene, const uint32_t* indices, const Light* source, const 
     #pragma omp parallel for schedule(static)
     for (uint32_t i = 0; i < cells; ++i) {
         if (cellMask && !cellMask[i]) continue;
-        vec3 p = vec3(limits[0],0.f,limits[1]) + .125f + .25f*vec3(i%grid.x,i/grid.x%grid.y,i/(grid.x*grid.y));
+        const uint32_t x = i%grid.x, z = i/(grid.x*grid.y);
+        const auto* place = &volumes.back();
+        while (place->at > x) --place;
+        if (z >= place->depth) {
+            for (int plane = 0; plane < 24; ++plane) data[plane*cells + i] = 0;
+            continue;
+        }
+        vec3 p = vec3(place->left,0.f,place->front) + .125f + .25f*vec3(x-place->at,i/grid.x%grid.y,z);
         Light sum[6];
         for (auto& s : sum) s = Light(0.f);
         for (vec3 d : sphere) {
@@ -160,11 +174,16 @@ void volume(RTCScene scene, const uint32_t* indices, const Light* source, const 
 }
 
 // Leitura direta dos arrays contíguos do bake; o vidro não entra na BVH.
-extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* indices, uint32_t triangles,
+// Os vértices a partir de `yard` são do exterior. Neles o canal das lâmpadas guarda só os postes, as `posts`
+// últimas luzes, que apontam para baixo e seguem a hora da rua, não a energia de uma casa.
+// `order` compacta os `solved` vértices que rebatem luz; o resto recebe a Fase A e, com
+// `tailLight`, a Fase B. Bairros grandes resolvem cada casa em seu próprio processo.
+extern "C" int bake_daylight(Vertex* vertices, uint32_t count, uint32_t yard,
+                             const uint32_t* order, uint32_t solved, const uint32_t* indices, uint32_t triangles,
                              const Pane* windows, uint32_t panes, const vec3* towardSun,
-                             const Lamp* lamp, uint32_t lamps, const vec3* reflectance,
-                             const glm::uvec3* grid, uint32_t* field, const float* limits,
-                             const uint8_t* vertexMask, const uint8_t* cellMask) {
+                             const Lamp* lamp, uint32_t lamps, uint32_t posts, const vec3* reflectance,
+                             const glm::uvec3* grid, uint32_t* field, const Volume* places, uint32_t placeCount,
+                             const uint8_t* vertexMask, const uint8_t* cellMask, uint32_t tailLight) {
     auto device = rtcNewDevice(nullptr);
     if (!device) return -1;
     auto scene = rtcNewScene(device);
@@ -181,6 +200,7 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* i
         return error;
     }
 
+    const std::span volumes(places,placeCount);
     constexpr size_t samples = 64;
     std::array<vec3,samples> hemisphere;
     for (size_t i = 0; i < hemisphere.size(); ++i) {
@@ -189,17 +209,21 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* i
     }
     vec3 sun[3];
     for (int k = 0; k < 3; ++k) sun[k] = glm::normalize(towardSun[k]);
-    auto direct = std::make_unique_for_overwrite<Light[]>(count);
     auto outgoing = std::make_unique_for_overwrite<Light[]>(count);
     auto next = std::make_unique_for_overwrite<Light[]>(count);
-    auto links = std::make_unique_for_overwrite<Link[]>(size_t(count)*samples);
-    auto buried = std::make_unique_for_overwrite<uint8_t[]>(count);
+    auto links = std::make_unique_for_overwrite<Link[]>(size_t(solved)*samples);
+    auto buried = std::make_unique<uint8_t[]>(count);
+    std::vector<uint8_t> inOrder(count,0);
+    for (uint32_t k = 0; k < solved; ++k) inOrder[order[k]] = 1;
     #pragma omp parallel for schedule(dynamic,256)
-    for (uint32_t i = 0; i < count; ++i) {
+    for (uint32_t k = 0; k < solved; ++k) {
+        const uint32_t i = order[k];
         auto& v = vertices[i];
         float light = 0;
-        const bool outside = v.position.x < limits[0] || v.position.x > limits[2] ||
-                             v.position.z < limits[1] || v.position.z > limits[3] || v.position.y > limits[4];
+        const bool outside = std::ranges::none_of(volumes,[&](const Volume& at) {
+            return v.position.x >= at.left && v.position.x <= at.right && v.position.z >= at.front &&
+                   v.position.z <= at.back && v.position.y <= at.top;
+        });
         if (!outside)
             for (uint32_t j = 0; j < panes; ++j) light += skylight(scene,v,windows[j]);
         const vec3 n = v.normal, p = v.position + n*.001f;
@@ -211,13 +235,14 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* i
                 rtcOccluded1(scene,&r);
                 if (r.tfar >= 0) incident += cosine * sunColor(k);
             }
-            direct[i][k] = reflectance[i] * incident;
+            outgoing[i][k] = reflectance[i] * incident;
         }
         // Começar fora da cúpula, com a mesma exclusão do cubo de sombras.
         vec3 delta = p - lamp->position;
         float major = std::max(std::abs(delta.x), std::max(std::abs(delta.y),std::abs(delta.z)));
         vec3 bulb(0.f);
-        if (major > lamp->radius && glm::dot(n,delta) < 0) {
+        const bool street = i >= yard;
+        if (!street && major > lamp->radius && glm::dot(n,delta) < 0) {
             auto r = ray(lamp->position,delta,.9999f);
             r.tnear = lamp->radius / major;
             rtcOccluded1(scene,&r);
@@ -230,10 +255,11 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* i
         // A chegada direta de todas as luzes é calculada por pixel em tempo real;
         // aqui ela só alimenta os rebatimentos.
         vec3 fixed(0.f);
-        for (uint32_t j = 1; j < lamps; ++j) {
+        for (uint32_t j = street ? lamps : 1; j < (street ? lamps+posts : lamps); ++j) {
             auto d = p - lamp[j].position;
             float d2 = glm::dot(d,d);
-            if (d2 > 49.f || glm::dot(n,d) >= 0) continue;
+            if (d2 > (street ? 196.f : 49.f) || glm::dot(n,d) >= 0) continue;
+            if (street && -d.y < .3f*std::sqrt(d2)) continue; // Fora do cone do poste.
             float radius = lamp[j].radius;
             float distance = std::sqrt(d2);
             auto r = ray(lamp[j].position,d,.9999f);
@@ -242,11 +268,11 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* i
             if (r.tfar < 0) continue;
             fixed += tungsten * (lamp[j].power * -glm::dot(n,d) / (distance * (.16f + d2)));
         }
-        direct[i][3] = reflectance[i] * (bulb + fixed);
+        outgoing[i][3] = reflectance[i] * (bulb + fixed);
 
         vec3 u = glm::normalize(glm::cross(std::abs(n.y) < .95f ? vec3(0,1,0) : vec3(1,0,0), n));
         vec3 w = glm::cross(n,u);
-        auto link = links.get() + i*samples;
+        auto link = links.get() + size_t(k)*samples;
         float blocked = 0;
         int inner = 0;
         for (vec3 h : hemisphere) {
@@ -268,35 +294,69 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* i
             inner += glm::dot(seen,vec3(hit.ray.dir_x,hit.ray.dir_y,hit.ray.dir_z)) > 0;
         }
         buried[i] = inner*4 >= int(samples);
-        v.sky = light;
-        if (outside)
-            for (int k = 0; k < 3; ++k) direct[i][k] += reflectance[i] * (light * skyColor(k));
-        v.occlusion *= 1.f - .84f*blocked/hemisphere.size();
+        if (!vertexMask || vertexMask[i]) {
+            v.sky = light;
+            if (outside)
+                for (int k = 0; k < 3; ++k) outgoing[i][k] += reflectance[i] * (light * skyColor(k));
+            v.occlusion *= 1.f - .84f*blocked/hemisphere.size();
+        }
     }
 
-    // Jacobi: cada iteração lê apenas a radiância de saída anterior.
-    // O termo direto entra uma vez por caminho; o receptor só aplica o
+    // Fase A: fora do conjunto resolvido não há ligações. A estimativa alimenta
+    // os rebotes dos vizinhos resolvidos; com `tailLight` ela própria vira a luz final.
+    #pragma omp parallel for schedule(dynamic,256)
+    for (uint32_t i = 0; i < count; ++i) {
+        if (inOrder[i]) continue;
+        auto& v = vertices[i];
+        const vec3 n = v.normal;
+        float sky = 0;
+        const vec3 p = v.position + n*.001f;
+        const vec3 u = glm::normalize(glm::cross(std::abs(n.y) < .95f ? vec3(0,1,0) : vec3(1,0,0), n));
+        const vec3 w = glm::cross(n,u);
+        for (size_t j = 0; j < hemisphere.size(); j += 4) {
+            RTCRayHit hit{};
+            hit.ray = ray(p, u*hemisphere[j].x + w*hemisphere[j].y + n*hemisphere[j].z, 32.f);
+            hit.hit.geomID = RTC_INVALID_GEOMETRY_ID;
+            rtcIntersect1(scene,&hit);
+            if (hit.hit.geomID == RTC_INVALID_GEOMETRY_ID && hit.ray.dir_y > 0)
+                sky += (.67f + .33f*hit.ray.dir_y)/(hemisphere.size()/4);
+        }
+        for (int k = 0; k < 3; ++k) {
+            vec3 incident = sky * skyColor(k);
+            float cosine = glm::dot(n,sun[k]);
+            if (cosine > 0) {
+                auto r = ray(v.position + n*.001f, sun[k], 36.f);
+                rtcOccluded1(scene,&r);
+                if (r.tfar >= 0) incident += cosine * sunColor(k);
+            }
+            outgoing[i][k] = reflectance[i] * incident;
+        }
+        outgoing[i][3] = vec3(0.f);
+    }
+
+    // Jacobi: cada iteração lê apenas a radiância de saída anterior e acumula o
+    // rebote. O termo direto entra uma vez por caminho; o receptor só aplica o
     // próprio albedo no shader para manter intacto o detalhe das texturas.
     constexpr int bounces = 3;
     for (int pass = 1; pass <= bounces; ++pass) {
-        const auto* source = pass == 1 ? direct.get() : outgoing.get();
         #pragma omp parallel for schedule(static)
-        for (uint32_t i = 0; i < count; ++i) {
+        for (uint32_t k = 0; k < solved; ++k) {
+            const uint32_t i = order[k];
             // A luz pode vir de outros cômodos. Só a última recepção é local.
             if (pass == bounces && vertexMask && !vertexMask[i]) continue;
             Light incoming(0.f);
-            const auto* row = links.get() + i*samples;
+            const auto* row = links.get() + size_t(k)*samples;
             for (size_t j = 0; j < samples; ++j) {
                 if (row[j].triangle == RTC_INVALID_GEOMETRY_ID) continue;
                 const auto* face = indices + 3*row[j].triangle;
                 auto ab = glm::unpackUnorm2x16(row[j].barycentric);
                 float c = std::max(0.f,1.f-ab.x-ab.y);
-                incoming += source[face[0]]*c + source[face[1]]*ab.x + source[face[2]]*ab.y;
+                incoming += outgoing[face[0]]*c + outgoing[face[1]]*ab.x + outgoing[face[2]]*ab.y;
             }
             incoming *= 1.f/samples;
             if (pass != bounces) {
-                for (int k = 0; k < 4; ++k)
-                    next[i][k] = direct[i][k] + reflectance[i]*incoming[k];
+                for (int k2 = 0; k2 < 4; ++k2)
+                    next[i][k2] = outgoing[i][k2] + reflectance[i]*incoming[k2];
             } else {
                 auto& v = vertices[i];
                 v.day = pack(incoming[0]);
@@ -308,7 +368,39 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, const uint32_t* i
         if (pass != bounces) outgoing.swap(next);
     }
     unbury(vertices,count,indices,triangles,buried.get(),vertexMask);
-    volume(scene,indices,outgoing.get(),windows,panes,*grid,field,limits,cellMask);
+    if (!tailLight) return volume(scene,indices,outgoing.get(),windows,panes,*grid,field,volumes,cellMask), rtcReleaseScene(scene), rtcReleaseDevice(device), 0;
+    #pragma omp parallel for schedule(dynamic,256)
+    for (uint32_t i = 0; i < count; ++i) {
+        if (inOrder[i]) continue;
+        auto& v = vertices[i];
+        const vec3 n = v.normal, p = v.position + n*.001f;
+        const vec3 u = glm::normalize(glm::cross(std::abs(n.y) < .95f ? vec3(0,1,0) : vec3(1,0,0), n));
+        const vec3 w = glm::cross(n,u);
+        float light = 0, blocked = 0;
+        Light incoming(0.f);
+        for (vec3 h : hemisphere) {
+            RTCRayHit hit{};
+            hit.ray = ray(p, u*h.x + w*h.y + n*h.z, 32.f);
+            hit.hit.geomID = RTC_INVALID_GEOMETRY_ID;
+            rtcIntersect1(scene,&hit);
+            if (hit.hit.geomID == RTC_INVALID_GEOMETRY_ID) {
+                if (hit.ray.dir_y > 0) light += (.67f + .33f*hit.ray.dir_y)/samples;
+                continue;
+            }
+            const float near = std::max(0.f,1.f - hit.ray.tfar/.46f);
+            blocked += near*near;
+            const auto* face = indices + 3*hit.hit.primID;
+            incoming += outgoing[face[0]]*(1.f-hit.hit.u-hit.hit.v) + outgoing[face[1]]*hit.hit.u + outgoing[face[2]]*hit.hit.v;
+        }
+        incoming *= 1.f/samples;
+        v.sky = light;
+        v.occlusion *= 1.f - .84f*blocked/samples;
+        v.day = pack(incoming[0]);
+        v.dusk = pack(incoming[1]);
+        v.night = pack(incoming[2]);
+        v.lamp = pack(incoming[3]);
+    }
+    volume(scene,indices,outgoing.get(),windows,panes,*grid,field,volumes,cellMask);
     rtcReleaseScene(scene);
     rtcReleaseDevice(device);
     return 0;

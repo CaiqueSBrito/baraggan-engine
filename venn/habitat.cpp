@@ -65,15 +65,16 @@ float RoomLight::sun(vec3 p) const {
 float RoomLight::light(vec3 p) const {
     // Mesma queda com a distância das luminárias desenhadas.
     float level = .35f*view.daylight.x+.2f*view.daylight.y+.04f*view.daylight.z;
-    if (view.mains) for (size_t i = 0; i < room.lights.size() && level < 1; ++i) {
+    for (size_t i = 0; i < room.lights.size() && level < 1; ++i) {
         const auto lamp = room.lights[i], color = room.lightColors[i], cone = room.lightCones[i];
-        const bool on = int(i) == room.mainLight ? view.lamp : ((view.circuits | ~room.controlled) & lightBit(i)) != 0;
         const vec3 way = vec3(lamp)-p;
         const float square = glm::dot(way,way), reach = color.w*color.w;
-        if (!on || lamp.w <= 0 || square >= reach || square < 1e-6f) continue;
+        if (square >= reach || square < 1e-6f) continue;
+        const float on = room.lit(view,int(i));
+        if (on <= 0) continue;
         const float distance = std::sqrt(square);
         if (glm::dot(vec3(cone),-way/distance) < cone.w) continue;
-        const float gain = 1.6f*lamp.w*(1-glm::smoothstep(reach*(25.f/49),reach,square))/(.16f+square);
+        const float gain = 1.6f*lamp.w*on*(1-glm::smoothstep(reach*(25.f/49),reach,square))/(.16f+square);
         // A própria luminária não faz sombra em si.
         const float clear = distance-room.lightRadii[i]-.05f;
         if (gain > .02f && (clear <= 0 || visible(room,view,p,p+way*(clear/distance)))) level += gain;

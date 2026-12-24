@@ -58,6 +58,10 @@ Surface main(Vertex v, uint instance : SV_VulkanInstanceID) {
     float3 bent = v.normal;
     s.world = deform(v.position,v.material.x,v.night.a,instance,bent);
     s.n = bent;
+    // De 8 em diante são blocos do exterior: opaco, opacidade crescente ou o complemento dela.
+    bool sector = instance >= 8;
+    int step = sector ? int(instance) - 8 : 0;
+    s.fade = step >= 256 ? -float(step - 256) / 256. : float(step) / 256.;
     float offset = instance == 3 ? 128. + float(frame.debug.w) : instance == 2 ? 128. : 0.;
     s.tex = float3(v.uv, v.material.x + offset);
     s.diffuse = float3(v.material.yz,v.dusk.a);
@@ -71,10 +75,24 @@ Surface main(Vertex v, uint instance : SV_VulkanInstanceID) {
     float3 sunBounce, lampBounce;
     uint width, height, depth;
     irradiance.GetDimensions(width,height,depth);
-    float3 size = float3(width,height,depth) / float3(1,1,24);
-    float3 cell = (s.world - frame.gridOrigin.xyz) * 4.;
-    if (v.night.a > 0. || instance >= 2) {
-        float3 p = clamp(cell,float3(.5),size-.5) / size;
+    float3 atlas = float3(width,height,depth) / float3(1,1,24);
+    // A casa que contém o ponto ou, fora de todas, a mais próxima.
+    int home = 0;
+    float gap = 1e9;
+    for (int i = 0; i < frame.debug.y && gap > 0.; ++i) {
+        float3 local = (s.world - float3(frame.volumeLight[i].x,0.,frame.volumeLight[i].y)) * 4.;
+        float away = length(local - clamp(local,float3(0.),float3(frame.volumes[i].yzw)));
+        if (away < gap) {
+            gap = away;
+            home = i;
+        }
+    }
+    float3 size = float3(frame.volumes[home].yzw);
+    float3 corner = float3(frame.volumes[home].x,0.,0.);
+    float2 least = frame.volumeLight[home].zw;
+    float3 cell = (s.world - float3(frame.volumeLight[home].x,0.,frame.volumeLight[home].y)) * 4.;
+    if (v.night.a > 0. || (instance >= 2 && !sector)) {
+        float3 p = (corner + clamp(cell,float3(.5),size-.5)) / atlas;
         float4 sky = ambientCube(p,bent,0);
         s.diffuse.y = sky.a;
         sunBounce = sky.rgb;
@@ -89,15 +107,20 @@ Surface main(Vertex v, uint instance : SV_VulkanInstanceID) {
         lampBounce = v.bulb.rgb * v.bulb.rgb;
     }
     // Meia célula para fora da superfície: a parede não mistura os dois lados.
-    float3 front = clamp(cell + .5*bent,float3(.5),size-.5) / size;
-    // Fora da grade não há cálculo: em um metro, vale o pré-cálculo, com as lâmpadas seguindo a principal.
-    float away = saturate(.25*length(cell - clamp(cell,float3(0.),size)));
-    float4 day = lerp(changed(front,bent,0),float4(1.),away);
-    float3 lamps = lerp(changed(front,bent,1).rgb,float3(frame.debug.z),away);
+    float3 front = (corner + clamp(cell + .5*bent,float3(.5),size-.5)) / atlas;
+    // Fora da grade não há cálculo: em um metro, vale o pré-cálculo, com as lâmpadas seguindo a principal
+    // e, nos blocos do exterior, a iluminação da rua.
+    float away = saturate(.25*gap);
+    float4 day = float4(1.);
+    float3 lamps = float3(sector ? frame.exterior.z : float(frame.debug.z));
+    if (away < 1.) {
+        day = lerp(changed(front,bent,0),day,away);
+        lamps = lerp(changed(front,bent,1).rgb,lamps,away);
+    }
     s.diffuse.y = saturate(s.diffuse.y * day.a);
-    s.indirect = relit(s.indirect,day.rgb,frame.bounce.x) * lerp(float3(1.),float3(.37,.48,.61),frame.weather.x)
-             + relit(sunBounce,day.rgb,frame.bounce.x) * float3(.76,1.14,1.74) * frame.daylight.w
-             + relit(lampBounce,lamps,frame.bounce.y);
+    s.indirect = relit(s.indirect,day.rgb,least.x) * lerp(float3(1.),float3(.37,.48,.61),frame.weather.x)
+             + relit(sunBounce,day.rgb,least.x) * float3(.76,1.14,1.74) * frame.daylight.w
+             + relit(lampBounce,lamps,least.y);
     s.shadow = sunCoord(s.world + .004 * bent);
 #ifdef PROBE
     s.position = mul(placement.vp, float4(s.world,1.));

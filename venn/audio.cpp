@@ -642,14 +642,15 @@ struct Exterior {
     std::size_t next = 0;
     SpatialResult result{{.7071f, .7071f}, 1.f};
 
-    void place(const Room& room)
+    void place(const Room& room, const Acoustics::Area& area)
     {
         points.clear();
         next = 0;
         if (room.zones.empty()) return;
-        glm::vec2 low = room.zones[0].low, high = room.zones[0].high;
+        glm::vec2 low = area.high, high = area.low;
         std::vector<float> floors;
         for (const auto& zone : room.zones) {
+            if (glm::any(glm::lessThan(zone.low, area.low)) || glm::any(glm::greaterThan(zone.high, area.high))) continue;
             low = glm::min(low, zone.low);
             high = glm::max(high, zone.high);
             if (std::ranges::find(floors, zone.floor) == floors.end()) floors.push_back(zone.floor);
@@ -790,14 +791,18 @@ struct Audio::State {
         if (!acoustics) return;
         auto& current = fields[heard];
         const float moved = glm::distance(current.origin, ear);
+        // A vista chegou a outra casa: até o campo novo ficar pronto, o som só atravessa as paredes.
+        const bool elsewhere = !acoustics->fits(current);
         if (!current.complete || moved > hearingJump) {
+            if (elsewhere) exterior.place(*room, acoustics->area());
             building = false;
             acoustics->start(current, ear, hearingRange);
             acoustics->expand(current, std::numeric_limits<int>::max());
             for (auto& point : exterior.points) point.sound = hear(point.position);
         } else {
             auto& next = fields[1 - heard];
-            if (!building && (moved > hearingStep || current.revision != acoustics->revision())) {
+            if (building ? !acoustics->fits(next) : elsewhere || moved > hearingStep || current.revision != acoustics->revision()) {
+                if (elsewhere) exterior.place(*room, acoustics->area());
                 acoustics->start(next, ear, hearingRange);
                 building = true;
             }
@@ -1511,7 +1516,7 @@ void Audio::setRoom(const Room& room, const Acoustics& acoustics)
     s.acoustics = &acoustics;
     s.building = false;
     for (auto& field : s.fields) field.complete = false;
-    s.exterior.place(room);
+    s.exterior.place(room, acoustics.area());
     const std::lock_guard lock(s.inboxMutex);
     auto& data = s.inbox.data;
     s.inbox.effectSeed = 0x638d153bu;

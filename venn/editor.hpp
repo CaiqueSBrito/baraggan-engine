@@ -32,6 +32,7 @@ struct ImFont;
 namespace venn {
 class Actors;
 struct BanePose;
+enum class Posture;
 class Renderer;
 // Espelho de CPU só na janela de autoria. Os intervalos alterados são enviados
 // na próxima gravação de comandos, nunca no meio de um quadro em voo.
@@ -142,6 +143,19 @@ private:
     GraphEditor graph;
     DialoguePanel dialoguePanel;
     Json catalog, types, entities, draft, saved, checkpoint;
+    Json profiles; // draft/motion como o elenco o recebeu.
+    // Alguém percorrendo o circuito que mostra o movimento dele: um NPC, em torno de onde está, ou um personagem.
+    struct Rehearsal {
+        std::string id;      // Chave do perfil; vazia, ninguém.
+        std::string model;
+        glm::vec3 center{};
+        Posture posture{};
+        float seconds = 0;
+        int frame = -1;      // Último em que os campos dele estavam à vista: sem eles, o ensaio acaba.
+        bool running = false;
+        bool cut = false;    // Some por um quadro: o corpo recomeça no lugar novo, em vez de deslizar até ele.
+    } rehearsal;
+    std::string mover;       // Personagem escolhido no inspetor da casa.
     bool studioDirty = false;
     std::vector<Change> edits;
     size_t cursor = 0;
@@ -218,6 +232,7 @@ private:
     bool canRedo() const;
     // Troca de lugar sem sair do editor (editor_session.cpp).
     bool area() const { return house >= houses.size(); } // Bairro inteiro, sem uma casa em edição.
+    void reshape(const Json& action); // Aplica um passo do bairro, do mapa ou da cena; nulo não faz nada.
     void perform(Json action); // Trata a resposta de um painel de ocorrência; nula não faz nada.
     void visit(Json place);    // {"source","casa"?} ou {"new"}; pergunta sozinho sobre pendências.
     void reopen();             // Lê de novo do disco o lugar aberto.
@@ -301,6 +316,8 @@ private:
     int countUnsaved() const;
     void pieceInspector(View& view, std::function<void()>& after); // `after` roda com o painel já fechado.
     void characterFields(Object& object, std::function<void()>& after);
+    // Perfil de movimento de `key`, NPC ou personagem; `heir` diz de onde vem o que ele não muda.
+    void motionFields(const std::string& key, const std::string& model, const char* heir, const View& view);
     void groupInspector(View& view, std::function<void()>& after);
     void decalInspector(View& view, std::function<void()>& after);
     void houseInspector(View& view);

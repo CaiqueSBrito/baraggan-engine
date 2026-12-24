@@ -1,4 +1,4 @@
-"""Composição de plantas jogáveis e volumes de cenário. Coordenadas Y para cima."""
+"""Composição de casas jogáveis, construções de cenário e ruas. Coordenadas Y para cima."""
 from copy import deepcopy
 from itertools import count
 import json
@@ -7,7 +7,10 @@ import os
 from pathlib import Path
 from string import ascii_uppercase
 
+import grounds
 import house
+import scenery
+import streets
 from architecture import _WALL_DEPTH
 from structure import Building, Invalid, bounds, intersects, key, vector
 
@@ -18,16 +21,24 @@ DEFAULT_PLAN = Path(__file__).with_name('plan.json')
 EMPTY_PLAN = Path(__file__).with_name('plantas') / 'vazia.json'
 
 
+# Sem cor, frente ou luz na porta, a construção escolhe pela rua mais próxima e pelo ID.
+_SCENERY = 'kind', 'color', 'turn', 'lamp'
+
+
 def _instance(identifier, spec, directory):
     position = vector(spec.get('position'), identifier, 'position')
     classification = spec.get('classification')
     allowed = {'id', 'position', 'classification', 'plan', 'size'}
     if classification == 'playable':
         allowed.update(('overrides', 'construction'))
+    elif classification == 'scenery':
+        allowed.update(_SCENERY)
+    elif classification == 'street':
+        allowed.update(streets.FIELDS)
     unknown = spec.keys() - allowed
     if unknown:
         raise Invalid(identifier, min(unknown), 'campo de construção desconhecido',
-                      'Declare plan para playable ou size para scenery; a classificação determina o dano')
+                      'Declare plan para playable ou size para scenery e street; a classificação determina o dano')
     if classification == 'playable':
         plan = spec.get('plan')
         if not isinstance(plan, str) or not plan or Path(plan).is_absolute() or 'size' in spec:
@@ -44,14 +55,31 @@ def _instance(identifier, spec, directory):
         building = house.load(directory / plan, identifier, position, data=data, overrides=overrides).building
         building.entities[identifier].components['resource'] = plan
         return building
-    if classification != 'scenery':
-        raise Invalid(identifier, 'classification', 'classificação ausente ou desconhecida', 'Use playable ou scenery')
+    if classification not in ('scenery', 'street'):
+        raise Invalid(identifier, 'classification', 'classificação ausente ou desconhecida',
+                      'Use playable, scenery ou street')
     size = vector(spec.get('size'), identifier, 'size')
-    if min(size) <= 0 or 'plan' in spec:
-        raise Invalid(identifier, 'size', 'volume de cenário inválido', 'Use dimensões positivas sem planta interna')
+    if min(size[0], size[2]) <= 0 or 'plan' in spec:
+        raise Invalid(identifier, 'size', 'medidas inválidas', 'Use dimensões positivas sem planta interna')
     building = Building(identifier, classification, position)
     shell = building.entities[identifier]
-    shell.boxes.append(dict(center=[0, size[1]/2, 0], size=size, material='limewash', solid=True))
+    shell.components['size'] = size
+    if classification == 'street':
+        streets.validate(identifier, spec)
+        shell.components.update((name, spec[name]) for name in streets.FIELDS if name in spec)
+        return building
+    if size[1] <= 0:
+        raise Invalid(identifier, 'size', 'altura inválida', 'Use uma altura maior que zero')
+    for name, known in (('kind', scenery.KINDS), ('color', scenery.COLORS), ('turn', range(4)), ('lamp', (False, True))):
+        if name in spec and spec[name] not in known:
+            raise Invalid(identifier, name, f'valor desconhecido: {spec[name]}', 'Use ' + ', '.join(map(str, known)))
+    kind = spec.get('kind', 'casa')
+    side, height = scenery.LEAST[kind]
+    if min(size[0], size[2]) < side or size[1] < height:
+        raise Invalid(identifier, 'size', f'{scenery.KINDS[kind].lower()} com menos espaço do que precisa',
+                      f'Use pelo menos {side} × {side} m' + f' e {height} m de altura'.replace('.', ',') * bool(height))
+    shell.components.update((name, spec[name]) for name in _SCENERY if name in spec)
+    shell.boxes.append(dict(center=[0, size[1]/2, 0], size=size, material=spec.get('color', 'limewash'), solid=True))
     shell.components['collider'] = 'fixed'
     building.validate()
     return building
@@ -111,17 +139,21 @@ def _relative(plan, folder):
 
 
 def start(path):
-    """Grava um bairro novo com uma casa jogável; os demais lotes nascem no editor."""
+    """Grava um bairro novo com uma rua e uma casa jogável; o resto nasce no editor."""
     path = Path(path).resolve()
-    row = dict(id='A', classification='playable', position=[0, 0, 0], plan=_relative(DEFAULT_PLAN, path.parent))
+    rows = (dict(id='A', classification='playable', position=[0, 0, 0], plan=_relative(DEFAULT_PLAN, path.parent)),
+            dict(id='R1', classification='street', position=[2.5, 0, _FRONT_ROAD], size=[72, 0, streets.WIDTH]))
+    lines = ',\n'.join('    ' + json.dumps(row, ensure_ascii=False) for row in rows)
     try:
         with path.open('x', encoding='utf-8') as file:
-            file.write(f'{{\n  "format": {FORMAT},\n  "buildings": [\n    {json.dumps(row, ensure_ascii=False)}\n  ]\n}}\n')
+            file.write(f'{{\n  "format": {FORMAT},\n  "buildings": [\n{lines}\n  ]\n}}\n')
     except FileExistsError as error:
         raise Invalid(path.name, 'arquivo', 'o arquivo já existe', 'Abra-o ou escolha outro nome') from error
 
 
-_LOT = ('id', 'classification', 'position', 'plan', 'size', 'overrides', 'construction')
+# Meio da rua que passa diante de uma casa na origem.
+_FRONT_ROAD = grounds._STREET - streets.SIDEWALK - streets.WIDTH/2
+_LOT = ('id', 'classification', 'position', 'plan', 'size', *_SCENERY, *streets.FIELDS, 'overrides', 'construction')
 
 
 def merge(rows, disk, root):
@@ -150,7 +182,9 @@ def _measures(values, size, owner, field):
     return [int(v) if v == int(v) else v for v in (round(v, 3) for v in values)]
 
 
-def _free_id(taken):
+def _free_id(taken, stem=None):
+    if stem:
+        return next(name for n in count(1) if (name := f'{stem}{n}') not in taken)
     for turn in count():
         for letter in ascii_uppercase:
             identifier = f'{letter}{turn}' if turn else letter
@@ -185,7 +219,16 @@ def edit(buildings, content, action, draft=None, folder=DEFAULT_PLAN.parent):
         identifier = _free_id(rows)
         x, z = _measures(action.get('position'), 2, identifier, 'position')
         buildings.append(dict(id=identifier, classification='scenery', position=[x, 0, z],
+                              size=_measures(action.get('size'), 3, identifier, 'size'), kind=action.get('kind', 'casa')))
+        return buildings, content
+    if op == 'street':
+        identifier = _free_id(rows, 'R')
+        x, z = _measures(action.get('position'), 2, identifier, 'position')
+        buildings.append(dict(id=identifier, classification='street', position=[x, 0, z],
                               size=_measures(action.get('size'), 3, identifier, 'size')))
+        return buildings, content
+    if op == 'exterior':
+        content['exterior'] = action['fields']
         return buildings, content
     if op == 'house':
         identifier = _free_id(rows)
@@ -207,8 +250,20 @@ def edit(buildings, content, action, draft=None, folder=DEFAULT_PLAN.parent):
             if playable:
                 raise Invalid(target, 'size', 'casa jogável não é um volume', 'Mude o tamanho na Planta')
             row['size'] = _measures(action['size'], 3, target, 'size')
+    elif op == 'fields':
+        if playable:
+            raise Invalid(target, 'id', 'casa jogável não tem estes ajustes', 'Edite a casa na Planta e na Cena')
+        known = streets.FIELDS if row['classification'] == 'street' else _SCENERY
+        for name, value in action['fields'].items():
+            if name not in known:
+                raise Invalid(target, name, 'ajuste desconhecido', 'Use ' + ', '.join(known))
+            # Nulo volta ao automático ou ao padrão.
+            if value is None:
+                row.pop(name, None)
+            else:
+                row[name] = value
     elif op == 'duplicate':
-        identifier = _free_id(rows)
+        identifier = _free_id(rows, 'R' if row['classification'] == 'street' else None)
         x, z = _measures(action.get('position'), 2, identifier, 'position')
         source = deepcopy(draft if draft is not None and draft['id'] == target else row)
         buildings.append(dict(source, id=identifier, position=[x, row['position'][1], z]))

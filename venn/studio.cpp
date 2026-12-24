@@ -166,8 +166,9 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
     room.lightColors.clear();
     room.lightCones.clear();
     room.lightIds.clear();
+    room.lightPublic.clear();
     room.mainLight = -1;
-    room.controlled = 0;
+    room.controlled.reset();
     room.bakedLamps.clear();
     if (!data.contains("lamps")) throw std::runtime_error("Pacote anterior à luz reativa. Execute ./engine/run build "
         "ou, em outra ocorrência, ./engine/run works occurrence prepare <id>");
@@ -195,7 +196,10 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
     room.sounds.clear();
     room.npcs.clear();
     room.blueprints.reset();
+    room.profiles.reset();
     const auto& d = data.at("studio");
+    if (const auto profiles = d.find("motion"); profiles != d.end() && !profiles->empty())
+        room.profiles = std::make_shared<const Json>(*profiles);
     const auto& entities = data.at("entities");
     if (const auto npcs = d.find("npcs"); npcs != d.end())
         for (const auto& [id,npc] : npcs->items())
@@ -208,6 +212,7 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         if (id.starts_with(root) && std::string_view(id).substr(root.size()) == "/light/abajur")
             room.mainLight = int(room.lights.size());
         room.lightIds.push_back(id);
+        room.lightPublic.push_back(item.value("public",false));
         room.lights.emplace_back(xyz(item.at("position")),item.at("power").get<float>());
         room.lightRadii.push_back(.22f);
         room.lightBounce.push_back(1);
@@ -227,7 +232,7 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         if (!entities.contains(id) || refs == binding.end() || !refs->is_object()) continue;
         for (const auto& ref : *refs)
             for (size_t i = 0; i < room.lightIds.size(); ++i)
-                if (ref == room.lightIds[i]) room.controlled |= lightBit(i);
+                if (ref == room.lightIds[i]) room.controlled.set(i);
     }
     for (const auto& [id,item] : entities.items()) {
         if (item.at("kind") == "light") continue;
@@ -268,10 +273,17 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         if (bound) room.triggers.push_back({box,body,instance});
     }
     room.removed.resize(room.bodies.size());
+    room.reindex();
     distances = {};
     if (auto it = d.find("finishes"); it != d.end()) {
         Finishes::apply(finish,room,*it,data.at("layers"),root);
         distances = Finishes::distances(*it,root);
     } else finish = {};
+    exterior = {};
+    if (const auto it = data.find("exterior"); it != data.end() && it->is_object()) {
+        exterior.view = std::clamp(it->value("view",exterior.view),40.f,600.f);
+        exterior.detail = std::clamp(it->value("detail",exterior.detail),.25f,4.f);
+        exterior.budget = uint32_t(std::clamp(it->value("budget",int(exterior.budget)),32,1024));
+    }
 }
 }

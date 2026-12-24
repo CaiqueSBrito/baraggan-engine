@@ -15,12 +15,12 @@ from test_species import Glb, armed, part
 
 
 class Package:
-    """Leitura de um VACT v5 pelo formato descrito em actors.py."""
+    """Leitura de um VACT v6 pelo formato descrito em actors.py."""
 
     def __init__(self, path):
         self.raw, self.at = path.read_bytes(), 0
         magic, version, count, layers = self.take('4s3I')
-        assert (magic, version) == (b'VACT', 5)
+        assert (magic, version) == (b'VACT', 6)
         self.looks = [self.take('4B') for _ in range(layers)]
         self.models = [self.model() for _ in range(count)]
         self.tiles = self.block('u1', 2, layers, actors.TILE, actors.TILE, 4)
@@ -48,9 +48,10 @@ class Package:
         for _ in range(m.joints):
             m.parents.append(self.take('i'))
             m.bind.append(self.block('<f4', 4, 3).T)
-        if m.joints and m.kind != actors.KIND_CREATURE:
-            m.humanoid = self.take('4I'), [self.take('3I6f') for _ in range(2)]
-        elif m.joints:
+        if m.joints and self.take('B'):
+            m.humanoid = SimpleNamespace(roles=self.take('4I'), legs=[self.take('3I6f') for _ in range(2)],
+                                         map=[self.take('I4f') for _ in actors.actor_motion.JOINTS])
+        if m.joints and m.kind == actors.KIND_CREATURE:
             m.stride, count = self.take('fI')
             m.parts = {self.text(): self.block('u1', self.take('I'), 2).tolist() for _ in range(count)}
         for _ in range(self.take('I') if m.joints else 0):
@@ -59,7 +60,6 @@ class Package:
             m.clips[name] = SimpleNamespace(
                 loop=bool(flags & 1), duration=duration, stride=stride,
                 frames=self.block('<f4', frames, m.joints, 7),
-                contact=self.block('<f4', frames, 2) if flags & 2 else None,
                 stretch=self.block('<f4', frames, m.joints, 6) if flags & 4 else None,
                 expression=self.block('<f4', frames, 3) if flags & 8 else None)
         m.lods = []
@@ -138,6 +138,53 @@ def stretched(path):
         dict(sampler=0, target=dict(node=1, path='scale')),
         dict(sampler=1, target=dict(node=2, path='rotation')),
         dict(sampler=2, target=dict(node=2, path='scale'))])]
+    return glb.save(path)
+
+
+# Corpo de braços caídos: osso, pai, posição e os nomes que ele tem em cada programa.
+BODY = (
+    ('hips', None, (0, 1, 0), 'mixamorig:Hips', 'pelvis', 'Hips', 'spine'),
+    ('spine', 'hips', (0, 1.1, 0), 'mixamorig:Spine', 'spine_01', 'Spine', 'spine.001'),
+    ('chest', 'spine', (0, 1.3, 0), 'mixamorig:Spine1', 'spine_02', 'Chest', 'spine.002'),
+    ('neck', 'chest', (0, 1.5, 0), 'mixamorig:Neck', 'neck_01', 'Neck', 'spine.003'),
+    ('head', 'neck', (0, 1.6, 0), 'mixamorig:Head', 'head', 'Head', 'spine.004'),
+    *((part + side, parent + side if parent in ('collar', 'upper', 'fore', 'thigh', 'shin', 'foot') else parent,
+       (x * place[0], *place[1:]), f'mixamorig:{long}{mixamo}', f'{unreal}_{side}', f'{long}{unity}',
+       f'{blender}.{side.upper()}')
+      for side, long, x in (('l', 'Left', 1), ('r', 'Right', -1))
+      for part, parent, place, mixamo, unreal, unity, blender in (
+          ('collar', 'chest', (.05, 1.45, 0), 'Shoulder', 'clavicle', 'Shoulder', 'shoulder'),
+          ('upper', 'collar', (.2, 1.45, 0), 'Arm', 'upperarm', 'UpperArm', 'upper_arm'),
+          ('fore', 'upper', (.3, 1.2, 0), 'ForeArm', 'lowerarm', 'LowerArm', 'forearm'),
+          ('hand', 'fore', (.35, 1, .1), 'Hand', 'hand', 'Hand', 'hand'),
+          ('thigh', 'hips', (.1, .95, 0), 'UpLeg', 'thigh', 'UpperLeg', 'thigh'),
+          ('shin', 'thigh', (.12, .5, .02), 'Leg', 'calf', 'LowerLeg', 'shin'),
+          ('foot', 'shin', (.12, .1, 0), 'Foot', 'foot', 'Foot', 'foot'),
+          ('toe', 'foot', (.15, .02, .15), 'ToeBase', 'ball', 'Toes', 'toe'))),
+)
+
+
+def person(path, naming=3, without=(), mirrored=False):
+    """Um triângulo por osso, presos à pele, e uma capa que divide os ossos com o corpo."""
+    glb = Glb()
+    body = [row for row in BODY if row[0] not in without]
+    keys = [row[0] for row in body]
+    at = np.array([row[2] for row in body], dtype=float) * ((-1 if mirrored else 1), 1, 1)
+    binds = np.tile(np.eye(4), (len(body), 1, 1))
+    binds[:, 3, :3] = -at
+    corners = at[:, None] + ((0, 0, -.05), (.02, 0, .1), (0, .03, 0))
+    owner = np.repeat(np.arange(len(body)), 3)
+    glb.data['meshes'] = [dict(primitives=[dict(attributes=dict(
+        POSITION=glb.add(corners.reshape(-1, 3)), JOINTS_0=glb.add([(joint, 0, 0, 0) for joint in owner], 'H'),
+        WEIGHTS_0=glb.add([(1, 0, 0, 0)] * len(owner))))])]
+    parents = [None if row[1] is None else keys.index(row[1]) for row in body]
+    for number, (row, parent) in enumerate(zip(body, parents)):
+        children = [k for k, other in enumerate(parents) if other == number]
+        glb.data['nodes'].append(dict(name=row[naming], translation=(at[number] - (0 if parent is None else at[parent])).tolist())
+                                 | (dict(children=children) if children else {}))
+    glb.data['nodes'] += [dict(name=name, mesh=0, skin=0) for name in ('Corpo', 'Capa')]
+    glb.data['scenes'] = [dict(nodes=[0, len(body), len(body) + 1])]
+    glb.data['skins'] = [dict(joints=list(range(len(body))), inverseBindMatrices=glb.add(binds))]
     return glb.save(path)
 
 
@@ -228,6 +275,74 @@ class ActorsCase(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'três por modelo'):
             self.pack(glb.save(self.root / 'demais.glb'), clips=dict(parado='Respirar'))
 
+    def assert_t_pose(self, model):
+        """Com a base em T, os braços do modelo abrem para o lado em que estão e as pernas descem."""
+        names, table = actors.actor_motion.JOINTS, model.humanoid.map
+        rest = np.linalg.inv([np.vstack((bind, (0, 0, 0, 1))) for bind in model.bind])
+        for side, x in (('Left', 1), ('Right', -1)):
+            for limb, way in ((('Shoulder', 'Elbow', 'Wrist'), (x, 0, 0)), (('Hip', 'Knee', 'Ankle'), (0, -1, 0))):
+                chain = [table[names.index(side + part)] for part in limb]
+                self.assertGreater(x * rest[chain[0][0], 0, 3], 0)
+                for (joint, *turn), (child, *_) in zip(chain, chain[1:]):
+                    bone = rest[joint, :3, :3].T @ (rest[child, :3, 3] - rest[joint, :3, 3])
+                    np.testing.assert_allclose(rotation(turn) @ bone / np.linalg.norm(bone), way, atol=1e-3)
+
+    def test_humanoid_creature_is_mapped_whatever_the_names(self):
+        joints = actors.actor_motion.JOINTS
+        for naming, mirrored in ((3, False), (4, False), (5, False), (6, False), (3, True)):
+            with self.subTest(naming=naming, mirrored=mirrored):
+                model = self.pack(person(self.root / 'gente.glb', naming, mirrored=mirrored))
+                self.assertEqual({name for name, row in zip(joints, model.humanoid.map) if row[0] == actors.UNMAPPED},
+                                 {'Chest', 'Chest3'})
+                self.assert_t_pose(model)
+                left = [model.humanoid.map[joints.index('Left' + part)][0] for part in ('Hip', 'Knee', 'Ankle')]
+                self.assertEqual(list(model.humanoid.legs[0][:3]), left)
+                self.assertEqual((round(model.stride, 3), list(model.clips)), (.7, ['repouso']))
+                # A sola vai do calcanhar à ponta, no espaço do pé.
+                np.testing.assert_allclose(model.humanoid.legs[0][3:], (0, 0, -.05, .02, 0, .1), atol=1e-6)
+
+    def test_piece_of_a_humanoid_follows_the_body(self):
+        model = self.pack(person(self.root / 'gente.glb'), [part('capa', 'Capa', ['Capa'])])
+        copies = {joint for joint, _ in model.parts['capa']}
+        used = {row[0] for row in model.humanoid.map} - {actors.UNMAPPED}
+        self.assertFalse(copies & used)
+        self.assertEqual({model.parents[joint] for joint in copies}, set(range(model.joints)) - copies)
+
+    def test_sole_is_on_the_floor_when_the_foot_bone_only_moves_the_instep(self):
+        """Lia e Nilo: medir a sola no peito do pé afundava os dois no chão."""
+        rows = [(1, (.1, .02, -.05)), (1, (.1, 0, -.04)), (2, (.1, .05, 0)), (2, (.1, .06, .03)),
+                (3, (.1, 0, .08)), (3, (.1, .01, .15))]
+        vertices = np.zeros(len(rows), dtype=actors.VERTEX)
+        vertices['joint'][:, 0], vertices['position'] = zip(*rows)
+        bind = np.tile(np.eye(4), (4, 1, 1))
+        bind[2, :3, 3] = -.1, -.08, 0
+        floor, [sole] = actors.compute_soles(vertices, [(0, 1, 2)], [-1, 0, 1, 2], bind)
+        self.assertEqual(floor, 0)
+        np.testing.assert_allclose(sole, ((0, -.08, -.04), (0, -.08, .08)), atol=1e-6)
+
+    def test_incomplete_body_is_not_humanoid(self):
+        for missing in ('handl', 'toel', 'head'):
+            model = self.pack(person(self.root / 'gente.glb', 4, {missing}))
+            self.assertEqual(model.humanoid is None, missing in ('handl', 'head'), missing)
+
+    def test_catalogue_people_open_their_arms(self):
+        _, characters, extras = actors.load_catalog(actors.DEFAULT_CATALOG, actors.DEFAULT_CATALOG.parent)
+        for entry in (*characters, *(entry for entry in extras if entry['kind'] == actors.KIND_PLAYER)):
+            with self.subTest(entry['id']):
+                glb = actors.SourceGlb(entry['file'])
+                nodes, tree, skin = glb.data['nodes'], actors.hierarchy(glb), glb.data['skins'][0]
+                joints = [node for node in tree if node in skin['joints']]
+                bind = []
+                for node in joints:
+                    world = tree[node][1].copy()
+                    world[:3, :3] /= np.cbrt(np.linalg.det(world[:3, :3]))
+                    bind.append(np.linalg.inv(world))
+                skeleton = actors.map_skeleton([nodes[node]['name'] for node in joints],
+                                               [joints.index(tree[node][0]) if tree[node][0] in joints else -1
+                                                for node in joints], np.array(bind))
+                self.assert_t_pose(SimpleNamespace(bind=np.array(bind)[:, :3], humanoid=SimpleNamespace(
+                    map=[(joint, *turn) for joint, turn in skeleton[2]])))
+
     def test_part_without_body_is_refused(self):
         path = armed(self.root / 'armado.glb')
         for broken, reason in ((part('asa', 'Asa'), 'não tem malha nem osso'),
@@ -251,7 +366,7 @@ class ActorsCase(unittest.TestCase):
                 output = self.root / 'catalogo.vig'
                 actors.pack_species(entry['species'], output)
                 [model] = Package(output).models
-                self.assertEqual(model.id, entry['id'])
+                self.assertEqual((model.id, model.humanoid), (entry['id'], None))
                 self.assertEqual(list(model.parts), [item['id'] for item in entry['species']['corpo']['partes']])
 
 

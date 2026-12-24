@@ -139,7 +139,8 @@ bool Upscaler::evaluate(vk::CommandBuffer cmd, const Quadro& q) {
         create.Feature = {q.color.size.width, q.color.size.height, q.output.size.width, q.output.size.height,
                           NVSDK_NGX_PerfQuality_Value(quality)};
         create.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes |
-                                      NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
+                                      NVSDK_NGX_DLSS_Feature_Flags_AutoExposure |
+                                      NVSDK_NGX_DLSS_Feature_Flags_DepthInverted;
         NVSDK_NGX_Handle* handle{};
         if (const auto result = NGX_VULKAN_CREATE_DLSS_EXT1(*gpu.device, cmd, 1, 1, &handle, values, &create);
             NVSDK_NGX_FAILED(result)) return fail("criação", result);
