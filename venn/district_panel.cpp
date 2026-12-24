@@ -9,6 +9,7 @@ using namespace mapview;
 constexpr ImGuiWindowFlags scrolling = ui::fixed & ~ImGuiWindowFlags_NoScrollbar;
 constexpr double farthest = 1.5, closest = 160.; // Pixels por metro.
 constexpr double smallest = .5;                  // Menor lado de um cenário desenhado, em metros.
+constexpr double curb = 3.;                      // Distância em que uma casa nova encosta na calçada, em metros.
 
 Point low(const Json& rect) { return {rect.at(0).get<double>(),rect.at(1).get<double>()}; }
 Point high(const Json& rect) { return {rect.at(2).get<double>(),rect.at(3).get<double>()}; }
@@ -76,19 +77,20 @@ void DistrictPanel::list(std::string_view open) {
 }
 
 void DistrictPanel::toolbar(bool editable) {
-    constexpr const char *select = "Selecionar", *create = "Criar cenário", *grid = "Encaixe 0,25 m", *frame = "Enquadrar",
-                         *more = "Mais";
+    constexpr const char *select = "Selecionar", *home = "Nova casa", *create = "Criar cenário", *grid = "Encaixe 0,25 m",
+                         *frame = "Enquadrar", *more = "Mais";
     const auto& style = ImGui::GetStyle();
     const auto width = [](const char* name) { return ImGui::CalcTextSize(name).x; };
     const float mark = ImGui::GetFrameHeight()+style.ItemInnerSpacing.x;
-    const bool whole = 3*mark+width(select)+width(create)+width(grid)+width(frame)+2*style.FramePadding.x+3*style.ItemSpacing.x <=
-                       ImGui::GetContentRegionAvail().x;
+    const bool whole = 4*mark+width(select)+width(home)+width(create)+width(grid)+width(frame)+2*style.FramePadding.x+
+                       4*style.ItemSpacing.x <= ImGui::GetContentRegionAvail().x;
     const auto choice = [&](const char* name, Tool next) {
         if (ImGui::RadioButton(name,tool == next)) { tool = next; gesture = Gesture::None; }
         ImGui::SameLine();
     };
     ImGui::BeginDisabled(!editable);
     choice(select,Tool::Select);
+    choice(home,Tool::House);
     choice(create,Tool::Create);
     ImGui::EndDisabled();
     if (whole) {
@@ -128,6 +130,10 @@ void DistrictPanel::canvas(const Canvas& map, const Json& district, bool editabl
 
     const Point p = map.world(io.MousePos);
     const Lot* chosen = find(selection);
+    // Terreno de uma casa nova, com o meio sob o cursor.
+    const Point front = low(district.at("terrain")), back = high(district.at("terrain"));
+    Point site = snap(p-(front+back)*.5);
+    if (const double gap = high(district.at("sidewalk")).y-front.y-site.y; snapping && std::abs(gap) <= curb) site.y += gap;
     const bool probing = hovered && !cancelled && gesture == Gesture::None;
     const Lot* under = probing && tool == Tool::Select ? pick(p) : nullptr;
     // Cantos do cenário selecionado: o canto oposto fica parado.
@@ -140,6 +146,9 @@ void DistrictPanel::canvas(const Canvas& map, const Json& district, bool editabl
         if (tool == Tool::Create) {
             anchor = snap(p);
             gesture = Gesture::Draw;
+        } else if (tool == Tool::House) {
+            action = {{"op","house"},{"position",coordinates(site)}};
+            tool = Tool::Select;
         } else if (tool == Tool::Duplicate && chosen) {
             action = {{"op","duplicate"},{"id",chosen->id},{"position",coordinates(snap(p-(chosen->a+chosen->b)*.5+chosen->position))}};
             tool = Tool::Select;
@@ -161,6 +170,10 @@ void DistrictPanel::canvas(const Canvas& map, const Json& district, bool editabl
         a = minPoint(anchor,tip);
         b = maxPoint(anchor,tip);
         ghost = true;
+    } else if (tool == Tool::House) {
+        a = front+site;
+        b = back+site;
+        ghost = hovered;
     } else if (chosen && (gesture == Gesture::Move || (tool == Tool::Duplicate && hovered))) {
         const Point from = gesture == Gesture::Move ? anchor : (chosen->a+chosen->b)*.5;
         const Point delta = snap(chosen->position+p-from)-chosen->position;
@@ -226,6 +239,12 @@ void DistrictPanel::canvas(const Canvas& map, const Json& district, bool editabl
 }
 
 void DistrictPanel::inspector(const Lot* chosen, std::string_view open, Json& action) {
+    if (tool == Tool::House) {
+        ImGui::TextColored(amber,"NOVA CASA");
+        ImGui::TextWrapped("Clique no mapa para colocar o terreno. A casa nasce sem móveis nem luzes, com portas, "
+                           "janelas e dois ambientes para refazer na Planta.");
+        return;
+    }
     if (tool == Tool::Create) {
         ImGui::TextColored(amber,"NOVO CENÁRIO");
         ImGui::TextWrapped("Arraste no mapa para desenhar a base do volume.");

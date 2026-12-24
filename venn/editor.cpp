@@ -139,8 +139,8 @@ void Editor::snapshot(bool fresh) {
     redos = integer();
     houses.resize(integer());
     for (auto& h : houses) h = text();
-    // As peças vêm no cabeçalho: só abrir um lugar passa de uma casa para o bairro inteiro.
-    if (house > houses.size() || area() != !bakedCount) throw std::runtime_error("Casa inválida");
+    // As peças vêm no cabeçalho: só abrir um lugar passa de uma casa para o bairro inteiro, que não tem nenhuma.
+    if (house > houses.size() || (area() && bakedCount)) throw std::runtime_error("Casa inválida");
     if (fresh) {
         edits.clear();
         cursor = 0;

@@ -178,8 +178,9 @@ class View:
             raise ValueError(f'A casa {self.root} não está mais no bairro. {_ELSEWHERE}')
         objects, by_id = [], {}
         if self.root is not None:
-            rows = authoring.select(document.buildings, house=self.root, kind='asset')['entities']
-            by_id = {row['id']: row for row in rows}
+            building = document.buildings[self.root]
+            by_id = {item.id: dict(item.describe(), revision=editing.revision(building, item))
+                     for item in building.entities.values() if item.kind == 'asset'}
             if self.known not in (None, by_id.keys()):
                 raise ValueError(f'As peças da planta da casa {self.root} mudaram fora do editor. Use Arquivo > Reabrir do disco.')
             objects = [by_id[f'{self.root}/{path}'] for path in self.pieces]
@@ -374,7 +375,7 @@ class View:
             if action['op'] == 'remove' and action['id'] == root:
                 raise ValueError(f'A casa {root} está aberta. {_ELSEWHERE}')
             opened = next((row for row in draft.data['buildings'] if row['id'] == root), None)
-            lots, d = district.edit(rows_draft, d, action, opened)
+            lots, d = district.edit(rows_draft, d, action, opened, self.document.path.parent)
             draft = self.compose(lots, changes, design)
             items = studio.validate(draft, d)
             neighborhood.check(draft, items)

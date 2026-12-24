@@ -56,6 +56,8 @@ def prepare(doc, d, root, entities, index, previous=None, *, ready=True):
     removed = d.get('removed', {})
     ranges = [[obj['batch'], obj['count'], obj['body'], obj['bodies']] for obj in index['objects']
               if root+'/'+obj['path'] in removed] if removed else []
+    if 'absent' in index:
+        ranges.append([0, 0, *index['absent']])
     return dict(entities=local, names=names, removed=ranges, layers=index['layers'], lamps=index['lamps'],
                 root=root, devices=devices(d, local), sound=acoustics.resolve(d, index, root)), payload, (key, names)
 

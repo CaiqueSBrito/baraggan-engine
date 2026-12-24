@@ -505,6 +505,8 @@ def build(data, identifier='A', position=(0, 0, 0), lamp=None):
             building.part(item['part'], kind, [], [item], [base], 'metal' if kind == 'gate' else 'concrete')
     building.add('grounds/fixtures', 'fixtures', boxes=[b for b in lot if 'part' not in b], collider='fixed')
     lights = data.get('lights', [])
+    if lamp is not None and f"{identifier}/{lamp['mount']}" not in building.entities:
+        lamp = None  # Casa sem o móvel do abajur.
     if lamp is not None:
         lights = [*lights, dict(lamp, id='abajur', power=1.21, radius=.42)]
     for light in lights:

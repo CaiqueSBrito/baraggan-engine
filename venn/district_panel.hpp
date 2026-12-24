@@ -21,7 +21,7 @@ public:
 
 private:
     using Point = glm::dvec2;
-    enum class Tool { Select, Create, Duplicate };
+    enum class Tool { Select, House, Create, Duplicate };
     enum class Gesture { None, Pan, Move, Resize, Draw };
     struct Lot {
         const Json* row;

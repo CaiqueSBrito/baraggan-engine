@@ -114,7 +114,7 @@ class Window:
     def snapshot(self, fresh):
         self.house, self.undos, self.redos = self.integer(), self.integer(), self.integer()
         self.houses = [self.text() for _ in range(self.integer())]
-        assert self.house <= len(self.houses) and self.area == (not self.pieces)
+        assert self.house <= len(self.houses) and not (self.area and self.pieces)
         for piece in self.pieces:
             piece['saved'] = struct.unpack('<5f', self.stream.read(20))
             piece['pose'] = list(piece['saved'])
@@ -441,6 +441,17 @@ class SessionTests(Case):
         self.assertEqual(window.request('redo'), '')
         self.assertEqual(house.read_json(self.path), json.loads(after))
         self.assertEqual(self.path.read_bytes(), after)
+
+    def test_new_empty_house_opens_and_takes_its_first_light(self):
+        window = self.open()
+        self.assertEqual(window.request('district', dict(op='house', position=[-24, 0])), '')
+        self.assertEqual(window.request('apply'), '')
+        window.visit(dict(source='district.json', casa='I'))
+        self.assertEqual((window.houses[window.house], window.pieces, window.area), ('I', [], False))
+        self.assertEqual(list(window.draft['construction']['rooms']), ['Frente', 'Fundos'])
+        self.assertEqual(window.request('arrange', dict(op='create_light', position=[1, 2, 3])), '')
+        self.assertEqual(window.request('apply'), '')
+        self.assertTrue(any(name.startswith('I/') for name in house.read_json(self.path)['studio']['lights']))
 
     def test_step_from_before_saving_does_not_bring_back_the_old_content_of_the_open_house(self):
         window = self.open()

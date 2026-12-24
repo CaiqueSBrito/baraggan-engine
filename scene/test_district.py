@@ -1,8 +1,10 @@
 """Bairro editado pelo mapa: mover, criar, duplicar, remover, limites e histórico."""
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+import construction
 import district
 import editing
 import house
@@ -41,7 +43,7 @@ class DistrictTests(unittest.TestCase):
         self.doc = editing.Document(self.path, neighborhood=True)
 
     def edit(self, **action):
-        self.commit(*district.edit(self.doc.data['buildings'], studio.contents(self.doc.data), action))
+        self.commit(*district.edit(self.doc.data['buildings'], studio.contents(self.doc.data), action, folder=self.path.parent))
 
     def undo(self):
         self.doc.publish('undo')
@@ -103,6 +105,32 @@ class DistrictTests(unittest.TestCase):
         self.undo()
         self.assertEqual(self.path.read_bytes(), before)
 
+    def test_new_house_starts_empty_and_every_room_can_be_redrawn(self):
+        before = self.path.read_bytes()
+        self.edit(op='house', position=[-24, 0])
+        items = self.doc.buildings['I'].entities.values()
+        self.assertEqual(sum(e.kind == 'room' for e in items), 2)
+        self.assertFalse([e.id for e in items if e.kind in ('asset', 'light')])
+        self.assertEqual(sum(e.kind == 'door' for e in items), 2)
+
+        def draw(**action):
+            data, _ = construction.source(self.doc, 'I')
+            layout = construction.edit(construction.design(data), self.doc.buildings['I'], action)
+            changed = deepcopy(self.doc.data)
+            construction.stage(self.doc, changed, 'I', layout)
+            self.doc = self.doc._candidate(changed)
+
+        draw(op='remove', id='I/room/fundos')
+        draw(op='room', name='Quarto', floor=0, rect=[-2.49, 6.05, 2.5, 13.25])
+        draw(op='room', name='Cozinha', floor=0, rect=[2.5, 6.05, 7.49, 13.25])
+        draw(op='remove', id='I/room/frente')
+        draw(op='room', name='Sala', floor=0, rect=[-2.49, -.73, 7.49, 6.05])
+        self.assertEqual([e.components['name'] for e in self.doc.buildings['I'].entities.values() if e.kind == 'room'],
+                         ['Quarto', 'Cozinha', 'Sala'])
+        self.doc = editing.Document(self.path, neighborhood=True)
+        self.undo()
+        self.assertEqual(self.path.read_bytes(), before)
+
     def test_refusals_leave_the_file_alone(self):
         self.edit(op='remove', id='B')
         before = self.path.read_bytes()
@@ -137,7 +165,7 @@ class DistrictTests(unittest.TestCase):
         self.assertEqual(rows[0]['overrides'], {coffee: dict(yaw=23)})
 
     def test_package_limits_are_refused_while_editing(self):
-        with self.assertRaisesRegex(ValueError, 'portas|grade'):
+        with self.assertRaisesRegex(ValueError, 'portas|Aproxime as casas'):
             for x in (-24, -48, -72, -96):
                 self.edit(op='duplicate', id='A', position=[x, 0])
 

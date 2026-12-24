@@ -201,7 +201,7 @@ def volumes(doc):
 
 
 def sheet(doc):
-    """Planta do bairro para o editor: lotes, cômodos do térreo, pista e calçada."""
+    """Planta do bairro para o editor: lotes, cômodos do térreo, pista, calçada e terreno de uma casa na origem."""
     rows, lots, volumes = [], [], []
     for key, building in doc.buildings.items():
         root = building.entities[key]
@@ -220,7 +220,7 @@ def sheet(doc):
             row['size'] = root.boxes[0]['size']
         rows.append(dict(row, rect=rect))
     _, road, sidewalk = _street(lots, volumes)
-    return dict(lots=rows, road=road, sidewalk=sidewalk)
+    return dict(lots=rows, road=road, sidewalk=sidewalk, terrain=_lot((0, 0, 0)))
 
 
 def houses(doc, primary):
@@ -402,8 +402,8 @@ class _Neighborhood:
             if key == self.primary:
                 combined.stairs = after.stairs
                 combined.entrances = after.entrances
-            else:
-                combined.lights.append(after.building.entities[key+'/light/abajur'].components)
+            elif lamp := after.building.entities.get(key+'/light/abajur'):
+                combined.lights.append(lamp.components)
         return combined
 
     def volumes(self):
@@ -499,7 +499,7 @@ def table(doc, d, entities, index, primary=None, previous=None, *, ready=True, f
                     world[name].update(light)
     removed = [[obj['batch'], obj['count'], obj['body'], obj['bodies']] for obj in index['objects']
                if obj['path'] in d.get('removed', {})]
-    if primary is None:
+    if 'absent' in index:
         removed.append([0, 0, *index['absent']])
     bindings = {name: graph for name, graph in d['bindings'].items() if name in world}
     npcs = {name: dict(npc, position=world[name]['position']) for name, npc in d.get('npcs', {}).items()}

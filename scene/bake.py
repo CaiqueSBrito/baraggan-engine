@@ -839,7 +839,9 @@ def light_grid(plan):
         if np.any(grid > 64):
             raise ValueError('grade de luz excede o volume de 16 m por eixo')
     elif np.any(grid > maximum):
-        raise ValueError(f'grade de luz excede {maximum} células de 25 cm (XYZ)')
+        (width, height, depth), (x, y, z) = grid / 4, (n // 4 for n in maximum)
+        raise ValueError(f'As casas jogáveis juntas ocupam {width:.0f} m de largura, {depth:.0f} m de profundidade e '
+                         f'{height:.0f} m de altura; o máximo é {x} × {z} × {y} m. Aproxime as casas.')
     return grid, limits
 
 
@@ -1203,7 +1205,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
     if neighborhood is not None:
         plan = neighborhood.compose(layer_names, procedural_index)
         rooms = {zone[0]: zone[0] for zone in plan.zones}
-        # Casa que tem abajur, objetos interativos e picape; None na área do bairro.
+        # Casa que pode ter abajur e objetos interativos, e tem a picape; None na área do bairro.
         home = neighborhood.primary
         primary = (0., 0., 0.) if home is None else neighborhood.positions[home]
     else:
@@ -1215,7 +1217,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
     bodies.extend([None] * 4)
     # Camada de cada corpo no atlas, ou o material do som de quem não tem uma só.
     sounds = [None] * len(bodies)
-    clues = np.empty((3, 3), dtype='<f4')
+    clues = np.zeros((3, 3), dtype='<f4')
     extra_flags = {}
 
     entities = plan.building.entities
@@ -1321,12 +1323,13 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
         for box in boxes:
             material = box['material']
             procedural_index(material)
-    if home is None:
+    lamp = None if home is None else plan.building.entities.get(home+'/light/abajur')
+    if lamp is None:
         # O motor trata a primeira lâmpada como a principal: sem abajur, ela não emite nada.
         x0, z0, x1, z1, top = plan.light_limits()
         lamp = dict(position=((x0+x1)/2, top/2, (z0+z1)/2), power=0, radius=.22)
     else:
-        lamp = plan.building.entities[home+'/light/abajur'].components
+        lamp = lamp.components
     resident = len(layers)
     files = {}
     pending_parts = []
@@ -1480,13 +1483,14 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
     for file in files.values():
         file.save_views()
     del files
-    if home is None:
+    absent = bodies[table:table+4] == [None] * 4
+    if absent:
         # Os índices dos quatro objetos são fixos no motor: corpos sem volume, que o Studio marca como retirados.
         x, _, z = lamp['position']
         bodies[table:table+4] = [(x, z, 0, 0, 1, 0, -100, -100)] * 4
         sounds[table:table+4] = [acoustics.body('madeira')] * 4
     if None in bodies:
-        raise ValueError('a ocorrência requer table, chair, rug e radiogram')
+        raise ValueError('a planta precisa ter table, chair, rug e radiogram, ou nenhum deles')
     if neighborhood is not None:
         # No fim da lista, para que o cenário não mude o número de nenhum corpo das casas.
         for box in neighborhood.volumes():
@@ -1640,7 +1644,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
         index.update(layout=layout, layers=layer_names, rooms=rooms, lamps=lamps, sound=dict(
             bodies=sounds, floors=[flooring[zone[0]] for zone in plan.zones],
             panes=[acoustics.pane(*pane) for pane in plan.panes]))
-        if home is None:
+        if absent:
             index['absent'] = [table, 4]  # Primeiro corpo e quantidade dos objetos interativos que não existem.
         if out.tell() != size:
             raise ValueError('tamanho inesperado ao gravar o pacote VIG9')
