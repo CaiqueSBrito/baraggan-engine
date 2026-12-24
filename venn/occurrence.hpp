@@ -1,8 +1,10 @@
 #pragma once
 
+#include "mark.hpp"
 #include <glm/vec3.hpp>
 #include <array>
 #include <cstdint>
+#include <span>
 
 namespace venn {
 enum Resident { Mara, Daren, Lia, Nilo, Parasite, ActorCount };
@@ -14,6 +16,7 @@ struct Actor {
     glm::vec3 feet{};
     float yaw{}, speed{}, talk{}, blink{}, hurt{};
     bool visible = true, alive = true;
+    std::span<const Mark> marks; // Do dono do estado; duram até o próximo Actors::animate.
 };
 struct GameState {
     std::array<Actor,ActorCount> actors{};

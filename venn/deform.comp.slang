@@ -9,7 +9,7 @@ struct Body {
     float3 gaze;                         // Quanto a íris anda sobre o olho, em metros no mundo.
     uint morphs;                         // Primeira palavra da tabela de expressões em `rest`.
     float expression[shapes];
-    uint surface;                        // Força da pele, dos olhos e do cabelo, um byte cada.
+    uint surface;                        // Face::surface, um byte cada, com 2 valendo 255; no último byte, quantas marcas.
 };
 [[vk::push_constant]] ConstantBuffer<Body> body;
 [[vk::binding(0)]] ByteAddressBuffer rest; // Aparência de 128 camadas, vértices e expressões.
@@ -18,6 +18,7 @@ struct Body {
 
 static const uint layers = 128, vertexBytes = 52, morphBytes = 4 + 24*shapes, posedBytes = 60;
 static const float gazeRange = .0075; // Repetido em flesh.slang.
+static const uint blood = 1, band = 1, whole = 2; // Mark e Marking em actors.cpp.
 
 [shader("compute")]
 [numthreads(64,1,1)]
@@ -29,6 +30,7 @@ void main(uint id : SV_DispatchThreadID) {
     const uint tag = rest.Load(at + 32); // Camada nos 7 bits baixos; expressão + 1 nos demais.
     const uint occlusion = rest.Load(at + 36), joints = rest.Load(at + 40), weights = rest.Load(at + 44);
     const uint layer = tag % layers, morph = tag / layers;
+    const float3 still = p; // Repouso: onde as marcas caem, antes das expressões e do collapse.
     if (morph != 0) {
         uint delta = 4*body.morphs + morphBytes*(morph - 1) + 4;
         for (uint j = 0; j < shapes; ++j, delta += 24) {
@@ -54,11 +56,54 @@ void main(uint id : SV_DispatchThreadID) {
     posed.Store3(to,asuint(body.origin + position));
     posed.Store3(to + 12,asuint(normal));
     posed.Store2(to + 24,uv);
-    posed.Store3(to + 32,uint3(asuint(float(layer)),occlusion,asuint(1.))); // Céu inteiro.
-    // No lugar da luz assada: força e espessura da superfície, para onde o olho aponta e a aparência da camada.
+    // No lugar da luz assada e do céu: força e espessura da superfície, para onde o olho aponta e a aparência da camada.
     const uint look = rest.Load(4*layer), kind = look >> 24;
     const uint power = kind == 0 ? 0 : (body.surface >> (8*(kind - 1))) & 255u;
     const uint thin = uint(255.*saturate(asfloat(rest.Load(at + 48))) + .5);
     const uint3 aim = uint3(255.*saturate(.5 + .5*body.gaze/gazeRange) + .5);
-    posed.Store4(to + 44,uint4(power | (thin << 8),aim.x | (aim.y << 8) | (aim.z << 16),0,look));
+    uint sky = asuint(1.), day = power | (thin << 8), night = 0; // Céu inteiro, sem marca.
+    uint dusk = aim.x | (aim.y << 8) | (aim.z << 16);
+    const uint marks = body.surface >> 24;
+    if (marks != 0 && kind != 2) { // O olho não se marca: a mesma palavra leva o olhar dele.
+        float4 field = float4(0.);
+        float age = 0., strongest = 0.;
+        for (uint m = 0; m < marks; ++m) {
+            const uint row = 3*body.palette - 6*(m + 1);
+            const float4 spot = palette[row], toward = palette[row + 1], info = palette[row + 2];
+            const uint what = asuint(info.x), shape = asuint(info.y);
+            if (what <= blood && strongest == 0.) age = info.z; // Longe da marca também: a idade interpola.
+            float inside = 0.;
+            for (uint k = 0; k < 32; k += 8) {
+                const uint share = (weights >> k) & 255u, joint = (joints >> k) & 255u;
+                if (share == 0) break;
+                const uint4 set = asuint(palette[row + 4 + joint/128]);
+                if (((set[(joint/32) & 3u] >> (joint & 31u)) & 1u) != 0) inside += float(share)/255.;
+            }
+            if (inside == 0.) continue;
+            float near = 1.;
+            if (shape != whole) {
+                float3 away = still - spot.xyz;
+                if (what == blood && away.y < 0.) away.y *= .4; // Escorre.
+                const float along = dot(away,toward.xyz);
+                // Para fora, a marca atravessa a roupa até a pele; do meio para trás, some depressa.
+                const float gap = shape == band ? abs(along) : length(away - abs(along)*toward.xyz);
+                near = saturate(1. - .5*gap/spot.w);
+            }
+            const float value = near*inside*toward.w;
+            if (what <= blood && value > strongest) { strongest = value; age = info.z; }
+            field[what] = max(field[what],value);
+        }
+        // O repouso é interpolado entre os vértices: todo vértice do corpo grava a marca, não só os que a tocam.
+        const float4 middle = palette[3*body.palette - 3]; // Centro e escala do corpo, iguais em todas as marcas.
+        // O repouso, com o maior lado do corpo perto de 1,7, para o ruído das bordas.
+        const float3 place = saturate(.5 + .5*(still - middle.xyz)*middle.w);
+        const uint4 bytes = uint4(255.*field + .5);
+        const uint2 plane = uint2(4095.*place.xy + .5);
+        sky = asuint(float(plane.x | (plane.y << 12)));
+        dusk = uint(255.*age + .5) | (uint(65535.*place.z + .5) << 8);
+        day |= bytes.w << 16;
+        night = bytes.x | (bytes.y << 8) | (bytes.z << 16);
+    }
+    posed.Store3(to + 32,uint3(asuint(float(layer)),occlusion,sky)); // Com marca, onde o ponto fica no repouso; sem ela, céu inteiro.
+    posed.Store4(to + 44,uint4(day,dusk,night,look));
 }

@@ -86,11 +86,21 @@ void Avatar::advance(const Exploration& player, const View& eye, const Stance& s
     }
     verticalFov = 2*std::atan(natural/(eye.zoom*magnification));
 
+    // O tronco acompanha o desequilíbrio do passo; parado, o lean é zero e nada muda.
+    const auto& balance = player.balance();
+    const glm::vec2 lean{balance.lean.x*right.x+balance.lean.y*right.z,
+                         glm::dot(balance.lean,glm::normalize(glm::vec2(forward.x,forward.z)))};
+    sway = placed ? ease(sway,lean,dt) : lean;
+    if (glm::distance(sway,lean) < 1e-3f) sway = lean;
+    bane.yaw -= .35f*sway.x;
+    bane.lean = .4f*sway;
+    if (balance.stumble > 0) bane.hurt = std::max(stance.hurt,.5f);
+
     // Primeiro para o lado, depois para trás: com a parede às costas a câmera fica ao lado da cabeça.
     // Sem espaço ao lado, o recuo encurta junto, senão a cabeça cobriria o centro da tela.
-    const auto side = right*arm.x;
-    auto back = forward*arm.y;
-    back.y = rise*std::tanh(back.y/rise);
+    const auto side = right*(arm.x+.10f*sway.x);
+    auto back = forward*(arm.y+.10f*sway.y);
+    back.y = rise*std::tanh(back.y/rise) - .06f*glm::length(sway);
     const auto open = [&](glm::vec3 from, glm::vec3 path) {
         const float length = glm::length(path);
         if (length <= 0) return 1.f;
@@ -123,6 +133,9 @@ const View& Avatar::frame(const View& eye) {
     shown.eye = position;
     shown.zoom *= magnification;
     shown.torch = torch;
+    // O foco vale para o olho; daqui ele fica mais longe, e o corpo e a arma à frente continuam nítidos.
+    shown.focus.distance += glm::dot(eye.eye-position,glm::normalize(eye.forward));
+    shown.focus.front = !bane.visible;
     return shown;
 }
 

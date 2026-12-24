@@ -18,6 +18,7 @@ struct Stance {
     std::optional<float> reload; // progresso de 0 a 1
     unsigned shots = 0;          // contador de disparos; cada mudança toca o recuo
     float figure = 36.f;         // distância do personagem mais próximo no centro do olhar
+    std::string_view speaker;    // com quem conversa, pelo id que Actors conhece; vazio fora de conversa
 };
 
 // Corpo do jogador e câmera sobre o ombro. View continua sendo o olho do personagem, de onde saem
@@ -41,6 +42,7 @@ private:
     View::Torch torch;
     glm::vec3 position{}, target{};
     glm::vec2 arm{};        // direita e frente do olho, em metros
+    glm::vec2 sway{};       // tronco fora do prumo: direita e frente, seguindo o desequilíbrio do passo
     float magnification = 1; // fator sobre View.zoom
     glm::vec2 reach{1};     // fração livre de parede em cada trecho do braço
     float verticalFov = 1;  // radianos, já ampliado

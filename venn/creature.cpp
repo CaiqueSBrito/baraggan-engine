@@ -813,19 +813,33 @@ Creature::Walk Creature::walk(const World& world, vec3 goal, float pace, float d
     const auto way = locomotion();
     if (!way) return Walk::Blocked;
     const float redirect = std::max(.05f,species_->model.radius);
+    // Quanto do passo o chão deixa dar; no ar, na parede e sem corpo, o pedido inteiro.
+    const auto grip = [&](float asked, vec3 next) {
+        return up_ != upward || species_->bodiless ? asked
+            : footing_.along(world.room,world.view.wetness,feet_,next,asked,way->speed,speed_,species_->model.radius,dt);
+    };
     Navigator::Progress step;
     if (way->climbs) {
         const vec3 before = up_;
         // Espera o corpo dobrar a quina; sem isso ele giraria por dentro de uma parede fina.
         const float bent = upright_ ? 1 : std::clamp(.35f+glm::dot(axis(),up_),0.f,1.f);
-        const auto moved = world.navigation.follow(trek_,feet_,up_,goal,dt,pace*bent,way->climber,redirect);
+        float ease = 1;
+        if (trek_.next < trek_.points.size() && trek_.points[trek_.next].link != Hold::Link::Fly && way->speed*pace > 0) {
+            const float asked = way->speed*pace;
+            ease = grip(asked,trek_.points[trek_.next].p)/asked;
+        }
+        const auto moved = world.navigation.follow(trek_,feet_,up_,goal,dt,pace*bent*ease,way->climber,redirect);
         if (up_ != before) lean();
         if (up_ != upward) wish_ = moved.heading;
         else if (const vec2 ahead = xz(moved.heading); norm2(ahead) > .01f) turn(yaw_,std::atan2(ahead.x,ahead.y),dt);
         // No ar não há passo nem rastro.
         const bool flying = trek_.next < trek_.points.size() && trek_.points[trek_.next].link == Hold::Link::Fly;
         step = {moved.arrived,flying ? 0 : moved.traveled};
-    } else step = world.navigation.follow(route_,feet_,yaw_,goal,dt,way->speed*pace,way->traveler,redirect);
+    } else {
+        const float asked = way->speed*pace;
+        const float given = route_.next < route_.points.size() ? grip(asked,route_.points[route_.next].p) : asked;
+        step = world.navigation.follow(route_,feet_,yaw_,goal,dt,given,way->traveler,redirect);
+    }
     stride_ += step.traveled;
     trail_ += step.traveled;
     if (species_->stride > 0 && stride_ >= species_->stride) {
@@ -1567,6 +1581,7 @@ void Creature::restore(const Json& in) {
     const auto body = in.find("corpo");
     if (body == in.end()) broken("falta corpo");
     next.wounds_.restore(*body);
+    next.footing_ = {};
     fields(next,reader);
     const auto known = [&](int habit) { return habit >= 0 && habit < int(next.habits_.size()); };
     if (!std::ranges::all_of(next.passages_,[&](const Passage& p) { return known(p.from) && known(p.to); }) ||

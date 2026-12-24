@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mark.hpp"
 #include "visibility.hpp"
 #include <glm/ext/quaternion_float.hpp>
 #include <glm/mat3x4.hpp>
@@ -20,6 +21,7 @@
 namespace venn {
 struct GameState;
 namespace motion { struct Style; }
+namespace ragdoll { struct Rig; struct Figure; class Falls; }
 
 enum class ResidentMotion {
     Auto, Walk, Limp, Idle, Carried, Clean, Die, Drink, Eat, Fall, Fear, Lie, Pain, Shock, Sit, Sleep, Stand, Talk,
@@ -52,12 +54,15 @@ struct BanePose {
     float aimTime{};
     bool visible{}, crouched{}, aiming{};
     float hurt{}; // 0 a 1; ferido, manca.
+    glm::vec2 lean{}; // Tronco fora do prumo: para a direita e para a frente, em radianos.
     // Raise..Reload4 sobrepõem o gesto, no instante `seconds`, ao tronco.
     BaneMotion action{};
     float seconds{};
     // Camada de apoio mascarada só em ShoulderR, com peso suavizado.
     bool carrying{};
     bool armed = true; // Falso com as mãos ocupadas: a arma sai de cena.
+    // Só precisam durar a chamada de animate.
+    std::span<const Mark> marks;
 };
 
 struct CharacterInfo {
@@ -74,6 +79,7 @@ struct PlacedActor {
     float seconds = -1.f; // Tempo desde o início da pose escolhida; negativo: ele já está nela.
     Posture posture = Posture::Normal;
     Face face;
+    std::span<const Mark> marks;
 };
 // Quem percorre em torno de `center` o circuito que mostra um perfil de movimento: parado, andar, curva, correr,
 // recuar, lateral e virar. Só depende do tempo, em segundos, e recomeça a cada volta.
@@ -89,6 +95,7 @@ struct CreaturePose {
     float hurt{};                       // 0 a 1.
     bool alive = true, visible = true;
     std::span<const std::string_view> lost; // Ids das partes que não estão no corpo.
+    std::span<const Mark> marks;
 };
 // Caixa de uma parte da espécie em repouso, com os pés na origem, a frente em +Z e +Y para fora do apoio.
 struct PartBounds {
@@ -111,7 +118,7 @@ struct Deformation {
     glm::vec3 gaze;         // Quanto a íris anda sobre o olho, em metros no mundo.
     uint32_t morphs;        // Onde as expressões começam em meshes(), em palavras de 32 bits.
     Expression expression;
-    uint32_t surface;       // Face::surface, um byte cada, com 2 valendo 255.
+    uint32_t surface;       // Face::surface, um byte cada, com 2 valendo 255; no último byte, quantas marcas.
 };
 static_assert(sizeof(Deformation) == 88);
 struct ActorBody {
@@ -135,6 +142,12 @@ public:
     // Perfis de movimento por cima dos do pacote, chave a chave e campo a campo, já no próximo quadro; vazio, volta a
     // eles. Tabela inválida lança motion::ProfilesError, com o motivo em português, e nada muda.
     void setMotion(const nlohmann::json& profiles);
+    // Corpos caídos: enquanto `falls` tiver o id de alguém, é a pose dela que aparece. Precisa durar; nulo desliga.
+    void setFalls(const ragdoll::Falls* falls);
+    // O que derruba um corpo: o esqueleto dele como apareceu no último quadro; vazio se não estava em cena.
+    // `id` é o do objeto na planta ou da criatura; no elenco da ocorrência, o do modelo.
+    [[nodiscard]] std::optional<ragdoll::Figure> figure(std::string_view id) const;
+    [[nodiscard]] const ragdoll::Rig* rig(std::string_view model) const; // Nulo em quem não tem juntas.
     [[nodiscard]] std::span<const motion::Style> motionStyles() const;
     // Quem pode andar pela base: os personagens, o jogador e as criaturas com corpo de gente.
     [[nodiscard]] std::vector<MotionBody> motionBodies() const;
@@ -149,12 +162,15 @@ public:
 
     [[nodiscard]] std::span<const CharacterInfo> characters() const;
     [[nodiscard]] const CharacterInfo* findCharacter(std::string_view id) const;
+    // Meio dos olhos, no mundo, de quem está em cena e de pé: pelo id do objeto na planta ou, no elenco da
+    // ocorrência, pelo do personagem.
+    [[nodiscard]] std::optional<glm::vec3> eyes(std::string_view id) const;
     // Partes com malha, contendo o que as expressões do rosto ou do corpo movem; vazio sem modelo.
     [[nodiscard]] std::vector<PartBounds> partBounds(std::string_view species) const;
 
     [[nodiscard]] std::span<const std::byte> meshes() const; // Tudo em repouso, como a GPU lê; não muda.
     [[nodiscard]] std::span<const ActorBody> bodies() const; // Um por personagem à vista.
-    [[nodiscard]] std::span<const glm::mat3x4> palette() const; // Linhas da transformação de cada junta.
+    [[nodiscard]] std::span<const glm::mat3x4> palette() const; // Linhas da transformação de cada junta; antes das de um corpo, as marcas dele.
     [[nodiscard]] std::span<const uint32_t> indices() const;
     [[nodiscard]] uint64_t indexRevision() const; // Muda junto com indices(); nunca zero com corpos.
     // Camadas de textura em BC7 com mipmaps, lidas do arquivo só na carga: a cor de todas, depois as normais.

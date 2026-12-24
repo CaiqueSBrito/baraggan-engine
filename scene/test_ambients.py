@@ -1,4 +1,4 @@
-"""Névoa e eco por cômodo: publicação, limites, padrão, planta e chegada aos pacotes."""
+"""Névoa, eco e desfoque por cômodo: publicação, limites, padrão, planta e chegada aos pacotes."""
 import json
 from pathlib import Path
 import struct
@@ -21,7 +21,7 @@ import works
 
 
 ROOM = 'B/sala'
-THICK = dict(fog=2.5, low=.8, reverb=.5)
+THICK = dict(fog=2.5, low=.8, reverb=.5, blur=1.5)
 
 
 class AmbientTests(unittest.TestCase):
@@ -64,18 +64,18 @@ class AmbientTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), after)
 
     def test_defaults_are_not_written(self):
-        self.publish({ROOM: dict(fog=1, low=0.0, reverb=1.5), 'A/cozinha': dict(fog=1.0, low=0, reverb=1)})
+        self.publish({ROOM: dict(fog=1, low=0.0, reverb=1.5), 'A/cozinha': dict(fog=1.0, low=0, reverb=1, blur=1)})
         self.assertEqual(house.read_json(self.path)['studio']['ambients'], {ROOM: dict(reverb=1.5)})
         self.publish({ROOM: dict(reverb=1)})
         self.assertNotIn('ambients', house.read_json(self.path).get('studio', {}))
 
     def test_limits_are_inclusive(self):
-        for item in (dict(fog=0, reverb=0), dict(fog=4, low=1, reverb=2)):
+        for item in (dict(fog=0, reverb=0, blur=0), dict(fog=4, low=1, reverb=2, blur=2)):
             self.draft['ambients'] = {ROOM: item}
             studio.validate(self.doc, self.draft)
 
     def test_bad_values_and_keys_are_refused(self):
-        items = [dict(fog=4.01), dict(fog=-.1), dict(low=1.1), dict(reverb=2.1), dict(fog=float('nan')),
+        items = [dict(fog=4.01), dict(fog=-.1), dict(low=1.1), dict(reverb=2.1), dict(blur=2.1), dict(fog=float('nan')),
                  dict(fog='1'), dict(fog=True), dict(brilho=1), 2]
         # A casa C é cenário: não tem cômodos.
         keys = ['sala', 'B/room/sala', 'B/porao', 'C/sala', 'Z/sala', 'B/Sala', '']

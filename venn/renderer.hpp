@@ -50,12 +50,16 @@ struct View {
     glm::vec4 dustFeet{}, dustMotion{};
     std::array<glm::vec4, dust::breachFloats> dustBreach{};
     bool bloom = false; // Difusão HDR das altas luzes; ligar no perfil padrão só após medir custo.
+    // Foco da lente. `aperture` é o diâmetro dela em metros: zero não desfoca e o passe não existe.
+    struct Focus { float distance = 2, aperture = 0; bool front = true; } focus; // `front`: desfoca também antes do foco.
+    bool depthOfField = true; // Escolha do jogador; quem conduz `focus` a respeita.
+    bool gauge = false;       // Mede a distância no centro da vista, que chega em Metrics::centre.
     std::vector<tv::Screen> televisions; // Uma por TV da casa; vazio não desenha tela.
     struct Torch { glm::vec3 from, to; };
     std::optional<Torch> torch; // Lanterna longe da câmera; vazio a prende ao olho.
 };
 
-enum Effect { Characters, Sun, Streaming, Lamp, Beam, Probe, Materials, Glass, FogPass, Lighting, Dust, Meter, BloomPass, Resolve, EffectCount };
+enum Effect { Characters, Sun, Streaming, Lamp, Beam, Probe, Materials, Glass, FogPass, Lighting, Dust, Meter, DefocusPass, BloomPass, Resolve, EffectCount };
 
 struct Metrics {
     std::string adapter;
@@ -67,6 +71,7 @@ struct Metrics {
     double cpuMs{}, gpuMs{};
     double shadowsMs{}, surfacesMs{}, lightingMs{}, resolveMs{};
     std::array<double,EffectCount> effects{};
+    float centre{}; // Metros ao longo do olhar até o que está no centro da vista; zero sem View::gauge.
     uint64_t allocated{}, localUsage{}, localBudget{};
     uint64_t usagePeak{}, budgetLow{UINT64_MAX};
     bool driverBudget{};

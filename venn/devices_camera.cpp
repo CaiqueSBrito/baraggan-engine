@@ -715,6 +715,7 @@ void CameraSurveillance::capture(Renderer& renderer, View& view, const GameState
         View feedView = view;
         feedView.eye = placement.position;
         feedView.forward = unit(placement.forward);
+        feedView.focus.aperture = 0; // A câmera de vigilância vê tudo nítido.
         return renderer.requestFeed(feedView, feedWidth, feedHeight);
     };
     if (!data.pendingFeed && data.photoActive && data.photoRequest && !data.monitorOpen &&

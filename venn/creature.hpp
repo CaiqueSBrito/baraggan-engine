@@ -1,5 +1,6 @@
 #pragma once
 #include "acoustics.hpp"
+#include "footing.hpp"
 #include "navigation.hpp"
 #include <glm/gtc/quaternion.hpp>
 #include <nlohmann/json_fwd.hpp>
@@ -481,6 +482,7 @@ private:
     float choreTime_ = 0;
     uint32_t rng_;
     Route route_, probe_;
+    Footing footing_; // Não é salvo.
     Trek trek_, probeTrek_; // No lugar delas quando a parede, o teto ou o voo funciona.
     Attack attack_;
     Task task_;

@@ -135,6 +135,8 @@ struct Behavior::State {
     Heard noise, squeal;
     const Room* room{};
     std::array<Route,ActorCount> routes;
+    std::array<Footing,ActorCount> footings;
+    float wetness{};
     std::array<Memory,4> memory{};
     Navigator navigator{lot,{-7.04f,-7.04f},{12.16f,20.16f}};
     float elapsed{}, observed{}, huntAfter{}, phaseTime{}, alarm{}, pipeProgress{};
@@ -204,7 +206,12 @@ struct Behavior::State {
 
     bool move(Actor& actor, int id, vec3 goal, float dt, float pace = 1) {
         const auto& profile = profiles[id];
-        const float speed = profile.speed*pace/(1.f+std::max(0.f,actor.hurt)*.75f);
+        const float asked = profile.speed*pace/(1.f+std::max(0.f,actor.hurt)*.75f);
+        const auto& route = routes[id];
+        const float speed = route.next < route.points.size()
+            ? footings[id].along(*room,wetness,actor.feet,route.points[route.next].p,asked,profile.speed,actor.speed,
+                                 profile.body.radius,dt)
+            : asked;
         const auto progress = navigator.follow(routes[id],actor.feet,actor.yaw,goal,dt,speed,profile.body,
                                                id == Parasite ? .05f : .26f);
         actor.speed = progress.traveled/dt;
@@ -292,6 +299,7 @@ struct Behavior::State {
     void reset(GameState& game) {
         memory = {};
         for (auto& route : routes) route.clear();
+        footings = {};
         elapsed = observed = game.elapsed;
         huntAfter = phaseTime = alarm = creatureMemory = creatureFall = 0;
         restArmed = game.elapsed >= (24.f*60-startMinute)*60/clockRate;
@@ -981,6 +989,7 @@ void Behavior::advance(GameState& game, const View& view, float dt) {
     if (!(dt > 0) || !std::isfinite(dt)) return;
     auto& s = *state;
     s.updateGeometry(view);
+    s.wetness = view.wetness;
     if (game.elapsed < s.observed) s.reset(game);
     const bool justExpelled = game.expelled && !std::exchange(s.expelled,game.expelled);
     if (justExpelled) {

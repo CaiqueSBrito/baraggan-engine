@@ -194,6 +194,13 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         room.panes.push_back({{v[0],v[1]},{v[2],v[3]},{v[4],v[5]},v[6],v[7]});
     }
     room.sounds.clear();
+    room.slicks.clear();
+    room.floorSlips.clear();
+    room.damp = 1;
+    if (const auto slips = data.find("slips"); slips != data.end()) {
+        room.floorSlips = slips->get<std::vector<float>>();
+        if (room.floorSlips.size() != room.zones.size()) throw std::runtime_error("Escorregamento dos cômodos incompatível com casa.vig");
+    }
     room.npcs.clear();
     room.blueprints.reset();
     room.profiles.reset();
@@ -284,7 +291,8 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
     if (const auto it = data.find("ambients"); it != data.end())
         for (size_t i = 0; i < room.zones.size(); ++i)
             if (const auto item = it->find(room.zones[i].name); item != it->end())
-                ambients[i] = {item->value("fog",1.f),item->value("low",0.f),item->value("reverb",1.f)};
+                ambients[i] = {item->value("fog",1.f),item->value("low",0.f),item->value("reverb",1.f),
+                               item->value("blur",1.f)};
     exterior = {};
     if (const auto it = data.find("exterior"); it != data.end() && it->is_object()) {
         exterior.view = std::clamp(it->value("view",exterior.view),40.f,600.f);

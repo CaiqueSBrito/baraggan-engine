@@ -17,6 +17,12 @@ constexpr double positionLimit = 1000, powerLimit = 1000, minRadius = .02, maxRa
 constexpr double minRange = .5, maxRange = 12, minLampRadius = .05, minAngle = 5, maxAngle = 170, maxBounce = 4;
 constexpr glm::vec3 defaultDecalNormal(0,1,0), defaultDecalColor(.12f,.09f,.07f);
 constexpr double defaultDecalRadius = .25, defaultDecalOpacity = .65;
+// Sujeira, água e sangue, nesta ordem; slip 0 não grava o campo.
+constexpr struct { double radius, opacity, slip; glm::vec3 color; } stains[] = {
+    {defaultDecalRadius,defaultDecalOpacity,0,defaultDecalColor},
+    {.45,.35,.55,glm::vec3(.05f,.06f,.065f)},
+    {.35,.88,.8,glm::vec3(.17f,.010f,.007f)},
+};
 
 const Json& field(const Json& object, std::string_view key) {
     static const Json absent;
@@ -241,6 +247,11 @@ void drawMaterial(DraftEdit& edit, const Json& layers, int layer) {
     inheritedScalar(material,"roughness","Sobrescrever rugosidade",.5);
     inheritedScalar(material,"metallic","Sobrescrever metalicidade",0);
     scalar(material,"scale","Escala UV",1,.01f,minScale,maxScale);
+    fieldLabel(material,"slip","Escorregamento");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("0 é firme; 1, sabão. Só vale no piso e para quem corre.");
+    ImGui::PushID("slip");
+    if (const auto value = drag("##valor",number(field(material.data(),"slip"),0,1).value_or(0),.01f,0,1)) material.set("slip",*value);
+    ImGui::PopID();
     fieldLabel(material,"sound","Som");
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("De que a superfície é feita para o som: o quanto ela abafa e como soam os passos.");
     if (const auto value = Finishes::soundMaterial(field(material.data(),"sound"))) {
@@ -311,19 +322,24 @@ bool Finishes::decal(Json& draft, const std::string& root, std::size_t index) {
     ImGui::TextUnformatted("Opacidade");
     if (const auto opacity = drag("##opacidade",number(field(decal,"opacity"),0,1).value_or(defaultDecalOpacity),
                                   .01f,0,1)) edit.write("decals")[index]["opacity"] = *opacity;
+    ImGui::TextUnformatted("Escorregamento");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("0 é firme; 1, sabão. Só vale no piso e para quem corre.");
+    if (const auto slip = drag("##escorregamento",number(field(decal,"slip"),0,1).value_or(0),.01f,0,1)) edit.write("decals")[index]["slip"] = *slip;
     ImGui::PopID();
     ImGui::PopID();
     return edit.changed;
 }
 
-std::size_t Finishes::addDecal(Json& draft, const std::string& root, glm::vec3 position, glm::vec3 normal) {
+std::size_t Finishes::addDecal(Json& draft, const std::string& root, glm::vec3 position, glm::vec3 normal, Stain stain) {
     const std::size_t count = decalCount(draft,root);
     if (count >= decalLimit) return decalLimit;
     const glm::vec3 direction = glm::dot(normal,normal) > 0 ? glm::normalize(normal) : defaultDecalNormal;
+    const auto& look = stains[std::size_t(stain)];
+    Json decal{{"position",array(glm::clamp(position,-float(positionLimit),float(positionLimit)))},
+        {"normal",array(direction)},{"radius",look.radius},{"color",array(look.color)},{"opacity",look.opacity}};
+    if (look.slip > 0) decal["slip"] = look.slip;
     DraftEdit edit{draft,root};
-    edit.write("decals").push_back({{"position",array(glm::clamp(position,-float(positionLimit),float(positionLimit)))},
-        {"normal",array(direction)},{"radius",defaultDecalRadius},{"color",array(defaultDecalColor)},
-        {"opacity",defaultDecalOpacity}});
+    edit.write("decals").push_back(std::move(decal));
     return count;
 }
 
@@ -492,8 +508,12 @@ void Finishes::apply(FinishData& snapshot, Room& room, const Json& finishes, con
         const double magnitude = std::max({std::abs(normal->x),std::abs(normal->y),std::abs(normal->z)});
         if (magnitude == 0) continue;
         *normal /= magnitude;
+        const glm::vec3 facing = glm::normalize(*normal);
         snapshot.decals[snapshot.flags.y++] = {{*position,float(*radius)},
-            {glm::vec3(glm::normalize(*normal)),0.f},{*color,float(*opacity)}};
+            {facing,0.f},{*color,float(*opacity)}};
+        // Só mancha no chão, virada para cima, faz escorregar.
+        if (const double slip = number(field(decal,"slip"),0,1).value_or(0); slip > 0 && facing.y > .7f)
+            room.slicks.push_back({*position,float(*radius),float(slip)});
     }
 
     const auto& lights = field(house,"lights");
@@ -520,6 +540,7 @@ void Finishes::apply(FinishData& snapshot, Room& room, const Json& finishes, con
     const auto& exterior = field(house,"exterior");
     const auto sky = number(field(exterior,"sky"),0,2), sun = number(field(exterior,"sun"),0,2);
     const auto wetness = number(field(exterior,"wetness"),0,2);
+    if (wetness) room.damp = float(*wetness);
     if (sky || sun || wetness) {
         snapshot.flags.w = 1;
         snapshot.exterior = {float(sky.value_or(1)),float(sun.value_or(1)),float(wetness.value_or(1)),0.f};

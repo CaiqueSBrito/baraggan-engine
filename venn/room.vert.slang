@@ -16,7 +16,13 @@ struct Vertex {
 [[vk::binding(25)]] Sampler3D<float4> bounceFrom;
 [[vk::binding(26)]] Sampler3D<float4> bounceTo;
 
+// Os corpos do elenco têm a própria variante: a casa não paga pelo que só eles usam.
+#ifdef ACTOR
+static const bool cast = true;
 static const float gazeRange = .0075; // Repetido em deform.comp.slang.
+#else
+static const bool cast = false;
+#endif
 
 // Ganho do rebatimento diurno: sem ele as lâmpadas dominam e o dia parece noite.
 static const float dayBounce = 1.8;
@@ -64,21 +70,30 @@ Surface main(Vertex v, uint instance : SV_VulkanInstanceID) {
     bool sector = instance >= 8;
     int step = sector ? int(instance) - 8 : 0;
     s.fade = step >= 256 ? -float(step - 256) / 256. : float(step) / 256.;
-    bool cast = instance == 3;
     float offset = cast ? 256. : instance == 2 ? 128. : 0.;
     s.tex = float3(v.uv, v.material.x + offset);
     s.diffuse = float3(v.material.yz,v.dusk.a);
     s.grainLayer = round(v.day.w * 255.);
     s.auxLayer = cast ? 0. : round(v.bulb.a * 255.);
+#ifdef ACTOR
     // No elenco, a luz assada dá lugar ao que deform.comp.slang grava.
-    s.flesh = cast ? float2(round(v.bulb.a * 255.),2. * v.day.x) : float2(0.);
-    s.gaze = cast ? (2. * v.dusk.rgb - 1.) * gazeRange : float3(0.);
-    s.thin = cast ? v.day.y : 0.;
+    s.flesh = float2(round(v.bulb.a * 255.),2. * v.day.x);
+    s.gaze = (2. * v.dusk.rgb - 1.) * gazeRange;
+    s.thin = v.day.y;
+    // bulb.r é a rugosidade, e bulb.g, o limiar do recorte.
+    s.cutout = v.bulb.g;
+    s.cutoutRoughness = v.bulb.r;
+    s.marks = float4(v.night.rgb,v.day.z);
+    s.rest = float4(0.);
+    if (v.material.z != 1.) {
+        uint3 dusk = uint3(255. * v.dusk.rgb + .5);
+        uint plane = uint(v.material.z);
+        float3 place = float3(float2(plane & 4095u,plane >> 12) / 4095.,float(dusk.y | (dusk.z << 8)) / 65535.);
+        s.rest = float4(2. * place - 1.,v.dusk.r);
+    }
+#endif
     // A instância 1 é o vidro da própria casa; o byte 58 só é flag BLEND nas instâncias Studio (2).
     s.blend = instance == 1 || (instance == 2 && v.bulb.b > .5) ? 1. : 0.;
-    // Nas instâncias de atores (instance 3), bulb.r = rugosidade e bulb.g = limiar de recorte alpha.
-    s.cutout = cast ? v.bulb.g : 0.;
-    s.cutoutRoughness = cast ? v.bulb.r : 0.;
     float3 sunBounce, lampBounce;
     uint width, height, depth;
     irradiance.GetDimensions(width,height,depth);

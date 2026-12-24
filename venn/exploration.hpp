@@ -5,6 +5,7 @@
 #include "lights.hpp"
 #include "nearby.hpp"
 #include "placement.hpp"
+#include "footing.hpp"
 #include <nlohmann/json_fwd.hpp>
 #include <array>
 #include <cstdint>
@@ -59,6 +60,8 @@ struct BakedLamp {
     glm::vec3 position;
     float power, radius;
 };
+// Mancha no piso que tira o apoio do pé.
+struct Slick { glm::vec3 center; float radius, slip; };
 struct Room {
     static constexpr int maxDoors = 120;
     static constexpr size_t maxMotion = 128; // Folhas, mesa e poltrona; o byte do vértice vai até 255.
@@ -83,6 +86,13 @@ struct Room {
     std::vector<uint8_t> soundMaterials; // SoundMaterialId por corpo; os que faltam são alvenaria.
     std::vector<Body> panes;             // Vidros das janelas; o som não os atravessa inteiro. Vazio: quebrado.
     std::vector<uint8_t> floorMaterials; // SoundMaterialId do piso, um por cômodo.
+    std::vector<Slick> slicks;
+    std::vector<float> floorSlips; // Escorregamento do piso, um por cômodo; vazio: nenhum.
+    float damp = 1;                // Multiplica a umidade do piso externo.
+    // 0: firme; 1: sabão. Maior entre manchas, piso do cômodo e chuva no que está fora.
+    float slip(glm::vec3 feet, float wetness) const;
+    // Algo baixo e solto à frente do pé, que faz tropeçar.
+    bool snag(glm::vec3 feet, glm::vec2 way, float width) const;
     static constexpr size_t maxSounds = 32;
     std::vector<SoundSource> sounds;
     std::vector<PlacedActor> npcs; // Os que têm modelo, como foram postos na planta.
@@ -180,6 +190,8 @@ public:
     float gaze(const View& view, float limit) const;
     unsigned examined = 0;
     glm::vec3 feet() const { return {position.x, floor, position.y}; }
+    // Desequilíbrio de quem anda; dura instantes e não é salvo.
+    const Footing& balance() const { return footing; }
     static constexpr float standing = 1.78f; // olho em pé, do piso, qualquer que seja o ponto de partida
 
 private:
@@ -225,5 +237,6 @@ private:
     std::shared_ptr<Navigator> navigation;
     std::string halted;
     Machine::Halt haltAt;
+    Footing footing;
 };
 } // namespace venn

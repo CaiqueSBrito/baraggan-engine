@@ -61,9 +61,13 @@ def prepare(doc, d, root, entities, index, previous=None, *, ready=True):
     # Na casa isolada, a zona do pacote leva o nome exibido do cômodo.
     chosen = d.get('ambients', {})
     ambients = {name: chosen[key] for key, (owner, name) in studio.rooms(doc).items() if owner == root and key in chosen}
-    return dict(entities=local, names=names, removed=ranges, layers=index['layers'], lamps=index['lamps'],
+    data = dict(entities=local, names=names, removed=ranges, layers=index['layers'], lamps=index['lamps'],
                 root=root, devices=devices(d, local), sound=acoustics.resolve(d, index, root),
-                ambients=ambients), payload, (key, names)
+                ambients=ambients)
+    slip = acoustics.slips(d, index, root)
+    if any(slip):
+        data['slips'] = slip
+    return data, payload, (key, names)
 
 
 def build(source, output, root='A', neighborhood=False):

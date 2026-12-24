@@ -68,14 +68,20 @@ add_custom_command(OUTPUT casa.studio
     COMMAND Python3::Interpreter "${scene}/stage.py" "${scene}/plan.json" "${CMAKE_CURRENT_BINARY_DIR}/casa.studio"
     DEPENDS casa.edit.json ${inputs} "${scene}/stage.py" "${scene}/studio.py" "${scene}/models.py" "${scene}/editing.py" "${scene}/library.py"
             "${scene}/blueprint.py" venn/blueprint.inc VERBATIM)
-foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert shadow_cutout.vert shadow_cutout.frag
+foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag actor.vert actor.frag probe_actor.vert probe_actor.frag shadow.vert shadow_cutout.vert shadow_cutout.frag
                         screen.vert lighting.frag blend.frag glass.vert glass.frag dust.vert dust.frag meter.comp
-                        resolve.frag bloom.frag deform.comp fog.comp
+                        resolve.frag bloom.frag defocus.frag gather.frag deform.comp fog.comp
                         motion.frag moving.vert moving_actor.vert moving.frag reconstructed.frag)
     set(source "${shader}.slang")
     set(defines)
     set(extra venn/light.slang scene/daylight.slang)
-    if(shader MATCHES "^probe\\.")
+    if(shader MATCHES "^(probe_)?actor\\.(vert|frag)$")
+        set(source "room.${CMAKE_MATCH_2}.slang")
+        set(defines -DACTOR)
+        if(CMAKE_MATCH_1)
+            list(APPEND defines -DPROBE)
+        endif()
+    elseif(shader MATCHES "^probe\\.")
         string(REPLACE "probe." "room." source "${source}")
         set(defines -DPROBE)
     elseif(shader STREQUAL "moving_actor.vert")
@@ -84,6 +90,9 @@ foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert sh
     elseif(shader STREQUAL "reconstructed.frag")
         set(source resolve.frag.slang)
         set(defines -DRECONSTRUCTED)
+    elseif(shader STREQUAL "gather.frag")
+        set(source defocus.frag.slang)
+        set(defines -DGATHER)
     endif()
     if(source MATCHES "^(glass|dust)\\.")
         list(APPEND extra venn/geometry.slang)
@@ -111,7 +120,7 @@ foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag shadow.vert sh
         list(APPEND extra venn/room.slang venn/wind.slang)
     elseif(source MATCHES "^(shadow|shadow_cutout|glass|moving)\\.vert")
         list(APPEND extra venn/wind.slang)
-    elseif(source MATCHES "^(screen\\.vert|shadow_cutout\\.frag|deform\\.comp)")
+    elseif(source MATCHES "^(screen\\.vert|shadow_cutout\\.frag|defocus\\.frag|deform\\.comp)")
         set(extra)
     endif()
     list(APPEND shaders "${shader}.spv")
@@ -173,9 +182,9 @@ add_custom_command(OUTPUT movimento.vig
     DEPENDS "${scene}/motion_base.py" "${scene}/actor_motion.py" "${scene}/characters.json"
             "${assets}/Motion/locomocao.vmot.xz" "${assets}/Motion/locomocao.json" VERBATIM)
 add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/editor_frame.cpp venn/editor_scene.cpp venn/editor_handles.cpp venn/editor_surface.cpp
-                              venn/editor_inspector.cpp venn/editor_outline.cpp venn/editor_session.cpp venn/editor_drawer.cpp venn/editor_blueprint.cpp venn/editor_creatures.cpp venn/editor_tools.cpp venn/palette.cpp venn/workspace.cpp venn/exploration.cpp venn/devices.cpp
+                              venn/editor_inspector.cpp venn/editor_outline.cpp venn/editor_session.cpp venn/editor_drawer.cpp venn/editor_blueprint.cpp venn/editor_creatures.cpp venn/editor_tools.cpp venn/palette.cpp venn/workspace.cpp venn/exploration.cpp venn/footing.cpp venn/devices.cpp
                               venn/devices_camera.cpp venn/audio.cpp venn/weather.cpp venn/dust.cpp
-                              venn/bloom.cpp venn/bounce.cpp venn/deform.cpp venn/fog.cpp venn/acoustics.cpp venn/renderer.cpp venn/upscale.cpp venn/memory.cpp venn/trace.cpp
+                              venn/bloom.cpp venn/defocus.cpp venn/bounce.cpp venn/deform.cpp venn/fog.cpp venn/acoustics.cpp venn/renderer.cpp venn/upscale.cpp venn/memory.cpp venn/trace.cpp
                               venn/camera.cpp venn/replay.cpp venn/profile.cpp venn/studio.cpp venn/simplify.cpp venn/sectors.cpp venn/screen_lights.cpp
                               venn/library_panel.cpp venn/graph_editor.cpp venn/floorplan.cpp venn/district_panel.cpp venn/occurrence_panel.cpp venn/creature_panel.cpp venn/creature_view.cpp venn/creature_lab.cpp venn/blueprint.cpp
                               venn/actors.cpp venn/avatar.cpp venn/behavior.cpp venn/navigation.cpp venn/creature.cpp venn/creature_species.cpp venn/habitat.cpp venn/case.cpp venn/case_ui.cpp venn/case_save.cpp venn/case_field.cpp venn/case_creatures.cpp venn/inventory.cpp

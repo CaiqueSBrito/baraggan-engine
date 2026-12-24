@@ -5,6 +5,7 @@
 #include "actors.hpp"
 #include "rubble.hpp"
 #include "bloom.hpp"
+#include "defocus.hpp"
 #include "deform.hpp"
 #include "fog.hpp"
 #include "upscale.hpp"
@@ -55,6 +56,28 @@ vk::RenderingAttachmentInfo colorTarget(vk::CommandBuffer cmd, const Image& imag
             .storeOp = vk::AttachmentStoreOp::eStore};
 }
 
+constexpr int centreSide = 5; // A mediana de alguns pixels ignora um fio de cabelo ou uma fresta.
+
+// Copia a profundidade no meio da vista; `depth` entra e sai legível.
+void measure(const GPU& gpu, vk::CommandBuffer cmd, const Image& depth, vk::Extent2D size, std::unique_ptr<Buffer>& out) {
+    if (!out) {
+        out = std::make_unique<Buffer>();
+        out->create(gpu, centreSide*centreSide*sizeof(float), vk::BufferUsageFlagBits::eTransferDst,
+                    VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+    }
+    constexpr auto readers = Stage::eFragmentShader | Stage::eComputeShader;
+    transition(cmd, depth.handle, depth.range, sampled, Layout::eTransferSrcOptimal,
+               readers, {}, Stage::eTransfer, Access::eTransferRead);
+    vk::BufferImageCopy region{.imageSubresource = {Aspect::eDepth,0,0,1},
+        .imageOffset = {int(size.width-centreSide)/2,int(size.height-centreSide)/2,0}, .imageExtent = {centreSide,centreSide,1}};
+    cmd.copyImageToBuffer(depth.handle, Layout::eTransferSrcOptimal, out->handle, region);
+    vk::MemoryBarrier2 host{.srcStageMask = Stage::eTransfer, .srcAccessMask = Access::eTransferWrite,
+        .dstStageMask = Stage::eHost, .dstAccessMask = Access::eHostRead};
+    cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &host});
+    transition(cmd, depth.handle, depth.range, Layout::eTransferSrcOptimal, sampled,
+               Stage::eTransfer, {}, readers, Access::eShaderSampledRead);
+}
+
 DebugVertex* segment(DebugVertex* out, vec3 a, vec3 b, vec3 color) {
     *out++ = {a,color};
     *out++ = {b,color};
@@ -85,6 +108,9 @@ struct Frame {
     Image motion; // Só com DLSS.
     Bloom bloom;
     Fog::Target fog;
+    Defocus::Target defocus;
+    std::unique_ptr<Buffer> centre; // Profundidade no meio da vista, para a CPU.
+    bool measured = false;
     std::unique_ptr<Buffer> wires;
     size_t wireCapacity = 0;
     bool used = false, beamReady = false;
@@ -108,6 +134,7 @@ struct Frame {
         if (reconstruct) motion.create(gpu, extent, Format::eR16G16Sfloat, usage);
         else motion.reset();
         bloom.resize(gpu, extent);
+        defocus.reset();
     }
 
     void describe(const GPU& gpu, const Scene& scene, const Deform* deform, const Image& previous) const {
@@ -279,6 +306,7 @@ struct Renderer::State {
     std::unique_ptr<Feed> feed;
     std::optional<Deform> deform; // Só existe com elenco.
     std::optional<Fog> fog;
+    std::optional<Defocus> defocus;
     vk::UniqueDescriptorSetLayout uiFeedLayout;
     vk::UniqueDescriptorPool uiFeedPool;
     vk::UniqueSampler uiFeedSampler;
@@ -311,6 +339,7 @@ struct Renderer::State {
         scene.createBindings(gpu);
         scene.compile(gpu,format.format);
         fog.emplace(gpu,*scene.sets);
+        defocus.emplace(gpu,hdrFormat);
         packageMs = (loaded-start)*1e-6;
         pipelinesMs = (SDL_GetTicksNS()-loaded)*1e-6;
 #ifdef VIGILIA_DEVELOPMENT
@@ -1093,6 +1122,8 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     cmd.beginRendering(info);
     viewport(cmd, vp);
     if (!countOverdraw) {
+        // Antes da casa, que já tem a profundidade: ela não sombreia o que um corpo encobre.
+        scene.drawActors(cmd,data.viewProjection,scene.pipelines[Pass::Actors],scene.camera);
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, scene.pipelines[Pass::Surfaces]);
         scene.bindGeometry(cmd);
         scene.drawVisible(cmd, data.viewProjection, Pass::Surfaces);
@@ -1142,6 +1173,7 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *overdraw);
         scene.bindGeometry(cmd);
         scene.drawVisible(cmd, data.viewProjection, Pass::Surfaces);
+        scene.drawActors(cmd,data.viewProjection,{},scene.camera);
         if (scene.header.indices > scene.header.opaqueIndices)
             cmd.drawIndexed(scene.header.indices-scene.header.opaqueIndices,1,scene.header.opaqueIndices,0,1);
     } else {
@@ -1249,6 +1281,20 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
         cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &expose});
     }
     mark(Meter);
+    frame.measured = view.gauge && view.debug == 0 && !feedFrame;
+    if (frame.measured) measure(gpu,cmd,frame.depth,vp,frame.centre);
+    if (view.debug == 0 && view.focus.aperture > 0) {
+        // Lente fina: o raio do desfoque varia com 1/distância, que é linear na profundidade guardada.
+        const float a = data.projection.x, b = data.projection.y;
+        const float reach = view.focus.aperture*data.air.z*float(vp.height)/8;
+        const float turn = data.meter.w > 0 ? float(serial*3%8)/8*glm::radians(60.f) : 0.f;
+        defocus->record(gpu,cmd,frame.defocus,frame.lit,frame.depth,vp,
+            {{reach/view.focus.distance+reach*a/b,-reach/b}, {}, std::min(float(vp.height)/120,float(Defocus::block)),
+             float(view.focus.front), turn});
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *scene.layout, 0, frame.set, {});
+        viewport(cmd, vp);
+    }
+    mark(DefocusPass);
     if (view.debug == 0 && view.bloom) {
         frame.bloom.record(cmd, *frame.lit.view, vp, frame.uniforms.handle, scene.exposure.handle);
         // O bloom tem layout e área próprios; a resolução volta aos da cena.
@@ -1588,6 +1634,8 @@ Resources Renderer::resources() const {
                   + bytes(f.lit) + bytes(f.history) + bytes(f.fog.light) + bytes(f.fog.air) + bytes(f.fog.opaque)
                   + bytes(f.fog.rooms);
         if (f.motion.handle) r.frames += bytes(f.motion);
+        if (const auto& d = f.defocus; d.pool)
+            for (const auto* image : {&d.half,&d.blocks,&d.spread,&d.behind,&d.before}) r.frames += bytes(*image);
         r.shadows += bytes(f.beam);
     }
     if (s.framed) r.frames += bytes(s.screen);
@@ -1635,6 +1683,7 @@ void Renderer::reloadShaders() {
     if (s.feed && s.feed->ready) s.feed->frame.bloom.reload(s.gpu);
     if (s.deform) s.deform->reload(s.gpu);
     s.fog->reload(s.gpu);
+    s.defocus->reload(s.gpu);
     scene.resun();
     scene.relight();
     s.probeTime = -1;
@@ -1795,6 +1844,15 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
         }
         metrics.gpuMs = span(0,count-1);
         metrics.gpuFrame = s.serial-uint32_t(s.frames.size());
+        metrics.centre = 0;
+        if (view.gauge && frame.measured) {
+            check(vmaInvalidateAllocation(frame.centre->allocator,frame.centre->memory,0,VK_WHOLE_SIZE));
+            std::array<float,centreSide*centreSide> depths;
+            std::memcpy(depths.data(),frame.centre->mapped,sizeof(depths));
+            std::ranges::nth_element(depths,depths.begin()+depths.size()/2);
+            constexpr float a = -cameraNear/(cameraFar-cameraNear), b = cameraNear*cameraFar/(cameraFar-cameraNear);
+            metrics.centre = b/(depths[depths.size()/2]-a);
+        }
     }
     auto beforeAcquire = SDL_GetTicksNS();
     auto& scene = *s.active;

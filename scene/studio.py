@@ -18,9 +18,9 @@ DEVICE_KINDS = ('tv', 'amplificador', 'gravador')
 _RESERVED_LAYERS = {'vidro', 'linho', 'atlas de evidências',
                     'microdetalhe de madeira', 'microdetalhe de cal', 'microdetalhe de tecido'}
 _MATERIAL_FIELDS = {'color': (0, 1), 'texture': None, 'relief': (0, 2),
-                    'roughness': (0, 1), 'metallic': (0, 1), 'scale': (.1, 10), 'sound': None}
+                    'roughness': (0, 1), 'metallic': (0, 1), 'scale': (.1, 10), 'sound': None, 'slip': (0, 1)}
 _DECAL_FIELDS = {'position': (-1000, 1000), 'normal': (-1, 1), 'radius': (.02, 3),
-                 'color': (0, 1), 'opacity': (0, 1)}
+                 'color': (0, 1), 'opacity': (0, 1), 'slip': (0, 1)}
 # Campos opcionais de qualquer luz. `color` é RGB linear, `range` vai em metros,
 # `radius` é a meia aresta da luminária, que não faz sombra em si, e `angle` é a
 # abertura total do cone em graus; sem ele a luz sai em todas as direções.
@@ -37,9 +37,10 @@ _DISTANCE_FIELDS = {'facade': (8, 500), 'detail': (.25, 8)}
 # Bairro inteiro: visão em metros, multiplicador das distâncias de detalhe e memória de vídeo em MiB.
 # Campo: (padrão, mínimo, máximo).
 EXTERIOR_RANGE = {'view': (260., 60, 400), 'detail': (1., .25, 4), 'budget': (192, 64, 1024)}
-# Ar e som de um cômodo, por `<casa>/<id do cômodo>`: `fog` multiplica a névoa, `low` é quanto dela
-# fica junto ao piso e `reverb` multiplica a reverberação. Campo: (padrão, mínimo, máximo).
-AMBIENT_RANGE = {'fog': (1., 0, 4), 'low': (0., 0, 1), 'reverb': (1., 0, 2)}
+# Ar, som e lente de um cômodo, por `<casa>/<id do cômodo>`: `fog` multiplica a névoa, `low` é quanto dela
+# fica junto ao piso, `reverb` multiplica a reverberação e `blur`, o desfoque do fundo em conversa e foto.
+# Campo: (padrão, mínimo, máximo).
+AMBIENT_RANGE = {'fog': (1., 0, 4), 'low': (0., 0, 1), 'reverb': (1., 0, 2), 'blur': (1., 0, 2)}
 
 
 def contents(source):
@@ -499,7 +500,7 @@ def entities(doc, d):
     return result
 
 
-def _finish_object(value, owner, field, fields=None, *, required=False):
+def _finish_object(value, owner, field, fields=None, *, required=False, optional=()):
     if not isinstance(value, dict):
         raise Invalid(owner, field, 'objeto inválido', 'Informe um mapa de campos')
     if fields is not None:
@@ -508,7 +509,7 @@ def _finish_object(value, owner, field, fields=None, *, required=False):
                 raise Invalid(owner, f'{field}.{name}', 'campo desconhecido', 'Remova este campo')
         if required:
             for name in fields:
-                if name not in value:
+                if name not in value and name not in optional:
                     raise Invalid(owner, f'{field}.{name}', 'campo ausente', 'Informe este campo')
     return value
 
@@ -520,8 +521,8 @@ def _finish_layer(name, owner, field, editable):
         raise Invalid(owner, field, f'camada não editável: {name}', 'Escolha uma camada editável do atlas da casa')
 
 
-def _finish_controls(value, owner, field, fields, *, required=False, editable=None, sources=None):
-    _finish_object(value, owner, field, fields, required=required)
+def _finish_controls(value, owner, field, fields, *, required=False, editable=None, sources=None, optional=()):
+    _finish_object(value, owner, field, fields, required=required, optional=optional)
     for name, control in value.items():
         path = f'{field}.{name}'
         if name == 'texture':
@@ -574,7 +575,7 @@ def validate_finishes(doc, d, items, *, layers=None, root=None):
             if not isinstance(decals, list) or len(decals) > 8:
                 raise Invalid(owner, 'finishes.decals', 'lista inválida', 'Informe uma lista de até 8 decalques')
             for i, decal in enumerate(decals):
-                _finish_controls(decal, owner, f'finishes.decals[{i}]', _DECAL_FIELDS, required=True)
+                _finish_controls(decal, owner, f'finishes.decals[{i}]', _DECAL_FIELDS, required=True, optional=('slip',))
         if 'lights' in item:
             lights = _finish_object(item['lights'], owner, 'finishes.lights')
             for name, light in lights.items():

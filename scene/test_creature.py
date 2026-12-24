@@ -21,7 +21,7 @@ ENGINE = SCENE.parent
 BUILD = ENGINE / 'build'
 SDK = Path.home() / '.local/share/vigilia-sdk'
 SOURCES = ('venn/creature.cpp', 'venn/creature_species.cpp', 'venn/navigation.cpp', 'venn/acoustics.cpp',
-           'venn/exploration.cpp', 'scene/creature_probe.cpp')
+           'venn/exploration.cpp', 'venn/footing.cpp', 'scene/creature_probe.cpp')
 FLOOR_ONLY = '01b1026bc9ff8bc1b96fe0805adddd0d5cfa6c6d'  # Última versão só com rotas de chão.
 
 
@@ -434,6 +434,36 @@ class CreatureTests(unittest.TestCase):
             outputs.append(subprocess.run([probe], capture_output=True, check=True).stdout)
         self.assertGreater(len(set(outputs[0].splitlines())), 5000)
         self.assertEqual(*outputs)
+
+    def test_hunting_round_a_corner_over_a_slick_takes_longer(self):
+        # Parede de x -4 a 1: a ponta em x 1 é a quina, e a mancha de slip 1 a cobre.
+        room = dict(corpos=[[-4, 0, -.1, 1, 1.5, .1]], lajes=[[-5, -5, 5, 5, -.12, 0]], zonas=[[-5, -5, 5, 5, 0]])
+        slick = [[1, 0, 0, 1.5, 1.]]
+
+        def chase(pace, slicks=()):
+            species = hound(comportamentos=[dict(quando='presenca', fazer='cacar', ritmo=pace)])
+            steps = [dict(vezes=240, presencas=[someone(3, 2, audicao=1.)])]
+            return self.frames(species, steps, beings=[being('cao', (-3, 0, -2))], room=room | dict(manchas=slicks))
+
+        def arrival(frames):
+            return next((i for i, frame in enumerate(frames) if self.distance(frame, 3, 2) < .5), None)
+
+        def passing(frames):
+            # Onde o pé cruza z = 0: depois da ponta da parede, do lado de x > 1.
+            for a, b in zip(frames, frames[1:]):
+                if a['pes'][2] < 0 <= b['pes'][2]:
+                    return (a['pes'][0] + b['pes'][0]) / 2
+            return None
+
+        dry, wet = chase(2.2), chase(2.2, slick)
+        self.assertEqual(dry[10]['decisao'], 'cacar')
+        self.assertIsNotNone(arrival(dry))
+        self.assertIsNotNone(arrival(wet))
+        self.assertGreater(passing(dry), 1.)
+        self.assertGreater(passing(wet), 1.)
+        self.assertGreater(arrival(wet), arrival(dry))
+        self.assertEqual(wet, chase(2.2, slick))
+        self.assertEqual(chase(1.), chase(1., slick))
 
     def test_without_the_sense_it_does_not_go_to_the_player(self):
         steps = [dict(vezes=60, presencas=[someone(-1, 0)])]

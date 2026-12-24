@@ -78,6 +78,12 @@ def resolve(d, index, root):
     return dict(layers=layers, bodies=bodies, floors=[layers[code] for code in sound['floors']], panes=sound['panes'])
 
 
+def slips(d, index, root):
+    """Escorregamento de cada cômodo, o da camada do piso no pacote; zero sem ajuste."""
+    finish = d.get('finishes', {}).get(root, {}).get('materials', {})
+    return [float(finish.get(index['layers'][code], {}).get('slip', 0)) for code in index['sound']['floors']]
+
+
 def instance(d, name):
     """Material de um modelo acrescentado no editor."""
     return MATERIALS.index(d.get('acoustics', {}).get(name) or model(d['instances'][name]['resource']))

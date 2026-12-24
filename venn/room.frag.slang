@@ -21,6 +21,13 @@
 #include "grain.slang"
 #endif
 
+// Os corpos do elenco têm a própria variante: a casa não paga pelo que só eles usam.
+#ifdef ACTOR
+static const bool cast = true;
+#else
+static const bool cast = false;
+#endif
+
 struct Targets {
     float4 color : SV_Target0;
 #if !defined(PROBE) && !defined(BLEND)
@@ -131,7 +138,7 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
 #endif
     float3 V = normalize(eye - world);
     int layer = int(round(tex.z));
-    bool cast = layer >= 256, model = layer >= 128 && !cast;
+    bool model = layer >= 128 && !cast;
     bool editable = layer >= 6 && layer < 80;
     int sourceLayer = layer;
     float4 params = float4(0.,-1.,-1.,0.);
@@ -158,9 +165,13 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
     float2 dx = ddx(tex.xy), dy = ddy(tex.xy);
     float3 worldDx = ddx(world), worldDy = ddy(world);
     SurfaceFrame basis = surfaceFrame(normalize(s.n),worldDx,worldDy,dx,dy);
+    Flesh flesh = {matte,0.,0.,basis.n,float3(0.),basis.n};
+#ifdef ACTOR
+    flesh.kind = int(s.flesh.x);
+    flesh.power = s.flesh.y;
+    flesh.thin = s.thin;
     // Curvatura da malha: é onde a pele dobra que a luz espalhada aparece.
     float bend = (length(ddx(s.n)) + length(ddy(s.n))) / max(length(worldDx) + length(worldDy),1e-6);
-    Flesh flesh = {int(s.flesh.x),s.flesh.y,s.thin,basis.n,float3(0.),basis.n};
     if (flesh.kind == skin)
         flesh.spread = flesh.power * clamp(bend,14.,70.) * float3(.0042,.0016,.0007);
     else if (flesh.kind == eyeball) address.xy = lookThrough(address.xy,s.gaze,V,basis,flesh.axis,flesh.thin);
@@ -173,6 +184,7 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
         dx *= .65;
         dy *= .65;
     }
+#endif
     if (editedMaterial) {
         address.xy *= params.w;
         dx *= params.w;
@@ -189,6 +201,7 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
     }
     float4 albedo = cast ? castColor.SampleGrad(address,dx,dy) : model ? modelColor.SampleGrad(address,dx,dy) :
                   page < 0 ? smallColor.SampleGrad(address,dx,dy) : colorMap.SampleGrad(address,dx,dy);
+#ifdef ACTOR
     if (s.cutout > 0.) {
         float limit = s.cutout;
         // Com acúmulo temporal, o limiar varia a cada quadro e a ponta dos fios fica translúcida.
@@ -198,6 +211,7 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
         albedo.a = s.cutoutRoughness;
     }
     if (flesh.kind == eyeball) albedo.rgb *= .38 + .5 * flesh.thin; // Sombra das pálpebras, que nenhum mapa alcança.
+#endif
     int auxCode = int(round(s.auxLayer));
     float4 aux = float4(0.,0.,0.,1.);
     if (auxCode > 0) {
@@ -214,6 +228,13 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
     float3 relief = float3(0.);
 #ifndef PROBE
     if (!unitySource) refine(albedo,detail,s,distance(eye,world),relief);
+#endif
+#ifdef ACTOR
+    // Derivadas fora do ramo, onde os quatro pontos vizinhos as calculam.
+    float4 marksDx = ddx(s.marks), marksDy = ddy(s.marks);
+    float3 restDx = ddx(s.rest.xyz), restDy = ddy(s.rest.xyz);
+    if (any(s.marks > 0.) && flesh.kind != eyeball)
+        marked(s.marks,s.rest,marksDx,marksDy,restDx,restDy,basis,worldDx,worldDy,albedo,detail,flesh,relief);
 #endif
     float unityOcclusion = unitySource ? saturate(detail.b) : 1.;
     if (editedMaterial) {
@@ -258,7 +279,7 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
     if (any(relief != float3(0.))) N = normalize(N + relief);
     // Cartões de cabelo/barba são dupla-face: inverter normal no verso para não escurecer. Roupa também tem avesso, e o
     // de pele é o vão da boca ou dos olhos.
-    if ((s.cutout > 0. || cast) && !frontFace) {
+    if (cast && !frontFace) {
         if (flesh.kind == skin) albedo.rgb *= .06;
         N = -N;
         flesh.facing = -flesh.facing;

@@ -17,6 +17,8 @@ constexpr float radius = .25f;
 constexpr float reach = 1.85f;
 constexpr float pi = std::numbers::pi_v<float>;
 constexpr float stepUp = .17f, stepDown = .07f;
+constexpr float stroll = 1.55f; // m/s do passeio; correr e agachar partem dele.
+constexpr float rainSlip = .2f; // Piso externo encharcado.
 
 struct Lights final : Host {
     std::vector<uint8_t>& states;
@@ -136,6 +138,41 @@ void Room::bodiesIn(vec2 low, vec2 high, std::vector<int>& out) const {
 }
 void Room::bodiesNear(vec2 a, vec2 b, float pad, std::vector<int>& out) const {
     pick(out,[&] { bodyIndex.gather(a,b,pad,out); });
+}
+
+// Mancha, piso e chuva fora de casa: o pior vence.
+float Room::slip(vec3 feet, float wetness) const {
+    float most = 0;
+    // A tração já faz a entrada gradual; a borda desenhada some antes do raio.
+    for (const auto& s : slicks) if (std::abs(feet.y-s.center.y) < .15f && distance(xz(feet),xz(s.center)) < .85f*s.radius)
+        most = std::max(most,s.slip);
+    if (const Zone* here = zone(feet+vec3(0,.1f,0))) {
+        if (floorSlips.size() == zones.size()) most = std::max(most,floorSlips[size_t(here-zones.data())]);
+    } else if (wetness > 0) {
+        const vec2 p = xz(feet);
+        const bool covered = slabsAlong(p,p,0,[&](int i) {
+            return slabs[i].bottom > feet.y+1.5f && contains(p,slabs[i].low,slabs[i].high);
+        });
+        if (!covered) most = std::max(most,rainSlip*std::min(1.f,wetness*damp));
+    }
+    return most;
+}
+
+// Algo baixo e solto à frente do pé: só peças pequenas, pois rodapé, soleira e degrau são compridos.
+bool Room::snag(vec3 feet, vec2 way, float width) const {
+    constexpr float lowest = .015f, highest = .35f, longest = .45f;
+    const vec2 at = xz(feet)+way;
+    return bodiesAlong(xz(feet),at,width,[&](int i) {
+        if (i <= radiogram() || removed[i]) return false;
+        const auto& b = bodies[i];
+        const float height = b.top-feet.y;
+        if (height < lowest || height > highest || b.bottom < feet.y-.03f) return false;
+        const bool debris = !soundMaterials.empty() && size_t(i) >= soundMaterials.size();
+        if (!debris && std::max(b.half.x,b.half.y) > longest) return false;
+        const vec2 away = separation(b,at);
+        const float gap = length(away);
+        return gap < width && (gap == 0 || -dot(away,way) > .5f*gap*length(way));
+    });
 }
 
 float streetLevel(const View& view) { return glm::smoothstep(.35f,.65f,view.daylight.y+view.daylight.z); }
@@ -515,17 +552,28 @@ void Exploration::advance(View& view, Movement input, float dt, Audio& audio) {
         else if (held < 0 && (target == room.table() || target == room.chair())) held = target;
         lowered += std::clamp(float(input.crouch)-lowered,-dt*3.7f,dt*3.7f);
         vec2 dir = right*input.direction.x + forward*input.direction.y;
-        if (dot(dir,dir) > 0) {
-            float speed = lowered > 0 ? .82f : input.sprint ? 3.75f : 1.55f;
-            if (held >= 0) {
-                speed = held == room.table() ? .73f : .54f;
-                if (!room.removed[room.rug()] && separation(body(room.rug()),body(held).center) == vec2(0)) speed *= .78f;
-            }
-            // Analógico a meio curso anda a meia velocidade; a tecla vale 1 e a diagonal não soma.
-            const float share = std::min(1.f,length(input.direction));
-            walk(view,normalize(dir)*(dt*speed*share));
+        const bool moves = dot(dir,dir) > 0;
+        float speed = lowered > 0 ? .82f : input.sprint ? 3.75f : stroll;
+        if (moves && held >= 0) {
+            speed = held == room.table() ? .73f : .54f;
+            if (!room.removed[room.rug()] && separation(body(room.rug()),body(held).center) == vec2(0)) speed *= .78f;
         }
-    }
+        // Analógico a meio curso anda a meia velocidade; a tecla vale 1 e a diagonal não soma.
+        const float share = std::min(1.f,length(input.direction));
+        // Tropeça antes do passo: a velocidade lida é a de antes de a intenção trocá-la. O jolt é do passo.
+        footing.jolt = 0;
+        if (moves && grounded && lowered == 0 && held < 0 && input.sprint &&
+            room.snag(feet(),normalize(dir)*(dt*speed*share),radius))
+            footing.trip(normalize(dir),stroll);
+        if (footing.stumble > 0) speed = std::min(speed,.5f*stroll);
+        const vec2 wish = moves ? normalize(dir)*(speed*share) : vec2(0);
+        const bool slides = footing.step(wish,grounded ? room.slip(feet(),view.wetness) : 0.f,stroll,dt);
+        // Piso firme: o passo de sempre, bit a bit; escorregando, o corpo vai com a velocidade que tem.
+        if (slides) walk(view,footing.velocity*dt);
+        else if (moves) walk(view,normalize(dir)*(dt*speed*share));
+        if (dt > 0) footing.velocity = (position-before)/dt;
+        if (grounded && footing.jolt > 0) audio.tread({position.x,floor,position.y},{0,1,0},.25f+.5f*footing.jolt,standing);
+    } else footing = {};
     fall(dt);
     float moved = distance(before,position);
     float speed = dt > 0 ? moved/dt : 0;

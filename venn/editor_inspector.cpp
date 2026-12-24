@@ -770,6 +770,8 @@ void Editor::ambientSection(const View& view) {
     drag("Névoa","fog",standard.fog,4,"%.2f x","Quanta névoa há no ar do cômodo, de 0 a 4. 1 é o normal; 0 deixa o ar limpo.");
     drag("Névoa baixa","low",standard.low,1,"%.2f","Onde a névoa fica, de 0 a 1. 0 espalha por toda a altura; 1 junta quase toda perto do piso.");
     drag("Reverberação","reverb",standard.reverb,2,"%.2f x","Quanto o som ecoa no cômodo, de 0 a 2. 1 é o normal; 0 tira o eco.");
+    drag("Desfoque","blur",standard.blur,2,"%.2f x","Quanto o fundo desfoca em conversa e foto, de 0 a 2. 1 é o normal; 0 deixa tudo nítido.\n"
+         "Para ver aqui, ligue Vista > Profundidade de campo.");
     ImGui::BeginDisabled(!now);
     if (ImGui::Button("Restaurar ambiente",{-1,0})) {
         own = Json::object();
@@ -777,7 +779,7 @@ void Editor::ambientSection(const View& view) {
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("%s",now ? "Volta este cômodo ao normal: névoa 1, névoa baixa 0 e reverberação 1." :
+        ImGui::SetTooltip("%s",now ? "Volta este cômodo ao normal: névoa 1, névoa baixa 0, reverberação 1 e desfoque 1." :
                                      "Este cômodo já está no normal.");
     ImGui::PopID();
     if (!changed) return;
@@ -796,14 +798,15 @@ void Editor::houseInspector(View& view) {
     ImGui::TextDisabled("Clique numa peça ou superfície para ver os campos dela.");
     ImGui::PopTextWrapPos();
     if (section("Criar aqui")) {
-        constexpr struct { const char *text, *op; } items[] = {
-            {"Objeto vazio","create_object"},{"Luz","create_light"},{"Som","create_sound"},{"Decalque","create_decal"},
+        constexpr struct { const char *text, *op; bool stain; } items[] = {
+            {"Objeto vazio","create_object",false},{"Luz","create_light",false},{"Som","create_sound",false},
+            {"Decalque","create_decal",true},{"Mancha de água","create_water",true},{"Mancha de sangue","create_blood",true},
         };
         const float half = std::floor((ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ItemSpacing.x)*.5f);
         const char* chosen = nullptr;
         for (size_t i = 0; i < std::size(items); ++i) {
             if (i % 2) ImGui::SameLine();
-            const bool full = i == 3 && Finishes::decalCount(draft,houses[house]) >= Finishes::decalLimit;
+            const bool full = items[i].stain && Finishes::decalCount(draft,houses[house]) >= Finishes::decalLimit;
             if (act(items[i].text,full ? "Esta casa já tem 8 decalques." : "","Cria no centro da vista",half)) chosen = items[i].op;
         }
         if (chosen) {

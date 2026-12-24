@@ -5,6 +5,7 @@
 #include "exploration.hpp"
 #include "case_actions.hpp"
 #include "gamepad.hpp"
+#include "lens.hpp"
 #include "blueprint.hpp"
 #include "editor.hpp"
 #include "replay.hpp"
@@ -66,6 +67,7 @@ struct Options {
     const char* overlay = nullptr;
     const char* profile = nullptr;
     double time = -1;
+    float focus = 0; // Metros; zero deixa o foco com a cena.
     const char* capture = nullptr;
     Upscale upscale = Upscale::Off;
 };
@@ -82,6 +84,12 @@ Options parse(int argc, char** argv) {
         else if (arg == "--flashlight") opts.flashlight = true;
         else if (arg == "--blackout") opts.blackout = true;
         else if (arg == "--bloom") opts.bloom = true;
+        else if (arg == "--focus" && i+1 < argc) {
+            const std::string_view text = argv[++i];
+            const auto [end,error] = std::from_chars(text.data(),text.data()+text.size(),opts.focus);
+            if (error != std::errc{} || end != text.data()+text.size() || !(opts.focus > 0 && opts.focus < 1000))
+                throw std::runtime_error("--focus requer a distância do foco, em metros");
+        }
         else if (arg == "--dlss" && i+1 < argc) {
             const auto found = std::ranges::find(upscaleKeys,std::string_view(argv[++i]));
             if (found == upscaleKeys.end())
@@ -137,7 +145,7 @@ Options parse(int argc, char** argv) {
         else if (arg == "--capture" && i + 1 < argc && std::string_view(argv[i+1]).ends_with(".png"))
             opts.capture = argv[++i];
         else throw std::runtime_error("Uso: ./engine/run [--validation] [--benchmark | --capture arquivo.png] "
-                                      "[--headless] [--no-hud] [--cast] [--flashlight] [--blackout] [--bloom] [--period day|dusk|night] "
+                                      "[--headless] [--no-hud] [--cast] [--flashlight] [--blackout] [--bloom] [--focus METROS] [--period day|dusk|night] "
                                       "[--dlss off|native|quality|balanced|performance] "
                                       "[--weather dry|rain|storm] [--time segundos]");
     }
@@ -188,6 +196,7 @@ struct Camera {
         view.flashlight = opts.flashlight;
         view.mains = !opts.blackout;
         view.bloom = opts.bloom;
+        if (opts.focus > 0) view.focus = {opts.focus,Lens::talk};
         view.upscale = opts.upscale;
         view.debug = opts.debug;
         view.overlay = opts.overlay;
@@ -391,6 +400,8 @@ void panel(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor&
     ImGui::Checkbox("TAA", &view.temporal);
     ImGui::EndDisabled();
     ImGui::Checkbox("Bloom", &view.bloom);
+    ImGui::SameLine(195);
+    ImGui::Checkbox("Profundidade de campo", &view.depthOfField);
     const auto& unavailable = renderer.upscaleUnavailable();
     int upscale = unavailable.empty() ? int(view.upscale) : 0;
     ImGui::SetNextItemWidth(165);
@@ -529,6 +540,23 @@ bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Moni
     gamepad.draw();
     ImGui::Render();
     return true;
+}
+
+// Distância, ao longo do olhar, aos olhos de quem conversa com o jogador. Longe ou fora da vista, ninguém: tudo fica nítido.
+std::optional<float> speakerAhead(const Actors& actors, const Exploration& player, const Stance& stance, const View& view) {
+    const auto* blueprint = player.blueprintMachine();
+    std::string_view speaker = stance.speaker;
+    if (speaker.empty() && blueprint && !stance.aiming)
+        for (const auto& npc : blueprint->npcs())
+            if (npc.speechRemaining > 0.f && npc.speech) { speaker = npc.id; break; }
+    const auto eyes = speaker.empty() ? std::nullopt : actors.eyes(speaker);
+    if (!eyes) return std::nullopt;
+    const auto to = *eyes-view.eye;
+    const float away = glm::length(to), ahead = glm::dot(to,glm::normalize(view.forward));
+    if (ahead < .3f || ahead > 5.f || ahead < .75f*away) return std::nullopt;
+    // Uma voz atrás da parede não desfoca a parede. A entrevista já exige estar diante da pessoa.
+    if (stance.speaker.empty() && player.sweep(view.eye,to/away,away).distance < away-.35f) return std::nullopt;
+    return ahead;
 }
 
 // O que o corpo do jogador sente no quadro: golpes na estrutura, ferimentos e ataques, cada um pela distância.
@@ -752,6 +780,15 @@ void run(SDL_Window* window, const Options& opts) {
     }
 #endif
     std::optional<Avatar> avatar;
+    Lens lens;
+    // Quanto o cômodo da câmera abre ou fecha a lente.
+    const auto blur = [&] {
+        const auto& room = renderer.room();
+        const auto ambients = renderer.ambients();
+        const auto* zone = room.zone(camera.view.eye);
+        const size_t i = zone ? size_t(zone-room.zones.data()) : ambients.size();
+        return i < ambients.size() ? ambients[i].blur : 1.f;
+    };
     Stance stance; // A do último quadro simulado.
     DustEffects dust;
     std::optional<Pilot> pilot;
@@ -920,6 +957,7 @@ void run(SDL_Window* window, const Options& opts) {
             }
             avatar.reset();
             audio->reset();
+            lens = {};
             dust.reset();
         }
         if (replay.active()) {
@@ -937,7 +975,10 @@ void run(SDL_Window* window, const Options& opts) {
             const auto physicsStart = profile ? SDL_GetTicksNS() : 0;
             if (!game || !game->paused()) {
                 player->circuits(camera.view,float(dt));
-                if (!game || !game->seated()) player->advance(camera.view,controls.movement,float(dt),*audio);
+                if (!game || !game->seated()) {
+                    player->advance(camera.view,controls.movement,float(dt),*audio);
+                    if (const float jolt = player->balance().jolt; jolt > 0) gamepad.rumble(.7f*jolt,.5f*jolt,.18f);
+                }
             }
             if (incident) incident->advance(*player,camera.view,*audio,float(dt));
             else acoustics->update(camera.view);
@@ -995,6 +1036,15 @@ void run(SDL_Window* window, const Options& opts) {
             actors->animate(avatar->camera(),step,avatar->pose(),game ? game->people(*player) : player->npcs(),
                             game ? &game->state : nullptr,
                             game ? creaturePoses(game->creatures) : std::span<const CreaturePose>{});
+            if (opts.focus <= 0) {
+                auto& v = camera.view;
+                const bool framing = game && game->photoMode();
+                v.gauge = framing && v.depthOfField;
+                // A foto foca o que está no centro do visor.
+                const auto focus = !framing ? speakerAhead(*actors,*player,stance,v) :
+                                   m.centre > 0 ? std::optional(m.centre) : std::nullopt;
+                lens.follow(v,focus,(framing ? Lens::photo : Lens::talk)*blur(),step);
+            }
         }
         if (game) {
             Span span(Slice::Feed);
@@ -1028,6 +1078,7 @@ void run(SDL_Window* window, const Options& opts) {
                 player.reset();
                 avatar.reset();
                 audio.reset();
+                lens = {};
                 acoustics.reset();
                 dust.reset();
                 camera = *workbench;
@@ -1062,6 +1113,8 @@ void run(SDL_Window* window, const Options& opts) {
                 camera.progress = 1;
                 camera.sky = preview.sky;
                 view.upscale = editor->workspace.space == Space::Scene ? Upscale(preview.upscale) : Upscale::Off;
+                view.gauge = preview.aperture > 0;
+                lens.follow(view,m.centre > 0 ? std::optional(m.centre) : std::nullopt,preview.aperture*blur(),float(dt));
                 view.daylight = glm::vec3(0);
                 view.daylight[preview.period] = 1;
                 view.rain = view.wetness = intensity[preview.sky];

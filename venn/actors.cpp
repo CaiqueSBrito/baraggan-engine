@@ -1,6 +1,7 @@
 #include "actors.hpp"
 #include "motion.hpp"
 #include "occurrence.hpp"
+#include "ragdoll.hpp"
 
 #include <glm/geometric.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -11,6 +12,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <limits>
 #include <numbers>
@@ -35,6 +37,7 @@ constexpr uint32_t MaxChannels = MaxBones + 2; // Depois das juntas, a pegada de
 constexpr uint32_t MaxLayers = 128;
 constexpr size_t MaxClips = 19;
 constexpr int Roam = -1; // No lugar de um clipe, a base de movimento: parado, andando, virando, mancando.
+constexpr int Fallen = -2; // No lugar de um clipe, a queda física.
 constexpr uint8_t KindCharacter = 0;
 constexpr uint8_t KindCreature = 1;
 constexpr uint8_t KindPlayer = 2;
@@ -113,6 +116,20 @@ struct Pose { vec3 origin; quat rotation; };
 using Skeleton = std::array<Pose, MaxChannels>;
 struct Transform { mat3 basis; vec3 origin; };
 struct Bone { int32_t parent; Transform bind; };
+using JointSet = std::array<uint32_t, 8>; // Um bit por junta.
+static_assert(MaxBones < 32 * std::tuple_size_v<JointSet>);
+// Uma parte do corpo de gente em repouso: por onde corre, o que uma marca nela alcança e o que é só dela.
+struct Site { vec3 from, to; JointSet near, only; };
+// Uma marca como deform.comp.slang a lê, em duas posições de Crowd::palette.
+struct Marking {
+    enum : uint32_t { Spot, Band, Whole };
+    vec3 at; float radius;
+    vec3 toward; float amount;
+    uint32_t kind, shape; float age; uint32_t spare;
+    vec3 middle; float scale;
+    JointSet joints;
+};
+static_assert(sizeof(Marking) == 2 * sizeof(glm::mat3x4));
 // Coxa, canela e pé, ou braço, antebraço e mão.
 struct Limb {
     std::array<uint32_t, 3> joints{};
@@ -183,6 +200,7 @@ struct Motion {
     Expression expression{}, expressionGap{};
     std::array<float, 5> mood{}; // Por Mood.
     Attention attention;
+    std::optional<vec3> sight; // Meio dos olhos no mundo, na última pose.
     vec3 at{}, feet{}, feetGap{}; // Onde o corpo está, e onde se vê.
     float facing{}, yaw{}, yawGap{};
     std::array<Foothold, 2> footholds{};
@@ -208,6 +226,9 @@ struct Model {
     std::array<Leg, 2> legs; // Esquerda e direita.
     std::vector<uint8_t> spineMask;
     std::vector<motion::Bind> binds; // Vazio em quem não tem corpo de gente.
+    std::array<std::optional<Site>, size_t(BodyPart::Count)> sites; // Vazios em quem não tem corpo de gente.
+    vec3 toRight = Right, middle{}; // O lado direito do corpo e o meio da caixa dele em repouso.
+    float scale = 1.f;              // Leva essa caixa ao tamanho da de um adulto.
     std::optional<motion::Mapping> mapping;
     std::vector<Pose> rest;
     std::vector<Clip> clips;
@@ -215,6 +236,7 @@ struct Model {
     float stride{};
     bool stretches{};
     std::vector<Part> parts;
+    ragdoll::Rig rig;
     Motion motion;
     int lod{};
 };
@@ -444,6 +466,30 @@ void pickClips(Reader& input, Model& model, std::span<const std::string_view> na
     model.clips = std::move(picked);
 }
 
+// Os pontos extremos da malha que cada junta mais move, em 26 direções.
+std::vector<std::vector<vec3>> fleshOf(std::span<const MeshVertex> vertices, uint32_t joints) {
+    std::array<vec3, 26> ways;
+    size_t count = 0;
+    for (int x = -1; x <= 1; ++x)
+        for (int y = -1; y <= 1; ++y)
+            for (int z = -1; z <= 1; ++z)
+                if (x || y || z) ways[count++] = glm::normalize(vec3{float(x), float(y), float(z)});
+    struct Edge { float far = std::numeric_limits<float>::lowest(); vec3 at{}; };
+    std::vector<std::array<Edge, 26>> edges(joints);
+    for (const auto& v : vertices) {
+        const size_t most = size_t(std::ranges::max_element(v.weight) - v.weight.begin());
+        auto& own = edges[v.joint[most]];
+        for (size_t w = 0; w < ways.size(); ++w)
+            if (const float far = glm::dot(ways[w], v.position); far > own[w].far) own[w] = {far, v.position};
+    }
+    std::vector<std::vector<vec3>> flesh(joints);
+    for (uint32_t j = 0; j < joints; ++j)
+        for (const auto& [far, at] : edges[j])
+            if (far > std::numeric_limits<float>::lowest() && std::ranges::find(flesh[j], at) == flesh[j].end())
+                flesh[j].push_back(at);
+    return flesh;
+}
+
 Limb limbOf(const std::vector<Bone>& bones, std::array<uint32_t, 3> joints) {
     Limb limb{joints, {}};
     for (uint32_t j = 0; j < bones.size(); ++j)
@@ -534,6 +580,7 @@ void readHumanoid(Reader& input, Model& model) {
         // O quadril balança inteiro; daí até a cabeça, cada vez menos, para a arma não acompanhar o passo.
         if (c >= motion::Chest && c <= motion::Head) model.sway[j] = .7f - .1f * float(c - motion::Chest);
     }
+    model.rig.roles = bones;
     if (bones[motion::LeftAnkle] == model.legs[1].limb.joints[2]) std::swap(model.legs[0], model.legs[1]);
     input.require(bones[motion::Hips] == model.hips && bones[motion::LeftAnkle] == model.legs[0].limb.joints[2] &&
                   bones[motion::RightAnkle] == model.legs[1].limb.joints[2], "o mapa de movimento não chega às pernas");
@@ -619,6 +666,7 @@ struct Package {
                 const bool humanoid = input.get<uint8_t>() != 0;
                 input.require(humanoid || model.kind == KindCreature, "personagem sem mapa de movimento");
                 if (humanoid) readHumanoid(input, model);
+                else model.rig.roles.fill(motion::None);
                 if (model.kind == KindCreature) readCreature(input, model);
                 else {
                     readClips(input, model);
@@ -678,6 +726,99 @@ void solveWorld(const Model& model, const Skeleton& local, Skeleton& world) {
 float bottom(const Leg& leg, const Pose& foot) {
     return foot.origin.y + std::min((foot.rotation * leg.sole[0]).y, (foot.rotation * leg.sole[1]).y);
 }
+// Onde as marcas podem ficar no corpo em repouso.
+void locate(Model& model) {
+    vec3 low{std::numeric_limits<float>::max()}, high{std::numeric_limits<float>::lowest()};
+    const auto& reach = model.lods[0].reach;
+    for (const auto& [center, half] : reach)
+        if (half.x >= 0.f) {
+            low = glm::min(low, center - half);
+            high = glm::max(high, center + half);
+        }
+    if (low.x > high.x) return;
+    const vec3 size = high - low;
+    model.middle = .5f * (low + high);
+    model.scale = 1.7f / std::max({size.x, size.y, size.z, 1e-3f});
+    if (model.binds.empty()) return;
+
+    std::array<int32_t, motion::Joints> bones;
+    bones.fill(-1);
+    for (uint32_t j = 0; j < model.joints; ++j)
+        if (model.binds[j].joint != motion::None) bones[model.binds[j].joint] = int32_t(j);
+    const auto first = [&](std::initializer_list<uint32_t> names) {
+        for (const uint32_t name : names)
+            if (bones[name] >= 0) return bones[name];
+        return -1;
+    };
+    const auto place = [&](int32_t j) {
+        const auto& bind = model.bones[size_t(j)].bind;
+        return -(glm::transpose(bind.basis) * bind.origin);
+    };
+    const auto below = [&](int32_t root) {
+        JointSet set{};
+        for (uint32_t j = 0; root >= 0 && j < model.joints; ++j)
+            for (int32_t p = int32_t(j); p >= 0; p = model.bones[size_t(p)].parent)
+                if (p == root) { set[j / 32] |= 1u << j % 32; break; }
+        return set;
+    };
+    const auto without = [](JointSet set, const JointSet& taken) {
+        for (size_t i = 0; i < set.size(); ++i) set[i] &= ~taken[i];
+        return set;
+    };
+    // A arma está na mão, mas não é corpo.
+    JointSet all{};
+    for (uint32_t j = 0; j < model.joints; ++j)
+        if (model.weaponMask.empty() || !model.weaponMask[j]) all[j / 32] |= 1u << j % 32;
+    const std::array roots{bones[motion::LeftShoulder], bones[motion::RightShoulder], bones[motion::LeftHip],
+                           bones[motion::RightHip]};
+    std::array<JointSet, 4> limbs;
+    for (size_t i = 0; i < limbs.size(); ++i) limbs[i] = below(roots[i]);
+
+    // As juntas do tronco e da cabeça correm junto às costas; a marca parte do meio do corpo.
+    const auto centered = [&](vec3 at, const JointSet& joints) {
+        vec3 near{std::numeric_limits<float>::max()}, far{std::numeric_limits<float>::lowest()};
+        for (uint32_t j = 0; j < model.joints; ++j)
+            if ((joints[j / 32] >> j % 32 & 1u) && reach[j].half.x >= 0.f) {
+                near = glm::min(near, reach[j].center - reach[j].half);
+                far = glm::max(far, reach[j].center + reach[j].half);
+            }
+        return near.x <= far.x ? vec3{.5f * (near.x + far.x), at.y, .5f * (near.z + far.z)} : at;
+    };
+    const auto set = [&](BodyPart part, vec3 from, vec3 to, const JointSet& near, const JointSet& only) {
+        model.sites[size_t(part)] = Site{from, to, near, without(only, without(only, all))};
+    };
+    if (const int32_t head = bones[motion::Head]; head >= 0) {
+        const vec3 from = centered(place(head), below(head));
+        const auto& [center, half] = reach[size_t(head)];
+        set(BodyPart::Head, from, {from.x, half.x >= 0.f ? center.y + half.y : from.y + .13f * size.y, from.z}, all,
+            below(head));
+    }
+    if (const int32_t top = first({motion::Neck, motion::Head}); top >= 0 && bones[motion::Hips] >= 0) {
+        JointSet trunk = without(all, below(top));
+        for (const auto& limb : limbs) trunk = without(trunk, limb);
+        set(BodyPart::Torso, centered(place(bones[motion::Hips]), trunk), centered(place(top), trunk), all, trunk);
+    }
+    // Sem a junta do meio, o membro é uma parte só.
+    const auto limb = [&](size_t which, BodyPart upper, BodyPart lower, int32_t middle, int32_t end) {
+        const int32_t root = roots[which];
+        if (root < 0 || (middle < 0 && end < 0)) return;
+        JointSet near = all;
+        for (size_t i = 0; i < limbs.size(); ++i)
+            if (i != which) near = without(near, limbs[i]);
+        set(upper, place(root), place(middle >= 0 ? middle : end), near, limbs[which]);
+        if (middle >= 0 && end >= 0) set(lower, place(middle), place(end), near, limbs[which]);
+        else model.sites[size_t(lower)] = model.sites[size_t(upper)];
+    };
+    limb(0, BodyPart::LeftArm, BodyPart::LeftForearm, bones[motion::LeftElbow], bones[motion::LeftWrist]);
+    limb(1, BodyPart::RightArm, BodyPart::RightForearm, bones[motion::RightElbow], bones[motion::RightWrist]);
+    limb(2, BodyPart::LeftLeg, BodyPart::LeftShin, bones[motion::LeftKnee], bones[motion::LeftAnkle]);
+    limb(3, BodyPart::RightLeg, BodyPart::RightShin, bones[motion::RightKnee], bones[motion::RightAnkle]);
+    if (roots[2] >= 0 && roots[3] >= 0) {
+        const vec3 across = place(roots[3]) - place(roots[2]);
+        model.toRight = unit({across.x, 0.f, across.z}, Right);
+    }
+}
+
 // Mede o corpo em repouso e o veste com o mapa.
 void fit(Model& model, const motion::Library& library) {
     Skeleton local{}, world{};
@@ -1285,9 +1426,43 @@ vec3 look(const Model& model, Attention& a, std::span<Pose> world, std::optional
     return head.rotation * rest * vec3{std::sin(a.eyes.x), std::sin(a.eyes.y), 0.f} * EyeRadius;
 }
 
+// A marca nas medidas do corpo; vazia se ele não tem onde a pôr.
+std::optional<Marking> marked(const Model& model, const Mark& mark) {
+    const float amount = scalar(mark.amount);
+    if (amount == 0.f) return std::nullopt;
+    Marking out{};
+    out.radius = 1.f;
+    out.amount = std::sqrt(amount);
+    out.kind = uint32_t(mark.kind);
+    out.shape = Marking::Whole;
+    out.age = scalar(mark.age);
+    out.middle = model.middle;
+    out.scale = model.scale;
+    if (!mark.species.empty()) {
+        const auto part = std::ranges::find(model.parts, mark.species, &Part::id);
+        if (part == model.parts.end()) return std::nullopt;
+        for (const auto [joint, anchor] : part->joints) out.joints[joint / 32] |= 1u << joint % 32;
+        return out;
+    }
+    const auto& site = model.sites[size_t(mark.part)];
+    if (!site || !std::isfinite(mark.radius) || mark.radius <= 0.f) return std::nullopt;
+    const vec3 axis = unit(site->to - site->from, Up);
+    const bool band = mark.kind == MarkKind::Dressing;
+    out.at = glm::mix(site->from, site->to, scalar(mark.along));
+    out.radius = mark.radius;
+    out.shape = band ? Marking::Band : Marking::Spot;
+    out.joints = band ? site->only : site->near;
+    // O lado vale com os braços caídos, qualquer que seja a pose de repouso.
+    const bool upward = mark.part == BodyPart::Head || mark.part == BodyPart::Torso;
+    const std::array sides{Forward, -Forward, -model.toRight, model.toRight};
+    out.toward = band ? axis : turn(upward ? Up : -Up, axis) * sides[size_t(mark.side)];
+    return out;
+}
+
 // Corpos do quadro, na ordem de desenho.
 struct Crowd {
     std::vector<ActorBody> bodies;
+    // As marcas de um corpo vêm antes das juntas dele.
     std::vector<glm::mat3x4> palette;
     uint32_t vertices{}, morphs{};
 
@@ -1296,11 +1471,21 @@ struct Crowd {
         palette.clear();
         vertices = 0;
     }
-    void add(const void* id, const Lod& mesh, const Expression& expression, vec3 origin, std::span<const Transform> skin,
-             float collapse = 1.f, vec3 gaze = {}, vec3 surface = vec3{1.f}) {
+    void add(const Model& model, const void* id, const Lod& mesh, const Expression& expression, vec3 origin,
+             std::span<const Transform> skin, std::span<const Mark> marks, float collapse = 1.f, vec3 gaze = {},
+             vec3 surface = vec3{1.f}) {
         const auto byte = [](float v) { return uint32_t(std::lround(scalar(.5f * v) * 255.f)); };
+        uint32_t count = 0;
+        for (const auto& mark : marks.first(std::min(marks.size(), MaxMarks)))
+            if (const auto marking = marked(model, mark)) {
+                const size_t at = palette.size();
+                palette.resize(at + 2);
+                std::memcpy(&palette[at], &*marking, sizeof(Marking));
+                ++count;
+            }
         ActorBody body{{mesh.source, mesh.count, vertices, uint32_t(palette.size()), origin, collapse, gaze, morphs,
-                        expression, byte(surface.x) | byte(surface.y) << 8u | byte(surface.z) << 16u}, mesh.bands};
+                        expression, byte(surface.x) | byte(surface.y) << 8u | byte(surface.z) << 16u | count << 24u},
+                       mesh.bands};
         vec3 low{std::numeric_limits<float>::max()}, high{std::numeric_limits<float>::lowest()};
         for (size_t j = 0; j < skin.size(); ++j) {
             const auto& [basis, offset] = skin[j];
@@ -1323,6 +1508,66 @@ struct Crowd {
         vertices += mesh.count;
     }
 };
+
+// Como o rosto cai: criatura mantém a expressão; gente fecha o olho de vez se morreu, aos poucos se não.
+Expression fallenFace(const Model& model, Motion& m, bool dead, float dt) {
+    if (model.kind == KindCreature) return m.expression;
+    m.blink += ((dead ? .88f : .72f) - m.blink) * approach(dt, 8.f, false);
+    Expression expression{};
+    expression[size_t(Shape::Blink)] = m.blink;
+    return expression;
+}
+
+// Recolhe as partes que saíram do corpo à âncora delas; `at` dá onde está uma junta.
+void gather(const Model& model, std::span<const std::string_view> lost, std::span<Transform> transforms, auto&& at) {
+    if (lost.empty()) return;
+    // As juntas vêm do pai para o filho: entre duas partes perdidas, vale a âncora mais alta.
+    std::array<uint8_t, MaxBones> anchor;
+    anchor.fill(MaxBones);
+    for (auto id : lost)
+        if (const auto part = std::ranges::find(model.parts, id, &Part::id); part != model.parts.end())
+            for (const auto [joint, to] : part->joints) anchor[joint] = std::min(anchor[joint], to);
+    for (uint32_t j = 0; j < transforms.size(); ++j)
+        if (anchor[j] != MaxBones) transforms[j] = {mat3{0.f}, at(anchor[j])};
+}
+
+// Transformação de repouso de uma junta, com o alongamento que ela tem agora.
+Transform shownBind(const Model& model, const Motion& m, uint32_t j) {
+    const Transform& bind = model.bones[j].bind;
+    return m.stretched.size() == model.joints ? stretched(m.stretched[j], bind) : bind;
+}
+
+// Um corpo que a queda física conduz: a pose vem pronta, no mundo. Solto, volta à animação de onde está.
+void drawFallen(const Model& model, Motion& m, std::span<const ragdoll::Pose> pose,
+                std::span<const std::string_view> lost, vec3 feet, const quat& facing, float yaw,
+                const Expression& expression, vec3 surface, std::span<const Mark> marks, const Lod& mesh, Crowd& out) {
+    const vec3 origin = pose[model.mapping ? model.hips : model.order.front()].origin;
+    std::array<Transform, MaxBones> transforms{};
+    for (uint32_t j = 0; j < model.joints; ++j)
+        transforms[j] = skinTransform({pose[j].origin - origin, pose[j].rotation}, shownBind(model, m, j), mat3{1.f});
+    const auto skin = std::span{transforms}.first(model.joints);
+    gather(model, lost, skin, [&](uint32_t j) { return pose[j].origin - origin; });
+    const quat back = glm::conjugate(facing);
+    const vec3 floor = feet - Up * model.floor;
+    m.shown.assign(model.channels, {vec3{0.f}, quat{1.f, 0.f, 0.f, 0.f}});
+    for (uint32_t j = 0; j < model.joints; ++j) {
+        const int32_t parent = model.bones[j].parent;
+        const quat inverse = parent < 0 ? back : glm::conjugate(pose[size_t(parent)].rotation);
+        m.shown[j] = {inverse * (pose[j].origin - (parent < 0 ? floor : pose[size_t(parent)].origin)),
+                      glm::normalize(inverse * pose[j].rotation)};
+    }
+    m.before = m.shown;
+    m.drift.assign(model.channels, {});
+    m.footholds = {};
+    m.velocity = {};
+    m.sink = m.footing = 0.f;
+    m.source = Fallen;
+    m.sight.reset();
+    m.seen = true;
+    m.at = m.feet = feet;
+    m.facing = m.yaw = yaw;
+    out.add(model, &m, mesh, expression, origin, skin, marks, 1.f, {}, surface);
+}
 
 void drawCreature(const Model& model, Motion& m, const CreaturePose& pose, vec3 feet, const motion::Library& library,
                   const Ground& ground, const Lod& mesh, Crowd& out, float dt, bool snap) {
@@ -1389,16 +1634,10 @@ void drawCreature(const Model& model, Motion& m, const CreaturePose& pose, vec3 
         }
         transforms[j] = skinTransform(world[j], bind, facing);
     }
-    // As juntas vêm do pai para o filho: entre duas partes perdidas, vale a âncora mais alta.
-    std::array<uint8_t, MaxBones> anchor;
-    anchor.fill(MaxBones);
-    for (auto id : pose.lost)
-        if (const auto part = std::ranges::find(model.parts, id, &Part::id); part != model.parts.end())
-            for (const auto [joint, to] : part->joints) anchor[joint] = std::min(anchor[joint], to);
-    for (uint32_t j = 0; j < model.joints; ++j)
-        if (anchor[j] != MaxBones) transforms[j] = {mat3{0.f}, facing * world[anchor[j]].origin};
-    out.add(&m, mesh, expression, feet - facing * Up * (model.floor * height),
-            std::span{transforms}.first(model.joints), height);
+    gather(model, pose.lost, std::span{transforms}.first(model.joints),
+           [&](uint32_t j) { return facing * world[j].origin; });
+    out.add(model, &m, mesh, expression, feet - facing * Up * (model.floor * height),
+            std::span{transforms}.first(model.joints), pose.marks, height);
 }
 
 // Sentar, deitar e levantar trazem só a pose, sem mover a pelve: o corpo desce até o que o sustenta.
@@ -1444,6 +1683,12 @@ void drawResident(const Model& model, Motion& m, const Cue& cue, const motion::L
         if (distance > .25f && distance < range) target = glm::conjugate(facing) * (*cue.target - origin);
     }
     const vec3 gaze = facing * look(model, m.attention, world, target, actor.alive && !limp, seed, expression, dt, snap);
+    m.sight.reset();
+    if (model.eyes) {
+        const auto& head = world[model.head];
+        const quat front = head.rotation * glm::quat_cast(model.bones[model.head].bind.basis);
+        m.sight = origin + facing * (head.origin + front * *model.eyes);
+    }
     const mat3 turned = glm::mat3_cast(facing);
     std::array<Transform, MaxBones> transforms{};
     for (uint32_t j = 0; j < model.joints; ++j)
@@ -1454,8 +1699,8 @@ void drawResident(const Model& model, Motion& m, const Cue& cue, const motion::L
         const float t = m.voicePhase;
         const float env = std::clamp(0.5f + 0.35f * std::sin(t * 13.7f) +
                                      0.25f * std::sin(t * 21.3f + 1.3f), 0.f, 1.f);
-        shape(Shape::Talk) = m.talk * (0.25f + 0.75f * env);
-        shape(Shape::Round) = m.talk * (1.f - .6f * env) * scalar(.35f + .55f * std::sin(t * 8.3f + .7f));
+        shape(Shape::Talk) = m.talk * (.10f + .48f * env); // Aberta por inteiro, a boca parece gritar.
+        shape(Shape::Round) = m.talk * (1.f - .8f * env) * scalar(.20f + .40f * std::sin(t * 8.3f + .7f));
         shape(Shape::Blink) = limp ? (m.source == RSleep ? 1.f : .72f) : std::max(m.blink, .28f * m.wound);
         shape(Shape::Pain) = std::max(m.wound, m.mood[size_t(Mood::Pain)]);
         shape(Shape::Fear) = m.mood[size_t(Mood::Fear)];
@@ -1464,7 +1709,8 @@ void drawResident(const Model& model, Motion& m, const Cue& cue, const motion::L
     } else {
         shape(Shape::Blink) = .88f;
     }
-    out.add(&m, mesh, expression, origin, std::span{transforms}.first(model.joints), 1.f, gaze, cue.face.surface);
+    out.add(model, &m, mesh, expression, origin, std::span{transforms}.first(model.joints), actor.marks, 1.f, gaze,
+            cue.face.surface);
 }
 
 // Com a arma nas mãos, tronco e braços vêm do repouso ou do gesto, com um resto do balanço da captura; as pernas e o
@@ -1513,11 +1759,14 @@ void drawBane(const Model& model, Motion& m, const BanePose& bane, const motion:
     solveWorld(model, local, world);
     const float aimFactor = std::min(seconds(bane.aimTime) / .55f, 1.f);
     const float pitch = std::isfinite(bane.pitch) ? std::clamp(bane.pitch, -HalfPi, HalfPi) * aimFactor : 0.f;
-    if (pitch != 0.f) {
+    const vec2 lean = std::isfinite(bane.lean.x + bane.lean.y) ? bane.lean : vec2{};
+    if (pitch != 0.f || lean != vec2{}) {
         // Pitch do chamador é positivo para cima (convenção nativa de view.forward), escalado
         // pelo fator de mira; rotação mundial em torno do lado direito, após as camadas:
         // em GLB nativo +X é a direita e -pitch sobe a frente +Z.
-        const quat delta = glm::normalize(glm::angleAxis(-pitch, Right));
+        quat delta = glm::angleAxis(lean.y - pitch, Right);
+        if (lean.x != 0.f) delta = delta * glm::angleAxis(-lean.x, Forward);
+        delta = glm::normalize(delta);
         const vec3 pivot = world[model.spine].origin;
         for (uint32_t j = 0; j < model.joints; ++j) {
             if (!model.spineMask[j]) continue;
@@ -1548,7 +1797,7 @@ void drawBane(const Model& model, Motion& m, const BanePose& bane, const motion:
     }
     Expression expression{};
     expression[size_t(Shape::Blink)] = m.blink;
-    out.add(&m, mesh, expression, feet - Up * model.floor, std::span{transforms}.first(model.joints));
+    out.add(model, &m, mesh, expression, feet - Up * model.floor, std::span{transforms}.first(model.joints), bane.marks);
 }
 // Cada corpo respira, fala e pisca fora de compasso com os outros.
 Motion enter(const Model& model, size_t index) {
@@ -1579,6 +1828,7 @@ struct Actors::Data {
     struct Placed { size_t model; uint32_t seed; Motion motion; };
     ById<Placed> placed;
     Ground ground;
+    const ragdoll::Falls* falls{};
     std::vector<std::byte> meshes;
     std::vector<uint32_t> indices;
     Crowd crowd;
@@ -1599,6 +1849,11 @@ struct Actors::Data {
     vec3 onlooker{}; // Os olhos de quem joga, no mundo.
     uint32_t maxVertices{}, indexCount{};
     uint64_t indexRevision{};
+    // A pose da queda de `id`, vazia se ele não caiu ou se a pose não casa com o modelo.
+    std::span<const ragdoll::Pose> fallen(std::string_view id, const Model& model) const {
+        const auto pose = falls ? falls->pose(id) : std::span<const ragdoll::Pose>{};
+        return pose.size() == model.joints ? pose : std::span<const ragdoll::Pose>{};
+    }
     void perform(const GameState&, vec3 viewer, float dt);
     void perform(std::span<const PlacedActor>, std::span<const CreaturePose>, vec3 viewer, float dt,
                  size_t reservedVertices, size_t reservedIndices);
@@ -1704,6 +1959,16 @@ Actors::Actors(const std::filesystem::path& package, std::span<const std::filesy
             const auto& bind = model.bones[model.head].bind;
             if (low.x <= high.x) model.eyes = .5f * (low + high) + glm::transpose(bind.basis) * bind.origin;
         }
+        if (model.joints) {
+            model.rig.model = model.id;
+            model.rig.order = model.order;
+            for (const auto& [parent, bind] : model.bones) {
+                const quat turned = glm::normalize(glm::conjugate(glm::quat_cast(bind.basis)));
+                model.rig.parents.push_back(parent);
+                model.rig.rest.push_back({turned * -bind.origin, turned});
+            }
+            model.rig.flesh = fleshOf(from->rests[index][0].vertices, model.joints);
+        }
         for (size_t k = 0; k < model.lods.size(); ++k) {
             auto& [vertices, deltas] = from->rests[index][k];
             for (auto& v : vertices) v.layer = slot[v.layer];
@@ -1715,6 +1980,7 @@ Actors::Actors(const std::filesystem::path& package, std::span<const std::filesy
             vertices = {};
         }
         const auto& near = model.lods[0];
+        if (model.joints) locate(model);
         if (!model.binds.empty()) fit(model, data->captures->library);
         if (model.kind == KindCreature) {
             creatureVertices += near.count;
@@ -1747,6 +2013,55 @@ Actors::~Actors() = default;
 
 void Actors::setGround(Ground ground) { data->ground = std::move(ground); }
 void Actors::setMotion(const nlohmann::json& profiles) { data->captures->profiles.overlay(profiles); }
+void Actors::setFalls(const ragdoll::Falls* falls) { data->falls = falls; }
+
+// O esqueleto de cada junta no mundo, lido da paleta do último quadro; perdida, a junta vira só origem.
+std::optional<ragdoll::Figure> Actors::figure(std::string_view id) const {
+    const Motion* motion = nullptr;
+    const Model* model = nullptr;
+    const auto inPlan = data->placed.find(id);
+    const auto inCast = data->byId.find(id);
+    if (inPlan != data->placed.end()) {
+        motion = &inPlan->second.motion;
+        model = &data->models[inPlan->second.model];
+    } else if (inCast != data->byId.end()) {
+        model = &data->models[inCast->second];
+        motion = &model->motion;
+    } else {
+        return std::nullopt;
+    }
+    const auto body = std::ranges::find_if(data->crowd.bodies, [motion](const ActorBody& b) { return b.id == motion; });
+    if (body == data->crowd.bodies.end()) return std::nullopt;
+    ragdoll::Figure result{&model->rig, std::vector<ragdoll::Pose>(model->joints), std::vector<uint8_t>(model->joints)};
+    const auto& deformation = body->deformation;
+    for (uint32_t j = 0; j < model->joints; ++j) {
+        // A paleta guarda uma linha por linha da matriz: `rows[r][c]` é a componente (r, c) da transformação.
+        const auto& rows = data->crowd.palette[deformation.palette + j];
+        mat3 basis;
+        vec3 origin;
+        for (int r = 0; r < 3; ++r) {
+            origin[r] = rows[r][3];
+            for (int c = 0; c < 3; ++c) basis[c][r] = rows[r][c];
+        }
+        const float weight = glm::dot(basis[0], basis[0]) + glm::dot(basis[1], basis[1]) + glm::dot(basis[2], basis[2]);
+        if (weight < 1e-6f) {
+            result.lost[j] = 1;
+            result.world[j] = {deformation.origin + origin, quat{1.f, 0.f, 0.f, 0.f}};
+            continue;
+        }
+        const Transform bind = shownBind(*model, *motion, j);
+        const mat3 turned = basis * glm::inverse(bind.basis);
+        result.world[j] = {deformation.origin + origin - turned * bind.origin,
+                           glm::normalize(glm::quat_cast(turned))};
+    }
+    return result;
+}
+
+const ragdoll::Rig* Actors::rig(std::string_view model) const {
+    const auto found = data->byId.find(model);
+    if (found == data->byId.end() || !data->models[found->second].joints) return nullptr;
+    return &data->models[found->second].rig;
+}
 std::span<const motion::Style> Actors::motionStyles() const { return data->captures->library.styles(); }
 std::vector<MotionBody> Actors::motionBodies() const {
     std::vector<MotionBody> result;
@@ -1797,13 +2112,20 @@ void Actors::Data::perform(const GameState& state, vec3 viewer, float dt) {
         model.lod = distance > threshold * threshold ? 1 : 0;
         const bool snap = appears(m, feet);
         const auto& geometry = model.lods[model.lod];
-        if (model.kind == KindCreature) {
+        const auto fall = fallen(model.id, model);
+        if (!fall.empty()) {
+            const float yaw = std::isfinite(state.actors[slot].yaw) ? state.actors[slot].yaw : 0.f;
+            drawFallen(model, m, fall, {}, feet, glm::angleAxis(yaw, Up), yaw,
+                       fallenFace(model, m, !state.actors[slot].alive, dt), vec3{1.f}, state.actors[slot].marks, geometry,
+                       crowd);
+        } else if (model.kind == KindCreature) {
             const auto& actor = state.actors[slot];
             CreaturePose pose;
             pose.orientation = glm::angleAxis(std::isfinite(actor.yaw) ? actor.yaw : 0.f, Up);
             pose.speed = actor.speed;
             pose.hurt = actor.hurt;
             pose.alive = actor.alive;
+            pose.marks = actor.marks;
             act(model, m, pose, model.id, feet, geometry, dt, snap);
         } else {
             Cue cue{state.actors[slot], stateClip(state, int(slot))};
@@ -1882,6 +2204,7 @@ void Actors::Data::perform(std::span<const PlacedActor> people, std::span<const 
         CreaturePose creature; // Para quando o modelo posto na planta é o de uma criatura.
         creature.orientation = glm::angleAxis(std::isfinite(pose.yaw) ? pose.yaw : 0.f, Up);
         creature.speed = float(pose.walking);
+        creature.marks = pose.marks;
         enlist(&pose, creature, pose.id, pose.modelId, pose.feet);
     }
     std::erase_if(placed, [&](const auto& entry) {
@@ -1932,7 +2255,14 @@ void Actors::Data::perform(std::span<const PlacedActor> people, std::span<const 
         auto& [_, seed, m] = found->second;
         const auto& mesh = model.lods[c.lod];
         const bool snap = appears(m, c.feet);
-        if (model.kind == KindCreature) {
+        const auto fall = fallen(c.id, model);
+        if (!fall.empty()) {
+            const quat facing = glm::normalize(c.creature.orientation);
+            const vec3 front = facing * Forward;
+            drawFallen(model, m, fall, c.creature.lost, c.feet, facing, std::atan2(front.x, front.z),
+                       fallenFace(model, m, c.person && c.person->motion == ResidentMotion::Die, dt),
+                       c.person ? c.person->face.surface : vec3{1.f}, c.creature.marks, mesh, crowd);
+        } else if (model.kind == KindCreature) {
             act(model, m, c.creature, c.id, c.feet, mesh, dt, snap);
         } else {
             const auto& pose = *c.person;
@@ -1940,6 +2270,7 @@ void Actors::Data::perform(std::span<const PlacedActor> people, std::span<const 
             cue.actor.feet = c.feet;
             cue.actor.yaw = std::isfinite(pose.yaw) ? pose.yaw : 0.f;
             cue.actor.talk = pose.talk;
+            cue.actor.marks = pose.marks;
             cue.actor.alive = true;
             cue.face = pose.face;
             cue.target = onlooker;
@@ -2014,6 +2345,13 @@ Face faceOf(const nlohmann::json& npc) {
 }
 
 std::span<const CharacterInfo> Actors::characters() const { return data->characterInfos; }
+std::optional<vec3> Actors::eyes(std::string_view id) const {
+    if (const auto at = data->placed.find(id); at != data->placed.end()) return at->second.motion.sight;
+    for (const size_t index : data->characterModels)
+        if (const auto& model = data->models[index]; model.id == id)
+            return model.motion.seen ? model.motion.sight : std::nullopt;
+    return std::nullopt;
+}
 const CharacterInfo* Actors::findCharacter(std::string_view id) const {
     auto it = data->charInfoById.find(std::string(id));
     return it == data->charInfoById.end() ? nullptr : &data->characterInfos[it->second];

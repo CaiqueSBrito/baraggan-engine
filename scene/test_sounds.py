@@ -8,6 +8,7 @@ import acoustics
 import district
 import editing
 import house
+import stage
 import studio
 
 
@@ -117,6 +118,16 @@ class SoundTests(unittest.TestCase):
             acoustics={'B/x': 'vidro'}), index, 'B')
         self.assertEqual(chosen['bodies'], [ids('tecido'), ids('vidro'), ids('metal')])
         self.assertEqual(chosen['floors'], [ids('tecido')])
+
+    def test_floor_slip_reaches_the_package_by_room_and_vanishes_without_one(self):
+        layers = ['vidro', 'linho', 'atlas de evidências', 'microdetalhe de madeira', 'microdetalhe de cal',
+                  'microdetalhe de tecido', 'procedural: parquet']  # Alvos editáveis começam no índice 6.
+        index = dict(layers=layers, lamps=[], objects=[], sound=dict(bodies=[], floors=[6, 0], panes=[]))
+        data, *_ = stage.prepare(self.doc, self.draft, 'B', self.validate(), index)
+        self.assertNotIn('slips', data)
+        self.draft.setdefault('finishes', {})['B'] = dict(materials={'procedural: parquet': dict(slip=.55)})
+        data, *_ = stage.prepare(self.doc, self.draft, 'B', self.validate(), index)
+        self.assertEqual(data['slips'], [.55, 0.])
 
 
 if __name__ == '__main__':

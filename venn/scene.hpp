@@ -73,7 +73,7 @@ static_assert(offsetof(Uniforms, eyeExposure) == 448 && offsetof(Uniforms, meter
               offsetof(Uniforms, lampColor) == 6576 && offsetof(Uniforms, volumes) == 8688);
 static_assert(sizeof(glm::mat4) + sizeof(Studio::Transform) == 96); // Placement em wind.slang.
 enum class Pass { Shadows, Surfaces, Probe, Lighting, Blend, Dust, DustCloud, Glass, Meter, Resolve,
-                  Television, Depth, Overdraw, DebugLines, ShadowsCutout,
+                  Television, Depth, Actors, ProbeActors, Overdraw, DebugLines, ShadowsCutout,
                   Motion, Moving, MovingActors, Reconstructed };
 struct DebugVertex { glm::vec3 position, color; };
 constexpr auto hdrFormat = Format::eB10G11R11UfloatPack32;
@@ -614,7 +614,7 @@ struct Scene {
         }
         for (size_t i = 0; i < worldMeshes.size(); ++i) {
             const auto* mesh = worldMeshes[i];
-            if (!mesh) continue;
+            if (!mesh || (i == 0 && pass != Pass::Shadows)) continue; // Os corpos têm drawActors.
             // Na sombra, só a faixa opaca; o recorte vai para Pass::ShadowsCutout.
             const bool surfaces = pass == Pass::Surfaces;
             const auto drawn = mesh->draw(cmd,i == 0 ? 3 : 4,WorldMesh::Opaque,
@@ -628,6 +628,20 @@ struct Scene {
         }
         if (bound) bindGeometry(cmd);
         return wind;
+    }
+
+    // Os corpos do elenco, no passe em que drawVisible desenha a casa. `pipeline` é o deles nesse passe; nulo, vale o que
+    // já está preso.
+    void drawActors(vk::CommandBuffer cmd, const glm::mat4& vp, vk::Pipeline pipeline, const Visibility& from) {
+        const auto* mesh = worldMeshes[0];
+        if (!mesh) return;
+        const Frustum frustum(vp);
+        if (std::ranges::none_of(mesh->parts, [&](const auto& part) { return frustum.sees(part.bounds) && !from.covers(part.bounds); }))
+            return;
+        if (pipeline) cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
+        const auto drawn = mesh->draw(cmd,3,WorldMesh::Opaque,WorldMesh::Bands,frustum,&from);
+        if (&from == &camera) camera.triangles += drawn/3;
+        bindGeometry(cmd);
     }
 
     // Só a profundidade dos lotes visíveis, para não sombrear o que ficará encoberto.
@@ -951,7 +965,6 @@ struct Scene {
         const auto projection = glm::perspective(glm::radians(90.f), 1.f, .025f, probeFar);
         light.gather(batches,bounds,probeCenter,.025f,probeFar);
         viewport(cmd, probeSize);
-        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelines[Pass::Probe]);
         bindGeometry(cmd);
         for (size_t i = 0; i < probeFaces.size(); ++i) {
             transition(cmd, probeDepth.handle, probeDepth.range, Layout::eUndefined, Layout::eDepthStencilAttachmentOptimal,
@@ -963,12 +976,14 @@ struct Scene {
                                 .pColorAttachments = &color, .pDepthAttachment = &depth});
             auto vp = projection * glm::lookAt(probeCenter, probeCenter + cubeDirections[i], cubeUp[i]);
             cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
+            cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelines[Pass::Probe]);
             drawVisible(cmd, vp, Pass::Probe, studio.distances.detail*pixelSize(vp,probeSize.width,probeSize.height), &light);
             if (sectors.active()) {
                 // Grão menor que meio texel da sonda a esta distância não se vê no reflexo.
                 sectors.cast(cmd,Frustum(vp),true,.08f,&light);
                 bindGeometry(cmd);
             }
+            drawActors(cmd, vp, pipelines[Pass::ProbeActors], light);
             cmd.endRendering();
         }
         mipmaps(cmd, probe, probeSize, probe.range, true);

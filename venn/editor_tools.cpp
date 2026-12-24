@@ -1,9 +1,11 @@
 #include "editor.hpp"
 #include "editor_ui.hpp"
+#include "lens.hpp"
 #include "renderer.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <format>
 #include <span>
 #include <string>
 #include <string_view>
@@ -228,6 +230,16 @@ void Editor::sceneTools(View& view) {
         ImGui::Checkbox("TAA",&view.temporal);
         ImGui::EndDisabled();
         if (rebuilt) hint("O DLSS já suaviza a imagem.");
+        bool focusing = preview.aperture > 0;
+        if (ImGui::Checkbox("Profundidade de campo",&focusing)) preview.aperture = focusing ? Lens::talk : 0;
+        if (focusing) {
+            label("Abertura");
+            float width = preview.aperture*1000;
+            if (ImGui::SliderFloat("##abertura",&width,5,60,"%.0f mm",ImGuiSliderFlags_AlwaysClamp)) preview.aperture = width*.001f;
+        }
+        static const auto lenses = std::format("Foca o centro da vista. No jogo, a conversa usa {:.0f} mm e a foto, {:.0f} mm.",
+                                               Lens::talk*1000,Lens::photo*1000);
+        hint(lenses.c_str());
 
         ImGui::Separator();
         if (ImGui::Button("Restaurar vista")) {
@@ -244,6 +256,7 @@ void Editor::sceneTools(View& view) {
             view.bloom = plain.bloom;
             view.temporal = plain.temporal;
             preview.upscale = 0;
+            preview.aperture = 0;
             symbols = true;
         }
         hint("Volta a imagem, o diagnóstico e os símbolos ao padrão. Hora, clima, luzes e portas ficam.");

@@ -172,6 +172,7 @@ void Live::poll(Renderer& renderer, View& v, int& period, int& sky) {
             else if (key == "atmosphere") v.atmosphere = enabled;
             else if (key == "temporal") v.temporal = enabled;
             else if (key == "autoExposure") v.autoExposure = enabled;
+            else if (key == "depthOfField") v.depthOfField = enabled;
             else throw std::runtime_error("Opção gráfica inválida");
         } else if (command == "debug") {
             int mode = args.at("mode");
@@ -210,6 +211,7 @@ const View& Live::display(const View& player) {
     detached.eye = observer->eye;
     detached.forward = observer->forward;
     detached.zoom = 1;
+    detached.focus.aperture = 0;
     return detached;
 }
 
@@ -251,7 +253,8 @@ void Live::presented(const Renderer& renderer, const View& view, const Explorati
         {"daylight",xyz(view.daylight)},{"rain",view.rain},{"lamp",view.lamp},{"flashlight",view.flashlight},
         {"graphics",{{"ao",view.ao},{"shadows",view.shadows},{"reflections",view.reflections},
         {"temporal",view.temporal},{"indirect",view.indirect},{"atmosphere",view.atmosphere},
-        {"autoExposure",view.autoExposure},{"upscale",upscaleKeys[size_t(view.upscale)]}}},{"debug",view.debug},{"gpu_ms",m.gpuMs},{"visible",m.visibleTriangles}});
+        {"autoExposure",view.autoExposure},{"depthOfField",view.depthOfField},{"upscale",upscaleKeys[size_t(view.upscale)]}}},
+        {"focus",{{"distance",view.focus.distance},{"aperture",view.focus.aperture}}},{"debug",view.debug},{"gpu_ms",m.gpuMs},{"visible",m.visibleTriangles}});
     send(result);
 }
 }

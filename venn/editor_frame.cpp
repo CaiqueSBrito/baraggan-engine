@@ -136,7 +136,7 @@ void Editor::validate() {
 
 void Editor::create(std::string_view op, View& view) {
     workspace.space = Space::Scene;
-    if (op == "create_decal") {
+    if (op == "create_decal" || op == "create_water" || op == "create_blood") {
         // Nasce na superfície do centro da vista; numa peça solta, virado para cima.
         float depth = 80.f;
         const int batch = pick(mesh,view.eye,view.forward,depth);
@@ -146,7 +146,8 @@ void Editor::create(std::string_view op, View& view) {
         }
         const bool found = chooseSurface(batch,view.eye,view.forward,depth);
         const vec3 normal = found ? surface.normal : vec3(0,1,0);
-        const auto index = Finishes::addDecal(draft,houses[house],view.eye+view.forward*depth,normal);
+        const Stain stain = op == "create_water" ? Stain::Water : op == "create_blood" ? Stain::Blood : Stain::Dirt;
+        const auto index = Finishes::addDecal(draft,houses[house],view.eye+view.forward*depth,normal,stain);
         select(-1);
         if (!request("show",house)) {
             draft = checkpoint;
@@ -337,8 +338,11 @@ std::vector<Editor::Action> Editor::actions(View& view) {
     make("Objeto vazio","create_object",closed);
     make("Luz","create_light",closed);
     make("Som","create_sound",closed);
-    make("Decalque","create_decal",*closed ? closed : Finishes::decalCount(draft,houses[house]) >= Finishes::decalLimit ?
-         "Esta casa já tem 8 decalques." : "");
+    const char* stain = *closed ? closed : Finishes::decalCount(draft,houses[house]) >= Finishes::decalLimit ?
+        "Esta casa já tem 8 decalques." : "";
+    make("Decalque","create_decal",stain);
+    make("Mancha de água","create_water",stain);
+    make("Mancha de sangue","create_blood",stain);
     const char* alone = district.empty() ? "Abra um bairro para criar casas, construções e ruas." : "";
     auto found = [&](const char* text, DistrictPanel::Start what) {
         add("Criar",text,"",[this,what] {

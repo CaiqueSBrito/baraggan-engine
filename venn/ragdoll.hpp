@@ -1,0 +1,68 @@
+#pragma once
+
+#include "motion.hpp"
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace venn {
+struct Room;
+struct View;
+}
+
+// Queda física curta de um corpo com ossos: começa na pose exibida, assenta em cerca de três segundos e congela. Daí em
+// diante só resta a pose. Não conhece elenco nem casa: quem chama traz o rig, a pose e o lugar.
+namespace venn::ragdoll {
+struct Pose { glm::vec3 origin{}; glm::quat rotation{1, 0, 0, 0}; };
+
+// O que a física precisa de um modelo. Em repouso, no espaço da malha: +Y para cima, +Z à frente.
+struct Rig {
+    std::string model;
+    std::vector<int32_t> parents;              // -1 na raiz.
+    std::vector<uint32_t> order;               // Os pais antes dos filhos.
+    std::vector<Pose> rest;
+    std::vector<std::vector<glm::vec3>> flesh; // Por junta, os pontos extremos da malha que ela mais move.
+    std::array<uint32_t, motion::Joints> roles; // Junta de cada papel do corpo de gente; motion::None sem ela.
+};
+// Um corpo como aparece agora.
+struct Figure {
+    const Rig* rig{};
+    std::vector<Pose> world;   // De cada junta, no mundo.
+    std::vector<uint8_t> lost; // 1 na junta que não está mais no corpo.
+};
+struct Impulse {
+    glm::vec3 point{}, direction{};
+    float force{}; // N·s.
+};
+
+class Falls {
+public:
+    Falls();
+    ~Falls();
+
+    // Falso, sem mudar nada, se o corpo já caiu ou se faltam juntas para cair: ele fica na pose pronta.
+    // `view` dá onde estão agora as portas e os móveis que se movem.
+    bool start(std::string_view id, const Figure&, glm::vec3 velocity, const Room&, const View&,
+               const std::optional<Impulse>& = {});
+    void advance(float dt);
+    void release(std::string_view id); // O corpo volta a ser de quem o anima.
+    void clear();
+
+    [[nodiscard]] bool has(std::string_view id) const;
+    [[nodiscard]] bool settled(std::string_view id) const; // Assentado, não muda mais nem custa.
+    [[nodiscard]] std::optional<glm::vec3> hips(std::string_view id) const;
+    [[nodiscard]] std::span<const Pose> pose(std::string_view id) const; // De cada junta, no mundo; vazio sem queda.
+
+    [[nodiscard]] nlohmann::json save() const;
+    // Repõe o que save() guardou, sem simular de novo; a queda interrompida segue de onde estava. Dado inválido lança
+    // std::invalid_argument, com o motivo em português, e nada muda.
+    void load(const nlohmann::json&, const std::function<const Rig*(std::string_view model)>& rigs, const Room&, const View&);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+};
+}

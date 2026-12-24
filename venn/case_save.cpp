@@ -259,6 +259,7 @@ constexpr auto viewFields = [](auto& ar, auto& v) {
     ar.field("umidade", v.wetness);
     ar.field("relampago", v.lightning);
     ar.field("autoexposicao", v.autoExposure);
+    ar.optionalMember("profundidade_de_campo", v, &View::depthOfField); // Partidas antigas não o têm.
     ar.field("zoom", v.zoom);
     ar.field("circuitos", v.circuits, circuits);
     ar.field("movimento", v.motion, arrayOf(v.motion.size()));
@@ -549,6 +550,7 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         Case next(room_, spec_);
         root.field("valor_recebido", next.received_);
         Exploration restored(player);
+        restored.footing = {}; // a cópia salva não herda o tropeço de quem a carregou
         View camera = view; // Preserva opções de depuração e o overlay emprestado pelo loop.
         Archive<true> occurrence{document.at("caso")};
         CaseSnapshot::fields(next, occurrence);

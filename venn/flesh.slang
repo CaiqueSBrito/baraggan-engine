@@ -88,3 +88,98 @@ float3 emerges(Flesh f, float3 L) {
 float3 bled(Flesh f, float clear) {
     return f.kind != skin ? float3(clear) : lerp(float3(clear),pow(float3(clear),float3(.82,.96,1.)),min(f.power,1.));
 }
+
+// Marcas do corpo. `field` traz ferida, sangue, curativo e sujeira, na ordem de MarkKind: meio na borda, um no centro.
+float speckle(float3 p) {
+    const int3 cell = int3(floor(p));
+    float3 f = p - float3(cell);
+    f = f*f*(3. - 2.*f);
+    float corner[8];
+    for (int i = 0; i < 8; ++i) {
+        const uint3 c = uint3(cell + int3(i & 1,(i >> 1) & 1,i >> 2));
+        uint h = (c.x*0x8da6b343u) ^ (c.y*0xd8163841u) ^ (c.z*0xcb1ab31fu);
+        h = (h ^ (h >> 15))*0x2c1b3c6du;
+        h = (h ^ (h >> 12))*0x297a2d39u;
+        corner[i] = float((h ^ (h >> 15)) & 0xffffffu)/16777215.;
+    }
+    const float4 x = lerp(float4(corner[0],corner[2],corner[4],corner[6]),float4(corner[1],corner[3],corner[5],corner[7]),f.x);
+    const float2 y = lerp(x.xz,x.yw,f.y);
+    return lerp(y.x,y.y,f.z);
+}
+
+struct Stain {
+    float open, blood, depth, cloth, fold, dirt; // De 0 a 1; `depth` é a espessura do sangue.
+    float lift;                                  // Relevo, na medida de `p`.
+    float broad;                                 // O ruído largo, de -.5 a .5.
+};
+Stain stained(float4 field, float3 p, float sharp, float soft) {
+    const float broad = speckle(p*36.) - .5, fine = (speckle(p*120. + 9.) - .5)*sharp;
+    const float ragged = .34*broad + .18*fine;
+    Stain s;
+    s.broad = broad;
+    const float cut = field.x + ragged - .5;
+    // Em colunas, para escorrer em fios.
+    const float runs = field.y > 0. ? speckle(p*float3(95.,7.,95.) + 3.) - .5 : 0.;
+    const float pool = max(field.y + .7*ragged + .42*runs - .5,cut + .06);
+    s.open = smoothstep(.05,.13,cut);
+    s.blood = smoothstep(-.02,.05,pool);
+    s.depth = smoothstep(.0,.30,pool);
+    s.cloth = smoothstep(-.012 - soft,.012 + soft,field.z + .06*broad - .5);
+    const float turns = 5.*field.z + .5*broad;      // As voltas da faixa seguem a borda dela.
+    s.fold = smoothstep(0.,.14,abs(frac(turns) - .5));
+    s.dirt = smoothstep(-.30,.34,field.w + .55*broad + .5*fine - .5)*smoothstep(0.,.3,field.w);
+    s.lift = .0008*s.depth*(1. - s.open) + .0060*s.open*(1. - s.open) - (.0030 + .0030*fine)*s.open;
+    s.lift = lerp(s.lift,.0020 + .0009*s.fold,s.cloth);
+    return s;
+}
+
+// Põe as marcas na superfície já lida das texturas. `slope` é o relevo delas no mundo.
+void marked(float4 field, float4 rest, float4 fieldDx, float4 fieldDy, float3 restDx, float3 restDy,
+            SurfaceFrame basis, float3 worldDx, float3 worldDy,
+            inout float4 albedo, inout float4 detail, inout Flesh f, inout float3 slope) {
+    // Além da borda, o campo ainda vale, mas nem o ruído chega a mostrar a marca.
+    if (field.x < .17 && field.y < .07 && field.z < .44 && field.w <= 0.) return;
+    const float pixel = max(length(restDx),length(restDy));
+    const float sharp = 1. - smoothstep(.0020,.0070,pixel), soft = .5*(abs(fieldDx.z) + abs(fieldDy.z));
+    const Stain s = stained(field,rest.xyz,sharp,soft);
+    const float over = max(max(s.blood,s.open),max(s.cloth,s.dirt));
+    if (over <= 0.) return;
+    const float age = rest.w, bump = speckle(rest.xyz*150. + 5.);
+    float3 base = albedo.rgb;
+    float rough = albedo.a;
+    // Pó e barro: opacos, deixam ver o que cobrem.
+    base = lerp(base,float3(.165,.135,.100)*(.7 + .6*bump),.82*s.dirt);
+    rough = lerp(rough,.95,s.dirt);
+    // Sangue: fino, tinge; grosso, cobre. O pano o absorve e brilha menos.
+    const float3 fresh = lerp(base*float3(.46,.040,.030),float3(.060,.0021,.0017),s.depth);
+    const float3 dry = lerp(base*float3(.36,.15,.10),float3(.034,.0115,.0070),s.depth);
+    base = lerp(base,lerp(fresh,dry,age),s.blood);
+    rough = lerp(rough,lerp(f.kind == skin ? .17 : .40,.82,age),s.blood*(.5 + .5*s.depth));
+    // Carne viva.
+    const float3 meat = lerp(float3(.022,.0014,.0012),float3(.105,.0075,.0060),bump*bump);
+    base = lerp(base,lerp(meat,float3(.046,.0095,.0060)*(.6 + .8*bump),.85*age),s.open);
+    rough = lerp(rough,lerp(.13,.70,age),s.open);
+    // O curativo cobre o resto e só mancha onde há muito embaixo.
+    const float soaked = smoothstep(.50,.92,max(field.x,field.y) + .30*s.broad);
+    float3 gauze = float3(.60,.56,.48)*(.76 + .24*s.fold)*(.92 + .16*bump);
+    gauze = lerp(gauze,lerp(float3(.120,.0055,.0045),float3(.055,.019,.011),age),.9*soaked);
+    base = lerp(base,gauze,s.cloth);
+    rough = lerp(rough,lerp(.92,.60,soaked*(1. - age)),s.cloth);
+
+    const float bare = 1. - max(s.cloth,.85*s.dirt);
+    albedo = float4(base,rough);
+    detail.a *= 1. - over;
+    detail.xy = lerp(detail.xy,float2(.5),max(.55*max(s.blood,s.open),.85*s.cloth));
+    f.power *= bare;
+    f.spread *= bare;
+    f.thin *= bare*(1. - .7*s.blood);
+    if (s.cloth > .5) f.kind = matte;
+    // Relevo pela diferença até os dois pontos vizinhos.
+    if (abs(basis.area) > 1e-12 && max(s.blood,s.cloth) > 0.) { // O pó não tem relevo.
+        const float2 rise = float2(stained(field + fieldDx,rest.xyz + restDx,sharp,soft).lift,
+                                   stained(field + fieldDy,rest.xyz + restDy,sharp,soft).lift) - s.lift;
+        const float size = (length(worldDx) + length(worldDy))/max(length(restDx) + length(restDy),1e-6);
+        float3 tilt = (cross(worldDy,basis.n)*rise.x + cross(basis.n,worldDx)*rise.y)*(size/basis.area);
+        slope -= tilt*min(1.,.9/max(length(tilt),1e-6));
+    }
+}

@@ -623,6 +623,9 @@ def table(doc, d, entities, index, primary=None, previous=None, *, ready=True, f
                 exterior=d.get('exterior', {}), ambients=d.get('ambients', {}),
                 studio=dict(instances=instances, graphs=d['graphs'], bindings=bindings, finishes=finishes,
                             npcs=npcs, motion=d.get('motion', {})))
+    slip = acoustics.slips(d, index, root)
+    if any(slip):
+        data['slips'] = slip
     return data, payload, (key, names)
 
 

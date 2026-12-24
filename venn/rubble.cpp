@@ -1,8 +1,8 @@
 #include "rubble.hpp"
 #include "exploration.hpp"
+#include "solids.hpp"
 
 #include <Jolt/Jolt.h>
-#include <Jolt/Core/Factory.h>
 #include <Jolt/Core/JobSystemSingleThreaded.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
@@ -12,11 +12,9 @@
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/ObjectLayerPairFilterTable.h>
 #include <Jolt/Physics/Collision/RayCast.h>
-#include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/EPhysicsUpdateError.h>
-#include <Jolt/RegisterTypes.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
@@ -32,30 +30,11 @@ using glm::vec3;
 using Json = nlohmann::json;
 
 constexpr JPH::ObjectLayer fixedLayer = 0, rubbleLayer = 1;
-constexpr unsigned maxFixed = 8192, maxPairs = 32768, maxContacts = 16384;
+constexpr unsigned maxPairs = 32768, maxContacts = 16384;
 constexpr double fixedStep = 1.0 / 60.0;
 constexpr int maxSteps = 8;
 constexpr uint32_t verticesPerBox = 24, indicesPerBox = 36;
 constexpr uint32_t atlasLimit = 64;
-
-// A fábrica e as tabelas de colisão são globais; cada sala tem seu próprio mundo.
-struct JoltRuntime {
-    JoltRuntime() {
-        JPH::RegisterDefaultAllocator();
-        JPH::Factory::sInstance = new JPH::Factory;
-        JPH::RegisterTypes();
-    }
-    ~JoltRuntime() {
-        JPH::UnregisterTypes();
-        delete JPH::Factory::sInstance;
-        JPH::Factory::sInstance = nullptr;
-    }
-};
-
-std::shared_ptr<const JoltRuntime> joltRuntime() {
-    static const auto runtime = std::make_shared<const JoltRuntime>();
-    return runtime;
-}
 
 JPH::Vec3 toJolt(vec3 v) { return {v.x,v.y,v.z}; }
 vec3 fromJolt(JPH::Vec3Arg v) { return {v.GetX(),v.GetY(),v.GetZ()}; }
@@ -74,112 +53,14 @@ vec3 vector3(const Json& value) {
     return {x,y,z};
 }
 
-JPH::ShapeRefC boxShape(vec3 half) {
-    // Recortes e detalhes finos podem ser menores que o raio padrão do Jolt.
-    const float radius = std::min(.025f,.15f * std::min({half.x,half.y,half.z}));
-    return new JPH::BoxShape(toJolt(half),radius);
-}
-
 JPH::ShapeRefC shardShape(vec3 half) {
     // Folga de fratura só na simulação. Com encaixe exato o CCD trava
     // a peça nas faces coplanares do próprio corte, inclusive em repouso.
-    return boxShape(half - glm::min(vec3(.002f), half * .1f));
+    return solids::boxShape(half - glm::min(vec3(.002f), half * .1f));
 }
 
 // Reboco, rodapé e moldura são mais finos que o miolo de paredes e lajes.
 bool core(vec3 half) { return std::min({half.x,half.y,half.z}) >= .025f; }
-
-struct Rect { vec2 low, high; };
-struct FixedBox { vec3 center, half; float yaw; };
-
-bool valid(Rect r) { return r.low.x < r.high.x && r.low.y < r.high.y; }
-
-// Particiona apenas o retângulo original; as quatro faixas não se sobrepõem.
-void subtract(Rect area, Rect hole, std::vector<Rect>& result) {
-    const Rect overlap{glm::max(area.low,hole.low),glm::min(area.high,hole.high)};
-    if (!valid(overlap)) {
-        result.push_back(area);
-        return;
-    }
-    for (Rect piece : {Rect{area.low,{overlap.low.x,area.high.y}},
-                       Rect{{overlap.high.x,area.low.y},area.high},
-                       Rect{{overlap.low.x,area.low.y},{overlap.high.x,overlap.low.y}},
-                       Rect{{overlap.low.x,overlap.high.y},{overlap.high.x,area.high.y}}})
-        if (valid(piece)) result.push_back(piece);
-}
-
-Rect footprint(const StairFlight& flight) {
-    return {{flight.rect.x,flight.rect.z},{flight.rect.y,flight.rect.w}};
-}
-
-std::vector<FixedBox> fixedBoxes(const Room& room) {
-    if (!room.removed.empty() && room.removed.size() != room.bodies.size())
-        throw std::invalid_argument("Máscara de colisores da casa incompatível");
-    std::vector<FixedBox> result;
-    result.reserve(room.bodies.size()+room.slabs.size()+room.flights.size()*36+1);
-    auto add = [&](FixedBox box) {
-        if (std::min({box.half.x,box.half.y,box.half.z}) <= 0.f) return;
-        if (result.size() == maxFixed) throw std::length_error("Limite de colisores fixos do Jolt excedido");
-        result.push_back(box);
-    };
-    auto prism = [&](Rect r, float bottom, float top) {
-        const vec2 center = (r.low+r.high)*.5f, half = (r.high-r.low)*.5f;
-        add({{center.x,(bottom+top)*.5f,center.y},{half.x,(top-bottom)*.5f,half.y},0.f});
-    };
-    // Blocks de parede/móveis e lajes vêm de listas diferentes no VIG9.
-    for (size_t i = 0; i < room.bodies.size(); ++i) {
-        if (i == size_t(room.rug()) || (!room.removed.empty() && room.removed[i])) continue;
-        const auto& b = room.bodies[i];
-        add({{b.center.x,(b.bottom+b.top)*.5f,b.center.y},
-             {b.half.x,(b.top-b.bottom)*.5f,b.half.y},-std::atan2(b.axis.y,b.axis.x)});
-    }
-
-    // O solo exterior acompanha Exploration: nível zero fora do térreo e -12 cm sob ele.
-    // Ele não usa Zone.floor para reconstruir nenhuma laje NAV1 removida.
-    Rect lot{{-64.f,-64.f},{64.f,64.f}};
-    for (const auto& zone : room.zones) {
-        lot.low = glm::min(lot.low,zone.low-vec2(32.f));
-        lot.high = glm::max(lot.high,zone.high+vec2(32.f));
-    }
-    prism(lot,-1.f,-.12f);
-    std::vector<Rect> pieces{lot}, next;
-    for (const auto& zone : room.zones) {
-        if (zone.floor != 0.f) continue;
-        next.clear();
-        for (Rect piece : pieces) subtract(piece,{zone.low,zone.high},next);
-        pieces.swap(next);
-    }
-    for (Rect piece : pieces) prism(piece,-.12f,0.f);
-
-    if (room.hasNavigation) {
-        for (const auto& slab : room.slabs) prism({slab.low,slab.high},slab.bottom,slab.top);
-    } else {
-        // Só no formato legado faltam as lajes. Não fechar o vão do patamar superior.
-        for (const auto& zone : room.zones) {
-            pieces.assign(1,{zone.low,zone.high});
-            for (const auto& flight : room.flights) {
-                if (zone.floor != flight.floor+3.f) continue;
-                next.clear();
-                for (Rect piece : pieces) subtract(piece,footprint(flight),next);
-                pieces.swap(next);
-            }
-            for (Rect piece : pieces) prism(piece,zone.floor-(zone.floor == 0.f ? .12f : .06f),zone.floor);
-        }
-    }
-    for (const auto& flight : room.flights) {
-        const auto [left,right,first,last] = std::array{flight.rect.x,flight.rect.y,flight.rect.z,flight.rect.w};
-        // Mesmos 18 espelhos e balanço de 18 mm da planta; não preencher o vão com uma rampa.
-        constexpr int steps = StairFlight::steps;
-        for (int i = 0; i < steps; ++i) {
-            const float a = first+(last-first)*float(i)/steps;
-            const float b = first+(last-first)*float(i+1)/steps;
-            const float top = flight.floor+3.f*float(i+1)/steps;
-            prism({{left,a},{right,b}},flight.floor,top-.04f);
-            prism({{left,a-.018f},{right,b}},top-.04f,top);
-        }
-    }
-    return result;
-}
 
 struct Box {
     vec3 center, half;
@@ -266,7 +147,7 @@ Body restingBox(const Box& box, const JPH::Mat44& pose, const std::array<vec3,3>
 
 struct Rubble::Impl {
     // Mantém a fábrica viva inclusive se esta instância pertencer a um global.
-    std::shared_ptr<const JoltRuntime> runtime = joltRuntime();
+    std::shared_ptr<const solids::JoltRuntime> runtime = solids::joltRuntime();
     JPH::BroadPhaseLayerInterfaceTable layers{2,2};
     JPH::ObjectLayerPairFilterTable pairs{2};
     JPH::ObjectVsBroadPhaseLayerFilterTable broad{configureLayers(),2,pairs,2};
@@ -292,7 +173,7 @@ struct Rubble::Impl {
     }
 
     Impl() {
-        world.Init(maxFixed+maxFragments,1,maxPairs,maxContacts,layers,broad,pairs);
+        world.Init(solids::maxFixed+maxFragments,1,maxPairs,maxContacts,layers,broad,pairs);
         world.SetGravity({0.f,-9.81f,0.f});
         fragments.reserve(maxFragments);
         mesh.reserve(maxVertices);
@@ -331,7 +212,7 @@ Rubble::Rubble(const Room& room) : impl(std::make_unique<Impl>()) { replaceRoom(
 Rubble::~Rubble() = default;
 
 void Rubble::replaceRoom(const Room& room) {
-    const auto boxes = fixedBoxes(room);
+    const auto boxes = solids::fixedBoxes(room);
     auto& p = *impl;
     auto& bodies = p.bodies();
     p.fixed.reserve(boxes.size());
@@ -342,7 +223,7 @@ void Rubble::replaceRoom(const Room& room) {
     }
     for (const auto& box : boxes) {
         const auto rotation = JPH::Quat::sRotation(JPH::Vec3::sAxisY(),box.yaw);
-        JPH::BodyCreationSettings settings(boxShape(box.half),toJolt(box.center),rotation,
+        JPH::BodyCreationSettings settings(solids::boxShape(box.half),toJolt(box.center),rotation,
                                            JPH::EMotionType::Static,fixedLayer);
         settings.mFriction = .85f;
         auto* body = bodies.CreateBody(settings);

@@ -149,6 +149,7 @@ Stance Case::stance(const View& view) const {
     Stance s;
     s.firstPerson = inCab_ || interview_ || photoMode() || monitorOpen() || clinic_.buried();
     s.hidden = inCab_ || clinic_.atHome();
+    if (interview_) s.speaker = residentIds[interviewResident_];
     s.aiming = braced_ && inventory_.equipped() == Tool::Shotgun;
     s.placing = placingCamera();
     s.carrying = consequences_.carrying();

@@ -9,10 +9,14 @@ struct Surface {
     [[vk::location(6)]] nointerpolation float grainLayer;
     [[vk::location(7)]] nointerpolation float auxLayer;
     [[vk::location(8)]] nointerpolation float blend;
-    [[vk::location(9)]] nointerpolation float cutout;
-    [[vk::location(10)]] nointerpolation float cutoutRoughness;
-    [[vk::location(11)]] nointerpolation float fade; // Blocos do exterior em transição: opacidade, ou a negativa do que os cobre.
-    [[vk::location(12)]] nointerpolation float2 flesh; // Elenco: tipo de superfície e força dela.
+    [[vk::location(9)]] nointerpolation float fade; // Blocos do exterior em transição: opacidade, ou a negativa do que os cobre.
+#ifdef ACTOR
+    [[vk::location(10)]] nointerpolation float cutout;
+    [[vk::location(11)]] nointerpolation float cutoutRoughness;
+    [[vk::location(12)]] nointerpolation float2 flesh; // Tipo de superfície e força dela.
     [[vk::location(13)]] nointerpolation float3 gaze;  // Quanto a íris anda, em metros.
     [[vk::location(14)]] float thin;                   // Quanto a luz de trás atravessa a pele.
+    [[vk::location(15)]] float4 marks;                 // Ferida, sangue, curativo e sujeira: meio na borda de cada marca.
+    [[vk::location(16)]] float4 rest;                  // Onde o ponto fica no corpo em repouso, de -1 a 1, e a idade do sangue.
+#endif
 };

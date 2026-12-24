@@ -112,6 +112,8 @@ Room build(const Json& plan) {
     for (size_t i = size_t(room.doors); i < bodies.size(); ++i) add(bodies[i]);
     for (const auto& s : plan.at("lajes")) room.slabs.push_back({{s[0],s[1]},{s[2],s[3]},s[4],s[5]});
     for (const auto& z : plan.at("zonas")) room.zones.push_back({{z[0],z[1]},{z[2],z[3]},z[4],"sala"});
+    // Manchas: x, y, z, raio e slip; sem elas a sala é seca.
+    for (const auto& m : plan.value("manchas",Json::array())) room.slicks.push_back({vector(m),m[3].get<float>(),m[4].get<float>()});
     room.removed.assign(room.bodies.size(),0);
     return room;
 }

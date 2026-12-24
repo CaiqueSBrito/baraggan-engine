@@ -48,6 +48,8 @@ struct Distances {
 
 // Cor das luzes sem cor própria; repetida em daylight.slang.
 constexpr glm::vec3 tungsten{1.f,.58f,.28f};
+// Manchas do editor: sujeira, água e sangue.
+enum class Stain { Dirt, Water, Blood };
 
 class Finishes {
 public:
@@ -63,7 +65,8 @@ public:
     static bool decal(nlohmann::json& draft, const std::string& root, std::size_t index);
     static std::size_t decalCount(const nlohmann::json& draft, const std::string& root);
     // Devolve o índice do novo decalque; decalLimit se a lista já está cheia.
-    static std::size_t addDecal(nlohmann::json& draft, const std::string& root, glm::vec3 position, glm::vec3 normal);
+    static std::size_t addDecal(nlohmann::json& draft, const std::string& root, glm::vec3 position, glm::vec3 normal,
+                                Stain stain);
     static bool removeDecal(nlohmann::json& draft, const std::string& root, std::size_t index);
     static bool exterior(nlohmann::json& draft, const std::string& root);
     static bool reach(nlohmann::json& draft, const std::string& root);

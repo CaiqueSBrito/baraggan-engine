@@ -193,6 +193,36 @@ class DistrictTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         studio.validate(self.doc, content)
 
+    def test_slip_is_a_number_from_zero_to_one_in_materials_and_decals(self):
+        decal = dict(position=[1, 0, 2], normal=[0, 1, 0], radius=.3, color=[.2, .1, .1], opacity=.8)
+        content = studio.contents(self.doc.data)
+        content.setdefault('finishes', {}).setdefault('A', {})['decals'] = [decal]
+        studio.validate(self.doc, content)  # Decalque antigo, sem slip, continua válido.
+        places = {'materials': lambda slip: dict(materials={'procedural: parquet': dict(slip=slip)}),
+                  'decals': lambda slip: dict(decals=[decal | dict(slip=slip)])}
+        for place, make in places.items():
+            for slip in (0, .5, 1):
+                with self.subTest(place=place, slip=slip):
+                    content['finishes']['A'] = make(slip)
+                    studio.validate(self.doc, content)
+            for slip in (-.01, 1.01, True, 'escorrega'):
+                with self.subTest(place=place, slip=slip):
+                    content['finishes']['A'] = make(slip)
+                    with self.assertRaises(ValueError):
+                        studio.validate(self.doc, content)
+
+    def test_copied_house_takes_the_slip_and_undo_brings_the_bytes_back(self):
+        content = studio.contents(self.doc.data)
+        content.setdefault('finishes', {}).setdefault('A', {})['decals'] = [
+            dict(position=[1, 0, 2], normal=[0, 1, 0], radius=.3, color=[.2, .1, .1], opacity=.8, slip=.8)]
+        self.commit(content=content)
+        before = self.path.read_bytes()
+        self.edit(op='duplicate', id='A', position=[-24, 0])
+        decal, = studio.contents(self.doc.data)['finishes']['I']['decals']
+        self.assertEqual(decal['slip'], .8)
+        self.undo()
+        self.assertEqual(self.path.read_bytes(), before)
+
 
 if __name__ == '__main__':
     unittest.main()

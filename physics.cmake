@@ -23,7 +23,10 @@ endfunction()
 venn_fetch_jolt()
 
 # Os requisitos de compilação do Jolt (inclusive SIMD) só chegam à ponte.
-add_library(venn_rubble STATIC "${CMAKE_CURRENT_LIST_DIR}/venn/rubble.cpp")
+add_library(venn_rubble STATIC
+    "${CMAKE_CURRENT_LIST_DIR}/venn/rubble.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/venn/solids.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/venn/ragdoll.cpp")
 target_compile_features(venn_rubble PRIVATE cxx_std_23)
 target_compile_definitions(venn_rubble PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE)
 target_include_directories(venn_rubble SYSTEM PRIVATE ${GLM_INCLUDE_DIR})

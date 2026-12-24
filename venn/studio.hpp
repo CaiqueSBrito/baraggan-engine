@@ -9,11 +9,12 @@
 #include <span>
 
 namespace venn {
-// Ar e som de um cômodo, na ordem de Room::zones.
+// Ar, som e lente de um cômodo, na ordem de Room::zones.
 struct RoomAir {
     float fog = 1;    // Multiplica a névoa.
     float low = 0;    // Quanto dela fica junto ao piso.
     float reverb = 1; // Multiplica a reverberação.
+    float blur = 1;   // Multiplica a abertura da lente em conversa e foto.
     bool operator==(const RoomAir&) const = default;
 };
 struct Studio {

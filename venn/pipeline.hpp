@@ -12,6 +12,7 @@ constexpr Sources sources[] = {
     {"dust.vert.spv","dust.frag.spv"}, {"dust.vert.spv","dust.frag.spv"}, {"glass.vert.spv","glass.frag.spv"},
     {"meter.comp.spv",nullptr}, {"screen.vert.spv","resolve.frag.spv"},
     {"tv_program.vertex.spv","tv_program.fragment.spv"}, {"shadow.vert.spv", nullptr},
+    {"actor.vert.spv","actor.frag.spv"}, {"probe_actor.vert.spv","probe_actor.frag.spv"},
     {"glass.vert.spv","dust.frag.spv"}, {"glass.vert.spv","dust.frag.spv"},
     {"shadow_cutout.vert.spv","shadow_cutout.frag.spv"},
     {"screen.vert.spv","motion.frag.spv"}, {"moving.vert.spv","moving.frag.spv"},
@@ -58,7 +59,8 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Forma
             .module = *compute, .pName = "main"}, .layout = *layout};
         return gpu.device->createComputePipelineUnique({}, info).value;
     }
-    const bool surface = pass == Pass::Surfaces, shadow = pass == Pass::Shadows, cube = pass == Pass::Probe;
+    const bool surface = pass == Pass::Surfaces || pass == Pass::Actors, shadow = pass == Pass::Shadows,
+               cube = pass == Pass::Probe || pass == Pass::ProbeActors;
     const bool prepass = pass == Pass::Depth;
     const bool shadowCutout = pass == Pass::ShadowsCutout;
     const bool pane = pass == Pass::Glass;
