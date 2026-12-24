@@ -979,10 +979,7 @@ void Editor::draw(View& view) {
                         chooseElement(element);
                         workspace.space = Space::Scene;
                         focus(view);
-                    } else if (request("construct",house,action)) {
-                        if (action.at("op") == "remove") select(-1);
-                        recordStudio();
-                    }
+                    } else construct(action);
                 }
                 if (element != before && (action.is_null() || action.at("op") != "focus")) chooseElement(element);
                 viewport(view);

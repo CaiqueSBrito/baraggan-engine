@@ -133,8 +133,12 @@ def edit(data, building, action):
         raise Invalid(building.id, 'id', 'parede ou membro ausente', 'Indique o ID completo de uma peça desta casa')
     path = owner[len(building.id)+1:]
     if entity.kind in ('pillar', 'beam'):
+        if op == 'move':
+            a, b = _segment(action.get('a'), action.get('b'), owner, pillar=entity.kind == 'pillar')
+            data['members'][path] = dict(data['members'][path], a=list(a), b=list(b))
+            return
         if op != 'remove':
-            raise Invalid(owner, 'op', 'operação incompatível com o membro', 'Use remove para excluir o membro')
+            raise Invalid(owner, 'op', 'operação incompatível com o membro', 'Use move ou remove')
         del data['members'][path]
         if not data['members']:
             del data['members']

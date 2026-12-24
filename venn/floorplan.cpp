@@ -191,6 +191,53 @@ const FloorPlan::Element* FloorPlan::pick(Point p, bool impact, const Element* i
     return best;
 }
 
+// Mesma regra de scene/stretch.py: mover um lado só abriria um vão ou uma sobreposição.
+std::vector<FloorPlan::Side> FloorPlan::sides(const Element& wall) const {
+    constexpr std::string_view mark = "/wall/", names[]{"west","north","east","south"};
+    std::vector<Side> result;
+    const auto at = wall.id.find(mark);
+    if (wall.kind != Kind::Wall || at == std::string_view::npos) return result;
+    const auto path = wall.id.substr(at+mark.size());
+    const auto cut = path.find('/');
+    if (cut == std::string_view::npos) return result;
+    const auto side = path.substr(cut+1,path.find('/',cut+1)-cut-1);
+    const auto* room = find(house+"/room/"+std::string(path.substr(0,cut)));
+    const auto* name = std::ranges::find(names,side);
+    if (!room || name == std::end(names)) return result;
+    result.push_back({room,int(name-names)});
+    const auto line = [](const Element& e, int index) { return (index < 2 ? e.a : e.b)[index%2]; };
+    for (std::size_t i = 0; i < result.size(); ++i) {
+        const auto [from,index] = result[i];
+        const int other = (index+2)%4, along = 1-index%2;
+        for (const auto& e : elements) {
+            if (e.kind != Kind::Room || e.floor != from->floor || std::abs(line(e,other)-line(*from,index)) > 1e-6 ||
+                std::min(e.b[along],from->b[along])-std::max(e.a[along],from->a[along]) <= 1e-6 ||
+                std::ranges::any_of(result,[&](const Side& s) { return s.room == &e && s.index == other; })) continue;
+            result.push_back({&e,other});
+        }
+    }
+    return result;
+}
+
+void FloorPlan::grab(const Element& e, Point p) {
+    anchor = p;
+    moveA = e.a;
+    moveB = e.b;
+    gesture = Gesture::Press;
+    pullA = pullB = {1,1};
+    if (!deform || e.kind == Kind::Pillar) return;
+    pullA = pullB = {0,0};
+    if (e.kind == Kind::Stairs) {
+        const double gaps[]{p.x-e.a.x,p.y-e.a.y,e.b.x-p.x,e.b.y-p.y};
+        const int side = int(std::ranges::min_element(gaps)-gaps);
+        (side < 2 ? pullA : pullB)[side%2] = 1;
+        return;
+    }
+    const int axis = varying(e.a,e.b);
+    if (!sides(e).empty()) pullA[1-axis] = pullB[1-axis] = 1;
+    else (distance(p,e.a) < distance(p,e.b) ? pullA : pullB)[axis] = 1;
+}
+
 FloorPlan::Point FloorPlan::snap(Point p, bool guides, const Element* ignored) const {
     if (!snapping) return p;
     Point result = snapped(p);
@@ -215,35 +262,39 @@ FloorPlan::Point FloorPlan::snap(Point p, bool guides, const Element* ignored) c
 }
 
 void FloorPlan::toolbar() {
-    // Índices 0–6: ferramentas; 7: enquadrar; 8–10: opções de tela (caixas de seleção).
-    constexpr const char* labels[]{"Selecionar","Cômodo","Parede","Pilar","Viga","Escada","Teste de dano","Enquadrar","Encaixe","Apoios","Prévia 3D"};
+    // Índices 0 e 1: escolher e arrastar; 2–7: demais ferramentas; 8: enquadrar; 9–11: opções de tela (caixas de seleção).
+    constexpr const char* labels[]{"Deformar","Mover","Cômodo","Parede","Pilar","Viga","Escada","Teste de dano","Enquadrar","Encaixe","Apoios","Prévia 3D"};
     constexpr int count = int(std::size(labels));
     const ImGuiStyle& style = ImGui::GetStyle();
     const auto width = [&](int i) {
         const float text = ImGui::CalcTextSize(labels[i]).x;
-        return i >= 8 ? text+ImGui::GetFrameHeight()+style.ItemInnerSpacing.x : text+style.FramePadding.x*2;
+        return i >= 9 ? text+ImGui::GetFrameHeight()+style.ItemInnerSpacing.x : text+style.FramePadding.x*2;
     };
     const auto item = [&](int i) {
-        if (i < 7) {
-            const bool active = tool == Tool(i) || (i == 0 && tool == Tool::Opening);
-            const bool blocked = (floor > highest && i != 0 && i != int(Tool::Room)) || (floor == topFloor && i == int(Tool::Stairs));
+        if (i < 8) {
+            const Tool own = i < 2 ? Tool::Select : Tool(i-1);
+            const bool active = i < 2 ? (tool == Tool::Select || tool == Tool::Opening) && deform == (i == 0) : tool == own;
+            const bool blocked = (floor > highest && i >= 2 && own != Tool::Room) || (floor == topFloor && own == Tool::Stairs);
             if (active) ImGui::PushStyleColor(ImGuiCol_Button,{.42f,.31f,.21f,1});
             ImGui::BeginDisabled(blocked);
             if (ImGui::Button(labels[i])) {
                 gesture = Gesture::None;
-                tool = Tool(i);
+                tool = own;
+                if (i < 2) deform = i == 0;
             }
             ImGui::EndDisabled();
+            if (i < 2) ImGui::SetItemTooltip("%s",i ? "Arrastar leva a peça inteira. O cômodo não muda." :
+                "Arrastar uma parede aumenta ou diminui o cômodo.\nEscadas, vigas e paredes soltas mudam pela ponta mais perto.");
             if (active) ImGui::PopStyleColor();
-        } else if (i == 7) {
+        } else if (i == 8) {
             if (ImGui::Button(labels[i])) {
                 gesture = Gesture::None;
                 fit = true;
             }
         } else {
-            bool& value = i == 8 ? snapping : i == 9 ? showSupports : showPreview;
+            bool& value = i == 9 ? snapping : i == 10 ? showSupports : showPreview;
             ImGui::Checkbox(labels[i],&value);
-            if (i == 8 && ImGui::IsItemHovered()) ImGui::SetTooltip("Grade de 0,25 m e alinhamento aos eixos existentes.");
+            if (i == 9 && ImGui::IsItemHovered()) ImGui::SetTooltip("Grade de 0,25 m e alinhamento aos eixos existentes.");
         }
     };
     // Itens que não cabem na linha vão para o menu "Mais", sempre com uma linha só.
@@ -367,16 +418,14 @@ void FloorPlan::canvas(const Canvas& map, const Json& damage, const Element* cho
     const bool start = probing && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
     if (start) {
         if (tool == Tool::Select) {
-            // Parede sob o cursor já entra em arraste: sem andar, o solto só mantém a escolha.
+            // As paredes que cercam a escada seguem o lance: deformar pela borda estica o lance.
+            if (deform && under && under->kind == Kind::Wall && under->id.starts_with(house+"/stairs/"))
+                if (const auto* flight = find(house+"/stairs")) under = flight;
+            // A peça sob o cursor já entra em arraste: sem andar, o solto só mantém a escolha.
             element = under ? std::string(under->id) : std::string{};
             chosen = under;
             syncInspector(chosen);
-            if (under && under->kind == Kind::Wall) {
-                anchor = p;
-                moveA = under->a;
-                moveB = under->b;
-                gesture = Gesture::Press;
-            }
+            if (under && under->kind != Kind::Room) grab(*under,p);
             if (chosen && !io.KeyAlt && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) action = focus((chosen->a+chosen->b)*.5,floor);
         } else if (tool == Tool::Hit) {
             if (under) {
@@ -397,7 +446,7 @@ void FloorPlan::canvas(const Canvas& map, const Json& damage, const Element* cho
         }
     }
 
-    // Pressionar a parede escolhida vira arraste só depois do limiar do ImGui; soltar sem mover cancela.
+    // Pressionar a peça escolhida vira arraste só depois do limiar do ImGui; soltar sem mover cancela.
     if (gesture == Gesture::Press) {
         if (!left) gesture = Gesture::None;
         else if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) gesture = Gesture::Move;
@@ -410,20 +459,21 @@ void FloorPlan::canvas(const Canvas& map, const Json& damage, const Element* cho
         const Point cursor = map.world(px);
         if (moving) {
             const Point delta = cursor-anchor;
-            const Point a = moveA+delta, b = moveB+delta;
-            const Point snapA = snap(a,true,chosen), snapB = snap(b,true,chosen);
-            const int axis = varying(moveA,moveB), normal = 1-axis;
-            const double length = moveB[axis]-moveA[axis];
-            // Um só extremo fixa o deslocamento em cada eixo; a linha continua exata.
-            const double line = std::abs(snapA[normal]-a[normal]) <= std::abs(snapB[normal]-b[normal]) ? snapA[normal] : snapB[normal];
-            if (std::abs(snapA[axis]-a[axis]) <= std::abs(snapB[axis]-b[axis])) {
-                previewA = atAxis(axis,snapA[axis],line);
-                previewB = atAxis(axis,snapA[axis]+length,line);
-            } else {
-                previewA = atAxis(axis,snapB[axis]-length,line);
-                previewB = atAxis(axis,snapB[axis],line);
+            Point shift{};
+            for (int axis = 0; axis < 2; ++axis) {
+                // Um só extremo fixa o deslocamento em cada eixo; a linha continua exata.
+                double error = std::numeric_limits<double>::infinity();
+                for (const auto& [from,pull] : {std::pair{moveA,pullA},std::pair{moveB,pullB}}) {
+                    if (pull[axis] == 0.) continue;
+                    const double free = from[axis]+delta[axis], held = snap(from+delta*pull,true,chosen)[axis];
+                    if (std::abs(held-free) >= error) continue;
+                    error = std::abs(held-free);
+                    shift[axis] = held-from[axis];
+                }
             }
-            tip = previewA;
+            previewA = moveA+shift*pullA;
+            previewB = moveB+shift*pullB;
+            tip = pullA == Point{} ? previewB : previewA;
         } else {
             tip = tool == Tool::Pillar ? anchor : snap(cursor,true);
             if (tool == Tool::Wall || tool == Tool::Beam) {
@@ -439,8 +489,17 @@ void FloorPlan::canvas(const Canvas& map, const Json& damage, const Element* cho
         if (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
             if (moving && chosen) {
                 const auto drag = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
-                if ((drag.x != 0.f || drag.y != 0.f) && chosen->a == moveA && chosen->b == moveB &&
-                    finite(previewA) && finite(previewB) && previewA != moveA)
+                const bool changed = (drag.x != 0.f || drag.y != 0.f) && chosen->a == moveA && chosen->b == moveB &&
+                    finite(previewA) && finite(previewB) && (previewA != moveA || previewB != moveB);
+                const Point size = previewB-previewA;
+                const int axis = varying(moveA,moveB);
+                if (!changed) {}
+                else if (chosen->kind == Kind::Stairs) {
+                    if (size.x >= minRoom && size.y >= minStairs)
+                        action = {{"op","stairs"},{"floor",floor},{"rect",rectangle(previewA,previewB)}};
+                } else if (deform && !sides(*chosen).empty())
+                    action = {{"op","stretch"},{"id",chosen->id},{"line",previewA[1-axis]}};
+                else if (chosen->kind == Kind::Pillar || size[axis] >= minSegment)
                     action = {{"op","move"},{"id",chosen->id},{"a",coordinates(previewA)},{"b",coordinates(previewB)}};
             } else if (hasShape) action = drawShape(previewA,previewB);
         }
@@ -582,14 +641,25 @@ void FloorPlan::canvas(const Canvas& map, const Json& damage, const Element* cho
         }
     }
     if (drawing && left) {
-        if (tool == Tool::Room || tool == Tool::Stairs) {
-            const bool fits = (previewB.x-previewA.x >= minRoom) && (previewB.y-previewA.y >= (tool == Tool::Stairs ? minStairs : minRoom));
+        const auto box = [&](Point a, Point b, bool stairs) {
+            const bool fits = b.x-a.x >= minRoom && b.y-a.y >= (stairs ? minStairs : minRoom);
             const ImU32 color = fits ? selected : damageColor;
-            map.fill(previewA,previewB,IM_COL32(242,189,120,38));
-            if (tool == Tool::Stairs) map.stairs(previewA,previewB,color,false);
-            else map.rect(previewA,previewB,color,2.f);
-            map.dimensions(previewA,previewB,color);
-        } else if (tool == Tool::Pillar) map.mark(tip,.13,selected,false);
+            map.fill(a,b,IM_COL32(242,189,120,38));
+            if (stairs) map.stairs(a,b,color,false);
+            else map.rect(a,b,color,2.f);
+            map.dimensions(a,b,color);
+        };
+        const auto edges = moving && deform && chosen ? sides(*chosen) : std::vector<Side>{};
+        if (!edges.empty()) {
+            const int normal = edges.front().index%2;
+            for (const auto& [room,index] : edges) {
+                Point a = room->a, b = room->b;
+                (index < 2 ? a : b)[normal] = previewA[normal];
+                box(a,b,false);
+            }
+        } else if (tool == Tool::Room || tool == Tool::Stairs) box(previewA,previewB,tool == Tool::Stairs);
+        else if (moving && chosen && chosen->kind == Kind::Stairs) box(previewA,previewB,true);
+        else if (tool == Tool::Pillar || (moving && chosen && chosen->kind == Kind::Pillar)) map.mark(tip,.13,selected,false);
         else {
             map.line(previewA,previewB,selected,2.5f);
             map.measure(previewA,previewB,selected);
@@ -781,7 +851,8 @@ void FloorPlan::inspector(const Json& damage, const Element* chosen, std::string
             if (commit("Aplicar posição",validPosition,"Use extremidades separadas por ao menos 0,10 m.") && action.is_null())
                 action = {{"op","move"},{"id",chosen->id},{"a",coordinates(atAxis(pos.axis,std::min(pos.start,pos.end),pos.line))},
                           {"b",coordinates(atAxis(pos.axis,std::max(pos.start,pos.end),pos.line))}};
-            ImGui::TextWrapped("Arraste a parede na planta para movê-la. Botão direito cancela.");
+            ImGui::TextWrapped("%s",deform ? "Arraste a parede na planta para mudar o tamanho do cômodo. Botão direito cancela." :
+                "Arraste a parede na planta para movê-la sem mudar o cômodo. Botão direito cancela.");
             heading("Abertura");
             auto& gap = opening.value;
             const int axis = varying(chosen->a,chosen->b);
@@ -823,6 +894,7 @@ void FloorPlan::inspector(const Json& damage, const Element* chosen, std::string
     } else {
         ImGui::TextColored(amber,"INSPETOR");
         ImGui::TextWrapped("Selecione um elemento na planta ou escolha uma ferramenta de desenho.");
+        ImGui::TextWrapped("Em Deformar, arrastar uma parede muda o tamanho do cômodo; em Mover, só a parede anda.");
         if (floor > highest) ImGui::TextWrapped("Pavimento novo: desenhe o primeiro cômodo para criá-lo. O contorno inferior serve de referência.");
         ImGui::Spacing();
         ImGui::TextWrapped("Duplo clique: foco 3D. Alt + clique: selecionar sob a peça atual. Roda: zoom. Botão do meio: mover a vista.");

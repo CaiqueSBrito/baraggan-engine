@@ -59,7 +59,8 @@ def _shape(resource, modified):
     return (low+high)*.5, (high-low)*.5
 
 
-def _validate_model(building, entity):
+def footprint(entity):
+    """Volume orientado de um modelo: centro X e Z, metades, eixo e alturas."""
     fields = entity.components
     try:
         import bake
@@ -72,8 +73,13 @@ def _validate_model(building, entity):
     a, b = math.cos(angle), -math.sin(angle)
     cx, cy, cz = center * fields['scale']
     u, h, v = half * fields['scale']
+    return x+a*cx-b*cz, z+b*cx+a*cz, u, v, a, b, y+cy-h, y+cy+h
+
+
+def _validate_model(building, entity):
+    shape, fields = footprint(entity), entity.components
     if fields['collider'] == 'footprint' and fields['role'] != 'rug':
-        building.check_footprint(entity.id, (x+a*cx-b*cz, z+b*cx+a*cz, u, v, a, b, y+cy-h, y+cy+h))
+        building.check_footprint(entity.id, shape)
 
 
 def _replace(path, text):

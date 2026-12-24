@@ -368,7 +368,7 @@ def build(data, identifier='A', position=(0, 0, 0), lamp=None):
         for side, line, a, b in [('north', z0, x0, x1), ('south', z1, x0, x1),
                                 ('west', x0, z0, z1), ('east', x1, z0, z1)]:
             settings = room.get(side, {})
-            for opening in settings.keys() & {'window', 'door', 'arch'}:
+            for opening in settings.keys() & {'window', 'door', 'arch', 'switch', 'outlet'}:
                 if not a < number(settings[opening], rid, side+'.'+opening) < b:
                     raise Invalid(rid, side+'.'+opening, 'vão fora da parede', 'Posicione o centro entre as extremidades')
             edges[y, side in ('north', 'south'), line].append((a, b, name, side, room))

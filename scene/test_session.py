@@ -146,6 +146,8 @@ class Window:
         self.removed, self.created = data['removed'], data['created']
         assert len(self.origin) == 3 and data['layers'] is not None and data['clips'] and 'playable' in data
         self.draft = data['studio']
+        for index, values in data.get('poses', ()):
+            self.pieces[index]['pose'] = list(values)
 
     def send(self, command, operation=None):
         drafts = command in ('preview', 'apply', 'arrange', 'restore', 'construct', 'show', 'district')
@@ -522,6 +524,26 @@ class SessionTests(Case):
         row = next(row for row in house.read_json(self.path)['buildings'] if row['id'] == 'B')
         self.assertEqual(row['overrides'], {'room/sala/asset/coffee': dict(yaw=23)})
         self.assertNotIn('construction', row)
+
+    def test_stretched_room_brings_its_furniture_and_saves_with_it(self):
+        window = self.open()
+        before, disk = {p['path']: list(p['pose']) for p in window.pieces}, self.path.read_bytes()
+        stretch = dict(op='stretch', id='B/wall/sala/west', line=-3.5)
+        self.assertEqual(window.request('construct', stretch), '')
+        room = next(row for row in window.sheet['rooms'] if row['id'] == 'B/room/sala')
+        self.assertEqual(room['rect'], [-3.5, -.73, 2.49, 6.05])
+        carried = {p['path'] for p in window.pieces if p['pose'] != before[p['path']]}
+        self.assertTrue(carried)
+        # O segundo arraste parte de onde o primeiro deixou os móveis.
+        self.assertEqual(window.request('construct', dict(stretch, line=-3)), '')
+        for p in window.pieces:
+            shift = -.51 if p['path'] in carried else 0
+            self.assertAlmostEqual(p['pose'][0], before[p['path']][0]+shift, 5, p['path'])
+        self.assertEqual(window.request('apply'), '')
+        row = next(row for row in house.read_json(self.path)['buildings'] if row['id'] == 'B')
+        self.assertEqual(set(row['overrides']), carried)
+        self.assertEqual(window.request('undo'), '')
+        self.assertEqual(self.path.read_bytes(), disk)
 
     def test_copy_of_the_open_house_takes_what_was_not_saved(self):
         window = self.open()

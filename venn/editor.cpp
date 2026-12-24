@@ -282,6 +282,8 @@ void Editor::resources(bool reset) {
             transform(o,pose);
         }
     }
+    if (data.contains("poses")) for (const auto& row : data.at("poses"))
+        carried.emplace_back(row.at(0).get<int>(),row.at(1).get<Pose>());
     pending = data.at("pending");
     if (pending) tasks.update({Task::State::Running,"luz","Luz indireta","A cena ainda mostra a luz de antes da mudança."});
     else {
@@ -529,6 +531,18 @@ bool Editor::recordStudio() {
     studioDirty = draft != saved;
     checkBlueprints();
     return true;
+}
+
+void Editor::construct(const Json& action) {
+    if (!request("construct",house,action)) return;
+    if (action.at("op") == "remove") select(-1);
+    recordStudio();
+    for (const auto& [index,pose] : std::exchange(carried,{})) {
+        auto& o = objects.at(size_t(index));
+        const auto before = o.pose;
+        transform(o,pose);
+        record({Change::Kind::Pose,{},index,before,o.pose,true});
+    }
 }
 
 bool Editor::arrange(Json action, vec3 p) {
@@ -965,8 +979,9 @@ bool Editor::step(bool redo) {
         checkpoint = draft;
         studioDirty = draft != saved;
     } else {
-        select(change.index);
-        transform(objects[selected],redo ? change.after : change.before);
+        // Um passo levado por outro não toma a seleção.
+        if (!change.joined) select(change.index);
+        transform(objects[size_t(change.index)],redo ? change.after : change.before);
     }
     return true;
 }

@@ -77,8 +77,10 @@ private:
     std::string shown; // Escolha vista no quadro anterior; diferença = escolha vinda de fora.
     int floor = 0, highest = 0, frame = -1;
     Tool tool = Tool::Select;
+    bool deform = true; // Arrastar muda o tamanho; senão, leva a peça inteira.
     Gesture gesture = Gesture::None;
     Point center{}, anchor{}, panStart{}, moveA{}, moveB{};
+    Point pullA{}, pullB{}; // Quanto cada ponta segue o arraste, por eixo: 0 ou 1.
     double scale = 48.;
     bool fit = true, snapping = true, showSupports = true, showPreview = true;
     WallProperties newWall;
@@ -100,6 +102,10 @@ private:
     void diagnose(const Json& damage, const Element* chosen, std::string& element);
     const Element* find(std::string_view id) const;
     const Element* target(std::string_view id) const;
+    // Lado de um cômodo: 0 a 3 na ordem de `rect`, oeste, norte, leste e sul.
+    struct Side { const Element* room; int index; };
+    std::vector<Side> sides(const Element& wall) const; // O da parede e os que dividem a linha; vazio se ela é solta.
+    void grab(const Element& e, Point p);
     const Element* pick(Point point, bool impact, const Element* ignored = nullptr) const;
     Point snap(Point point, bool guides, const Element* ignored = nullptr) const;
     Json drawShape(Point a, Point b) const;

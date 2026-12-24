@@ -3,17 +3,19 @@ from copy import deepcopy
 
 import house
 import partitions
+import stretch
 from structure import vector
 
 
 FIELDS = ('walls', 'members', 'stairs', 'extraStairs')
 SLABS = ('floorCore', 'ceilingCore', 'flooring', 'ceiling')
 ROOM = ('id', 'rect', 'floor', *SLABS)
+_KEPT = (*ROOM, 'boxes')  # Os armários fixos entram na planta porque andam com as paredes.
 
 
 def design(data):
     result = {k: data[k] for k in FIELDS if k in data}
-    result['rooms'] = {name: {k: room[k] for k in ROOM if k in room} for name, room in data['rooms'].items()}
+    result['rooms'] = {name: {k: room[k] for k in _KEPT if k in room} for name, room in data['rooms'].items()}
     return result
 
 
@@ -28,11 +30,11 @@ def replace(data, layout):
     names.extend(name for name in items if name not in data['rooms'])
     for name in names:
         item = items[name]
-        if not name.strip() or len(name.encode()) >= 48 or not isinstance(item, dict) or item.keys() - set(ROOM):
+        if not name.strip() or len(name.encode()) >= 48 or not isinstance(item, dict) or item.keys() - set(_KEPT):
             raise ValueError('Cômodo inválido; use um nome de até 47 bytes')
         old = data['rooms'].get(name, {})
-        if old and any(item.get(k) != old.get(k) for k in ('id', 'rect', 'floor')):
-            raise ValueError(f'{name}: a edição de lajes não pode substituir o cômodo')
+        if old and any(item.get(k) != old.get(k) for k in ('id', 'floor')):
+            raise ValueError(f'{name}: a edição da planta não pode substituir o cômodo')
         rooms[name] = {k: v for k, v in old.items() if k not in ROOM} | item
     for name in data['rooms'].keys() - rooms.keys():
         if data['rooms'][name].keys() - set(ROOM):
@@ -99,6 +101,8 @@ def edit(layout, building, action):
                 wall = building.entities.get(f'{building.id}/{path}')
                 if wall and target.id in wall.rooms:
                     del result['walls'][path]
+    elif op == 'stretch':
+        stretch.apply(result, building, action)
     elif op == 'stairs' or op == 'remove' and target and target.kind == 'stairs':
         floor = action['floor'] if op == 'stairs' else target.components['floor']
         if op == 'stairs':

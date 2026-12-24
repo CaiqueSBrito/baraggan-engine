@@ -240,6 +240,9 @@ private:
     void resources(bool reset);
     void record(Change step);
     bool recordStudio();
+    // Aplica a operação da planta como um passo só, com os móveis que andaram com a parede.
+    void construct(const Json& action);
+    std::vector<std::pair<int,Pose>> carried; // Poses novas da última resposta, à espera do passo.
     void recordOccurrence(bool force = false); // Sem `force`, espera o autor soltar o campo ou o marcador.
     void recordCreature(bool force = false);
     void forget(Change::Kind kind); // Tira do histórico os passos de um rascunho que não está mais aberto.

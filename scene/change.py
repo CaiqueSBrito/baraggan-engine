@@ -7,6 +7,7 @@ import authoring
 import blueprint
 import construction
 import editing
+import stretch
 import works
 from structure import Invalid
 import studio
@@ -57,18 +58,26 @@ def _candidate(doc, layout):
     return doc._candidate(data)
 
 
-def _layout(doc, section):
+def _layout(doc, section, data):
+    """Planta depois das operações e as posições dos móveis que andaram com as paredes; muda `data` junto."""
     if (not isinstance(section, dict) or section.keys() != {'house', 'actions'}
             or not isinstance(section['house'], str) or not isinstance(section['actions'], list)):
         raise Invalid('construction', 'construction', 'seção inválida', 'Use {"house": "B", "actions": [...]}')
     root = section['house']
     design = works._layout(doc, root)
     building = works._building(doc, root)
+    moved = {}
     for index, raw in enumerate(section['actions']):
         with _section('construction', f'actions[{index}]'):
-            design = construction.edit(design, building, works._action(raw))
+            action = works._action(raw)
+            before, design = design, construction.edit(design, building, action)
+            moved.update(stretch.furnish(building, before, design, data))
+            if action['op'] == 'remove':
+                studio.release_room(data, action['id'])
             building = works._building(_candidate(doc, dict(house=root, design=design)), root)
-    return dict(house=root, design=design)
+            for key, position in moved.items():
+                building.entities[key].components['position'] = position
+    return dict(house=root, design=design), moved
 
 
 def _blueprint(data, section):
@@ -125,18 +134,20 @@ def _preview(doc, value, revision):
     token = studio.revision(doc)
     if revision not in (None, token):
         raise Invalid('studio', 'revision', 'revisão mudou', 'Consulte novamente antes de gerar outra prévia')
-    layout = _layout(doc, sections['construction']) if 'construction' in sections else None
+    data = deepcopy(studio.contents(doc.data))
+    layout, moved = _layout(doc, sections['construction'], data) if 'construction' in sections else (None, {})
     # Conteúdo e blueprint leem a planta já com as operações de construção.
     source = doc if layout is None else _candidate(doc, layout)
-    data = deepcopy(studio.contents(source.data))
-    for action in sections['construction']['actions'] if layout is not None else ():
-        if action['op'] == 'remove':
-            studio.release_room(data, action['id'])
     created = _content(source, data, sections.get('content', []))
     _blueprint(data, sections.get('blueprint'))
     scene = sections.get('scene', [])
     if not isinstance(scene, list) or any(not isinstance(item, dict) for item in scene):
         raise Invalid('scene', 'scene', 'lista de transformações inválida', 'Use [{"id": ID, "after": {...}}]')
+    # A pose pedida vale mais que a do móvel levado pela parede.
+    asked = {item.get('id'): item for item in scene if isinstance(item.get('after'), dict)}
+    scene = [item | dict(after=dict(position=moved[item['id']]) | item['after']) if item.get('id') in moved.keys() & asked.keys()
+             else item for item in scene]
+    scene += [dict(id=key, after=dict(position=position)) for key, position in moved.items() if key not in asked]
     with _section('change', 'changes'):
         report = doc.preview(scene, studio=data, token=token, layout=layout)
     return dict(ok=True) | report | dict(created=created, operations=_operations(sections))

@@ -32,6 +32,7 @@ import oven
 import problems
 import species
 import stage
+import stretch
 from structure import key as name_key
 import studio
 
@@ -272,7 +273,8 @@ class View:
             raise job.error
         return True
 
-    def resources(self, doc, d, created=(), playable=True, *, lots=None, hits=None, wait=False, report=False, items=None):
+    def resources(self, doc, d, created=(), playable=True, *, lots=None, hits=None, wait=False, report=False, items=None,
+                  moved=()):
         root = self.root
         hits = self.hits if hits is None else hits
         plan = None if root is None else construction.plan(doc, root, hits)
@@ -312,6 +314,10 @@ class View:
         data['rooms'] = [dict(id=key, zone=key if root is None else name,
                               name=f'Casa {owner} · {name}' if root is None else name)
                          for key, (owner, name) in studio.rooms(doc).items() if root in (None, owner)]
+        if moved:
+            # Móveis que andaram com a parede: a janela é dona da pose deles e a grava como passo próprio.
+            data['poses'] = [[i, pose(doc.buildings[root].entities[item['id']].components)]
+                             for i, item in enumerate(self.objects) if item['id'] in moved]
         data.update(studio=draft, clips=acoustics.clips(), created=created, playable=playable, pending=not ready,
                     source=self.source)
         response = stage.block(data) + struct.pack('<I', len(payload)) + payload
@@ -384,12 +390,21 @@ class View:
             if action['op'] == 'hit':
                 hit = {k: v for k, v in action.items() if k != 'op'}
                 return self.resources(draft, d, lots=lots, hits=[*self.hits, hit], playable=False)
+            moved = {}
             if action['op'] != 'resetDamage':
-                layout = construction.edit(layout, draft.buildings[root], action)
+                building, before = draft.buildings[root], layout
+                layout = construction.edit(before, building, action)
+                moved = stretch.furnish(building, before, layout, d)
+                for change in changes:
+                    if change['id'] in moved:
+                        change['after']['position'] = moved[change['id']]
+                known = {change['id'] for change in changes}
+                changes += [dict(id=key, after=dict(position=position)) for key, position in moved.items()
+                            if key not in known]
                 if action['op'] == 'remove':
                     studio.release_room(d, action['id'])
                 draft = self.compose(lots, changes, None if layout == original else layout)
-            return self.resources(draft, d, lots=lots, hits=[], playable=False)
+            return self.resources(draft, d, lots=lots, hits=[], playable=False, moved=moved)
         if command == 'arrange':
             if action['op'] == 'reimport':
                 return self.reimport(draft, d, action, lots)

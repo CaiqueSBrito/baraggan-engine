@@ -12,6 +12,7 @@ import editing
 import house
 import occurrence
 import partitions
+import stretch
 from structure import Invalid, RESISTANCE
 import studio
 
@@ -32,6 +33,7 @@ OPERATIONS = {
     'pillar': ('floor', 'a', 'b', 'core'),
     'beam': ('floor', 'a', 'b', 'core'),
     'move': ('id', 'a', 'b'),
+    'stretch': ('id', 'line'),
     'properties': ('id', 'core', 'bearing', 'thickness', 'height'),
     'opening': ('id', 'opening', 'center', 'width', 'reverse'),
     'switch': ('id', 'clearance'),
@@ -165,8 +167,7 @@ def _proposal(doc, path):
     layout = value.get('construction') if isinstance(value, dict) else None
     if (not isinstance(layout, dict) or layout.keys() != {'house', 'design'} or
             not isinstance(layout['house'], str) or not isinstance(layout['design'], dict) or
-            value.get('source') != str(doc.path) or value.get('neighborhood') is not True or
-            value.get('changes') != [] or not isinstance(value.get('data'), dict)):
+            value.get('source') != str(doc.path) or value.get('neighborhood') is not True or not isinstance(value.get('changes'), list) or not isinstance(value.get('data'), dict)):
         raise Invalid('works', 'proposal', 'proposta arquitetônica inválida ou de outra fonte',
                       'Use o JSON de works preview ou works kitchen para este bairro')
     _building(doc, layout['house'])
@@ -227,7 +228,7 @@ def execute(args):
     if command == 'validate':
         if args.proposal is not None:
             proposal = _proposal(doc, args.proposal)
-            report = doc.preview([], studio=proposal['data'], token=proposal.get('revision'), layout=proposal['construction'])
+            report = doc.preview(proposal['changes'], studio=proposal['data'], token=proposal.get('revision'), layout=proposal['construction'])
             return dict(report, valid=True)
         studio.validate(doc, studio.contents(doc.data))
         return dict(valid=True, source=str(doc.path), revision=studio.revision(doc))
@@ -252,7 +253,9 @@ def execute(args):
     data = deepcopy(studio.contents(doc.data))
     if action['op'] == 'remove':
         studio.release_room(data, action['id'])
-    return doc.preview([], studio=data, token=token, layout=dict(house=args.house, design=design))
+    moved = [dict(id=key, after=dict(position=position))
+             for key, position in stretch.furnish(building, source, design, data).items()]
+    return doc.preview(moved, studio=data, token=token, layout=dict(house=args.house, design=design))
 
 
 class Parser(argparse.ArgumentParser):
