@@ -287,7 +287,8 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
     }
     float3 bias = .003 * basis.n;
     float contact = frame.effects.y > 0. ? pow(diffuse.x,1.4) : 1.;
-    float3 ambient = (sky * (.006 + .002*N.y + diffuse.y) + frame.effects.x * s.indirect) * unityOcclusion;
+    // Só o que vem de uma fonte: um cômodo sem janela nem lâmpada fica preto.
+    float3 ambient = (sky * diffuse.y + frame.effects.x * s.indirect) * unityOcclusion;
     float3 light = albedo.rgb * (1. - detail.a) * ambient * contact;
     float3 clear = float3(0.);
     if (lit(flesh,N,frame.sun.xyz)) {
@@ -298,7 +299,7 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
     }
     if (tex.z < 1.5) {
         // O linho recebe também luz pelo avesso, com a trama ainda visível.
-        light += albedo.rgb * sky * (.036 + .62*diffuse.y) * contact;
+        light += albedo.rgb * sky * (.036*openness(diffuse.y) + .62*diffuse.y) * contact;
     }
     float4 lamp = effectiveLamp();
     if (lamp.w > 0.) {
@@ -370,7 +371,7 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
     float nv = max(dot(N,V),0.);
     float3 f0 = lerp(float3(.04),albedo.rgb,detail.a);
     float3 fresnel = f0 + (1. - f0) * pow(1. - nv,5.);
-    light += fresnel * sky * ((1. - saturate(albedo.a)) * .35 * frame.effects.z);
+    light += fresnel * sky * ((1. - saturate(albedo.a)) * .35 * frame.effects.z * openness(diffuse.y));
 #endif
 #ifndef PROBE
     light = horizon(light,world,eye);

@@ -78,7 +78,8 @@ float3 stored(Sampler3D<float4> map, float3 p, int source, float slabs, bool squ
     float3 b = map.SampleLevel(float3(p.xy,(p.z + float(6*source + 3)) / slabs),0.).rgb;
     return squared ? .5 * (a*a + b*b) : .5 * (a + b);
 }
-float3 roomLight(float3 world) {
+// Lugar de um ponto no volume de luz da casa mais próxima, `place`.
+float3 volumeAt(float3 world, out float4 place) {
     uint width, height, depth;
     irradiance.GetDimensions(width,height,depth);
     float3 atlas = float3(width,height,depth) / float3(1.,1.,24.);
@@ -92,9 +93,20 @@ float3 roomLight(float3 world) {
             home = i;
         }
     }
-    float4 place = frame.volumeLight[home];
+    place = frame.volumeLight[home];
     float3 cell = clamp((world - float3(place.x,0.,place.y)) * 4.,float3(.5),float3(frame.volumes[home].yzw) - .5);
-    float3 p = (float3(frame.volumes[home].x,0.,0.) + cell) / atlas;
+    return (float3(frame.volumes[home].x,0.,0.) + cell) / atlas;
+}
+// O céu só acende o ar de um cômodo que o vê; o alfa do volume guarda quanto.
+float roomSky(float3 world) {
+    float4 place;
+    float3 p = volumeAt(world,place);
+    return openness(.5 * (irradiance.SampleLevel(float3(p.xy,(p.z + 2.) / 24.),0.).a +
+                          irradiance.SampleLevel(float3(p.xy,(p.z + 3.) / 24.),0.).a));
+}
+float3 roomLight(float3 world) {
+    float4 place;
+    float3 p = volumeAt(world,place);
     float3 sunBounce = stored(irradiance,p,0,24.,true);
     float3 sky = 1.8 * frame.daylight.x * sunBounce;
     if (frame.daylight.y > 0.) sky += frame.daylight.y * stored(irradiance,p,1,24.,true);
@@ -218,7 +230,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local 
     float3 ray = axis / stretch;
 
     Sources sources;
-    sources.sky = density * skyLight() * float3(.013,.018,.020);
+    float3 sky = density * skyLight() * float3(.013,.018,.020);
     float facing = max(0.,dot(ray,frame.sun.xyz));
     sources.sun = directLight() * (.0045 + .020 * facing*facing*facing*facing);
     sources.bulb = effectiveLamp();
@@ -250,6 +262,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local 
         float fade = frame.exterior.x > 0. || shelter.inside < .5 ? 1. - smoothstep(8.,10.,away) : 1.;
         if (amount > 1.) fade = (fade + amount - 1.) / amount;
         float reach = 1. - smoothstep(45.,fogFar,away);
+        sources.sky = sky;
+        if (shelter.inside > 0. && fade > 0.) sources.sky *= lerp(1.,roomSky(center),shelter.inside);
 
         float4 old = uncomputed;
         if (recorded) {

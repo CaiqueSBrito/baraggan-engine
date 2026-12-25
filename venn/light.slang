@@ -87,6 +87,11 @@ float3 directLight() {
     return frame.finish.flags.w != 0 ? sun * frame.finish.exterior.y : sun;
 }
 
+// De 0, num lugar fechado, a 1, onde o céu visível já ilumina.
+float openness(float visibleSky) {
+    return smoothstep(0.,.02,visibleSky);
+}
+
 float luminance(float3 c) {
     return dot(c,float3(.2126,.7152,.0722));
 }
