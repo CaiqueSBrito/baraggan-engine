@@ -795,6 +795,7 @@ void run(SDL_Window* window, const Options& opts) {
     const auto& m = renderer.metrics;
     std::printf("%s | %u triângulos | %s | %s | início Vulkan + cena %.0f ms\n", m.adapter.c_str(), m.triangles,
                 periods[opts.period], skies[opts.sky], (SDL_GetTicksNS() - load)*1e-6);
+    std::fflush(stdout); // Num arquivo ou pipe, quem espera a cena pronta lê esta linha na hora.
     bool show = opts.panel && !opts.benchmark && !replay.active();
     std::optional<Exploration> player;
     std::optional<Acoustics> acoustics;
