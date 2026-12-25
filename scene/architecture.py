@@ -3,8 +3,11 @@ from math import cos, hypot, sin, tau
 
 
 MATERIALS = {
-    'wainscot_petrol': {'color': [52, 70, 64], 'roughness': 0.78, 'metalness': 0, 'pattern': 'wood'},
-    'brass': {'color': [142, 107, 62], 'roughness': 0.43, 'metalness': 1},
+    'wainscot_petrol': {'color': [52, 70, 64], 'roughness': 0.78, 'metalness': 0, 'pattern': 'boards',
+                        'painted': True, 'scan': 'tabuas-pintadas'},
+    'wainscot_frame': {'color': [52, 70, 64], 'roughness': 0.78, 'metalness': 0, 'pattern': 'wood',
+                       'painted': True, 'scan': 'madeira-envernizada'},
+    'brass': {'color': [142, 107, 62], 'roughness': 0.43, 'metalness': 1, 'pattern': 'metal'},
     'electrical_ivory': {'color': [159, 146, 117], 'roughness': 0.59, 'metalness': 0},
 }
 
@@ -61,7 +64,7 @@ class _Wall:
     def core_ends(self):
         return self.joins or (self.start - self.overhang, self.end + self.overhang)
 
-    def box(self, out, u0, u1, v0, v1, d0, d1, material):
+    def box(self, out, u0, u1, v0, v1, d0, d1, material, **extra):
         d0, d1 = self.depth(d0), self.depth(d1)
         width, height, depth = u1 - u0, v1 - v0, d1 - d0
         box = {
@@ -69,7 +72,34 @@ class _Wall:
             'size': [width, height, depth] if self.ux else [depth, height, width],
             'material': material,
         }
+        box.update(extra)
         out.append(box)
+        return box
+
+    def _out(self, inside):
+        # Eixo e sinal da normal que aponta para o lado pedido da parede.
+        s = 1 if inside else -1
+        return [0, -self.uz*s] if self.uz else [2, self.ux*s]
+
+    def moulding(self, out, u0, u1, v0, v1, d0, d1, material, name, inside=True, up=None,
+                 ends=((0, 0), (0, 0))):
+        side = self._out(inside)
+        up = [1, 1] if up is None else list(up)
+        run = 0 if self.ux else 2
+        ends = [list(end) for end in ends]
+        # Parede que corre para o sul ou oeste: u cresce contra o eixo do mundo, então ponta e sinal trocam.
+        if self.ux + self.uz < 0:
+            if up[0] == run:
+                up[1] = -up[1]
+            else:
+                ends.reverse()
+        box = self.box(out, u0, u1, v0, v1, d0, d1, material)
+        box['profile'] = dict(name=name, out=side, up=up, ends=ends, of=list(box['size']))
+        return box
+
+    def panel(self, out, u0, u1, v0, v1, d0, d1, material, name, inside=True):
+        box = self.box(out, u0, u1, v0, v1, d0, d1, material, grain=1)
+        box['panel'] = dict(name=name, out=self._out(inside), of=list(box['size']))
         return box
 
     def core(self, out, u0, u1, v0, v1):
@@ -121,50 +151,42 @@ def _trim_ranges(wall, depth, gap):
     return ((a, b) for a, b in runs if a < b)
 
 
-def _wall_finish(out, wall, door=None, window_center=None, window_width=_WINDOW_WIDTH):
+def _wall_finish(out, wall, door=None, window_center=None):
     door_gap = None if door is None else (door.u0 - _CASING, door.u1 + _CASING)
-    sill_gap = None
-    if window_center is not None:
-        half = window_width / 2 + _SILL_OVERHANG
-        sill_gap = (window_center - half, window_center + half)
-    seat = _SILL - _SILL_APRON
-    lift = wall.height - _HEIGHT
     crown = max(_WINDOW_HEAD+.042 if window_center is not None else _DOOR_HEAD+_CASING if door else _SILL,
-                2.750 + lift)
-    profiles = (
-        # Baixo, alto, embutimento, projeção e acabamento.
-        (0.009, 1.180, -0.002, 0.012, 'wainscot_petrol'),
-        (0.006, 0.120, 0.011, 0.024, 'skirting'),
-        (0.120, 0.136, 0.011, 0.022, 'bead'),
-        (0.136, 0.204, 0.011, 0.021, 'wainscot_petrol'),
-        (1.085, 1.180, 0.011, 0.021, 'wainscot_petrol'),
-        (1.180, seat, -0.002, 0.022, 'skirting'),
-        (seat, 1.226, -0.002, 0.022, 'skirting'),
-        (1.226, _SILL, -0.002, 0.024, 'bead'),
-        (crown, 2.821 + lift, -0.003, 0.020, 'skirting'),
-        (max(crown, 2.821 + lift), wall.height, -0.003, 0.025, 'bead'),
-    )
-    for low, high, base, face, material in profiles:
-        if wall.authored:
-            # Limita o lambril nas divisórias baixas.
-            high = min(high, wall.height)
+                wall.height - .095)
+    # Perfis dobram nas quinas; rodameio e rodapé são cortados pelo batente.
+    for low, high, face, base, material, name in (
+            (.006, .150, .034, -.002, 'skirting', 'rodape'),
+            (1.180, _SILL, .028, -.002, 'skirting', 'rodameio'),
+            (crown, wall.height, .067, -.003, 'skirting', 'cimalha')):
+        high = min(high, wall.height)
         if low >= high:
             continue
-        gap = sill_gap if seat <= low < _SILL and sill_gap is not None else door_gap
-        # A cimalha passa por cima das portas.
-        for start, end in _trim_ranges(wall, face, gap if low < _DOOR_HEAD else None):
-            wall.box(out, start, end, low, high, base, face, material)
+        for start, end in _trim_ranges(wall, 0, door_gap if low < _DOOR_HEAD else None):
+            wall.moulding(out, start, end, low, high, base, face, material, name)
 
-    # Uma prancha rebaixada contínua serve de fundo aos quadros entre montantes.
-    for start, end in _trim_ranges(wall, 0.021, door_gap):
-        panels = max(1, round((end - start) / 0.65))
-        pitch = (end - start) / panels
-        if wall.height <= .204:
+    # Travessas são peças retas; entre os montantes ficam almofadas recuadas.
+    for low, high in ((.110, .204), (1.085, 1.180)):
+        high = min(high, wall.height)
+        if low >= high:
             continue
-        for i in range(panels + 1):
-            u = start + i * pitch
-            wall.box(out, max(start, u - 0.027), min(end, u + 0.027),
-                     0.204, min(1.085, wall.height), 0.011, 0.021, 'wainscot_petrol')
+        for start, end in _trim_ranges(wall, .021, door_gap):
+            wall.box(out, start, end, low, high, -.002, .021, 'wainscot_frame', bevel=.0025)
+    if wall.height <= .204:
+        return
+    top = min(1.085, wall.height)
+    for start, end in _trim_ranges(wall, .021, door_gap):
+        panels = max(1, round((end - start) / .65))
+        pitch = (end - start) / panels
+        posts = [start + i * pitch for i in range(panels + 1)]
+        for u in posts:
+            wall.box(out, max(start, u - .027), min(end, u + .027), .204, top, -.002, .021,
+                     'wainscot_frame', bevel=.0025)
+        for u0, u1 in zip(posts, posts[1:]):
+            a, b = min(end, u0 + .027), max(start, u1 - .027)
+            if a < b:
+                wall.panel(out, a, b, .204, top, -.002, .012, 'wainscot_petrol', 'lambri')
 
 
 def _room_trim(out, wall, gap, trims, inset, kind):
@@ -180,30 +202,39 @@ def _room_trim(out, wall, gap, trims, inset, kind):
         dado, band = finish.get('dado'), finish.get('band')
         profiles = []
         if wall.height >= _HEIGHT:
-            crown = wall.height - .075
-            profiles += [(crown, wall.height - .022, .024, 'skirting'),
-                         (wall.height - .022, wall.height, .038, 'bead')]
-        if kind != 'arch' and not (inside and kind == 'none'):
-            profiles.append((0, .14, .020, 'skirting'))
+            profiles.append((wall.height - .095, wall.height, .067, 'skirting', 'cimalha'))
+        if kind != 'arch':
+            profiles.append((0, .14, .024, 'skirting', 'rodape'))
         if dado:
-            profiles += [(.14, 1.0 if band else 1.1, .008, dado),
-                         (1.1, 1.138, .020, 'skirting'), (1.138, 1.152, .028, 'bead')]
+            profiles.append((.13, 1.0 if band else 1.1, .008, dado, None))
+            profiles.append((1.1, 1.152, .028, 'skirting', 'rodameio'))
         if band:
-            profiles.append((1.0, 1.1, .010, band))
-        for low, high, face, material in profiles:
+            profiles.append((1.0, 1.1, .010, band, None))
+        for low, high, face, material, name in profiles:
             high = min(high, wall.height)
             if low >= high:
                 continue
-            start, end = wall.ends(face)
+            # Perfil dobra na quina e leva meia-esquadria; peça reta segue a parede.
+            start, end = wall.ends(0 if name else face)
             # Onde o cômodo continua além do encontro, o perfil não para no canto.
             if through[0] and not wall.loose[0]:
                 start = wall.start - inset*through[0] - (face if through[0] == 2 else 0)
             if through[1] and not wall.loose[1]:
                 end = wall.end + inset*through[1] + (face if through[1] == 2 else 0)
+            first = [-1, 0] if through[0] == 2 and not wall.loose[0] else [0, 0]
+            last = [-1, 0] if through[1] == 2 and not wall.loose[1] else [0, 0]
             depths = (-.002, face) if inside else (-_WALL_DEPTH - face, -_WALL_DEPTH + .002)
-            runs = [(start, end)] if gap is None or low >= _DOOR_HEAD else [(start, gap[0]), (gap[1], end)]
-            for a, b in runs:
-                if a < b:
+            if gap is None or low >= _DOOR_HEAD:
+                runs = [(start, end, first, last)]
+            else:
+                runs = [(start, gap[0], first, [0, 0]), (gap[1], end, [0, 0], last)]
+            for a, b, ends_a, ends_b in runs:
+                if a >= b:
+                    continue
+                if name:
+                    wall.moulding(out, a, b, low, high, *depths, material, name, inside=inside,
+                                  ends=(ends_a, ends_b))
+                else:
                     wall.box(out, a, b, low, high, *depths, material)
 
 
@@ -216,28 +247,28 @@ def _window(out, wall, center, width=_WINDOW_WIDTH):
     # Marco com ombreiras inteiras, verga e peitoril; os quatro campos ficam vazados.
     stile = 0.045
     for a, b in ((u0, u0 + stile), (u1 - stile, u1)):
-        wall.box(out, a, b, _SILL, _WINDOW_HEAD, -0.090, 0.015, 'frame_walnut')
+        wall.box(out, a, b, _SILL, _WINDOW_HEAD, -0.090, 0.015, 'frame_walnut', bevel=.003)
     wall.box(out, u0 + stile, u1 - stile, _WINDOW_HEAD - stile, _WINDOW_HEAD,
-             -0.090, 0.015, 'frame_walnut')
+             -0.090, 0.015, 'frame_walnut', bevel=.003)
     wall.box(out, u0 - _SILL_OVERHANG, u1 + _SILL_OVERHANG, _SILL - _SILL_APRON, _SILL,
-             -0.10, 0.060, 'frame_walnut')
+             -0.10, 0.060, 'frame_walnut', bevel=.006)
     wall.box(out, u0 + stile, u1 - stile, _SILL, _SILL + 0.031,
-             -0.074, 0.012, 'frame_walnut')
+             -0.074, 0.012, 'frame_walnut', bevel=.003)
 
     # A moldura interna recobre a junta com o reboco; um filete estreito pega luz.
     for a, b in ((u0 - 0.042, u0 + 0.010), (u1 - 0.010, u1 + 0.042)):
-        wall.box(out, a, b, _SILL, _WINDOW_HEAD + 0.042, 0.002, 0.032, 'frame_recess')
+        wall.box(out, a, b, _SILL, _WINDOW_HEAD + 0.042, 0.002, 0.032, 'frame_recess', bevel=.003)
     wall.box(out, u0 + 0.010, u1 - 0.010, _WINDOW_HEAD - 0.010, _WINDOW_HEAD + 0.042,
-             0.002, 0.032, 'frame_recess')
+             0.002, 0.032, 'frame_recess', bevel=.003)
     wall.box(out, u0 - 0.043, u1 + 0.043, _SILL - 0.028, _SILL - 0.014,
              0.057, 0.066, 'frame_fillet')
 
     bar = 0.018
     cross = 1.90
     wall.box(out, center - bar, center + bar, _SILL + 0.031, _WINDOW_HEAD - stile,
-             -0.066, -0.008, 'frame_walnut')
+             -0.066, -0.008, 'frame_walnut', bevel=.003)
     for a, b in ((u0 + stile, center - bar), (center + bar, u1 - stile)):
-        wall.box(out, a, b, cross - 0.012, cross + 0.012, -0.066, -0.008, 'frame_walnut')
+        wall.box(out, a, b, cross - 0.012, cross + 0.012, -0.066, -0.008, 'frame_walnut', bevel=.003)
     return frame
 
 
@@ -253,38 +284,41 @@ def _door(out, door, motion):
     wall.box(out, u0 + jamb, u1 - jamb, _DOOR_HEAD - jamb, _DOOR_HEAD,
              -0.098, 0.019, 'frame_recess')
 
-    for a, b in ((u0 - _CASING, u0 + 0.016), (u1 - 0.016, u1 + _CASING)):
-        wall.box(out, a, b, 0, 0.154, -0.001, 0.039, 'frame_walnut')
-        wall.box(out, a, b, 0.154, _DOOR_HEAD + _CASING, -0.001, 0.030, 'frame_walnut')
-    wall.box(out, u0 + 0.016, u1 - 0.016, _DOOR_HEAD - 0.016, _DOOR_HEAD + _CASING,
-             -0.001, 0.030, 'frame_walnut')
-    # Guarnição do outro lado da parede.
-    for a, b in ((u0 - _CASING, u0 + 0.016), (u1 - 0.016, u1 + _CASING)):
-        wall.box(out, a, b, 0, _DOOR_HEAD + _CASING, -0.130, -0.099, 'frame_walnut')
-    wall.box(out, u0 + 0.016, u1 - 0.016, _DOOR_HEAD - 0.016, _DOOR_HEAD + _CASING,
-             -0.130, -0.099, 'frame_walnut')
+    # Batentes são perfis com meia-esquadria nas quinas; a base fica reta, com chanfro.
+    along = 0 if wall.ux else 2
+    top = _DOOR_HEAD + _CASING
+    for a, b, sign in ((u0 - _CASING, u0 + 0.016, 1), (u1 - 0.016, u1 + _CASING, -1)):
+        wall.box(out, a, b, 0, 0.154, -0.001, 0.039, 'frame_walnut', bevel=.003)
+        wall.moulding(out, a, b, 0.154, top, -0.001, 0.030, 'frame_walnut', 'guarnicao',
+                      up=[along, sign], ends=((0, 0), (0, 1)))
+        wall.moulding(out, a, b, 0, top, -0.130, -0.099, 'frame_walnut', 'guarnicao',
+                      inside=False, up=[along, sign], ends=((0, 0), (0, 1)))
+    wall.moulding(out, u0 - _CASING, u1 + _CASING, _DOOR_HEAD - 0.016, top, -0.001, 0.030,
+                  'frame_walnut', 'guarnicao', up=[1, -1], ends=((0, 1), (0, 1)))
+    wall.moulding(out, u0 - _CASING, u1 + _CASING, _DOOR_HEAD - 0.016, top, -0.130, -0.099,
+                  'frame_walnut', 'guarnicao', inside=False, up=[1, -1], ends=((0, 1), (0, 1)))
 
     # O ressalto de encosto fica atrás da folha; aparecem 4 mm de folga no batente.
     for a, b in ((u0 + jamb, u0 + jamb + 0.014), (u1 - jamb - 0.014, u1 - jamb)):
         wall.box(out, a, b, 0.008, _DOOR_HEAD - jamb, -0.069, -0.048, 'frame_walnut')
     wall.box(out, u0 + jamb + 0.014, u1 - jamb - 0.014, _DOOR_HEAD - jamb - 0.014,
              _DOOR_HEAD - jamb, -0.069, -0.048, 'frame_walnut')
-    wall.box(out, u0, u1, 0.001, 0.008, -0.10, 0.028, 'skirting')
+    wall.box(out, u0, u1, 0.001, 0.008, -0.10, 0.028, 'skirting', bevel=.002)
     start = len(out)
 
     low, high = 0.015, _DOOR_HEAD - jamb - 0.004
     left, right = u0 + jamb + 0.004, u1 - jamb - 0.004
     inner_left, inner_right = left + 0.110, right - 0.110
-    wall.box(out, left, right, low, high, -0.049, -0.028, 'frame_recess')
     for a, b in ((left, inner_left), (inner_right, right)):
-        wall.box(out, a, b, low, high, -0.035, -0.009, 'frame_walnut')
+        wall.box(out, a, b, low, high, -0.049, -0.009, 'frame_walnut', bevel=.003)
     for a, b in ((low, 0.195), (0.960, 1.080), (high - 0.117, high)):
-        wall.box(out, inner_left, inner_right, a, b, -0.035, -0.009, 'frame_walnut')
+        wall.box(out, inner_left, inner_right, a, b, -0.049, -0.009, 'frame_walnut', bevel=.003)
 
+    # Almofadas ficam entre as travessas, uma por face da folha.
     for a, b in ((0.195, 0.960), (1.080, high - 0.117)):
-        # O quadro tem degrau escuro e um painel mais alto, abaixo do plano da folha.
-        wall.box(out, inner_left + 0.024, inner_right - 0.024, a + 0.024, b - 0.024,
-                 -0.031, -0.018, 'frame_walnut')
+        wall.panel(out, inner_left, inner_right, a, b, -0.029, -0.013, 'frame_walnut', 'porta')
+        wall.panel(out, inner_left, inner_right, a, b, -0.045, -0.029, 'frame_walnut', 'porta',
+                   inside=False)
 
     hinge_at = left if door.latch_side > 0 else right
     for y in (0.282, 1.834):
@@ -311,10 +345,10 @@ def leaves(doors):
 
 def _electrical(out, wall, u, v, depth, switch):
     wall.box(out, u - 0.032, u + 0.032, v - 0.047, v + 0.047,
-             depth - 0.002, depth + 0.007, 'electrical_ivory')
+             depth - 0.002, depth + 0.007, 'electrical_ivory', bevel=.0025)
     if switch:
         wall.box(out, u - 0.013, u + 0.013, v - 0.017, v + 0.017,
-                 depth + 0.006, depth + 0.011, 'electrical_ivory')
+                 depth + 0.006, depth + 0.011, 'electrical_ivory', bevel=.002)
     else:
         for x, y in ((-0.009, -0.004), (0.009, -0.004), (0, 0.007)):
             wall.box(out, u + x - 0.0023, u + x + 0.0023, v + y - 0.0023, v + y + 0.0023,

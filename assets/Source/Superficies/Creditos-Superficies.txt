@@ -1,0 +1,16 @@
+Poly Haven: old_wooden_floor_03 (Jenelle van Heerden, processamento; Charlotte Baglioni, escaneamento)
+Licença: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+Fonte: https://polyhaven.com/a/old_wooden_floor_03
+Poly Haven: lacquered_cherry_wood (Jenelle van Heerden, escaneamento; Rico Cilliers, processamento)
+Licença: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+Fonte: https://polyhaven.com/a/lacquered_cherry_wood
+Poly Haven: distressed_painted_planks (Rob Tuytel)
+Licença: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+Fonte: https://polyhaven.com/a/distressed_painted_planks
+Poly Haven: yellow_plaster (Rob Tuytel)
+Licença: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+Fonte: https://polyhaven.com/a/yellow_plaster
+Poly Haven: hessian_380 (colormass, fotografia; Rico Cilliers, processamento)
+Licença: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+Fonte: https://polyhaven.com/a/hessian_380
+Modificações (2026-12-25): já em 1024 px, sem reamostragem; JPEG q92 para cor, rugosidade e oclusão; normal em PNG; assoalho girado 90° para as tábuas correrem em U, com a normal transformada na mesma rotação.

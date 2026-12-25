@@ -70,7 +70,7 @@ Surface main(Vertex v, uint instance : SV_VulkanInstanceID) {
     bool sector = instance >= 8;
     int step = sector ? int(instance) - 8 : 0;
     s.fade = step >= 256 ? -float(step - 256) / 256. : float(step) / 256.;
-    float offset = cast ? 256. : instance == 2 ? 128. : 0.;
+    float offset = cast ? float(castBase) : instance == 2 ? float(modelBase) : 0.;
     s.tex = float3(v.uv, v.material.x + offset);
     s.diffuse = float3(v.material.yz,v.dusk.a);
     s.grainLayer = round(v.day.w * 255.);

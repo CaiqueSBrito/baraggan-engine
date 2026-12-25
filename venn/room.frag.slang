@@ -139,7 +139,7 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
 #endif
     float3 V = normalize(eye - world);
     int layer = int(round(tex.z));
-    bool model = layer >= 128 && !cast;
+    bool model = layer >= modelBase && !cast;
     bool editable = layer >= 6 && layer < 80;
     int sourceLayer = layer;
     float4 params = float4(0.,-1.,-1.,0.);
@@ -152,7 +152,7 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
             tint = finishTint.rgb;
             if (finishTint.w != 0.) {
                 int chosen = int(round(abs(finishTint.w))) - 1;
-                if (chosen >= 0 && chosen < 128) {
+                if (chosen >= 0 && chosen < atlasLayers) {
                     sourceLayer = chosen;
                     unitySource = finishTint.w < 0.;
                 }
@@ -160,7 +160,7 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
         }
     }
     bool editedMaterial = params.w > 0.;
-    int page = layer - (cast ? 256 : 128);
+    int page = layer - (cast ? castBase : modelBase);
     if (!model && !cast) page = frame.pages[sourceLayer/4][sourceLayer%4];
     float3 address = float3(tex.xy, page < 0 ? -page-1 : page);
     float2 dx = ddx(tex.xy), dy = ddy(tex.xy);
@@ -227,6 +227,11 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
         }
     }
     float3 relief = float3(0.);
+#if !defined(PROBE) && !defined(BLEND) && !defined(ACTOR)
+    // Assoalho de tábuas: a mancha troca a tábua por outra do atlas, quebrando a repetição.
+    if (!unitySource && (s.grainLayer == 8. || s.grainLayer == 24.))
+        boards(albedo,detail,world,address,dx,dy,page < 0);
+#endif
 #ifndef PROBE
     if (!unitySource) refine(albedo,detail,s,distance(eye,world),relief);
 #endif

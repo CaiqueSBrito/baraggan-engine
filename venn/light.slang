@@ -1,6 +1,11 @@
 // Lâmpada incandescente da lanterna, com luminância próxima de 0,9.
 static const float3 torch = float3(1.,.86,.66);
 
+// Endereço das camadas no atlas: casa 0..191, modelos do Studio a partir de 192 (até 128) e elenco a partir de 320.
+// Repetido em scene.hpp (atlasLayerLimit); room.vert e room.frag usam estas constantes.
+static const int atlasLayers = 192, studioLayers = 128;
+static const int modelBase = atlasLayers, castBase = modelBase + studioLayers;
+
 struct FinishMaterial {
     float4 tint;    // RGB linear; W é a camada substituta + 1 (positivo nativo, negativo Unity), ou zero.
     float4 params;  // Relevo, rugosidade, metalicidade e escala de UV.
@@ -44,7 +49,7 @@ struct Frame {
     float4 probeExtent;
     float4 exterior;    // Alcance da vista em metros (zero: sem exterior), véu por metro, luz da rua.
     float4 lightGrid;   // Canto da grade de luzes, células por metro, células por lado.
-    int4 pages[32];  // >= 0: camada residente; < 0: -(miniatura + 1); camadas 0..127.
+    int4 pages[48];  // >= 0: camada residente; < 0: -(miniatura + 1); camadas 0..191.
     int4 debug;      // X: modo diagnóstico; Y: casas no atlas de luz; Z: circuito das luzes pré-calculadas.
     FinishData finish;
     float4 dustFeet;   // XYZ dos pés, W intensidade 0..1.

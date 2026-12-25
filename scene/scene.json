@@ -10,26 +10,33 @@
   "model_materials": {
     "Furniture/Bathroom/bathware.glb": {"GlassMesh": "bath_glass"}
   },
+  "scans": {
+    "assoalho": {"file": "assoalho", "meters": 1.2, "source": "https://polyhaven.com/a/old_wooden_floor_03", "author": "Jenelle van Heerden (processamento), Charlotte Baglioni (escaneamento)", "license": "CC0", "hue": 0.5, "contrast": 0.93, "relief": 1, "bare": false},
+    "madeira-envernizada": {"file": "madeira-envernizada", "meters": 1.0, "source": "https://polyhaven.com/a/lacquered_cherry_wood", "author": "Jenelle van Heerden (escaneamento), Rico Cilliers (processamento)", "license": "CC0", "hue": 0.5, "contrast": 1.1, "relief": 1, "bare": false},
+    "tabuas-pintadas": {"file": "tabuas-pintadas", "meters": 1.6, "source": "https://polyhaven.com/a/distressed_painted_planks", "author": "Rob Tuytel", "license": "CC0", "hue": 1, "contrast": 1, "relief": 1, "bare": [84, 75, 64]},
+    "reboco": {"file": "reboco", "meters": 2.0, "source": "https://polyhaven.com/a/yellow_plaster", "author": "Rob Tuytel", "license": "CC0", "hue": 0.35, "contrast": 1, "relief": 1, "bare": false},
+    "trama": {"file": "trama", "meters": 0.274, "source": "https://polyhaven.com/a/hessian_380", "author": "colormass (fotografia), Rico Cilliers (processamento)", "license": "CC0", "hue": 1, "contrast": 1, "relief": 1, "bare": false}
+  },
   "materials": {
     "bath_glass": {"color": [145, 180, 171], "roughness": 0.16, "metalness": 0, "alpha": 0.26},
-    "paint_moss": {"color": [72, 88, 72], "roughness": 0.68, "metalness": 0, "pattern": "plaster", "peeling": true},
-    "paint_slate": {"color": [70, 84, 88], "roughness": 0.7, "metalness": 0, "pattern": "plaster", "peeling": true},
-    "paint_ochre": {"color": [156, 134, 98], "roughness": 0.88, "metalness": 0, "pattern": "plaster", "peeling": true},
-    "paint_rose": {"color": [146, 116, 103], "roughness": 0.88, "metalness": 0, "pattern": "plaster", "peeling": true},
-    "paint_blue": {"color": [108, 123, 129], "roughness": 0.88, "metalness": 0, "pattern": "plaster", "peeling": true},
+    "paint_moss": {"color": [72, 88, 72], "roughness": 0.68, "metalness": 0, "pattern": "plaster", "peeling": true, "scan": "reboco"},
+    "paint_slate": {"color": [70, 84, 88], "roughness": 0.7, "metalness": 0, "pattern": "plaster", "peeling": true, "scan": "reboco"},
+    "paint_ochre": {"color": [156, 134, 98], "roughness": 0.88, "metalness": 0, "pattern": "plaster", "peeling": true, "scan": "reboco"},
+    "paint_rose": {"color": [146, 116, 103], "roughness": 0.88, "metalness": 0, "pattern": "plaster", "peeling": true, "scan": "reboco"},
+    "paint_blue": {"color": [108, 123, 129], "roughness": 0.88, "metalness": 0, "pattern": "plaster", "peeling": true, "scan": "reboco"},
     "tile_petrol": {"color": [66, 110, 110], "roughness": 0.2, "metalness": 0, "pattern": "tile", "tiles": 7, "grout": [112, 106, 92]},
     "tile_band": {"color": [186, 176, 150], "roughness": 0.24, "metalness": 0, "pattern": "tile", "tiles": 20, "grout": [104, 98, 86], "accents": [[44, 82, 84], [158, 92, 52]], "lattice": 4},
     "tile_mosaic": {"color": [178, 172, 156], "roughness": 0.3, "metalness": 0, "pattern": "tile", "tiles": 20, "grout": [92, 86, 76], "accents": [[52, 58, 58]], "lattice": 10},
-    "interior_cabinet": {"color": [55, 72, 71], "roughness": 0.76, "metalness": 0, "pattern": "wood"},
+    "interior_cabinet": {"color": [55, 72, 71], "roughness": 0.76, "metalness": 0, "pattern": "wood", "scan": "madeira-envernizada", "painted": true},
     "interior_worktop": {"color": [63, 59, 52], "roughness": 0.65, "metalness": 0},
-    "parquet": {"color": [80, 65, 52], "roughness": 0.47, "metalness": 0, "pattern": "parquet"},
-    "limewash": {"color": [176, 167, 143], "roughness": 0.91, "metalness": 0, "pattern": "plaster", "peeling": true},
-    "sage": {"color": [120, 129, 112], "roughness": 0.9, "metalness": 0, "pattern": "plaster", "peeling": true},
-    "skirting": {"color": [57, 44, 35], "roughness": 0.56, "metalness": 0, "pattern": "wood"},
-    "bead": {"color": [80, 62, 48], "roughness": 0.46, "metalness": 0, "pattern": "wood"},
+    "parquet": {"color": [98, 74, 55], "roughness": 0.46, "metalness": 0, "pattern": "parquet", "scan": "assoalho"},
+    "limewash": {"color": [176, 167, 143], "roughness": 0.91, "metalness": 0, "pattern": "plaster", "peeling": true, "scan": "reboco"},
+    "sage": {"color": [120, 129, 112], "roughness": 0.9, "metalness": 0, "pattern": "plaster", "peeling": true, "scan": "reboco"},
+    "skirting": {"color": [57, 44, 35], "roughness": 0.56, "metalness": 0, "pattern": "wood", "scan": "madeira-envernizada"},
+    "bead": {"color": [80, 62, 48], "roughness": 0.46, "metalness": 0, "pattern": "wood", "scan": "madeira-envernizada"},
     "engraving": {"color": [255, 255, 255], "roughness": 0.94, "metalness": 0, "pattern": "engraving"},
-    "frame_recess": {"color": [44, 33, 27], "roughness": 0.64, "metalness": 0, "pattern": "wood"},
-    "frame_walnut": {"color": [64, 49, 39], "roughness": 0.5, "metalness": 0, "pattern": "wood"},
-    "frame_fillet": {"color": [102, 79, 56], "roughness": 0.47, "metalness": 0, "pattern": "wood"}
+    "frame_recess": {"color": [44, 33, 27], "roughness": 0.64, "metalness": 0, "pattern": "wood", "scan": "madeira-envernizada"},
+    "frame_walnut": {"color": [64, 49, 39], "roughness": 0.5, "metalness": 0, "pattern": "wood", "scan": "madeira-envernizada"},
+    "frame_fillet": {"color": [102, 79, 56], "roughness": 0.47, "metalness": 0, "pattern": "wood", "scan": "madeira-envernizada"}
   }
 }

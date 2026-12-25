@@ -24,6 +24,7 @@ import house
 import live
 import neighborhood
 import occurrence
+import scans
 import species_schema
 import studio
 from structure import bounds
@@ -88,7 +89,8 @@ class Structure:
         self.base = plans
         self.index = index
         self.layers = fracture._layers(self.index)
-        self.materials = house.read_json(SCENE / 'scene.json')['materials'] | architecture.MATERIALS
+        scene = house.read_json(SCENE / 'scene.json')
+        self.materials = scans.resolve(scene['materials'] | architecture.MATERIALS, scene['scans'])
         # Mesma ordem de bake: folhas e quatro objetos interativos precedem os sólidos;
         # apenas as caixas sem movimento ocupam o início da tabela de lotes.
         self.static = defaultdict(list)
@@ -187,8 +189,8 @@ class Structure:
                 continue
             material = box['material']
             finish = self.materials[material]
-            mesh = bake.box_mesh(box, self.layers[material], finish.get('pattern'))
-            mesh.vertices.view('u1')[:, 47] = bake.grain_family(finish)
+            mesh = bake.box_mesh(box, self.layers[material], finish)
+            bake.mark_detail(mesh.vertices, bake.grain_family(finish))
             parts.append(mesh)
             if box.get('solid'):
                 bodies.append([*box['center'], *box['size']])

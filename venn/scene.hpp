@@ -17,6 +17,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <algorithm>
 #include <atomic>
 #include <semaphore>
@@ -42,6 +43,8 @@ struct LightVolume {
     uint32_t at, width, depth;
 };
 constexpr size_t volumeLimit = 64;
+// Camadas do atlas da casa (0..191); repetido em light.slang e finishes.cpp.
+constexpr uint32_t atlasLayerLimit = 192;
 // Disposição std140 de Frame em light.slang; cada quadro em voo possui sua cópia.
 struct Uniforms {
     glm::mat4 viewProjection, inverseVP, previousVP, sunVP;
@@ -51,7 +54,7 @@ struct Uniforms {
     glm::vec4 effects, screen, projection, air, meter, probeCenter, daylight, weather;
     decltype(View::motion) motion;
     glm::vec4 sunScale, probeExtent, exterior, lightGrid;
-    std::array<glm::ivec4,32> pages;
+    std::array<glm::ivec4,atlasLayerLimit/4> pages;
     glm::ivec4 debug{};
     FinishData finish;
     glm::vec4 dustFeet{}, dustMotion{};
@@ -66,11 +69,11 @@ struct Uniforms {
     std::array<glm::vec4,volumeLimit> volumeLight;
 };
 static_assert(std::endian::native == std::endian::little);
-static_assert(sizeof(Header) == 144 && sizeof(LightVolume) == 20 && sizeof(Uniforms) == 10736);
+static_assert(sizeof(Header) == 144 && sizeof(LightVolume) == 20 && sizeof(Uniforms) == 10992);
 static_assert(offsetof(Uniforms, eyeExposure) == 448 && offsetof(Uniforms, meter) == 576 &&
               offsetof(Uniforms, motion) == 640 && offsetof(Uniforms, pages) == 2752 &&
-              offsetof(Uniforms, finish) == 3280 && offsetof(Uniforms, dustFeet) == 6272 &&
-              offsetof(Uniforms, lampColor) == 6576 && offsetof(Uniforms, volumes) == 8688);
+              offsetof(Uniforms, finish) == 3536 && offsetof(Uniforms, dustFeet) == 6528 &&
+              offsetof(Uniforms, lampColor) == 6832 && offsetof(Uniforms, volumes) == 8944);
 static_assert(sizeof(glm::mat4) + sizeof(Studio::Transform) == 96); // Placement em wind.slang.
 enum class Pass { Shadows, Surfaces, Probe, Lighting, Blend, Dust, DustCloud, Glass, Meter, Resolve,
                   Television, Depth, Actors, ProbeActors, Overdraw, DebugLines, ShadowsCutout,
@@ -81,7 +84,6 @@ constexpr auto materialFormat = Format::eR8G8B8A8Unorm;
 constexpr auto historyFormat = Format::eR16G16B16A16Sfloat;
 constexpr uint32_t textureCount = 15;
 constexpr uint32_t bindingCount = textureCount+20, samplerCount = bindingCount-4;
-constexpr uint32_t atlasLayerLimit = 128;
 constexpr uint32_t nativeLayerLimit = std::extent_v<decltype(FinishData::materials)>;
 constexpr vk::Extent2D probeSize{256,256};
 constexpr vk::Extent2D valleySize{4096,1536};
@@ -158,7 +160,7 @@ constexpr size_t blockBytes(vk::Extent2D extent) {
     return bytes;
 }
 
-// Cada par de cor e normal ocupa um só intervalo em VIG9.
+// Cada par de cor e normal ocupa um só intervalo em VG10.
 struct TextureStream {
     static constexpr uint32_t capacity = 32;
     static constexpr vk::Extent2D pageSize{1024,1024};
@@ -1072,16 +1074,24 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
     std::ifstream file(package, std::ios::binary | std::ios::ate);
     auto bytes = file.tellg();
     file.seekg(0);
+    // VG10 é o formato atual. VIG9 tem o mesmo leiaute e só recebe aviso; qualquer outro cabeçalho é erro.
     if (!file.read(reinterpret_cast<char*>(&header), sizeof(header)) ||
-        std::string_view(header.magic, 4) != "VIG9" || !header.vertices || !header.indices || header.indices % 3 ||
+        (std::string_view(header.magic, 4) != "VG10" && std::string_view(header.magic, 4) != "VIG9") ||
+        !header.vertices || !header.indices || header.indices % 3 ||
         !header.batches || header.batches > header.opaqueIndices/3 ||
         glm::any(glm::lessThan(header.grid, glm::uvec3(2))) || glm::any(glm::greaterThan(header.grid, glm::uvec3(4096,64,64))) ||
         header.doors > uint32_t(Room::maxDoors) || header.bodies < header.doors+4 || header.bodies > 8192 ||
         header.zones > 1024 || // Uma área só com cenário não tem setores.
         !header.opaqueIndices || header.opaqueIndices > header.indices || header.opaqueIndices % 3 ||
-        header.resident < 7 || header.resident >= header.layers || header.layers > atlasLayerLimit || header.side != 1024 ||
+        header.resident < 7 || header.resident >= header.layers || header.side != 1024 ||
         !(header.fov > 0 && header.fov < 180))
         throw std::runtime_error("Cabeçalho de casa.vig ausente ou inválido");
+    if (std::string_view(header.magic, 4) == "VIG9")
+        std::cerr << "casa.vig é de um formato anterior (VIG9): reboco, pisos e madeiras aparecem sem o acabamento atual. Execute ./engine/run build\n";
+    // Pacote de outra versão da engine: a mensagem diz o número, não só o cabeçalho.
+    if (header.layers > atlasLayerLimit)
+        throw std::runtime_error("casa.vig tem " + std::to_string(header.layers) + " camadas; esta versão aceita até " +
+                                 std::to_string(atlasLayerLimit) + ". Prepare o pacote com esse limite ou atualize a engine.");
     const size_t mesh = header.vertices * sizeof(Vertex) + header.indices * sizeof(uint32_t);
     const vk::Extent2D tile{header.side, header.side}, small{256,256};
     const size_t maps = header.resident * blockBytes(tile);

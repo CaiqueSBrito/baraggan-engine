@@ -92,7 +92,7 @@ std::vector<FixedBox> fixedBoxes(const Room& room, const View* view, const Area*
         const vec2 center = (r.low+r.high)*.5f, half = (r.high-r.low)*.5f;
         add({{center.x,(bottom+top)*.5f,center.y},{half.x,(top-bottom)*.5f,half.y},0.f});
     };
-    // Blocks de parede/móveis e lajes vêm de listas diferentes no VIG9.
+    // Blocks de parede/móveis e lajes vêm de listas diferentes no VG10.
     for (size_t i = 0; i < room.bodies.size(); ++i) {
         if (i == size_t(room.rug()) || (!room.removed.empty() && room.removed[i])) continue;
         const Body b = view ? posed(room,*view,int(i)) : room.bodies[i];

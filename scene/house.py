@@ -149,15 +149,19 @@ def _wall(plan, segment, floors, ceilings, crossings):
                 wall.box(out, left, right, 0, .14, -.118, .018, 'skirting')
             wall.core(out, a, b, 2.2, height)
             for edge in (a, b):
-                wall.box(out, edge-_ARCH_TRIM, edge+_ARCH_TRIM, 0, 2.2, -.126, .026, 'frame_walnut')['solid'] = True
-            wall.box(out, a-_ARCH_TRIM, b+_ARCH_TRIM, 2.2, 2.28, -.126, .026, 'frame_walnut')
+                wall.box(out, edge-_ARCH_TRIM, edge+_ARCH_TRIM, 0, 2.2, -.126, .026, 'frame_walnut', bevel=.004)['solid'] = True
+            wall.box(out, a-_ARCH_TRIM, b+_ARCH_TRIM, 2.2, 2.28, -.126, .026, 'frame_walnut', bevel=.004)
             wall.box(out, a+_ARCH_TRIM, b-_ARCH_TRIM, 0, .007, -.14, .04, 'bead')
     else:
         wall.core(out, *wall.core_ends(), 0, height)
-        wall.box(out, wall.start, wall.end, 0, min(height, .14), -.10, .02, 'skirting')
+        if not settings.get('panels') and (settings.get('trims') or [None])[0] is None:
+            # Rodapé de parede sem lambril nem guarnição: perfil com meia-esquadria nas quinas.
+            wall.moulding(out, *wall.ends(0), 0, min(height, .14), -.002, .034, 'skirting', 'rodape')
+        else:
+            wall.box(out, wall.start, wall.end, 0, min(height, .14), -.10, .02, 'skirting')
     end_frame = len(out)
     if settings.get('panels') and kind != 'arch':
-        _wall_finish(out, wall, door, window_center, width)
+        _wall_finish(out, wall, door, window_center)
     if 'trims' in settings:
         inside, outside = settings['trims']
         # O lambril completo já traz a própria cimalha.
@@ -393,6 +397,10 @@ def build(data, identifier='A', position=(0, 0, 0), lamp=None):
             if min(vector(item['size'], rid, 'size')) <= 0 or 'motion' in item:
                 raise Invalid(rid, 'boxes', 'caixa de acabamento inválida', 'Use medidas positivas e geometria fixa')
             key(item.get('material'), rid, 'boxes.material')
+            if 'bevel' in item:
+                bevel = number(item['bevel'], rid, 'boxes.bevel')
+                if not 0 <= bevel <= .05:
+                    raise Invalid(rid, 'boxes.bevel', 'chanfro fora da faixa', 'Use de 0 a 0.05 m')
             if 'mount' in item:
                 mount = f"{rid}/asset/{key(item['mount'], rid, 'mount')}"
                 center, a, b, scale = _mounted(building, rid, mount, item['center'])

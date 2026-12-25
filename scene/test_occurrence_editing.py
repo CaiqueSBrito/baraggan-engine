@@ -62,7 +62,7 @@ class DeskTests(unittest.TestCase):
         """Deixa a ocorrência como o preparo a deixa, sem gerar geometria."""
         package = occurrence.PACKAGE_ROOT / identifier / 'casa.vig'
         package.parent.mkdir(parents=True, exist_ok=True)
-        package.write_bytes(b'VIG9'.ljust(bake.HEADER.size, b'\0'))
+        package.write_bytes(bake.MAGIC.ljust(bake.HEADER.size, b'\0'))
         package.with_suffix('.edit.json').write_text('{}')
         package.with_suffix('.studio').write_bytes(b'')
         manifest = occurrence.load(identifier)

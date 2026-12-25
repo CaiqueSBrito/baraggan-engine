@@ -45,7 +45,7 @@ def package(output, plans, layout, prefixed, **extra):
                  layers=RESERVED + [f'procedural: {name}' for name in MATERIALS],
                  sound=dict(bodies=[6]*(len(objects)+4), floors=[6]*zones, panes=[]), **extra)
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_bytes(b'VIG9'.ljust(bake.HEADER.size, b'\0'))
+    output.write_bytes(bake.MAGIC.ljust(bake.HEADER.size, b'\0'))
     output.with_suffix('.edit.json').write_text(json.dumps(index))
     output.with_suffix('.studio').write_bytes(b'')
 

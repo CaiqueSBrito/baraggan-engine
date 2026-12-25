@@ -1,4 +1,4 @@
-"""Monta as residências jogáveis no pacote VIG9 e as ruas e o cenário nos setores ao lado dele."""
+"""Monta as residências jogáveis no pacote VG10 e as ruas e o cenário nos setores ao lado dele."""
 from collections import defaultdict
 from copy import deepcopy
 from dataclasses import replace
@@ -628,7 +628,7 @@ def table(doc, d, entities, index, primary=None, previous=None, *, ready=True, f
 
 
 def build(source, impacts, output, library, primary='A', progress=lambda stage, share: None):
-    """Prepara o VIG9, seu índice, o Studio e o relatório isolado do bairro.
+    """Prepara o VG10, seu índice, o Studio e o relatório isolado do bairro.
 
     `source` é o arquivo do bairro ou um `editing.Document` já montado, com rascunho por exemplo.
     A casa primária dá a câmera inicial, o abajur, os objetos interativos, a picape e os acabamentos.

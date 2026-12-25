@@ -11,7 +11,7 @@
 namespace venn {
 namespace {
 using Json = nlohmann::json;
-constexpr int firstLayer = 6, targetLimit = 80, layerLimit = 128;
+constexpr int firstLayer = 6, targetLimit = 80, layerLimit = 192; // igual a atlasLayerLimit em scene.hpp
 constexpr std::string_view unityPrefix = "Unity: ";
 constexpr double positionLimit = 1000, powerLimit = 1000, minRadius = .02, maxRadius = 3, minScale = .1, maxScale = 10;
 constexpr double minRange = .5, maxRange = 12, minLampRadius = .05, minAngle = 5, maxAngle = 170, maxBounce = 4;
@@ -262,7 +262,7 @@ void drawMaterial(DraftEdit& edit, const Json& layers, int layer) {
 
 } // namespace
 
-// Fontes de substituição: nativas 6..79 sem prefixo; Unity 80..127 com prefixo.
+// Fontes de substituição: nativas 6..79 sem prefixo; Unity 80..191 com prefixo.
 const std::string* Finishes::source(const Json& layers, int index) {
     const auto* name = layerName(layers,index);
     if (!name) return nullptr;

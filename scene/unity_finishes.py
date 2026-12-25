@@ -1,4 +1,4 @@
-"""Fontes Unity anexadas ao atlas do VIG9, depois das camadas nativas.
+"""Fontes Unity anexadas ao atlas do VG10, depois das camadas nativas.
 
 Contrato do runtime (engine/venn/finishes.cpp): camadas nativas editáveis ficam
 em 6..79 e as fontes Unity começam sempre em 80, com o prefixo exato "Unity: ".
@@ -19,9 +19,10 @@ from pathlib import Path
 
 SOURCE_DIR = Path(__file__).resolve().parents[1] / 'assets' / 'Source'
 
-# Geometria e edição nativas ocupam 6..79; fontes Unity ocupam 80..127.
+# Geometria e edição nativas ocupam 6..79; fontes Unity ocupam 80..191.
+# Igual a atlasLayerLimit em scene.hpp e a pages[] em light.slang.
 NATIVE_LAYER_LIMIT = 80
-ATLAS_LAYER_LIMIT = 128
+ATLAS_LAYER_LIMIT = 192
 LAYER_SIZE = 1024
 UNITY_PREFIX = 'Unity: '
 DEFAULT_ROUGHNESS = 0.79  # Lit sem roughness informado: smoothness .21

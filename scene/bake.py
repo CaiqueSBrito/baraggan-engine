@@ -30,6 +30,8 @@ import drapery
 import evidence
 import grounds
 import house
+import joinery
+import scans
 import scenery
 import sectors
 import streets
@@ -47,9 +49,11 @@ BUILD_DIR = SCENE_DIR.parent / 'build' / 'dev'
 CACHE_DIR = BUILD_DIR / 'bake-cache'
 REPORT = BUILD_DIR / 'bake-report.json'
 LAYER_SIZE = 1024
-MAX_LAYERS = 128
+MAX_LAYERS = unity_finishes.ATLAS_LAYER_LIMIT
 MAX_BODIES = 8192
 HEADER = struct.Struct('<4s5I19f9I2f')
+# Assinatura do pacote; mudar o sentido de uma camada pede nova assinatura.
+MAGIC = b'VG10'
 VERTEX_SIZE = 60
 PANORAMA_SIZE = (4096, 1536)
 
@@ -605,38 +609,21 @@ def periodic_field(rng, u_cells, v_cells):
                                   box=(2, 2, u_cells + 2, v_cells + 2)))
 
 
-def wood_surface(parquet):
-    rng = np.random.default_rng(417 if parquet else 479)
+def wood_surface():
+    rng = np.random.default_rng(479)
     t = (np.arange(LAYER_SIZE, dtype=np.float32) + .5) / LAYER_SIZE
     u, v = t[None, :], t[:, None]
-    face = 1.
-    board_tone = 0.
-    phase = 0.
-    if parquet:
-        # Réguas de 50 × 12,5 cm, com juntas de topo desencontradas.
-        row = np.floor(v * 8).astype(np.intp)
-        along = u * 2 + (row % 2).astype(np.float32) * .5
-        board = np.floor(along).astype(np.intp) % 2
-        du = np.abs((along + .5) % 1 - .5) / 2
-        dv = np.abs((v * 8 + .5) % 1 - .5) / 8
-        # O miolo plano da junta esconde a descontinuidade entre as réguas.
-        face = smoothstep(.0007, .004, du) * smoothstep(.0007, .0032, dv)
-        board_tone = rng.uniform(-.25, .25, (8, 2)).astype(np.float32)[row, board]
-        phase = rng.uniform(0, 1, (8, 2)).astype(np.float32)[row, board]
-
     bend = .28 * periodic_field(rng, 4, 11) + .11 * np.sin(math.tau * (2 * u - v))
-    rings = np.cos(math.tau * (76 * v + bend + phase))
+    rings = np.cos(math.tau * (76 * v + bend))
     fibers = periodic_field(rng, 16, 188)
     pores = smoothstep(.32, 1.65, periodic_field(rng, 42, 208) - .36 * rings)
     # Verniz fosco em ilhas de atrito, com riscos alongados abertos só nessas ilhas.
-    wear = (1 if parquet else .6) * smoothstep(.16, 1.38, periodic_field(rng, 7, 13))
+    wear = .6 * smoothstep(.16, 1.38, periodic_field(rng, 7, 13))
     scratches = wear * smoothstep(.55, 1.8, -fibers)
     grain = .031 * rings + .037 * np.tanh(fibers) - .12 * pores
-    seam = 1 - face
-    variation = 1 + face * (board_tone + grain + .066 * wear + .065 * scratches) - .27 * seam
-    roughness = face * (.065 * wear + .069 * scratches + .032 * pores - .026) + .13 * seam
-    height = face * (.000095 * rings + .000085 * np.tanh(fibers) - .00023 * pores
-                     - .00018 * scratches) - .00078 * seam
+    variation = 1 + grain + .066 * wear + .065 * scratches
+    roughness = .065 * wear + .069 * scratches + .032 * pores - .026
+    height = .000095 * rings + .000085 * np.tanh(fibers) - .00023 * pores - .00018 * scratches
     return variation, roughness, height
 
 
@@ -684,16 +671,47 @@ def tile_surface(material):
     return color, roughness, height
 
 
+def _finish(layer, material, roughness):
+    # Rugosidade e metalidade vão no A dos dois atlas; a transparência só existe com `alpha`.
+    layer.base[..., 3] = unorm8(roughness)
+    layer.normal[..., 3] = unorm8(material['metalness'])
+    if 'alpha' in material:
+        layer.aux = np.zeros_like(layer.base)
+        layer.aux[..., 3] = unorm8(material['alpha'])
+        layer.blend = True
+    return layer
+
+
+def metal_surface():
+    rng = np.random.default_rng(937)
+    # Oxidação em manchas largas: mais opaca e mais rugosa.
+    oxide = smoothstep(.2, 1.5, periodic_field(rng, 6, 7) + .35 * periodic_field(rng, 21, 25))
+    # Riscos de polimento, finos e longos, em relevo leve.
+    lines = periodic_field(rng, 4, 260)
+    variation = 1 - .35 * oxide
+    roughness = -.10 + .35 * oxide
+    height = .00012 * np.tanh(lines)
+    return variation, roughness, height
+
+
 def procedural_layer(material):
+    if 'scan' in material:
+        # Escaneamento: cor, rugosidade e normal vêm das fotos, sem gerador.
+        layer = empty_layer()
+        rgb, roughness, normal = scans.surface(material, LAYER_SIZE)
+        layer.base[..., :3] = unorm8(linear_to_srgb(rgb))
+        layer.normal[..., :3] = unorm8(.5 + .5 * normal)
+        return _finish(layer, material, roughness)
     layer = empty_layer()
     color = srgb_to_linear(np.asarray(material['color'], dtype=np.float32) / 255)
     pattern = material.get('pattern')
     variation = 1.0
     roughness = material['roughness']
-    if pattern in ('parquet', 'wood', 'plaster', 'tile'):
-        variation, rough_delta, height = (plaster_surface() if pattern == 'plaster'
+    if pattern in ('wood', 'plaster', 'tile', 'metal'):
+        variation, rough_delta, height = (metal_surface() if pattern == 'metal'
+                                          else plaster_surface() if pattern == 'plaster'
                                           else tile_surface(material) if pattern == 'tile'
-                                          else wood_surface(pattern == 'parquet'))
+                                          else wood_surface())
         roughness += rough_delta
         slopes = height_slopes(height, 1 / LAYER_SIZE)
         normal = unit_vectors(np.stack((*slopes, np.ones_like(height)), axis=-1))
@@ -708,37 +726,37 @@ def procedural_layer(material):
         layer.base[..., :3] = unorm8(linear_to_srgb(variation))
     else:
         layer.base[..., :3] = unorm8(linear_to_srgb(np.asarray(variation)[..., None] * color))
-    layer.base[..., 3] = unorm8(roughness)
-    layer.normal[..., 3] = unorm8(material['metalness'])
-    if 'alpha' in material:
-        layer.aux = np.zeros_like(layer.base)
-        layer.aux[..., 3] = unorm8(material['alpha'])
-        layer.blend = True
-    return layer
-
-
-@lru_cache(maxsize=1024)
-def box_grid(nu, nv):
-    # Caixas de mesma subdivisão compartilham a grade; só a escala e a posição mudam.
-    u, v = np.meshgrid(np.linspace(-0.5, 0.5, nu + 1), np.linspace(-0.5, 0.5, nv + 1))
-    start = (np.arange(nv, dtype='<u4')[:, None] * (nu + 1) + np.arange(nu, dtype='<u4')).ravel()
-    faces = np.column_stack((start, start + 1, start + nu + 2, start, start + nu + 2, start + nu + 1)).ravel()
-    grid = u.ravel(), v.ravel(), faces
-    for values in grid:
-        values.flags.writeable = False
-    return grid
+    return _finish(layer, material, roughness)
 
 
 def grain_family(material):
-    """Microdetalhe do shader: 3 madeira, 4 cal, 5 tecido, 6 cal com tinta descascada, 7 superfície acesa."""
+    """Microdetalhe do shader: 3 madeira, 4 cal, 5 tecido, 6 cal com tinta descascada, 7 superfície acesa, 8 assoalho, 9 madeira pintada."""
+    if material.get('painted'):
+        return 9
     if material.get('peeling'):
         return 6
     if material.get('emission'):
         return 7
-    return {'wood': 3, 'parquet': 3, 'plaster': 4, 'linen': 5}.get(material.get('pattern'), 0)
+    return {'wood': 3, 'boards': 3, 'parquet': 8, 'plaster': 4, 'linen': 5}.get(material.get('pattern'), 0)
 
 
-def box_mesh(spec, layer, pattern):
+def mark_detail(vertices, family):
+    """Byte 47: família do microdetalhe; a aresta gasta (16) só vale nas famílias de madeira."""
+    detail = vertices.view(np.uint8)[:, 47]
+    wooden = np.isin(family, (3, 8, 9))
+    detail[:] = family + (detail & 16) * wooden
+
+
+def box_mesh(spec, layer, material):
+    pattern = material.get('pattern')
+    # Escaneamentos medem a trama em metros; as UVs saem nessa unidade.
+    meters = material['scan']['meters'] if 'scan' in material else 1
+    shaped = joinery.shape(spec, pattern)
+    if shaped is not None:
+        positions, normals, uv, worn, faces = shaped
+        mesh = make_mesh(positions, normals, uv / meters, layer, 1, faces)
+        mesh.vertices.view('u1')[:, 47] = 16 * worn
+        return mesh
     center = [float(c) for c in spec['center']]
     size = [float(s) for s in spec['size']]
     # U × V aponta para fora. As UVs em metros também alinham peças coplanares.
@@ -747,9 +765,8 @@ def box_mesh(spec, layer, pattern):
               (2, 1, 0, -1, 1, -1), (2, -1, 0, 1, 1, -1))
     grids = []
     for _, _, u_axis, _, v_axis, _ in frames:
-        # Amostras mais próximas nas faces largas que recebem luz e sombras de contato.
-        spacing = .085 if min(size[u_axis], size[v_axis]) > .24 else .16
-        grids.append(box_grid(*(max(1, math.ceil(size[a] / spacing)) for a in (u_axis, v_axis))))
+        spacing = joinery.spacing(size[u_axis], size[v_axis])
+        grids.append(joinery.grid(*(max(1, math.ceil(size[a] / spacing)) for a in (u_axis, v_axis))))
     vertices = np.zeros((sum(u.size for u, _, _ in grids), 15), dtype='<f4')
     vertices[:, 8] = layer
     vertices[:, 9] = 1
@@ -766,9 +783,9 @@ def box_mesh(spec, layer, pattern):
         if pattern == 'engraving':
             part[:, 6], part[:, 7] = .5 - u, .5 + v
         else:
-            swap = pattern == 'wood' and size[v_axis] > size[u_axis]
-            part[:, 7 if swap else 6] = along_u * u_sign
-            part[:, 6 if swap else 7] = along_v * v_sign
+            swap = pattern == 'wood' and joinery.along(size, axis, spec.get('grain'))
+            part[:, 7 if swap else 6] = along_u * u_sign / meters
+            part[:, 6 if swap else 7] = along_v * v_sign / meters
         np.add(faces, first, out=indices[index:index + faces.size])
         first += u.size
         index += faces.size
@@ -1026,8 +1043,8 @@ def cached_meshes(cache, key, dependencies, create, *, label=None):
     return [Mesh(vertices, indices) for vertices, indices in zip(arrays, arrays, strict=True)]
 
 
-def mounted_box(box, pattern, instance, scale):
-    part = box_mesh(box, 0, pattern)
+def mounted_box(box, material, instance, scale):
+    part = box_mesh(box, 0, material)
     linear = instance[:3, :3]
     v = part.vertices
     v[:, :3] = v[:, :3] @ linear.T + instance[:3, 3]
@@ -1092,16 +1109,16 @@ def require_base(output, index_path):
         index = house.read_json(index_path)
         with output.open('rb') as package:
             raw = package.read(HEADER.size)
-        if not isinstance(index, dict) or len(raw) != HEADER.size or raw[:4] != b'VIG9':
-            raise ValueError('cabeçalho VIG9 ou índice inválido')
+        if not isinstance(index, dict) or len(raw) != HEADER.size or raw[:4] != MAGIC:
+            raise ValueError('cabeçalho VG10 ou índice inválido')
         return index
     except (OSError, ValueError) as error:
-        raise ValueError(f'base VIG9 ausente ou inválida ({error}); execute a preparação completa, sem --room') from error
+        raise ValueError(f'base VG10 ausente ou inválida ({error}); execute a preparação completa, sem --room') from error
 
 
 def validate_base(data, prefix, solid, windows, index, objects, layer_names, rooms, expected_size):
     def incompatible(reason):
-        raise ValueError(f'base VIG9 incompatível ({reason}); execute a preparação completa, sem --room')
+        raise ValueError(f'base VG10 incompatível ({reason}); execute a preparação completa, sem --room')
 
     # Pular apenas câmera, direções, abajur e FOV, que são globais e não
     # mudam no recorte. Layout aqui é o leiaute binário, não a revisão de
@@ -1236,7 +1253,8 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
                            lambda: Layer(*evidence.atlas()))]
     layer_names = ['vidro', 'linho', 'atlas de evidências',
                    'microdetalhe de madeira', 'microdetalhe de cal', 'microdetalhe de tecido']
-    grains = cache.arrays('procedural', 'grain', source(inspect.getmodule(grain)),
+    grains = cache.arrays('procedural', 'grain',
+                          (source(inspect.getmodule(grain), scans), scans.digest(inspect.getmodule(grain)._TRAMA_MATERIAL['scan'])),
                           lambda: (array for pair in grain(LAYER_SIZE) for array in pair))
     layers.extend(Layer(*pair) for pair in zip(grains[::2], grains[1::2], strict=True))
     layer_by_key = {'linen': 1}
@@ -1260,16 +1278,18 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
             layer_names.append(label)
         return layer_by_key[key]
 
-    materials = (scene['materials'] | architecture.MATERIALS | grounds.MATERIALS | case_pickup.MATERIALS |
-                 scenery.MATERIALS | streets.MATERIALS)
+    materials = scans.resolve(scene['materials'] | architecture.MATERIALS | grounds.MATERIALS |
+                              case_pickup.MATERIALS | scenery.MATERIALS | streets.MATERIALS, scene['scans'])
 
     def procedural_index(material):
         def create():
             spec = materials[material]
-            code = [source(procedural_layer, empty_layer, unorm8, srgb_to_linear, linear_to_srgb)]
+            code = [source(procedural_layer, _finish, empty_layer, unorm8, srgb_to_linear, linear_to_srgb)]
             pattern = spec.get('pattern')
-            if pattern in ('wood', 'parquet', 'plaster', 'tile'):
-                generator = {'plaster': plaster_surface, 'tile': tile_surface}.get(pattern, wood_surface)
+            if 'scan' in spec:
+                code += [source(scans), scans.digest(spec['scan'])]
+            elif pattern in ('wood', 'plaster', 'tile', 'metal'):
+                generator = {'metal': metal_surface, 'plaster': plaster_surface, 'tile': tile_surface}.get(pattern, wood_surface)
                 code.append(source(generator, periodic_field, smoothstep, height_slopes, unit_vectors))
             elif pattern == 'engraving':
                 code.append(source(inspect.getmodule(engraving)))
@@ -1311,10 +1331,9 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
     slabs = set()
 
     def prism(box, index, *, transform_box=None):
-        pattern = materials[box['material']].get('pattern')
-        pattern = pattern if pattern in ('wood', 'engraving') else None
+        material = materials[box['material']]
         # Montar uma caixa é dez vezes mais rápido que ler a malha dela do cache.
-        part = box_mesh(box, 0, pattern) if transform_box is None else mounted_box(box, pattern, *transform_box)
+        part = box_mesh(box, 0, material) if transform_box is None else mounted_box(box, material, *transform_box)
         part.vertices[:, 8] = index
         return part
 
@@ -1639,7 +1658,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
             family[index] = grain_family(materials[key] if key != 'linen' else {'pattern': 'linen'})
         elif Path(key[1]).stem not in ('pendant', 'kilim', 'lamp'):
             family[index] = 3
-    everything.vertices.view(np.uint8)[:, 47] = family[everything.vertices[:, 8].astype(np.intp)]
+    mark_detail(everything.vertices, family[everything.vertices[:, 8].astype(np.intp)])
     vertices = solid.vertices
     detail = vertices.view(np.uint8)[:, 47]
     for key, index in layer_by_key.items():
@@ -1676,7 +1695,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
     grid, volumes = light_grid(plan)
     origin = volumes[0][:2]
     cell_mask = zone_cells(zone[1], grid, origin) if zone is not None else None
-    prefix = bytearray(HEADER.pack(b'VIG9', vertex_count, index_count, solid.indices.size, len(layers), LAYER_SIZE,
+    prefix = bytearray(HEADER.pack(MAGIC, vertex_count, index_count, solid.indices.size, len(layers), LAYER_SIZE,
                                    *scene['camera'], *scene['target'], *lamp['position'], *directions.flat,
                                    lighting['vertical_fov_degrees'], len(bodies), len(batches) // 40, *grid,
                                    resident, table, 0, len(plan.zones), *origin))
@@ -1703,7 +1722,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
         if zone is not None:
             base = stack.enter_context(output.open('rb'))
             if os.fstat(base.fileno()).st_size != size:
-                raise ValueError('tamanho da base VIG9 incompatível; execute a preparação completa, sem --room')
+                raise ValueError('tamanho da base VG10 incompatível; execute a preparação completa, sem --room')
             with mmap.mmap(base.fileno(), 0, access=mmap.ACCESS_READ) as data:
                 validate_base(data, prefix, solid, windows, base_index, objects, layer_names, rooms, size)
         lamps = baked_lamps(lamp, plan, removed)
@@ -1738,7 +1757,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
         if absent:
             index['absent'] = [table, 4]  # Primeiro corpo e quantidade dos objetos interativos que não existem.
         if out.tell() != size:
-            raise ValueError('tamanho inesperado ao gravar o pacote VIG9')
+            raise ValueError('tamanho inesperado ao gravar o pacote VG10')
         report = dict(mode='room' if zone is not None else 'full', room=zone[0] if zone is not None else None,
                       output=str(output), index=str(index_path), report=str(report_path), bytes=size,
                       affected=affected, cache=cache.report(),
@@ -1763,7 +1782,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Grava a residência em formato VIG9.')
+    parser = argparse.ArgumentParser(description='Grava a residência em formato VG10.')
     parser.add_argument('library', type=Path, metavar='DAYLIGHT')
     parser.add_argument('output', type=Path, metavar='OUTPUT')
     parser.add_argument('--plan', type=Path, default=SCENE_DIR / 'plan.json')

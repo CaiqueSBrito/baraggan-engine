@@ -2,9 +2,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import mock
+import re
 import unittest
 
 import diagnostics
+import unity_finishes
 
 
 ALL = SimpleNamespace(filter=None)
@@ -125,6 +127,23 @@ class SystemContextTests(unittest.TestCase):
     def test_missing_heading_names_field_cause_and_fix(self):
         with self.assertRaisesRegex(ValueError, 'clinic.design.*Causa.*Correção'):
             diagnostics._section('clinic.design', 'VIGILIA_Design.md', '### Título inexistente')
+
+
+class AtlasLimitTests(unittest.TestCase):
+    # Um número divergente entre C++, shader e Python gera textura errada sem erro; lê-se cada fonte.
+    def test_layer_limit_agrees_across_cpp_shader_and_python(self):
+        engine = diagnostics.ENGINE
+        scene_hpp = (engine / 'venn' / 'scene.hpp').read_text(encoding='utf-8')
+        finishes_cpp = (engine / 'venn' / 'finishes.cpp').read_text(encoding='utf-8')
+        light = (engine / 'venn' / 'light.slang').read_text(encoding='utf-8')
+        cpp = int(re.search(r'constexpr uint32_t atlasLayerLimit = (\d+);', scene_hpp).group(1))
+        finishes = int(re.search(r'\blayerLimit = (\d+)[;,]', finishes_cpp).group(1))
+        shader_pages = int(re.search(r'int4 pages\[(\d+)\];', light).group(1))
+        shader_layers = int(re.search(r'static const int atlasLayers = (\d+)', light).group(1))
+        self.assertEqual(cpp, unity_finishes.ATLAS_LAYER_LIMIT)
+        self.assertEqual(finishes, cpp)
+        self.assertEqual(shader_layers, cpp)
+        self.assertEqual(shader_pages * 4, cpp)
 
 
 if __name__ == '__main__':

@@ -132,6 +132,220 @@
           "yaw": 0,
           "scale": 0.78,
           "solid": false
+        },
+        {
+          "id": "prateleira",
+          "file": "Props/Decoracao/prateleira.glb",
+          "position": [
+            -2.44,
+            1.62,
+            3.95
+          ],
+          "yaw": 90,
+          "solid": false
+        },
+        {
+          "id": "retrato-casal",
+          "file": "Props/Decoracao/porta-retrato-casal.glb",
+          "position": [
+            -2.35,
+            1.62,
+            3.73
+          ],
+          "yaw": 98,
+          "solid": false
+        },
+        {
+          "id": "lampiao",
+          "file": "Props/Decoracao/lampiao.glb",
+          "position": [
+            -2.345,
+            1.62,
+            3.95
+          ],
+          "yaw": 40,
+          "scale": 0.78,
+          "solid": false
+        },
+        {
+          "id": "retrato-filhos",
+          "file": "Props/Decoracao/porta-retrato-filhos.glb",
+          "position": [
+            -2.35,
+            1.62,
+            4.17
+          ],
+          "yaw": 82,
+          "solid": false
+        },
+        {
+          "id": "moldura-familia",
+          "file": "Props/Decoracao/moldura-familia.glb",
+          "position": [
+            -2.44,
+            1.95,
+            5.2
+          ],
+          "yaw": 90,
+          "scale": 0.85,
+          "solid": false
+        },
+        {
+          "id": "cabide",
+          "file": "Props/Decoracao/cabide-parede.glb",
+          "position": [
+            2.44,
+            1.72,
+            5.15
+          ],
+          "yaw": -90,
+          "solid": false
+        },
+        {
+          "id": "chapeu",
+          "file": "Props/Decoracao/chapeu-pesca.glb",
+          "position": [
+            2.39,
+            1.41,
+            5.08
+          ],
+          "yaw": -90,
+          "solid": false
+        },
+        {
+          "id": "botas",
+          "file": "Props/Decoracao/botas-borracha.glb",
+          "position": [
+            2.2,
+            0,
+            5.2
+          ],
+          "yaw": -80,
+          "solid": false
+        },
+        {
+          "id": "cesto",
+          "file": "Props/Decoracao/cesto-vime.glb",
+          "position": [
+            -2.25,
+            0,
+            3.2
+          ],
+          "yaw": 15,
+          "scale": 1.6,
+          "solid": false
+        },
+        {
+          "id": "livros-chao",
+          "file": "Props/Decoracao/livros-pilha.glb",
+          "position": [
+            1.8,
+            0,
+            0.95
+          ],
+          "yaw": 75,
+          "solid": false
+        },
+        {
+          "id": "banco",
+          "file": "Props/Decoracao/banco-madeira.glb",
+          "position": [
+            -2.05,
+            0,
+            2.36
+          ],
+          "yaw": 20,
+          "solid": false
+        },
+        {
+          "id": "xicara",
+          "file": "Props/Decoracao/xicara.glb",
+          "position": [
+            -2.02,
+            0.437,
+            2.33
+          ],
+          "yaw": 60,
+          "solid": false
+        },
+        {
+          "id": "planta-estante",
+          "file": "Props/Decoracao/planta-vaso.glb",
+          "position": [
+            2.2,
+            2.193,
+            -0.1
+          ],
+          "yaw": 0,
+          "scale": 1.2,
+          "solid": false
+        },
+        {
+          "id": "blocos",
+          "file": "Props/Decoracao/blocos-madeira.glb",
+          "position": [
+            -1.15,
+            0.02,
+            2.78
+          ],
+          "yaw": 0,
+          "solid": false
+        },
+        {
+          "id": "fio-abajur",
+          "file": "Props/Decoracao/fio-abajur.glb",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "yaw": 0,
+          "solid": false
+        },
+        {
+          "id": "fio-radio",
+          "file": "Props/Decoracao/fio-radio.glb",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "yaw": 0,
+          "solid": false
+        },
+        {
+          "id": "quadro-rosas",
+          "file": "Props/Decoracao/quadro-rosas.glb",
+          "position": [
+            2.438,
+            1.78,
+            1.72
+          ],
+          "yaw": -90,
+          "solid": false
+        },
+        {
+          "id": "quadro-menina",
+          "file": "Props/Decoracao/quadro-menina.glb",
+          "position": [
+            -2.05,
+            1.78,
+            -0.678
+          ],
+          "yaw": 0,
+          "solid": false
+        },
+        {
+          "id": "almofada",
+          "file": "Props/Decoracao/almofada-clara.glb",
+          "position": [
+            -1.2,
+            0.02,
+            3.35
+          ],
+          "yaw": 35,
+          "scale": 0.85,
+          "solid": false
         }
       ],
       "boxes": [
@@ -172,6 +386,7 @@
             0.02,
             0.028
           ],
+          "bevel": 0.004,
           "material": "frame_walnut"
         },
         {
@@ -185,6 +400,7 @@
             0.02,
             0.028
           ],
+          "bevel": 0.004,
           "material": "frame_walnut"
         },
         {
@@ -198,6 +414,7 @@
             0.864,
             0.028
           ],
+          "bevel": 0.004,
           "material": "frame_walnut"
         },
         {
@@ -211,6 +428,7 @@
             0.864,
             0.028
           ],
+          "bevel": 0.004,
           "material": "frame_walnut"
         },
         {
@@ -224,6 +442,7 @@
             0.03,
             0.014
           ],
+          "bevel": 0.002,
           "material": "frame_walnut"
         },
         {
@@ -237,6 +456,7 @@
             0.03,
             0.014
           ],
+          "bevel": 0.002,
           "material": "frame_walnut"
         },
         {
@@ -250,6 +470,7 @@
             0.79,
             0.014
           ],
+          "bevel": 0.002,
           "material": "frame_walnut"
         },
         {
@@ -263,6 +484,7 @@
             0.79,
             0.014
           ],
+          "bevel": 0.002,
           "material": "frame_walnut"
         },
         {
@@ -276,6 +498,7 @@
             0.013,
             0.022
           ],
+          "bevel": 0.002,
           "material": "frame_fillet"
         },
         {
@@ -289,6 +512,7 @@
             0.013,
             0.022
           ],
+          "bevel": 0.002,
           "material": "frame_fillet"
         },
         {
@@ -302,6 +526,7 @@
             0.76,
             0.022
           ],
+          "bevel": 0.002,
           "material": "frame_fillet"
         },
         {
@@ -315,6 +540,7 @@
             0.76,
             0.022
           ],
+          "bevel": 0.002,
           "material": "frame_fillet"
         }
       ],

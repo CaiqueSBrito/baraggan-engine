@@ -52,7 +52,8 @@ set(inputs "${scene}/bake.py" "${scene}/engraving.py" "${scene}/scene.json"
            "${scene}/architecture.py" "${scene}/drapery.py" "${scene}/valley.py" "${scene}/grain.py"
            "${scene}/upholstery.py" "${scene}/evidence.py" "${scene}/house.py"
            "${scene}/partitions.py" "${scene}/damage.py" "${scene}/unity_finishes.py"
-           "${scene}/structure.py" "${scene}/grounds.py" "${scene}/case_pickup.py" "${scene}/plan.json")
+           "${scene}/structure.py" "${scene}/grounds.py" "${scene}/case_pickup.py" "${scene}/joinery.py"
+           "${scene}/scans.py" "${scene}/plan.json")
 set(assets "${CMAKE_CURRENT_SOURCE_DIR}/assets")
 file(GLOB finish_textures CONFIGURE_DEPENDS
      "${assets}/Source/paredes_*.png" "${assets}/Source/reboco_*.png"
@@ -62,6 +63,8 @@ file(GLOB finish_textures CONFIGURE_DEPENDS
      "${assets}/Source/linho_*.png" "${assets}/Source/calcamento_*.png"
      "${assets}/Source/terra_*.png")
 list(APPEND inputs ${finish_textures})
+file(GLOB scan_textures CONFIGURE_DEPENDS "${assets}/Source/Superficies/*")
+list(APPEND inputs ${scan_textures})
 file(GLOB models CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../game/Furniture/*/*.glb"
      "${CMAKE_CURRENT_SOURCE_DIR}/../game/Props/*/*.glb"
      "${CMAKE_CURRENT_SOURCE_DIR}/../game/Architecture/*/*.glb")

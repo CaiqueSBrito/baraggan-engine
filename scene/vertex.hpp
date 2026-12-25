@@ -5,7 +5,7 @@
 #include <cstdint>
 
 namespace venn {
-// VIG9: o último byte de dia, entardecer e noite guarda microtextura, condensação e movimento.
+// VG10: o último byte de dia, entardecer e noite guarda microtextura, condensação e movimento.
 struct Vertex {
     glm::vec3 position, normal;
     glm::vec2 uv;

@@ -1,6 +1,6 @@
 """Exterior do bairro em setores que o motor carrega e descarta conforme a distância.
 
-Formato SEC1, ao lado do pacote VIG9: blocos com malha própria, cada um válido numa faixa de distância."""
+Formato SEC1, ao lado do pacote VG10: blocos com malha própria, cada um válido numa faixa de distância."""
 from collections import defaultdict
 import struct
 from typing import NamedTuple
@@ -11,7 +11,7 @@ from scenery import COARSE, DETAIL, OCCLUDER
 
 
 SIZE = 48.  # Lado de um setor, em metros.
-VERTEX = 60  # Bytes de um vértice do VIG9.
+VERTEX = 60  # Bytes de um vértice do VG10.
 BASE, NEAR, FAR = range(3)
 SWAP = 45.  # Distância em que o detalhe dá lugar à versão simples.
 HEADER, CHUNK, BATCH = struct.Struct('<4s4IQ'), struct.Struct('<8f4IQ'), struct.Struct('<6f4I')

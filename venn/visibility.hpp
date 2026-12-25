@@ -8,7 +8,7 @@
 #include <vector>
 
 namespace venn {
-// VIG9: intervalos contíguos de índices, em coordenadas de repouso.
+// VG10: intervalos contíguos de índices, em coordenadas de repouso.
 struct Batch {
     glm::vec3 center, half;
     // Removed é transitório; Detail só afeta a representação de fachadas distantes.

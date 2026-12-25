@@ -13,7 +13,8 @@ _LAYERS = {
     'tecido': ('linho', 'linen', 'microdetalhe de tecido'),
     'metal': ('grounds_iron', 'brass'),
     'madeira': ('microdetalhe de madeira', 'interior_cabinet', 'interior_worktop', 'skirting', 'frame_recess',
-                'frame_walnut', 'frame_fillet', 'parquet', 'bead', 'engraving', 'wainscot_petrol'),
+                'frame_walnut', 'frame_fillet', 'parquet', 'bead', 'engraving', 'wainscot_petrol',
+                'wainscot_frame'),
 }
 _BY_LAYER = {name: material for material, names in _LAYERS.items() for name in names}
 _MODELS = {
