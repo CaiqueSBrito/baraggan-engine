@@ -35,6 +35,7 @@ struct Studio {
     static constexpr size_t tileBytes = 256*256*4;
     std::vector<Model> models;
     std::vector<MeshLevels> levels; // Um por modelo.
+    std::vector<uint8_t> glazed; // Um por modelo: 1 se algum vértice tem vidro (terceiro byte de lamp > 127).
     std::vector<Instance> instances;
     std::vector<std::byte> payload;
     size_t offset{}, vertexBytes{}, meshBytes{}, baseBodies{};

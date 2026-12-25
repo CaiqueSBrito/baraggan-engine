@@ -360,6 +360,21 @@ void Sectors::emit(vk::CommandBuffer cmd, uint32_t i, uint32_t first, uint32_t l
     cmd.drawIndexed(batches[last-1].end-from,1,uint32_t((s.base+chunks[i].vertices)*words)+from,int32_t(s.base),instance);
 }
 
+void Sectors::near(glm::vec3 eye, float within, std::vector<Block>& out) const {
+    out.clear();
+    for (uint32_t i = 0; i < chunks.size(); ++i) {
+        const auto& c = chunks[i];
+        const auto& s = states[i];
+        if (s.place != Place::Resident) continue;
+        const bool simple = simplified(i);
+        const bool paired = s.pair >= 0 && states[s.pair].place == Place::Resident;
+        if ((c.kind == Near && simple) || (c.kind == Far && !simple && paired)) continue;
+        const glm::vec3 gap = glm::max(glm::abs(eye-c.center)-c.half,glm::vec3(0));
+        if (glm::length(gap) >= within) continue;
+        out.push_back({i,s.base,c.vertices,c.indices});
+    }
+}
+
 void Sectors::draw(vk::CommandBuffer cmd, bool depth) const {
     if (seen.empty()) return;
     bind(cmd);

@@ -16,7 +16,8 @@ constexpr Sources sources[] = {
     {"glass.vert.spv","dust.frag.spv"}, {"glass.vert.spv","dust.frag.spv"},
     {"shadow_cutout.vert.spv","shadow_cutout.frag.spv"},
     {"screen.vert.spv","motion.frag.spv"}, {"moving.vert.spv","moving.frag.spv"},
-    {"moving_actor.vert.spv","moving.frag.spv"}, {"screen.vert.spv","reconstructed.frag.spv"}
+    {"moving_actor.vert.spv","moving.frag.spv"}, {"screen.vert.spv","reconstructed.frag.spv"},
+    {"screen.vert.spv","lighting_rays.frag.spv"}
 };
 static_assert(std::size(sources) == Pipelines::count);
 
@@ -25,7 +26,7 @@ inline void Scene::compile(const GPU& gpu, Format output) {
     Pipelines next;
     std::array<size_t,Pipelines::count> pending;
     size_t missing = 0;
-    for (size_t i = 0; i < Pipelines::count; ++i) {
+    for (size_t i = 0; i < size_t(Pass::LightingRays); ++i) {
         auto [first,fragment] = sources[i];
         auto& times = next.times[i];
         times[0] = fs::last_write_time(base / first);
@@ -50,13 +51,14 @@ inline void Scene::compile(const GPU& gpu, Format output) {
     pipelines = std::move(next);
 }
 
-inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Format output) const {
+inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Format output, vk::PipelineLayout with) const {
     const auto& source = sources[size_t(pass)];
+    const vk::PipelineLayout used = with != vk::PipelineLayout{} ? with : *layout;
     auto shader = [&](const char* path) { return loadShader(gpu,path); };
     if (pass == Pass::Meter) {
         auto compute = shader(source.first);
         vk::ComputePipelineCreateInfo info{.stage = {.stage = vk::ShaderStageFlagBits::eCompute,
-            .module = *compute, .pName = "main"}, .layout = *layout};
+            .module = *compute, .pName = "main"}, .layout = used};
         return gpu.device->createComputePipelineUnique({}, info).value;
     }
     const bool surface = pass == Pass::Surfaces || pass == Pass::Actors, shadow = pass == Pass::Shadows,
@@ -172,7 +174,7 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Forma
     vk::GraphicsPipelineCreateInfo info{.pNext = &target, .stageCount = shadow || prepass ? 1u : 2u, .pStages = shaders,
         .pVertexInputState = &vertex, .pInputAssemblyState = &assembly, .pViewportState = &window,
         .pRasterizationState = &raster, .pMultisampleState = &samples, .pDepthStencilState = &depth,
-        .pColorBlendState = &blend, .pDynamicState = &dynamic, .layout = *layout};
+        .pColorBlendState = &blend, .pDynamicState = &dynamic, .layout = used};
     return gpu.device->createGraphicsPipelineUnique({}, info).value;
 }
 }

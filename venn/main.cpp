@@ -71,6 +71,7 @@ struct Options {
     float focus = 0; // Metros; zero deixa o foco com a cena.
     const char* capture = nullptr;
     Upscale upscale = Upscale::Off;
+    bool rays{}; // Reflexos por raios nesta partida.
 };
 
 Options parse(int argc, char** argv) {
@@ -97,6 +98,7 @@ Options parse(int argc, char** argv) {
                 throw std::runtime_error("--dlss requer off, native, quality, balanced ou performance");
             opts.upscale = Upscale(found-upscaleKeys.begin());
         }
+        else if (arg == "--raios") opts.rays = true;
         else if (arg == "--profile" && i+1 < argc) {
             opts.profile = argv[++i];
             opts.benchmark = true;
@@ -147,7 +149,7 @@ Options parse(int argc, char** argv) {
             opts.capture = argv[++i];
         else throw std::runtime_error("Uso: ./engine/run [--validation] [--benchmark | --capture arquivo.png] "
                                       "[--headless] [--no-hud] [--cast] [--flashlight] [--blackout] [--bloom] [--focus METROS] [--period day|dusk|night] "
-                                      "[--dlss off|native|quality|balanced|performance] "
+                                      "[--dlss off|native|quality|balanced|performance] [--raios] "
                                       "[--weather dry|rain|storm] [--time segundos]");
     }
     if (int(opts.benchmark) + int(opts.capture != nullptr) + int(!opts.routeMode.empty()) +
@@ -199,6 +201,7 @@ struct Camera {
         view.bloom = opts.bloom;
         if (opts.focus > 0) view.focus = {opts.focus,Lens::talk};
         view.upscale = opts.upscale;
+        view.rays = opts.rays;
         view.debug = opts.debug;
         view.overlay = opts.overlay;
     }
@@ -411,6 +414,12 @@ void panel(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor&
     ImGui::Checkbox("Reflexos", &view.reflections);
     ImGui::SameLine(195);
     ImGui::Checkbox("Oclusão", &view.ao);
+    const auto& flat = renderer.raysUnavailable();
+    bool rays = view.rays && flat.empty();
+    ImGui::BeginDisabled(!flat.empty() || !view.reflections);
+    if (ImGui::Checkbox("Reflexos por raios",&rays)) view.rays = rays;
+    ImGui::EndDisabled();
+    if (!flat.empty()) ImGui::TextWrapped("%s",flat.c_str());
     ImGui::Checkbox("Atmosfera", &view.atmosphere);
     ImGui::SameLine(195);
     ImGui::BeginDisabled(view.upscale != Upscale::Off);
@@ -834,6 +843,7 @@ void run(SDL_Window* window, const Options& opts) {
     double dtMs = 0;
     bool npcVoice = false;
     bool asked = opts.upscale != Upscale::Off;
+    bool askedRays = opts.rays;
     for (;;) {
         const auto frameStart = pilot ? SDL_GetTicksNS() : 0;
         const auto previousImpacts = pilot ? game->impacts.size() : 0;
@@ -1123,6 +1133,7 @@ void run(SDL_Window* window, const Options& opts) {
                 options.period = editor->preview.period;
                 options.sky = editor->preview.sky;
                 options.upscale = Upscale(editor->preview.upscale);
+                options.rays = camera.view.rays;
                 // Só o lugar vem da câmera do editor: os ajustes da vista dela não entram no teste.
                 View from = renderer.initial;
                 if (editor->playHere) {
@@ -1208,6 +1219,10 @@ void run(SDL_Window* window, const Options& opts) {
         if (asked && !renderer.upscaleUnavailable().empty()) {
             std::fprintf(stderr,"DLSS indisponível; seguindo com TAA. %s\n",renderer.upscaleUnavailable().c_str());
             asked = false;
+        }
+        if (askedRays && !renderer.raysUnavailable().empty()) {
+            std::fprintf(stderr,"Reflexos por raios indisponíveis; seguindo com os da tela. %s\n",renderer.raysUnavailable().c_str());
+            askedRays = false;
         }
         if (pilot && game->impacts.size() > previousImpacts)
             std::printf("Quadro da ruptura até a apresentação: %.2f ms\n",(SDL_GetTicksNS()-frameStart)*1e-6);

@@ -29,7 +29,7 @@ struct GPU {
     vk::PhysicalDevice physical;
     vk::PhysicalDeviceProperties properties;
     uint32_t family{}, timestampBits{};
-    bool budget{}, anisotropy{}, upscaling{};
+    bool budget{}, anisotropy{}, upscaling{}, rays{}; // rays: consulta de raios (VK_KHR_ray_query) utilizável.
     vk::UniqueDevice device;
     vk::Queue queue;
     mutable MemoryLedger memory; // Precisa sobreviver ao alocador, que ainda avisa ao soltar blocos.
@@ -82,6 +82,16 @@ struct GPU {
             int score = props.deviceType == vk::PhysicalDeviceType::eDiscreteGpu ? 2 :
                         props.deviceType == vk::PhysicalDeviceType::eIntegratedGpu ? 1 : 0;
             if (score <= best) continue;
+            // Consulta de raios exige as três extensões e os dois recursos; sem eles, a placa segue como hoje.
+            bool offersRays = has(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) && has(VK_KHR_RAY_QUERY_EXTENSION_NAME) &&
+                              has(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) &&
+                              features.get<vk::PhysicalDeviceVulkan12Features>().bufferDeviceAddress;
+            if (offersRays) {
+                auto rayFeatures = candidate.getFeatures2<vk::PhysicalDeviceFeatures2,
+                    vk::PhysicalDeviceRayQueryFeaturesKHR, vk::PhysicalDeviceAccelerationStructureFeaturesKHR>();
+                offersRays = rayFeatures.get<vk::PhysicalDeviceRayQueryFeaturesKHR>().rayQuery &&
+                             rayFeatures.get<vk::PhysicalDeviceAccelerationStructureFeaturesKHR>().accelerationStructure;
+            }
             auto families = candidate.getQueueFamilyProperties();
             for (uint32_t i = 0; i < families.size(); ++i) {
                 constexpr auto flags = vk::QueueFlagBits::eGraphics | vk::QueueFlagBits::eCompute;
@@ -97,6 +107,7 @@ struct GPU {
                 upscaling = !needs.empty() && std::ranges::all_of(needs, has) &&
                             features.get<vk::PhysicalDeviceVulkan12Features>().bufferDeviceAddress;
                 anisotropy = features.get<vk::PhysicalDeviceFeatures2>().features.samplerAnisotropy;
+                rays = offersRays;
                 best = score;
                 break;
             }
@@ -110,10 +121,17 @@ struct GPU {
             for (const auto& name : needs)
                 if (std::ranges::none_of(enabled, [&](const char* used) { return name == used; }))
                     enabled.push_back(name.c_str());
+        if (rays)
+            for (const char* name : {VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME, VK_KHR_RAY_QUERY_EXTENSION_NAME,
+                                     VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME})
+                if (std::ranges::none_of(enabled, [&](const char* used) { return std::string_view(name) == used; }))
+                    enabled.push_back(name);
         float priority = 1;
         vk::DeviceQueueCreateInfo queueInfo{.queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority};
-        vk::PhysicalDeviceVulkan12Features addresses{.bufferDeviceAddress = true};
-        vk::PhysicalDeviceVulkan13Features core{.pNext = upscaling ? &addresses : nullptr,
+        vk::PhysicalDeviceRayQueryFeaturesKHR query{.rayQuery = true};
+        vk::PhysicalDeviceAccelerationStructureFeaturesKHR structures{.pNext = &query, .accelerationStructure = true};
+        vk::PhysicalDeviceVulkan12Features addresses{.pNext = rays ? &structures : nullptr, .bufferDeviceAddress = true};
+        vk::PhysicalDeviceVulkan13Features core{.pNext = upscaling || rays ? &addresses : nullptr,
                                                 .synchronization2 = true, .dynamicRendering = true};
         vk::PhysicalDeviceFeatures requested{.imageCubeArray = true, .samplerAnisotropy = anisotropy,
                                              .textureCompressionBC = true};
@@ -123,7 +141,10 @@ struct GPU {
         queue = device->getQueue(family, 0);
         memory.types = physical.getMemoryProperties();
         const VmaDeviceMemoryCallbacks blocks{MemoryLedger::blockAllocated,MemoryLedger::blockFreed,&memory};
-        VmaAllocatorCreateInfo info{.flags = budget ? VmaAllocatorCreateFlags(VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT) : 0u,
+        // Endereços de buffer são exigidos pelas estruturas de aceleração; a flag só entra com a consulta de raios.
+        const uint32_t allocatorFlags = (budget ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT : 0) |
+                                        (rays ? VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT : 0);
+        VmaAllocatorCreateInfo info{.flags = allocatorFlags,
             .physicalDevice = physical, .device = *device, .pDeviceMemoryCallbacks = &blocks, .instance = *instance, .vulkanApiVersion = VK_API_VERSION_1_3};
         VmaAllocator result;
         check(vmaCreateAllocator(&info, &result));
@@ -164,6 +185,10 @@ struct Buffer {
 
     void create(const GPU& gpu, size_t bytes, vk::BufferUsageFlags usage, VmaAllocationCreateFlags flags = 0) {
         allocator = gpu.allocator.get();
+        // Entrada de geometria com endereço de buffer, lida pelas estruturas de aceleração.
+        constexpr auto geometry = vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eIndexBuffer;
+        if (gpu.rays && (usage & geometry)) usage |= vk::BufferUsageFlagBits::eShaderDeviceAddress |
+                                                    vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR;
         vk::BufferCreateInfo info{.size = bytes, .usage = usage};
         VmaAllocationCreateInfo alloc{.flags = flags, .usage = VMA_MEMORY_USAGE_AUTO};
         VmaAllocationInfo result;

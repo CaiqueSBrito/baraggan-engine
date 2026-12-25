@@ -77,7 +77,7 @@ static_assert(offsetof(Uniforms, eyeExposure) == 448 && offsetof(Uniforms, meter
 static_assert(sizeof(glm::mat4) + sizeof(Studio::Transform) == 96); // Placement em wind.slang.
 enum class Pass { Shadows, Surfaces, Probe, Lighting, Blend, Dust, DustCloud, Glass, Meter, Resolve,
                   Television, Depth, Actors, ProbeActors, Overdraw, DebugLines, ShadowsCutout,
-                  Motion, Moving, MovingActors, Reconstructed };
+                  Motion, Moving, MovingActors, Reconstructed, LightingRays };
 struct DebugVertex { glm::vec3 position, color; };
 constexpr auto hdrFormat = Format::eB10G11R11UfloatPack32;
 constexpr auto materialFormat = Format::eR8G8B8A8Unorm;
@@ -310,7 +310,7 @@ struct Cube {
 };
 
 struct Pipelines {
-    static constexpr size_t count = size_t(Pass::Reconstructed) + 1;
+    static constexpr size_t count = size_t(Pass::LightingRays) + 1;
     std::array<vk::UniquePipeline,count> values;
     std::array<std::array<fs::file_time_type,2>,count> times{};
     vk::Pipeline operator[](Pass pass) const { return values[size_t(pass)].get(); }
@@ -400,15 +400,14 @@ struct Scene {
         constexpr auto volumeStages = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eCompute;
         bindings[textureCount + 2] = {textureCount + 2, type, 1, volumeStages};
         for (uint32_t i = textureCount + 3; i < std::size(bindings); ++i)
-            bindings[i] = {i, type, 1, i < textureCount + 9 ? vk::ShaderStageFlagBits::eFragment
-                                     : i < textureCount + 10 ? pixelStages : volumeStages};
+            bindings[i] = {i, type, 1, i < textureCount + 10 ? pixelStages : volumeStages};
         // Luzes do quadro, listas da grade e sombra distante do sol.
         bindings[textureCount + 12] = {textureCount + 12, storage, 1, pixelStages};
         bindings[textureCount + 13] = {textureCount + 13, storage, 1, pixelStages};
         bindings[textureCount + 14] = {textureCount + 14, type, 1, pixelStages};
         // Cor e normal do elenco.
-        bindings[textureCount + 15] = {textureCount + 15, type, 1, vk::ShaderStageFlagBits::eFragment};
-        bindings[textureCount + 16] = {textureCount + 16, type, 1, vk::ShaderStageFlagBits::eFragment};
+        bindings[textureCount + 15] = {textureCount + 15, type, 1, pixelStages};
+        bindings[textureCount + 16] = {textureCount + 16, type, 1, pixelStages};
         // Volume da névoa e profundidade sem os vidros.
         for (uint32_t i = textureCount + 17; i < bindingCount; ++i) bindings[i] = {i, type, 1, pixelStages};
         sets = gpu.device->createDescriptorSetLayoutUnique({.bindingCount = uint32_t(std::size(bindings)), .pBindings = bindings});
@@ -453,6 +452,7 @@ struct Scene {
         modelNormal.reset();
         auto payload = std::move(studio.payload);
         studio.levels.clear();
+        studio.glazed.assign(studio.models.size(),0);
         if (studio.models.empty()) return;
         std::vector<uint32_t> simpler;
         if (studio.meshBytes) {
@@ -462,6 +462,14 @@ struct Scene {
             auto reduced = simplify({reinterpret_cast<const Vertex*>(mesh),studio.vertexBytes/sizeof(Vertex)},
                 {reinterpret_cast<const uint32_t*>(mesh+studio.vertexBytes),
                  (studio.meshBytes-studio.vertexBytes)/sizeof(uint32_t)},sources);
+            // Modelo com vidro: algum vértice referenciado tem o terceiro byte de lamp acima de 127.
+            const auto* vertices = reinterpret_cast<const Vertex*>(mesh);
+            const auto* indices = reinterpret_cast<const uint32_t*>(mesh+studio.vertexBytes);
+            for (size_t k = 0; k < studio.models.size(); ++k) {
+                const auto& m = studio.models[k];
+                for (uint32_t j = m.first; j < m.first+m.count && !studio.glazed[k]; ++j)
+                    studio.glazed[k] |= uint8_t(((vertices[indices[j]].lamp >> 16) & 0xff) > 127);
+            }
             studio.levels = std::move(reduced.levels);
             simpler = std::move(reduced.indices);
         }
@@ -840,8 +848,9 @@ struct Scene {
     // inteira na hora. As demais dividem um orçamento de faces por quadro: primeiro as de quem ainda não tem
     // sombra; depois, só entre as que iluminam algo dentro da visão. Ao esperar, uma face distante ganha
     // prioridade e também é atendida. `assign` falso mantém os donos, para uma vista secundária.
+    // `everywhere` refaz também as faces fora da vista, que um reflexo pode mostrar.
     void castFixed(vk::CommandBuffer cmd, const Room& room, glm::vec3 eye, const glm::mat4& viewProjection,
-                   float dt, bool assign, bool cut) {
+                   float dt, bool assign, bool cut, bool everywhere) {
         const auto wall = glm::perspective(glm::radians(90.f), 1.f, fixedNear, fixedFar);
         const auto placed = [&](int l) { return glm::vec4(glm::vec3(room.lights[l]),std::max(room.lightRadii[l],fixedNear)); };
         auto draw = [&](size_t c, uint32_t selected) {
@@ -937,7 +946,7 @@ struct Scene {
                     const bool owed = !(cube.drawn & (1u << f));
                     const auto axis = cubeDirections[f] * (.5f*cube.range);
                     const float s = float(cube.age[f]+1) / (1.f + glm::dot(d,d)) * (owed ? 1e3f : 1.f);
-                    if (s <= score || (!owed && !seen.sees({center+axis,glm::vec3(cube.range) - glm::abs(axis)}))) continue;
+                    if (s <= score || (!owed && !everywhere && !seen.sees({center+axis,glm::vec3(cube.range) - glm::abs(axis)}))) continue;
                     score = s;
                     best = c;
                     face = f;
@@ -998,7 +1007,8 @@ struct Scene {
     }
     void load(const GPU& gpu, Room& room, EditMesh* edit, const char* path);
     void compile(const GPU& gpu, Format output);
-    vk::UniquePipeline createPipeline(const GPU& gpu, Pass pass, Format output = Format::eUndefined) const;
+    vk::UniquePipeline createPipeline(const GPU& gpu, Pass pass, Format output = Format::eUndefined,
+                                      vk::PipelineLayout with = {}) const;
 };
 
 inline void readNavigation(std::istream& file, Room& room, const Header& header, std::vector<LightVolume>& volumes,

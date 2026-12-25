@@ -252,6 +252,7 @@ def main():
     parser.add_argument('--validation', action='store_true')
     parser.add_argument('--weather', choices=('dry', 'rain', 'storm'), default='rain')
     parser.add_argument('--dlss', choices=live.UPSCALE, help='Reconstrução DLSS desta partida')
+    parser.add_argument('--raios', action='store_true', help='Reflexos por raios nesta partida')
     parser.add_argument('--resgate', type=Path, help='Executar resgate automático em diretório novo, com save isolado')
     parser.add_argument('--headless', action='store_true', help='Rodar o resgate sem tela nem servidor gráfico')
     parser.add_argument('--live-fd', type=int, help=argparse.SUPPRESS)
@@ -303,6 +304,8 @@ def main():
             command.extend(('--weather', args.weather))
             if args.dlss:
                 command.extend(('--dlss', args.dlss))
+            if args.raios:
+                command.append('--raios')
             env = os.environ.copy()
             if args.validation:
                 command.append('--validation')

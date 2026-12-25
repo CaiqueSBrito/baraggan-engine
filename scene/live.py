@@ -207,7 +207,7 @@ def register(commands):
     for name in ('flashlight', 'lamp'):
         actions.add_parser(name).add_argument('value', choices=('on', 'off'))
     graphics = actions.add_parser('graphics')
-    graphics.add_argument('setting', choices=('shadows', 'ao', 'reflections', 'indirect', 'temporal', 'atmosphere', 'autoExposure', 'depthOfField', 'upscale'))
+    graphics.add_argument('setting', choices=('shadows', 'ao', 'reflections', 'rays', 'indirect', 'temporal', 'atmosphere', 'autoExposure', 'depthOfField', 'upscale'))
     graphics.add_argument('value', help=f"on ou off; em upscale, {', '.join(UPSCALE)}")
 
     actions.add_parser('state', help='Estado da ocorrência aberta').add_argument('--section', choices=SECTIONS)

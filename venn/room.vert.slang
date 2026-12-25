@@ -24,41 +24,7 @@ static const float gazeRange = .0075; // Repetido em deform.comp.slang.
 static const bool cast = false;
 #endif
 
-// Ganho do rebatimento diurno: sem ele as lâmpadas dominam e o dia parece noite.
-static const float dayBounce = 1.8;
-
-// Seis faces por fonte empilhadas em Z, com interpolação trilinear
-// entre células, nunca entre faces. O alfa diurno mede o céu visível.
-float4 ambientCube(float3 p, float3 n, int source) {
-    float4 sum = float4(0.);
-    for (int axis = 0; axis < 3; ++axis) {
-        float weight = n[axis] * n[axis];
-        if (weight == 0.) continue;
-        int face = 2*axis + int(n[axis] < 0.);
-        float3 uv = float3(p.xy, (p.z + float(6*source + face)) / 24.);
-        float4 light = irradiance.SampleLevel(uv,0.);
-        sum += weight * float4(light.rgb * light.rgb, light.a);
-    }
-    return sum;
-}
-
-// Razão entre a luz indireta de agora e a pré-calculada, nas mesmas faces.
-float4 changed(float3 p, float3 n, int source) {
-    float4 sum = float4(0.);
-    for (int axis = 0; axis < 3; ++axis) {
-        float weight = n[axis] * n[axis];
-        if (weight == 0.) continue;
-        int face = 2*axis + int(n[axis] < 0.);
-        float3 uv = float3(p.xy, (p.z + float(6*source + face)) / 12.);
-        if (frame.bounce.z < 1.) sum += weight * (1. - frame.bounce.z) * bounceFrom.SampleLevel(uv,0.);
-        if (frame.bounce.z > 0.) sum += weight * frame.bounce.z * bounceTo.SampleLevel(uv,0.);
-    }
-    return sum;
-}
-// A luz mínima mantém a razão finita onde o pré-cálculo não tinha luz.
-float3 relit(float3 light, float3 ratio, float least) {
-    return max((light + least) * ratio - least, float3(0.));
-}
+#include "indirect.slang"
 
 [shader("vertex")]
 Surface main(Vertex v, uint instance : SV_VulkanInstanceID) {

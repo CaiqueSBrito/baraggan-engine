@@ -24,6 +24,7 @@ class Sectors {
 public:
     enum Kind : uint32_t { Base, Near, Far };
     struct Seen { uint32_t chunk, batch; };
+    struct Block { uint32_t chunk; uint64_t first; uint32_t vertices, indices; }; // `first`: primeiro vértice na reserva; os índices vêm depois dos vértices.
 
     ~Sectors();
     // Sem o arquivo, o exterior não existe. `bytes` é o tamanho do pacote a que ele pertence.
@@ -49,11 +50,14 @@ public:
     // Blocos para sombras e sonda. `simple` troca o detalhe pela versão de longe.
     void cast(vk::CommandBuffer cmd, const Frustum& frustum, bool simple, float smallest = 0,
               const Visibility* from = nullptr) const;
+    // Limpa `out` e o preenche com os blocos residentes cuja caixa fica a menos de `within` de `eye`, na regra de `cast` sem `simple`, trocando o nível por `simplified`.
+    void near(glm::vec3 eye, float within, std::vector<Block>& out) const;
 
     Bounds bounds{};                 // Caixa de todos os blocos.
     std::vector<Bounds> arrived;     // Blocos que chegaram desde a última consulta: as sombras deles mudam.
     std::vector<Seen> seen;          // Lotes à vista neste quadro.
     const Batch& batch(uint32_t i) const { return batches[i]; }
+    vk::Buffer geometry() const { return buffer ? vk::Buffer(buffer->handle) : vk::Buffer{}; }
     uint64_t used() const { return occupied*unit; }
     uint64_t reserved() const { return capacity*unit; }
     uint32_t uploads = 0, evictions = 0, missing = 0; // `missing`: pedidos ainda fora da memória.

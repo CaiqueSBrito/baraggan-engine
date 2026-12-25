@@ -8,6 +8,7 @@
 #include "defocus.hpp"
 #include "deform.hpp"
 #include "fog.hpp"
+#include "rays.hpp"
 #include "upscale.hpp"
 #include <cmath>
 #include <cstring>
@@ -307,6 +308,8 @@ struct Renderer::State {
     std::optional<Deform> deform; // Só existe com elenco.
     std::optional<Fog> fog;
     std::optional<Defocus> defocus;
+    std::unique_ptr<Rays> rays; // Só existe com a opção ligada.
+    std::string raysReason;     // Vazio quando a placa sabe consultar raios.
     vk::UniqueDescriptorSetLayout uiFeedLayout;
     vk::UniqueDescriptorPool uiFeedPool;
     vk::UniqueSampler uiFeedSampler;
@@ -316,6 +319,7 @@ struct Renderer::State {
 
     State(SDL_Window* win, bool validation, bool capture, EditMesh* editor, const char* package, const Actors* cast)
         : window(win), gpu(win, validation), edit(editor), actors(cast), readback(capture) {
+        if (!gpu.rays) raysReason = "Esta placa de vídeo ou o driver não oferece consulta de raios (VK_KHR_ray_query).";
         if (gpu.surface) {
             auto formats = gpu.physical.getSurfaceFormatsKHR(*gpu.surface);
             auto found = std::ranges::find_if(formats, [](auto f) {
@@ -484,6 +488,7 @@ void Renderer::State::retarget() {
         f.resize(gpu,inner,shown,upscale != Upscale::Off);
         fog->resize(gpu,f.fog,inner);
     }
+    if (rays) rays->resize(inner);
     for (size_t i = 0; i < frames.size(); ++i) fog->describe(gpu,frames[i].fog,frames[1-i].fog);
     describeFrames();
     historyReady = false;
@@ -620,6 +625,7 @@ void Renderer::State::uploadEdits(vk::CommandBuffer cmd) {
             auto& b = scene.batches[i];
             scene.bounds[i] = {b.center,b.half};
         }
+        if (rays) rays->touch(range.batch,range.count);
     }
     edit->uploads.clear();
     vk::MemoryBarrier2 ready{.srcStageMask = Stage::eTransfer, .srcAccessMask = Access::eTransferWrite,
@@ -1054,8 +1060,9 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     if (scene.lampTime < 0 || (data.lamp.w > 0 && view.shadows &&
         (moving || view.bulbOffset != scene.cachedBulb || stale(scene.lampTime,30))))
         scene.castLamp(cmd, view.bulbOffset, view.time);
+    const bool traced = rays && view.rays && view.reflections && !feedFrame && !countOverdraw;
     if (view.shadows)
-        scene.castFixed(cmd, room, view.eye, data.viewProjection, dt, !feedFrame, jumped);
+        scene.castFixed(cmd, room, view.eye, data.viewProjection, dt, !feedFrame, jumped, traced);
     scene.lights.write(room,view.eye,scene.cubeOf,scene.cubeStrength,view.shadows,frame.lights);
     data.lightGrid = scene.lights.grid();
     std::memcpy(frame.uniforms.mapped, &data, sizeof(data));
@@ -1165,6 +1172,8 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
         fog->record(cmd,frame.set,data,frame.fog,continues ? &frames[(serial+1)%2].fog : nullptr,serial,glazed,feedFrame);
     }
     mark(FogPass);
+    if (traced) rays->record(cmd,scene,view,actors,deform ? &frame.characters : nullptr,frame.set,serial);
+    mark(Reflection);
 
     auto lit = colorTarget(cmd, frame.lit, countOverdraw);
     info.pDepthAttachment = nullptr;
@@ -1179,7 +1188,8 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
         if (scene.header.indices > scene.header.opaqueIndices)
             cmd.drawIndexed(scene.header.indices-scene.header.opaqueIndices,1,scene.header.opaqueIndices,0,1);
     } else {
-        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, scene.pipelines[Pass::Lighting]);
+        if (traced) rays->light(cmd,serial);
+        else cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, scene.pipelines[Pass::Lighting]);
         cmd.draw(3,1,0,0);
     }
     mark(Lighting);
@@ -1379,6 +1389,7 @@ Renderer::Renderer(SDL_Window* window, bool validation, bool capture, EditMesh* 
 Renderer::~Renderer() = default;
 
 const std::string& Renderer::upscaleUnavailable() const { return state->upscaler.unavailable(); }
+const std::string& Renderer::raysUnavailable() const { return state->raysReason; }
 
 const Room& Renderer::room() const { return state->room; }
 std::span<const RoomAir> Renderer::ambients() const { return state->active->studio.ambients; }
@@ -1423,6 +1434,7 @@ void Renderer::fracture(const Breach& breach) {
         scene.remnants->upload(s.gpu,breach.vertices,breach.indices,breach.vertices.size(),breach.indices.size());
     }
     scene.worldMeshes[2] = scene.remnants.get();
+    if (s.rays) s.rays->shatter();
     scene.resun();
     scene.relight();
     s.probeTime = -1;
@@ -1686,6 +1698,7 @@ void Renderer::reloadShaders() {
     if (s.deform) s.deform->reload(s.gpu);
     s.fog->reload(s.gpu);
     s.defocus->reload(s.gpu);
+    if (s.rays) s.rays->reload(scene);
     scene.resun();
     scene.relight();
     s.probeTime = -1;
@@ -1719,6 +1732,7 @@ bool Renderer::loadPackage(const char* path) {
     next->descriptors = std::move(s.active->descriptors);
     next->layout = std::move(s.active->layout);
     next->pipelines = std::move(s.active->pipelines);
+    s.rays.reset(); // Guarda endereços do pacote que sai; o próximo quadro o refaz.
     s.active.swap(next);
     s.room = std::move(room);
     s.reaction = {};
@@ -1862,6 +1876,7 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
         if (!scene.studio.payload.empty()) {
             scene.uploadModels(gpu);
             s.describeFrames();
+            if (s.rays) s.rays->models(scene);
         }
         scene.studio.changed = false;
         s.prepareReaction();
@@ -1871,6 +1886,7 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
         for (auto& f : s.frames) f.beamTime = -1;
         s.historyReady = false;
     }
+    bool jumped = false;
     if (scene.sectors.active()) {
         if (const auto& wanted = scene.studio.exterior; wanted != scene.sectors.range()) {
             if (scene.sectors.resized(wanted)) gpu.device->waitIdle();
@@ -1882,9 +1898,20 @@ bool Renderer::draw(const View& view, bool panel, const char* capturePath) {
         if (glm::distance(view.eye,s.streamedFrom) > 24) {
             gpu.device->waitIdle();
             scene.sectors.settle(gpu,view.eye,s.sectorScale(),s.serial);
+            jumped = true;
         }
         s.streamedFrom = view.eye;
     }
+    const bool traced = view.rays && view.reflections && s.raysReason.empty();
+    if (traced != bool(s.rays)) {
+        gpu.device->waitIdle();
+        if (traced) {
+            s.rays = std::make_unique<Rays>(gpu,scene);
+            s.rays->resize(s.inner);
+        } else s.rays.reset();
+        jumped = traced;
+    }
+    if (jumped && s.rays) s.rays->arrive(scene,view.eye);
     metrics.fenceMs = (beforeAcquire-beforeWait)*1e-6;
     const uint32_t presents = s.chain ? 1 : 0;
     uint32_t index = s.serial % uint32_t(s.frames.size());

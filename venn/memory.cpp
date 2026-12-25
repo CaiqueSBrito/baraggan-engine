@@ -7,7 +7,7 @@ void printMemory(const MemoryLedger& m, VmaAllocator allocator, const MemoryDriv
     constexpr const char* names[] = {
         "Texturas da cena", "Texturas dos personagens", "Geometria", "Geometria deformada dos personagens",
         "Geometria de destruição", "Sombras", "Iluminação e reflexos", "Alvos e histórico", "Feeds de câmera",
-        "Interface", "Uniformes e preparo", "Outros"};
+        "Interface", "Reflexos por raios", "Uniformes e preparo", "Outros"};
     static_assert(std::size(names) == size_t(MemoryKind::Count));
     auto mib = [](auto bytes) { return double(bytes) / 1048576.; };
     uint64_t local = 0, mapped = 0, system = 0, atPeak = 0;

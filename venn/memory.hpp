@@ -8,7 +8,7 @@
 namespace venn {
 enum class MemoryKind {
     SceneTextures, CharacterTextures, Geometry, CharacterGeometry, Destruction, Shadows, Lighting,
-    Targets, Feeds, Interface, Upload, Other, Count
+    Targets, Feeds, Interface, Rays, Upload, Other, Count
 };
 
 // Livro-caixa das alocações do VMA. Só muda ao criar ou destruir recursos; o quadro comum não paga nada.

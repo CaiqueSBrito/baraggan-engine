@@ -82,9 +82,13 @@ add_custom_command(OUTPUT casa.studio
 foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag actor.vert actor.frag probe_actor.vert probe_actor.frag shadow.vert shadow_cutout.vert shadow_cutout.frag
                         screen.vert lighting.frag blend.frag glass.vert glass.frag dust.vert dust.frag meter.comp
                         resolve.frag bloom.frag defocus.frag gather.frag deform.comp fog.comp
-                        motion.frag moving.vert moving_actor.vert moving.frag reconstructed.frag)
+                        motion.frag moving.vert moving_actor.vert moving.frag reconstructed.frag rays.comp lighting_rays.frag)
     set(source "${shader}.slang")
     set(defines)
+    set(profile spirv_1_5+spvImageQuery)
+    if(shader STREQUAL "rays.comp")
+        set(profile spirv_1_5+spvImageQuery+spvRayQueryKHR)
+    endif()
     set(extra venn/light.slang scene/daylight.slang)
     if(shader MATCHES "^(probe_)?actor\\.(vert|frag)$")
         set(source "room.${CMAKE_MATCH_2}.slang")
@@ -101,6 +105,9 @@ foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag actor.vert act
     elseif(shader STREQUAL "reconstructed.frag")
         set(source resolve.frag.slang)
         set(defines -DRECONSTRUCTED)
+    elseif(shader STREQUAL "lighting_rays.frag")
+        set(source lighting.frag.slang)
+        set(defines -DRAYS)
     elseif(shader STREQUAL "gather.frag")
         set(source defocus.frag.slang)
         set(defines -DGATHER)
@@ -119,16 +126,18 @@ foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag actor.vert act
     endif()
     if(source STREQUAL "room.frag.slang" OR source STREQUAL "blend.frag.slang")
         list(APPEND extra venn/lights.slang venn/room.slang venn/grain.slang venn/penumbra.slang venn/runoff.slang venn/rain.slang
-                          venn/flesh.slang)
+                          venn/flesh.slang venn/shading.slang)
         if(source STREQUAL "blend.frag.slang")
             list(APPEND extra venn/room.frag.slang)
         endif()
     elseif(source STREQUAL "fog.comp.slang")
         list(APPEND extra venn/lights.slang)
+    elseif(source STREQUAL "rays.comp.slang")
+        list(APPEND extra venn/lights.slang venn/sun.slang venn/penumbra.slang venn/valley.slang venn/indirect.slang venn/shading.slang)
     elseif(source STREQUAL "glass.frag.slang")
         list(APPEND extra venn/rain.slang)
     elseif(source STREQUAL "room.vert.slang")
-        list(APPEND extra venn/room.slang venn/wind.slang)
+        list(APPEND extra venn/room.slang venn/wind.slang venn/indirect.slang)
     elseif(source MATCHES "^(shadow|shadow_cutout|glass|moving)\\.vert")
         list(APPEND extra venn/wind.slang)
     elseif(source MATCHES "^(screen\\.vert|shadow_cutout\\.frag|defocus\\.frag|deform\\.comp)")
@@ -137,7 +146,7 @@ foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag actor.vert act
     list(APPEND shaders "${shader}.spv")
     add_custom_command(OUTPUT ${shader}.spv
         COMMAND "${SLANGC_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/venn/${source}" ${defines}
-                -entry main -target spirv -emit-spirv-directly -profile spirv_1_5+spvImageQuery
+                -entry main -target spirv -emit-spirv-directly -profile ${profile}
                 -matrix-layout-column-major -O2 -o ${shader}.spv.tmp
         COMMAND ${CMAKE_COMMAND} -E rename ${shader}.spv.tmp ${shader}.spv
         DEPENDS "${SLANGC_EXECUTABLE}" venn/${source} ${extra} VERBATIM)
@@ -195,7 +204,7 @@ add_custom_command(OUTPUT movimento.vig
 add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/editor_frame.cpp venn/editor_scene.cpp venn/editor_handles.cpp venn/editor_surface.cpp
                               venn/editor_inspector.cpp venn/editor_outline.cpp venn/editor_session.cpp venn/editor_drawer.cpp venn/editor_blueprint.cpp venn/editor_creatures.cpp venn/editor_tools.cpp venn/palette.cpp venn/workspace.cpp venn/exploration.cpp venn/footing.cpp venn/devices.cpp
                               venn/devices_camera.cpp venn/audio.cpp venn/weather.cpp venn/dust.cpp
-                              venn/bloom.cpp venn/defocus.cpp venn/bounce.cpp venn/deform.cpp venn/fog.cpp venn/acoustics.cpp venn/renderer.cpp venn/upscale.cpp venn/memory.cpp venn/trace.cpp
+                              venn/bloom.cpp venn/defocus.cpp venn/bounce.cpp venn/deform.cpp venn/fog.cpp venn/rays.cpp venn/acoustics.cpp venn/renderer.cpp venn/upscale.cpp venn/memory.cpp venn/trace.cpp
                               venn/camera.cpp venn/replay.cpp venn/profile.cpp venn/studio.cpp venn/simplify.cpp venn/sectors.cpp venn/screen_lights.cpp
                               venn/library_panel.cpp venn/graph_editor.cpp venn/floorplan.cpp venn/district_panel.cpp venn/occurrence_panel.cpp venn/creature_panel.cpp venn/creature_view.cpp venn/creature_lab.cpp venn/blueprint.cpp venn/mark.cpp
                               venn/actors.cpp venn/fallen.cpp venn/avatar.cpp venn/behavior.cpp venn/navigation.cpp venn/creature.cpp venn/creature_species.cpp venn/habitat.cpp venn/case.cpp venn/case_ui.cpp venn/case_save.cpp venn/case_field.cpp venn/case_creatures.cpp venn/inventory.cpp

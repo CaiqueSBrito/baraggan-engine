@@ -34,6 +34,7 @@ struct View {
     bool lamp = true, flashlight = false, shadows = true;
     bool mains = true;
     bool indirect = true, ao = true, reflections = true, temporal = true, atmosphere = true;
+    bool rays = false; // Reflexos por raios; exige View::reflections e uma placa que os faça.
     float bulbOffset = 0;
     glm::vec3 daylight{1,0,0}; // Pesos lineares: dia, entardecer, noite.
     double time = 0;
@@ -60,7 +61,7 @@ struct View {
     std::optional<Torch> torch; // Lanterna longe da câmera; vazio a prende ao olho.
 };
 
-enum Effect { Characters, Sun, Streaming, Lamp, Beam, Probe, Materials, Glass, FogPass, Lighting, Dust, Meter, DefocusPass, BloomPass, Resolve, EffectCount };
+enum Effect { Characters, Sun, Streaming, Lamp, Beam, Probe, Materials, Glass, FogPass, Reflection, Lighting, Dust, Meter, DefocusPass, BloomPass, Resolve, EffectCount };
 
 struct Metrics {
     std::string adapter;
@@ -97,6 +98,7 @@ public:
     void setVSync(bool enabled);
     const char* unlockedMode() const; // Nulo se a superfície exigir FIFO.
     const std::string& upscaleUnavailable() const; // Vazio quando o DLSS pode ser usado.
+    const std::string& raysUnavailable() const; // Vazio quando os reflexos por raios podem ser usados.
     // Não medir quadros descartados ao recriar a swapchain.
     bool draw(const View& view, bool panel, const char* capturePath);
     void refreshMemory();

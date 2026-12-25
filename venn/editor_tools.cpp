@@ -223,6 +223,17 @@ void Editor::sceneTools(View& view) {
         ImGui::Checkbox("Reflexos",&view.reflections);
         ImGui::SameLine(column);
         ImGui::Checkbox("Oclusão",&view.ao);
+        const auto& flat = renderer->raysUnavailable();
+        bool rays = view.rays && flat.empty();
+        ImGui::BeginDisabled(!flat.empty() || !view.reflections);
+        if (ImGui::Checkbox("Reflexos por raios",&rays)) view.rays = rays;
+        ImGui::EndDisabled();
+        if (flat.empty()) hint("O reflexo mostra o que está fora da tela: gente, portas e móveis. Usa mais a placa de vídeo.");
+        else {
+            ImGui::PushTextWrapPos(0);
+            ImGui::TextDisabled("%s",flat.c_str());
+            ImGui::PopTextWrapPos();
+        }
         ImGui::Checkbox("Atmosfera",&view.atmosphere);
         ImGui::SameLine(column);
         ImGui::Checkbox("Bloom",&view.bloom);
@@ -251,6 +262,7 @@ void Editor::sceneTools(View& view) {
             view.shadows = plain.shadows;
             view.indirect = plain.indirect;
             view.reflections = plain.reflections;
+            view.rays = plain.rays;
             view.ao = plain.ao;
             view.atmosphere = plain.atmosphere;
             view.bloom = plain.bloom;

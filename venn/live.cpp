@@ -168,6 +168,10 @@ void Live::poll(Renderer& renderer, View& v, int& period, int& sky) {
             } else if (key == "shadows") v.shadows = enabled;
             else if (key == "indirect") v.indirect = enabled;
             else if (key == "reflections") v.reflections = enabled;
+            else if (key == "rays") {
+                if (enabled && !renderer.raysUnavailable().empty()) throw std::runtime_error(renderer.raysUnavailable());
+                v.rays = enabled;
+            }
             else if (key == "ao") v.ao = enabled;
             else if (key == "atmosphere") v.atmosphere = enabled;
             else if (key == "temporal") v.temporal = enabled;
@@ -251,7 +255,7 @@ void Live::presented(const Renderer& renderer, const View& view, const Explorati
         {"forward",xyz(camera.forward)},{"player_forward",xyz(view.forward)},{"examined",examined},
         {"held",held},{"open_doors",openDoors},{"action",player.action() ? player.action() : ""},
         {"daylight",xyz(view.daylight)},{"rain",view.rain},{"lamp",view.lamp},{"flashlight",view.flashlight},
-        {"graphics",{{"ao",view.ao},{"shadows",view.shadows},{"reflections",view.reflections},
+        {"graphics",{{"ao",view.ao},{"shadows",view.shadows},{"reflections",view.reflections},{"rays",view.rays},
         {"temporal",view.temporal},{"indirect",view.indirect},{"atmosphere",view.atmosphere},
         {"autoExposure",view.autoExposure},{"depthOfField",view.depthOfField},{"upscale",upscaleKeys[size_t(view.upscale)]}}},
         {"focus",{{"distance",view.focus.distance},{"aperture",view.focus.aperture}}},{"debug",view.debug},{"gpu_ms",m.gpuMs},{"visible",m.visibleTriangles}});

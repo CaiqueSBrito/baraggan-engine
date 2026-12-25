@@ -6,6 +6,9 @@
 [[vk::binding(8)]] Sampler2D<float4> depthMap;
 [[vk::binding(11)]] SamplerCube<float4> roomProbe;
 #include "valley.slang"
+#ifdef RAYS
+[[vk::binding(3,1)]] Sampler2D<float4> rayMap; // De rays.comp.slang: radiância e quanto ela vale sobre a sonda.
+#endif
 
 // Só a lanterna precisa de transporte difuso em tela; as fontes fixas já
 // chegam com três rebatidas e não devem contribuir uma segunda vez.
@@ -52,6 +55,7 @@ float3 roomReflection(float3 p, float3 ray, float rough) {
     return roomProbe.SampleLevel(local + d * ray,rough * 7.).rgb;
 }
 
+#ifndef RAYS
 // Travessia em espaço de tela; interromper no primeiro cruzamento para não
 // refletir através do primeiro plano. O peso cai nas bordas e em superfícies ásperas.
 float4 trace(float3 origin, float3 ray, float noise) {
@@ -83,16 +87,31 @@ float4 trace(float3 origin, float3 ray, float noise) {
     }
     return float4(0.);
 }
+#endif
 
-float3 reflection(float3 p, float3 n, float3 V, float3 f0, float rough, float2 noise) {
+#ifdef RAYS
+#define RAY_HIT ,rayMap.SampleLevel(uv,0.)
+#else
+#define RAY_HIT
+#endif
+
+float3 reflection(float3 p, float3 n, float3 V, float3 f0, float rough, float2 noise
+#ifdef RAYS
+                  , float4 hit
+#endif
+                  ) {
     float3 r = reflect(-V,n);
     float3 reflected = roomReflection(p,r,rough);
+#ifdef RAYS
+    reflected = lerp(reflected,hit.rgb,hit.a);
+#else
     if (rough < .57) {
         float3 u = normalize(cross(abs(r.y) > .95 ? float3(1,0,0) : float3(0,1,0),r));
         float3 ray = normalize(r + .52 * rough * rough * (u*noise.x + cross(r,u)*noise.y));
         float4 hit = trace(p + n*.018,ray,noise.x*.5);
         reflected = lerp(reflected,hit.rgb,hit.a * (1. - smoothstep(.25,.57,rough)));
     }
+#endif
     float grazing = pow(1. - clamp(dot(n,V),0.,1.),5.);
     return reflected * lerp(f0,max(f0,float3(1.-rough)),grazing) * (1. - .94*rough*rough);
 }
@@ -143,7 +162,7 @@ float4 main(float4 position : SV_Position) : SV_Target0 {
     float seed = frac(52.982 * frac(dot(position.xy,float2(.06711056,.00583715))) + frame.screen.z*.618034);
     if (glass) {
         if (mode == 7) {
-            float3 reflected = frame.effects.z > 0. ? reflection(p,n,V,float3(.04),surface.a,float2(0.)) : float3(0.);
+            float3 reflected = frame.effects.z > 0. ? reflection(p,n,V,float3(.04),surface.a,float2(0.) RAY_HIT) : float3(0.);
             return float4(reflected,1.);
         }
         // A radiância opaca permanece atrás do vidro. Distorcer a vista
@@ -170,7 +189,7 @@ float4 main(float4 position : SV_Position) : SV_Target0 {
         light = lerp(light,sky*.35,.33*film) + pigment.a * (.38 * sky + float3(.045,.066,.095));
         float fresnel = .04 + .96 * pow(1. - clamp(dot(n,V),0.,1.),5.);
         light *= (1. - fresnel) * float3(.95,1.,.98);
-        if (frame.effects.z > 0.) light += reflection(p,n,V,float3(.04),surface.a,float2(0.));
+        if (frame.effects.z > 0.) light += reflection(p,n,V,float3(.04),surface.a,float2(0.) RAY_HIT);
         if (frame.effects.w > 0.) light = light * air.a + air.rgb;
         return float4(light,1.);
     }
@@ -182,7 +201,11 @@ float4 main(float4 position : SV_Position) : SV_Target0 {
     if (frame.effects.z > 0. && mode != 6) {
         float2 jitter = float2(seed,frac(seed*19.33)) * 2. - 1.;
         float2 far = horizonWeight(distance(p,frame.eyeExposure.xyz));
-        reflected = reflection(p,n,V,lerp(float3(.04),base,pigment.a),surface.a,jitter) * ((1. - far.x) * (1. - far.y));
+        reflected = reflection(p,n,V,lerp(float3(.04),base,pigment.a),surface.a,jitter RAY_HIT) * ((1. - far.x) * (1. - far.y));
+#ifdef RAYS
+        // Num espelho, o brilho direto é a imagem da lâmpada, que o raio já traz.
+        light *= 1. - smoothstep(.4,.8,pigment.a) * rayMap.SampleLevel(uv,0.).a * (1. - smoothstep(.06,.16,surface.a));
+#endif
         light += reflected;
     }
     if (mode == 7) light = reflected;
