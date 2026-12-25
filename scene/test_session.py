@@ -238,6 +238,7 @@ class Case(unittest.TestCase):
             self.addCleanup(patch.stop)
         plan = house.load(SCENE / 'plan.json')
         package(self.build / 'casa.vig', {'A': plan}, house.layout(plan.building), False)
+        (self.build / 'libdaylight.so').touch()
         self.scene, self.work = scene, self.build / 'sessao'
         self.work.mkdir()
         self.session = editor.Session(self.work, house.read_json(self.build / 'casa.edit.json'))
@@ -437,6 +438,23 @@ class SessionTests(Case):
         window.visit(place)
         self.assertEqual(len(window.pieces), amount)
         self.assertIn('desconhecido', window.request('reload'))
+
+    def test_unchanged_place_reopens_without_a_new_bake(self):
+        window = self.open()
+        area = dict(source='district.json', casa=None)
+        window.visit(area)
+        window.close()
+        self.session.__exit__()
+        self.built.clear()
+        work = self.build / 'outra'
+        work.mkdir()
+        session = editor.Session(work, house.read_json(self.build / 'casa.edit.json'))
+        self.addCleanup(session.__exit__)
+        again = Window(session, dict(source='plan.json'))
+        self.addCleanup(again.close)
+        again.visit(area)
+        self.assertTrue(again.area)
+        self.assertEqual(self.built, [])
 
     def test_only_useful_packages_stay_on_disk(self):
         window = self.open(source='district.json', casa=None)

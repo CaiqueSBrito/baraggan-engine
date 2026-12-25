@@ -12,12 +12,12 @@ import os
 import shutil
 import struct
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, ExitStack
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from zipfile import BadZipFile
 
 import numpy as np
 import PIL
@@ -143,21 +143,35 @@ class Cache:
         self.rebuilt[kind].add(label)
 
     def arrays(self, kind, resource, dependencies, create, *, label=None):
-        path = self._path(kind, resource, '.npz')
-        key = digest(1, self.runtime, dependencies)
+        path = self._path(kind, resource, '.bin')
+        key = digest(2, self.runtime, dependencies)
         try:
-            with path.open('rb') as file, np.load(file, allow_pickle=False) as data:
-                if data['key'].item() == key:
+            with path.open('rb') as file:
+                header = json.loads(file.readline())
+                if header['key'] == key:
+                    data = bytearray(header['bytes'])
+                    if file.readinto(data) != len(data):
+                        raise ValueError('arquivo incompleto')
                     self.stats[kind]['hits'] += 1
-                    return tuple(data[f'arr_{i}'] for i in range(len(data.files) - 1))
+                    return tuple(np.frombuffer(data, dtype, math.prod(shape), offset).reshape(shape)
+                                 for dtype, shape, offset in header['arrays'])
         except FileNotFoundError:
             pass
-        except (ValueError, KeyError, BadZipFile, EOFError) as error:
+        except (ValueError, KeyError) as error:
             raise ValueError(f'cache inválido em {path}; remova a entrada e repita a preparação') from error
         self._miss(kind, resource if label is None else label)
-        arrays = tuple(create())
+        arrays = tuple(map(np.asarray, create()))
+        entries, end = [], 0
+        for array in arrays:
+            entries.append((array.dtype.str, array.shape, end))
+            end += -(-array.nbytes // 64) * 64  # Cada matriz começa alinhada.
         with staged(path) as file:
-            np.savez(file, *arrays, key=np.asarray(key))
+            file.write(encode(dict(key=key, bytes=end, arrays=entries)) + b'\n')
+            for array in arrays:
+                file.write(array.tobytes())
+                file.write(bytes(-array.nbytes % 64))
+            # Trocar um arquivo por cima faz o ext4 esperar o disco; um cache pode faltar por um instante.
+            path.unlink(missing_ok=True)
             replace(file, path)
         return arrays
 
@@ -800,44 +814,45 @@ def glazing(panes):
         yield make_mesh(positions, normal, uv * (1.6, 1) + i * .37, 0, 1., (0, 1, 2, 2, 3, 0))
 
 
-def diffuse_reflectance(mesh, layers):
-    # Refletância linear difusa de cada vértice para o transporte entre superfícies.
+def diffuse_reflectance(library, mesh, layers):
+    """Refletância linear difusa de cada vértice para o transporte entre superfícies."""
+    measure = ctypes.CDLL(str(library.resolve())).surface_reflectance
+    maps = [np.ascontiguousarray(getattr(layer, attr)) for attr in ('base', 'normal') for layer in layers]
+    pointers = (ctypes.c_void_p * len(maps))(*(pixels.ctypes.data for pixels in maps))
+    measure.argtypes = (ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p)
+    measure.restype = None
     reflectance = np.empty((len(mesh.vertices), 3), dtype='<f4')
-    linear = srgb_to_linear(np.arange(256, dtype=np.float32) / 255)
-    for i, layer in enumerate(layers):
-        selected = np.flatnonzero(mesh.vertices[:, 8] == i)
-        if not selected.size:
-            continue
-        uv = mesh.vertices[selected, 6:8]
-        x, y = np.floor(uv * LAYER_SIZE).astype(np.int32).T % LAYER_SIZE
-        base = linear[layer.base[y, x, :3]]
-        metal = layer.normal[y, x, 3:4].astype(np.float32) / 255
-        reflectance[selected] = base * (1 - metal)
+    measure(mesh.vertices.ctypes.data, len(mesh.vertices), pointers, len(layers), LAYER_SIZE, reflectance.ctypes.data)
     return reflectance
 
 
-def solve_light(library, mesh, yard, group, shadow_indices, panes, lighting, lamps, posts, reflectance, grid, volumes,
+def solve_light(library, mesh, yard, solved, shadow_indices, panes, lighting, lamps, posts, reflectance, grid, volumes,
                 vertex_mask, cell_mask, progress):
-    daylight = ctypes.CDLL(str(library.resolve())).bake_daylight
+    """Calcula a luz na placa de vídeo ou, se ela não puder, na CPU."""
+    library = ctypes.CDLL(str(library.resolve()))
     floats = np.ctypeslib.ndpointer(dtype='<f4', flags='C_CONTIGUOUS')
     indices = np.ctypeslib.ndpointer(dtype='<u4', flags='C_CONTIGUOUS')
-    groups = np.ctypeslib.ndpointer(dtype='u1', flags='C_CONTIGUOUS')
     report = ctypes.CFUNCTYPE(None, ctypes.c_float)
-    daylight.argtypes = (floats, ctypes.c_uint32, ctypes.c_uint32, groups, ctypes.c_uint32, indices, ctypes.c_uint32, floats,
-                         ctypes.c_uint32, floats, floats, ctypes.c_uint32, ctypes.c_uint32, floats, indices, indices, ctypes.c_char_p, ctypes.c_uint32,
-                         ctypes.c_void_p, ctypes.c_void_p, report)
-    daylight.restype = ctypes.c_int
     field = np.empty((4, 6, *grid[::-1]), dtype='<u4')
     # Móveis e folhas recebem luz, mas não deixam sombras permanentes no piso.
     shadow_indices = np.ascontiguousarray(shadow_indices, dtype='<u4')
-    # O último grupo reúne quem só recebe luz.
-    result = daylight(mesh.vertices, len(mesh.vertices), yard, group, len(volumes) + 1, shadow_indices, shadow_indices.size // 3,
-                      panes, len(panes), lighting, lamps, len(lamps) - posts, posts, reflectance, grid, field,
+
+    def run(solver, group):
+        solver.argtypes = (floats, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, indices,
+                           ctypes.c_uint32, floats, ctypes.c_uint32, floats, floats, ctypes.c_uint32, ctypes.c_uint32,
+                           floats, indices, indices, ctypes.c_char_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p, report)
+        solver.restype = ctypes.c_int
+        # O último grupo reúne quem só recebe luz.
+        return solver(mesh.vertices, len(mesh.vertices), yard, group.ctypes.data if group is not None else None,
+                      len(volumes) + 1, shadow_indices, shadow_indices.size // 3, panes, len(panes), lighting, lamps,
+                      len(lamps) - posts, posts, reflectance, grid, field,
                       b''.join(struct.pack('<5f3I', *volume) for volume in volumes), len(volumes),
                       vertex_mask.ctypes.data if vertex_mask is not None else None,
                       cell_mask.ctypes.data if cell_mask is not None else None, report(progress))
-    if result:
-        raise ValueError(f'falha na preparação de luz com Embree: {result}')
+
+    if run(library.trace_daylight, None):
+        if result := run(library.bake_daylight, light_groups(mesh, yard, solved, volumes)):
+            raise ValueError(f'falha na preparação de luz com Embree: {result}')
     return field
 
 
@@ -865,7 +880,7 @@ def light_grid(plan):
 
 
 def light_groups(mesh, yard, solved, volumes):
-    """Rodada do solver para cada vértice: 0 o comum, uma por casa do bairro e, por fim, quem só recebe luz.
+    """Rodada do solver da CPU para cada vértice: 0 o comum, uma por casa do bairro e, por fim, quem só recebe luz.
 
     Uma casa sozinha é resolvida junto do que a cerca."""
     group = np.zeros(len(mesh.vertices), dtype=np.uint8)
@@ -884,16 +899,16 @@ def baked_lamps(lamp, plan, removed):
               if l.get('mount') not in removed]]
 
 
-def prepare_light(cache, library, place, mesh, yard, group, shadow_indices, panes, lighting, lamps, posts, layers, grid,
+def prepare_light(cache, library, place, mesh, yard, solved, shadow_indices, panes, lighting, lamps, posts, layers, grid,
                   volumes, vertex_mask, cell_mask, progress):
     """Grava a luz indireta nos vértices e devolve a grade. As `posts` últimas lâmpadas são da rua."""
-    reflectance = diffuse_reflectance(mesh, layers)
+    reflectance = diffuse_reflectance(library, mesh, layers)
     lamps = np.array(lamps, dtype='<f4')
     vertices = mesh.vertices.view(np.uint8)
 
     def calculate():
         metadata = vertices[:, [47, 51, 55, 59]].copy()
-        field = solve_light(library, mesh, yard, group, shadow_indices, panes, lighting, lamps, posts, reflectance,
+        field = solve_light(library, mesh, yard, solved, shadow_indices, panes, lighting, lamps, posts, reflectance,
                             grid, volumes, vertex_mask, cell_mask, progress)
         vertices[:, [47, 51, 55, 59]] = metadata
         return field
@@ -908,7 +923,7 @@ def prepare_light(cache, library, place, mesh, yard, group, shadow_indices, pane
 
     key = digest(library.read_bytes(), source(solve_light),
                  mesh.vertices[:, :6], mesh.vertices[:, 8:10], shadow_indices,
-                 panes, lighting, lamps, posts, reflectance, grid, volumes, yard, group)
+                 panes, lighting, lamps, posts, reflectance, grid, volumes, yard, solved)
     data, field = cache.arrays('lighting', place, key, build, label='luz global')
     for columns in LIGHT_BYTES:
         vertices[:, columns] = data[:, columns.start - 36:columns.stop - 36]
@@ -1169,15 +1184,22 @@ def write_package(out, prefix, solid, windows, layers, layer_names, resident, fi
         out.write(mesh.vertices)
     for mesh in (solid, windows):
         out.write(mesh.indices)
-    for attr in ('base', 'normal'):
-        for layer, label in zip(layers[:resident], layer_names):
-            out.write(compress(cache, library, label, attr, getattr(layer, attr)))
+
+    def blocks(page):
+        attr, layer, label = page
+        return compress(cache, library, label, attr, getattr(layer, attr))
+
+    labeled = list(zip(layers, layer_names, strict=True))
+    with ThreadPoolExecutor() as pool:
+        # Primeiro as residentes, na ordem do arquivo; depois os dois mapas de cada camada sob demanda.
+        for page in pool.map(blocks, [(attr, *layer) for attr in ('base', 'normal') for layer in labeled[:resident]]):
+            out.write(page)
+        rest = list(pool.map(blocks, [(attr, *layer) for layer in labeled[resident:] for attr in ('base', 'normal')]))
     # Miniaturas permanentes: os níveis de 256 texels para baixo de cada mapa completo.
-    pages = [[compress(cache, library, label, attr, getattr(layer, attr)) for attr in ('base', 'normal')]
-             for layer, label in zip(layers[resident:], layer_names[resident:], strict=True)]
+    pages = list(zip(rest[::2], rest[1::2], strict=True))
     for maps in zip(*pages, strict=True):
-        for blocks in maps:
-            out.write(blocks[-THUMBNAIL_BYTES:])
+        for page in maps:
+            out.write(page[-THUMBNAIL_BYTES:])
     out.write(field)
     panorama = cache.arrays('panorama', 'vale', (PANORAMA_SIZE, source(inspect.getmodule(valley))),
                             lambda: valley(*PANORAMA_SIZE))
@@ -1188,8 +1210,8 @@ def write_package(out, prefix, solid, windows, layers, layer_names, resident, fi
         rgba[..., :3] = image
         out.write(compress(cache, library, f'vale: {name}', 'base', rgba))
     for maps in pages:
-        for blocks in maps:
-            out.write(blocks)
+        for page in maps:
+            out.write(page)
 
 
 def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REPORT, progress=lambda stage, share: None):
@@ -1218,6 +1240,14 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
                           lambda: (array for pair in grain(LAYER_SIZE) for array in pair))
     layers.extend(Layer(*pair) for pair in zip(grains[::2], grains[1::2], strict=True))
     layer_by_key = {'linen': 1}
+
+    def finishes():
+        """Fontes de parede e piso já recortadas e tingidas: (cor, normal) de cada uma."""
+        files = unity_finishes.source_files()
+        arrays = cache.arrays('materials', 'fontes Unity', (source(unity_finishes), [digest(f.read_bytes()) for f in files]),
+                              lambda: (a for pair in unity_finishes.build_layers() for a in pair), label='fontes Unity')
+        return list(zip(arrays[::2], arrays[1::2], strict=True))
+
     meshes = []
     removed_meshes = []
 
@@ -1267,13 +1297,10 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
     extra_flags = {}
 
     entities = plan.building.entities
-    box_resources = {}
     excluded_boxes = set()
-    for entity in entities.values():
-        for i, box in enumerate(entity.boxes):
-            box_resources.setdefault(id(box), (entity.id, i))
-            if zone is not None and (
-                    entity.kind in ('floor', 'ceiling') and
+    for entity in entities.values() if zone is not None else ():
+        for box in entity.boxes:
+            if (entity.kind in ('floor', 'ceiling') and
                     entities[entity.rooms[0]].components['name'] != zone[1][0] or
                     entity.id.removeprefix(plan.building.id + '/').split('/')[0]
                     in ('grounds', 'boundary', 'gate', 'post')):
@@ -1282,25 +1309,18 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
                   for box in entity.boxes} if zone is not None else set()
     skipped = set()
     slabs = set()
-    prism_source = source(box_mesh, box_grid)
 
-
-    def prism(identity, box, index, *, transform_box=None):
+    def prism(box, index, *, transform_box=None):
         pattern = materials[box['material']].get('pattern')
         pattern = pattern if pattern in ('wood', 'engraving') else None
-        key = (box['center'], box['size'], pattern, prism_source)
-        if transform_box is None:
-            factory = lambda: (box_mesh(box, 0, pattern),)
-        else:
-            instance, scale = transform_box
-            key = (*key, digest(instance), scale, source(mounted_box))
-            factory = lambda: (mounted_box(box, pattern, instance, scale),)
-        part, = cached_meshes(cache, ('box', identity), key, factory, label='prismas da planta')
+        # Montar uma caixa é dez vezes mais rápido que ler a malha dela do cache.
+        part = box_mesh(box, 0, pattern) if transform_box is None else mounted_box(box, pattern, *transform_box)
         part.vertices[:, 8] = index
         return part
+
     for i, box in enumerate(plan.boxes):
         index = procedural_index(box['material'])
-        part = prism(box_resources.get(id(box), ('planta', i)), box, index)
+        part = prism(box, index)
         if id(box) in excluded_boxes:
             skipped.add(id(part))
         elif id(box) in slab_boxes:
@@ -1385,7 +1405,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
     sources_appended = False
     for spec in sorted(plan.assets, key=lambda spec: spec['file'].startswith(fixed_finish)):
         if not sources_appended and spec['file'].startswith(fixed_finish):
-            unity_finishes.append_layers(layers, layer_names, Layer)
+            unity_finishes.append_layers(layers, layer_names, Layer, finishes)
             sources_appended = True
         authored_role = spec.get('role')
         secondary = neighborhood is not None and (home is None or not spec['id'].startswith(home + '/'))
@@ -1471,9 +1491,9 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
                 sounds.append(acoustics.body(acoustics.model(name)))
             # Malhas de acabamento e colisores contíguos pertencem ao mesmo modelo.
             body_count = int(slot is not None)
-            for i, box in enumerate(plan.attachments.get(spec['id'], ())):
+            for box in plan.attachments.get(spec['id'], ()):
                 material = box['material']
-                part = prism((spec['id'], 'acabamento', i), box['local'], layer_by_key[material],
+                part = prism(box['local'], layer_by_key[material],
                              transform_box=(instance, spec.get('scale', 1)))
                 parts.append(part)
                 if box.get('solid'):
@@ -1502,7 +1522,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
             elif role == 'radiogram':
                 clues[2] = instance[:3] @ (-.266, .896, 0, 1)
     if not sources_appended:
-        unity_finishes.append_layers(layers, layer_names, Layer)
+        unity_finishes.append_layers(layers, layer_names, Layer, finishes)
     if neighborhood is not None:
         # Os materiais só da rua ficam depois da faixa editável, que os cômodos já ocupam.
         outside = neighborhood.chunks(cache, procedural_index)
@@ -1689,9 +1709,9 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
         lamps = baked_lamps(lamp, plan, removed)
         posts = neighborhood.posts() if neighborhood is not None else []
         place = str(plan.building.id if neighborhood is None else neighborhood.doc.path)
-        field = prepare_light(cache, library, place, everything, yard, light_groups(everything, yard, solved, volumes),
-                              shadow_indices, panes, directions, lamps + posts, len(posts), layers, grid, volumes,
-                              vertex_mask, cell_mask, lambda share: progress('Calculando a luz', .2+.7*share))
+        field = prepare_light(cache, library, place, everything, yard, solved, shadow_indices, panes, directions,
+                              lamps + posts, len(posts), layers, grid, volumes, vertex_mask, cell_mask,
+                              lambda share: progress('Calculando a luz', .2+.7*share))
         progress('Gravando a cena', .9)
         out = stack.enter_context(staged(output))
         if base is not None:

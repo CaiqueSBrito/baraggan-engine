@@ -171,7 +171,7 @@ void Editor::drawer(View& view) {
     };
     const bool errors = std::ranges::any_of(problems.all(),[](const Problem& p) { return p.level == Problem::Level::Error; });
     const auto count = problems.all().size();
-    const bool working = std::ranges::any_of(tasks.all(),[](const Task& t) { return t.state == Task::State::Running; });
+    const bool working = tasks.working();
     tab(Shelf::Library,"Biblioteca",false);
     tab(Shelf::Problems,(errors ? "! Problemas" : "Problemas")+(count ? " ("+std::to_string(count)+")" : std::string())+
         "###problemas",errors);

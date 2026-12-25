@@ -1,4 +1,4 @@
-#include "vertex.hpp"
+#include "daylight.hpp"
 #include <embree4/rtcore.h>
 #include <glm/glm.hpp>
 #include <glm/packing.hpp>
@@ -16,21 +16,6 @@ using glm::vec3;
 using venn::Vertex;
 #include "daylight.slang"
 
-struct Pane {
-    vec3 center, horizontal, vertical;
-};
-static_assert(sizeof(Pane) == 36);
-struct Lamp {
-    vec3 position;
-    float power, radius;
-};
-static_assert(sizeof(Lamp) == 20);
-// Grade de luz de uma casa: limites em metros e lugar, em células, no atlas que reúne todas.
-struct Volume {
-    float left, front, right, back, top;
-    uint32_t at, width, depth;
-};
-static_assert(sizeof(Volume) == 32);
 constexpr float pi = std::numbers::pi_v<float>;
 
 RTCRay ray(vec3 p, vec3 d, float end) {
@@ -77,8 +62,73 @@ uint32_t pack(vec3 light) {
     return glm::packUnorm4x8(glm::vec4(glm::sqrt(light),0.f));
 }
 
-// Onde uma peça atravessa outra, os vértices enterrados recebem a luz do outro lado,
-// e a interpolação a traz para a face visível. Eles passam a repetir os vizinhos da mesma face.
+// Cubo ambiente em cada célula de 25 cm no térreo, onde há objetos móveis.
+// O alfa no plano do dia guarda o céu visível.
+using Light = glm::mat4x3;
+void volume(RTCScene scene, const uint32_t* indices, const Light* source, std::span<const std::vector<Pane>> windows,
+            glm::uvec3 grid, uint32_t* data, std::span<const Volume> volumes, const uint8_t* cellMask) {
+    constexpr int rays = 256;
+    std::array<vec3,rays> around;
+    for (int j = 0; j < rays; ++j) around[j] = sphere(j,rays);
+    uint32_t cells = grid.x*grid.y*grid.z;
+    #pragma omp parallel for schedule(static)
+    for (uint32_t i = 0; i < cells; ++i) {
+        if (cellMask && !cellMask[i]) continue;
+        const uint32_t x = i%grid.x, z = i/(grid.x*grid.y);
+        const auto* place = &volumes.back();
+        while (place->at > x) --place;
+        if (z >= place->depth) {
+            for (int plane = 0; plane < 24; ++plane) data[plane*cells + i] = 0;
+            continue;
+        }
+        vec3 p = vec3(place->left,0.f,place->front) + .125f + .25f*vec3(x-place->at,i/grid.x%grid.y,z);
+        Light sum[6];
+        for (auto& s : sum) s = Light(0.f);
+        for (vec3 d : around) {
+            RTCRayHit h{};
+            h.ray = ray(p,d,12.f);
+            h.hit.geomID = RTC_INVALID_GEOMETRY_ID;
+            rtcIntersect1(scene,&h);
+            if (h.hit.geomID == RTC_INVALID_GEOMETRY_ID) continue;
+            const auto* f = indices + 3*h.hit.primID;
+            Light radiance = source[f[0]]*(1.f-h.hit.u-h.hit.v) + source[f[1]]*h.hit.u + source[f[2]]*h.hit.v;
+            for (int axis = 0; axis < 3; ++axis)
+                sum[2*axis + (d[axis] < 0)] += radiance*std::abs(d[axis]);
+        }
+        for (int face = 0; face < 6; ++face) {
+            Vertex v{.position = p, .normal = vec3(0.f)};
+            v.normal[face/2] = face%2 ? -1.f : 1.f;
+            float sky = 0;
+            for (const auto& pane : windows[place-volumes.data()]) sky += skylight(scene,v,pane);
+            for (int k = 0; k < 4; ++k) {
+                auto light = sum[face][k]*(4.f/rays);
+                data[(6*k + face)*cells + i] = glm::packUnorm4x8(glm::vec4(glm::sqrt(light),k == 0 ? sky : 0.f));
+            }
+        }
+    }
+}
+}
+
+vec3 hemisphere(int i, int count) {
+    const float r2 = (float(i)+.5f)/count, a = i*2.39996323f;
+    return {std::sqrt(r2)*std::cos(a),std::sqrt(r2)*std::sin(a),std::sqrt(1.f-r2)};
+}
+
+vec3 sphere(int i, int count) {
+    const float y = (2.f*i+1)/count - 1.f, r = std::sqrt(1.f-y*y), a = i*2.39996323f;
+    return {r*std::cos(a),y,r*std::sin(a)};
+}
+
+std::vector<std::vector<Pane>> glassOf(std::span<const Volume> volumes, std::span<const Pane> windows) {
+    std::vector<std::vector<Pane>> glass(volumes.size());
+    for (const auto& pane : windows) {
+        const bool owned = std::ranges::any_of(volumes,[&](const Volume& at) { return at.holds(pane.center); });
+        for (size_t at = 0; at < volumes.size(); ++at)
+            if (!owned || volumes[at].holds(pane.center)) glass[at].push_back(pane);
+    }
+    return glass;
+}
+
 void unbury(Vertex* vertices, uint32_t count, const uint32_t* indices, uint32_t triangles,
             uint8_t* buried, const uint8_t* mask) {
     struct Sum {
@@ -123,56 +173,6 @@ void unbury(Vertex* vertices, uint32_t count, const uint32_t* indices, uint32_t 
     }
 }
 
-// Cubo ambiente em cada célula de 25 cm no térreo, onde há objetos móveis.
-// O alfa no plano do dia guarda o céu visível.
-using Light = glm::mat4x3;
-void volume(RTCScene scene, const uint32_t* indices, const Light* source, std::span<const std::vector<Pane>> windows,
-            glm::uvec3 grid, uint32_t* data, std::span<const Volume> volumes, const uint8_t* cellMask) {
-    constexpr int rays = 256;
-    std::array<vec3,rays> sphere;
-    for (int j = 0; j < rays; ++j) {
-        float y = (2.f*j+1)/rays - 1.f, r = std::sqrt(1.f-y*y), a = j*2.39996323f;
-        sphere[j] = {r*std::cos(a),y,r*std::sin(a)};
-    }
-    uint32_t cells = grid.x*grid.y*grid.z;
-    #pragma omp parallel for schedule(static)
-    for (uint32_t i = 0; i < cells; ++i) {
-        if (cellMask && !cellMask[i]) continue;
-        const uint32_t x = i%grid.x, z = i/(grid.x*grid.y);
-        const auto* place = &volumes.back();
-        while (place->at > x) --place;
-        if (z >= place->depth) {
-            for (int plane = 0; plane < 24; ++plane) data[plane*cells + i] = 0;
-            continue;
-        }
-        vec3 p = vec3(place->left,0.f,place->front) + .125f + .25f*vec3(x-place->at,i/grid.x%grid.y,z);
-        Light sum[6];
-        for (auto& s : sum) s = Light(0.f);
-        for (vec3 d : sphere) {
-            RTCRayHit h{};
-            h.ray = ray(p,d,12.f);
-            h.hit.geomID = RTC_INVALID_GEOMETRY_ID;
-            rtcIntersect1(scene,&h);
-            if (h.hit.geomID == RTC_INVALID_GEOMETRY_ID) continue;
-            const auto* f = indices + 3*h.hit.primID;
-            Light radiance = source[f[0]]*(1.f-h.hit.u-h.hit.v) + source[f[1]]*h.hit.u + source[f[2]]*h.hit.v;
-            for (int axis = 0; axis < 3; ++axis)
-                sum[2*axis + (d[axis] < 0)] += radiance*std::abs(d[axis]);
-        }
-        for (int face = 0; face < 6; ++face) {
-            Vertex v{.position = p, .normal = vec3(0.f)};
-            v.normal[face/2] = face%2 ? -1.f : 1.f;
-            float sky = 0;
-            for (const auto& pane : windows[place-volumes.data()]) sky += skylight(scene,v,pane);
-            for (int k = 0; k < 4; ++k) {
-                auto light = sum[face][k]*(4.f/rays);
-                data[(6*k + face)*cells + i] = glm::packUnorm4x8(glm::vec4(glm::sqrt(light),k == 0 ? sky : 0.f));
-            }
-        }
-    }
-}
-}
-
 // Leitura direta dos arrays contíguos do bake; o vidro não entra na BVH.
 // Os vértices a partir de `yard` são do exterior. Neles o canal das lâmpadas guarda só os postes, as `posts`
 // últimas luzes, que apontam para baixo e seguem a hora da rua, não a energia de uma casa.
@@ -202,22 +202,10 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, uint32_t yard,
     }
 
     const std::span volumes(places,placeCount);
-    // A janela de uma casa não ilumina o interior de outra. A que não está em casa nenhuma vale para todas.
-    const auto holds = [](const Volume& at, vec3 p) {
-        return p.x >= at.left && p.x <= at.right && p.z >= at.front && p.z <= at.back && p.y <= at.top;
-    };
-    std::vector<std::vector<Pane>> glass(placeCount);
-    for (const auto& pane : std::span(windows,panes)) {
-        const bool owned = std::ranges::any_of(volumes,[&](const Volume& at) { return holds(at,pane.center); });
-        for (size_t at = 0; at < placeCount; ++at)
-            if (!owned || holds(volumes[at],pane.center)) glass[at].push_back(pane);
-    }
+    const auto glass = glassOf(volumes,{windows,panes});
     constexpr size_t samples = 64;
-    std::array<vec3,samples> hemisphere;
-    for (size_t i = 0; i < hemisphere.size(); ++i) {
-        float r2 = (float(i)+.5f)/hemisphere.size(), a = i*2.39996323f;
-        hemisphere[i] = {std::sqrt(r2)*std::cos(a),std::sqrt(r2)*std::sin(a),std::sqrt(1.f-r2)};
-    }
+    std::array<vec3,samples> dome;
+    for (size_t i = 0; i < samples; ++i) dome[i] = hemisphere(int(i),samples);
     vec3 sun[3];
     for (int k = 0; k < 3; ++k) sun[k] = glm::normalize(towardSun[k]);
     auto outgoing = std::make_unique_for_overwrite<Light[]>(count);
@@ -233,13 +221,13 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, uint32_t yard,
         const vec3 p = v.position + n*.001f;
         const vec3 u = glm::normalize(glm::cross(std::abs(n.y) < .95f ? vec3(0,1,0) : vec3(1,0,0), n));
         const vec3 w = glm::cross(n,u);
-        for (size_t j = 0; j < hemisphere.size(); j += 4) {
+        for (size_t j = 0; j < samples; j += 4) {
             RTCRayHit hit{};
-            hit.ray = ray(p, u*hemisphere[j].x + w*hemisphere[j].y + n*hemisphere[j].z, 32.f);
+            hit.ray = ray(p, u*dome[j].x + w*dome[j].y + n*dome[j].z, 32.f);
             hit.hit.geomID = RTC_INVALID_GEOMETRY_ID;
             rtcIntersect1(scene,&hit);
             if (hit.hit.geomID == RTC_INVALID_GEOMETRY_ID && hit.ray.dir_y > 0)
-                sky += (.67f + .33f*hit.ray.dir_y)/(hemisphere.size()/4);
+                sky += (.67f + .33f*hit.ray.dir_y)/(samples/4);
         }
         for (int k = 0; k < 3; ++k) {
             vec3 incident = sky * skyColor(k);
@@ -269,7 +257,7 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, uint32_t yard,
             const uint32_t i = order[k];
             auto& v = vertices[i];
             float light = 0;
-            const auto home = std::ranges::find_if(volumes,[&](const Volume& at) { return holds(at,v.position); });
+            const auto home = std::ranges::find_if(volumes,[&](const Volume& at) { return at.holds(v.position); });
             const bool outside = home == volumes.end();
             if (!outside)
                 for (const auto& pane : glass[home-volumes.begin()]) light += skylight(scene,v,pane);
@@ -322,7 +310,7 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, uint32_t yard,
             auto link = links.get() + size_t(k)*samples;
             float blocked = 0;
             int inner = 0;
-            for (vec3 h : hemisphere) {
+            for (vec3 h : dome) {
                 RTCRayHit hit{};
                 hit.ray = ray(p, u*h.x + w*h.y + n*h.z, 32.f);
                 hit.hit.geomID = RTC_INVALID_GEOMETRY_ID;
@@ -345,7 +333,7 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, uint32_t yard,
                 v.sky = light;
                 if (outside)
                     for (int k = 0; k < 3; ++k) outgoing[i][k] += reflectance[i] * (light * skyColor(k));
-                v.occlusion *= 1.f - .84f*blocked/hemisphere.size();
+                v.occlusion *= 1.f - .84f*blocked/samples;
             }
         }
 
@@ -396,7 +384,7 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, uint32_t yard,
         const vec3 w = glm::cross(n,u);
         float light = 0, blocked = 0;
         Light incoming(0.f);
-        for (vec3 h : hemisphere) {
+        for (vec3 h : dome) {
             RTCRayHit hit{};
             hit.ray = ray(p, u*h.x + w*h.y + n*h.z, 32.f);
             hit.hit.geomID = RTC_INVALID_GEOMETRY_ID;
@@ -422,4 +410,23 @@ extern "C" int bake_daylight(Vertex* vertices, uint32_t count, uint32_t yard,
     rtcReleaseScene(scene);
     rtcReleaseDevice(device);
     return 0;
+}
+
+// Refletância linear difusa do texel sob cada vértice. `maps` traz as cores de todas as camadas e, depois, as
+// normais, que guardam no alfa quanto a superfície é metálica.
+extern "C" void surface_reflectance(const Vertex* vertices, uint32_t count, const uint8_t* const* maps,
+                                    uint32_t layers, uint32_t size, vec3* output) {
+    std::array<float,256> decode;
+    for (int i = 0; i < 256; ++i) {
+        const float v = float(i)/255.f;
+        decode[i] = v <= .04045f ? v/12.92f : std::pow((v+.055f)/1.055f,2.4f);
+    }
+    #pragma omp parallel for schedule(static)
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto& v = vertices[i];
+        const auto wrap = [&](float t) { t *= float(size); return uint32_t(std::min(t - std::floor(t/float(size))*float(size),float(size-1))); };
+        const size_t at = 4*(size_t(wrap(v.uv.y))*size + wrap(v.uv.x)), layer = size_t(v.layer);
+        const uint8_t* color = maps[layer] + at;
+        output[i] = vec3(decode[color[0]],decode[color[1]],decode[color[2]])*(1.f-float(maps[layers+layer][at+3])/255.f);
+    }
 }

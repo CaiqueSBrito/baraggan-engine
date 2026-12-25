@@ -53,6 +53,9 @@ public:
     bool running(std::string_view id) const {
         return std::ranges::any_of(entries,[&](const Task& t) { return t.id == id && t.state == Task::State::Running; });
     }
+    bool working() const {
+        return std::ranges::any_of(entries,[](const Task& t) { return t.state == Task::State::Running; });
+    }
     const std::vector<Task>& all() const { return entries; }
 
 private:

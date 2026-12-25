@@ -339,9 +339,11 @@ struct FrameLimit {
         }
     }
 
-    uint64_t finish(uint64_t previous) const {
+    // `least` é o menor intervalo aceito neste quadro, qualquer que seja o limite escolhido.
+    uint64_t finish(uint64_t previous, uint64_t least) const {
         const auto now = SDL_GetTicksNS();
         const auto elapsed = now - previous;
+        const auto interval = std::max(this->interval,least);
         // A apresentação já pode ter consumido parte ou todo o intervalo.
         if (elapsed >= interval) return now;
         SDL_DelayPrecise(interval - elapsed);
@@ -1229,7 +1231,7 @@ void run(SDL_Window* window, const Options& opts) {
             std::printf("Captura: %s | CPU envio %.2f ms | GPU %.2f ms\n", capture, m.cpuMs, m.gpuMs);
             return;
         }
-        const auto now = limit.finish(previous);
+        const auto now = limit.finish(previous,editor && editor->yielding() ? SDL_NS_PER_SECOND / 30 : 0);
         dtMs = (now - previous) * 1e-6;
         previous = now;
         if (pilot) trace->finish(now, dtMs, capture, route.sample(dtMs, capture, m), m);

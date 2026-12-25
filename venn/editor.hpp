@@ -71,6 +71,8 @@ public:
     void setActors(Actors* target);
     void poseActors(const View& view, float dt); // Os da planta em edição, como o jogo os abre.
     void draw(View& view);
+    // Uma cena está sendo gerada: a edição desenha menos para ceder a placa ao cálculo da luz.
+    bool yielding() const { return mode == Editing && tasks.working(); }
     bool playHere = false; // O próximo teste começa na câmera do editor.
     bool statistics = false; // Painel de desempenho aberto no Teste.
     bool over(ImVec2 mouse) const; // Dentro da cena visível.

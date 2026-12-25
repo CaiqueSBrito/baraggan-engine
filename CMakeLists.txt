@@ -36,10 +36,18 @@ target_include_directories(venn_support SYSTEM PUBLIC ${imgui_SOURCE_DIR} ${VMA_
 target_link_libraries(venn_support PUBLIC Vulkan::Vulkan SDL3::SDL3)
 
 set(scene "${CMAKE_CURRENT_SOURCE_DIR}/scene")
-add_library(daylight SHARED scene/daylight.cpp scene/blocks.cpp)
+# A luz usa os raios da placa de vídeo; sem eles, o Embree calcula na CPU.
+add_custom_command(OUTPUT daylight.comp.h
+    COMMAND "${SLANGC_EXECUTABLE}" "${scene}/daylight.comp.slang" -target spirv -emit-spirv-directly -O2
+            -profile spirv_1_5+spvRayQueryKHR -fvk-use-scalar-layout -fvk-use-entrypoint-name -matrix-layout-column-major
+            -entry direct -stage compute -entry bounce -stage compute -entry receive -stage compute -entry cell -stage compute
+            -source-embed-style u32 -source-embed-name daylightCode -o daylight.comp.h
+    DEPENDS "${SLANGC_EXECUTABLE}" "${scene}/daylight.comp.slang" "${scene}/daylight.slang" VERBATIM)
+add_library(daylight SHARED scene/daylight.cpp scene/daylight_gpu.cpp scene/blocks.cpp daylight.comp.h)
 target_compile_features(daylight PRIVATE cxx_std_23)
+target_include_directories(daylight PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_include_directories(daylight SYSTEM PRIVATE ${GLM_INCLUDE_DIR} ${EMBREE_INCLUDE_DIR})
-target_link_libraries(daylight PRIVATE ${EMBREE_LIBRARY} OpenMP::OpenMP_CXX)
+target_link_libraries(daylight PRIVATE ${EMBREE_LIBRARY} OpenMP::OpenMP_CXX Vulkan::Vulkan)
 set(inputs "${scene}/bake.py" "${scene}/engraving.py" "${scene}/scene.json"
            "${scene}/architecture.py" "${scene}/drapery.py" "${scene}/valley.py" "${scene}/grain.py"
            "${scene}/upholstery.py" "${scene}/evidence.py" "${scene}/house.py"

@@ -215,8 +215,14 @@ def _mask_roughness(smoothness: np.ndarray, remap: float) -> np.ndarray:
     return np.rint(np.clip(1.0 - smooth * remap, 0.0, 1.0) * 255.0).astype(np.uint8)
 
 
-def build_layers() -> list[tuple[str, np.ndarray, np.ndarray]]:
-    """Gera (nome, base RGBA, normal RGBA) das 27 fontes Unity do catálogo."""
+def source_files() -> list[Path]:
+    """Texturas de que `build_layers` depende."""
+    files = [SOURCE_DIR / f'{group.key}_{part}.png' for group in GROUPS for part in ('base', 'normal', 'mask')]
+    return [file for file in files if file.is_file()]
+
+
+def build_layers() -> list[tuple[np.ndarray, np.ndarray]]:
+    """Gera (base RGBA, normal RGBA) das fontes Unity, na ordem de `catalog_names`."""
     import numpy as np
     result = []
     for group in GROUPS:
@@ -258,14 +264,15 @@ def build_layers() -> list[tuple[str, np.ndarray, np.ndarray]]:
             else:
                 roughness = DEFAULT_ROUGHNESS if variant.roughness is None else variant.roughness
                 alpha = int(np.rint(np.clip(roughness, 0.0, 1.0) * 255.0))
-            result.append((UNITY_PREFIX + variant.label, _base_rgba(base_rgb, variant.tint, alpha), normal))
+            result.append((_base_rgba(base_rgb, variant.tint, alpha), normal))
     return result
 
 
-def append_layers(layers, layer_names, factory) -> int:
+def append_layers(layers, layer_names, factory, build=build_layers) -> int:
     """Anexa as fontes Unity ao atlas nativo e devolve quantas foram anexadas.
 
-    `factory` é o construtor Layer de bake.py (evita import circular). As
+    `factory` é o construtor Layer de bake.py (evita import circular), e `build`
+    entrega o que `build_layers` geraria, de um cache por exemplo. As
     camadas nativas ficam em 0..79; se houver lacunas em 6..79, entram camadas
     neutras de reserva para que a primeira fonte Unity continue em 80.
     """
@@ -277,7 +284,7 @@ def append_layers(layers, layer_names, factory) -> int:
     names = catalog_names()
     if NATIVE_LAYER_LIMIT + len(names) > ATLAS_LAYER_LIMIT:
         raise ValueError(f'catálogo Unity excede o atlas de {ATLAS_LAYER_LIMIT} camadas')
-    built = build_layers()
+    built = build()
     if len(built) != len(names):
         raise ValueError('catálogo Unity divergente ao montar as camadas')
     if NATIVE_LAYER_LIMIT + len(built) > ATLAS_LAYER_LIMIT:
@@ -293,7 +300,7 @@ def append_layers(layers, layer_names, factory) -> int:
         normal[..., 3] = 0
         layers.append(factory(base, normal))
         layer_names.append(f'reserva nativa {index}')
-    for name, base, normal in built:
+    for name, (base, normal) in zip(names, built):
         layers.append(factory(base, normal))
         layer_names.append(name)
     return len(built)

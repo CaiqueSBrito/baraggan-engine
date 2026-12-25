@@ -29,6 +29,7 @@ import neighborhood
 import occurrence
 import occurrence_editing
 import oven
+import pantry
 import problems
 import species
 import stage
@@ -118,6 +119,7 @@ class Packages:
         path.hardlink_to(BUILD / 'casa.vig')
         self.house = Package((index['layout'], ()), path, index)
         self.items = {self.house.key: self.house}
+        self.pantry = pantry.Pantry(BUILD / 'dev' / 'pacotes', BUILD / 'libdaylight.so')
         self.oven = oven.Oven(self._make)
 
     def get(self, key):
@@ -135,6 +137,9 @@ class Packages:
             file.unlink()
 
     def _make(self, job):
+        name = self.pantry.name(job.key)
+        if (stored := self.pantry.find(name)) and (package := self.adopt(job.key, stored)):
+            return package
         path = self._new()
         try:
             oven.apart(job, generate, (*job.arguments, path))
@@ -142,6 +147,7 @@ class Packages:
         except BaseException:
             self._erase(path)
             raise
+        self.pantry.store(name, path)
         self.items[job.key] = package
         return package
 
