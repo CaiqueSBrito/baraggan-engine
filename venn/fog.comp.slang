@@ -13,7 +13,7 @@
 [[vk::binding(0,1)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> mistOut;
 [[vk::binding(1,1)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> airOut;
 [[vk::binding(2,1)]] Sampler3D<float4> history;
-// Uma camada por pavimento: névoa, quanto dela é baixa, dentro de cômodo, aberto para cima.
+// Uma camada por pavimento: névoa, quanto dela é baixa, dentro de cômodo com a força da luz das janelas, aberto para cima.
 [[vk::binding(3,1)]] Sampler2DArray<float4> roomMap;
 
 struct Constants {
@@ -43,7 +43,7 @@ float opaqueDistance(float z) {
     return z <= 0. ? fogFar : min(linearDepth(z),fogFar);
 }
 
-struct Shelter { float amount, inside; };
+struct Shelter { float amount, inside, window; };
 
 // Densidade média entre as alturas `from` e `to`, no cômodo do ponto p.
 Shelter shelterAt(float3 p, float from, float to) {
@@ -68,7 +68,9 @@ Shelter shelterAt(float3 p, float from, float to) {
         float low = abs(b - a) > .01 ? 2.8 * (exp(-2.5 * a) - exp(-2.5 * b)) / (b - a) : 7. * exp(-1.25 * (a + b));
         amount *= lerp(1.,low,room.g);
     }
-    Shelter s = {amount,room.b};
+    // B é zero fora e (1 + luz das janelas)/5 dentro do cômodo.
+    float place = 5. * room.b;
+    Shelter s = {amount,saturate(place),max(place - 1.,0.)};
     return s;
 }
 
@@ -97,12 +99,17 @@ float3 volumeAt(float3 world, out float4 place) {
     float3 cell = clamp((world - float3(place.x,0.,place.y)) * 4.,float3(.5),float3(frame.volumes[home].yzw) - .5);
     return (float3(frame.volumes[home].x,0.,0.) + cell) / atlas;
 }
-// O céu só acende o ar de um cômodo que o vê; o alfa do volume guarda quanto.
-float roomSky(float3 world) {
+// Céu que as janelas jogam no ar deste ponto. O pré-cálculo não conta as portas: o que fecha no caminho corta. Persiana e distância contam menos do que cortariam de verdade.
+float windowGlow(float3 world) {
     float4 place;
     float3 p = volumeAt(world,place);
-    return openness(.5 * (irradiance.SampleLevel(float3(p.xy,(p.z + 2.) / 24.),0.).a +
-                          irradiance.SampleLevel(float3(p.xy,(p.z + 3.) / 24.),0.).a));
+    float seen = max(irradiance.SampleLevel(float3(p.xy,(p.z + 6.) / 24.),0.).a - .06,0.) / .94;
+    if (seen <= 0.) return 0.;
+    float3 up = float3(p.xy,(p.z + 2.) / 12.);
+    float now = frame.bounce.z < .5 ? bounceFrom.SampleLevel(up,0.).a : bounceTo.SampleLevel(up,0.).a;
+    float lit = seen * sqrt(seen);
+    // Perto do vidro satura, para não lavar o cômodo.
+    return lit / (1. + .6*lit) * saturate(now);
 }
 float3 roomLight(float3 world) {
     float4 place;
@@ -231,8 +238,13 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local 
 
     Sources sources;
     float3 sky = density * skyLight() * float3(.013,.018,.020);
+    // À noite o ar mostra a janela mais do que a luz dela daria: só a raiz da diferença para o dia.
+    float3 glow = skyLight();
+    glow *= .016 * rsqrt(max(luminance(glow),.02) / 2.8);
     float facing = max(0.,dot(ray,frame.sun.xyz));
-    sources.sun = directLight() * (.0045 + .020 * facing*facing*facing*facing);
+    facing *= facing;
+    float3 sunlight = directLight();
+    float ahead = .020 * facing*facing;
     sources.bulb = effectiveLamp();
     sources.lamp = frame.lampColor.rgb * (.0018 * sources.bulb.w);
 
@@ -263,7 +275,11 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local 
         if (amount > 1.) fade = (fade + amount - 1.) / amount;
         float reach = 1. - smoothstep(45.,fogFar,away);
         sources.sky = sky;
-        if (shelter.inside > 0. && fade > 0.) sources.sky *= lerp(1.,roomSky(center),shelter.inside);
+        sources.sun = sunlight * (.0045 + ahead);
+        if (shelter.inside > 0. && fade > 0.) {
+            sources.sun = sunlight * lerp(.0045 + ahead,shelter.window * (.010 + ahead),shelter.inside);
+            sources.sky = lerp(sky,shelter.window > 0. ? glow * (shelter.window * windowGlow(center)) : float3(0.),shelter.inside);
+        }
 
         float4 old = uncomputed;
         if (recorded) {

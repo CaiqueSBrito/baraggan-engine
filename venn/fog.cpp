@@ -150,10 +150,15 @@ void mapFog(const Room& room, std::span<const RoomAir> ambients, std::span<const
     }
 
     out.texels.resize(owner.size());
-    for (size_t c = 0; c < owner.size(); ++c)
+    for (size_t c = 0; c < owner.size(); ++c) {
+        // Canal B: zero fora de cômodo; dentro, (1 + luz das janelas)/5 do cômodo dono, sem passar pelas passagens.
+        const int zone = owner[c];
+        const float window = zone >= 0 && size_t(zone) < ambients.size() ? ambients[zone].window : 1.f;
+        const auto inside = uint8_t(std::lround(std::clamp((1+window)*51.f,0.f,255.f)));
         out.texels[c] = {uint8_t(std::lround(std::clamp(value[c].x*50,0.f,255.f))),
                          uint8_t(std::lround(std::clamp(value[c].y*255,0.f,255.f))),
-                         uint8_t(owner[c] >= 0 ? 255 : 0), uint8_t(open[c] ? 255 : 0)};
+                         zone >= 0 ? inside : uint8_t(0), uint8_t(open[c] ? 255 : 0)};
+    }
 }
 
 Fog::Fog(const GPU& gpu, vk::DescriptorSetLayout scene) {

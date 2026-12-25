@@ -38,9 +38,10 @@ _DISTANCE_FIELDS = {'facade': (8, 500), 'detail': (.25, 8)}
 # Campo: (padrão, mínimo, máximo).
 EXTERIOR_RANGE = {'view': (260., 60, 400), 'detail': (1., .25, 4), 'budget': (192, 64, 1024)}
 # Ar, som e lente de um cômodo, por `<casa>/<id do cômodo>`: `fog` multiplica a névoa, `low` é quanto dela
-# fica junto ao piso, `reverb` multiplica a reverberação e `blur`, o desfoque do fundo em conversa e foto.
+# fica junto ao piso, `reverb` multiplica a reverberação, `blur`, o desfoque do fundo em conversa e foto, e
+# `window` multiplica a luz que as janelas jogam no ar.
 # Campo: (padrão, mínimo, máximo).
-AMBIENT_RANGE = {'fog': (1., 0, 4), 'low': (0., 0, 1), 'reverb': (1., 0, 2), 'blur': (1., 0, 2)}
+AMBIENT_RANGE = {'fog': (1., 0, 4), 'low': (0., 0, 1), 'reverb': (1., 0, 2), 'blur': (1., 0, 2), 'window': (1., 0, 4)}
 
 
 def contents(source):

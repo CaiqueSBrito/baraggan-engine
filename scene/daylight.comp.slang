@@ -133,6 +133,29 @@ float windows(float3 position, float3 normal, bool linen, House house) {
     return light;
 }
 
+// Céu que o vidro joga no ar para dentro e para baixo: um facho largo a 35 graus do horizonte.
+float shaft(float3 position, Pane pane) {
+    const float3 area = cross(pane.horizontal, pane.vertical), inward = normalize(area);
+    const float depth = dot(inward, position - pane.center);
+    if (depth < -.25) return 0.;
+    // Junto ao vidro, dos dois lados, vale a luz de 20 cm para dentro: a interpolação não apaga a janela.
+    position += inward * max(0., .2 - depth);
+    const float3 center = pane.center - position, aim = normalize(float3(0., .57, 0.) - .82 * inward);
+    const float distance2 = dot(center, center);
+    const int count = distance2 < 25. ? 64 : distance2 < 81. ? 16 : 8;
+    float sum = 0.;
+    for (int i = 0; i < count; ++i) {
+        const float u = (2. * i + 1.) / count - 1., w = (2. * ((i * 39) % count) + 1.) / count - 1.;
+        const float3 d = center + pane.horizontal * u + pane.vertical * w;
+        const float d2 = dot(d, d), away = sqrt(d2);
+        if (blocked(position, d, .0008, 1. + .08 / away)) continue;
+        float lobe = max(0., dot(d, aim) / away);
+        lobe *= lobe; lobe *= lobe; lobe *= lobe; lobe *= lobe; lobe *= lobe;
+        sum -= (.08 + 3. * lobe) * dot(d, inward) / (d2 * away);
+    }
+    return sum * 4. * length(area) / count;
+}
+
 // Luz que chega sem rebater, céu visível e oclusão próxima.
 [shader("compute")]
 [numthreads(64, 1, 1)]
@@ -229,7 +252,7 @@ void receive(uint3 id : SV_DispatchThreadID) {
     results[i].lamp = pack(light[3], buried);
 }
 
-// Cubo ambiente em cada célula de 25 cm; o alfa no plano do dia guarda o céu visível.
+// Cubo ambiente em cada célula de 25 cm. O alfa do plano do dia guarda o céu visível; o do entardecer, a raiz da luz de janela no ar.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void cell(uint3 id : SV_DispatchThreadID) {
@@ -253,11 +276,13 @@ void cell(uint3 id : SV_DispatchThreadID) {
         const float4x3 light = leaving(seen);
         for (int axis = 0; axis < 3; ++axis) sum[2 * axis + int(d[axis] < 0.)] += light * abs(d[axis]);
     }
+    float air = 0.;
+    for (uint j = 0; j < house.panes; ++j) air += shaft(p, panes[house.firstPane + j]);
     for (int face = 0; face < 6; ++face) {
         float3 normal = 0.;
         normal[face / 2] = face % 2 == 1 ? -1. : 1.;
         const float sky = windows(p, normal, false, house);
         for (int k = 0; k < 4; ++k)
-            field[(6 * k + face) * cells + i] = pack(sum[face][k] * (4. / rays), k == 0 ? sky : 0.);
+            field[(6 * k + face) * cells + i] = pack(sum[face][k] * (4. / rays), k == 0 ? sky : k == 1 ? sqrt(air) : 0.);
     }
 }

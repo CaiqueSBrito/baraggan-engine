@@ -10,7 +10,7 @@ namespace venn {
 struct Uniforms;
 
 // Névoa de cada ponto da planta em volta da vista, uma camada por pavimento. RGBA8: névoa*50, quanto dela
-// é baixa, dentro de cômodo e aberto para o pavimento de cima.
+// é baixa, zero fora de cômodo e (1 + luz das janelas)/5 dentro, e aberto para o pavimento de cima.
 struct RoomFog {
     static constexpr int side = 192, storeys = 5; // repetidos em fog.comp.slang
     static constexpr float cell = .25f, storey = 3;

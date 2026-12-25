@@ -20,7 +20,8 @@ float4 main(Geometry g) : SV_Target0 {
     float edge = max(0.,1.-dot(g.uv,g.uv));
     // A mesma luz do ar: a poeira só brilha onde a névoa também recebe luz, com um tom frio na lanterna.
     float4 mist = mistAt(g.position.xy / frame.screen.xy,1./g.position.w);
-    float3 light = 25.6*mist.rgb + float3(.38,.46,.54)*(238.*max(mist.a,0.));
+    // Na luz forte da janela o grão satura: sem isso a poeira parece neve.
+    float3 light = mist.rgb * (25.6 / (1. + 30.*max(luminance(mist.rgb),0.))) + float3(.38,.46,.54)*(238.*max(mist.a,0.));
     float soft = smoothstep(0.,.045,gap);
     if (g.weight < 0.) {
         // Puffs da fratura em alpha-blend (Pass::DustCloud): cor iluminada e

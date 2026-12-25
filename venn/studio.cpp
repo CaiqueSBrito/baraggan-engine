@@ -309,7 +309,7 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         for (size_t i = 0; i < room.zones.size(); ++i)
             if (const auto item = it->find(room.zones[i].name); item != it->end())
                 ambients[i] = {item->value("fog",1.f),item->value("low",0.f),item->value("reverb",1.f),
-                               item->value("blur",1.f)};
+                               item->value("blur",1.f),item->value("window",1.f)};
     exterior = {};
     if (const auto it = data.find("exterior"); it != data.end() && it->is_object()) {
         exterior.view = std::clamp(it->value("view",exterior.view),40.f,600.f);

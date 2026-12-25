@@ -906,6 +906,7 @@ void Editor::ambientSection(const View& view) {
     constexpr RoomAir standard;
     drag("Névoa","fog",standard.fog,4,"%.2f x","Quanta névoa há no ar do cômodo, de 0 a 4. 1 é o normal; 0 deixa o ar limpo.");
     drag("Névoa baixa","low",standard.low,1,"%.2f","Onde a névoa fica, de 0 a 1. 0 espalha por toda a altura; 1 junta quase toda perto do piso.");
+    drag("Luz das janelas","window",standard.window,4,"%.2f x","Quanto a luz do céu, do sol e da lua que entra pelas janelas aparece no ar, de 0 a 4. 1 é o normal; 0 desliga.");
     drag("Reverberação","reverb",standard.reverb,2,"%.2f x","Quanto o som ecoa no cômodo, de 0 a 2. 1 é o normal; 0 tira o eco.");
     drag("Desfoque","blur",standard.blur,2,"%.2f x","Quanto o fundo desfoca em conversa e foto, de 0 a 2. 1 é o normal; 0 deixa tudo nítido.\n"
          "Para ver aqui, ligue Vista > Profundidade de campo.");
@@ -916,7 +917,7 @@ void Editor::ambientSection(const View& view) {
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("%s",now ? "Volta este cômodo ao normal: névoa 1, névoa baixa 0, reverberação 1 e desfoque 1." :
+        ImGui::SetTooltip("%s",now ? "Volta este cômodo ao normal: névoa 1, névoa baixa 0, reverberação 1, desfoque 1 e luz das janelas 1." :
                                      "Este cômodo já está no normal.");
     ImGui::PopID();
     if (!changed) return;

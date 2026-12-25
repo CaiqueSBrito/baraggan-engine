@@ -15,6 +15,7 @@ struct RoomAir {
     float low = 0;    // Quanto dela fica junto ao piso.
     float reverb = 1; // Multiplica a reverberação.
     float blur = 1;   // Multiplica a abertura da lente em conversa e foto.
+    float window = 1; // Multiplica a luz que as janelas jogam no ar.
     bool operator==(const RoomAir&) const = default;
 };
 // Golpe no mundo de um NPC caído: `push_force` N·s na direção `push_yaw` a partir da frente de `yaw` (radianos).

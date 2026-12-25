@@ -52,6 +52,31 @@ float skylight(RTCScene scene, const Vertex& v, const Pane& pane) {
     return std::min(1.f, sum * projected * (4.f/(count*pi)));
 }
 
+// Céu que o vidro joga no ar para dentro e para baixo: um facho largo a 35 graus do horizonte.
+float shaft(RTCScene scene, vec3 position, const Pane& pane) {
+    const vec3 area = glm::cross(pane.horizontal,pane.vertical), inward = glm::normalize(area);
+    const float depth = glm::dot(inward,position - pane.center);
+    if (depth < -.25f) return 0;
+    // Junto ao vidro, dos dois lados, vale a luz de 20 cm para dentro: a interpolação não apaga a janela.
+    position += inward*std::max(0.f,.2f - depth);
+    const vec3 center = pane.center - position, aim = glm::normalize(vec3(0,.57f,0) - .82f*inward);
+    const float distance2 = glm::dot(center,center);
+    const int count = distance2 < 25 ? 64 : distance2 < 81 ? 16 : 8;
+    float sum = 0;
+    for (int i = 0; i < count; ++i) {
+        float u = (2.f*i+1)/count - 1.f, w = (2.f*((i*39)%count)+1)/count - 1.f;
+        vec3 d = center + pane.horizontal*u + pane.vertical*w;
+        float d2 = glm::dot(d,d), away = std::sqrt(d2);
+        auto r = ray(position,d,1.f + .08f/away);
+        rtcOccluded1(scene,&r);
+        if (r.tfar < 0) continue;
+        float lobe = std::max(0.f,glm::dot(d,aim)/away);
+        lobe *= lobe; lobe *= lobe; lobe *= lobe; lobe *= lobe; lobe *= lobe;
+        sum -= (.08f + 3.f*lobe)*glm::dot(d,inward)/(d2*away);
+    }
+    return sum*4.f*glm::length(area)/count;
+}
+
 // Um raio liga o receptor a um triângulo. Reutilizar a ligação nas quatro
 // fontes e nas três iterações sem guardar posições ou repetir interseções.
 struct Link {
@@ -63,7 +88,7 @@ uint32_t pack(vec3 light) {
 }
 
 // Cubo ambiente em cada célula de 25 cm no térreo, onde há objetos móveis.
-// O alfa no plano do dia guarda o céu visível.
+// O alfa do plano do dia guarda o céu visível; o do entardecer, a raiz da luz de janela no ar.
 using Light = glm::mat4x3;
 void volume(RTCScene scene, const uint32_t* indices, const Light* source, std::span<const std::vector<Pane>> windows,
             glm::uvec3 grid, uint32_t* data, std::span<const Volume> volumes, const uint8_t* cellMask) {
@@ -95,6 +120,8 @@ void volume(RTCScene scene, const uint32_t* indices, const Light* source, std::s
             for (int axis = 0; axis < 3; ++axis)
                 sum[2*axis + (d[axis] < 0)] += radiance*std::abs(d[axis]);
         }
+        float air = 0;
+        for (const auto& pane : windows[place-volumes.data()]) air += shaft(scene,p,pane);
         for (int face = 0; face < 6; ++face) {
             Vertex v{.position = p, .normal = vec3(0.f)};
             v.normal[face/2] = face%2 ? -1.f : 1.f;
@@ -102,7 +129,7 @@ void volume(RTCScene scene, const uint32_t* indices, const Light* source, std::s
             for (const auto& pane : windows[place-volumes.data()]) sky += skylight(scene,v,pane);
             for (int k = 0; k < 4; ++k) {
                 auto light = sum[face][k]*(4.f/rays);
-                data[(6*k + face)*cells + i] = glm::packUnorm4x8(glm::vec4(glm::sqrt(light),k == 0 ? sky : 0.f));
+                data[(6*k + face)*cells + i] = glm::packUnorm4x8(glm::vec4(glm::sqrt(light),k == 0 ? sky : k == 1 ? std::sqrt(air) : 0.f));
             }
         }
     }
