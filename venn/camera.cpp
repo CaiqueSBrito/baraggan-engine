@@ -2,6 +2,7 @@
 #include "exploration.hpp"
 #include <SDL3/SDL.h>
 #include <nlohmann/json.hpp>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 
@@ -25,5 +26,32 @@ Pose cameraIn(const Renderer& renderer, std::string_view room) {
         return {eye,glm::normalize(forward)};
     }
     throw std::runtime_error("Ambiente ausente no pacote: " + name);
+}
+
+Pose lookPose(glm::vec3 eye, glm::vec3 look) {
+    const auto finite = [](glm::vec3 v) {
+        return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+    };
+    if (!finite(eye) || !finite(look))
+        throw std::runtime_error("Coordenadas da câmera devem ser finitas");
+    const glm::dvec3 delta = glm::dvec3(look) - glm::dvec3(eye);
+    const double length = glm::length(delta);
+    if (!std::isfinite(length) || length <= 1e-6)
+        throw std::runtime_error("Olho e alvo da câmera não podem coincidir");
+    glm::dvec3 dir = delta / length;
+    // Renderer::State::camera usa up=(0,1,0); evita colinearidade e NaN em glm::lookAt/cross.
+    constexpr double minHorizontal = 2e-3;
+    const double horizontal = std::hypot(dir.x, dir.z);
+    if (horizontal < minHorizontal) {
+        const double sign = dir.y < 0.0 ? -1.0 : 1.0;
+        const double vertical = std::sqrt(1.0 - minHorizontal * minHorizontal);
+        if (horizontal > 1e-12) {
+            const double scale = minHorizontal / horizontal;
+            dir = {dir.x * scale, sign * vertical, dir.z * scale};
+        } else {
+            dir = {0.0, sign * vertical, -minHorizontal};
+        }
+    }
+    return {eye, glm::normalize(glm::vec3(dir))};
 }
 }

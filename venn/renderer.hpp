@@ -130,4 +130,5 @@ private:
 
 struct Pose { glm::vec3 eye, forward; };
 Pose cameraIn(const Renderer&, std::string_view room);
+Pose lookPose(glm::vec3 eye, glm::vec3 look);
 }

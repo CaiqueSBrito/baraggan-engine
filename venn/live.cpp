@@ -2,6 +2,7 @@
 #include "exploration.hpp"
 #include <SDL3/SDL.h>
 #include <charconv>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <sys/socket.h>
@@ -11,6 +12,21 @@ namespace venn {
 using json = nlohmann::json;
 namespace {
 json xyz(glm::vec3 v) { return {v.x,v.y,v.z}; }
+glm::vec3 readVec3(const json& value, const char* name) {
+    if (!value.is_array() || value.size() != 3)
+        throw std::runtime_error(std::string(name) + " requer três coordenadas X Y Z em metros");
+    glm::vec3 result{};
+    for (size_t axis = 0; axis < 3; ++axis) {
+        if (!value[axis].is_number())
+            throw std::runtime_error(std::string(name) + " requer três coordenadas numéricas finitas");
+        const double number = value[axis].get<double>();
+        const float single = float(number);
+        if (!std::isfinite(number) || !std::isfinite(single))
+            throw std::runtime_error(std::string(name) + " requer três coordenadas numéricas finitas");
+        result[int(axis)] = single;
+    }
+    return result;
+}
 json readIndex(const std::filesystem::path& path) {
     std::ifstream file(path);
     if (!file) throw std::runtime_error("Índice do pacote ausente: " + path.string());
@@ -129,9 +145,20 @@ void Live::poll(Renderer& renderer, View& v, int& period, int& sky) {
             events.clear();
             observer.reset();
         } else if (command == "camera") {
-            auto room = args.at("room").get<std::string>();
-            if (room == "player") observer.reset();
-            else observer = cameraIn(renderer,room);
+            const bool hasRoom = args.contains("room");
+            const bool hasEye = args.contains("eye");
+            const bool hasLook = args.contains("look");
+            if (hasRoom && (hasEye || hasLook))
+                throw std::runtime_error("Use room ou eye/look, não ambos");
+            if (hasEye != hasLook)
+                throw std::runtime_error("eye e look devem ser informados juntos");
+            if (hasEye) {
+                observer = lookPose(readVec3(args.at("eye"), "eye"), readVec3(args.at("look"), "look"));
+            } else {
+                auto room = args.at("room").get<std::string>();
+                if (room == "player") observer.reset();
+                else observer = cameraIn(renderer,room);
+            }
         } else if (command == "lamp") v.lamp = args.at("enabled");
         else if (command == "flashlight") v.flashlight = args.at("enabled");
         else if (command == "time") {

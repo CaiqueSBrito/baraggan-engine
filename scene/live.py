@@ -152,7 +152,15 @@ def handle(args):
         return play(args)
     values = {}
     if action == 'camera':
-        values['room'] = args.room
+        if args.room is not None and (args.eye is not None or args.look is not None):
+            raise ValueError('Use --room ou --eye/--look, não ambos.')
+        pose = render.free_camera(args.eye, args.look)
+        if pose is not None:
+            values['eye'], values['look'] = list(pose[0]), list(pose[1])
+        elif args.room is not None:
+            values['room'] = args.room
+        else:
+            raise ValueError('Informe --room ou o par --eye e --look.')
     elif action == 'capture':
         path = (args.output or args.path or DEV / 'live.png').resolve()
         if path.suffix.lower() != '.png':
@@ -196,7 +204,12 @@ def register(commands):
     connect.add_argument('--weather', choices=WEATHER, help='Clima inicial da ocorrência')
     for name in ('status', 'pause', 'resume', 'step', 'reset', 'events', 'stop'):
         actions.add_parser(name)
-    actions.add_parser('camera').add_argument('--room', required=True, help='Cômodo ou player para voltar a Bane')
+    camera = actions.add_parser('camera')
+    camera.add_argument('--room', help='Cômodo ou player para voltar a Bane')
+    camera.add_argument('--eye', type=float, nargs=3, metavar=('X', 'Y', 'Z'),
+                        help='Posição da câmera em metros')
+    camera.add_argument('--look', type=float, nargs=3, metavar=('X', 'Y', 'Z'),
+                        help='Ponto observado pela câmera em metros')
     actions.add_parser('time').add_argument('value', help='HH:MM')
     actions.add_parser('weather').add_argument('value', choices=WEATHER)
     actions.add_parser('inspect').add_argument('value', help='ID do modelo em A, índice do colisor ou player')

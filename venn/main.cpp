@@ -72,10 +72,28 @@ struct Options {
     const char* capture = nullptr;
     Upscale upscale = Upscale::Off;
     bool rays{}; // Reflexos por raios nesta partida.
+    std::optional<Pose> pose;
 };
+
+glm::vec3 parseCoords(int argc, char** argv, int& i, std::string_view flag) {
+    if (i + 3 >= argc)
+        throw std::runtime_error(std::string(flag) + " requer três coordenadas X Y Z em metros");
+    glm::vec3 value{};
+    for (int axis = 0; axis < 3; ++axis) {
+        std::string_view text = argv[++i];
+        if (text.size() > 1 && text[0] == '+' && text[1] != '+' && text[1] != '-') text.remove_prefix(1);
+        float number = 0.f;
+        const auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), number);
+        if (ec != std::errc{} || ptr != text.data() + text.size() || !std::isfinite(number))
+            throw std::runtime_error(std::string(flag) + " requer três coordenadas numéricas finitas (X Y Z)");
+        value[axis] = number;
+    }
+    return value;
+}
 
 Options parse(int argc, char** argv) {
     Options opts;
+    std::optional<glm::vec3> eye, look;
     for (int i = 1; i < argc; ++i) {
         std::string_view arg = argv[i];
         if (arg == "--benchmark") opts.benchmark = true;
@@ -103,6 +121,8 @@ Options parse(int argc, char** argv) {
             opts.profile = argv[++i];
             opts.benchmark = true;
         } else if (arg == "--camera" && i+1 < argc) opts.room = argv[++i];
+        else if (arg == "--eye") eye = parseCoords(argc, argv, i, arg);
+        else if (arg == "--look") look = parseCoords(argc, argv, i, arg);
         else if (arg == "--package" && i+1 < argc) opts.package = argv[++i];
         else if (arg == "--resgate" && i+1 < argc) opts.rescue = argv[++i];
         else if (arg == "--ocorrencia" && i+1 < argc) opts.occurrence = argv[++i];
@@ -149,13 +169,19 @@ Options parse(int argc, char** argv) {
             opts.capture = argv[++i];
         else throw std::runtime_error("Uso: ./engine/run [--validation] [--benchmark | --capture arquivo.png] "
                                       "[--headless] [--no-hud] [--cast] [--flashlight] [--blackout] [--bloom] [--focus METROS] [--period day|dusk|night] "
+                                      "[--camera CÔMODO | --eye X Y Z --look X Y Z] "
                                       "[--dlss off|native|quality|balanced|performance] [--raios] "
                                       "[--weather dry|rain|storm] [--time segundos]");
     }
     if (int(opts.benchmark) + int(opts.capture != nullptr) + int(!opts.routeMode.empty()) +
         int(opts.editorFd >= 0) + int(opts.liveFd >= 0 || opts.caseFd >= 0) > 1 || (opts.rescue && opts.liveFd >= 0))
         throw std::runtime_error("Modos de execução incompatíveis");
-    if ((opts.debug || !opts.room.empty() || opts.overlay) && !opts.capture)
+    if (eye.has_value() != look.has_value())
+        throw std::runtime_error("--eye e --look devem ser informados juntos");
+    if (eye && !opts.room.empty())
+        throw std::runtime_error("Use --camera ou --eye/--look, não ambos");
+    if (eye) opts.pose = lookPose(*eye, *look);
+    if ((opts.debug || !opts.room.empty() || opts.pose || opts.overlay) && !opts.capture)
         throw std::runtime_error("Câmera e inspeção gráfica requerem --capture");
     if (opts.rescue && opts.caseFd < 0) throw std::runtime_error("Use ./engine/run case --resgate DIRETÓRIO");
     if (opts.headless && !opts.capture && !opts.benchmark && !opts.rescue && opts.liveFd < 0 &&
@@ -758,6 +784,10 @@ void run(SDL_Window* window, const Options& opts) {
         auto pose = cameraIn(renderer,opts.room);
         camera.view.eye = pose.eye;
         camera.view.forward = pose.forward;
+    }
+    if (opts.pose) {
+        camera.view.eye = opts.pose->eye;
+        camera.view.forward = opts.pose->forward;
     }
     std::optional<Camera> workbench; // A do editor, guardada durante o teste.
     std::optional<Camera> opening;   // A do começo do teste, para onde R volta.

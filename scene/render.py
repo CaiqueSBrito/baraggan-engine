@@ -1,10 +1,50 @@
 """Capturas dos passes Vulkan e comparação de pixels PNG."""
 from contextlib import contextmanager
-from math import sqrt
+from math import dist, isfinite, sqrt
 from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+
+
+def _point(values, name):
+    if not isinstance(values, (list, tuple)) or len(values) != 3:
+        raise ValueError(f'{name} requer três coordenadas X Y Z em metros.')
+    point = []
+    for item in values:
+        try:
+            number = float(item)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f'{name} requer números finitos.') from exc
+        if not isfinite(number):
+            raise ValueError(f'{name} requer números finitos.')
+        point.append(0.0 if number == 0 else number)
+    return tuple(point)
+
+
+def free_camera(eye, look):
+    """Valida o par --eye/--look em metros e devolve ((ex, ey, ez), (lx, ly, lz)) ou None."""
+    if (eye is None) != (look is None):
+        raise ValueError('--eye e --look devem ser informados juntos.')
+    if eye is None:
+        return None
+    origin = _point(eye, '--eye')
+    target = _point(look, '--look')
+    if dist(origin, target) <= 1e-6:
+        raise ValueError('Olho e alvo da câmera não podem coincidir.')
+    return origin, target
+
+
+def camera_label(room=None, eye=None, look=None, *, default='sala'):
+    """Resolve a câmera pedida e devolve (rótulo_metadado, (eye, look) ou None)."""
+    if room is not None and (eye is not None or look is not None):
+        raise ValueError('Use --camera ou --eye/--look, não ambos.')
+    pose = free_camera(eye, look)
+    if pose is not None:
+        origin, target = pose
+        fmt = lambda point: ','.join(format(v, '.9g') for v in point)
+        return f'eye:{fmt(origin)};look:{fmt(target)}', pose
+    return (default if room is None else room), None
 
 
 BUILD = Path(__file__).resolve().parents[1] / 'build'
@@ -116,16 +156,23 @@ def _capture(args):
     mode = MODES.get(args.mode)
     if mode is None:
         raise ValueError(f'Modo de render desconhecido: {args.mode}. Use {", ".join(MODES)}.')
+    camera, pose = camera_label(args.camera, args.eye, args.look)
     path = _output(args.output or DEV / f'{args.mode}.png')
     binary = BUILD / 'vigilia-engine'
     if not binary.is_file():
         raise RuntimeError('Executável Vulkan ausente. Execute ./engine/run build.')
     Image, _, PngImagePlugin = _image_api()
+    if pose is None:
+        camera_args = ['--camera', camera]
+    else:
+        origin, target = pose
+        camera_args = ['--eye', *(format(v, '.9g') for v in origin),
+                       '--look', *(format(v, '.9g') for v in target)]
     DEV.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix='captura-', dir=DEV) as temp:
         capture = Path(temp) / 'debug.png'
         command = [binary, '--debug', str(mode), '--capture', capture, '--no-hud', '--time', str(args.time),
-                   '--camera', args.camera]
+                   *camera_args]
         if args.validation:
             command.append('--validation')
         if args.mode == 'structure':
@@ -143,14 +190,18 @@ def _capture(args):
             sys.stderr.write(result.stderr)
         image, _ = _png(Image, capture)
     metadata = PngImagePlugin.PngInfo()
-    for key, value in zip(PARAMETERS, (args.camera, str(args.time), args.mode)):
+    for key, value in zip(PARAMETERS, (camera, str(args.time), args.mode)):
         metadata.add_text(key, value)
     _save(image, path, metadata)
-    return dict(ok=True, mode=args.mode, camera=args.camera, time=args.time, output=str(path),
-                width=image.width, height=image.height)
+    output = dict(ok=True, mode=args.mode, camera=camera, time=args.time, output=str(path),
+                  width=image.width, height=image.height)
+    if pose is not None:
+        output['eye'], output['look'] = list(pose[0]), list(pose[1])
+    return output
 
 
 def _compare(args):
+    camera, pose = camera_label(args.camera, args.eye, args.look)
     path = _output(args.output or DEV / 'diff.png')
     if path in (args.before.resolve(), args.after.resolve()):
         raise ValueError('O mapa de diferenças não pode sobrescrever as imagens de entrada.')
@@ -161,8 +212,8 @@ def _compare(args):
         raise ValueError(f'Dimensões diferentes: antes {before.width} × {before.height}, '
                          f'depois {after.width} × {after.height}.')
     for info in (before_info, after_info):
-        if CAMERA in info and info[CAMERA] != args.camera:
-            raise ValueError(f'Câmera registrada {info[CAMERA]!r} difere de {args.camera!r}.')
+        if CAMERA in info and info[CAMERA] != camera:
+            raise ValueError(f'Câmera registrada {info[CAMERA]!r} difere de {camera!r}.')
     for key in PARAMETERS[1:]:
         if key in before_info and key in after_info and before_info[key] != after_info[key]:
             parameter = 'tempo' if key == 'vigilia.time' else 'modo'
@@ -176,11 +227,14 @@ def _compare(args):
     histogram = difference.histogram()
     sums = [sum((i % 256) ** power * n for i, n in enumerate(histogram)) for power in (1, 2)]
     _save(heat, path)
-    return dict(ok=True, output=str(path), camera=args.camera,
-                camera_verified=CAMERA in before_info and CAMERA in after_info,
-                width=before.width, height=before.height, pixels=count, changed_pixels=changed,
-                changed_ratio=changed / count, mae=sums[0] / (4 * count * 255),
-                rmse=sqrt(sums[1] / (4 * count)) / 255, max_difference=heat.getextrema()[1] / 255)
+    output = dict(ok=True, output=str(path), camera=camera,
+                  camera_verified=CAMERA in before_info and CAMERA in after_info,
+                  width=before.width, height=before.height, pixels=count, changed_pixels=changed,
+                  changed_ratio=changed / count, mae=sums[0] / (4 * count * 255),
+                  rmse=sqrt(sums[1] / (4 * count)) / 255, max_difference=heat.getextrema()[1] / 255)
+    if pose is not None:
+        output['eye'], output['look'] = list(pose[0]), list(pose[1])
+    return output
 
 
 def register(subparsers):
@@ -197,4 +251,8 @@ def register(subparsers):
     compare.add_argument('--after', type=Path, required=True)
     for action in (debug, compare):
         action.add_argument('--output', type=Path, help='PNG de saída (padrão: engine/build/dev/<modo ou diff>.png)')
-        action.add_argument('--camera', default='sala', help='Cômodo de referência (padrão: sala)')
+        action.add_argument('--camera', default=None, help='Cômodo de referência (padrão: sala)')
+        action.add_argument('--eye', type=float, nargs=3, metavar=('X', 'Y', 'Z'),
+                            help='Posição da câmera em metros')
+        action.add_argument('--look', type=float, nargs=3, metavar=('X', 'Y', 'Z'),
+                            help='Ponto observado pela câmera em metros')
