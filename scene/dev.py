@@ -14,6 +14,7 @@ import profiling
 import render
 import replay
 import route
+import species_cli
 import verification
 
 ENGINE = Path(__file__).resolve().parents[1]
@@ -87,7 +88,7 @@ def main():
     rebuild.add_argument('resource', choices=('lighting',))
     rebuild.add_argument('--room', required=True)
     rebuild.set_defaults(handler=compile_resources)
-    for module in (change, diagnostics, live, replay, render, profiling, verification, import_unity):
+    for module in (change, diagnostics, live, replay, render, profiling, verification, import_unity, species_cli):
         module.register(commands)
     route.register(commands)
     args = parser.parse_args([arg for arg in sys.argv[1:] if arg != '--json'])

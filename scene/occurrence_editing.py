@@ -11,7 +11,6 @@ import re
 import subprocess
 import sys
 
-import bake
 import construction
 import district
 import editing
@@ -50,7 +49,7 @@ def _ordered(value, shape):
     return value
 
 
-def _token(manifest):
+def token(manifest):
     # `prepare` troca a revisão e regrava os números já normalizados; isso não invalida um rascunho aberto.
     opening = manifest['abertura']
     return editing.digest(dict(
@@ -189,7 +188,7 @@ class Desk:
         items = []
         for raw, manifest in manifests:
             stale = self._stale(manifest)
-            items.append(dict(id=manifest['id'], manifest=raw, token=_token(manifest), ready=not stale, stale=stale))
+            items.append(dict(id=manifest['id'], manifest=raw, token=token(manifest), ready=not stale, stale=stale))
         casts = [dict(id=cast, label=cast.capitalize() or 'Sem elenco') for cast in occurrence.CAST_RULES]
         return dict(items=items, errors=errors, ids=ids, template=template(ids), deposit=deposit(), casts=casts,
                     places=self._places())
@@ -252,6 +251,7 @@ class Desk:
             return _problem(error.detail)['text']
         package = self._package(manifest)
         tables = package.with_suffix('.studio')
+        import bake
         try:
             index = bake.require_base(package, package.with_suffix('.edit.json'))
         except ValueError:
@@ -264,6 +264,24 @@ class Desk:
             current = manifest['local']['revisao'] == scene.revision
         return '' if current else 'A cena mudou depois do preparo.'
 
+    def update(self, identifier, manifest, expected):
+        """Atualiza uma ocorrência existente exigindo o token lido; propaga Invalid com todos os campos."""
+        occ_id = occurrence._check_id(identifier)
+        owner = f'occurrence/{occ_id}'
+        if not isinstance(manifest, dict):
+            raise Invalid(owner, 'manifesto', 'manifesto inválido', 'Informe um objeto JSON.')
+        if 'id' not in manifest:
+            raise Invalid(owner, 'id', 'campo obrigatório ausente', f'Inclua "id": "{occ_id}" no manifesto.')
+        if manifest['id'] != occ_id:
+            raise Invalid(owner, 'id', f'id "{manifest["id"]}" diferente de "{occ_id}"',
+                          f'Ajuste "id" para "{occ_id}".')
+        if not isinstance(expected, str) or not expected:
+            raise Invalid(owner, 'token', 'token ausente',
+                          'Consulte o token com ./engine/run works occurrence show.')
+        valid, scene = self._accept(deepcopy(manifest), expected)
+        return dict(id=valid['id'], token=token(valid), manifesto=valid,
+                    avisos=occurrence.position_notices(valid, scene.doc))
+
     def _save(self, action):
         """Grava o rascunho e devolve o id dele, ou None com o motivo da recusa em `problems`."""
         try:
@@ -274,11 +292,11 @@ class Desk:
         self.problems = occurrence.position_notices(manifest, scene.doc)
         return manifest['id']
 
-    def _accept(self, manifest, token):
+    def _accept(self, manifest, expected):
         identifier = occurrence._check_id(manifest.get('id'))
         owner, path = f'occurrence/{identifier}', occurrence._manifest_path(identifier)
         previous = {}
-        if token is None:
+        if expected is None:
             if path.exists():
                 raise Invalid(owner, 'id', f'ocorrência "{identifier}" já existe', 'Escolha outro identificador.')
         else:
@@ -286,7 +304,7 @@ class Desk:
                 raise Invalid(owner, 'arquivo', 'o manifesto foi apagado fora do editor',
                               'Descarte as alterações do painel e crie a ocorrência de novo.')
             stored = occurrence.load_file(path, expected_id=identifier)
-            if _token(stored) != token:
+            if token(stored) != expected:
                 raise Invalid(owner, 'arquivo', 'o manifesto mudou fora do editor',
                               'Descarte as alterações do painel para ver a versão atual.')
             previous = stored['local']

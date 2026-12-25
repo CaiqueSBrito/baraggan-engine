@@ -179,7 +179,19 @@ def _execute_occurrence(args):
     if action == 'list':
         return occurrence.list_occurrences()
     if action == 'show':
-        return occurrence.show(args.id)
+        import occurrence_editing
+        result = occurrence.show(args.id)
+        result['token'] = occurrence_editing.token({k: v for k, v in result.items() if k != 'arquivos'})
+        return result
+    if action == 'update':
+        import occurrence_editing
+        try:
+            manifest = blueprint._input(args.manifesto)
+        except (OSError, ValueError) as error:
+            raise Invalid(f'occurrence/{args.id}', 'manifesto', str(error),
+                          'Informe um arquivo JSON válido ou - para entrada padrão.') from error
+        desk = occurrence_editing.Desk(occurrence.OCCURRENCES_DIR)
+        return desk.update(args.id, manifest, args.token)
     if action == 'prepare':
         return occurrence.prepare(args.id, district=args.district)
     if action == 'check':
@@ -302,6 +314,12 @@ def _parser():
     occ_prepare.add_argument('id', help='ID da ocorrência')
     occ_prepare.add_argument('--district', type=Path, default=None, help='Arquivo do bairro (padrão: do manifesto)')
     occ_prepare.add_argument('--json', action='store_true', help='Emitir JSON em uma linha')
+    occ_update = occ_sub.add_parser('update', help='Atualizar manifesto de uma ocorrência existente', allow_abbrev=False)
+    occ_update.add_argument('id', help='ID da ocorrência (ex.: vig-002)')
+    occ_update.add_argument('--manifesto', required=True, metavar='ARQUIVO',
+                            help='Manifesto JSON atualizado; - lê stdin')
+    occ_update.add_argument('--token', required=True, help='Token obtido em works occurrence show')
+    occ_update.add_argument('--json', action='store_true', help='Emitir JSON em uma linha')
     occ_create = occ_sub.add_parser('create', help='Criar manifesto de ocorrência numa casa ou na área do bairro', allow_abbrev=False)
     occ_create.add_argument('id', help='ID da ocorrência (a-z, 0-9, hífen; até 32 caracteres)')
     occ_create.add_argument('--casa', default=None,
