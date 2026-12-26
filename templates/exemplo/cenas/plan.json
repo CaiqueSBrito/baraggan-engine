@@ -1,0 +1,609 @@
+{
+  "rooms": {
+    "Sala": {
+      "id": "sala",
+      "rect": [
+        -2.49,
+        -0.73,
+        4.51,
+        5.27
+      ]
+    },
+    "Quarto": {
+      "id": "quarto",
+      "rect": [
+        -2.49,
+        5.27,
+        1.51,
+        10.27
+      ]
+    },
+    "Cozinha": {
+      "id": "cozinha",
+      "rect": [
+        1.51,
+        5.27,
+        4.51,
+        10.27
+      ]
+    }
+  },
+  "walls": {
+    "wall/sala/north": {
+      "opening": "door",
+      "center": 2.6,
+      "width": 1.1
+    },
+    "wall/sala/west": {
+      "opening": "window",
+      "center": 2.2
+    },
+    "wall/sala/east": {
+      "opening": "window",
+      "center": 3.9
+    },
+    "wall/quarto/north/sala": {
+      "opening": "door",
+      "center": -0.6,
+      "width": 0.95
+    },
+    "wall/cozinha/north/sala": {
+      "opening": "arch",
+      "center": 3.0,
+      "width": 1.3
+    },
+    "wall/quarto/west": {
+      "opening": "window",
+      "center": 7.8
+    },
+    "wall/cozinha/east": {
+      "opening": "window",
+      "center": 7.6
+    },
+    "wall/cozinha/south": {
+      "opening": "door",
+      "center": 3.0,
+      "width": 1.0
+    }
+  },
+  "studio": {
+    "bindings": {},
+    "graphs": {},
+    "imports": {
+      "armario": {
+        "bounds": [
+          [
+            -0.5973372459411621,
+            0.0,
+            -0.30831781029701233
+          ],
+          [
+            0.5973372459411621,
+            1.1818697452545166,
+            0.30831781029701233
+          ]
+        ],
+        "category": "Cozinha",
+        "digest": "2917508b6799e5625f8df3823cb853463cd5e448dbba883094b38db066d8b9f1",
+        "file": "imports/2917508b6799e5625f8df3823cb853463cd5e448dbba883094b38db066d8b9f1.glb",
+        "name": "armario",
+        "source": "armario.glb",
+        "triangles": 2227,
+        "units": "m",
+        "up": "Y",
+        "warnings": []
+      },
+      "cadeira": {
+        "bounds": [
+          [
+            -0.21661947667598724,
+            0.0,
+            -0.2883784770965576
+          ],
+          [
+            0.21661947667598724,
+            0.9732042551040649,
+            0.2883784770965576
+          ]
+        ],
+        "category": "Cozinha",
+        "digest": "d2801fa5a1232c74dc42b9ee040cf2e76080e0c38d32bdc9bcd035f4414d39cc",
+        "file": "imports/d2801fa5a1232c74dc42b9ee040cf2e76080e0c38d32bdc9bcd035f4414d39cc.glb",
+        "name": "cadeira",
+        "source": "cadeira.glb",
+        "triangles": 4999,
+        "units": "m",
+        "up": "Y",
+        "warnings": []
+      },
+      "cama": {
+        "bounds": [
+          [
+            -0.7461463809013367,
+            0.0,
+            -1.0205901861190796
+          ],
+          [
+            0.7461463809013367,
+            1.5345778465270996,
+            1.0205901861190796
+          ]
+        ],
+        "category": "Quarto",
+        "digest": "7983dbff46e976e038be488c40ecd776c1a860e643e947d2daa9591f6d48fa25",
+        "file": "imports/7983dbff46e976e038be488c40ecd776c1a860e643e947d2daa9591f6d48fa25.glb",
+        "name": "cama",
+        "source": "cama.glb",
+        "triangles": 9000,
+        "units": "m",
+        "up": "Y",
+        "warnings": []
+      },
+      "comoda": {
+        "bounds": [
+          [
+            -0.8575569987297058,
+            0.0,
+            -0.5034564733505249
+          ],
+          [
+            0.8575569987297058,
+            1.091038465499878,
+            0.5034564733505249
+          ]
+        ],
+        "category": "Quarto",
+        "digest": "9989ffe6cfc4842c1e6c42be6bb64a31af646c7f39bf4c033611195c6c52d1a9",
+        "file": "imports/9989ffe6cfc4842c1e6c42be6bb64a31af646c7f39bf4c033611195c6c52d1a9.glb",
+        "name": "comoda",
+        "source": "comoda.glb",
+        "triangles": 4000,
+        "units": "m",
+        "up": "Y",
+        "warnings": []
+      },
+      "criado-mudo": {
+        "bounds": [
+          [
+            -0.2522822916507721,
+            0.0,
+            -0.2543579936027527
+          ],
+          [
+            0.2522822916507721,
+            0.6155209541320801,
+            0.2543579936027527
+          ]
+        ],
+        "category": "Quarto",
+        "digest": "018e8163a61906689db4c068df188b00c9ae7034d521a33ccb51f845ec0a63bb",
+        "file": "imports/018e8163a61906689db4c068df188b00c9ae7034d521a33ccb51f845ec0a63bb.glb",
+        "name": "criado-mudo",
+        "source": "criado-mudo.glb",
+        "triangles": 470,
+        "units": "m",
+        "up": "Y",
+        "warnings": []
+      },
+      "estante": {
+        "bounds": [
+          [
+            -0.68697589635849,
+            -6.094714422033576e-08,
+            -0.29065102338790894
+          ],
+          [
+            0.68697589635849,
+            2.0634419918060303,
+            0.29065099358558655
+          ]
+        ],
+        "category": "Sala",
+        "digest": "81fee42602cf4951b09628792ca4317ca87569544292860b15bf11bc765b487a",
+        "file": "imports/81fee42602cf4951b09628792ca4317ca87569544292860b15bf11bc765b487a.glb",
+        "name": "estante",
+        "source": "estante.glb",
+        "triangles": 6000,
+        "units": "m",
+        "up": "Y",
+        "warnings": []
+      },
+      "livros": {
+        "bounds": [
+          [
+            -0.275797963142395,
+            0.0,
+            -0.08181355148553848
+          ],
+          [
+            0.2757979929447174,
+            0.23741832375526428,
+            0.08181355148553848
+          ]
+        ],
+        "category": "Sala",
+        "digest": "3a0be16362ea56d736634dae5f0977b870dfd4f282657cbda05f5f52a6b42926",
+        "file": "imports/3a0be16362ea56d736634dae5f0977b870dfd4f282657cbda05f5f52a6b42926.glb",
+        "name": "livros",
+        "source": "livros.glb",
+        "triangles": 6000,
+        "units": "m",
+        "up": "Y",
+        "warnings": []
+      },
+      "luminaria": {
+        "bounds": [
+          [
+            -0.10091878473758698,
+            0.0,
+            -0.3071655035018921
+          ],
+          [
+            0.10091878473758698,
+            0.8927286863327026,
+            0.3071655035018921
+          ]
+        ],
+        "category": "Quarto",
+        "digest": "971af6c27413da9b36abdbefc70eaef3c4ee6c7758c3a3885e04c04f4d2c5e02",
+        "file": "imports/971af6c27413da9b36abdbefc70eaef3c4ee6c7758c3a3885e04c04f4d2c5e02.glb",
+        "name": "luminaria",
+        "source": "luminaria.glb",
+        "triangles": 6000,
+        "units": "m",
+        "up": "Y",
+        "warnings": []
+      },
+      "mesa": {
+        "bounds": [
+          [
+            -0.5672082901000977,
+            0.0,
+            -0.35301241278648376
+          ],
+          [
+            0.5672082901000977,
+            0.7995429039001465,
+            0.35301241278648376
+          ]
+        ],
+        "category": "Cozinha",
+        "digest": "29974cc1943bbf01013c80a51fa2c53b3a8e7724697702337342d4b665c332d3",
+        "file": "imports/29974cc1943bbf01013c80a51fa2c53b3a8e7724697702337342d4b665c332d3.glb",
+        "name": "mesa",
+        "source": "mesa.glb",
+        "triangles": 196,
+        "units": "m",
+        "up": "Y",
+        "warnings": []
+      },
+      "mesa-centro": {
+        "bounds": [
+          [
+            -0.7703990936279297,
+            0.0,
+            -0.48681700229644775
+          ],
+          [
+            0.7703990936279297,
+            0.5232135653495789,
+            0.48681700229644775
+          ]
+        ],
+        "category": "Sala",
+        "digest": "06912634c08cd337d0cea80cc7204a07907bf318ac2ae4b62791f35ea5b15a0b",
+        "file": "imports/06912634c08cd337d0cea80cc7204a07907bf318ac2ae4b62791f35ea5b15a0b.glb",
+        "name": "mesa-centro",
+        "source": "mesa-centro.glb",
+        "triangles": 5000,
+        "units": "m",
+        "up": "Y",
+        "warnings": [
+          "O bake não aplica cores de vértice nem alvos de deformação."
+        ]
+      },
+      "planta": {
+        "bounds": [
+          [
+            -0.08400146663188934,
+            0.0,
+            -0.09230652451515198
+          ],
+          [
+            0.08400146663188934,
+            0.26731541752815247,
+            0.09230652451515198
+          ]
+        ],
+        "category": "Sala",
+        "digest": "9730b82189326a0314ca8309451a830b86b3a8e4c8183d09304aef4293f7302a",
+        "file": "imports/9730b82189326a0314ca8309451a830b86b3a8e4c8183d09304aef4293f7302a.glb",
+        "name": "planta",
+        "source": "planta.glb",
+        "triangles": 5999,
+        "units": "m",
+        "up": "Y",
+        "warnings": []
+      },
+      "poltrona": {
+        "bounds": [
+          [
+            -0.4242154359817505,
+            0.0,
+            -0.38288015127182007
+          ],
+          [
+            0.4242154359817505,
+            1.0650876760482788,
+            0.38288015127182007
+          ]
+        ],
+        "category": "Sala",
+        "digest": "7fd5f6e70aff338b453f052a23fadde1391643d9ed561dad3bbf308399c1b8b9",
+        "file": "imports/7fd5f6e70aff338b453f052a23fadde1391643d9ed561dad3bbf308399c1b8b9.glb",
+        "name": "poltrona",
+        "source": "poltrona.glb",
+        "triangles": 5600,
+        "units": "m",
+        "up": "Y",
+        "warnings": []
+      },
+      "sofa": {
+        "bounds": [
+          [
+            -0.9035836458206177,
+            0.0,
+            -0.4088757038116455
+          ],
+          [
+            0.9035836458206177,
+            0.7094888687133789,
+            0.4088757038116455
+          ]
+        ],
+        "category": "Sala",
+        "digest": "769b20f2a68ac66f68f925271e99ae62b5d7a4e86e1c66701bea3e2b494becfc",
+        "file": "imports/769b20f2a68ac66f68f925271e99ae62b5d7a4e86e1c66701bea3e2b494becfc.glb",
+        "name": "sofa",
+        "source": "sofa.glb",
+        "triangles": 2728,
+        "units": "m",
+        "up": "Y",
+        "warnings": []
+      },
+      "televisao": {
+        "bounds": [
+          [
+            -0.29999998211860657,
+            0.0,
+            -0.2354053407907486
+          ],
+          [
+            0.29999998211860657,
+            0.4568489193916321,
+            0.2354053407907486
+          ]
+        ],
+        "category": "Sala",
+        "digest": "0354f64c220524efeb0d37f6376ea3b5ea2a9167daae73d23c38472a0d87b3da",
+        "file": "imports/0354f64c220524efeb0d37f6376ea3b5ea2a9167daae73d23c38472a0d87b3da.glb",
+        "name": "televisao",
+        "source": "televisao.glb",
+        "triangles": 1918,
+        "units": "m",
+        "up": "Y",
+        "warnings": [
+          "O bake não aplica cores de vértice nem alvos de deformação."
+        ]
+      }
+    },
+    "instances": {
+      "A/instance/armario": {
+        "position": [
+          1.9,
+          0,
+          9.4
+        ],
+        "resource": "armario",
+        "scale": 1,
+        "solid": true,
+        "yaw": 90
+      },
+      "A/instance/cadeira-1": {
+        "position": [
+          2.35,
+          0,
+          7.6
+        ],
+        "resource": "cadeira",
+        "scale": 1,
+        "solid": true,
+        "yaw": 90
+      },
+      "A/instance/cadeira-2": {
+        "position": [
+          4.05,
+          0,
+          7.6
+        ],
+        "resource": "cadeira",
+        "scale": 1,
+        "solid": true,
+        "yaw": -90
+      },
+      "A/instance/cama": {
+        "position": [
+          -1.65,
+          0,
+          9.15
+        ],
+        "resource": "cama",
+        "scale": 1,
+        "solid": true,
+        "yaw": 180
+      },
+      "A/instance/comoda": {
+        "position": [
+          0.95,
+          0,
+          7.6
+        ],
+        "resource": "comoda",
+        "scale": 1,
+        "solid": true,
+        "yaw": -90
+      },
+      "A/instance/criado-mudo": {
+        "position": [
+          -0.55,
+          0,
+          9.95
+        ],
+        "resource": "criado-mudo",
+        "scale": 1,
+        "solid": true,
+        "yaw": 180
+      },
+      "A/instance/estante": {
+        "position": [
+          0.95,
+          0,
+          4.93
+        ],
+        "resource": "estante",
+        "scale": 1,
+        "solid": true,
+        "yaw": 180
+      },
+      "A/instance/livros": {
+        "position": [
+          0.1,
+          0.52,
+          1.85
+        ],
+        "resource": "livros",
+        "scale": 1,
+        "solid": false,
+        "yaw": 20
+      },
+      "A/instance/luminaria": {
+        "position": [
+          -0.55,
+          0.62,
+          9.9
+        ],
+        "resource": "luminaria",
+        "scale": 1,
+        "solid": false,
+        "yaw": 200
+      },
+      "A/instance/mesa": {
+        "position": [
+          3.2,
+          0,
+          7.6
+        ],
+        "resource": "mesa",
+        "scale": 1,
+        "solid": true,
+        "yaw": 0
+      },
+      "A/instance/mesa-centro": {
+        "position": [
+          -0.3,
+          0,
+          2.2
+        ],
+        "resource": "mesa-centro",
+        "scale": 1,
+        "solid": true,
+        "yaw": 90
+      },
+      "A/instance/planta": {
+        "position": [
+          0.95,
+          1.09,
+          7.1
+        ],
+        "resource": "planta",
+        "scale": 1,
+        "solid": false,
+        "yaw": 0
+      },
+      "A/instance/poltrona": {
+        "position": [
+          -1.3,
+          0,
+          4.4
+        ],
+        "resource": "poltrona",
+        "scale": 1,
+        "solid": true,
+        "yaw": 150
+      },
+      "A/instance/sofa": {
+        "position": [
+          -1.9,
+          0,
+          2.2
+        ],
+        "resource": "sofa",
+        "scale": 1,
+        "solid": true,
+        "yaw": 90
+      },
+      "A/instance/televisao": {
+        "position": [
+          3.95,
+          1.09,
+          1.5
+        ],
+        "resource": "televisao",
+        "scale": 1,
+        "solid": false,
+        "yaw": -90
+      },
+      "A/instance/movel-tv": {
+        "position": [
+          3.95,
+          0,
+          1.5
+        ],
+        "resource": "comoda",
+        "scale": 1,
+        "solid": true,
+        "yaw": -90
+      }
+    },
+    "prefabs": {},
+    "lights": {
+      "A/light/luz-001": {
+        "name": "Luz da sala",
+        "position": [
+          0.6,
+          2.35,
+          2.2
+        ],
+        "power": 1.0
+      },
+      "A/light/luz-002": {
+        "name": "Luz do quarto",
+        "position": [
+          -0.5,
+          2.35,
+          7.7
+        ],
+        "power": 1.0
+      },
+      "A/light/luz-003": {
+        "name": "Luz da cozinha",
+        "position": [
+          3.0,
+          2.35,
+          7.6
+        ],
+        "power": 1.0
+      }
+    }
+  }
+}

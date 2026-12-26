@@ -19,6 +19,7 @@ O código da engine usa a licença MIT (`LICENSE`). Os componentes abaixo mantê
 | [DejaVu](https://dejavu-fonts.github.io) | Fonte de rótulos de objetos | Bitstream Vera (`assets/Fonts/DejaVu.txt`) |
 | [100STYLE](https://zenodo.org/records/8127870) | Movimento de pessoas | CC BY 4.0 (`assets/Motion/Creditos-Movimento.txt`) |
 | Corpo livre da personagem jogável, feito com MPFB (MakeHuman Plugin for Blender) | Corpo e roupa | CC0 (`assets/Elenco/Corpo/Creditos.txt`) |
+| Móveis da [Poly Haven](https://polyhaven.com) | Projeto de exemplo | CC0 (`templates/exemplo/Creditos.txt`) |
 | Sons livres: Kenney, rubberduck (OpenGameArt), [Freesound](https://freesound.org) e síntese própria | Efeitos sonoros | CC0 1.0 (`assets/Sounds/sons.json`) |
 | Superfícies da [Poly Haven](https://polyhaven.com) | Texturas de piso e parede | CC0 1.0 (`assets/Source/Superficies/Creditos-Superficies.txt`) |
 

@@ -22,7 +22,7 @@ import studio
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCENE_DIR = Path(__file__).resolve().parent
 EMPTY_PLAN = REPO_ROOT / 'projeto' / 'cenas' / 'plantas' / 'vazia.json'
-FORBIDDEN_TERMS = ('VIGÍLIA', 'Venn', 'Daren', 'Mara', 'Lia', 'Nilo', 'Bane', '.glb')
+FORBIDDEN_TERMS = ('VIGÍLIA', 'Venn', 'Daren', 'Mara', 'Lia', 'Nilo', 'Bane')
 
 
 def _assert_invalid(test_case, callable_obj, *args, expected_field=None, **kwargs):
@@ -72,14 +72,14 @@ class ProjectsTests(unittest.TestCase):
 
     def test_templates_and_creation(self):
         templates = projects.list_templates()
-        self.assertEqual([t['id'] for t in templates[:2]], ['casa', 'bairro'])
+        self.assertEqual([t['id'] for t in templates], ['casa', 'bairro', 'exemplo'])
         for tpl in templates:
             self.assertTrue(tpl['capa'])
             self.assertTrue(Path(tpl['capa']).is_file())
             self.assertEqual(Path(tpl['capa']).read_bytes()[:8], b'\x89PNG\r\n\x1a\n')
 
         empty_bytes = EMPTY_PLAN.read_bytes()
-        for tpl_id, expect_district in (('casa', False), ('bairro', True)):
+        for tpl_id, expect_district in (('casa', False), ('bairro', True), ('exemplo', False)):
             with self.subTest(template=tpl_id):
                 nome = f'Meu {tpl_id}'
                 dest = self.root / nome
@@ -93,7 +93,8 @@ class ProjectsTests(unittest.TestCase):
                 self.assertFalse((dest / 'capa.png').exists())
 
                 self.assertEqual((dest / '.gitignore').read_text(encoding='utf-8').splitlines(), ['.umbra/', 'exportado/'])
-                self.assertEqual((dest / 'cenas' / 'plan.json').read_bytes(), empty_bytes)
+                self.assertEqual((dest / 'cenas' / 'plan.json').read_bytes(),
+                                 (projects.TEMPLATES / tpl_id / 'cenas' / 'plan.json').read_bytes())
                 self.assertEqual((dest / 'cenas' / 'plantas' / 'vazia.json').read_bytes(), empty_bytes)
                 for dirname in ('ocorrencias', 'criaturas', 'modelos', 'vozes'):
                     folder = dest / dirname
@@ -104,9 +105,15 @@ class ProjectsTests(unittest.TestCase):
                 self.assertEqual(manifest['formato'], 1)
                 self.assertEqual(manifest['nome'], nome)
 
+                plan = json.loads((dest / 'cenas' / 'plan.json').read_text(encoding='utf-8'))
+                cited = {Path(item['file']).name for item in plan.get('studio', {}).get('imports', {}).values()}
+                self.assertEqual(cited, {p.name for p in dest.rglob('*.glb')})
+                self.assertEqual(bool(cited), tpl_id == 'exemplo')
+
                 for file_path in dest.rglob('*'):
-                    if file_path.is_file():
+                    if file_path.is_file() and file_path.suffix != '.glb':
                         content = file_path.read_text(encoding='utf-8')
+                        self.assertNotIn('/home/', content)
                         for term in FORBIDDEN_TERMS:
                             self.assertNotIn(term, content, f'{term} encontrado em {file_path}')
 

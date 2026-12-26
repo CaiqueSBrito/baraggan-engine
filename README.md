@@ -36,7 +36,7 @@ Deixe `slangc` no `PATH`. `./engine/run doctor` mostra o que falta.
 ./engine/run projects
 ```
 
-1. Escolha **Novo projeto**, dê um nome e comece por **Casa vazia** ou **Bairro inicial**. O primeiro preparo leva cerca de um minuto.
+1. Escolha **Novo projeto**, dê um nome e comece por **Casa de exemplo** (mobiliada), **Casa vazia** ou **Bairro inicial**. O primeiro preparo leva cerca de um minuto.
 2. Na aba **Cena**, mova a câmera com o botão direito e `W A S D`. Arraste um modelo da **Biblioteca** para o cômodo.
 3. Na aba **Planta**, puxe uma parede para mudar o tamanho do cômodo.
 4. Em **Biblioteca > Blueprints > Prontos**, arraste o **Quadro de luz** até um objeto: acioná-lo no jogo corta e religa a energia. Também dá para criar um blueprint do zero.
@@ -46,7 +46,7 @@ Deixe `slangc` no `PATH`. `./engine/run doctor` mostra o que falta.
 O mesmo começo pelo terminal:
 
 ```bash
-./engine/run project new --name "Meu Jogo" --dir ~/jogos --template casa
+./engine/run project new --name "Meu Jogo" --dir ~/jogos --template exemplo
 ./engine/run --project ~/jogos/"Meu Jogo" editor
 ./engine/run --project ~/jogos/"Meu Jogo" project export --dir ~/saida
 ```

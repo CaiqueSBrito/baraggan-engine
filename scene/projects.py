@@ -20,7 +20,7 @@ FORMAT = project.FORMAT
 ENGINE = Path(__file__).resolve().parents[1]
 TEMPLATES = ENGINE / 'templates'
 EMPTY_DIRS = ('ocorrencias', 'criaturas', 'modelos', 'vozes')
-TEMPLATE_ORDER = ('casa', 'bairro')
+TEMPLATE_ORDER = ('casa', 'bairro', 'exemplo')
 MONTHS = ('jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez')
 
 
