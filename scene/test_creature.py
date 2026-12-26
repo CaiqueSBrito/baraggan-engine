@@ -23,6 +23,10 @@ BUILD = ENGINE / 'build'
 SDK = Path.home() / '.local/share/vigilia-sdk'
 SOURCES = ('venn/creature.cpp', 'venn/creature_species.cpp', 'venn/navigation.cpp', 'venn/acoustics.cpp',
            'venn/exploration.cpp', 'venn/playable.cpp', 'venn/footing.cpp', 'scene/creature_probe.cpp')
+# Fontes do blueprint: venn/blueprint*.cpp e os nós venn/nodes/*.cpp, em ordem e relativas à engine.
+BLUEPRINT = tuple(sorted(
+    [*(p.relative_to(ENGINE).as_posix() for p in (ENGINE / 'venn').glob('blueprint*.cpp')),
+     *(p.relative_to(ENGINE).as_posix() for p in (ENGINE / 'venn' / 'nodes').glob('*.cpp'))]))
 
 
 def environment():

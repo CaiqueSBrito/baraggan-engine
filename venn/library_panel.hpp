@@ -11,12 +11,12 @@ struct LibraryPanel {
     // Dados do editor emprestados por um quadro. `blocked` diz por que nada pode ser inserido agora e
     // `homeless`, por que nenhuma criatura pode; `species` é a lista de espécies, nula antes de lida.
     struct Contents {
-        const nlohmann::json &catalog, &draft, &layers, &clips;
+        const nlohmann::json &catalog, &draft, &layers, &clips, &ready;
         const char* blocked = nullptr;
         const nlohmann::json* species = nullptr;
         const char* homeless = nullptr;
     };
-    // `op`: place, instantiate, create_sound, material, blueprint, inspect, pick (escolher arquivo),
+    // `op`: place, instantiate, create_sound, material, blueprint, ready (blueprint pronto), inspect, pick (escolher arquivo),
     // species (abrir a espécie) ou new_species.
     nlohmann::json draw(const Contents& contents);
     // Detalhes do modelo ou prefab escolhido por último; falso se não houver.
@@ -28,7 +28,7 @@ struct LibraryPanel {
     nlohmann::json importForm(const Contents& contents);
 
 private:
-    enum Category { Models, Prefabs, Materials, Sounds, Blueprints, Species, Categories };
+    enum Category { Models, Prefabs, Materials, Sounds, Blueprints, Ready, Species, Categories };
     struct Tab { std::string query, selected; };
     std::array<Tab,Categories> tabs;
     int open = Models;

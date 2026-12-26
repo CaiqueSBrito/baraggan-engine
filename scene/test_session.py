@@ -119,6 +119,7 @@ class Window:
             assert numbers[4] and numbers[6]
             self.pieces.append(dict(path=path, baked=list(numbers[7:])))
         json.loads(self.text())
+        self.header = json.loads(self.text())
         self.snapshot(True)
 
     def snapshot(self, fresh):

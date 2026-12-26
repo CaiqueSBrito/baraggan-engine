@@ -19,7 +19,7 @@ FILTERS = ('house', 'room', 'entity', 'resource', 'kind')
 CATEGORIES = ('npc', *studio.DEVICE_KINDS)
 PROPOSALS = ('preview', 'add', 'duplicate', 'remove', 'dialogue', 'category')
 OPTIONS = {
-    'plan': ('path', 'Planta individual, como instância A (padrão: Casa dos Venn).'),
+    'plan': ('path', 'Planta individual, como instância A (padrão: a do projeto).'),
     'district': ('path', 'Bairro; caminhos das plantas são relativos a este arquivo.'),
     'house': ('id', 'ID da construção.'),
     'room': ('string', 'Nome ou ID do cômodo, incluindo suas paredes compartilhadas.'),

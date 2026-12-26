@@ -27,6 +27,7 @@ void Editor::graphSpace(View& view) {
     using Kind = GraphEditor::Reply::Kind;
     switch (reply.kind) {
     case Kind::None: break;
+    case Kind::Ready: break; // Só o inspetor do objeto oferece.
     case Kind::Bind:
         if (!bindBlueprint(reply.object,reply.graph)) break;
         graph.open(reply.graph);
@@ -49,9 +50,10 @@ void Editor::graphSpace(View& view) {
 }
 
 void Editor::blueprintSection(const std::string& id) {
-    const auto reply = graph.section(draft,types,entities,id);
+    const auto reply = graph.section(draft,types,entities,ready,id);
     if (reply.record) recordStudio();
     if (reply.kind == GraphEditor::Reply::Bind) bindBlueprint(reply.object,reply.graph);
+    else if (reply.kind == GraphEditor::Reply::Ready) useReady(reply.object,reply.graph);
     else if (reply.kind == GraphEditor::Reply::Open) openBlueprint(reply.object);
 }
 
@@ -101,6 +103,23 @@ bool Editor::bindBlueprint(const std::string& id, const std::string& name) {
     recordStudio();
     notify(draft.at("graphs").at(name).at("parameters").empty() ? "Blueprint "+name+" vinculado." :
            "Blueprint "+name+" vinculado. Escolha as referências deste objeto.");
+    return true;
+}
+
+bool Editor::useReady(std::string id, std::string name) {
+    const auto found = std::ranges::find_if(ready,[&](const Json& entry) { return entry.at("id") == name; });
+    if (found == ready.end()) return false;
+    const std::string title = found->at("titulo");
+    if (const auto why = GraphEditor::refusal(found->at("graph"),types,entities,id); !why.empty()) {
+        notify("O blueprint pronto \""+title+"\" não serve a este objeto: "+why+".");
+        return false;
+    }
+    recordStudio(); // O que estava em edição é outro passo.
+    if (!arrange({{"op","blueprint"},{"library",name},{"owner",id}},{})) return false;
+    if (const auto at = std::ranges::find(objects,id,&Object::id); at != objects.end() && selected != int(at-objects.begin()))
+        select(int(at-objects.begin()));
+    notify("\""+title+"\" posto neste objeto. "+(found->at("graph").at("parameters").empty() ?
+           "Ajuste no inspetor; Ctrl+S publica." : "Escolha as referências no inspetor."));
     return true;
 }
 

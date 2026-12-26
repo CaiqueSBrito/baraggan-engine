@@ -1,9 +1,12 @@
 #include "blueprint.hpp"
 #include "dialogue.hpp"
 #include "navigation.hpp"
+#include "nodes/energia.hpp"
+#include "nodes/tela.hpp"
 #include <glm/geometric.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <deque>
@@ -96,7 +99,7 @@ void checkFields(const nlohmann::json& value, const std::string& where,
     }
 }
 
-const std::string& requireId(const nlohmann::json& value, const std::string& where) {
+std::string requireId(const nlohmann::json& value, const std::string& where) {
     if (!value.is_string() || value.get_ref<const std::string&>().empty())
         fail(where + ": esperado um ID não vazio");
     return value.get_ref<const std::string&>();
@@ -147,6 +150,7 @@ struct PinSpec {
 struct NodeSpec {
     std::string_view name, title, group, kind, target;
     std::vector<PinSpec> inputs, outputs;
+    void (*run)(NodeCall&) = nullptr; // Operação de nodes/; nulo para os nós do switch.
 };
 
 struct CatalogEntry {
@@ -157,6 +161,8 @@ constexpr CatalogEntry catalogEntries[] = {
 #define VENN_BLUEPRINT_NODE(id, title, group, kind, target, pins, description) \
     {id, title, group, #kind, target, pins},
 #include "blueprint.inc"
+#include "nodes/energia.inc"
+#include "nodes/tela.inc"
 #undef VENN_BLUEPRINT_NODE
 };
 
@@ -194,6 +200,15 @@ std::vector<PinSpec> parsePins(std::string_view text, std::string_view where) {
     return pins;
 }
 
+// Operação de nodes/ para o nome do nó, se ele tiver uma.
+void (*runFor(std::string_view name))(NodeCall&) {
+    for (const NodeEntry& entry : powerNodes())
+        if (entry.id == name) return entry.run;
+    for (const NodeEntry& entry : screenNodes())
+        if (entry.id == name) return entry.run;
+    return nullptr;
+}
+
 class Catalog {
 public:
     Catalog() {
@@ -204,6 +219,7 @@ public:
             spec.group = entry.group;
             spec.kind = entry.kind;
             spec.target = entry.target;
+            spec.run = runFor(spec.name);
             if (spec.kind != "event" && spec.kind != "action" && spec.kind != "flow" && spec.kind != "value")
                 fail("Catálogo de blueprints: tipo de nó inválido: " + std::string(spec.name));
             auto bar = entry.pins.find('|');
@@ -243,6 +259,7 @@ enum class Op : std::uint8_t {
     ReadVariable, WriteVariable,
     NpcActivated, NpcNear, NpcArrived, NpcWalk, NpcStop, NpcFace, NpcFacePlayer,
     NpcAnimate, NpcFall, NpcMood, NpcGesture, NpcSpeak, NpcDistance, NpcWalking, NpcMark, NpcUnmark,
+    Call, CallValue,
 };
 
 bool isEvent(Op op) {
@@ -254,7 +271,7 @@ bool isEvent(Op op) {
 bool isValue(Op op) {
     return op == Op::Compare || op == Op::CompareText || op == Op::And || op == Op::Or ||
         op == Op::Not || op == Op::Add || op == Op::ReadVariable || op == Op::NpcDistance ||
-        op == Op::NpcWalking;
+        op == Op::NpcWalking || op == Op::CallValue;
 }
 
 bool isExecutable(Op op) { return !isEvent(op) && !isValue(op); }
@@ -373,6 +390,8 @@ struct Node {
     std::uint32_t wire = Machine::kNoInstance;
     std::uint8_t outCount = 0;
     std::uint8_t operation = 0;
+    std::uint8_t valuePins = 0; // Pinos de valor do nó de nodes/, em ordem: cada um é o slot de mesmo número.
+    void (*run)(NodeCall&) = nullptr;
 };
 
 struct EventInfo {
@@ -740,20 +759,23 @@ Program parseGraph(const nlohmann::json& graph, const std::string& name) {
         const auto& nodeJson = graph["nodes"][i];
         const std::string location = where + ".nodes[" + std::to_string(i) + "]";
         checkFields(nodeJson, location, {"id", "type", "values"}, {"x", "y", "variavel", "operacao"});
-        const auto& id = requireId(nodeJson["id"], location + ".id");
-        const auto& type = requireId(nodeJson["type"], location + ".type");
+        const auto id = requireId(nodeJson["id"], location + ".id");
+        const auto type = requireId(nodeJson["type"], location + ".type");
         const NodeSpec* spec = catalog.find(type);
         if (!spec) fail(location + ": tipo de nó desconhecido: " + type);
         if (nodeIndex.contains(id)) fail(where + ", nó " + id + ": ID de nó duplicado");
         const std::string nodeWhere = where + ", nó " + id;
         Node node;
-        node.op = opFor(spec->name);
+        node.run = spec->run;
+        node.op = !spec->run ? opFor(spec->name)
+            : spec->kind == "value" ? Op::CallValue : Op::Call;
         node.outCount = static_cast<std::uint8_t>(spec->outputs.size());
         std::size_t valueCount = 0;
         for (const auto& pin : spec->inputs)
             if (pin.type != PinType::Exec) ++valueCount;
         node.extra = static_cast<std::uint32_t>(prog.extraInputs.size());
         node.extraCount = static_cast<std::uint8_t>(valueCount > 2 ? valueCount - 2 : 0);
+        node.valuePins = static_cast<std::uint8_t>(valueCount);
         prog.extraInputs.resize(prog.extraInputs.size() + node.extraCount);
         if (nodeJson.contains("x")) numberLiteral(nodeJson["x"], nodeWhere + ".x");
         if (nodeJson.contains("y")) numberLiteral(nodeJson["y"], nodeWhere + ".y");
@@ -1145,8 +1167,38 @@ struct NpcRuntime {
 };
 
 } // namespace blueprint_detail
+// Estado de uma chamada de nodes/: o nó só lê e escreve por NodeCall.
+struct NodeCall::Frame {
+    const blueprint_detail::Program& program;
+    std::array<blueprint_detail::Value, 8> in{}; // Pinos de valor; o maior nó tem 2.
+    std::array<bool, 8> given{};                 // Pino ligado ou com valor no grafo.
+    blueprint_detail::Value out;
+    int exit = -1;                               // Saída escolhida; -1 termina o fio.
+    std::string reason;                          // Motivo da parada; vazio se não parou.
+};
+
+double NodeCall::number(std::size_t pin, double otherwise) const {
+    return frame_.given[pin] ? frame_.in[pin].number : otherwise;
+}
+
+bool NodeCall::flag(std::size_t pin) const {
+    return frame_.given[pin] && frame_.in[pin].boolean;
+}
+
+std::string_view NodeCall::text(std::size_t pin) const {
+    return frame_.program.strings[frame_.in[pin].text];
+}
+
+void NodeCall::out(bool value) { frame_.out.boolean = value; }
+
+void NodeCall::go(std::size_t exit) { frame_.exit = static_cast<int>(exit); }
+
+void NodeCall::stop(std::string reason) { frame_.reason = std::move(reason); }
+
 
 using namespace blueprint_detail;
+
+std::string graphFingerprint(const nlohmann::json& graph) { return hex64(semanticFingerprint(graph)); }
 
 struct Machine::Impl {
     std::vector<Program> programs;
@@ -1415,10 +1467,12 @@ struct Machine::Impl {
         for (std::uint32_t i = 0; i < instances.size(); ++i) collect(i, false);
     }
 
-    void halt(Instance& instance, const std::string& reason) {
+    void halt(Instance& instance, const std::string& reason, bool atNode = false) {
         if (instance.halted) return;
         instance.halted = true;
-        instance.error = "Blueprint " + instance.program->name + ", objeto " + instance.object + ": " + reason;
+        std::string where = "Blueprint " + instance.program->name + ", objeto " + instance.object;
+        if (atNode) where += ", nó " + instance.program->ids[instance.node];
+        instance.error = where + ": " + reason;
         if (!failure) {
             failure = instance.error;
             const bool known = instance.node != Machine::kNoInstance;
@@ -1460,11 +1514,36 @@ struct Machine::Impl {
         return {};
     }
 
+    // Roda um nó de nodes/. As entradas vêm antes; se alguma parar o grafo, o nó não roda.
+    bool callNode(Instance& instance, std::uint32_t nodeIndex, NodeCall::Frame& frame) {
+        const Program& program = *instance.program;
+        const Node& node = program.nodes[nodeIndex];
+        for (std::uint8_t pin = 0; pin < node.valuePins; ++pin) {
+            const Input& input = inputAt(program, node, pin);
+            frame.given[pin] = input.kind != Input::Kind::None;
+            if (frame.given[pin]) frame.in[pin] = evalInput(instance, input);
+            if (instance.halted) return false;
+        }
+        Systems* scene = activeHost ? activeHost->systems() : nullptr;
+        static Systems empty;
+        NodeCall call(scene ? *scene : empty, frame);
+        node.run(call);
+        if (frame.reason.empty()) return true;
+        instance.node = nodeIndex;
+        halt(instance, frame.reason, true);
+        return false;
+    }
+
     Value evalValue(Instance& instance, std::uint32_t nodeIndex) {
         if (instance.stamps[nodeIndex] == instance.stamp) return instance.cache[nodeIndex];
         const Node& node = instance.program->nodes[nodeIndex];
         Value result;
         switch (node.op) {
+        case Op::CallValue: {
+            NodeCall::Frame frame{*instance.program};
+            if (callNode(instance, nodeIndex, frame)) result = frame.out;
+            break;
+        }
         case Op::ReadVariable:
             result = instance.variables[node.variable];
             break;
@@ -1557,6 +1636,13 @@ struct Machine::Impl {
             if (!step(instance)) return;
             const Node& node = program.nodes[nodeIndex];
             switch (node.op) {
+            case Op::Call: {
+                beginConsumption(instance);
+                NodeCall::Frame frame{program};
+                if (!callNode(instance, nodeIndex, frame)) return;
+                if (frame.exit >= 0 && !pushOut(instance, wire, node, static_cast<std::uint8_t>(frame.exit))) return;
+                break;
+            }
             case Op::Condition: {
                 beginConsumption(instance);
                 const Value test = evalInput(instance, node.a);

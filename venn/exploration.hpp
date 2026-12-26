@@ -23,6 +23,7 @@
 
 namespace venn {
 class Audio;
+struct Systems;
 struct View;
 class Machine;
 class Navigator;
@@ -204,6 +205,8 @@ public:
     void circuits(View& view, float dt);
     // Liga a gravação das falas, para a duração real.
     void attach(const Audio* audio) { sound = audio; }
+    // Sistemas da cena para os blueprints; nulo: nenhum.
+    void join(Systems* sys) { systems = sys; }
     void advance(View& view, Movement input, float dt, Audio& audio);
     void interact();
     bool focused() const { return inspecting() || focus > 0; }
@@ -271,6 +274,7 @@ private:
     std::string speaker; // Quem fala agora, para `npcs()`; vazio: ninguém.
     Utterance speakerMouth{};
     const Audio* sound = nullptr; // De onde vem a duração das falas gravadas.
+    Systems* systems = nullptr; // Sistemas da cena que os nós usam; nulo: nenhum.
     mutable std::vector<int> close, touching; // Rascunho das buscas por corpos.
     const Body& body(int i) const { return i < room.rug() ? moving[i] : room.bodies[i]; }
     bool clear(int index, const Body& candidate, glm::vec2 player) const;

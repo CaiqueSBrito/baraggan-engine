@@ -16,7 +16,7 @@ public:
     using Json = nlohmann::json;
     // O que o quadro pede ao editor, dono da seleção, do histórico e da cena.
     struct Reply {
-        enum Kind { None, Select, Bind, Open, Show, Test } kind = None;
+        enum Kind { None, Select, Bind, Ready, Open, Show, Test } kind = None;
         std::string object, graph;
         bool record = false; // Fecha um passo do desfazer agora, sem esperar o mouse.
     };
@@ -25,7 +25,7 @@ public:
     Reply draw(Json& d, const Json& types, const Workspace& workspace, const Json& entities,
                std::string_view house, const std::string& chosen);
     // Vínculo de um objeto, dentro da janela de quem chama.
-    Reply section(Json& d, const Json& types, const Json& entities, const std::string& id);
+    Reply section(Json& d, const Json& types, const Json& entities, const Json& ready, const std::string& id);
     void open(const std::string& graph, std::string_view node = {});
     // Canto do quadro reservado à imagem da cena; tamanho zero quando não há o que mostrar.
     Area preview(const Workspace& workspace) const;
@@ -36,6 +36,8 @@ public:
     // Por que o objeto não aceita o blueprint; vazio se aceita. Mesma regra do validador.
     static std::string refusal(const Json& d, const Json& types, const Json& entities, const std::string& id,
                                const std::string& graph);
+    // O mesmo, para um grafo que ainda não está no projeto.
+    static std::string refusal(const Json& graph, const Json& types, const Json& entities, const std::string& id);
     static void bind(Json& d, const std::string& id, const std::string& graph);
 
 private:
@@ -84,6 +86,8 @@ private:
     enum class Dialog { None, Create, Rename, Remove } dialog = Dialog::None;
     search::Box box; // Só uma lista de escolha fica aberta por vez.
     Json before;     // Nós como estavam antes de arrastar um cartão; nulo fora do arraste.
+    Json checked;    // Grafo comparado por último com a origem dele, e o resultado.
+    bool pristine = false;
     float grabX = 0, grabY = 0;
     float panX = 0, panY = 0, zoom = 1; // Ponto do quadro no canto da área, e a escala.
     float spawnX = 0, spawnY = 0;       // Onde nasce o próximo nó, em coordenadas do quadro.

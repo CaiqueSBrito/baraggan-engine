@@ -17,7 +17,8 @@ from test_creature import ENGINE, compile_probe
 LEFT_OUT = {'main.cpp', 'menu.cpp', 'title.cpp', 'camera.cpp', 'gamepad.cpp', 'renderer.cpp',
             'audio.cpp', 'incident.cpp', 'demolition.cpp', 'rubble.cpp', 'ragdoll.cpp', 'solids.cpp', 'profile.cpp'}
 SOURCES = ('scene/case_probe.cpp', *(f'venn/{p.name}' for p in sorted((ENGINE / 'venn').glob('*.cpp'))
-                                      if p.name not in LEFT_OUT and not p.name.startswith('editor')))
+                                      if p.name not in LEFT_OUT and not p.name.startswith('editor')),
+           *(f'venn/nodes/{p.name}' for p in sorted((ENGINE / 'venn' / 'nodes').glob('*.cpp'))))
 FLAGS = ('-I', ENGINE / 'build', '-I', ENGINE / 'build/_deps/jolt-src', '-iquote', ENGINE / 'venn')
 
 

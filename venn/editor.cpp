@@ -268,6 +268,7 @@ void Editor::enter() {
     }
     bakedCount = objects.size();
     types = Json::parse(text());
+    ready = Json::parse(text());
     snapshot(true);
 }
 

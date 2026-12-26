@@ -15,6 +15,7 @@ import district
 import editing
 import furniture
 import life
+import library_blueprints
 import project
 import scenery
 import streets
@@ -57,6 +58,8 @@ CONTENT_SPECS = {
     'instantiate':   dict(required=('house', 'name', 'position'), optional=(), house='required',
                           texts=('name',), vec3=('position',),
                           exists=('prefabs', 'prefab não encontrado', 'Use um ID presente em studio.prefabs')),
+    'blueprint':     dict(required=('library', 'owner'), optional=('house', 'refs', 'values'), house='optional',
+                          texts=('library', 'owner')),
 }
 CONTENT_OPS = tuple(CONTENT_SPECS)
 STUDIO_SECTIONS = (
@@ -79,9 +82,10 @@ STUDIO_TRIMMERS = {
     'ambients': lambda data, _doc: studio.trim_ambients(data),
     'players': lambda data, _doc: studio.trim_players(data),
     'life': _trim_life,
+    'origins': lambda data, _doc: studio.trim_origins(data),
 }
 SHOW_SECTIONS = (
-    'district', *STUDIO_SECTIONS, 'imports', 'prefabs', 'removed', 'graphs', 'bindings',
+    'district', *STUDIO_SECTIONS, 'imports', 'prefabs', 'removed', 'graphs', 'bindings', 'origins',
     'studio', 'blueprint', 'construction', 'scene',
 )
 FIX = 'Corrija o campo indicado e gere outra prévia'
@@ -110,7 +114,9 @@ def _document(args):
     try:
         if args.plan is not None:
             return editing.Document(Path(args.plan), neighborhood=False)
-        return editing.Document(Path(args.district or project.DISTRICT), neighborhood=True)
+        if args.district is not None:
+            return editing.Document(Path(args.district), neighborhood=True)
+        return editing.Document(*project.main_place())
     except (OSError, ValueError) as error:
         raise Invalid('change', 'source', str(error), 'Informe um arquivo válido em --plan ou --district') from error
 
@@ -278,10 +284,15 @@ def _content(doc, data, items):
                     action['kind'] = options.get('kind')
                 result = authoring._arrange(doc, data, root, action, target, 'entity')
             else:
-                root = _house(doc, options['house']) if 'house' in options else ''
+                if command == 'blueprint':
+                    # Sem house, a casa é a do próprio objeto.
+                    owner = options['owner']
+                    root = _house(doc, options['house']) if 'house' in options else authoring._house_of(doc, owner)
+                else:
+                    root = _house(doc, options['house']) if 'house' in options else ''
+                    name = options.get('name')
+                    owner = name if isinstance(name, str) and name else root
                 action = dict(op=command) | {k: v for k, v in options.items() if k != 'house'}
-                name = options.get('name')
-                owner = name if isinstance(name, str) and name else root
                 result = authoring._arrange(doc, data, root, action, owner, command)
             created.append(dict(op=command, created=result))
     return created
@@ -687,7 +698,8 @@ def _catalog():
                 patch='JSON Merge Patch (RFC 7386: null remove), com poda de objetos esvaziados por null (exceto seções fixas como instances) e limpeza de valores padrão',
                 sections=_studio_catalog(),
             ),
-            blueprint=dict(maps=['graphs', 'bindings'], nodes=sorted(blueprint.catalog())),
+            blueprint=dict(maps=['graphs', 'bindings'], nodes=sorted(blueprint.catalog()),
+                           library=[entry['id'] for entry in library_blueprints.all_ready()]),
             scene=dict(
                 editable=editable,
                 components={k: scat['components'][k] for k in editable},
@@ -814,7 +826,7 @@ def _guard(function):
 def _scope(parser):
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--plan', help='Planta individual (plan.json)')
-    group.add_argument('--district', help='Bairro (district.json); padrão: o bairro do projeto')
+    group.add_argument('--district', help='Bairro (district.json); padrão: o bairro do projeto ou, sem ele, a planta')
 
 
 def register(commands):

@@ -1,6 +1,7 @@
 #include "graph_editor.hpp"
 #include "editor_ui.hpp"
 #include "text_input.hpp"
+#include "blueprint.hpp"
 
 #include <imgui_internal.h> // Abertura na janela para a imagem da cena e fim de um arraste.
 #include <algorithm>
@@ -798,7 +799,13 @@ std::string GraphEditor::refusal(const Json& d, const Json& types, const Json& e
     const auto& kind = text(field(entities,id),"kind");
     if (!bindable(kind)) return "só objeto, interruptor e NPC aceitam blueprint";
     const auto found = d.at("graphs").find(graph);
-    return found == d.at("graphs").end() ? "não existe mais" : refusedFor(*found,types,kind);
+    return found == d.at("graphs").end() ? "não existe mais" : refusal(*found,types,entities,id);
+}
+
+std::string GraphEditor::refusal(const Json& graph, const Json& types, const Json& entities, const std::string& id) {
+    const auto& kind = text(field(entities,id),"kind");
+    if (!bindable(kind)) return "só objeto, interruptor e NPC aceitam blueprint";
+    return refusedFor(graph,types,kind);
 }
 
 void GraphEditor::bind(Json& d, const std::string& id, const std::string& graph) {
@@ -1091,6 +1098,10 @@ void GraphEditor::dialogs(Json& d, const Area& center) {
             return false;
         });
         graphs[draftName] = std::move(graphs.at(graphId));
+        if (const auto origins = d.find("origins"); origins != d.end() && origins->contains(graphId)) {
+            (*origins)[draftName] = std::move(origins->at(graphId));
+            origins->erase(graphId);
+        }
         graphs.erase(graphId);
         graphId = draftName;
     }
@@ -1102,6 +1113,10 @@ void GraphEditor::dialogs(Json& d, const Area& center) {
                                       "objetos perdem o vínculo, as referências e os ajustes.").c_str());
     if (ImGui::Button("Apagar")) {
         eachBinding(d,graphId,[](Json&) { return true; });
+        if (const auto origins = d.find("origins"); origins != d.end()) {
+            origins->erase(graphId);
+            if (origins->empty()) d.erase("origins");
+        }
         graphs.erase(graphId);
         ImGui::CloseCurrentPopup();
     }
@@ -1972,7 +1987,7 @@ void GraphEditor::chooseGraph(const Json& d, const Json& types, const Json& enti
     ImGui::EndPopup();
 }
 
-GraphEditor::Reply GraphEditor::section(Json& d, const Json& types, const Json& entities, const std::string& id) {
+GraphEditor::Reply GraphEditor::section(Json& d, const Json& types, const Json& entities, const Json& ready, const std::string& id) {
     Reply reply;
     const auto& entity = field(entities,id);
     const auto& kind = text(entity,"kind");
@@ -1992,6 +2007,20 @@ GraphEditor::Reply GraphEditor::section(Json& d, const Json& types, const Json& 
         ImGui::BeginDisabled(graphs.empty());
         chooseGraph(d,types,entities,id,"Usar existente",reply);
         ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Usar pronto")) {
+            std::vector<search::Entry> entries;
+            for (const auto& entry : ready)
+                entries.push_back({.id=text(entry,"id"),.label=text(entry,"titulo"),.detail=text(entry,"descricao"),
+                                   .note=text(entry,"grupo"),.why=refusal(entry.at("graph"),types,entities,id)});
+            std::ranges::stable_partition(entries,[](const search::Entry& e) { return e.why.empty(); });
+            box.open(std::move(entries));
+            ImGui::OpenPopup("##escolher_pronto");
+        }
+        if (listPopup("##escolher_pronto",460)) {
+            if (const auto* entry = box.draw("Buscar blueprint pronto")) reply = {Reply::Ready,id,entry->id,false};
+            ImGui::EndPopup();
+        }
         if (graphs.empty()) explain("Nenhum blueprint ainda.");
         if (namePopup("##criar","Nome do blueprint",draftName,graphs)) {
             auto graph = emptyGraph();
@@ -2040,12 +2069,23 @@ void GraphEditor::binding(Json& d, const Json& types, const Json& entities, cons
     }
     if (const auto why = refusal(d,types,entities,id,name); !why.empty())
         issue(("Este blueprint não serve mais ao objeto: "+why+".").c_str());
+    const auto& origin = field(field(d,"origins"),name);
+    if (origin.is_object()) {
+        if (checked != *found) {
+            checked = *found;
+            pristine = graphFingerprint(checked) == text(origin,"impressao");
+        }
+        ImGui::TextDisabled("Pronto \"%s\" · %s",text(origin,"titulo").c_str(),pristine ? "Original" : "Modificado");
+    }
     const auto &parameters = found->at("parameters"), &variables = found->at("variables");
     auto& refs = bound.at("refs");
     for (auto it = parameters.begin(); it != parameters.end(); ++it) {
         pushKey(it.key());
         ImGui::Spacing();
-        ImGui::TextWrapped("%s",it.key().c_str());
+        const auto& told = field(field(origin,"refs"),it.key());
+        const auto& title = text(told,"titulo");
+        ImGui::TextWrapped("%s",(title.empty() ? it.key() : title).c_str());
+        if (!text(told,"descricao").empty()) ImGui::SetItemTooltip("%s",text(told,"descricao").c_str());
         const auto& type = text(*it);
         const auto targetId = text(field(refs,it.key()));
         const auto& target = field(entities,targetId);
@@ -2093,11 +2133,20 @@ void GraphEditor::binding(Json& d, const Json& types, const Json& entities, cons
         if (!flag(*it,"ajustavel")) continue;
         pushKey(it.key());
         ImGui::Spacing();
-        ImGui::TextWrapped("%s",it.key().c_str());
+        const auto& told = field(field(origin,"ajustes"),it.key());
+        const auto& title = text(told,"titulo");
+        const auto& unit = text(told,"unidade");
+        const std::string label = (title.empty() ? it.key() : title) + (unit.empty() ? "" : " ("+unit+")");
+        ImGui::TextWrapped("%s",label.c_str());
+        if (!text(told,"descricao").empty()) ImGui::SetItemTooltip("%s",text(told,"descricao").c_str());
         const auto& adjusted = field(field(bound,"values"),it.key());
         const bool own = !adjusted.is_null();
         Json value = own ? adjusted : field(*it,"valor");
-        if (valueInput(value,text(*it,"tipo"))) bound["values"][it.key()] = std::move(value);
+        if (valueInput(value,text(*it,"tipo"))) {
+            if (value.is_number() && told.contains("min") && told.contains("max"))
+                value = std::clamp(value.get<double>(),told.at("min").get<double>(),told.at("max").get<double>());
+            bound["values"][it.key()] = std::move(value);
+        }
         else if (own && ImGui::SmallButton("Voltar ao valor do blueprint")) bound["values"].erase(it.key());
         ImGui::PopID();
     }

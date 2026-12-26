@@ -113,6 +113,18 @@ def _lot_lines(lines, rows):
     return [*lines[:at[0]], *(indent+row+','+ending for row in block[:-1]), indent+block[-1]+ending, *lines[at[-1]+1:]]
 
 
+def _settled(old, new):
+    """Chaves de `new` na ordem de `old` (o disco); as novas vêm depois, em ordem alfabética."""
+    if isinstance(new, dict):
+        base = old if isinstance(old, dict) else {}
+        keys = [k for k in base if k in new] + sorted(k for k in new if k not in base)
+        return {k: _settled(base.get(k), new[k]) for k in keys}
+    if isinstance(new, list):
+        same = isinstance(old, list) and len(old) == len(new)
+        return [_settled(old[i] if same else {}, item) for i, item in enumerate(new)]
+    return new
+
+
 def _encode(original, data):
     # As plantas e bairros do projeto usam uma linha por modelo ou construção.
     # Conservar os demais bytes, inclusive a precisão das medidas do projeto.
@@ -341,6 +353,9 @@ class Document:
                                                         layout=entry.get('construction'),
                                                         buildings=entry.get('buildings'),
                                                         restore=command != 'apply', require_revision=True)
+            if command == 'apply' and 'studio' in data:
+                # A janela manda chaves em ordem alfabética; o arquivo mantém a ordem do disco.
+                data['studio'] = _settled(current.data.get('studio', {}), data['studio'])
             if author:
                 inverse = dict(inverse if isinstance(inverse, dict) else dict(changes=inverse), author=author)
             new['redo' if command == 'undo' else 'undo'].append(inverse)

@@ -39,6 +39,15 @@ const std::string& text(const Json& object, const char* key) {
     return text(field(object,key));
 }
 
+const Json& readyEntry(const Json& ready, const std::string& id) {
+    for (const auto& entry : ready) if (text(entry,"id") == id) return entry;
+    return field(ready,id);
+}
+const char* readyOwner(const Json& entry) {
+    const auto& kind = text(entry,"dono");
+    return kind == "switch" ? "Interruptor" : kind == "npc" ? "NPC" : "Objeto";
+}
+
 void pushKey(Text key) {
     // A autoria pode conter "###"; a chave nunca é interpretada como rótulo ImGui.
     ImGui::PushID(static_cast<int>(std::hash<Text>{}(key)));
@@ -352,11 +361,15 @@ bool confirm(const char* button, const char* problem, bool enter) {
 } // namespace
 
 Json LibraryPanel::draw(const Contents& contents) {
-    constexpr const char* names[Categories] = {"Modelos","Prefabs","Materiais","Sons","Blueprints","Criaturas"};
+    constexpr const char* names[Categories] = {"Modelos","Prefabs","Materiais","Sons","Blueprints","Prontos","Criaturas"};
     Json action;
     ImGui::PushID("biblioteca");
     if (ImGui::BeginChild("##categorias",{px(118),0}))
-        for (int i = 0; i < Categories; ++i) if (ImGui::Selectable(names[i],open == i)) open = i;
+        for (int i = 0; i < Categories; ++i) {
+            if (i == Ready) continue; // É a segunda aba de Blueprints.
+            const bool current = open == i || (i == Blueprints && open == Ready);
+            if (ImGui::Selectable(names[i],current) && !current) open = i;
+        }
     ImGui::EndChild();
     ImGui::SameLine();
     if (ImGui::BeginChild("##itens")) action = items(contents);
@@ -366,7 +379,19 @@ Json LibraryPanel::draw(const Contents& contents) {
 }
 
 Json LibraryPanel::items(const Contents& contents) {
-    constexpr const char* hints[Categories] = {"Buscar modelo","Buscar prefab","Buscar material","Buscar som","Buscar blueprint","Buscar criatura"};
+    constexpr const char* hints[Categories] = {"Buscar modelo","Buscar prefab","Buscar material","Buscar som","Buscar blueprint","Buscar blueprint pronto","Buscar criatura"};
+    if (open == Blueprints || open == Ready) {
+        const auto side = [&](int which, const char* label) {
+            ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(open == which ? ImGuiCol_Header : ImGuiCol_WindowBg));
+            const bool pressed = ImGui::Button(label);
+            ImGui::PopStyleColor();
+            ImGui::SameLine();
+            return pressed;
+        };
+        const bool own = side(Blueprints,"Deste projeto"), stock = side(Ready,"Prontos");
+        if (own) open = Blueprints;
+        else if (stock) open = Ready;
+    }
     auto& tab = tabs[open];
     Json action;
     ImGui::PushID(open);
@@ -399,7 +424,7 @@ Json LibraryPanel::items(const Contents& contents) {
     const char* help = blocked ? blocked :
         open == Species ? "Duplo clique abre a espécie. Arraste a publicada para a cena." :
         open == Materials ? "Arraste até a superfície, ou Enter para a superfície escolhida." :
-        open == Blueprints ? "Arraste até o objeto, ou Enter para o objeto selecionado." :
+        open == Blueprints || open == Ready ? "Arraste até o objeto, ou Enter para o objeto selecionado." :
                              "Arraste para a cena, ou Enter para pôr na mira.";
     const auto at = ImGui::GetCursorScreenPos();
     const float room = ImGui::GetContentRegionAvail().x;
@@ -432,6 +457,12 @@ Json LibraryPanel::grid(const Contents& contents, bool typing) {
             any = true;
             if (matches(text(row,"nome"),tab.query) || matches(text(row,"id"),tab.query)) keys.push_back(&text(row,"id"));
         }
+    } else if (open == Ready) {
+        for (const auto& entry : contents.ready) {
+            any = true;
+            if (matches(text(entry,"titulo"),tab.query) || matches(text(entry,"grupo"),tab.query) ||
+                matches(text(entry,"descricao"),tab.query)) keys.push_back(&text(entry,"id"));
+        }
     } else if (entries.is_object()) for (auto it = entries.begin(); it != entries.end(); ++it) {
         any = true;
         if (open == Models) {
@@ -447,7 +478,8 @@ Json LibraryPanel::grid(const Contents& contents, bool typing) {
             "Nenhum prefab salvo. Selecione peças na cena para criar um.",
             "Nenhum material nesta cena.",
             "Nenhum som contínuo disponível.",
-            "Nenhum blueprint. Crie um no espaço Blueprint.",
+            "Nenhum blueprint neste projeto. Veja os Prontos ou crie um no espaço Blueprint.",
+            "Nenhum blueprint pronto nesta engine.",
             "Nenhuma espécie ainda. Use Nova criatura."};
         state(any ? "Nada corresponde à busca." : none[open]);
         reveal = false;
@@ -456,7 +488,7 @@ Json LibraryPanel::grid(const Contents& contents, bool typing) {
 
     const bool picture = open == Models || open == Prefabs;
     const float gap = px(6), width = px(picture ? 104 : 212);
-    const float height = ImGui::GetTextLineHeight()*(open == Species ? 2.f : 1.f)+px(picture ? 82 : 12), step = height+gap;
+    const float height = ImGui::GetTextLineHeight()*(open == Species || open == Ready ? 2.f : 1.f)+px(picture ? 82 : 12), step = height+gap;
     const int count = int(keys.size());
     const int columns = std::max(1,int((ImGui::GetContentRegionAvail().x+gap)/(width+gap)));
     const auto found = std::ranges::find_if(keys,[&](const auto* id) { return *id == tab.selected; });
@@ -501,7 +533,7 @@ Json LibraryPanel::grid(const Contents& contents, bool typing) {
     if (chosen >= 0) tab.selected = *keys[chosen];
     if (used >= 0 && open == Species) return {{"op","species"},{"name",*keys[used]}};
     if (used >= 0 && !contents.blocked) {
-        constexpr const char* ops[Categories] = {"place","instantiate","material","create_sound","blueprint",nullptr};
+        constexpr const char* ops[Categories] = {"place","instantiate","material","create_sound","blueprint","ready",nullptr};
         return {{"op",ops[open]},{open == Sounds ? "clip" : "name",*keys[used]}};
     }
     if (chosen >= 0 && picture) return {{"op","inspect"}};
@@ -509,14 +541,15 @@ Json LibraryPanel::grid(const Contents& contents, bool typing) {
 }
 
 bool LibraryPanel::card(const Contents& contents, const std::string& id, float width, float height) {
-    constexpr const char* payloads[Categories] = {"VENN_MODEL","VENN_PREFAB","VENN_MATERIAL","VENN_SOUND","VENN_BLUEPRINT","VENN_SPECIES"};
+    constexpr const char* payloads[Categories] = {"VENN_MODEL","VENN_PREFAB","VENN_MATERIAL","VENN_SOUND","VENN_BLUEPRINT","VENN_READY","VENN_SPECIES"};
     auto& tab = tabs[open];
     const bool selected = id == tab.selected;
     const auto& entry = open == Models ? field(contents.catalog,id) :
                         open == Prefabs ? field(field(contents.draft,"prefabs"),id) :
+                        open == Ready ? readyEntry(contents.ready,id) :
                         open == Species ? *std::ranges::find_if(contents.species->at("itens"),[&](const Json& row) { return text(row,"id") == id; }) :
                                           field(contents.clips,id);
-    const auto& label = open == Species ? text(entry,"nome") : open == Models ? text(entry,"name") : open == Sounds ? text(entry) : id;
+    const auto& label = open == Ready ? text(entry,"titulo") : open == Species ? text(entry,"nome") : open == Models ? text(entry,"name") : open == Sounds ? text(entry) : id;
     const auto& title = label.empty() ? id : label;
     pushKey(id);
     const auto pos = ImGui::GetCursorScreenPos();
@@ -533,6 +566,10 @@ bool LibraryPanel::card(const Contents& contents, const std::string& id, float w
         }
         line(draw,{pos.x+inset,y},pos.x+width-inset,ImGui::GetColorU32(selected ? amber : ImGui::GetStyleColorVec4(ImGuiCol_Text)),title);
         if (open == Species) line(draw,{pos.x+inset,y+ImGui::GetTextLineHeight()},pos.x+width-inset,ImGui::GetColorU32(ImGuiCol_TextDisabled),text(entry,"estado"));
+        if (open == Ready) {
+            const std::string owner = text(entry,"grupo")+" · Para: "+readyOwner(entry);
+            line(draw,{pos.x+inset,y+ImGui::GetTextLineHeight()},pos.x+width-inset,ImGui::GetColorU32(ImGuiCol_TextDisabled),owner);
+        }
         draw.AddRect(pos,{pos.x+width,pos.y+height},selected ? ImGui::GetColorU32(amber) : ImGui::GetColorU32(ImGuiCol_Border),3);
     }
     // Uma criatura pode ser arrastada sempre: ao soltar, o editor diz por que ela não entra.
@@ -544,7 +581,10 @@ bool LibraryPanel::card(const Contents& contents, const std::string& id, float w
     } else if (ImGui::BeginItemTooltip()) {
         ImGui::PushTextWrapPos(ImGui::GetFontSize()*24);
         wrapped("",title);
-        if (title != id) wrapped("ID: ",id);
+        if (open == Ready) {
+            wrapped("",text(entry,"descricao"));
+            wrapped("Para: ",readyOwner(entry));
+        } else if (title != id) wrapped("ID: ",id);
         if (open == Models) {
             wrapped("Categoria: ",text(entry,"category"));
             wrapped("Duplicata de: ",text(entry,"duplicate"));

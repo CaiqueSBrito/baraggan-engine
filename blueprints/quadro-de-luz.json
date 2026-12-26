@@ -1,0 +1,62 @@
+{
+  "formato": 1,
+  "id": "quadro-de-luz",
+  "versao": 1,
+  "titulo": "Quadro de luz",
+  "grupo": "Casa",
+  "descricao": "Liga ou corta a energia do lugar quando o jogador aciona o objeto, e mostra um aviso na tela.",
+  "dono": "asset",
+  "refs": {},
+  "dados": {},
+  "ajustes": {
+    "aviso_ligou": {
+      "titulo": "Aviso ao ligar",
+      "descricao": "Texto que aparece quando a energia volta."
+    },
+    "aviso_desligou": {
+      "titulo": "Aviso ao cortar",
+      "descricao": "Texto que aparece quando a energia cai."
+    },
+    "tempo_aviso": {
+      "titulo": "Tempo do aviso",
+      "descricao": "Quanto tempo o aviso fica na tela.",
+      "min": 0,
+      "max": 30,
+      "unidade": "s"
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "acionado", "type": "objeto.acionado", "values": {}, "x": 12, "y": 12},
+      {"id": "energia_ligada", "type": "energia.ligada", "values": {}, "x": 12, "y": 110},
+      {"id": "trocar", "type": "energia.mudar", "values": {}, "x": 572, "y": 12},
+      {"id": "nao", "type": "valor.nao", "values": {}, "x": 292, "y": 110},
+      {"id": "condicao", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 12},
+      {"id": "ler_ligou", "type": "variavel.ler", "values": {}, "variavel": "aviso_ligou", "x": 852, "y": 134},
+      {"id": "ler_desligou", "type": "variavel.ler", "values": {}, "variavel": "aviso_desligou", "x": 852, "y": 232},
+      {"id": "ler_tempo", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 852, "y": 330},
+      {"id": "avisar_ligou", "type": "tela.avisar", "values": {}, "x": 1132, "y": 12},
+      {"id": "avisar_desligou", "type": "tela.avisar", "values": {}, "x": 1132, "y": 158}
+    ],
+    "edges": [
+      ["acionado.saida", "trocar.entrada"],
+      ["energia_ligada.resultado", "nao.a"],
+      ["nao.resultado", "trocar.ligada"],
+      ["trocar.saida", "condicao.entrada"],
+      ["energia_ligada.resultado", "condicao.teste"],
+      ["condicao.verdadeiro", "avisar_ligou.entrada"],
+      ["condicao.falso", "avisar_desligou.entrada"],
+      ["ler_ligou.valor", "avisar_ligou.texto"],
+      ["ler_desligou.valor", "avisar_desligou.texto"],
+      ["ler_tempo.valor", "avisar_ligou.segundos"],
+      ["ler_tempo.valor", "avisar_desligou.segundos"]
+    ],
+    "parameters": {},
+    "variables": {
+      "aviso_ligou": {"tipo": "text", "valor": "Energia ligada.", "ajustavel": true},
+      "aviso_desligou": {"tipo": "text", "valor": "Energia desligada.", "ajustavel": true},
+      "tempo_aviso": {"tipo": "number", "valor": 4, "ajustavel": true}
+    }
+  }
+}

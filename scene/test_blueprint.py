@@ -253,6 +253,60 @@ class BlueprintMarks(unittest.TestCase):
                 else:
                     self.assertEqual(got[key], value)
 
+    def run_world(self, dados, passos, mundo):
+        """Roda a sonda com energia e tela da cena, passos de acionamento ou de quadros."""
+        entrada = dict(dados=dados, passos=passos, mundo=mundo)
+        shown = subprocess.run([str(self.probe)], input=json.dumps(entrada), capture_output=True, text=True)
+        if shown.returncode:
+            self.fail(shown.stderr)
+        return json.loads(shown.stdout)
+
+    @staticmethod
+    def quadro_dados(graph, tempo=None):
+        """Casa com o objeto `casa/asset/quadro` ligado ao grafo `quadro`."""
+        binding = {'graph': 'quadro', 'refs': {}}
+        if tempo is not None:
+            binding['values'] = {'tempo_aviso': tempo}
+        return {'graphs': {'quadro': graph}, 'bindings': {'casa/asset/quadro': binding}, 'npcs': {}}
+
+    def test_quadro_de_luz_corta_e_religa_a_energia_com_aviso(self):
+        graph = json.loads((ENGINE / 'blueprints' / 'quadro-de-luz.json').read_text(encoding='utf-8'))['graph']
+        dados = self.quadro_dados(graph, tempo=7)
+        acionar = dict(acionar='casa/asset/quadro')
+        mundo = dict(energia=True, tela=True)
+
+        cortou = self.run_world(dados, [acionar], mundo)
+        self.assertIsNone(cortou['erro'])
+        self.assertFalse(cortou['energia'])
+        self.assertEqual(cortou['avisos'], [['Energia desligada.', 7.]])
+        self.assertIsNone(cortou['parada'])
+
+        religou = self.run_world(dados, [acionar, acionar], mundo)
+        self.assertIsNone(religou['erro'])
+        self.assertTrue(religou['energia'])
+        self.assertEqual(religou['avisos'], [['Energia desligada.', 7.], ['Energia ligada.', 7.]])
+
+    def test_energia_ausente_na_cena_para_o_quadro_sem_aviso(self):
+        graph = {
+            'formato': 2,
+            'nodes': [
+                {'id': 'acionado', 'type': 'objeto.acionado', 'values': {}},
+                {'id': 'trocar', 'type': 'energia.mudar', 'values': {'ligada': True}},
+            ],
+            'edges': [['acionado.saida', 'trocar.entrada']],
+            'parameters': {},
+            'variables': {},
+        }
+        out = self.run_world(self.quadro_dados(graph), [dict(acionar='casa/asset/quadro')], dict(tela=True))
+        self.assertEqual(
+            out['erro'],
+            'Blueprint quadro, objeto casa/asset/quadro, nó trocar: energia.mudar: '
+            'esta cena não tem energia. Remova o nó ou abra uma cena com energia.',
+        )
+        self.assertIsNone(out['energia'])
+        self.assertEqual(out['avisos'], [])
+        self.assertEqual(out['parada'], dict(grafo='quadro', no='trocar', objeto='casa/asset/quadro'))
+
     def test_start_event_marks_and_survives_save_restore(self):
         out = self.run_probe(casa(chain(marcar(**MARCA))))
         self.assertIsNone(out['erro'])

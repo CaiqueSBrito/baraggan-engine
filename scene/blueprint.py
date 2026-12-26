@@ -109,23 +109,25 @@ def body_sides():
 @cache
 def catalog():
     """Todos os tipos de nós, com título, grupo, pinos e descrição; o resultado é compartilhado."""
-    result, end = {}, 0
-    text = '\n'.join('' if line.startswith('//') else line
-                     for line in _CATALOG.read_text(encoding='utf-8').splitlines()).rstrip()
-    while end < len(text):
-        match = _NODE.match(text, end)
-        if match is None:
-            line = text.count('\n', 0, len(text) - len(text[end:].lstrip())) + 1
-            raise ValueError(f'Catálogo de blueprints: linha {line} inválida')
-        end = match.end()
-        name, title, group, kind, target, pins, description = match.groups()
-        if name in result:
-            raise ValueError(f'Catálogo de blueprints: nó repetido: {name}')
-        if (kind in ('flow', 'value') and target) or (kind == 'action' and not target):
-            raise ValueError(f'Catálogo de blueprints: alvo inválido em {name}')
-        inputs, outputs = _pins(pins, name)
-        result[name] = dict(title=title, group=group, kind=kind, target=target, inputs=inputs, outputs=outputs,
-                            description=description)
+    result = {}
+    for path in [_CATALOG, *sorted((_CATALOG.parent / 'nodes').glob('*.inc'))]:
+        end = 0
+        text = '\n'.join('' if line.startswith('//') else line
+                         for line in path.read_text(encoding='utf-8').splitlines()).rstrip()
+        while end < len(text):
+            match = _NODE.match(text, end)
+            if match is None:
+                line = text.count('\n', 0, len(text) - len(text[end:].lstrip())) + 1
+                raise ValueError(f'Catálogo de blueprints: {path.name}: linha {line} inválida')
+            end = match.end()
+            name, title, group, kind, target, pins, description = match.groups()
+            if name in result:
+                raise ValueError(f'Catálogo de blueprints: nó repetido: {name}')
+            if (kind in ('flow', 'value') and target) or (kind == 'action' and not target):
+                raise ValueError(f'Catálogo de blueprints: alvo inválido em {name}')
+            inputs, outputs = _pins(pins, name)
+            result[name] = dict(title=title, group=group, kind=kind, target=target, inputs=inputs, outputs=outputs,
+                                description=description)
     return result
 
 
@@ -547,6 +549,58 @@ def _candidate(d, args):
     return d | {key: d[key] | values for key, values in changes.items()}
 
 
+def _pairs(items, flag):
+    """Lê as repetições NOME=VALOR de --ref ou --set; nome repetido é recusado."""
+    result = {}
+    for item in items or []:
+        name, separator, value = item.partition('=')
+        if not separator or not name or not value:
+            raise ValueError(f'{flag} exige NOME=VALOR: {item}')
+        if name in result:
+            raise ValueError(f'{flag} repetido: {name}')
+        result[name] = value
+    return result
+
+
+def _typed(entry, name, raw):
+    """Converte o texto de --set pelo tipo da variável do pronto; o que não converte segue cru para `insert` recusar."""
+    variable = entry['graph']['variables'].get(name)
+    kind = variable['tipo'] if variable else 'text'
+    if kind == 'number':
+        try:
+            return float(raw)
+        except ValueError:
+            return raw
+    if kind == 'bool':
+        return {'sim': True, 'true': True, 'não': False, 'false': False}.get(raw.lower(), raw)
+    return raw
+
+
+def _from_library(doc, d, args):
+    """Insere um blueprint pronto no objeto indicado, sobre o documento já carregado."""
+    import authoring
+    import library_blueprints
+    import studio
+    if args.id is not None:
+        raise ValueError('--id não vale com --library')
+    if args.to is None:
+        raise ValueError('--library exige --to ENTIDADE')
+    entry = library_blueprints.load(args.library)
+    values = {name: _typed(entry, name, raw) for name, raw in _pairs(args.sets, '--set').items()}
+    action = dict(op='blueprint', owner=args.to, library=args.library,
+                  refs=_pairs(args.refs, '--ref'), values=values)
+    studio.arrange(doc, d, authoring._house_of(doc, args.to), action)
+    return d
+
+
+def _library_read(args):
+    import library_blueprints
+    if args.library_command == 'show':
+        return library_blueprints.load(args.id)
+    return [dict(id=e['id'], titulo=e['titulo'], grupo=e['grupo'], dono=e['dono'], descricao=e['descricao'])
+            for e in library_blueprints.all_ready() if args.group is None or e['grupo'] == args.group]
+
+
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         raise ValueError(message)
@@ -568,7 +622,7 @@ def _parser():
         command = commands.add_parser(name, description=description, help=description, allow_abbrev=False)
         command.add_argument('--json', action='store_true', help='Emitir JSON para automação.')
         source = command.add_mutually_exclusive_group()
-        source.add_argument('--plan', type=Path, help='Planta individual (padrão: Casa dos Venn).')
+        source.add_argument('--plan', type=Path, help='Planta individual (padrão: a do projeto).')
         source.add_argument('--district', type=Path, help='Arquivo do bairro.')
         if name == 'query':
             command.add_argument('--id', help='ID do grafo ou ID completo da entidade vinculada.')
@@ -580,9 +634,32 @@ def _parser():
             edit.add_argument('--changes', metavar='ARQUIVO', help='Lote {graphs, bindings} em JSON; - lê stdin.')
             edit.add_argument('--replace', nargs=2, metavar=('AÇÃO_ANTIGA', 'AÇÃO_NOVA'),
                               help='Trocar o tipo de todas as ações correspondentes no grafo.')
+            edit.add_argument('--library', metavar='ID', help='Blueprint pronto da biblioteca; exige --to.')
+            command.add_argument('--to', metavar='ENTIDADE', help='Objeto da casa que recebe o blueprint; com --library.')
+            command.add_argument('--ref', dest='refs', action='append', metavar='NOME=ID',
+                                 help='Referência do blueprint; repetível, com --library.')
+            command.add_argument('--set', dest='sets', action='append', metavar='NOME=VALOR',
+                                 help='Ajuste do blueprint; repetível, com --library.')
         elif name == 'apply':
             command.add_argument('--proposal', required=True, metavar='ARQUIVO',
                                  help='Saída de preview --json; - lê stdin.')
+    library = commands.add_parser('library', description='Biblioteca de blueprints prontos.',
+                                  help='Biblioteca de blueprints prontos.', allow_abbrev=False)
+    library_commands = library.add_subparsers(dest='library_command', required=True)
+    listing = library_commands.add_parser('list', description='Listar os blueprints prontos.',
+                                          help='Listar os blueprints prontos.', allow_abbrev=False)
+    listing.add_argument('--group', metavar='G', help='Mostrar só os blueprints deste grupo.')
+    show = library_commands.add_parser('show', description='Mostrar um blueprint pronto.',
+                                       help='Mostrar um blueprint pronto.', allow_abbrev=False)
+    show.add_argument('id', metavar='ID', help='ID do blueprint pronto.')
+    diff = library_commands.add_parser('diff', description='Comparar uma cópia com o pronto atual.',
+                                       help='Comparar uma cópia com o pronto atual.', allow_abbrev=False)
+    diff.add_argument('graph', metavar='GRAFO', help='Grafo copiado da biblioteca.')
+    source = diff.add_mutually_exclusive_group()
+    source.add_argument('--plan', type=Path, help='Planta individual (padrão: a do projeto).')
+    source.add_argument('--district', type=Path, help='Arquivo do bairro.')
+    for command in (listing, show, diff):
+        command.add_argument('--json', action='store_true', help='Emitir JSON para automação.')
     return parser
 
 
@@ -593,6 +670,8 @@ def main(argv=None):
         command = args.command
         if command == 'catalog':
             result = catalog()
+        elif command == 'library' and args.library_command != 'diff':
+            result = _library_read(args)
         else:
             import studio
 
@@ -613,8 +692,17 @@ def main(argv=None):
                     result = _query(d, revision, args.id)
                 elif command == 'validate':
                     result = dict(valid=True, revision=revision)
+                elif command == 'library':
+                    import library_blueprints
+                    result = library_blueprints.compare(d, args.graph)
                 else:
-                    candidate = _candidate(d, args)
+                    if args.library is None:
+                        if args.to is not None or args.refs or args.sets:
+                            raise ValueError('--to, --ref e --set só valem com --library')
+                        candidate = _candidate(d, args)
+                    else:
+                        import editing
+                        candidate = _from_library(editing.Document(path, neighborhood), d, args)
                     validate(candidate, entities)
                     result = studio.preview(path, neighborhood, candidate, revision)
         print(json.dumps(result, ensure_ascii=False, allow_nan=False, indent=None if args.json else 2))

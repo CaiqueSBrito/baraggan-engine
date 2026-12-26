@@ -13,9 +13,9 @@ from tempfile import TemporaryDirectory
 from pathlib import Path
 import unittest
 
-from test_creature import ENGINE, compile_probe
+from test_creature import BLUEPRINT, ENGINE, compile_probe
 
-SOURCES = ('venn/exploration.cpp', 'venn/playable.cpp', 'venn/footing.cpp', 'venn/navigation.cpp', 'venn/acoustics.cpp', 'venn/blueprint.cpp',
+SOURCES = ('venn/exploration.cpp', 'venn/playable.cpp', 'venn/footing.cpp', 'venn/navigation.cpp', 'venn/acoustics.cpp', *BLUEPRINT,
            'venn/dialogue.cpp', 'venn/mark.cpp', 'scene/footing_probe.cpp')
 LEGACY = 'be7b8a2378ea3b99001f5f7a944b880f42e8a863'  # Último commit sem apoio de quem anda.
 DT = 1 / 60

@@ -292,7 +292,7 @@ def edit(buildings, content, action, draft=None, folder=None):
         raise Invalid(str(target), 'id', 'lote não encontrado', 'Atualize o bairro e selecione de novo')
     playable = row['classification'] == 'playable'
     # Recursos compartilhados não têm dono; as demais seções usam o ID completo da casa.
-    owned = [section for section in content if section not in ('imports', 'prefabs', 'graphs')]
+    owned = [section for section in content if section not in ('imports', 'prefabs', 'graphs', 'origins')]
     if op == 'place':
         x, z = _measures(action.get('position'), 2, target, 'position')
         row['position'] = [x, row['position'][1], z]

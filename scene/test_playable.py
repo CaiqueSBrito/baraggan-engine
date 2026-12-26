@@ -12,10 +12,10 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from test_creature import ENGINE, compile_probe
+from test_creature import BLUEPRINT, ENGINE, compile_probe
 
 SOURCES = ('venn/exploration.cpp', 'venn/playable.cpp', 'venn/footing.cpp', 'venn/navigation.cpp', 'venn/acoustics.cpp',
-           'venn/blueprint.cpp', 'venn/dialogue.cpp', 'venn/mark.cpp', 'scene/playable_probe.cpp')
+           *BLUEPRINT, 'venn/dialogue.cpp', 'venn/mark.cpp', 'scene/playable_probe.cpp')
 GEAR = re.findall(r'VENN_GEAR\("([^"]+)"', (ENGINE / 'venn' / 'gear.inc').read_text(encoding='utf-8'))
 DT = 1 / 60
 SECOND = round(1 / DT)  # quadros de 1 s

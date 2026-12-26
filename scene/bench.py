@@ -703,7 +703,7 @@ def _prepare_editor_sandbox(session_root: Path, scene_src: Path, scene_flag: str
                           f'pacote ausente em {src_packages}',
                           'Gere os pacotes do projeto com ./engine/run project build.')
 
-    for name in ('venn', 'assets', 'templates', 'LICENSE', 'TERCEIROS.md', 'CMakeLists.txt'):
+    for name in ('venn', 'blueprints', 'assets', 'templates', 'LICENSE', 'TERCEIROS.md', 'CMakeLists.txt'):
         if (ENGINE / name).exists(): _safe_symlink(repo_engine / name, (ENGINE / name).resolve())
     _safe_copy_file((override_build or BUILD) / 'vigilia-engine', repo_build / 'vigilia-engine')
     menu_src = (override_build / 'umbra-menu') if (override_build and (override_build / 'umbra-menu').is_file()) else (BUILD / 'umbra-menu')

@@ -27,9 +27,10 @@ struct Lights final : Host {
     const std::function<bool(std::string_view)>& reserved;
     const Audio* audio; // Gravação das falas; nulo sem som.
     Exploration& house; // Dono das portas: é ele que as abre quando um NPC empurra.
+    Systems* scene;     // Sistemas da cena para os nós; nulo: nenhum.
     Lights(std::vector<uint8_t>& target, vec3 player, Navigator* navigation,
-           const std::function<bool(std::string_view)>& cast, const Audio* sounds, Exploration& owner)
-        : states(target), feet(player), map(navigation), reserved(cast), audio(sounds), house(owner) {}
+           const std::function<bool(std::string_view)>& cast, const Audio* sounds, Exploration& owner, Systems* sys)
+        : states(target), feet(player), map(navigation), reserved(cast), audio(sounds), house(owner), scene(sys) {}
     std::optional<vec3> player() override { return feet; }
     Navigator* navigator() override { return map; }
     bool npcBusy(std::string_view id) override { return reserved && reserved(id); }
@@ -43,6 +44,7 @@ struct Lights final : Host {
     }
     void connect(uint32_t) override {}
     void door(int i) override { house.open(i); }
+    Systems* systems() override { return scene; }
 };
 
 bool contains(vec2 p, vec2 low, vec2 high) {
@@ -404,7 +406,7 @@ void Exploration::report(std::optional<std::string> error) {
 void Exploration::circuits(View& view, float dt) {
     if (!machine) return;
     if (navigation) navigation->updateGeometry(view);
-    Lights host(states,feet(),navigation.get(),reserved,sound,*this);
+    Lights host(states,feet(),navigation.get(),reserved,sound,*this,systems);
     report(machine->advance(dt,host));
     if (room.controlled.none()) return;
     view.circuits.reset();
@@ -630,7 +632,7 @@ void Exploration::interact() {
         if (trigger >= 0) {
             const Room::Trigger& volume = room.triggers[trigger];
             if (!npc(volume)) used(Handling::Press, volume.grip ? Grip{*volume.grip, sight.normal} : sight);
-            Lights host(states,feet(),navigation.get(),reserved,sound,*this);
+            Lights host(states,feet(),navigation.get(),reserved,sound,*this,systems);
             report(machine->trigger(volume.instance,host));
         } else if (evidence >= 0) {
             inspection = evidence;

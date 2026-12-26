@@ -178,6 +178,7 @@ private:
     GraphEditor graph;
     DialoguePanel dialoguePanel;
     Json catalog, types, entities, draft, saved, checkpoint;
+    Json ready; // Blueprints prontos da engine, por título; chegam depois de types.
     Json profiles; // draft/motion como o elenco o recebeu.
     // Alguém percorrendo o circuito que mostra o movimento dele: um NPC, em torno de onde está, ou um personagem.
     struct Rehearsal {
@@ -318,6 +319,7 @@ private:
     void openBlueprint(const std::string& id);    // O blueprint do objeto `id`, com ele escolhido.
     bool openNode(std::string_view target);       // `blueprint:<grafo>/<nó>`; falso se o alvo é de outro tipo.
     bool bindBlueprint(const std::string& id, const std::string& name); // Um passo do histórico; recusa com aviso.
+    bool useReady(std::string id, std::string name); // Copia o pronto `name` para o projeto e o põe no objeto; recusa com aviso.
     void showGraph(const std::string& name, std::string_view node = {});
     void checkBlueprints();
     int graphFrame = -2;      // Último quadro desenhado no espaço Blueprint.

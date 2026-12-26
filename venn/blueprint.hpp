@@ -23,6 +23,7 @@ enum class PinType : std::uint8_t { Exec, Number, Bool, Text, Variable, Light, A
 enum class LightAction : std::uint8_t { Off, On, Toggle };
 
 class Navigator;
+struct Systems;
 // Leitura do estado de um NPC controlado, para desenho e fala.
 struct NpcState {
     std::string id, pose, mood; // `mood` vazio: a expressão configurada no NPC.
@@ -53,12 +54,16 @@ struct Host {
     // Suporte opcional: sem ele o nó de NPC para com erro claro.
     virtual std::optional<glm::vec3> player() { return std::nullopt; }
     virtual Navigator* navigator() { return nullptr; }
+    virtual Systems* systems() { return nullptr; } // Sistemas da cena para os nós de nodes/; nulo: nenhum.
     virtual void door(int) {} // Porta que um NPC empurra neste passo.
     virtual bool npcBusy(std::string_view) { return false; }
     // Duração real da gravação de uma fala, ou a estimativa sem ela.
     virtual float speechSeconds(int, std::string_view, float estimate) { return estimate; }
     virtual ~Host() = default;
 };
+
+// Impressão do grafo: 16 dígitos hex de FNV-1a 64 sobre o JSON sem posições.
+std::string graphFingerprint(const nlohmann::json& graph);
 
 // Máquina de blueprints no formato 2: uma instância por vínculo, estado salvo por objeto.
 class Machine {

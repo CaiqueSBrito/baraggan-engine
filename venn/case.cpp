@@ -1588,6 +1588,11 @@ void Case::advanceStructure(Exploration& player, const View& view, Audio& audio,
     }
 }
 
+void Case::notice(std::string_view text, float seconds) {
+    notice_ = text;
+    noticeHold_ = seconds;
+}
+
 void Case::advance(Exploration& player, View& view, Audio& audio, Incident& incident, float dt) {
     dt = std::clamp(dt,0.f,.1f);
     feedbackHold_ = std::max(0.f,feedbackHold_-dt);
@@ -1616,6 +1621,7 @@ void Case::advance(Exploration& player, View& view, Audio& audio, Incident& inci
         inputCount_ = 0;
         view.mains = breakerOn_;
         electronics_.closePanel();
+        noticeHold_ = 0.f; // aviso de blueprint não atravessa uma sessão carregada
         audio.feedback({},0.f);
         updatePrompt(player,view);
         cargoReach_ = nearCargo(view); // o carregamento muda a posição: o painel lê o valor novo
@@ -1638,6 +1644,10 @@ void Case::advance(Exploration& player, View& view, Audio& audio, Incident& inci
     consumeHits(player, view);
     for (std::size_t i = 0; i < inputCount_; ++i) act(player,view,audio,inputs_[i]);
     inputCount_ = 0;
+    if (noticeHold_ > 0.f) { // o aviso do blueprint vence as teclas deste quadro
+        feedback_ = std::move(notice_);
+        feedbackHold_ = std::exchange(noticeHold_,0.f);
+    }
     // Socorro em duas etapas: as consequências conduzem; soterrado, o jogador se liberta segurando E.
     const bool fieldBlocked = interview_ || electronics_.windowOpen() || cameras_.monitorOpen() ||
         clinicOpen_ || reportOpen_ || guideOpen_ || notebook_.editing();

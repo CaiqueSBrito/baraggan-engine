@@ -9,6 +9,7 @@ import acoustics
 import blueprint
 import editing
 import life
+import library_blueprints
 import project
 import unity_finishes
 from structure import Invalid, bounds, key, number, vector
@@ -98,6 +99,18 @@ def trim_ambients(d):
                 del table[name]
     if not table:
         del d['ambients']
+
+
+def trim_origins(d):
+    """Tira das origens os grafos que o autor apagou; a seção some se ficar vazia."""
+    origins = d.get('origins')
+    if not isinstance(origins, dict):
+        return
+    graphs = d.get('graphs', {})
+    for name in [name for name in origins if name not in graphs]:
+        del origins[name]
+    if not origins:
+        del d['origins']
 
 
 def trim_players(d):
@@ -603,7 +616,7 @@ def _validate_position_yaw(action, owner):
 def entities(doc, d):
     if (not isinstance(d, dict) or
             set(d) - {'removed', 'finishes', 'npcs', 'devices', 'objects',
-                      'lights', 'sounds', 'acoustics', 'exterior', 'motion', 'ambients', 'players', 'life'} != set(SECTIONS) or
+                      'lights', 'sounds', 'acoustics', 'exterior', 'motion', 'ambients', 'players', 'life', 'origins'} != set(SECTIONS) or
             not all(isinstance(v, dict) for k, v in d.items() if k != 'finishes')):
         raise ValueError('Estrutura de biblioteca inválida')
     result = originals(doc)
@@ -757,6 +770,7 @@ def validate(doc, d, *, layers=None):
         life.validate(d['life'])
     validate_finishes(doc, d, items, layers=layers)
     blueprint.validate(d, items)
+    library_blueprints.validate(d)
     resources = {e['resource'] for e in originals(doc).values() if e['kind'] == 'asset'} | d['imports'].keys()
     for name, prefab in d['prefabs'].items():
         key(name, 'prefabs')
@@ -818,6 +832,7 @@ def preview(path, neighborhood, d, revision):
     d = deepcopy(d)
     trim_ambients(d)
     trim_players(d)
+    trim_origins(d)
     doc = editing.Document(path, neighborhood)
     life.trim(d, [row['id'] for row in doc.data.get('buildings', []) if row.get('classification') == 'street'])
     return doc.preview([], studio=d, token=revision)
@@ -851,6 +866,12 @@ def _release_lights(doc, d, root, items, lights, owner):
 
 def arrange(doc, d, root, action):
     op = action['op']
+    if op == 'blueprint':
+        owner = action['owner']
+        if not isinstance(owner, str) or not owner.startswith(root + '/'):
+            raise ValueError(f'{owner}: escolha um objeto da casa atual')
+        library_blueprints.insert(d, entities(doc, d), action['library'], owner, action.get('refs', {}), action.get('values', {}))
+        return []
     if op == 'create_light':
         lights = d.setdefault('lights', {})
         new_id, number = _next_scoped_id(root, lights.keys() | originals(doc).keys(), 'light', 'luz')

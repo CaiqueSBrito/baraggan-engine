@@ -234,6 +234,8 @@ def _discover_studio(read):
         covered.add('prefabs')
     if 'remove' in specs:
         covered.add('removed')
+    if 'blueprint' in specs:
+        covered.add('origins')
     missing_show = sorted(discovered - set(change.SHOW_SECTIONS))
     assert not missing_show, f'Seções ausentes em SHOW_SECTIONS: {missing_show}'
     trimmers = _studio_preview_trimmers(read)

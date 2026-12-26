@@ -9,10 +9,10 @@ from collections import namedtuple
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from test_creature import ENGINE, compile_probe
+from test_creature import BLUEPRINT, ENGINE, compile_probe
 
 SOURCES = ('venn/navigation.cpp', 'venn/exploration.cpp', 'venn/playable.cpp', 'venn/footing.cpp', 'venn/acoustics.cpp',
-           'venn/blueprint.cpp', 'venn/dialogue.cpp', 'venn/mark.cpp', 'scene/door_probe.cpp')
+           *BLUEPRINT, 'venn/dialogue.cpp', 'venn/mark.cpp', 'scene/door_probe.cpp')
 START = [-2., 0., 1.45]  # Do lado de cá da porta, de frente para ela.
 BEYOND = [2., 0., 1.45]  # Do outro lado.
 RADIUS = .25  # Raio do viajante em probe.

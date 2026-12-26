@@ -232,7 +232,7 @@ def execute(args):
         return catalog()
     if command == 'occurrence':
         return _execute_occurrence(args)
-    doc = editing.Document(args.district or project.DISTRICT, neighborhood=True)
+    doc = editing.Document(args.district, neighborhood=True) if args.district else editing.Document(*project.main_place())
     if command in ('undo', 'redo'):
         return doc.publish(command)
     if command == 'apply':
@@ -323,7 +323,8 @@ def _parser():
     occ_create = occ_sub.add_parser('create', help='Criar manifesto de ocorrência numa casa ou na área do bairro', allow_abbrev=False)
     occ_create.add_argument('id', help='ID da ocorrência (a-z, 0-9, hífen; até 32 caracteres)')
     occ_create.add_argument('--casa', default=None,
-                            help='ID da casa playable no bairro; sem ela a ocorrência usa a área inteira e exige --olho e --frente')
+                            help='ID da casa playable no bairro; sem ela a ocorrência usa a área inteira. '
+                                 'Num projeto sem bairro, a ocorrência usa a planta principal')
     occ_create.add_argument('--titulo', required=True, help='Título exibido no HUD')
     occ_create.add_argument('--contratante', required=True, help='Nome do contratante')
     occ_create.add_argument('--cliente', required=True, help='Nome do cliente')

@@ -151,7 +151,7 @@ json CaseControl::state() const {
         return zone ? zone->name : "Exterior";
     };
     const int minutes = int(std::fmod(game.startSeconds+game.state.elapsed*Case::clockScale,86400.f))/60;
-    json s{{"clock",std::format("{:02}:{:02}",minutes/60,minutes%60)},{"message",game.feedback_}};
+    json s{{"power",game.breakerOn_},{"clock",std::format("{:02}:{:02}",minutes/60,minutes%60)},{"message",game.feedback_}};
     s["player"] = {{"position",xyz(player.feet())},{"room",place(view.eye)},{"seated",game.inCab_},
         {"target",player.target >= 0 && player.target < room.doors ? json("door/"+std::to_string(player.target)) : json()}};
     const auto* machine = player.blueprintMachine();

@@ -156,6 +156,12 @@ def name():
     return _load()['nome']
 
 
+def main_place():
+    """Lugar aberto quando o comando não diz qual: (arquivo, é bairro). Sem bairro, a planta do projeto."""
+    state = _load()
+    return (state['PLAN'], False) if state['DISTRICT'] is None else (state['DISTRICT'], True)
+
+
 def __getattr__(attr):
     if attr == 'DISTRICT':
         value = _load()['DISTRICT']

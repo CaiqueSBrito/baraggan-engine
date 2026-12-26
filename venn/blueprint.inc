@@ -5,6 +5,7 @@
 // Pinos: "entradas|saídas"; cada pino é "nome:tipo", com "!" quando obrigatório.
 // Descrição: o que o nó faz, em uma ou duas frases, para quem monta o quadro.
 // Tipos de pino: exec, number, bool, text, variavel, light, asset, npc, lugar.
+// Nós de cada domínio ficam em nodes/<domínio>.inc, no mesmo formato, com a função registrada no .cpp ao lado.
 VENN_BLUEPRINT_NODE("interruptor.acionado", "Interruptor acionado", "Eventos", event, "switch", "|saida:exec",
     "Começa quando o jogador aciona o interruptor que usa este blueprint.")
 VENN_BLUEPRINT_NODE("objeto.acionado", "Objeto acionado", "Eventos", event, "asset", "|saida:exec",

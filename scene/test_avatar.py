@@ -10,10 +10,10 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from test_creature import ENGINE, compile_probe
+from test_creature import BLUEPRINT, ENGINE, compile_probe
 
 SOURCES = ('venn/avatar.cpp', 'venn/hands.cpp', 'venn/exploration.cpp', 'venn/playable.cpp', 'venn/footing.cpp', 'venn/navigation.cpp', 'venn/acoustics.cpp',
-           'venn/blueprint.cpp', 'venn/dialogue.cpp', 'venn/mark.cpp', 'scene/avatar_probe.cpp')
+           *BLUEPRINT, 'venn/dialogue.cpp', 'venn/mark.cpp', 'scene/avatar_probe.cpp')
 # Corredor de 1,1 m ao longo de Z; em z = 5, abre numa sala; um cubículo de 0,9 m fica à parte.
 WALLS = [[-.65, -5, -.55, 5], [.55, -5, .65, 5], [-6, 5, -.55, 5.1], [.55, 5, 6, 5.1], [-.65, -5.1, .65, -5],
          [9.45, -.55, 10.55, -.45], [9.45, .45, 10.55, .55], [9.45, -.55, 9.55, .55], [10.45, -.55, 10.55, .55]]

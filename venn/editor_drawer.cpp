@@ -68,7 +68,7 @@ void Editor::showLibrary(const std::string& name, bool prefab) {
 
 bool Editor::itemInspector() {
     Json action;
-    if (!library.inspector({catalog,draft,layers,clips,insertBlocked()},action)) return false;
+    if (!library.inspector({catalog,draft,layers,clips,ready,insertBlocked()},action)) return false;
     if (!action.is_null()) importing = std::move(action);
     return true;
 }
@@ -99,7 +99,7 @@ void Editor::importWindow() {
         error = std::exchange(picker.error,{});
     }
     if (error) fail("seletor","O seletor de arquivos não abriu: "+*error);
-    const LibraryPanel::Contents contents{catalog,draft,layers,clips};
+    const LibraryPanel::Contents contents{catalog,draft,layers,clips,ready};
     if (path) {
         problems.report("seletor",{});
         if (importTarget.empty()) library.offer(std::move(*path),contents);
@@ -135,8 +135,9 @@ void Editor::useLibrary(Json action, const View& view) {
         else paint(action.at("name"));
         return;
     }
-    if (op == "blueprint") {
+    if (op == "blueprint" || op == "ready") {
         if (selected < 0) notify("Selecione antes o objeto que vai receber o blueprint.");
+        else if (op == "ready") useReady(objects[selected].id,action.at("name"));
         else bindBlueprint(objects[selected].id,action.at("name"));
         return;
     }
@@ -187,7 +188,7 @@ void Editor::drawer(View& view) {
         ImGui::Spacing();
         if (ImGui::BeginChild("##conteudo")) {
             if (shelf == Shelf::Library) {
-                auto action = library.draw({catalog,draft,layers,clips,insertBlocked(),&creatures.listing(),
+                auto action = library.draw({catalog,draft,layers,clips,ready,insertBlocked(),&creatures.listing(),
                                             occurrences.active() ? nullptr : "Abra uma ocorrência na barra para pôr uma criatura na cena."});
                 if (!action.is_null()) useLibrary(std::move(action),view);
             } else if (shelf == Shelf::Problems) problemList(view);

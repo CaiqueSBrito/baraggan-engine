@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -64,6 +65,29 @@ class OccurrenceCliTests(unittest.TestCase):
         manifest['vestigios'] = [dict(id='marca', titulo='Marca', nota='Recente.', posicao=[25, 1, 2], alcance=1.6)]
         manifest.update(fields)
         return manifest
+
+    def test_first_occurrence_of_a_new_project(self):
+        create = ['occurrence', 'create', 'primeira', '--titulo', 'T', '--contratante', 'C', '--cliente', 'X',
+                  '--endereco', 'E', '--pedido', 'P', '--valor', '100', '--vestigio', 'v|V|nota|1,1,1', '--json']
+        eye = ['--olho', '1,1.7,1', '--frente', '0,0,1']
+        for template, place in (('casa', dict(planta='plan.json')),
+                                ('bairro', dict(bairro='district.json', casa='A', revisao=''))):
+            with self.subTest(template=template):
+                root = self.root / template
+                shutil.copytree(SCENE_DIR.parent / 'templates' / template, root)
+                house = ['--casa', 'A'] if template == 'bairro' else []
+
+                def run(*extra):
+                    done = subprocess.run([sys.executable, 'works.py', *create, *house, *extra], cwd=SCENE_DIR,
+                                          env=dict(os.environ, UMBRA_PROJECT=str(root)), capture_output=True, text=True)
+                    return done.returncode, json.loads(done.stdout or done.stderr)
+
+                code, refusal = run()  # Sem a VIG-001 não há abertura para herdar.
+                self.assertEqual((code != 0, refusal['error']['field']), (True, 'abertura.olho'))
+                code, _ = run(*eye)
+                self.assertEqual(code, 0)
+                saved = json.loads((root / 'ocorrencias' / 'primeira.json').read_text(encoding='utf-8'))
+                self.assertEqual(saved['local'], place)
 
     def _run_cli(self, argv, stdin_text=None):
         stdout, stderr = io.StringIO(), io.StringIO()

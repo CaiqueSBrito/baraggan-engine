@@ -210,8 +210,9 @@ void Editor::drop(const ImGuiPayload& payload, const View& view, vec3 ray) {
     } else if (payload.IsDataType("VENN_MATERIAL")) {
         if (surface == found.end() || surface->object >= 0) notify("O material se solta em parede, piso ou teto.");
         else paint(surface->batch,view.eye,ray,surface->depth,name);
-    } else if (payload.IsDataType("VENN_BLUEPRINT")) {
+    } else if (payload.IsDataType("VENN_BLUEPRINT") || payload.IsDataType("VENN_READY")) {
         if (found.empty() || found.front().object < 0) notify("Solte o blueprint sobre um objeto.");
+        else if (payload.IsDataType("VENN_READY")) useReady(objects[found.front().object].id,name);
         else bindBlueprint(objects[found.front().object].id,name);
     } else if (payload.IsDataType("VENN_SPECIES")) placeCreature(name,at);
 }

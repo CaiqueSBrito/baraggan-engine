@@ -39,7 +39,7 @@ Deixe `slangc` no `PATH`. `./engine/run doctor` mostra o que falta.
 1. Escolha **Novo projeto**, dê um nome e comece por **Casa vazia** ou **Bairro inicial**. O primeiro preparo leva cerca de um minuto.
 2. Na aba **Cena**, mova a câmera com o botão direito e `W A S D`. Arraste um modelo da **Biblioteca** para o cômodo.
 3. Na aba **Planta**, puxe uma parede para mudar o tamanho do cômodo.
-4. Selecione um objeto e crie um blueprint para ele reagir quando o jogador interagir.
+4. Em **Biblioteca > Blueprints > Prontos**, arraste o **Quadro de luz** até um objeto: acioná-lo no jogo corta e religa a energia. Também dá para criar um blueprint do zero.
 5. **F5** joga na hora. **Ctrl+S** salva.
 6. **Arquivo > Exportar jogo** grava o jogo pronto em `exportado/`.
 

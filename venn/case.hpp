@@ -94,6 +94,10 @@ public:
     void requestSave() { request_ = Request::Save; }
     void requestLoad() { request_ = Request::Load; }
     const std::string& feedback() const { return feedback_; }
+    bool powered() const { return breakerOn_; }
+    void power(bool on) { breakerOn_ = on; }
+    // Aviso de blueprint: aparece no próximo quadro do caso, depois das teclas.
+    void notice(std::string_view text, float seconds);
     uint64_t saveRevision() const { return saveRevision_; }
     bool finished() const { return outcome_ != Outcome::Open; }
     const char* speech() const { return state.speaking >= 0 ? subtitle_.c_str() : nullptr; }
@@ -325,6 +329,8 @@ private:
     float talkRemaining_{}, doorWait_{}, vulnerable_{};
     float reloading_{}, collapseGrace_{}, alertTime_{}, soundBeat_{}, trapped_{};
     float feedbackHold_ = 6.f;
+    std::string notice_; // Aviso de blueprint, aplicado depois das teclas do quadro.
+    float noticeHold_{};
     bool supplied_{}, watch_{}, braced_{};
     bool inventoryOpen_{}, cargoReach_{}; // painel Inventário (Tab); cargoReach_: junto à caçamba, atualizado a cada quadro
     bool externalPause_{};

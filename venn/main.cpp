@@ -23,6 +23,9 @@
 #include "packages.hpp"
 #include "settings.hpp"
 #include "title.hpp"
+#include "systems.hpp"
+#include "nodes/energia.hpp"
+#include "nodes/tela.hpp"
 #include <filesystem>
 #ifdef VIGILIA_DEVELOPMENT
 #include "live.hpp"
@@ -608,8 +611,26 @@ std::string buildControlsText(bool padActive) {
     return keyboard;
 }
 
+// Energia e avisos do lugar para os blueprints: a ocorrência manda quando há uma; sem ela, a própria vista.
+struct Place final : Power, Screen {
+    Place(Case*& occurrence, View& scene) : game(occurrence), view(scene) {}
+    Place(const Place&) = delete;
+    Place& operator=(const Place&) = delete;
+    bool on() const override { return game ? game->powered() : view.mains; }
+    void set(bool v) override { if (game) game->power(v); else view.mains = v; }
+    void notice(std::string_view t, float seconds) override {
+        if (game) game->notice(t,seconds);
+        else { text = t; left = seconds; }
+    }
+    Case*& game;
+    View& view;
+    std::string text;
+    float left = 0;
+    Systems systems{this,this};
+};
+
 bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor& stats,
-               bool show, const Exploration* player, Editor* editor, Case* game, glm::vec2 reticle, Gamepad& gamepad,
+               bool show, const Exploration* player, std::string_view notice, Editor* editor, Case* game, glm::vec2 reticle, Gamepad& gamepad,
                TitleMenu& menu, Settings& active, Settings& persisted, bool usePrefs, bool& panelDirty,
                const TitleMenu::MenuCaps& menuCaps) {
     if (menu.open()) {
@@ -629,7 +650,7 @@ bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Moni
     if (player) if (const Machine* blueprint = player->blueprintMachine())
         for (const auto& npc : blueprint->npcs())
             if (npc.speechRemaining > 0.f && npc.speech) { speaking = &npc; break; }
-    if (!show && !action && !editor && !game && !failed && !speaking && !gamepad.visible()) return false;
+    if (!show && !action && !editor && !game && !failed && !speaking && !gamepad.visible() && notice.empty()) return false;
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     gamepad.point();
@@ -673,6 +694,19 @@ bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Moni
             ImGui::PopTextWrapPos();
         }
         ImGui::TextColored({.95f,.74f,.47f,1},"%s",padHint(action));
+        bottom = ImGui::GetWindowPos().y-8.f;
+        ImGui::End();
+    }
+    if (!notice.empty()) {
+        const auto size = ImGui::GetIO().DisplaySize;
+        ImGui::SetNextWindowPos({size.x*.5f,bottom}, ImGuiCond_Always, {.5f,1.f});
+        ImGui::SetNextWindowBgAlpha(.93f);
+        ImGui::Begin("##aviso",nullptr,ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                     ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoFocusOnAppearing);
+        ImGui::SetWindowFontScale(subtitleScale);
+        ImGui::PushTextWrapPos(std::min(560.f,size.x*.8f));
+        ImGui::TextUnformatted(notice.data(),notice.data()+notice.size());
+        ImGui::PopTextWrapPos();
         bottom = ImGui::GetWindowPos().y-8.f;
         ImGui::End();
     }
@@ -1011,6 +1045,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
     };
     if (occurrenceSpec) openIncident(opts.package ? fs::path(opts.package) : packagesDir() / "casa.vig", *occurrenceSpec);
     Case* game = incident ? &incident->game : nullptr;
+    Place place{game, camera.view};
     if (game && fallen) game->attachFallen(*fallen);
     if (game) {
         player->reserve([game](std::string_view npc) { return game->claims(npc); });
@@ -1115,6 +1150,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
     auto clearSession = [&] {
         camera.look(window, false);
         if (game) game->setExternalPause(false);
+        place.left = 0.f;
 #ifdef VIGILIA_DEVELOPMENT
         control.reset();
         if (live) live->incident.clear();
@@ -1559,6 +1595,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
         }
         if (game && game->pointerOpen()) controls.movement = {};
         if (controls.reset && !menu.open()) {
+            place.left = 0.f;
             camera.look(window,false);
             if (editor) begin();
             else {
@@ -1580,6 +1617,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
         }
         if (player && !player->who().can(Gear::Flashlight)) camera.view.flashlight = false;
         if (player) player->attach(audio ? &*audio : nullptr);
+        if (player) player->join(&place.systems);
         if (!menu.open() && controls.interact && (!game || (!game->paused() && game->allowsInteraction(*player)))) player->interact();
         const bool running = !menu.inPause() && (!paused || single) && (!editor || editor->mode == Editor::Playing);
         const auto cameraStart = profile ? SDL_GetTicksNS() : 0;
@@ -1606,6 +1644,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
             if (player && running) {
                 const auto physicsStart = profile ? SDL_GetTicksNS() : 0;
                 if (!game || !game->paused()) {
+                    place.left = std::max(0.f,place.left-float(dt));
                     player->circuits(camera.view,float(dt));
                     if (!game || !game->seated()) {
                         if (population) player->crowd(population->solids());
@@ -1707,7 +1746,8 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
         bool overlay = [&] {
             Span span(Slice::Interface);
             return interface(renderer,limit,camera,monitor,show,
-                             player && !opts.benchmark && (opts.panel || show || game || speaking) ? &*player : nullptr,editor,game,
+                             player && !opts.benchmark && (opts.panel || show || game || speaking || place.left > 0) ? &*player : nullptr,
+                             place.left > 0 ? std::string_view(place.text) : std::string_view{},editor,game,
                              reticle,gamepad,menu,active,persisted,usePrefs,panelDirty,menuCaps);
         }();
         if (menu.open()) {
@@ -1729,6 +1769,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
             if (previousMode != editor->mode) camera.look(window,false);
             if (editor->mode == Editor::Editing && player) {
                 player.reset();
+                place.left = 0.f;
                 population.reset();
                 avatar.reset();
                 audio.reset();

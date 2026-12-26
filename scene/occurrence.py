@@ -700,6 +700,9 @@ def show(identifier):
 
 
 def _base_defaults():
+    """Abertura da VIG-001, quando o projeto a tem: vale para outra ocorrência na mesma planta."""
+    if not _manifest_path(VIG_ID).is_file():
+        return None
     base = load(VIG_ID)
     opening = base['abertura']
     # A ocorrência criada começa a pé: ao lado da picape, não no banco dela.
@@ -746,41 +749,49 @@ def create(
     if disjuntor is not None and sem_disjuntor:
         raise Invalid(owner, 'disjuntor', 'opções conflitantes', 'Use apenas --disjuntor ou --sem-disjuntor.')
 
-    doc = _district(project.DISTRICT if district is None else district, owner, 'district')
-    plan_path, offset = _site(doc, casa, owner)
-    same_plan = plan_path == project.PLAN.resolve()
-    defaults = _base_defaults() if same_plan else None
+    if district is None and project.district_path() is None:
+        # Projeto de uma casa só: a ocorrência usa a planta principal, como a criada no editor.
+        if casa not in (None, 'A'):
+            raise Invalid(owner, 'casa', f'este projeto não tem bairro; casa "{casa}" não existe',
+                          'Omita --casa ou informe --district.')
+        plan_path, offset = project.PLAN.resolve(), (0.0, 0.0, 0.0)
+        local = {'planta': _relative_to_scene(plan_path)}
+    else:
+        doc = _district(project.DISTRICT if district is None else district, owner, 'district')
+        plan_path, offset = _site(doc, casa, owner)
+        local = {'bairro': _relative_to_scene(doc.path), 'casa': casa, 'revisao': ''}
+    defaults = _base_defaults() if plan_path == project.PLAN.resolve() else None
 
     if olho is not None:
         eye = _require_vec3(olho, owner, 'abertura.olho')
-    elif same_plan:
+    elif defaults:
         eye = _shift_point(defaults['olho'], offset)
     else:
-        raise Invalid(owner, 'abertura.olho', '--olho obrigatório sem casa ou com planta diferente da VIG-001',
+        raise Invalid(owner, 'abertura.olho', 'posição inicial obrigatória neste lugar',
                       'Informe --olho x,y,z.')
-    if casa is not None:
+    if plan_path is not None:
         _require_free_start(eye, offset, owner)
 
     if frente is not None:
         forward = _require_vec3(frente, owner, 'abertura.frente', normalize=True)
-    elif same_plan:
+    elif defaults:
         forward = list(defaults['frente'])
     else:
-        raise Invalid(owner, 'abertura.frente', '--frente obrigatório sem casa ou com planta diferente da VIG-001',
+        raise Invalid(owner, 'abertura.frente', 'direção inicial obrigatória neste lugar',
                       'Informe --frente x,y,z.')
 
     if sem_disjuntor:
         breaker = None
     elif disjuntor is not None:
         breaker = _require_vec3(disjuntor, owner, 'disjuntor')
-    elif same_plan and defaults['disjuntor'] is not None:
+    elif defaults and defaults['disjuntor'] is not None:
         breaker = _shift_point(defaults['disjuntor'], offset)
     else:
         breaker = None
 
     if vigilia is not None:
         watch = [_require_vec3(p, owner, f'vigilia[{i}]') for i, p in enumerate(vigilia)]
-    elif same_plan:
+    elif defaults:
         watch = [_shift_point(p, offset) for p in defaults['vigilia']]
     else:
         watch = []
@@ -810,11 +821,7 @@ def create(
             'desconto_dano': desconto,
         },
         'relogio': relogio,
-        'local': {
-            'bairro': _relative_to_scene(doc.path),
-            'casa': casa,
-            'revisao': '',
-        },
+        'local': local,
         'elenco': '',
         'abertura': {
             'olho': eye,
