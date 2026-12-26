@@ -1,8 +1,10 @@
 // Banco de prova do personagem jogável: venn/playable.cpp e a Exploration de verdade numa sala sintética, com som falso.
-// Compilado e conferido por test_playable.py. Entrada (JSON): `players` (opcional), `quem` (id pedido, vazio: o escolhido)
+// Compilado e conferido por test_playable.py. Entrada (JSON): `players` (opcional), `quem` (id pedido, vazio: o escolhido),
+// `sempre` (opcional: o personagem de sempre, `{id, name, model, armed}`)
 // e `passos` (opcional: anda com o personagem resolvido). Sai uma linha `recusado` se o id não existe.
 #include "exploration.hpp"
 #include "audio.hpp"
+#include "playable.hpp"
 #include "renderer.hpp"
 #include <nlohmann/json.hpp>
 #include <cstddef>
@@ -34,8 +36,19 @@ std::string carried(const Playable& who) {
 }
 
 void show(const char* tag, const Playable& who) {
-    std::printf("%s %s %a %a %a %a %a %a %d %d %s\n", tag, who.id.c_str(), who.eye, who.stoop, who.walk, who.run,
-                who.sneak, who.sway, who.firstPerson ? 1 : 0, who.plays ? 1 : 0, carried(who).c_str());
+    std::printf("%s %s %a %a %a %a %a %a %d %d %s %s\n", tag, who.id.c_str(), who.eye, who.stoop, who.walk, who.run,
+                who.sneak, who.sway, who.firstPerson ? 1 : 0, who.plays ? 1 : 0, carried(who).c_str(),
+                who.model.empty() ? "-" : who.model.c_str());
+}
+
+// O personagem de sempre (`sempre` do pedido): sem `armed`, o corpo não tem a espingarda.
+Playable usualOf(const Json& item) {
+    Playable who;
+    who.id = item.at("id").get<std::string>();
+    who.name = item.value("name",who.id);
+    who.model = item.value("model",std::string{});
+    if (!item.value("armed",false)) who.carries.reset(size_t(Gear::Shotgun));
+    return who;
 }
 
 // Sala de 40 x 60 m. Os quatro primeiros corpos são mesa, cadeira, tapete e rádio; ficam sob o piso, longe.
@@ -51,6 +64,7 @@ Room room() {
 
 int main(int argc, char** argv) try {
     const Json request = argc > 1 ? Json::parse(argv[1]) : Json::parse(std::cin);
+    if (request.contains("sempre")) setUsualPlayable(usualOf(request.at("sempre")));
     const auto players = playablesOf(request.value("players",Json::object()));
     const auto who = playableFrom(players,request.value("quem",std::string{}));
     if (!who) {

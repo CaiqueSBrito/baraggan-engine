@@ -1,0 +1,365 @@
+{
+  "characters": [
+    {
+      "id": "corpo",
+      "name": "Corpo livre",
+      "file": "Corpo/Corpo.glb",
+      "wrinkles": 0
+    }
+  ],
+  "held": [
+    {
+      "id": "lanterna",
+      "name": "Lanterna",
+      "file": "Aparelhos/Aparelhos.glb",
+      "node": "lanterna",
+      "hand": "left",
+      "at": [
+        0.19,
+        -0.18,
+        0.42
+      ],
+      "grip": [
+        0,
+        -0.018,
+        -0.03
+      ],
+      "palm": [
+        -0.45,
+        0.89,
+        0
+      ],
+      "fingers": [
+        -0.62,
+        -0.31,
+        0.72
+      ],
+      "close": 0.9
+    },
+    {
+      "id": "camera",
+      "name": "Câmera de vigilância",
+      "file": "Aparelhos/Aparelhos.glb",
+      "node": "camera",
+      "hand": "right",
+      "at": [
+        -0.15,
+        -0.17,
+        0.42
+      ],
+      "grip": [
+        -0.004,
+        -0.004,
+        0.005
+      ],
+      "palm": [
+        0.3,
+        0.95,
+        0
+      ],
+      "fingers": [
+        0.35,
+        -0.1,
+        0.93
+      ],
+      "close": 0.4
+    },
+    {
+      "id": "sensor",
+      "name": "Sensor de movimento",
+      "file": "Aparelhos/Aparelhos.glb",
+      "node": "sensor",
+      "hand": "right",
+      "at": [
+        -0.15,
+        -0.16,
+        0.42
+      ],
+      "grip": [
+        -0.03,
+        -0.032,
+        0
+      ],
+      "palm": [
+        0.6,
+        0.8,
+        0
+      ],
+      "fingers": [
+        0.25,
+        -0.1,
+        0.96
+      ],
+      "close": 0.4
+    },
+    {
+      "id": "gravador",
+      "name": "Gravador",
+      "file": "Aparelhos/Aparelhos.glb",
+      "node": "gravador",
+      "hand": "right",
+      "at": [
+        -0.13,
+        -0.15,
+        0.44
+      ],
+      "grip": [
+        -0.055,
+        -0.043,
+        0
+      ],
+      "palm": [
+        0.45,
+        0.89,
+        0
+      ],
+      "fingers": [
+        0.35,
+        -0.1,
+        0.93
+      ],
+      "close": 0.35
+    },
+    {
+      "id": "microfone",
+      "name": "Microfone de contato",
+      "file": "Aparelhos/Aparelhos.glb",
+      "node": "microfone",
+      "hand": "right",
+      "at": [
+        -0.15,
+        -0.15,
+        0.44
+      ],
+      "grip": [
+        0,
+        -0.014,
+        -0.05
+      ],
+      "palm": [
+        0.25,
+        0.92,
+        0.3
+      ],
+      "fingers": [
+        0.25,
+        -0.25,
+        0.93
+      ],
+      "close": 0.45
+    },
+    {
+      "id": "uv",
+      "name": "Lanterna UV",
+      "file": "Aparelhos/Aparelhos.glb",
+      "node": "uv",
+      "hand": "right",
+      "at": [
+        -0.17,
+        -0.18,
+        0.42
+      ],
+      "grip": [
+        0,
+        -0.014,
+        -0.035
+      ],
+      "palm": [
+        0.45,
+        0.89,
+        0
+      ],
+      "fingers": [
+        0.62,
+        -0.31,
+        0.72
+      ],
+      "close": 0.9
+    },
+    {
+      "id": "termica",
+      "name": "Câmera térmica",
+      "file": "Aparelhos/Aparelhos.glb",
+      "node": "termica",
+      "hand": "right",
+      "at": [
+        -0.13,
+        -0.17,
+        0.4
+      ],
+      "grip": [
+        -0.016,
+        -0.03,
+        -0.02
+      ],
+      "palm": [
+        1,
+        0,
+        0.1
+      ],
+      "fingers": [
+        -0.1,
+        -0.1,
+        1
+      ],
+      "close": 0.8,
+      "other": {
+        "grip": [
+          0.03,
+          0.02,
+          0.08
+        ],
+        "palm": [
+          -1,
+          0.3,
+          0
+        ],
+        "fingers": [
+          -0.1,
+          0.2,
+          1
+        ],
+        "close": 0.5
+      }
+    },
+    {
+      "id": "kit_amostras",
+      "name": "Kit de amostras",
+      "file": "Aparelhos/Aparelhos.glb",
+      "node": "kit_amostras",
+      "hand": "right",
+      "at": [
+        -0.17,
+        -0.2,
+        0.44
+      ],
+      "grip": [
+        0,
+        0.024,
+        0
+      ],
+      "palm": [
+        0,
+        -1,
+        0.1
+      ],
+      "fingers": [
+        0.15,
+        0.1,
+        1
+      ],
+      "close": 0.9
+    },
+    {
+      "id": "martelo",
+      "name": "Martelo",
+      "file": "Aparelhos/Aparelhos.glb",
+      "node": "martelo",
+      "hand": "right",
+      "at": [
+        -0.19,
+        -0.18,
+        0.4
+      ],
+      "grip": [
+        0,
+        -0.012,
+        -0.08
+      ],
+      "palm": [
+        0.45,
+        0.89,
+        0
+      ],
+      "fingers": [
+        0.62,
+        -0.31,
+        0.72
+      ],
+      "close": 0.95
+    },
+    {
+      "id": "armadilha",
+      "name": "Armadilha",
+      "file": "Aparelhos/Aparelhos.glb",
+      "node": "armadilha",
+      "hand": "right",
+      "at": [
+        0,
+        -0.2,
+        0.44
+      ],
+      "grip": [
+        -0.034,
+        0.002,
+        -0.07
+      ],
+      "palm": [
+        0.45,
+        0.89,
+        0
+      ],
+      "fingers": [
+        0.2,
+        -0.1,
+        0.97
+      ],
+      "close": 0.35,
+      "other": {
+        "grip": [
+          0.034,
+          0.002,
+          -0.07
+        ],
+        "palm": [
+          -0.45,
+          0.89,
+          0
+        ],
+        "fingers": [
+          -0.2,
+          -0.1,
+          0.97
+        ],
+        "close": 0.35
+      }
+    }
+  ],
+  "motion": {
+    "*": {
+      "styles": {
+        "idle": [
+          "Neutral"
+        ],
+        "walk": [
+          "Neutral"
+        ],
+        "run": [
+          "Rushed"
+        ],
+        "crouch": [
+          "Crouched"
+        ],
+        "limp": [
+          "LimpLeft"
+        ]
+      },
+      "speeds": {
+        "walk": 0.06,
+        "run": 2.2
+      },
+      "rate": [
+        0.8,
+        1.4
+      ],
+      "depth": 0.27,
+      "weights": {
+        "feet": 1,
+        "steps": 1,
+        "hips": 1,
+        "path": 1,
+        "facing": 1
+      }
+    }
+  }
+}

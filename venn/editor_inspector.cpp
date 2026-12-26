@@ -222,11 +222,17 @@ void Editor::characterFields(Object& o, std::function<void()>& after) {
             recordStudio();
         }
         for (const char* name : poseNames) {
-            if (!ImGui::Selectable(name,pose == name) || pose == name) continue;
+            const auto motion = *residentMotion(name);
+            const bool usable = !actors || actors->hasPose(o.npcModel,motion);
+            ImGui::BeginDisabled(!usable);
+            const bool picked = ImGui::Selectable(name,pose == name);
+            ImGui::EndDisabled();
+            if (!usable && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Este corpo não tem esta animação.");
+            if (!picked || pose == name || !usable) continue;
             npc["pose"] = name;
             npc.erase("push_yaw");
             npc.erase("push_force");
-            o.npcPose = *residentMotion(name);
+            o.npcPose = motion;
             recordStudio();
         }
         ImGui::EndCombo();
@@ -1031,9 +1037,10 @@ void Editor::playerFields() {
         if (!id.empty()) draft["players"][id]["plays"] = true;
         done();
     };
+    const Playable& always = usualPlayable();
     label("Quem joga");
-    if (ImGui::BeginCombo("##quem_joga",lead.empty() ? "Bane" : named(lead).c_str())) {
-        if (ImGui::Selectable("Bane",lead.empty()) && !lead.empty()) play({});
+    if (ImGui::BeginCombo("##quem_joga",lead.empty() ? always.name.c_str() : named(lead).c_str())) {
+        if (ImGui::Selectable(always.name.c_str(),lead.empty()) && !lead.empty()) play({});
         for (const auto& [id, row] : cast.items()) {
             ImGui::PushID(id.c_str());
             if (ImGui::Selectable(named(id).c_str(),id == lead) && id != lead) play(id);
@@ -1056,9 +1063,9 @@ void Editor::playerFields() {
         }
         ImGui::SetItemTooltip("O personagem mostrado abaixo.");
     }
-    // O corpo do pacote que não é o do Bane; o provisório, se houver.
+    // O último corpo do pacote; o Novo começa com ele.
     std::string body;
-    if (actors) for (const auto& info : actors->characters()) if (body.empty() || info.id == "personagem-2") body = info.id;
+    if (actors) for (const auto& info : actors->characters()) body = info.id;
     auto fresh = [&] {
         int n = 2;
         while (cast.contains("personagem-"+std::to_string(n))) ++n;
@@ -1118,7 +1125,8 @@ void Editor::playerFields() {
 
     const std::string model = row.value("model",std::string{});
     const CharacterInfo* info = actors ? actors->findCharacter(model) : nullptr;
-    const bool usual = model.empty() || (actors && !info); // Com o corpo do Bane.
+    const bool usual = model.empty() || model == always.model; // Com o corpo de sempre.
+    const bool armed = usual && always.model.empty(); // Corpo jogável do pacote: tem arma e só vista em terceira pessoa.
     auto has = [&](const char* key, std::string_view gear, bool missing) {
         const Json& list = field(row,key);
         return list.is_null() ? missing : std::ranges::any_of(list,[&](const Json& item) { return item == gear; });
@@ -1137,14 +1145,14 @@ void Editor::playerFields() {
         put("starts",starts == Json::array({"kit_amostras"}) ? Json{} : starts);
     };
     back("Corpo","model");
-    if (ImGui::BeginCombo("##corpo",usual ? "Corpo do Bane" : info ? info->name.c_str() : model.c_str())) {
-        if (ImGui::Selectable("Corpo do Bane",usual) && !usual) {
+    if (ImGui::BeginCombo("##corpo",usual ? always.name.c_str() : info ? info->name.c_str() : model.c_str())) {
+        if (ImGui::Selectable(always.name.c_str(),usual) && !usual) {
             put("model",{});
-            put("view",{}); // Esse corpo só tem vista em terceira pessoa.
+            if (always.model.empty()) put("view",{}); // Esse corpo só tem vista em terceira pessoa.
             done();
         }
         if (actors) for (const auto& other : actors->characters())
-            if (ImGui::Selectable(other.name.c_str(),other.id == model) && other.id != model) {
+            if (other.id != always.model && ImGui::Selectable(other.name.c_str(),other.id == model) && other.id != model) {
                 put("model",other.id);
                 carry([&](std::string_view gear) { return gear != "espingarda" && carried(gear); });
                 done();
@@ -1155,14 +1163,14 @@ void Editor::playerFields() {
 
     back("Vista","view");
     int view = row.value("view",std::string{}) == "primeira";
-    ImGui::BeginDisabled(usual);
+    ImGui::BeginDisabled(armed);
     if (ImGui::Combo("##vista",&view,"Terceira pessoa\0Primeira pessoa\0")) {
         put("view",view ? Json("primeira") : Json{});
         done();
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("%s",usual ? "O corpo do Bane só tem vista em terceira pessoa." : "Se a câmera fica nos olhos ou atrás do ombro.");
+        ImGui::SetTooltip("%s",armed ? "Este corpo só tem vista em terceira pessoa." : "Se a câmera fica nos olhos ou atrás do ombro.");
 
     auto drag = [&](const char* text, const char* key, float standard, float low, float high, const char* unit, const char* help) {
         ImGui::PushID(key);
@@ -1194,7 +1202,7 @@ void Editor::playerFields() {
     const bool pairs = twoColumns();
     int shown = 0;
     for (const auto& gear : gears) {
-        const bool armless = !usual && std::string_view(gear.id) == "espingarda";
+        const bool armless = !armed && std::string_view(gear.id) == "espingarda";
         if (shown++ % 2 && pairs) ImGui::SameLine(half);
         bool on = carried(gear.id) && !armless;
         ImGui::BeginDisabled(armless);

@@ -54,7 +54,7 @@ def _libraries():
 def _motor(target):
     if not (BUILD / 'vigilia-engine').is_file():
         raise Invalid('export', 'motor', 'a engine não está compilada', 'Execute ./engine/run build.')
-    for name in ('vigilia-engine', 'elenco.vig', 'movimento.vig', *(p.name for p in BUILD.glob('*.spv')),
+    for name in ('vigilia-engine', *(p.name for p in BUILD.glob('*.spv')),
                  *(p.name for p in BUILD.glob('libnvidia-ngx-dlss.so.*'))):
         _copy(BUILD / name, target / 'motor' / name)
     for name, source in _libraries():
@@ -68,7 +68,8 @@ def _motor(target):
 
 
 def _credits():
-    parts = project.BUILD / 'audio_credits.txt', ENGINE / 'assets' / 'Motion' / 'Creditos-Movimento.txt'
+    parts = (project.BUILD / 'audio_credits.txt', project.BUILD / 'elenco_creditos.txt',
+             ENGINE / 'assets' / 'Motion' / 'Creditos-Movimento.txt')
     return '\n\n'.join(part.read_text(encoding='utf-8').strip() for part in parts if part.is_file()) + '\n'
 
 
@@ -90,7 +91,8 @@ def _data(game, source, target):
         manifest = f'manifestos/{row["id"]}.json'
         _copy((source / row['manifesto']).resolve(), target / manifest)
         row['manifesto'] = manifest
-    _copy(project.BUILD / 'audio.pack', target / 'audio.pack')
+    for name in ('audio.pack', 'elenco.vig', 'movimento.vig'):
+        _copy(project.BUILD / name, target / name)
     # O manifesto procura as fichas em ../criaturas; rascunhos ficam de fora.
     for path in sorted(project.CREATURES.glob('*.json')):
         if json.loads(path.read_text(encoding='utf-8')).get('publicada'):

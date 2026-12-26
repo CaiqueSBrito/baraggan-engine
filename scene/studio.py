@@ -7,6 +7,7 @@ import re
 
 import acoustics
 import blueprint
+import cast
 import editing
 import life
 import library_blueprints
@@ -53,7 +54,6 @@ PLAYER_FIELDS = ('name', 'model', 'view', *PLAYER_RANGE, 'carries', 'starts', 'p
 # Equipamento com quantidade: só esses podem começar na mão.
 COUNTED_GEAR = ('camera', 'sensor', 'gravador', 'microfone', 'uv', 'termica', 'kit_amostras')
 PLAYER_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,31}')
-CHARACTERS = Path(__file__).resolve().with_name('characters.json')
 
 
 def contents(source):
@@ -470,7 +470,7 @@ def _validate_motion(table, npcs):
     # Importado aqui para manter `studio` carregável sem numpy: só a validação de movimento pede a base.
     import motion_base
     motion_base.validate(table)
-    catalog = json.loads(motion_base.CATALOG.read_text(encoding='utf-8'))
+    catalog = cast.read()
     known = {entry.get('id', entry.get('species')) for entry in (*catalog['characters'], *catalog.get('extras', ()))}
     known |= {'*', *catalog['motion'], *(path.stem for path in project.CREATURES.glob('*.json'))}
     for owner in table:
@@ -491,15 +491,14 @@ def _player_defaults():
 
 def _player_models():
     """Ids válidos de `model`: o elenco e os corpos jogáveis do pacote."""
-    catalog = json.loads(CHARACTERS.read_text(encoding='utf-8'))
-    bodies = {entry['id'] for entry in catalog.get('extras', ()) if entry.get('kind') == 'player'}
+    catalog = cast.read()
+    bodies = {entry['id'] for entry in catalog['extras'] if entry.get('kind') == 'player'}
     return {entry['id'] for entry in catalog['characters']} | bodies
 
 
 def _player_body():
-    """Id do corpo jogável do pacote, o do personagem de sempre."""
-    catalog = json.loads(CHARACTERS.read_text(encoding='utf-8'))
-    return next(entry['id'] for entry in catalog.get('extras', ()) if entry.get('kind') == 'player')
+    """Id do personagem de sempre, o corpo que o jogador usa sem escolher modelo."""
+    return cast.usual()['id']
 
 
 def _validate_players(table):
@@ -509,14 +508,15 @@ def _validate_players(table):
     if not isinstance(table, dict):
         raise Invalid('personagens', 'players', 'bloco inválido', 'Informe um mapa de personagens')
     known = _player_models()
-    body = _player_body()
+    figura = cast.usual()
+    body, armed = figura['id'], figura['armed']
     gear = list(blueprint.gear())
     defaults = _player_defaults()
     plays = []
     for ident, item in table.items():
         if not isinstance(ident, str) or not PLAYER_ID.fullmatch(ident):
             raise Invalid(ident, 'players', 'id inválido', 'Use letras minúsculas, números e hífens, até 32 caracteres')
-        if ident == 'bane':
+        if ident == body:
             raise Invalid(ident, 'players', 'id reservado ao personagem de sempre', 'Escolha outro id')
         if not isinstance(item, dict):
             raise Invalid(ident, 'players', 'registro inválido', 'Informe um mapa de campos')
@@ -529,7 +529,7 @@ def _validate_players(table):
             raise Invalid(ident, 'players.model', 'modelo desconhecido', f'Use {", ".join(sorted(known))}')
         if 'view' in item and item['view'] not in ('primeira', 'terceira'):
             raise Invalid(ident, 'players.view', 'vista desconhecida', 'Use "primeira" ou "terceira"')
-        usual = item.get('model', body) == body
+        usual = item.get('model', body) == body and armed
         if usual and item.get('view') == 'primeira':
             raise Invalid(ident, 'players.view', 'este corpo só tem vista em terceira pessoa',
                           'Use "terceira" ou escolha outro corpo')
@@ -551,8 +551,10 @@ def _validate_players(table):
         if len(set(carries)) != len(carries):
             raise Invalid(ident, 'players.carries', 'equipamento repetido', 'Remova a repetição')
         if not usual and 'espingarda' in carries:
-            raise Invalid(ident, 'players.carries', 'o corpo escolhido não tem arma',
-                          'Tire "espingarda" de "carries" ou use o corpo do Bane')
+            fix = 'Tire "espingarda" de "carries"'
+            if armed:
+                fix += f' ou use o corpo de {figura["name"]}'
+            raise Invalid(ident, 'players.carries', 'o corpo escolhido não tem arma', fix)
         starts = item.get('starts', defaults['starts'])
         if not isinstance(starts, list) or any(g not in COUNTED_GEAR for g in starts):
             raise Invalid(ident, 'players.starts', 'equipamento sem quantidade ou desconhecido',

@@ -118,9 +118,10 @@ def _inputs():
              _name(project.MODELS / 'Props/Service/*.glb'),
              _name(project.VOICES / 'fala_*.mp3'),
              _name(project.VOICES / 'fala_*.ogg'),
-             'engine/assets/Sounds/*.mp3', 'engine/assets/Sounds/*.wav',
-             'engine/assets/Sounds/P04/*.wav',
-             'engine/scene/sounds.json']
+             _name(project.CAST.parent / '**' / '*'),
+             _name(project.SOUNDS.parent / '*'),
+             'engine/assets/Elenco/**/*',
+             'engine/assets/Sounds/*']
     if MANIFEST.is_file():
         try:
             _, declared, patterns, _ = _manifest()
@@ -525,7 +526,7 @@ _SYSTEMS = {
                'A prova de caso não isola o módulo behavior.']),
     'audio': dict(
         roots=['engine/venn/audio.cpp', 'engine/scene/voices.py'], modules=['audio'],
-        data=['engine/scene/sounds.json', lambda: project.PLAN, lambda: project.VOICES, 'engine/assets/Sounds'],
+        data=[lambda: project.SOUNDS, lambda: project.PLAN, lambda: project.VOICES, 'engine/assets/Sounds'],
         build=['engine/scene/pack.py: voices.py gera audio.pack e audio_credits.txt em .umbra/'],
         design=[('VIGILIA_Design.md', '## 8. Direção visual e sonora'), ('Fechamentos/01-Casa-dos-Venn/README.md', '### Autoria do áudio'),
                 ('VIGILIA_Engine.md', '### Exploração, áudio e imagem na 0.6')],

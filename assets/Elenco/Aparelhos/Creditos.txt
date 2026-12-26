@@ -1,0 +1,2 @@
+Aparelhos de mão (Aparelhos.glb, Aparelhos_Geral_*.png)
+Modelados neste projeto por tools/venn/held.py (licença MIT).

@@ -1,0 +1,549 @@
+{
+ "licenses": {
+  "sintese": "CC0 1.0, sintetizado por tools/sons_livres.py",
+  "rpg": "CC0 1.0, Kenney, https://opengameart.org/content/50-rpg-sound-effects",
+  "ui": "CC0 1.0, Kenney, https://opengameart.org/content/interface-sounds",
+  "cc": "CC0 1.0, rubberduck, https://opengameart.org/content/100-cc0-sfx",
+  "v2": "CC0 1.0, rubberduck, https://opengameart.org/content/100-cc0-sfx-2",
+  "wm": "CC0 1.0, rubberduck, https://opengameart.org/content/100-cc0-metal-and-wood-sfx",
+  "ws": "CC0 1.0, rubberduck, https://opengameart.org/content/40-cc0-water-splash-slime-sfx",
+  "ws+rpg": "CC0 1.0, rubberduck, https://opengameart.org/content/40-cc0-water-splash-slime-sfx; CC0 1.0, Kenney, https://opengameart.org/content/50-rpg-sound-effects",
+  "v2+ws": "CC0 1.0, rubberduck, https://opengameart.org/content/100-cc0-sfx-2; CC0 1.0, rubberduck, https://opengameart.org/content/40-cc0-water-splash-slime-sfx",
+  "cc0:673590": "Freesound 673590 \"Mic feedback D short\" (Bmangelo) — https://freesound.org/people/Bmangelo/sounds/673590/ — CC0 1.0: https://creativecommons.org/publicdomain/zero/1.0/",
+  "cc0:137235": "Freesound 137235 \"Cement pipe drip.wav\" (xenognosis) — https://freesound.org/people/xenognosis/sounds/137235/ — CC0 1.0: https://creativecommons.org/publicdomain/zero/1.0/",
+  "cc0:184659": "Freesound 184659 \"Rain on Window with Thunder\" (megaspinner) — https://freesound.org/people/megaspinner/sounds/184659/ — CC0 1.0: https://creativecommons.org/publicdomain/zero/1.0/",
+  "cc0:675673": "Freesound 675673 \"S19-13 Classic western shotgun blast with reverb.wav\" (craigsmith) — https://freesound.org/people/craigsmith/sounds/675673/ — CC0 1.0: https://creativecommons.org/publicdomain/zero/1.0/",
+  "cc0:546362": "Freesound 546362 \"Footsteps on wooden floor.wav\" (PanosA) — https://freesound.org/people/PanosA/sounds/546362/ — CC0 1.0: https://creativecommons.org/publicdomain/zero/1.0/",
+  "cc0:616850": "Freesound 616850 \"TV, CRT, turning on off, static, click (2012)\" (TRP) — https://freesound.org/people/TRP/sounds/616850/ — CC0 1.0: https://creativecommons.org/publicdomain/zero/1.0/",
+  "cc0:546047": "Freesound 546047 \"Analog CRT TV Electronic Static Noise\" (grcekh) — https://freesound.org/people/grcekh/sounds/546047/ — CC0 1.0: https://creativecommons.org/publicdomain/zero/1.0/"
+ },
+ "effects": [
+  {
+   "name": "alarm_clock",
+   "source": "alarm_clock.ogg",
+   "loop": false,
+   "license": "sintese"
+  },
+  {
+   "name": "beast_roar",
+   "source": "beast_roar.ogg",
+   "loop": false,
+   "license": "sintese"
+  },
+  {
+   "name": "breath_calm",
+   "source": "breath_calm.wav",
+   "loop": true,
+   "license": "sintese",
+   "label": "Respiração calma"
+  },
+  {
+   "name": "breath_creature",
+   "source": "breath_creature.ogg",
+   "loop": false,
+   "license": "sintese"
+  },
+  {
+   "name": "cassette_recorder",
+   "source": "cassette_recorder.ogg",
+   "loop": false,
+   "license": "sintese"
+  },
+  {
+   "name": "creature_crawl",
+   "source": "creature_crawl.ogg",
+   "loop": false,
+   "license": "ws"
+  },
+  {
+   "name": "creature_escape",
+   "source": "creature_escape.ogg",
+   "loop": false,
+   "license": "ws+rpg"
+  },
+  {
+   "name": "creature_feed",
+   "source": "creature_feed.ogg",
+   "loop": false,
+   "license": "ws"
+  },
+  {
+   "name": "creature_fold",
+   "source": "creature_fold.ogg",
+   "loop": false,
+   "license": "rpg"
+  },
+  {
+   "name": "creature_land",
+   "source": "creature_land.ogg",
+   "loop": false,
+   "license": "rpg"
+  },
+  {
+   "name": "creature_lunge",
+   "source": "creature_lunge.ogg",
+   "loop": false,
+   "license": "v2+ws"
+  },
+  {
+   "name": "door_close_creak",
+   "source": "door_close_creak.ogg",
+   "loop": false,
+   "license": "rpg"
+  },
+  {
+   "name": "door_key_lock",
+   "source": "door_key_lock.ogg",
+   "loop": false,
+   "license": "wm"
+  },
+  {
+   "name": "door_knock",
+   "source": "door_knock.ogg",
+   "loop": false,
+   "license": "v2"
+  },
+  {
+   "name": "door_open_creak",
+   "source": "door_open_creak.ogg",
+   "loop": false,
+   "license": "rpg"
+  },
+  {
+   "name": "door_shut_hard",
+   "source": "door_shut_hard.ogg",
+   "loop": false,
+   "license": "cc"
+  },
+  {
+   "name": "feedback_squeal",
+   "label": "Microfonia",
+   "source": "feedback_squeal.mp3",
+   "loop": true,
+   "license": "cc0:673590"
+  },
+  {
+   "name": "field_blind",
+   "source": "field_blind.ogg",
+   "loop": false,
+   "license": "wm"
+  },
+  {
+   "name": "field_cabinet",
+   "source": "field_cabinet.ogg",
+   "loop": false,
+   "license": "rpg"
+  },
+  {
+   "name": "field_camera_ir",
+   "source": "field_camera_ir.ogg",
+   "loop": false,
+   "license": "ui"
+  },
+  {
+   "name": "field_cloth",
+   "source": "field_cloth.ogg",
+   "loop": false,
+   "license": "rpg"
+  },
+  {
+   "name": "field_connector",
+   "source": "field_connector.ogg",
+   "loop": false,
+   "license": "rpg"
+  },
+  {
+   "name": "field_debris",
+   "source": "field_debris.ogg",
+   "loop": false,
+   "license": "v2"
+  },
+  {
+   "name": "field_dial",
+   "source": "field_dial.ogg",
+   "loop": false,
+   "license": "ui"
+  },
+  {
+   "name": "field_drag",
+   "source": "field_drag.ogg",
+   "loop": false,
+   "license": "wm"
+  },
+  {
+   "name": "field_gear",
+   "source": "field_gear.ogg",
+   "loop": false,
+   "license": "rpg"
+  },
+  {
+   "name": "field_impact_metal",
+   "source": "field_impact_metal.ogg",
+   "loop": false,
+   "license": "v2"
+  },
+  {
+   "name": "field_impact_plaster",
+   "source": "field_impact_plaster.ogg",
+   "loop": false,
+   "license": "v2"
+  },
+  {
+   "name": "field_impact_stone",
+   "source": "field_impact_stone.ogg",
+   "loop": false,
+   "license": "v2"
+  },
+  {
+   "name": "field_impact_wood",
+   "source": "field_impact_wood.ogg",
+   "loop": false,
+   "license": "wm"
+  },
+  {
+   "name": "field_instrument",
+   "source": "field_instrument.ogg",
+   "loop": false,
+   "license": "ui"
+  },
+  {
+   "name": "field_locked",
+   "source": "field_locked.ogg",
+   "loop": false,
+   "license": "rpg"
+  },
+  {
+   "name": "field_monitor",
+   "source": "field_monitor.ogg",
+   "loop": false,
+   "license": "ui"
+  },
+  {
+   "name": "field_mount",
+   "source": "field_mount.ogg",
+   "loop": false,
+   "license": "wm"
+  },
+  {
+   "name": "field_net",
+   "source": "field_net.ogg",
+   "loop": false,
+   "license": "rpg"
+  },
+  {
+   "name": "field_probe",
+   "source": "field_probe.ogg",
+   "loop": false,
+   "license": "wm"
+  },
+  {
+   "name": "field_recover",
+   "source": "field_recover.ogg",
+   "loop": false,
+   "license": "rpg"
+  },
+  {
+   "name": "field_sample",
+   "source": "field_sample.ogg",
+   "loop": false,
+   "license": "cc"
+  },
+  {
+   "name": "field_seal",
+   "source": "field_seal.ogg",
+   "loop": false,
+   "license": "ui"
+  },
+  {
+   "name": "field_seat",
+   "source": "field_seat.ogg",
+   "loop": false,
+   "license": "rpg"
+  },
+  {
+   "name": "field_strike",
+   "source": "field_strike.ogg",
+   "loop": false,
+   "license": "wm"
+  },
+  {
+   "name": "field_switch",
+   "source": "field_switch.ogg",
+   "loop": false,
+   "license": "cc"
+  },
+  {
+   "name": "floorboard_creak_slow",
+   "source": "floorboard_creak_slow.ogg",
+   "loop": false,
+   "license": "rpg"
+  },
+  {
+   "name": "fridge_hum",
+   "source": "fridge_hum.wav",
+   "loop": true,
+   "license": "sintese",
+   "label": "Motor de geladeira"
+  },
+  {
+   "name": "horror_ambience",
+   "source": "horror_ambience.wav",
+   "loop": true,
+   "license": "sintese",
+   "label": "Ambiente tenso"
+  },
+  {
+   "name": "light_switch",
+   "source": "light_switch.ogg",
+   "loop": false,
+   "license": "cc"
+  },
+  {
+   "name": "motion_alert",
+   "source": "motion_alert.ogg",
+   "loop": false,
+   "license": "ui"
+  },
+  {
+   "name": "paper_card",
+   "source": "paper_card.ogg",
+   "loop": false,
+   "license": "cc"
+  },
+  {
+   "name": "paper_mark",
+   "source": "paper_mark.ogg",
+   "loop": false,
+   "license": "ui"
+  },
+  {
+   "name": "paper_open",
+   "source": "paper_open.ogg",
+   "loop": false,
+   "license": "rpg"
+  },
+  {
+   "name": "paper_turn",
+   "source": "paper_turn.ogg",
+   "loop": false,
+   "license": "rpg"
+  },
+  {
+   "name": "photo_handle",
+   "source": "photo_handle.ogg",
+   "loop": false,
+   "license": "cc"
+  },
+  {
+   "name": "photo_zoom",
+   "source": "photo_zoom.ogg",
+   "loop": false,
+   "license": "ui"
+  },
+  {
+   "name": "pipe_drip",
+   "label": "Cano pingando",
+   "source": "pipe_drip.mp3",
+   "loop": true,
+   "license": "cc0:137235"
+  },
+  {
+   "name": "radio_static",
+   "source": "radio_static.wav",
+   "loop": true,
+   "license": "sintese",
+   "label": "Estática de rádio"
+  },
+  {
+   "name": "rain_loop",
+   "source": "rain_loop.wav",
+   "loop": true,
+   "license": "ws",
+   "label": "Chuva"
+  },
+  {
+   "name": "rain_truck_interior",
+   "source": "rain_truck_interior.wav",
+   "loop": true,
+   "license": "sintese",
+   "label": "Chuva dentro do caminhão"
+  },
+  {
+   "name": "rain_window_thunder",
+   "label": "Chuva na janela com trovões",
+   "source": "rain_window_thunder.mp3",
+   "loop": true,
+   "license": "cc0:184659"
+  },
+  {
+   "name": "resident_breath",
+   "source": "resident_breath.wav",
+   "loop": true,
+   "license": "sintese",
+   "label": "Respiração ofegante"
+  },
+  {
+   "name": "resident_hurt",
+   "source": "resident_hurt.ogg",
+   "loop": false,
+   "license": "sintese"
+  },
+  {
+   "name": "shotgun_blast",
+   "source": "shotgun_blast.mp3",
+   "trim_ms": [
+    2215,
+    4123
+   ],
+   "loop": false,
+   "license": "cc0:675673"
+  },
+  {
+   "name": "shotgun_pump",
+   "source": "shotgun_pump.ogg",
+   "loop": false,
+   "license": "rpg"
+  },
+  {
+   "name": "step_ground",
+   "source": "step_ground.ogg",
+   "loop": false,
+   "license": "v2"
+  },
+  {
+   "name": "step_tile",
+   "source": "step_tile.ogg",
+   "loop": false,
+   "license": "rpg"
+  },
+  {
+   "name": "step_wood",
+   "source": "step_wood.ogg",
+   "loop": false,
+   "license": "v2"
+  },
+  {
+   "name": "steps_wood",
+   "source": "steps_wood.mp3",
+   "trim_ms": [
+    257,
+    478
+   ],
+   "loop": false,
+   "license": "cc0:546362"
+  },
+  {
+   "name": "tape_archive",
+   "source": "tape_archive.ogg",
+   "loop": false,
+   "license": "rpg"
+  },
+  {
+   "name": "tape_play",
+   "source": "tape_play.ogg",
+   "loop": false,
+   "license": "ui"
+  },
+  {
+   "name": "tape_record",
+   "source": "tape_record.ogg",
+   "loop": false,
+   "license": "ui"
+  },
+  {
+   "name": "tape_repeat",
+   "source": "tape_repeat.ogg",
+   "loop": false,
+   "license": "ui"
+  },
+  {
+   "name": "tape_stop",
+   "source": "tape_stop.ogg",
+   "loop": false,
+   "license": "ui"
+  },
+  {
+   "name": "thunder_distant",
+   "source": "thunder_distant.ogg",
+   "loop": false,
+   "license": "v2"
+  },
+  {
+   "name": "trigger_click",
+   "source": "trigger_click.ogg",
+   "loop": false,
+   "license": "ui"
+  },
+  {
+   "name": "tv_on_off",
+   "source": "tv_on_off.mp3",
+   "trim_ms": [
+    62,
+    0
+   ],
+   "loop": false,
+   "license": "cc0:616850"
+  },
+  {
+   "name": "tv_static_whine",
+   "label": "Chiado de TV",
+   "source": "tv_static_whine.mp3",
+   "loop": true,
+   "license": "cc0:546047"
+  },
+  {
+   "name": "ui_back",
+   "source": "ui_back.ogg",
+   "loop": false,
+   "license": "ui"
+  },
+  {
+   "name": "ui_confirm",
+   "source": "ui_confirm.ogg",
+   "loop": false,
+   "license": "ui"
+  },
+  {
+   "name": "ui_denied",
+   "source": "ui_denied.ogg",
+   "loop": false,
+   "license": "ui"
+  },
+  {
+   "name": "ui_move",
+   "source": "ui_move.ogg",
+   "loop": false,
+   "license": "ui"
+  },
+  {
+   "name": "ui_open",
+   "source": "ui_open.ogg",
+   "loop": false,
+   "license": "ui"
+  },
+  {
+   "name": "ui_saved",
+   "source": "ui_saved.ogg",
+   "loop": false,
+   "license": "ui"
+  },
+  {
+   "name": "weapon_handle",
+   "source": "weapon_handle.ogg",
+   "loop": false,
+   "license": "rpg"
+  },
+  {
+   "name": "weapon_reload_begin",
+   "source": "weapon_reload_begin.ogg",
+   "loop": false,
+   "license": "wm"
+  },
+  {
+   "name": "weapon_reload_end",
+   "source": "weapon_reload_end.ogg",
+   "loop": false,
+   "license": "wm"
+  }
+ ]
+}

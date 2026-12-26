@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import authoring
 import blueprint
+import cast
 import district
 import house
 import project
@@ -94,9 +95,7 @@ class SceneContentTests(unittest.TestCase):
 
     @NEEDS_NUMPY
     def test_known_model_is_stored_on_npc(self):
-        import actors  # NumPy e PIL só para ler o catálogo real de personagens
-        _, characters, _ = actors.load_catalog(actors.DEFAULT_CATALOG, actors.DEFAULT_CATALOG.parent)
-        model = characters[0]['id']
+        model = cast.read()['characters'][0]['id']
         proposal = self.scene('add', house='B', category='npc', name='Visitante', position=[1, 0, 2], yaw=0.0,
                               model=model)
         self.apply(proposal)
@@ -208,14 +207,15 @@ class SceneContentTests(unittest.TestCase):
                     studio._validate_players({'ana': profile})
                 self.assertEqual(blocked.exception.detail['field'], f'players.{field}')
 
-    def test_two_chosen_players_are_refused_and_bane_id_is_reserved(self):
+    def test_two_chosen_players_are_refused_and_usual_id_is_reserved(self):
         table = {'ana': dict(name='Ana', plays=True), 'bruno': dict(name='Bruno', plays=True)}
         with self.assertRaises(Invalid) as blocked:
             studio._validate_players(table)
         self.assertEqual(blocked.exception.detail['field'], 'players.plays')
+        usual = cast.usual()['id']
         with self.assertRaises(Invalid) as blocked:
-            studio._validate_players({'bane': dict(name='Outro')})
-        self.assertEqual(blocked.exception.detail['entity'], 'bane')
+            studio._validate_players({usual: dict(name='Outro')})
+        self.assertEqual(blocked.exception.detail['entity'], usual)
 
     def test_players_keep_only_what_differs_from_the_usual_character(self):
         data = dict(players={'ana': dict(name='Ana', eye=1.78, walk=1.9, carries=list(blueprint.gear()),

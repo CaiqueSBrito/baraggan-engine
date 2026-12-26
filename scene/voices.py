@@ -10,6 +10,7 @@ import struct
 import sys
 from tempfile import NamedTemporaryFile
 
+import acoustics
 import project
 import speech
 
@@ -300,15 +301,12 @@ def recordings(catalog, voices=None):
         ogg = voices / f'{stem}.ogg'
         if clip.is_file():
             source = clip
-            fallback = False
             has_audio = True
         elif ogg.is_file():
             source = ogg
-            fallback = True
             has_audio = True
         else:
             source = None
-            fallback = False
             has_audio = False
             cat = line['section'] if line['section'] is not None else 'sem categoria'
             print(f'Aviso: fala sem gravação ({line["npc_id"]} · {cat} · "{label}") — esperado {stem}.mp3 ou {stem}.ogg',
@@ -321,66 +319,26 @@ def recordings(catalog, voices=None):
         matches.append({
             **line,
             'clip': source,
-            'fallback': fallback,
             'has_audio': has_audio,
             'seconds': estimate_duration(line['text_str']),
         })
     return matches
 
 
-def load_sounds(sounds_path, root):
-    try:
-        manifest = json.loads(sounds_path.read_text(encoding='utf-8'))
-    except OSError as error:
-        raise ValueError(f'falta o manifesto sonoro {sounds_path}: {error}') from error
-    if not isinstance(manifest, dict):
-        raise ValueError(f'{sounds_path}: manifesto sonoro deve ser um objeto')
-    licenses = manifest.get('licenses')
-    raw_effects = manifest.get('effects')
-    if not isinstance(licenses, dict) or not all(isinstance(k, str) and isinstance(v, str)
-                                                 for k, v in licenses.items()):
-        raise ValueError(f'{sounds_path}: licenses inválido')
-    if not isinstance(raw_effects, list):
-        raise ValueError(f'{sounds_path}: effects inválido')
-
-    effects = []
-    names = set()
-    for item in raw_effects:
-        if not isinstance(item, dict):
-            raise ValueError(f'{sounds_path}: efeito inválido')
-        name = item.get('name')
-        source = item.get('source')
-        loop = item.get('loop')
-        license_key = item.get('license')
-        if (not isinstance(name, str) or not name or not name.isascii()
-                or len(name.encode('ascii')) > 0xFFFF):
-            raise ValueError(f'{sounds_path}: nome de efeito inválido: {name!r}')
-        if name in names:
-            raise ValueError(f'{sounds_path}: efeito repetido: {name}')
-        names.add(name)
-        if not isinstance(source, str) or not source:
-            raise ValueError(f'{name}: source inválido no manifesto')
-        clip = root / source
-        if not clip.is_file():
-            raise ValueError(f'{name}: falta a fonte {clip}')
-        if not isinstance(loop, bool):
+def check_effects(effects):
+    """Confere os efeitos somados: nome, arquivo, laço e recorte, como o pacote precisa deles."""
+    for effect in effects:
+        name = effect['name']
+        if not isinstance(name, str) or not name or not name.isascii() or len(name.encode('ascii')) > 0xFFFF:
+            raise ValueError(f'nome de efeito inválido: {name!r}')
+        if not effect['file'].is_file():
+            raise ValueError(f'{name}: falta a fonte {effect["file"]}')
+        if not isinstance(effect['loop'], bool):
             raise ValueError(f'{name}: loop deve ser booleano')
-        if license_key not in licenses:
-            raise ValueError(f'{name}: licença desconhecida {license_key!r}')
-        trim = item.get('trim_ms')
-        if trim is not None:
-            if (not isinstance(trim, list) or len(trim) != 2
-                    or any(not isinstance(v, int) or isinstance(v, bool) or v < 0 for v in trim)):
-                raise ValueError(f'{name}: trim_ms inválido')
-        effects.append({
-            'name': name,
-            'source_path': source,
-            'clip': clip,
-            'trim_ms': trim,
-            'loop': loop,
-            'license': license_key,
-        })
-    return licenses, effects
+        trim = effect.get('trim_ms')
+        if trim is not None and (not isinstance(trim, list) or len(trim) != 2
+                                 or any(not isinstance(v, int) or isinstance(v, bool) or v < 0 for v in trim)):
+            raise ValueError(f'{name}: trim_ms inválido')
 
 
 def trim_pcm(label, pcm, sample_rate, trim_ms):
@@ -405,33 +363,16 @@ def dialogue_include(constants, topics):
     return text
 
 
-def audio_credits(licenses, effects, ogg_used):
-    lines = [
-        'Créditos de áudio do VIGÍLIA',
-        '============================',
-        '',
-        f'Efeitos e músicas ({len(effects)})',
-        '-------------------',
-    ]
+def audio_credits(effects, voice_lines):
+    """Créditos do pacote; `voice_lines` é None quando o pacote não tem falas gravadas."""
+    title = 'Créditos de áudio'
+    lines = [title, '=' * len(title), '', f'Efeitos e músicas ({len(effects)})', '-------------------']
     for effect in effects:
         lines.append(f'- {effect["name"]}')
-        lines.append(f'  origem: {effect["source_path"]}')
-        lines.append(f'  licença [{effect["license"]}]: {licenses[effect["license"]]}')
-    lines.append('')
-    lines.append('Falas')
-    lines.append('-----')
-    lines.append('- Lia: voz A, dublagem em PT-BR da ElevenLabs (VIGILIA_Design.md §482).')
-    lines.append('- Mara: rodada 2, voz 3, dublagem em PT-BR da ElevenLabs (VIGILIA_Design.md §482).')
-    lines.append('- Daren: rodada 4, voz B, dublagem em PT-BR da ElevenLabs (VIGILIA_Design.md §482).')
-    lines.append('- Nilo: preset infantil Morena do Narakeet, plano gratuito — protótipo pessoal; '
-                 'substituir por dublagem autorizada antes de lançamento comercial (VIGILIA_Design.md §484).')
-    lines.append('')
-    lines.append('Carências de licença')
-    lines.append('--------------------')
-    lines.append('- engine/voices/*.ogg: origem não documentada — marcar como carência e regularizar')
-    lines.append('  autoria/licença antes de distribuição.')
-    if ogg_used:
-        lines.append('- Arquivos .ogg usados no pacote: ' + ', '.join(sorted(ogg_used)) + '.')
+        lines.append(f'  origem: {effect["source"]}')
+        lines.append(f'  licença [{effect["license"]}]: {effect["license_text"]}')
+    if voice_lines is not None:
+        lines.extend(['', 'Falas', '-----', *voice_lines])
     return '\n'.join(lines) + '\n'
 
 
@@ -489,18 +430,15 @@ def build_dialogue(catalog, output, *, voices_dir=None):
             temp_path.unlink(missing_ok=True)
 
 
-def build_pack(catalog, output, *, sounds_path=None, root=None):
-    catalog = Path(catalog).resolve()
+def build_pack(plan, output, *, sounds=None):
+    """Grava audio.pack e audio_credits.txt: os efeitos de `sounds` e, com `plan`, as falas gravadas."""
     output = Path(output)
-    engine_scene = Path(__file__).resolve().parent
-    root = Path(root).resolve() if root is not None else engine_scene.parents[1]
-    sounds_path = Path(sounds_path).resolve() if sounds_path is not None else engine_scene / 'sounds.json'
-    interviews = recordings(catalog, None)
-    licenses, effects = load_sounds(sounds_path, root)
+    effects = acoustics.effects(sounds)
+    check_effects(effects)
+    interviews = [] if plan is None else recordings(Path(plan).resolve(), None)
     voiced = [line for line in interviews if line['has_audio'] and line['actor_index'] is not None]
 
     codec = Codec()
-    ogg_used = set()
     output.parent.mkdir(parents=True, exist_ok=True)
     pack_temp = NamedTemporaryFile(mode='wb', dir=output.parent, prefix=f'.{output.name}.', delete=False)
     pack_path = Path(pack_temp.name)
@@ -510,8 +448,8 @@ def build_pack(catalog, output, *, sounds_path=None, root=None):
             pack.write(STREAM_HEADER.pack(MAGIC, len(effects) + len(voiced)))
             for effect in effects:
                 label = f'efeito {effect["name"]}'
-                sample_rate, pcm = codec.decode(effect['clip'], label)
-                pcm = trim_pcm(label, pcm, sample_rate, effect['trim_ms'])
+                sample_rate, pcm = codec.decode(effect['file'], label)
+                pcm = trim_pcm(label, pcm, sample_rate, effect.get('trim_ms'))
                 block_align, data = codec.encode_ima(pcm, sample_rate, label)
                 name = effect['name'].encode('ascii')
                 pack.write(CLIP_HEADER.pack(
@@ -519,22 +457,20 @@ def build_pack(catalog, output, *, sounds_path=None, root=None):
                     1 if effect['loop'] else 0, len(data)))
                 pack.write(name)
                 pack.write(data)
-            for line in interviews:
+            for line in voiced:
                 text = line['text']
-                if line['has_audio'] and line['actor_index'] is not None:
-                    label = f'fala {line["name"] or line_label(line["text_str"], line["title"])}'
-                    sample_rate, pcm = codec.decode(line['clip'], label)
-                    if not pcm:
-                        raise ValueError(f'{label}: gravação vazia')
-                    block_align, data = codec.encode_ima(pcm, sample_rate, label)
-                    pack.write(CLIP_HEADER.pack(
-                        1, line['actor_index'], len(text), sample_rate, len(pcm), block_align, 0, len(data)))
-                    pack.write(text)
-                    pack.write(data)
-                    pack.write(speech.curves(pcm, sample_rate, line['text_str']).tobytes())
-                    if line['fallback']:
-                        ogg_used.add(line['clip'].name)
-        credits = audio_credits(licenses, effects, ogg_used)
+                label = f'fala {line["name"] or line_label(line["text_str"], line["title"])}'
+                sample_rate, pcm = codec.decode(line['clip'], label)
+                if not pcm:
+                    raise ValueError(f'{label}: gravação vazia')
+                block_align, data = codec.encode_ima(pcm, sample_rate, label)
+                pack.write(CLIP_HEADER.pack(
+                    1, line['actor_index'], len(text), sample_rate, len(pcm), block_align, 0, len(data)))
+                pack.write(text)
+                pack.write(data)
+                pack.write(speech.curves(pcm, sample_rate, line['text_str']).tobytes())
+        voice_lines = acoustics.voice_credits(sounds) if voiced else None
+        credits = audio_credits(effects, voice_lines)
         credits_path = write_temporary_text(output.with_name('audio_credits.txt'), credits)
         os.replace(credits_path, output.with_name('audio_credits.txt'))
         credits_path = None
@@ -549,17 +485,18 @@ def build_pack(catalog, output, *, sounds_path=None, root=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('catalog', type=Path, help='planta ou catálogo de falas com studio.npcs')
+    parser.add_argument('plan', nargs='?', type=Path, help='planta com studio.npcs para as falas; sem ela, só os efeitos')
     parser.add_argument('output', type=Path, help='caminho de audio.pack (ou de dialogue.inc com --dialogue)')
     parser.add_argument('--dialogue', action='store_true', help='gerar apenas dialogue.inc a partir das falas')
-    parser.add_argument('--sounds', type=Path, default=None, help='caminho opcional para sounds.json')
-    parser.add_argument('--root', type=Path, default=None, help='raiz opcional do repositório')
+    parser.add_argument('--sounds', type=Path, default=None, help='catálogo de sons; padrão: o do projeto somado ao livre')
     args = parser.parse_args()
     try:
         if args.dialogue:
-            build_dialogue(args.catalog, args.output)
+            if args.plan is None:
+                parser.error('--dialogue precisa da planta')
+            build_dialogue(args.plan, args.output)
         else:
-            build_pack(args.catalog, args.output, sounds_path=args.sounds, root=args.root)
+            build_pack(args.plan, args.output, sounds=args.sounds)
     except (OSError, ValueError, struct.error) as error:
         parser.exit(1, f'{parser.prog}: {error}\n')
 

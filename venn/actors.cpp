@@ -57,6 +57,9 @@ constexpr float Tau = 2 * std::numbers::pi_v<float>;
 constexpr float HalfPi = std::numbers::pi_v<float> * .5f;
 constexpr vec3 Up{0, 1, 0}, Forward{0, 0, 1}, Right{1, 0, 0};
 constexpr size_t LargestCreatures = 4; // Quantas da maior espécie cabem de perto ao mesmo tempo.
+// Mínimo do espaço total: elenco pequeno ainda enche a cena, cerca de doze corpos livres de perto.
+constexpr uint32_t RoomVertices = 400'000;
+constexpr size_t RoomIndices = 2'000'000;
 constexpr float Settle = .1f; // Segundos em que uma troca de pose fica pela metade.
 constexpr float Give = .04f;  // Metros que o quadril desce, no plano, para um pé apoiado alcançar o chão.
 constexpr float Reach = .975f; // Parte da perna esticada que um pé apoiado usa.
@@ -635,14 +638,31 @@ void readClips(Reader& input, Model& model) {
     model.clips.resize(count);
     for (auto& clip : model.clips) readClip(input, clip, model.joints);
 }
-// Deixa em `model.clips` os clipes que o código usa, na ordem do enum deles.
+// Clipe do elenco que o personagem não tem: a pose que o usaria cai na base de movimento.
+bool has(const Model& model, int source) {
+    if (model.kind != KindCharacter) return true; // Criatura e jogador têm outros clipes.
+    return model.clips[size_t(source)].name == ResidentClips[size_t(source)];
+}
+// Deixa em `model.clips` os clipes que o código usa, na ordem do enum deles. Num personagem, clipe
+// ausente vira vazio; o primeiro (idle) cai no repouso do pacote, que mantém o nome "repouso".
 void pickClips(Reader& input, Model& model, std::span<const std::string_view> names) {
+    const bool character = model.kind == KindCharacter;
     std::vector<Clip> picked;
     picked.reserve(names.size());
-    for (auto name : names) {
-        const auto found = std::ranges::find(model.clips, name, &Clip::name);
-        if (found == model.clips.end())
-            input.require(false, "\"" + model.id + "\" não tem o clipe \"" + std::string(name) + "\"");
+    for (size_t i = 0; i < names.size(); ++i) {
+        const auto name = names[i];
+        auto found = std::ranges::find(model.clips, name, &Clip::name);
+        if (found != model.clips.end()) {
+            picked.push_back(std::move(*found));
+            continue;
+        }
+        input.require(character, "\"" + model.id + "\" não tem o clipe \"" + std::string(name) + "\"");
+        if (i != 0) {
+            picked.emplace_back();
+            continue;
+        }
+        found = std::ranges::find(model.clips, std::string_view{"repouso"}, &Clip::name);
+        input.require(found != model.clips.end(), "\"" + model.id + "\" não tem o clipe \"repouso\"");
         picked.push_back(std::move(*found));
     }
     model.clips = std::move(picked);
@@ -1138,6 +1158,7 @@ void fit(Model& model, const motion::Library& library) {
 void prepare(Model& model) {
     Skeleton local{}, world{};
     for (auto& clip : model.clips) {
+        if (clip.frames == 0) continue; // Clipe que o pacote não tem.
         const auto source = std::exchange(clip.samples, {});
         clip.samples.reserve(size_t(clip.frames) * model.channels);
         for (uint32_t f = 0; f < clip.frames; ++f) {
@@ -1278,6 +1299,8 @@ void advanceResident(const Model& model, Motion& m, const Cue& cue, std::string_
         if (m.talk > .08f) source = RTalk;
         else if (hurt) source = RPain;
     }
+    // Clipe que o personagem não tem: a base de movimento toma o lugar; `m.source` nunca aponta para vazio.
+    if (source != Roam && !has(model, source)) source = Roam;
     // Quem estava sentado levanta antes de fazer outra coisa em pé, com o clipe de sentar de trás para a frente; sair andando corta a espera.
     const bool rose = m.rising;
     m.rising = !snap && !cue.march && speed < .15f && standing(source) && m.source == RSit && m.clipTime[RSit] > .6f;
@@ -2796,8 +2819,8 @@ Actors::Actors(const std::filesystem::path& package, std::span<const std::filesy
     data->crowd.morphs = uint32_t(data->meshes.size() / sizeof(uint32_t));
     for (const auto [from, index] : origins)
         for (const auto& rest : from->rests[index]) append(std::span{rest.morphs});
-    data->maxVertices += uint32_t(std::max(creatureVertices, LargestCreatures * largestVertices));
-    data->indices.resize(indexLimit + std::max(creatureIndices, LargestCreatures * largestIndices));
+    data->maxVertices = std::max(data->maxVertices + uint32_t(std::max(creatureVertices, LargestCreatures * largestVertices)), RoomVertices);
+    data->indices.resize(std::max(indexLimit + std::max(creatureIndices, LargestCreatures * largestIndices), RoomIndices));
 }
 
 Actors::~Actors() = default;
@@ -3056,7 +3079,7 @@ void Actors::Data::perform(std::span<const PlacedActor> people, std::span<const 
         const auto kind = models[it->second].kind;
         if (kind == KindPlayer || kind == KindHeld || (kind == KindCharacter && !person)) return; // Aparelho não tem corpo na cena.
         // Sentado num assento, pés e rumo são os do móvel; a regra vale só aqui.
-        const bool seated = person && person->motion == ResidentMotion::Sit && person->seat;
+        const bool seated = person && person->motion == ResidentMotion::Sit && person->seat && has(models[it->second], RSit);
         const vec3 feet = seated ? person->seat->at : finite(at) ? at : vec3{0.f};
         list.push_back({person, creature, id, it->second, feet, lengthSquared(feet - viewer), -1,
                         seated ? person->seat : std::nullopt});
@@ -3243,6 +3266,31 @@ std::optional<std::array<vec3, 2>> Actors::palms(std::string_view id) const {
 const CharacterInfo* Actors::findCharacter(std::string_view id) const {
     auto it = data->charInfoById.find(std::string(id));
     return it == data->charInfoById.end() ? nullptr : &data->characterInfos[it->second];
+}
+
+bool Actors::hasPose(std::string_view model, ResidentMotion motion) const {
+    if (motion <= ResidentMotion::Limp) return true; // Andar, mancar e a pose automática não têm clipe próprio.
+    const auto found = data->byId.find(model);
+    if (found == data->byId.end()) return true;
+    return has(data->models[found->second], int(uint32_t(motion) - uint32_t(ResidentMotion::Idle)));
+}
+
+Playable Actors::usual() const {
+    Playable who;
+    if (data->playerModel) {
+        const Model& player = data->models[*data->playerModel];
+        who.id = player.id;
+        who.name = player.name;
+        return who;
+    }
+    if (data->characterInfos.empty()) return {};
+    const CharacterInfo& first = data->characterInfos.front();
+    who.id = first.id;
+    who.name = first.name;
+    who.model = first.id;
+    who.carries.reset(size_t(Gear::Shotgun));
+    who.eye = std::round(first.height * .93f * 100.f) / 100.f;
+    return who;
 }
 
 std::vector<PartBounds> Actors::partBounds(std::string_view species) const {

@@ -16,9 +16,10 @@ FONT = ENGINE / 'assets' / 'Fonts' / 'NotoSans-Regular.ttf'
 WAYLAND_DISPLAY, MAX_JOBS = 'vigilia-bench', 3
 LOCK_NAMES = ('compila', 'gpu', 'tela')
 FETCHCONTENT_DEPS = ('IMGUI', 'JSON', 'JOLT', 'MESHOPTIMIZER')
-ENGINE_FILES = ('vigilia-engine', 'umbra-menu', 'libdaylight.so', 'elenco.vig', 'movimento.vig')
-PROJECT_PACKAGE_FILES = ('casa.vig', 'casa.edit.json', 'casa.estrutura', 'casa.studio', 'casa.sectors', 'audio.pack', 'audio_credits.txt', 'pacotes.json')
-EDITOR_ENGINE_LINKS = ('dlss', 'elenco.vig', 'movimento.vig', 'libdaylight.so', 'CMakeCache.txt')
+ENGINE_FILES = ('vigilia-engine', 'umbra-menu', 'libdaylight.so')
+PROJECT_PACKAGE_FILES = ('casa.vig', 'casa.edit.json', 'casa.estrutura', 'casa.studio', 'casa.sectors', 'audio.pack', 'audio_credits.txt',
+                         'elenco.vig', 'movimento.vig', 'elenco_creditos.txt', 'pacotes.json')
+EDITOR_ENGINE_LINKS = ('dlss', 'libdaylight.so', 'CMakeCache.txt')
 DLSS_GLOB, PNG_MAGIC = 'libnvidia-ngx-dlss.so.*', b'\x89PNG\r\n\x1a\n'
 
 _sdk_dir = lambda: Path(os.environ['VIGILIA_SDK']) if os.environ.get('VIGILIA_SDK') else Path.home() / '.local/share/vigilia-sdk'
@@ -714,6 +715,9 @@ def _prepare_editor_sandbox(session_root: Path, scene_src: Path, scene_flag: str
     for name in EDITOR_ENGINE_LINKS:
         src = (override_build / name) if (override_build and (override_build / name).exists()) else (BUILD / name)
         if src.exists(): _safe_symlink(repo_build / name, src.resolve())
+    # O pacote livre é ligado pelo pack.py da sessão, que procura engine/build/livre.
+    livre = (override_build or BUILD) / 'livre'
+    if livre.is_dir(): _hardlink_tree_readonly(livre, repo_build / 'livre')
     for dlss in ((sorted(override_build.glob(DLSS_GLOB)) if override_build else []) or sorted(BUILD.glob(DLSS_GLOB))):
         _safe_symlink(repo_build / dlss.name, dlss.resolve())
     if (BUILD / 'dev' / 'bake-cache').is_dir(): _hardlink_tree_readonly(BUILD / 'dev' / 'bake-cache', repo_build / 'dev' / 'bake-cache')

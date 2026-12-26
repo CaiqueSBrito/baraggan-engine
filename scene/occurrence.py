@@ -8,6 +8,7 @@ import re
 from tempfile import NamedTemporaryFile
 
 import case_pickup
+import cast
 import construction
 import editing
 import house
@@ -396,18 +397,19 @@ def _check_creatures(value, owner):
 
 
 def _check_player(value, owner):
-    """`jogador` é "bane" ou um id de personagem; só `resolve` e `prepare` conferem se a cena o tem."""
+    """`jogador` é o id de um personagem; só `resolve` e `prepare` conferem se a cena o tem."""
     if not isinstance(value, str) or not studio.PLAYER_ID.fullmatch(value):
-        raise Invalid(owner, 'jogador', 'id de personagem inválido', 'Use "bane" ou o id de um personagem da cena')
+        raise Invalid(owner, 'jogador', 'id de personagem inválido', 'Use o id de um personagem da cena')
     return value
 
 
 def _check_player_place(manifest, doc, owner):
     """Recusa `jogador` que o bairro do lugar não tem em `studio.players`, dizendo o id."""
-    player = manifest.get('jogador', 'bane')
-    if player != 'bane' and player not in studio.contents(doc.data).get('players', {}):
+    usual = cast.usual()['id']
+    player = manifest.get('jogador', usual)
+    if player != usual and player not in studio.contents(doc.data).get('players', {}):
         raise Invalid(owner, 'jogador', f'personagem "{player}" não existe nesta cena',
-                      'Escolha um personagem da cena ou "bane"')
+                      f'Escolha um personagem da cena ou "{usual}"')
 
 
 def _items(value, owner, field):

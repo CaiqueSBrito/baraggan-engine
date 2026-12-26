@@ -7,10 +7,14 @@ from structure import Invalid
 
 FORMAT = 1
 _DEFAULT_ROOT = Path(__file__).resolve().parents[2] / 'projeto'
+_ENGINE_ASSETS = Path(__file__).resolve().parents[1] / 'assets'
+# Catálogos livres, sempre presentes na engine; o projeto soma os seus por cima.
+FREE_CAST = _ENGINE_ASSETS / 'Elenco' / 'elenco.json'
+FREE_SOUNDS = _ENGINE_ASSETS / 'Sounds' / 'sons.json'
 _ALLOWED = frozenset(('formato', 'nome', 'descricao', 'planta', 'bairro'))
 _PATH_KEYS = frozenset((
     'ROOT', 'BUILD', 'SCENES', 'OCCURRENCES', 'CREATURES', 'MODELS',
-    'VOICES', 'INTERVIEWS', 'PLAN', 'DISTRICT', 'EMPTY_PLAN',
+    'VOICES', 'INTERVIEWS', 'PLAN', 'DISTRICT', 'EMPTY_PLAN', 'CAST', 'SOUNDS',
 ))
 _STATE_KEY = None
 _STATE = None
@@ -105,6 +109,8 @@ def read_manifest(pasta, *, require_files=False):
     else:
         bairro_rel, bairro_path = bairro_info
 
+    cast = root / 'elenco' / 'elenco.json'
+    sounds = root / 'sons' / 'sons.json'
     return {
         'formato': fmt,
         'nome': nome.strip(),
@@ -122,6 +128,8 @@ def read_manifest(pasta, *, require_files=False):
         'PLAN': planta_path,
         'DISTRICT': bairro_path,
         'EMPTY_PLAN': scenes / 'plantas' / 'vazia.json',
+        'CAST': cast if cast.is_file() else FREE_CAST,
+        'SOUNDS': sounds if sounds.is_file() else FREE_SOUNDS,
     }
 
 
@@ -194,5 +202,7 @@ def show(_args=None):
             'bairro': str(state['DISTRICT']) if state['DISTRICT'] is not None else None,
             'entrevistas': str(state['INTERVIEWS']),
             'planta_vazia': str(state['EMPTY_PLAN']),
+            'elenco': str(state['CAST']),
+            'sons': str(state['SOUNDS']),
         },
     }

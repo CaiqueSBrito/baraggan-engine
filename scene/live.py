@@ -272,7 +272,7 @@ def register(commands):
     for name in ('status', 'pause', 'resume', 'step', 'reset', 'events', 'stop'):
         actions.add_parser(name)
     camera = actions.add_parser('camera')
-    camera.add_argument('--room', help='Cômodo ou player para voltar a Bane')
+    camera.add_argument('--room', help='Cômodo ou player para voltar ao jogador')
     camera.add_argument('--eye', type=float, nargs=3, metavar=('X', 'Y', 'Z'),
                         help='Posição da câmera em metros')
     camera.add_argument('--look', type=float, nargs=3, metavar=('X', 'Y', 'Z'),

@@ -1,6 +1,6 @@
 """Amostra o movimento do elenco a partir dos .anim exportados pelo Unity.
 
-Os clipes dos residentes são lidos de engine/assets/Motion, em .anim.xz. Os
+Os clipes de cada personagem são lidos da pasta que o elenco indica, em .anim.xz. Os
 clipes do Bane usam motion.bin como pose base e sobrepõem as curvas específicas
 exportadas pelo Unity. As poses devolvidas estão em coordenadas nativas do GLB
 (Y para cima, +Z para frente), na ordem de juntas do rig.
@@ -730,19 +730,17 @@ def _matrix_quats(matrices):
     return quats / np.linalg.norm(quats, axis=-1, keepdims=True)
 
 
-def clips(name, motion_dir, motion_bin, joint_names, parents, rest):
-    """Clipes de um residente (`name` é o prefixo dos arquivos) ou do Bane, em coordenadas nativas:
-    (duração, quadros, repete), na ordem de RESIDENT_CLIPS ou BANE_CLIPS."""
-    directory = Path(motion_dir)
+def clips(files, directory, joint_names, parents, rest, motion_bin=None):
+    """Clipes de um personagem, em coordenadas nativas: (duração, quadros, repete), na ordem de `files`.
+
+    `files` é a lista (nome do clipe, arquivo .anim.xz) dentro de `directory`. Com `motion_bin` (corpo
+    do jogador), os clipes de _BIN_CLIPS partem da pose base dele."""
+    directory = Path(directory)
     names, parent_list, rest_array, joint_index = _prepare_rig(joint_names, parents, rest)
     bin_clips = {}
-    if name == 'Bane':
+    if motion_bin is not None:
         _require_bane_pump(parent_list, joint_index)
         bin_clips = _load_motion_bin(motion_bin)
-        # Os clipes do Bane são gravados sem prefixo; Bane_Carry já traz o seu no nome.
-        files = [(clip, f'{clip}{SUFFIX}') for clip in BANE_CLIPS]
-    else:
-        files = [(clip, f'{name}_{clip}{SUFFIX}') for clip in RESIDENT_CLIPS]
     result = []
     for clip_name, file_name in files:
         anim_path = directory / file_name
@@ -763,3 +761,9 @@ def clips(name, motion_dir, motion_bin, joint_names, parents, rest):
             _steady_head(frames, parent_list, joint_index['Head'])
         result.append((float(duration), frames, bool(animation.loop)))
     return result
+
+
+def rest_clip(joint_names, parents, rest):
+    """Clipe parado na pose de repouso, no mesmo formato de `clips`: (1 s, dois quadros, repete)."""
+    _, parent_list, rest_array, _ = _prepare_rig(joint_names, parents, rest)
+    return 1.0, _finish_frames(_base_frames(rest_array, 2), parent_list, 'repouso'), True

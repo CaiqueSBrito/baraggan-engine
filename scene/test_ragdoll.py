@@ -15,6 +15,8 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import project
+
 SCENE = Path(__file__).resolve().parent
 ENGINE = SCENE.parent
 BUILD = ENGINE / 'build'
@@ -116,7 +118,7 @@ def run_probe(probe, folder, request):
     """Roda a sonda com `request` gravado em JSON e devolve o relatório. Falha com o stderr se a sonda falhar."""
     pedido = folder / 'pedido.json'
     pedido.write_text(json.dumps(request, ensure_ascii=False), encoding='utf-8')
-    found = subprocess.run([str(probe), str(BUILD / 'elenco.vig'), str(pedido)], cwd=folder,
+    found = subprocess.run([str(probe), str(project.BUILD / 'elenco.vig'), str(pedido)], cwd=folder,
                            capture_output=True, text=True)
     if found.returncode:
         raise AssertionError(f'sonda saiu com {found.returncode}: {found.stderr.strip()}')
@@ -126,7 +128,7 @@ def run_probe(probe, folder, request):
 class RagdollTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        for needed in (BUILD / 'elenco.vig', BUILD / 'movimento.vig', JOLT):
+        for needed in (project.BUILD / 'elenco.vig', project.BUILD / 'movimento.vig', JOLT):
             if not needed.exists():
                 raise unittest.SkipTest(f'{needed.name} ausente: rode a build antes')
         folder = tempfile.TemporaryDirectory()

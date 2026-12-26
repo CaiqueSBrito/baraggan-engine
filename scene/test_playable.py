@@ -20,11 +20,14 @@ GEAR = re.findall(r'VENN_GEAR\("([^"]+)"', (ENGINE / 'venn' / 'gear.inc').read_t
 DT = 1 / 60
 SECOND = round(1 / DT)  # quadros de 1 s
 
-Who = namedtuple('Who', 'id eye stoop walk run sneak sway first plays carries')
+Who = namedtuple('Who', 'id eye stoop walk run sneak sway first plays carries model')
 Frame = namedtuple('Frame', 'feet eye')  # Posições (x, y, z) do pé e da câmera.
 
 # Personagem da cena do teste de movimento: olhos, passos e corrida próprios; sem espingarda.
 ANA = dict(plays=True, eye=1.2, stoop=.45, walk=1., run=2.5, sneak=.6, carries=[g for g in GEAR if g != 'espingarda'])
+# O personagem de sempre do elenco: com o corpo do pacote (`model` vazio) e a espingarda; ou só com um corpo do elenco.
+BANE = dict(id='bane', name='Bane', model='', armed=True)
+VILA = dict(id='bane', name='Bane', model='vila', armed=False)
 
 
 def walk(seconds, direction, *, sprint=False, crouch=False):
@@ -39,7 +42,7 @@ PLAN = [walk(1, (0, 1)), walk(1, (0, 0)), walk(1, (0, 1), sprint=True), walk(1, 
 
 def who_of(fields):
     return Who(fields[0], *(float.fromhex(v) for v in fields[1:7]), fields[7] == '1', fields[8] == '1',
-               set() if fields[9] == '-' else set(fields[9].split(',')))
+               set() if fields[9] == '-' else set(fields[9].split(',')), '' if fields[10] == '-' else fields[10])
 
 
 def parse(text):
@@ -85,7 +88,7 @@ class Playable(unittest.TestCase):
         return parse(done.stdout)
 
     def test_without_players_and_empty_id_is_bane_with_all_gear(self):
-        result = self.ask(quem='')
+        result = self.ask(sempre=BANE, quem='')
         who = result['who']
         self.assertFalse(result['refused'])
         self.assertEqual(who.id, 'bane')
@@ -98,9 +101,18 @@ class Playable(unittest.TestCase):
         self.assertEqual(who.carries, set(GEAR))
 
     def test_scene_without_a_chosen_player_still_gives_bane(self):
-        who = self.ask(players=dict(ana=dict(eye=1.6)), quem='')['who']
+        who = self.ask(sempre=BANE, players=dict(ana=dict(eye=1.6)), quem='')['who']
         self.assertEqual(who.id, 'bane')
         self.assertAlmostEqual(who.eye, 1.78, delta=1e-6)
+
+    def test_usual_with_a_body_is_given_when_the_scene_chooses_nobody(self):
+        who = self.ask(sempre=VILA, players=dict(ana=dict(eye=1.6)), quem='')['who']
+        self.assertEqual((who.id, who.model), ('bane', 'vila'))
+        self.assertNotIn('espingarda', who.carries)
+
+    def test_scene_player_without_model_inherits_the_usual_body(self):
+        who = self.ask(sempre=VILA, players=dict(ana=dict(eye=1.6)), quem='ana')['who']
+        self.assertEqual((who.id, who.model), ('ana', 'vila'))
 
     def test_empty_id_gives_the_chosen_player(self):
         who = self.ask(players=dict(ana=dict(plays=True, eye=1.6), bea=dict(eye=1.5)), quem='')['who']

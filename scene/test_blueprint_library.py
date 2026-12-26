@@ -11,6 +11,7 @@ from pathlib import Path
 
 import authoring
 import blueprint
+import cast
 import editing
 import library_blueprints as library
 import project
@@ -18,7 +19,6 @@ import studio as studio_module
 import test_change
 
 ITEMS = {'casa/asset/luz': {'kind': 'asset'}, 'casa/asset/lampada': {'kind': 'asset'}}
-CHARACTERS = Path(__file__).resolve().parent / 'characters.json'
 
 
 def studio():
@@ -73,9 +73,8 @@ class InsertTest(unittest.TestCase):
 
 class ReadyTest(unittest.TestCase):
     def test_todos_os_prontos_carregam_sem_nomes_do_elenco_nem_marca(self):
-        names = [entry['name'] for entry in json.loads(CHARACTERS.read_text(encoding='utf-8'))['characters']]
-        names += [entry['name'] for entry in json.loads(CHARACTERS.read_text(encoding='utf-8'))['extras']
-                  if 'name' in entry]
+        catalog = cast.read()
+        names = [entry['name'] for entry in (*catalog['characters'], *catalog['extras']) if 'name' in entry]
         forbidden = [re.compile(rf'\b{re.escape(name)}\b', re.IGNORECASE) for name in names]
         forbidden += [re.compile(rf'\b{word}\b', re.IGNORECASE) for word in ('vigília', 'vigilia', 'venn')]
         ready = library.all_ready()

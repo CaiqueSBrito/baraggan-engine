@@ -4,6 +4,8 @@ import re
 from functools import cache
 from pathlib import Path
 
+import project
+
 # A ordem é a de soundMaterials em venn/acoustics.hpp.
 MATERIALS = ('alvenaria', 'madeira', 'vidro', 'tecido', 'metal')
 NAMES = ', '.join(MATERIALS)
@@ -28,11 +30,41 @@ _BY_WORD = {word: material for material, words in _MODELS.items() for word in wo
 DEFAULT_CLIP = 'fridge_hum'
 
 
+def effects(path=None):
+    """Efeitos somados do livre e do projeto, em ordem de nome, com `file` absoluto e `license_text`."""
+    path = Path(project.SOUNDS if path is None else path).resolve()
+    free = project.FREE_SOUNDS.resolve()
+    catalogs = (free,) if path == free else (free, path)
+    merged, licenses = {}, {}
+    for catalog in catalogs:
+        data = json.loads(catalog.read_text(encoding='utf-8'))
+        licenses.update(data.get('licenses', {}))
+        for effect in data.get('effects', ()):
+            merged[effect['name']] = {**effect, 'file': catalog.parent / effect['source']}
+    for effect in merged.values():
+        if effect['license'] not in licenses:
+            raise ValueError(f'{path}: licença "{effect["license"]}" ausente em licenses')
+        effect['license_text'] = licenses[effect['license']]
+    return [merged[name] for name in sorted(merged)]
+
+
+def voice_credits(path=None):
+    """Linhas `voice_credits` do livre e do projeto, na ordem de leitura; o livre vem antes."""
+    path = Path(project.SOUNDS if path is None else path).resolve()
+    free = project.FREE_SOUNDS.resolve()
+    catalogs = (free,) if path == free else (free, path)
+    return [line for catalog in catalogs
+            for line in json.loads(catalog.read_text(encoding='utf-8')).get('voice_credits', ())]
+
+
 @cache
-def clips():
+def _clips(path):
+    return {effect['name']: effect.get('label', effect['name']) for effect in effects(path) if effect['loop']}
+
+
+def clips(path=None):
     """Efeitos contínuos do pacote de áudio, os únicos que servem de som do ambiente, e seus rótulos."""
-    effects = json.loads(Path(__file__).with_name('sounds.json').read_text(encoding='utf-8'))['effects']
-    return {effect['name']: effect.get('label', effect['name']) for effect in effects if effect['loop']}
+    return _clips(Path(project.SOUNDS if path is None else path).resolve())
 
 
 def layer(label):

@@ -16,7 +16,7 @@ import studio
 
 SCENE = Path(__file__).resolve().parent
 BUILD = SCENE.parent / 'build'
-# Espécies que um elenco traz sem estar em `criaturas`; o modelo delas vem no elenco.vig.
+# Espécies que um elenco traz sem estar em `criaturas`; o modelo delas vem no elenco do projeto.
 CAST_SPECIES = {'venn': ('vig-001',)}
 
 

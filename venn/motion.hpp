@@ -110,7 +110,7 @@ struct Profile {
 // A mensagem é para quem edita os perfis.
 struct ProfilesError : std::runtime_error { using std::runtime_error::runtime_error; };
 
-// Tabela `motion` de characters.json. O campo que falta na instância vem do modelo dela, e o que falta neles, de "*"
+// Tabela `motion` de elenco.json. O campo que falta na instância vem do modelo dela, e o que falta neles, de "*"
 // (RFC 7386: listas são trocadas inteiras).
 class Profiles {
 public:

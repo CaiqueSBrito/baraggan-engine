@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 import bake
+import cast
 import district
 import editing
 import house
@@ -233,7 +234,7 @@ class DeskTests(unittest.TestCase):
         self.path.write_text(json.dumps(data), encoding='utf-8')
         doc = editing.Document(self.path, neighborhood=True)
         occurrence._check_player_place(self.draft(jogador='ana'), doc, 'occurrence/prova')
-        occurrence._check_player_place(self.draft(jogador='bane'), doc, 'occurrence/prova')
+        occurrence._check_player_place(self.draft(jogador=cast.usual()['id']), doc, 'occurrence/prova')
         with self.assertRaises(Invalid) as blocked:
             occurrence._check_player_place(self.draft(jogador='bruno'), doc, 'occurrence/prova')
         self.assertEqual(blocked.exception.detail['field'], 'jogador')

@@ -28,7 +28,7 @@ done'
 cp -a "$work/fonte" "$pack/engine"
 rm -rf "$pack"/engine/pacote "$pack"/engine/scene/test_*.py "$pack"/engine/scene/*_probe.cpp
 mkdir -p "$pack/engine/build"
-cp -a "$work"/build/{vigilia-engine,umbra-menu,libdaylight.so} "$work"/build/*.spv "$pack/engine/build/"
+cp -a "$work"/build/{vigilia-engine,umbra-menu,libdaylight.so,livre} "$work"/build/*.spv "$pack/engine/build/"
 strip "$pack"/engine/build/{vigilia-engine,umbra-menu,libdaylight.so}
 cat > "$pack/umbra" <<'X'
 #!/bin/sh
@@ -43,5 +43,6 @@ X
 chmod +x "$pack/umbra"
 mv "$pack"/engine/{README.md,LICENSE,TERCEIROS.md} "$pack/" 2>/dev/null
 ln -s ../LICENSE "$pack/engine/LICENSE"; ln -s ../TERCEIROS.md "$pack/engine/TERCEIROS.md"
+chmod -R a+rX "$pack" # Os geradores gravam só para o dono; o pacote pode ser instalado por outro usuário.
 tar -C "$out" -czf "$out/$name.tar.gz" "$name"
 echo "$out/$name.tar.gz"

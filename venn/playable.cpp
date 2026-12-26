@@ -12,6 +12,7 @@ std::optional<Gear> gearNamed(std::string_view id) {
 }
 
 namespace {
+Playable usualWho; // O de sempre; o de `elenco.vig`, posto por setUsualPlayable.
 GearSet gearsOf(const Json& ids) {
     GearSet set;
     for (const auto& id : ids) set.set(size_t(gearNamed(id.get_ref<const std::string&>()).value()));
@@ -26,6 +27,7 @@ std::vector<Playable> playablesOf(const Json& players) {
         who.id = id;
         who.name = item.value("name",std::string{});
         who.model = item.value("model",std::string{});
+        if (who.model.empty()) who.model = usualPlayable().model;
         who.firstPerson = item.value("view",std::string{"terceira"}) == "primeira";
         who.eye = item.value("eye",1.78f);
         who.stoop = item.value("stoop",.70f);
@@ -42,12 +44,19 @@ std::vector<Playable> playablesOf(const Json& players) {
 }
 
 std::optional<Playable> playableFrom(const std::vector<Playable>& players, std::string_view id) {
-    if (id == Playable::usual) return Playable{};
     if (id.empty()) {
         for (const auto& who : players) if (who.plays) return who;
-        return Playable{};
+        return usualPlayable();
     }
+    if (id == Playable::usual) return usualPlayable();
     for (const auto& who : players) if (who.id == id) return who;
     return std::nullopt;
 }
+const Playable& usualPlayable() { return usualWho; }
+
+void setUsualPlayable(Playable who) {
+    Playable::usual = who.id;
+    usualWho = std::move(who);
+}
+
 } // namespace venn

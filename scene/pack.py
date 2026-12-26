@@ -1,5 +1,6 @@
 """Geração incremental e atômica dos pacotes de execução de um projeto em .umbra/."""
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -11,15 +12,19 @@ import sys
 import tempfile
 import time
 
+import acoustics
+import cast
 import project
 from structure import Invalid
 
 SCENE = Path(__file__).resolve().parent
 ENGINE = SCENE.parent
 ENGINE_BUILD = ENGINE / 'build'
+LIVRE = ENGINE_BUILD / 'livre'
+MOTION_DIR = ENGINE / 'assets' / 'Motion'
 STATE_FILE = 'pacotes.json'
 FORMAT = 1
-PACKAGES = ('casa', 'studio', 'audio')
+PACKAGES = ('casa', 'studio', 'audio', 'elenco', 'movimento')
 
 _SMALL_FILE_LIMIT = 65536
 _CASA_MODULES = (
@@ -36,13 +41,28 @@ _CASA_TEXTURE_PREFIXES = (
 _STUDIO_MODULES = (
     'stage.py', 'studio.py', 'models.py', 'editing.py', 'library.py',
     'blueprint.py', 'acoustics.py', 'mirrors.py', 'seats.py', 'house.py', 'structure.py',
-    'project.py', 'scene.json', 'sounds.json', 'characters.json',
+    'project.py', 'scene.json', 'cast.py',
 )
-_AUDIO_MODULES = ('voices.py', 'speech.py', 'project.py', 'sounds.json')
+_AUDIO_MODULES = ('voices.py', 'speech.py', 'acoustics.py', 'project.py')
+_ELENCO_MODULES = (
+    'actors.py', 'actor_motion.py', 'bake.py', 'face_relief.py', 'mouth_inside.py',
+    'species_mesh.py', 'species_schema.py', 'cast.py', 'project.py',
+)
+_MOVIMENTO_MODULES = ('motion_base.py', 'actor_motion.py', 'cast.py')
 _PACKAGE_OUTPUTS = {
     'casa': ('casa.vig', 'casa.edit.json', 'casa.estrutura'),
     'studio': ('casa.studio',),
     'audio': ('audio.pack', 'audio_credits.txt'),
+    'elenco': ('elenco.vig', 'elenco_creditos.txt'),
+    'movimento': ('movimento.vig',),
+}
+# Etapa e progresso (0 a 1) de cada pacote gerado; os livres são ligados sem etapa.
+_STAGES = {
+    'casa': ('Preparando cena', 0.05),
+    'studio': ('Empacotando studio', 0.85),
+    'audio': ('Empacotando áudio', 0.90),
+    'elenco': ('Preparando personagens', 0.93),
+    'movimento': ('Preparando movimentos', 0.96),
 }
 
 
@@ -108,6 +128,36 @@ def _collect_file_fast(hasher, label, path):
     _update_entry(hasher, label, _entry_token(path))
 
 
+def _same(a, b):
+    return Path(a).resolve() == Path(b).resolve()
+
+
+def _voice_files():
+    files = set()
+    if project.VOICES.is_dir():
+        for pattern in ('fala_*.mp3', 'fala_*.ogg'):
+            for path in project.VOICES.glob(pattern):
+                if path.is_file():
+                    files.add((f'project/voices/{path.name}', path))
+    return sorted(files, key=lambda pair: pair[0])
+
+
+def _is_free(pkg):
+    """Pacote que o projeto herda do livre: ligado de engine/build/livre, sem gerar nada."""
+    if pkg in ('elenco', 'movimento'):
+        return _same(project.CAST, project.FREE_CAST)
+    if pkg == 'audio':
+        return _same(project.SOUNDS, project.FREE_SOUNDS) and not _voice_files()
+    return False
+
+
+def _digest_free(pkg):
+    hasher = hashlib.sha256()
+    for name in _PACKAGE_OUTPUTS[pkg]:
+        _collect_file_fast(hasher, f'livre/{name}', LIVRE / name)
+    return hasher.hexdigest()
+
+
 def _digest_casa():
     hasher = hashlib.sha256()
     _collect_file_sha256(hasher, 'project/plan', project.PLAN)
@@ -145,6 +195,10 @@ def _digest_studio(edit_index_path=None):
     _collect_file_fast(hasher, 'package/casa.edit.json', index_path)
     _collect_file_sha256(hasher, 'project/plan', project.PLAN)
     _collect_tree(hasher, 'project/models', project.MODELS)
+    _collect_file_sha256(hasher, 'project/elenco.json', project.CAST)
+    _collect_file_sha256(hasher, 'project/sons.json', project.SOUNDS)
+    _collect_file_sha256(hasher, 'livre/elenco.json', project.FREE_CAST)
+    _collect_file_sha256(hasher, 'livre/sons.json', project.FREE_SOUNDS)
 
     plan_data = _read_plan_data()
     imports_dir = project.SCENES / 'imports'
@@ -178,39 +232,60 @@ def _digest_studio(edit_index_path=None):
 def _digest_audio():
     hasher = hashlib.sha256()
     _collect_file_sha256(hasher, 'project/plan', project.PLAN)
-
-    voices = []
-    if project.VOICES.is_dir():
-        for pattern in ('fala_*.mp3', 'fala_*.ogg'):
-            for path in project.VOICES.glob(pattern):
-                if path.is_file():
-                    voices.append((f'project/voices/{path.name}', path))
-    for label, path in sorted(set(voices), key=lambda pair: pair[0]):
+    _collect_file_sha256(hasher, 'project/sons.json', project.SOUNDS)
+    _collect_file_sha256(hasher, 'livre/sons.json', project.FREE_SOUNDS)
+    for label, path in _voice_files():
         _update_entry(hasher, label, _entry_token(path))
-
     for name in sorted(_AUDIO_MODULES):
         _collect_file_fast(hasher, f'engine/scene/{name}', SCENE / name)
+    for effect in acoustics.effects():
+        _collect_file_fast(hasher, f'efeito/{effect["name"]}', effect['file'])
+    return hasher.hexdigest()
 
-    sounds_dir = ENGINE / 'assets' / 'Sounds'
-    sound_files = []
-    if sounds_dir.is_dir():
-        for pattern in ('*.mp3', '*.wav', 'P04/*.wav'):
-            for path in sounds_dir.glob(pattern):
-                if path.is_file():
-                    rel = path.relative_to(sounds_dir).as_posix()
-                    sound_files.append((f'engine/assets/Sounds/{rel}', path))
-    for label, path in sorted(set(sound_files), key=lambda pair: pair[0]):
-        _update_entry(hasher, label, _entry_token(path))
+
+def _digest_elenco():
+    hasher = hashlib.sha256()
+    _collect_file_sha256(hasher, 'project/elenco.json', project.CAST)
+    _collect_file_sha256(hasher, 'livre/elenco.json', project.FREE_CAST)
+    if not _same(project.CAST, project.FREE_CAST):
+        _collect_tree(hasher, 'project/elenco', project.CAST.parent)
+    catalog = cast.read()
+    for item in (*catalog['characters'], *catalog['extras'], *catalog['held']):
+        if isinstance(item.get('file'), str):
+            _collect_file_fast(hasher, f'elenco/{item["file"]}', cast.locate(item['file']))
+    for extra in catalog['extras']:
+        species = extra.get('species')
+        if extra.get('kind') == 'creature' and isinstance(species, str):
+            _collect_file_fast(hasher, f'criaturas/{species}.json', project.CREATURES / f'{species}.json')
+    for name in sorted(_ELENCO_MODULES):
+        _collect_file_fast(hasher, f'engine/scene/{name}', SCENE / name)
+    return hasher.hexdigest()
+
+
+def _digest_movimento():
+    hasher = hashlib.sha256()
+    table = cast.read()['motion']
+    _update_entry(hasher, 'cast/motion', json.dumps(table, ensure_ascii=False, sort_keys=True))
+    for path in sorted(MOTION_DIR.glob('locomocao.*')):
+        _collect_file_fast(hasher, f'engine/assets/Motion/{path.name}', path)
+    for name in sorted(_MOVIMENTO_MODULES):
+        _collect_file_fast(hasher, f'engine/scene/{name}', SCENE / name)
     return hasher.hexdigest()
 
 
 def _compute_digest(pkg, *, edit_index_path=None):
+    if _is_free(pkg):
+        return _digest_free(pkg)
     if pkg == 'casa':
         return _digest_casa()
     if pkg == 'studio':
         return _digest_studio(edit_index_path)
     if pkg == 'audio':
         return _digest_audio()
+    if pkg == 'elenco':
+        return _digest_elenco()
+    if pkg == 'movimento':
+        return _digest_movimento()
     raise ValueError(f'pacote desconhecido: {pkg}')
 
 
@@ -313,6 +388,91 @@ def _copy_or_link(src, dst):
         shutil.copy2(src, dst)
 
 
+def _check_free(pkg):
+    for name in _PACKAGE_OUTPUTS[pkg]:
+        if not (LIVRE / name).is_file():
+            raise Invalid(
+                'project.build',
+                f'livre/{name}',
+                'pacote livre ausente',
+                'Compile a engine com ./engine/run build.',
+            )
+
+
+def _link_free(pkg, staging):
+    for name in _PACKAGE_OUTPUTS[pkg]:
+        _copy_or_link(LIVRE / name, staging / name)
+
+
+def _make_casa(staging, progress, quiet):
+    import bake
+    import house
+
+    scene = house.read_json(SCENE / 'scene.json')
+    data = house.read_json(project.PLAN)
+    plan = house.load(project.PLAN, scene=scene, data=data)
+    bake.bake(
+        scene,
+        plan,
+        ENGINE_BUILD / 'libdaylight.so',
+        staging / 'casa.vig',
+        removed=data.get('studio', {}).get('removed', {}),
+        report_path=project.BUILD / 'dev' / 'bake-report.json',
+        progress=lambda stage, share: _emit(progress, quiet, stage, share),
+    )
+
+
+def _make_studio(staging, progress, quiet):
+    import stage
+
+    # Sem casa nova, o estúdio usa o índice de edição do pacote atual.
+    if not (staging / 'casa.edit.json').is_file():
+        _copy_or_link(project.BUILD / 'casa.edit.json', staging / 'casa.edit.json')
+    stage.build(project.PLAN, staging / 'casa.studio')
+
+
+def _make_audio(staging, progress, quiet):
+    import voices
+
+    voices.build_pack(project.PLAN, staging / 'audio.pack')
+
+
+def _make_elenco(staging, progress, quiet):
+    import actors
+
+    actors.build(staging / 'elenco.vig')
+
+
+def _make_movimento(staging, progress, quiet):
+    import motion_base
+
+    motion_base.pack(staging / 'movimento.vig')
+
+
+_GENERATORS = {
+    'casa': _make_casa,
+    'studio': _make_studio,
+    'audio': _make_audio,
+    'elenco': _make_elenco,
+    'movimento': _make_movimento,
+}
+
+
+def _needs(state, pkg, digest, force):
+    return force or state is None or not _package_current(state, pkg, digest)
+
+
+def _result(started, rebuilt, reused):
+    return {
+        'ok': True,
+        'projeto': str(project.ROOT),
+        'pacotes': str(project.BUILD),
+        'reconstruidos': rebuilt,
+        'reaproveitados': reused,
+        'duracao_s': round(time.monotonic() - started, 3),
+    }
+
+
 def build(*, force=False, progress=None, quiet=False):
     """Gera de forma incremental e atômica os pacotes do projeto em project.BUILD."""
     started = time.monotonic()
@@ -324,27 +484,17 @@ def build(*, force=False, progress=None, quiet=False):
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             state = None if force else _read_state()
-            casa_digest = _compute_digest('casa')
-            audio_digest = _compute_digest('audio')
-            casa_needed = force or state is None or not _package_current(state, 'casa', casa_digest)
-            audio_needed = force or state is None or not _package_current(state, 'audio', audio_digest)
-            studio_digest = None
-            studio_needed = False
-            if not casa_needed:
-                studio_digest = _compute_digest('studio')
-                studio_needed = force or state is None or not _package_current(state, 'studio', studio_digest)
+            digests = {pkg: _compute_digest(pkg) for pkg in PACKAGES}
+            needed = {pkg: _needs(state, pkg, digests[pkg], force) for pkg in PACKAGES}
+            if not any(needed.values()):
+                return _result(started, [], list(PACKAGES))
 
-            if not (casa_needed or studio_needed or audio_needed):
-                return {
-                    'ok': True,
-                    'projeto': str(project.ROOT),
-                    'pacotes': str(project.BUILD),
-                    'reconstruidos': [],
-                    'reaproveitados': list(PACKAGES),
-                    'duracao_s': round(time.monotonic() - started, 3),
-                }
-
-            if casa_needed and not (ENGINE_BUILD / 'libdaylight.so').is_file():
+            free = {pkg: _is_free(pkg) for pkg in PACKAGES}
+            for pkg in PACKAGES:
+                if needed[pkg] and free[pkg]:
+                    _check_free(pkg)
+            uses_library = needed['casa'] or (needed['elenco'] and not free['elenco'])
+            if uses_library and not (ENGINE_BUILD / 'libdaylight.so').is_file():
                 raise Invalid(
                     'project.build',
                     'libdaylight.so',
@@ -358,88 +508,40 @@ def build(*, force=False, progress=None, quiet=False):
                 'formato': FORMAT,
                 'pacotes': dict(state['pacotes']) if state is not None else {},
             }
-            staged_files = {}
-            remove_sectors = False
-
             staging = Path(tempfile.mkdtemp(prefix='.build-', dir=project.BUILD))
             try:
-                if casa_needed:
-                    import bake
-                    import house
-
-                    _emit(progress, quiet, 'Preparando cena', 0.05)
-                    scene = house.read_json(SCENE / 'scene.json')
-                    data = house.read_json(project.PLAN)
-                    plan = house.load(project.PLAN, scene=scene, data=data)
-                    bake.bake(
-                        scene,
-                        plan,
-                        ENGINE_BUILD / 'libdaylight.so',
-                        staging / 'casa.vig',
-                        removed=data.get('studio', {}).get('removed', {}),
-                        report_path=project.BUILD / 'dev' / 'bake-report.json',
-                        progress=lambda stage, share: _emit(progress, quiet, stage, share),
-                    )
-                    rebuilt.append('casa')
-                    casa_outputs = _record_outputs('casa', staging)
-                    new_state['pacotes']['casa'] = {'digest': casa_digest, 'saidas': casa_outputs}
-                    for name in casa_outputs:
-                        staged_files[name] = staging / name
-                    remove_sectors = 'casa.sectors' not in casa_outputs
-
-                    studio_digest = _compute_digest('studio', edit_index_path=staging / 'casa.edit.json')
-                    studio_needed = force or state is None or not _package_current(state, 'studio', studio_digest)
-                else:
-                    reused.append('casa')
-
-                if studio_needed:
-                    import stage
-
-                    _emit(progress, quiet, 'Empacotando studio', 0.85)
-                    if not casa_needed:
-                        _copy_or_link(project.BUILD / 'casa.edit.json', staging / 'casa.edit.json')
-                    stage.build(project.PLAN, staging / 'casa.studio')
-                    rebuilt.append('studio')
-                    new_state['pacotes']['studio'] = {
-                        'digest': studio_digest,
-                        'saidas': _record_outputs('studio', staging),
+                for pkg in PACKAGES:
+                    if pkg == 'studio' and 'casa' in rebuilt:
+                        digests[pkg] = _compute_digest(pkg, edit_index_path=staging / 'casa.edit.json')
+                        needed[pkg] = _needs(state, pkg, digests[pkg], force)
+                    if not needed[pkg]:
+                        reused.append(pkg)
+                        continue
+                    if free[pkg]:
+                        _link_free(pkg, staging)
+                    else:
+                        label, share = _STAGES[pkg]
+                        _emit(progress, quiet, label, share)
+                        # Os geradores imprimem avisos; o stdout pode ser o canal JSON de --progress-json.
+                        with contextlib.redirect_stdout(sys.stderr):
+                            _GENERATORS[pkg](staging, progress, quiet)
+                    rebuilt.append(pkg)
+                    new_state['pacotes'][pkg] = {
+                        'digest': digests[pkg],
+                        'saidas': _record_outputs(pkg, staging),
                     }
-                    staged_files['casa.studio'] = staging / 'casa.studio'
-                else:
-                    reused.append('studio')
 
-                if audio_needed:
-                    import voices
-
-                    _emit(progress, quiet, 'Empacotando áudio', 0.93)
-                    voices.build_pack(project.PLAN, staging / 'audio.pack')
-                    rebuilt.append('audio')
-                    new_state['pacotes']['audio'] = {
-                        'digest': audio_digest,
-                        'saidas': _record_outputs('audio', staging),
-                    }
-                    for name in _PACKAGE_OUTPUTS['audio']:
-                        staged_files[name] = staging / name
-                else:
-                    reused.append('audio')
-
-                for name, src in staged_files.items():
-                    os.replace(src, project.BUILD / name)
-                if remove_sectors:
+                for pkg in rebuilt:
+                    for name in new_state['pacotes'][pkg]['saidas']:
+                        os.replace(staging / name, project.BUILD / name)
+                if 'casa' in rebuilt and 'casa.sectors' not in new_state['pacotes']['casa']['saidas']:
                     (project.BUILD / 'casa.sectors').unlink(missing_ok=True)
                 _write_state_atomic(new_state)
             finally:
                 shutil.rmtree(staging, ignore_errors=True)
 
             _emit(progress, quiet, 'Pacotes prontos', 1.0)
-            return {
-                'ok': True,
-                'projeto': str(project.ROOT),
-                'pacotes': str(project.BUILD),
-                'reconstruidos': rebuilt,
-                'reaproveitados': reused,
-                'duracao_s': round(time.monotonic() - started, 3),
-            }
+            return _result(started, rebuilt, reused)
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
 
@@ -448,14 +550,7 @@ def ensure(*, progress=None, announce=True, quiet=False):
     """Garante que todos os pacotes do projeto existam e estejam atualizados."""
     needed = stale()
     if not needed:
-        return {
-            'ok': True,
-            'projeto': str(project.ROOT),
-            'pacotes': str(project.BUILD),
-            'reconstruidos': [],
-            'reaproveitados': list(PACKAGES),
-            'duracao_s': 0.0,
-        }
+        return _result(time.monotonic(), [], list(PACKAGES))
     if announce:
         print(
             f'Pacotes do projeto "{project.name()}" ausentes ou desatualizados ({", ".join(needed)}); preparando...',

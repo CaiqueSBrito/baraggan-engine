@@ -14,6 +14,14 @@ import project
 import projects
 
 SCENE_DIR = Path(__file__).resolve().parent
+# Pacotes livres de engine/build/livre, que o projeto herda quando não tem elenco nem sons.
+_LIVRE_FILES = {
+    'elenco.vig': b'ELENCO-LIVRE',
+    'elenco_creditos.txt': b'CREDITOS-ELENCO-LIVRE',
+    'movimento.vig': b'MOVIMENTO-LIVRE',
+    'audio.pack': b'AUDIO-LIVRE',
+    'audio_credits.txt': b'CREDITOS-AUDIO-LIVRE',
+}
 
 
 def _fake_bake(_scene, _plan, _library, output, removed=(), report_path=None, progress=None):
@@ -55,6 +63,13 @@ class PackTests(unittest.TestCase):
         self.build_patch = mock.patch.object(pack, 'ENGINE_BUILD', self.fake_engine_build)
         self.build_patch.start()
         self.addCleanup(self.build_patch.stop)
+        self.livre = self.fake_engine_build / 'livre'
+        self.livre.mkdir()
+        for name, content in _LIVRE_FILES.items():
+            (self.livre / name).write_bytes(content)
+        self.livre_patch = mock.patch.object(pack, 'LIVRE', self.livre)
+        self.livre_patch.start()
+        self.addCleanup(self.livre_patch.stop)
 
     def _patch_generators(self, *, bake_fn=_fake_bake, stage_fn=_fake_stage, voices_fn=_fake_voices):
         fake_bake = mock.MagicMock(bake=mock.MagicMock(side_effect=bake_fn))
@@ -81,9 +96,10 @@ class PackTests(unittest.TestCase):
         with patcher:
             first = pack.build(quiet=True)
             self.assertTrue(first['ok'])
-            self.assertEqual(first['reconstruidos'], ['casa', 'studio', 'audio'])
+            self.assertEqual(first['reconstruidos'], ['casa', 'studio', 'audio', 'elenco', 'movimento'])
             self.assertEqual(first['reaproveitados'], [])
-            for name in ('casa.vig', 'casa.edit.json', 'casa.estrutura', 'casa.studio', 'audio.pack', 'audio_credits.txt', 'pacotes.json'):
+            for name in ('casa.vig', 'casa.edit.json', 'casa.estrutura', 'casa.studio', 'audio.pack', 'audio_credits.txt',
+                         'elenco.vig', 'elenco_creditos.txt', 'movimento.vig', 'pacotes.json'):
                 self.assertTrue((umbra / name).is_file(), name)
             self.assertFalse((umbra / 'dialogue.inc').exists())
             self.assertEqual(cover.read_bytes(), b'CAPA')
@@ -95,7 +111,7 @@ class PackTests(unittest.TestCase):
             fake_voices.build_pack.reset_mock()
             second = pack.build(quiet=True)
             self.assertEqual(second['reconstruidos'], [])
-            self.assertEqual(second['reaproveitados'], ['casa', 'studio', 'audio'])
+            self.assertEqual(second['reaproveitados'], ['casa', 'studio', 'audio', 'elenco', 'movimento'])
             self.assertLess(second['duracao_s'], 3.0)
             fake_bake.bake.assert_not_called()
             fake_stage.build.assert_not_called()
@@ -106,7 +122,7 @@ class PackTests(unittest.TestCase):
             voice_file.write_bytes(b'OGG-1')
             third = pack.build(quiet=True)
             self.assertEqual(third['reconstruidos'], ['audio'])
-            self.assertEqual(third['reaproveitados'], ['casa', 'studio'])
+            self.assertEqual(third['reaproveitados'], ['casa', 'studio', 'elenco', 'movimento'])
             fake_bake.bake.assert_not_called()
             fake_stage.build.assert_not_called()
             fake_voices.build_pack.assert_called_once()
@@ -114,7 +130,7 @@ class PackTests(unittest.TestCase):
             # --force refaz os 3 pacotes.
             fake_voices.build_pack.reset_mock()
             forced = pack.build(force=True, quiet=True)
-            self.assertEqual(forced['reconstruidos'], ['casa', 'studio', 'audio'])
+            self.assertEqual(forced['reconstruidos'], ['casa', 'studio', 'audio', 'elenco', 'movimento'])
             self.assertEqual(forced['reaproveitados'], [])
             fake_bake.bake.assert_called_once()
             fake_stage.build.assert_called_once()
@@ -126,13 +142,54 @@ class PackTests(unittest.TestCase):
         def failing_voices(_catalog, _output, **_kw):
             raise RuntimeError('falha simulada no áudio')
 
+        # Um som do projeto faz o áudio deixar de ser o livre, então o gerador roda e falha.
+        (self.proj / 'vozes' / 'fala_teste.ogg').write_bytes(b'OGG-1')
         patcher, _, _, _ = self._patch_generators(voices_fn=failing_voices)
         with patcher:
             with self.assertRaisesRegex(RuntimeError, 'falha simulada'):
                 pack.build(quiet=True)
-        for name in ('casa.vig', 'casa.edit.json', 'casa.estrutura', 'casa.studio', 'audio.pack', 'audio_credits.txt', 'pacotes.json'):
+        for name in ('casa.vig', 'casa.edit.json', 'casa.estrutura', 'casa.studio', 'audio.pack', 'audio_credits.txt',
+                     'elenco.vig', 'movimento.vig', 'pacotes.json'):
             self.assertFalse((umbra / name).exists(), name)
         self.assertEqual(list(umbra.glob('.build-*')), [])
+
+    def test_project_without_cast_or_sounds_links_free_packages(self):
+        umbra = self.proj / '.umbra'
+        patcher, _, fake_stage, fake_voices = self._patch_generators()
+        with patcher:
+            first = pack.build(quiet=True)
+            self.assertEqual(first['reconstruidos'], ['casa', 'studio', 'audio', 'elenco', 'movimento'])
+            for name, content in _LIVRE_FILES.items():
+                self.assertEqual((umbra / name).read_bytes(), content, name)
+            fake_stage.build.reset_mock()
+            fake_voices.build_pack.assert_not_called()
+            second = pack.build(quiet=True)
+            self.assertEqual(second['reconstruidos'], [])
+            self.assertEqual(second['reaproveitados'], ['casa', 'studio', 'audio', 'elenco', 'movimento'])
+            fake_stage.build.assert_not_called()
+            fake_voices.build_pack.assert_not_called()
+
+    def test_changing_project_sound_rebuilds_only_audio(self):
+        sons = self.proj / 'sons'
+        sons.mkdir()
+        (sons / 'sons.json').write_text(json.dumps({
+            'licenses': {'proprio': 'Licença do projeto'},
+            'effects': [{'name': 'porta', 'source': 'porta.ogg', 'license': 'proprio'}],
+        }), encoding='utf-8')
+        (sons / 'porta.ogg').write_bytes(b'OGG-1')
+        patcher, _, fake_stage, fake_voices = self._patch_generators()
+        with patcher:
+            first = pack.build(quiet=True)
+            self.assertEqual(first['reconstruidos'], ['casa', 'studio', 'audio', 'elenco', 'movimento'])
+            fake_stage.build.reset_mock()
+            fake_voices.build_pack.reset_mock()
+
+            (sons / 'porta.ogg').write_bytes(b'OGG-2-MAIOR')
+            second = pack.build(quiet=True)
+            self.assertEqual(second['reconstruidos'], ['audio'])
+            self.assertEqual(second['reaproveitados'], ['casa', 'studio', 'elenco', 'movimento'])
+            fake_stage.build.assert_not_called()
+            fake_voices.build_pack.assert_called_once()
 
     def test_live_address_changes_per_project(self):
         other = self.root / 'OutroProjeto'

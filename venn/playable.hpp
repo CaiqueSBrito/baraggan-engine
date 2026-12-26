@@ -18,8 +18,8 @@ using GearSet = std::bitset<size_t(Gear::Count)>;
 
 // Quem se joga. Os valores daqui são os do personagem de sempre; a cena descreve os outros em `players`.
 struct Playable {
-    static constexpr std::string_view usual = "bane"; // Id reservado do personagem de sempre.
-    std::string id{usual}, name;
+    static inline std::string usual; // Id do personagem de sempre; preenchido ao abrir o elenco.
+    std::string id, name;
     std::string model;       // Vazio: o corpo jogável do pacote de elenco.
     bool firstPerson = false;
     float eye = 1.78f;       // Olhos em pé, do piso, em metros.
@@ -31,6 +31,9 @@ struct Playable {
     bool plays = false;      // O escolhido da cena.
     bool can(Gear gear) const { return carries[size_t(gear)]; }
 };
+// Personagem de sempre: o de `elenco.vig`, posto por setUsualPlayable ao abrir o elenco.
+const Playable& usualPlayable();
+void setUsualPlayable(Playable who);
 std::vector<Playable> playablesOf(const nlohmann::json& players); // A seção `players` da planta, já validada.
 // Quem joga: o de `id`; com `id` vazio, o escolhido da cena; sem ele, o de sempre. Nulo se o id não existe.
 std::optional<Playable> playableFrom(const std::vector<Playable>& players, std::string_view id = {});

@@ -136,45 +136,36 @@ foreach(stage IN ITEMS vertex fragment)
 endforeach()
 add_custom_target(shaders DEPENDS ${shaders})
 set(assets "${CMAKE_CURRENT_SOURCE_DIR}/assets")
-file(GLOB animations CONFIGURE_DEPENDS "${assets}/Motion/*.anim.xz")
-# O Blender do sistema (3.14, sem numpy) falha em import_scene.fbx; prefira a
-# versão do usuário (numpy embutido) e isole o config sujo (~/.config/blender).
-find_program(BLENDER_EXECUTABLE blender HINTS "$ENV{HOME}/.local/opt/blender-5.0.1-linux-x64"
-    REQUIRED)
-file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/blender-config"
-    "${CMAKE_CURRENT_BINARY_DIR}/blender-scripts")
-# O Blender traz suas próprias bibliotecas; as do SDK (engine/run) conflitam com elas.
-add_custom_command(OUTPUT duster.npz
-    COMMAND ${CMAKE_COMMAND} -E env --unset=LD_LIBRARY_PATH
-            BLENDER_USER_CONFIG=${CMAKE_CURRENT_BINARY_DIR}/blender-config
-            BLENDER_USER_SCRIPTS=${CMAKE_CURRENT_BINARY_DIR}/blender-scripts
-            "${BLENDER_EXECUTABLE}" --background --factory-startup --python-exit-code 1
-            --python "${scene}/actor_duster.py" -- "${assets}"
-            "${CMAKE_CURRENT_BINARY_DIR}/duster.npz"
-    DEPENDS "${scene}/actor_duster.py" "${assets}/Source/Bane.glb"
-            "${assets}/Characters/Duster/HeroDuster.prefab"
-            "${assets}/Characters/Duster/Duster.fbx" "${assets}/Characters/Duster/Duster.fbx.meta"
-            "${assets}/Characters/Duster/Hat.fbx" "${assets}/Characters/Duster/Hat.fbx.meta"
-    VERBATIM)
-add_custom_command(OUTPUT elenco.vig
-    COMMAND ${CMAKE_COMMAND} -E env --unset=UMBRA_PROJECT
-            "${Python3_EXECUTABLE}" "${scene}/actors.py" "${CMAKE_CURRENT_BINARY_DIR}/elenco.vig"
-            --duster "${CMAKE_CURRENT_BINARY_DIR}/duster.npz"
-            --assets "${assets}" --library "$<TARGET_FILE:daylight>"
+set(livre "${CMAKE_CURRENT_BINARY_DIR}/livre")
+file(MAKE_DIRECTORY "${livre}")
+file(GLOB_RECURSE elenco_assets CONFIGURE_DEPENDS "${assets}/Elenco/*")
+file(GLOB sons CONFIGURE_DEPENDS "${assets}/Sounds/*")
+# Pacotes livres, sem Blender e sem projeto/: o que a engine abre quando o projeto
+# não traz os seus. Cada um roda sem UMBRA_PROJECT para não ler o projeto.
+add_custom_command(OUTPUT "${livre}/elenco.vig" BYPRODUCTS "${livre}/elenco_creditos.txt"
+    COMMAND ${CMAKE_COMMAND} -E env --unset=UMBRA_PROJECT "UMBRA_CACHE=${CMAKE_CURRENT_BINARY_DIR}/dev"
+            "${Python3_EXECUTABLE}" "${scene}/actors.py" "${livre}/elenco.vig"
+            --catalog "${assets}/Elenco/elenco.json" --library "$<TARGET_FILE:daylight>"
             --depfile "${CMAKE_CURRENT_BINARY_DIR}/elenco.vig.d"
     DEPFILE "${CMAKE_CURRENT_BINARY_DIR}/elenco.vig.d"
-    DEPENDS duster.npz daylight "${scene}/actors.py" "${scene}/actor_motion.py" "${scene}/bake.py"
+    DEPENDS daylight "${scene}/actors.py" "${scene}/actor_motion.py" "${scene}/bake.py"
             "${scene}/face_relief.py" "${scene}/mouth_inside.py"
             "${scene}/species_mesh.py" "${scene}/species_schema.py"
-            "${scene}/characters.json" "${scene}/project.py"
-            "${assets}/Source/Bane.glb" "${assets}/Source/Daren.glb"
-            "${assets}/Source/Lia.glb" "${assets}/Source/Mara.glb"
-            "${assets}/Source/Nilo.glb"
-            "${assets}/Motion/motion.bin" ${animations} VERBATIM)
-add_custom_command(OUTPUT movimento.vig
-    COMMAND Python3::Interpreter "${scene}/motion_base.py" pack "${CMAKE_CURRENT_BINARY_DIR}/movimento.vig"
-    DEPENDS "${scene}/motion_base.py" "${scene}/actor_motion.py" "${scene}/characters.json"
+            "${scene}/cast.py" "${scene}/project.py" "${scene}/acoustics.py" "${scene}/structure.py"
+            "${assets}/Elenco/elenco.json" ${elenco_assets} VERBATIM)
+add_custom_command(OUTPUT "${livre}/movimento.vig"
+    COMMAND ${CMAKE_COMMAND} -E env --unset=UMBRA_PROJECT
+            "${Python3_EXECUTABLE}" "${scene}/motion_base.py" pack "${livre}/movimento.vig"
+            --catalog "${assets}/Elenco/elenco.json"
+    DEPENDS "${scene}/motion_base.py" "${scene}/actor_motion.py" "${scene}/cast.py"
+            "${scene}/project.py" "${scene}/structure.py" "${assets}/Elenco/elenco.json"
             "${assets}/Motion/locomocao.vmot.xz" "${assets}/Motion/locomocao.json" VERBATIM)
+add_custom_command(OUTPUT "${livre}/audio.pack" BYPRODUCTS "${livre}/audio_credits.txt"
+    COMMAND ${CMAKE_COMMAND} -E env --unset=UMBRA_PROJECT
+            "${Python3_EXECUTABLE}" "${scene}/voices.py" "${livre}/audio.pack"
+            --sounds "${assets}/Sounds/sons.json"
+    DEPENDS "${scene}/voices.py" "${scene}/speech.py" "${scene}/acoustics.py"
+            "${scene}/project.py" "${scene}/structure.py" ${sons} VERBATIM)
 add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/editor_frame.cpp venn/editor_scene.cpp venn/editor_handles.cpp venn/editor_surface.cpp
                               venn/editor_inspector.cpp venn/editor_outline.cpp venn/editor_session.cpp venn/editor_drawer.cpp venn/editor_blueprint.cpp venn/editor_creatures.cpp venn/editor_tools.cpp venn/palette.cpp venn/workspace.cpp venn/exploration.cpp venn/playable.cpp venn/footing.cpp venn/devices.cpp
                               venn/devices_camera.cpp venn/audio.cpp venn/weather.cpp venn/dust.cpp venn/city.cpp venn/traffic.cpp venn/passersby.cpp venn/population.cpp venn/life_panel.cpp
@@ -185,7 +176,8 @@ add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/editor_frame.cp
                               venn/clinic.cpp venn/gamepad.cpp venn/tutorial.cpp venn/occurrence_spec.cpp venn/dialogue.cpp
                               venn/dialogue_panel.cpp venn/notebook.cpp venn/instruments.cpp venn/consequences.cpp
                               venn/demolition.cpp venn/incident.cpp venn/pilot.cpp venn/finishes.cpp venn/motion.cpp
-                              venn/settings.cpp venn/title.cpp elenco.vig movimento.vig ${shaders})
+                              venn/settings.cpp venn/title.cpp "${livre}/elenco.vig" "${livre}/movimento.vig"
+                              "${livre}/audio.pack" ${shaders})
 if(VIGILIA_DEVELOPMENT)
     target_compile_definitions(vigilia-engine PRIVATE VIGILIA_DEVELOPMENT)
     target_sources(vigilia-engine PRIVATE venn/live.cpp venn/case_control.cpp)
@@ -222,9 +214,8 @@ install(PROGRAMS run DESTINATION engine)
 install(TARGETS vigilia-engine umbra-menu RUNTIME DESTINATION engine/build)
 list(TRANSFORM shaders PREPEND "${CMAKE_CURRENT_BINARY_DIR}/")
 install(FILES ${shaders} DESTINATION engine/build)
-foreach(file IN ITEMS elenco.vig movimento.vig)
-    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${file}" DESTINATION engine/build)
-endforeach()
+install(DIRECTORY "${livre}/" DESTINATION engine/build/livre)
+install(DIRECTORY "${assets}/Elenco" "${assets}/Sounds" "${assets}/Motion" DESTINATION engine/assets)
 install(FILES "${assets}/Motion/Creditos-Movimento.txt" DESTINATION engine/build)
 install(FILES "${assets}/Fonts/NotoSans-Regular.ttf" "${assets}/Fonts/OFL.txt" DESTINATION engine/assets/Fonts)
 install(DIRECTORY scene/ DESTINATION engine/scene

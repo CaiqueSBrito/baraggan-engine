@@ -39,7 +39,7 @@ struct OccurrenceSpec {
     std::string address;
     std::string request;
     std::string cast;
-    std::string player; // Id de quem joga, em `players` do lugar ou "bane"; vazio: o escolhido da cena.
+    std::string player; // Id de quem joga, em `players` do lugar ou o id do personagem de sempre; vazio: o escolhido da cena.
     std::string notice;
     int payment{};
     int damageDiscount{};

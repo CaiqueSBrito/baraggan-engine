@@ -2,6 +2,7 @@
 
 #include "gesture.hpp"
 #include "mark.hpp"
+#include "playable.hpp"
 #include "utterance.hpp"
 #include "visibility.hpp"
 #include <glm/ext/quaternion_float.hpp>
@@ -201,6 +202,10 @@ public:
 
     [[nodiscard]] std::span<const CharacterInfo> characters() const;
     [[nodiscard]] const CharacterInfo* findCharacter(std::string_view id) const;
+    // O personagem de sempre: o jogador do pacote de elenco ou, sem ele, o primeiro personagem.
+    [[nodiscard]] Playable usual() const;
+    // Se o modelo tem a pose `motion`; andar, mancar e a pose automática sempre têm, modelo desconhecido também.
+    [[nodiscard]] bool hasPose(std::string_view model, ResidentMotion motion) const;
     // Meio dos olhos, no mundo, de quem está em cena e de pé: pelo id do objeto na planta ou, no elenco da
     // ocorrência, pelo do personagem.
     [[nodiscard]] std::optional<glm::vec3> eyes(std::string_view id) const;

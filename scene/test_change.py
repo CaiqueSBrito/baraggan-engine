@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import acoustics
 import blueprint
+import cast
 import change
 import dev
 import district
@@ -712,7 +713,7 @@ class StudioPatchTests(unittest.TestCase):
         ]
         if HAS_NUMPY:
             import motion_base
-            owner = json.loads(motion_base.CATALOG.read_text(encoding='utf-8'))['characters'][0]['id']
+            owner = cast.read()['characters'][0]['id']
             style = motion_base.styles()[0]['id']
             cases.append(('motion',
                           dict(motion={owner: dict(styles=dict(walk=[style]))}),
@@ -747,7 +748,7 @@ class StudioPatchTests(unittest.TestCase):
             ('instances_grip_vec', dict(instances={self.inst: dict(grip=[0.1, 0.2])}), (self.inst, 'grip')),
             ('instances_grip_range', dict(instances={self.inst: dict(grip=[4, 0, 0])}), None),
             ('devices', dict(devices={self.asset: 'geladeira'}), None),
-            ('players_reserved', dict(players=dict(bane=dict(name='Bane'))), ('bane', 'players')),
+            ('players_reserved', dict(players={cast.usual()['id']: dict(name='Corpo')}), (cast.usual()['id'], 'players')),
             ('players_two_plays', dict(players=dict(ana=dict(name='Ana', plays=True),
                                                     bruno=dict(name='Bruno', plays=True))), ('bruno', 'players.plays')),
             ('players_eye', dict(players=dict(ana=dict(name='Ana', eye=3))), ('ana', 'players.eye')),

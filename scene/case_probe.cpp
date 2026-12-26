@@ -18,6 +18,7 @@
 #include "../venn/audio.hpp"
 #include "../venn/case.hpp"
 #include "../venn/exploration.hpp"
+#include "../venn/playable.hpp"
 #include "../venn/incident.hpp"
 #include "../venn/ragdoll.hpp"
 #include "../venn/renderer.hpp"
@@ -97,7 +98,7 @@ const Room& scenario() {
 
 // Dublê de ligação do Incident: o real precisa de GPU e de som. A carga só pede o rebuild, que aqui não muda nada.
 Incident::Incident(const std::filesystem::path&, Renderer& target, Acoustics& paths, Audio&, const OccurrenceSpec& spec)
-    : game(scenario(), spec, Playable{}), renderer(target), acoustics(paths), demolition(std::unique_ptr<Demolition::Impl>{}) {}
+    : game(scenario(), spec, usualPlayable()), renderer(target), acoustics(paths), demolition(std::unique_ptr<Demolition::Impl>{}) {}
 void Incident::rebuild(std::vector<Case::Impact>&, bool, const Rubble::Snapshot*) {}
 } // namespace venn
 
@@ -124,6 +125,10 @@ Json vec2(glm::vec3 point) { return Json::array({point.x, point.z}); }
 
 int main(int argc, char** argv) try {
     if (argc < 3) throw std::runtime_error("uso: probe salvar|carregar|novo <quem> [sem-ana]");
+    Playable usual;
+    usual.id = "bane";
+    usual.name = "Bane";
+    setUsualPlayable(usual); // O personagem de sempre do teste: o id, sem corpo próprio.
     const std::string mode = argv[1];
     const bool comAna = !(argc > 3 && std::string(argv[3]) == "sem-ana");
     const Room room = cena(comAna);

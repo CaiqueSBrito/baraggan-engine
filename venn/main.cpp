@@ -931,7 +931,8 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
     // Medição, captura fixa e roteiros gravados comparam a casa pela vista do olho, sem elenco; --cast o põe em cena.
     if (editor || occurrenceSpec || gameSpec || opts.cast ||
         (!opts.benchmark && !opts.capture && (opts.routeMode.empty() || opts.routeMode == "record")))
-        actors.emplace(fs::path(SDL_GetBasePath()) / "elenco.vig", allSpecies);
+        actors.emplace(packagesDir() / "elenco.vig", allSpecies);
+    if (actors) setUsualPlayable(actors->usual()); // Antes de qualquer cena: o de sempre vem do elenco.
     const bool readback = opts.capture || !opts.routeMode.empty() || opts.liveFd >= 0 || opts.rescue;
     const std::string initialPkg = gameSpec ? gameSpec->bgPackage.string()
                                             : opts.package ? std::string(opts.package) : std::string{};

@@ -35,7 +35,7 @@ const CreaturePanel::Group CreaturePanel::groups[] = {
     {4,"/mente/sentidos","SENTIDOS","Sentido","+ Novo","Sem sentidos, a criatura não percebe nada.",Kind::Part,false},
     {4,"/mente/comportamentos","COMPORTAMENTOS","Comportamento","+ Novo","O primeiro da lista que servir é o que vale.",Kind::Part,false},
     {5,"/habilidades","HABILIDADES","Habilidade","+ Nova","Comece pela mecânica exclusiva da espécie.",Kind::Skill,true},
-    {6,"/mundo/contramedidas","CONTRAMEDIDAS","Contramedida","+ Nova","O que Bane faz para explorar a fraqueza.",Kind::Counter,true},
+    {6,"/mundo/contramedidas","CONTRAMEDIDAS","Contramedida","+ Nova","O que o jogador faz para explorar a fraqueza.",Kind::Counter,true},
 };
 const Json CreaturePanel::blank = "";
 

@@ -1,0 +1,8 @@
+Texturas procedurais da engine
+
+Geradas por este projeto, sem imagem de terceiros. Licença: MIT, como o código da engine.
+
+- paredes, reboco, ladrilho, granilite, esmalte, linho, calcamento, terra, verniz: gerador `unity/finishes.py`.
+- wood, plaster: gerador `tools/materials.py`.
+
+As superfícies da Poly Haven (CC0 1.0) estão em `Superficies/Creditos-Superficies.txt`.

@@ -91,7 +91,7 @@ class AreaTests(unittest.TestCase):
 
     def test_eye_and_forward_have_no_default_without_a_house(self):
         for field in ('olho', 'frente'):
-            with self.subTest(field), self.assertRaisesRegex(ValueError, f'--{field} obrigatório'):
+            with self.subTest(field), self.assertRaisesRegex(ValueError, rf'abertura\.{field}: .* obrigatória'):
                 self.create(**{field: None})
 
     def test_position_outside_the_ground_only_warns(self):

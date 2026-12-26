@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sys
 
+import cast
 import district
 import editing
 import house
@@ -281,14 +282,15 @@ def _add(document, data, options):
 
 
 def _check_model(model):
-    import actors  # NumPy e PIL entram só quando há --model
     try:
-        _, characters, extras = actors.load_catalog(actors.DEFAULT_CATALOG, actors.DEFAULT_CATALOG.parent)
+        catalog = cast.read()
     except ValueError as error:
-        raise Invalid(model, 'model', str(error), 'Corrija engine/scene/characters.json') from error
-    if model not in {item['id'] for item in (*characters, *extras)}:
+        raise Invalid(model, 'model', str(error), 'Corrija o elenco.json do projeto') from error
+    # Fichas de criatura usam 'species' e não são modelo de NPC: só personagem e corpo jogável.
+    bodies = {item['id'] for item in catalog['extras'] if item.get('kind') == 'player'}
+    if model not in {item['id'] for item in catalog['characters']} | bodies:
         raise Invalid(model, 'model', 'modelo ausente do catálogo de personagens',
-                      'Use um id definido em engine/scene/characters.json')
+                      'Use um id definido no elenco.json do projeto')
 
 
 def category_value(entity, options):

@@ -8,11 +8,13 @@ import unittest
 from unittest import mock
 
 import numpy as np
+from PIL import Image
 
 import actor_motion
 import actors
 import face_relief
 import mouth_inside
+import project
 import species_mesh
 import species_schema as schema
 from test_species import Glb, armed, part
@@ -234,6 +236,17 @@ class ActorsCase(unittest.TestCase):
                          {'repouso': (True, 0), 'andar': (True, .7), 'ataque': (False, 0)})
         self.assert_like_editor(model, source, 'ataque', 'Acenar')
 
+    def test_free_body_hair_keeps_its_cutout_beside_a_loose_texture(self):
+        glb = Glb()
+        glb.data['materials'] = [dict(name='Corpo_Hair', alphaMode='MASK',
+                                      pbrMetallicRoughness=dict(baseColorFactor=[.2, .1, .05, 1]))]
+        Image.new('RGBA', (4, 4)).save(self.root / 'Corpo_Hair_base.png')
+        source = actors.SourceGlb(glb.save(self.root / 'corpo.glb'))
+        bank = actors.MaterialBank(set())
+        layer, _, kind = actors.resolve_character_material('corpo', source, 0, 'Corpo_Hair', self.root, bank, set())
+        self.assertEqual(kind, 'cutout_hair')
+        self.assertGreater(bank.layer_info[layer][0], 0)
+
     def test_scaled_bones_keep_their_shape(self):
         source = stretched(self.root / 'pulso.glb')
         model = self.pack(source, clips=dict(alerta='Pulsar'))
@@ -338,7 +351,7 @@ class ActorsCase(unittest.TestCase):
             self.assertEqual(model.humanoid is None, missing in ('handl', 'head'), missing)
 
     def test_catalogue_people_open_their_arms(self):
-        _, characters, extras = actors.load_catalog(actors.DEFAULT_CATALOG, actors.DEFAULT_CATALOG.parent)
+        _, characters, extras = actors.load_catalog(project.CAST)
         for entry in (*characters, *(entry for entry in extras if entry['kind'] == actors.KIND_PLAYER)):
             with self.subTest(entry['id']):
                 glb = actors.SourceGlb(entry['file'])
@@ -361,16 +374,16 @@ class ActorsCase(unittest.TestCase):
         return path
 
     def test_moves_like_takes_the_donor_entry(self):
-        lia = {'id': 'lia', 'name': 'Lia', 'file': str(actors.REPO_ROOT / 'engine/assets/Source/Lia.glb')}
-        nilo = {'id': 'nilo', 'name': 'Nilo', 'file': str(actors.REPO_ROOT / 'engine/assets/Source/Nilo.glb'),
+        lia = {'id': 'lia', 'name': 'Lia', 'file': str(project.CAST.parent / 'Lia.glb')}
+        nilo = {'id': 'nilo', 'name': 'Nilo', 'file': str(project.CAST.parent / 'Nilo.glb'),
                 'moves_like': 'lia'}
-        _, characters, _ = actors.load_catalog(self.write_catalog([lia, nilo]), self.root)
+        _, characters, _ = actors.load_catalog(self.write_catalog([lia, nilo]))
         self.assertIsNone(characters[0]['moves_like'])
         self.assertEqual(characters[1]['moves_like']['id'], 'lia')
 
     def test_moves_like_names_a_plain_character(self):
-        lia = {'id': 'lia', 'name': 'Lia', 'file': str(actors.REPO_ROOT / 'engine/assets/Source/Lia.glb')}
-        nilo = {'id': 'nilo', 'name': 'Nilo', 'file': str(actors.REPO_ROOT / 'engine/assets/Source/Nilo.glb')}
+        lia = {'id': 'lia', 'name': 'Lia', 'file': str(project.CAST.parent / 'Lia.glb')}
+        nilo = {'id': 'nilo', 'name': 'Nilo', 'file': str(project.CAST.parent / 'Nilo.glb')}
         cases = (
             ([lia, {**nilo, 'moves_like': 'nilo'}], 'ele mesmo'),
             ([lia, {**nilo, 'moves_like': 'mara'}], 'não está em'),
@@ -378,7 +391,7 @@ class ActorsCase(unittest.TestCase):
         )
         for characters, reason in cases:
             with self.subTest(reason), self.assertRaisesRegex(ValueError, reason):
-                actors.load_catalog(self.write_catalog(characters), self.root)
+                actors.load_catalog(self.write_catalog(characters))
 
     def test_part_without_body_is_refused(self):
         path = armed(self.root / 'armado.glb')
@@ -397,7 +410,7 @@ class ActorsCase(unittest.TestCase):
         self.assertEqual((model.id, model.joints, len(model.lods[0].vertices)), ('bicho', 0, 0))
 
     def test_catalogue_creature_is_the_published_species(self):
-        _, _, extras = actors.load_catalog(actors.DEFAULT_CATALOG, actors.DEFAULT_CATALOG.parent)
+        _, _, extras = actors.load_catalog(project.CAST)
         for entry in extras:
             if entry['kind'] == actors.KIND_CREATURE:
                 output = self.root / 'catalogo.vig'
@@ -505,14 +518,14 @@ class HeldCase(unittest.TestCase):
         )
         for item, reason in cases:
             with self.subTest(reason), self.assertRaisesRegex(ValueError, reason):
-                actors.load_held(self.write_held(item), self.root, set())
+                actors.load_held(self.write_held(item), set())
 
     def test_held_item_goes_into_the_package_and_back(self):
         path = hand_glb(self.root / 'arma.glb')
         other = dict(grip=[0, .02, 0], palm=[1, 0, 0], fingers=[0, 0, 1], close=.3)
-        [entry] = actors.load_held(self.write_held(held_item(path, other=other)), self.root, set())
+        [entry] = actors.load_held(self.write_held(held_item(path, other=other)), set())
         with mock.patch.object(actors, 'resolve_character_material', return_value=(0, None, 'metal')):
-            model = actors.held(entry, self.root, None, None, None, set())
+            model = actors.held(entry, None, set())
         tile = np.zeros(actors.bake.texture_bytes(actors.TILE, actors.TILE), dtype=np.uint8)
         output = self.root / 'arma.vig'
         actors.write_package(output, [model], [(tile, tile)], [(0, 0, 0, 0)])
@@ -523,6 +536,17 @@ class HeldCase(unittest.TestCase):
         np.testing.assert_allclose(back.held.at, (.1, .2, .3), atol=1e-6)
         np.testing.assert_allclose(back.held.grips, [[0, 0, .05, 0, 0, 1, 0, 1, 0, .8],
                                                      [0, .02, 0, 1, 0, 0, 0, 0, 1, .3]], atol=1e-6)
+
+
+class SilentBodyCase(unittest.TestCase):
+    def test_body_without_clips_stands_in_rest(self):
+        rest = np.array([[0, 0, 0, 0, 0, 0, 1], [0, 1, 0, 0, 0, 0, 1]], dtype=np.float64)
+        with TemporaryDirectory() as folder:
+            clips = actors.sample_resident_clips('', Path(folder), ['Hips', 'Spine'], [-1, 0], rest,
+                                                 1., np.zeros(3), set())
+        [(name, duration, frames, loop)] = clips
+        self.assertEqual((name, duration, loop, frames.shape), ('repouso', 1., True, (2, 2, 7)))
+        np.testing.assert_allclose(frames[:, 1, :3], [[0, 1, 0], [0, 1, 0]])
 
 
 class FaceReliefCase(unittest.TestCase):

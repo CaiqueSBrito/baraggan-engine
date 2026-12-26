@@ -1,7 +1,7 @@
 """Base de movimento para motion matching: importa o 100STYLE e empacota `movimento.vig`.
 
 `import` lê os BVH do 100STYLE e grava `assets/Motion/locomocao.vmot.xz`, `locomocao.json` e
-`Creditos-Movimento.txt`. `pack` junta essa base com a tabela `motion` de `characters.json` e
+`Creditos-Movimento.txt`. `pack` junta essa base com a tabela `motion` do catálogo de elenco e
 grava o `movimento.vig` que o motor lê.
 
 A tabela tem um perfil por instância, personagem ou espécie, e "*" é o padrão. Os editores usam
@@ -24,11 +24,11 @@ from pathlib import Path
 
 import numpy as np
 
+import cast
 from actor_motion import JOINTS, PARENTS
 
 ROOT = Path(__file__).resolve().parents[1]
 MOTION_DIR = ROOT / 'assets' / 'Motion'
-CATALOG = Path(__file__).resolve().with_name('characters.json')
 DATASET = Path.home() / '.cache/vigilia/100style/100STYLE'
 BASE = MOTION_DIR / 'locomocao.vmot.xz'
 INDEX = MOTION_DIR / 'locomocao.json'
@@ -606,10 +606,10 @@ def _text(s):
     return struct.pack('<H', len(b)) + b
 
 
-def pack(output):
+def pack(output, catalog=None):
     output = Path(output)
-    known, table = styles(), catalog()
-    validate(table)
+    known, table = styles(), cast.read(catalog)['motion']
+    validate(table, catalog)
     a = _read_arrays(BASE)
     rot = _undelta(a['rot'])
     feat = _undelta(a['feat']).view(np.int16).astype(np.float32) / FEAT_SCALE
@@ -648,9 +648,9 @@ def styles():
     return json.loads(INDEX.read_text(encoding='utf-8'))['styles']
 
 
-def catalog():
-    """Tabela `motion` de characters.json."""
-    return json.loads(CATALOG.read_text(encoding='utf-8')).get('motion', {})
+def catalog(path=None):
+    """Tabela `motion` do catálogo de elenco; sem `path`, o do projeto ou o livre."""
+    return cast.read(path)['motion']
 
 
 def overlay(base, draft):
@@ -732,7 +732,7 @@ def _check(key, profile, known):
     require(min(weights) >= 0 and sum(weights) > 0, 'weights', 'nenhum pode ser negativo, nem todos zero')
 
 
-def validate(table):
+def validate(table, path=None):
     """Confere uma tabela, inteira ou só com o que mudou: o que falta em "*" vem do catálogo.
     O erro diz, em português, o perfil e o campo."""
     if not isinstance(table, dict):
@@ -740,7 +740,7 @@ def validate(table):
     for key, profile in table.items():
         if profile is not None and not isinstance(profile, dict):
             raise ValueError(f'Perfil de movimento "{key}": precisa ser um objeto.')
-    whole = overlay({'*': catalog().get('*', {})}, table)
+    whole = overlay({'*': catalog(path).get('*', {})}, table)
     if '*' not in whole:
         raise ValueError('O perfil de movimento padrão, "*", não pode ser apagado.')
     known = {style['id']: style['gaits'] for style in styles()}
@@ -760,11 +760,12 @@ def main(argv=None):
     importar.add_argument('origem', nargs='?', type=Path, default=DATASET)
     empacotar = commands.add_parser('pack', help='junta a base e a tabela motion em movimento.vig')
     empacotar.add_argument('saida', type=Path)
+    empacotar.add_argument('--catalog', type=Path, default=None, help='catálogo de elenco; padrão: o do projeto ou o livre')
     args = parser.parse_args(argv)
     if args.comando == 'import':
         import_dataset(args.origem)
     else:
-        pack(args.saida)
+        pack(args.saida, args.catalog)
 
 
 if __name__ == '__main__':

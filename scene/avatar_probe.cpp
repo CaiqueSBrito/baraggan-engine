@@ -2,6 +2,7 @@
 // Compilado e conferido por test_avatar.py.
 #include "avatar.hpp"
 #include "audio.hpp"
+#include "playable.hpp"
 #include <nlohmann/json.hpp>
 #include <cmath>
 #include <cstddef>
@@ -188,6 +189,10 @@ int firstPerson(const nlohmann::json& plan) {
 } // namespace
 
 int main(int argc, char** argv) try {
+    Playable usual;
+    usual.id = "bane";
+    usual.name = "Bane";
+    setUsualPlayable(usual); // O personagem de sempre do teste: o id, sem corpo próprio.
     using namespace venn;
     const auto plan = nlohmann::json::parse(std::cin);
     if (argc > 1 && std::string_view{argv[1]} == "primeira") return firstPerson(plan);
