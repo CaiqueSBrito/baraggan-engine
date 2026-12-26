@@ -15,6 +15,7 @@ O código da engine usa a licença MIT (`LICENSE`). Os componentes abaixo mantê
 | [Vulkan Memory Allocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) | Memória de vídeo | MIT |
 | [Vulkan-Loader](https://github.com/KhronosGroup/Vulkan-Loader) e [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | Vulkan | Apache 2.0 |
 | [Noto Sans](https://fonts.google.com/noto) | Fonte | SIL OFL 1.1 (`assets/Fonts/OFL.txt`) |
+| [DejaVu](https://dejavu-fonts.github.io) | Fonte de rótulos de objetos | Bitstream Vera (`assets/Fonts/DejaVu.txt`) |
 | [100STYLE](https://zenodo.org/records/8127870) | Movimento de pessoas | CC BY 4.0 (`assets/Motion/Creditos-Movimento.txt`) |
 
 ## Só para criar e compilar
@@ -23,6 +24,9 @@ O código da engine usa a licença MIT (`LICENSE`). Os componentes abaixo mantê
 |---|---|---|
 | [Embree](https://github.com/RenderKit/embree) 4 | Luz indireta | Apache 2.0 |
 | [Slang](https://github.com/shader-slang/slang) | Shaders | Apache 2.0 com exceção LLVM |
+| [libsndfile](https://github.com/libsndfile/libsndfile) e codecs FLAC, Ogg, Vorbis, Opus, mpg123 e LAME | Leitura de áudio | LGPL 2.1 e BSD |
+| [oneTBB](https://github.com/uxlfoundation/oneTBB) | Tarefas do Embree | Apache 2.0 |
+| [Python](https://www.python.org) 3.13 | Ferramentas e editor | PSF |
 | [NumPy](https://numpy.org) | Preparo das cenas | BSD de 3 cláusulas |
 | [Pillow](https://python-pillow.org) | Imagens | MIT-CMU |
 

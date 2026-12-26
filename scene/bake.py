@@ -21,7 +21,7 @@ from tempfile import NamedTemporaryFile
 
 import numpy as np
 import PIL
-from PIL import Image, ImageFont
+from PIL import Image
 
 import acoustics
 import architecture
@@ -45,7 +45,8 @@ from grain import grain
 
 
 SCENE_DIR = Path(__file__).resolve().parent
-BUILD_DIR = SCENE_DIR.parent / 'build' / 'dev'
+# Numa engine instalada, a pasta dela pode ser só de leitura.
+BUILD_DIR = Path(os.environ.get('UMBRA_CACHE') or SCENE_DIR.parent / 'build' / 'dev')
 CACHE_DIR = BUILD_DIR / 'bake-cache'
 REPORT = BUILD_DIR / 'bake-report.json'
 LAYER_SIZE = 1024
@@ -1381,8 +1382,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=Non
               cached_layer(cache, 'procedural', 'linen', source(drapery.linen, drapery._branch, drapery._unit),
                            lambda: Layer(*drapery.linen(LAYER_SIZE))),
               cached_layer(cache, 'procedural', 'evidence', (
-                  source(evidence), *[digest(Path(ImageFont.truetype(name, 24).path).read_bytes())
-                                      for name in ('DejaVuSerif-Bold.ttf', 'DejaVuSans.ttf')]),
+                  source(evidence), digest(evidence.SERIF.read_bytes()), digest(evidence.SANS.read_bytes())),
                            lambda: Layer(*evidence.atlas()))]
     layer_names = ['vidro', 'linho', 'atlas de evidências',
                    'microdetalhe de madeira', 'microdetalhe de cal', 'microdetalhe de tecido']

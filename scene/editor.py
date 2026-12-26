@@ -61,6 +61,8 @@ def pose(fields):
 
 
 def compile_shaders():
+    if not (BUILD / 'CMakeCache.txt').is_file():
+        raise ValueError('Esta engine veio compilada; para mudar os shaders, baixe o código-fonte e execute ./engine/run build.')
     dev = BUILD / 'dev'
     dev.mkdir(parents=True, exist_ok=True)
     with (dev / 'build.lock').open('a') as lock:

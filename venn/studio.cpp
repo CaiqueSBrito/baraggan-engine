@@ -379,7 +379,7 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
     if (auto it = d.find("finishes"); it != d.end()) {
         Finishes::apply(finish,room,*it,data.at("layers"),root);
         distances = Finishes::distances(*it,root);
-    } else finish = {};
+    } else finish = FinishData{};
     // O preparo já entrega cada cômodo pelo nome que a zona tem neste pacote.
     ambients.assign(room.zones.size(),{});
     if (const auto it = data.find("ambients"); it != data.end())

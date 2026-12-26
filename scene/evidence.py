@@ -1,7 +1,12 @@
 """Detalhes de inspeção das faces superiores de coffee.glb e radiogram.glb."""
+from pathlib import Path
+
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+
+_FONTS = Path(__file__).resolve().parents[1] / 'assets' / 'Fonts'
+SERIF, SANS = _FONTS / 'DejaVuSerif-Bold.ttf', _FONTS / 'DejaVuSans.ttf'
 
 # Origem e largura em oitavos do atlas glTF, altura local e quadrante novo.
 _FACES = {
@@ -30,9 +35,9 @@ def _label(draw, x, y, r):
     draw.ellipse((x-r, y-r, x+r, y+r), fill=red)
     ring(int(r*.93), gold, max(1, r//60))
     ring(int(r*.86), gold, max(1, r//145))
-    draw.text((x, y-.42*r), 'SONORA', font=ImageFont.truetype('DejaVuSerif-Bold.ttf', int(.26*r)),
+    draw.text((x, y-.42*r), 'SONORA', font=ImageFont.truetype(SERIF, int(.26*r)),
               fill=gold, anchor='mm')
-    draw.text((x, y+.42*r), '33  /  LADO A', font=ImageFont.truetype('DejaVuSans.ttf', int(.14*r)),
+    draw.text((x, y+.42*r), '33  /  LADO A', font=ImageFont.truetype(SANS, int(.14*r)),
               fill=gold, anchor='mm')
     ring(int(.24*r), '#772419', max(1, r//60))
     draw.ellipse((x-.06*r, y-.06*r, x+.06*r, y+.06*r), fill='#241713')
@@ -43,8 +48,8 @@ def atlas():
     page = Image.new('RGB', (512, 512), '#e4cd9e')
     ink = ImageDraw.Draw(page)
     ink.rectangle((22, 22, 489, 489), outline='#613628', width=4)
-    ink.text((38, 29), 'SONORA', font=ImageFont.truetype('DejaVuSerif-Bold.ttf', 78), fill='#862e25')
-    ink.text((44, 132), 'DISCOS  /  RÁDIO  /  CULTURA', font=ImageFont.truetype('DejaVuSans.ttf', 24), fill='#312626')
+    ink.text((38, 29), 'SONORA', font=ImageFont.truetype(SERIF, 78), fill='#862e25')
+    ink.text((44, 132), 'DISCOS  /  RÁDIO  /  CULTURA', font=ImageFont.truetype(SANS, 24), fill='#312626')
     ink.rectangle((45, 172, 76, 462), fill='#a33324')
     for r in range(139, 46, -7):
         ink.ellipse((290-r, 320-r, 290+r, 320+r), fill='#272329', outline='#695047', width=2)

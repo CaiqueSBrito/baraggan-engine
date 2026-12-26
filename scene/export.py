@@ -43,10 +43,12 @@ def _copy(source, target):
 def _libraries():
     listing = subprocess.run(['ldd', BUILD / 'vigilia-engine'], capture_output=True, text=True, check=True).stdout
     found = dict(re.findall(r'^\s*(\S+) => (/\S.*) \(0x', listing, re.M))
+    # Num motor ligado estaticamente à libstdc++, ela não aparece na lista e não precisa ir.
     for name in _LIBRARIES:
-        if name not in found:
+        if name in found:
+            yield name, Path(found[name])
+        elif name in listing:
             raise Invalid('export', name, 'biblioteca não encontrada', 'Confira a instalação do SDK com ./engine/run doctor.')
-        yield name, Path(found[name])
 
 
 def _motor(target):

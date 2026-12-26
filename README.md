@@ -16,6 +16,10 @@ Está em desenvolvimento: formatos de arquivo ainda podem mudar. Hoje só funcio
 
 ## Instalar
 
+**Pacote pronto:** extraia `Umbra-<versão>-linux-x86_64.tar.gz` e execute `./umbra`. Não precisa de compilador nem de Python; só de um driver com Vulkan 1.3 e de um Linux de 2024 em diante (Ubuntu 24.04, Fedora 39, Debian 13 ou mais novos). Nos comandos abaixo, troque `./engine/run` por `./umbra`.
+
+**A partir do código:** `./engine/pacote/montar.sh PASTA` gera esse pacote com o Docker. Para compilar direto na sua máquina:
+
 Requisitos: driver com Vulkan 1.3, compilador C++23, CMake 3.24, Ninja, SDL 3.4, Python 3.10 com NumPy e Pillow, e [Slang](https://github.com/shader-slang/slang/releases). No Ubuntu 26.04:
 
 ```bash

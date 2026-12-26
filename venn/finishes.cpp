@@ -473,7 +473,7 @@ void Finishes::lamp(Room& room, std::size_t i, const Json& item) {
 }
 
 void Finishes::apply(FinishData& snapshot, Room& room, const Json& finishes, const Json& layers, const std::string& root) {
-    snapshot = {};
+    snapshot = FinishData{};
     const auto& house = field(finishes,root);
     const auto& materials = field(house,"materials");
     if (materials.is_object() && !materials.empty()) for (int i = firstLayer; i < targetLimit; ++i) {
