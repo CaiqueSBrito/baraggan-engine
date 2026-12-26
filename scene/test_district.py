@@ -10,6 +10,7 @@ import district
 import editing
 import house
 import neighborhood
+import streets
 import studio
 
 LAMP = 'A/light/varanda'
@@ -178,7 +179,18 @@ class DistrictTests(unittest.TestCase):
         self.assertEqual(lots['C']['rect'], (43, -1, 53, 13))
         self.assertEqual([key for key, row in lots.items() if row['type'] == 'playable'], ['A', 'B'])
         self.assertTrue(lots['A']['rooms'])
-        self.assertLess(sheet['roads'][0]['road'][3], lots['A']['rect'][1])
+        road, = sheet['roads']
+        self.assertEqual(road['id'], 'R1')
+        for polygon in road['road']:
+            self.assertGreaterEqual(len(polygon), 3)
+            self.assertTrue(all(len(p) == 2 for p in polygon))
+        self.assertLess(max(z for polygon in road['road'] for _, z in polygon), lots['A']['rect'][1])
+        self.assertIn('medians', road)
+        strip = lots['R1']
+        self.assertGreaterEqual(len(strip['path']), 2)
+        self.assertGreaterEqual(len(strip['line']), 2)
+        self.assertEqual(strip['width'], 6)  # size [112, 0, 6] no arquivo
+        self.assertEqual(set(sheet['options']['street']['defaults']), {'', *streets.KINDS})
 
     def test_distances_are_optional_and_bounded(self):
         content = studio.contents(self.doc.data)
@@ -211,6 +223,47 @@ class DistrictTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         studio.validate(self.doc, content)
 
+    def test_street_operations_undo_to_the_same_bytes(self):
+        start = self.path.read_bytes()
+        self.edit(op='street', path=[[200, -60], [251.962, -30]])
+        self.assertNotEqual(self.path.read_bytes(), start)
+        self.undo()
+        self.assertEqual(self.path.read_bytes(), start)
+        self.edit(op='street', path=[[200, -60], [251.962, -30]])
+        for action in (dict(op='path', id='R2', path=[[200, -60], [230, -40]]),
+                       dict(op='fields', id='R2', fields=dict(kind='residencial')),
+                       dict(op='fields', id='R2', fields=dict(width=9)),
+                       dict(op='place', id='R2', position=[230, -90]),
+                       dict(op='remove', id='R2')):
+            with self.subTest(action):
+                before = self.path.read_bytes()
+                self.edit(**action)
+                self.assertNotEqual(self.path.read_bytes(), before)
+                self.undo()
+                self.assertEqual(self.path.read_bytes(), before)
+
+    def test_old_street_retraced_undoes_to_the_same_bytes(self):
+        before = self.path.read_bytes()
+        old = self.row('R1')['size']
+        self.edit(op='path', id='R1', path=[[0, -11.8], [60, -11.8]])
+        row = self.row('R1')
+        self.assertEqual(row['path'], [[-30, 0], [30, 0]])
+        self.assertNotIn('size', row)
+        self.assertEqual(row.get('width', streets.defaults(row.get('kind', ''))['width']), min(old[0], old[2]))
+        self.undo()
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_turned_lot_on_the_sidewalk_is_refused_and_beside_it_is_accepted(self):
+        # Rua a 30 graus: o lote de frente para ela fica do lado +n (normal à rua).
+        self.edit(op='street', path=[[200, -60], [251.962, -30]])
+        self.edit(op='create', position=[220.581, -35.647], size=[8, 4, 8])
+        self.edit(op='fields', id='I', fields=dict(angle=30))
+        self.assertEqual(neighborhood.Outdoors(self.doc).sites['I'].turn, 0)
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, 'construção sobre a rua R2'):
+            self.edit(op='place', id='I', position=[224.031, -41.623])
+        self.assertEqual(self.path.read_bytes(), before)
+
     def test_copied_house_takes_the_slip_and_undo_brings_the_bytes_back(self):
         content = studio.contents(self.doc.data)
         content.setdefault('finishes', {}).setdefault('A', {})['decals'] = [
@@ -222,6 +275,63 @@ class DistrictTests(unittest.TestCase):
         self.assertEqual(decal['slip'], .8)
         self.undo()
         self.assertEqual(self.path.read_bytes(), before)
+
+    def test_street_at_thirty_degrees_with_a_bend_undoes_each_step(self):
+        bend = [[200, -60], [225.981, -45], [245, -45]]
+        start = self.path.read_bytes()
+        self.edit(op='street', path=bend)
+        row = self.row('R2')
+        self.assertEqual(row['position'], [222.5, 0, -52.5])
+        self.assertEqual(row['path'], [[-22.5, -7.5], [3.481, 7.5], [22.5, 7.5]])
+        self.undo()
+        self.assertEqual(self.path.read_bytes(), start)
+        self.edit(op='street', path=bend)
+        for action in (dict(op='path', id='R2', path=[[200, -60], [226, -45], [250, -45]]),
+                       dict(op='fields', id='R2', fields=dict(kind='residencial')),
+                       dict(op='fields', id='R2', fields=dict(width=9)),
+                       dict(op='place', id='R2', position=[230, -90]),
+                       dict(op='remove', id='R2')):
+            with self.subTest(action):
+                before = self.path.read_bytes()
+                self.edit(**action)
+                self.assertNotEqual(self.path.read_bytes(), before)
+                self.undo()
+                self.assertEqual(self.path.read_bytes(), before)
+
+    def test_street_fields_equal_to_the_type_default_are_not_written(self):
+        self.edit(op='street', path=[[200, -60], [225.981, -45], [245, -45]], kind='residencial', width=9)
+        self.assertEqual(self.row('R2')['width'], 9)
+        self.edit(op='fields', id='R2', fields=dict(width=streets.defaults('residencial')['width']))
+        self.assertNotIn('width', self.row('R2'))
+        self.edit(op='fields', id='R2', fields=dict(kind=''))
+        self.assertNotIn('kind', self.row('R2'))
+
+    def test_bad_streets_and_lots_are_refused_without_touching_the_file(self):
+        self.edit(op='create', position=[96, 6], size=[10, 6, 12])
+        before = self.path.read_bytes()
+        straight = [[200, -60], [251.962, -30]]
+        for action in (dict(op='street', path=[[200, -60], [220, -60], [220, -40], [200, -60]]),
+                       dict(op='street', path=straight, width=1),
+                       dict(op='street', path=straight, width=40),
+                       dict(op='street', path=straight, kind='rodovia'),
+                       dict(op='fields', id='I', fields=dict(angle=60))):
+            with self.subTest(action):
+                with self.assertRaises(ValueError):
+                    self.edit(**action)
+                self.assertEqual(self.path.read_bytes(), before)
+
+    def test_turned_lot_on_the_sidewalk_is_refused_and_beside_it_is_accepted(self):
+        # A rua vai de (200, -60) a (251.962, -30): a 30 graus, com o centro em (225.981, -45).
+        self.edit(op='street', path=[[200, -60], [251.962, -30]])
+        self.edit(op='create', position=[96, 6], size=[10, 6, 14])
+        self.edit(op='fields', id='I', fields=dict(angle=30))
+        before = self.path.read_bytes()
+        with self.assertRaises(ValueError):
+            self.edit(op='place', id='I', position=[225.981, -45])
+        self.assertEqual(self.path.read_bytes(), before)
+        # Vinte metros para o lado, perpendicular ao traçado: fora da pista e da calçada.
+        self.edit(op='place', id='I', position=[215.981, -27.68])
+        self.assertIsNotNone(neighborhood.Outdoors(self.doc).sites['I'].yard)
 
 
 if __name__ == '__main__':

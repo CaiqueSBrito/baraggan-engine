@@ -25,6 +25,11 @@ void ScreenLights::choose(const Room& room, const View& view, const Frustum& fru
     chosen.clear();
     for (size_t i = 0; i < count; ++i) {
         const glm::vec3 place(room.lights[i]);
+        // Farol apagado não entra como luz apagada: fica fora da escolha.
+        if (int(i) >= room.roaming && room.lights[i].w <= 0) {
+            presence[i] = was[i] = begun[i] = 0;
+            continue;
+        }
         const float level = room.lit(view,int(i)), away = glm::distance(place,view.eye), range = room.lightColors[i].w;
         begun[i] = level > 0 && !was[i];
         was[i] = level > 0;

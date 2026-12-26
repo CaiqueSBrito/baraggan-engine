@@ -1,7 +1,8 @@
 #pragma once
-
+#include "creature.hpp"
 #include <glm/vec3.hpp>
 #include <memory>
+#include <span>
 
 namespace venn {
 class Acoustics;
@@ -31,6 +32,10 @@ public:
                int rightWingHits = 0, bool nodule = false);
     // O Room é emprestado. Reindexa edições de geometria sem reiniciar a ocorrência.
     void rebuild(const Room&);
+    // Portas trancadas da casa; os moradores não as abrem. Repassa ao navegador.
+    void bar(std::span<const uint8_t> bolted);
+    // Pose que a criatura mostra agora, só lida do estado: nada muda no save, no tempo nem no dano.
+    Species::Clip pose(const GameState&) const;
 
 private:
     struct State;

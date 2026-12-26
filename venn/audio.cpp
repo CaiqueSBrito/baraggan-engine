@@ -1,5 +1,6 @@
 #include "audio.hpp"
 #include "acoustics.hpp"
+#include "utterance.hpp"
 
 #include <SDL3/SDL.h>
 #include <glm/geometric.hpp>
@@ -337,6 +338,8 @@ struct PackClip {
     std::uint32_t samplesPerBlock = 0;
     std::uint32_t blockCount = 0;
     std::size_t dataOffset = 0;
+    std::size_t mouthOffset = 0; // Só falas: quadros da boca, 4 bytes cada, a 50 por segundo.
+    std::uint32_t mouthFrames = 0;
     std::string name;
 };
 
@@ -348,7 +351,7 @@ struct Pack {
     {
         bytes = std::move(raw);
         const std::size_t size = bytes.size();
-        if (size < 16 || std::memcmp(bytes.data(), "VAUDIO02", 8) != 0) return false;
+        if (size < 16 || std::memcmp(bytes.data(), "VAUDIO03", 8) != 0) return false;
         std::size_t pos = 8;
         const auto u8 = [&](std::uint8_t& value) -> bool {
             if (pos >= size) return false;
@@ -417,6 +420,13 @@ struct Pack {
                 if (header[2] > 88 || header[3] != 0) return false;
             }
             pos += dataBytes;
+            if (kind == 1) {
+                const std::uint64_t frames = (std::uint64_t(clip.sampleCount) * 50 + clip.sampleRate - 1) / clip.sampleRate;
+                if (frames * 4 > size - pos) return false;
+                clip.mouthOffset = pos;
+                clip.mouthFrames = static_cast<std::uint32_t>(frames);
+                pos += frames * 4;
+            }
             clips.push_back(std::move(clip));
         }
         return pos == size;
@@ -429,16 +439,36 @@ struct Pack {
         return nullptr;
     }
 
-    const PackClip* findVoice(int actor, const char* text) const
+    const PackClip* findVoice(int actor, std::string_view wanted) const
     {
-        if (!text) return nullptr;
-        const std::string_view wanted(text);
         for (const auto& clip : clips)
             if (clip.kind == 1 && static_cast<int>(clip.actor) == actor && std::string_view(clip.name) == wanted)
                 return &clip;
         return nullptr;
     }
 };
+
+// Boca da fala no instante `seconds` do clipe: interpola os quadros, cada um com centro em (i+.5)/50 s.
+Utterance mouthAt(const Pack& pack, const PackClip& clip, double seconds)
+{
+    Utterance out;
+    out.known = true;
+    const double length = static_cast<double>(clip.sampleCount) / static_cast<double>(clip.sampleRate);
+    if (!(seconds >= 0.) || seconds >= length || clip.mouthFrames == 0) return out;
+    const double at = seconds * 50. - .5;
+    const std::size_t last = clip.mouthFrames - 1;
+    const std::size_t i = at <= 0. ? 0 : std::min(last, static_cast<std::size_t>(at));
+    const std::size_t j = std::min(last, i + 1);
+    const float t = static_cast<float>(std::clamp(at - static_cast<double>(i), 0., 1.));
+    const unsigned char* a = pack.bytes.data() + clip.mouthOffset + i * 4;
+    const unsigned char* b = pack.bytes.data() + clip.mouthOffset + j * 4;
+    const auto curve = [&](int k) { return (a[k] + (b[k] - a[k]) * t) / 255.f; };
+    out.open = curve(0);
+    out.lips = 2.f * curve(1) - 1.f;
+    out.shut = curve(2);
+    out.stress = curve(3);
+    return out;
+}
 
 constexpr std::array<int, 89> stepTable{
     7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
@@ -733,7 +763,9 @@ struct VoiceInbox {
     glm::vec3 position{0};
     Path path{};
     int actor = -1;
-    float mouth = 0.f;
+    double heard = 0.; // Segundos do clipe onde começou o último bloco misturado.
+    double span = 0.; // Duração desse bloco, em segundos.
+    std::uint64_t stamp = 0; // SDL_GetTicksNS() quando o bloco foi misturado.
     bool playing = false;
     std::uint32_t serial = 0;
 };
@@ -742,7 +774,9 @@ struct VoiceMixer {
     Resampler resampler;
     Path path{};
     float filter = 0.f;
-    float mouth = 0.f;
+    double heard = 0.;
+    double span = 0.;
+    std::uint64_t stamp = 0;
     std::uint32_t serial = 0;
     bool active = false;
     bool finished = false;
@@ -1300,7 +1334,9 @@ struct Audio::State {
         if (!in.playing || !in.clip || in.clip->sampleCount == 0 || in.serial == 0) {
             mix.active = false;
             mix.serial = 0;
-            mix.mouth = 0.f;
+            mix.heard = 0.;
+            mix.span = 0.;
+            mix.stamp = 0;
             mix.finished = false;
             return;
         }
@@ -1308,7 +1344,9 @@ struct Audio::State {
             mix.resampler.init(pack.get(), in.clip, in.startSample, false);
             mix.path = {};
             mix.filter = 0.f;
-            mix.mouth = 0.f;
+            mix.heard = 0.;
+            mix.span = 0.;
+            mix.stamp = 0;
             mix.serial = in.serial;
             mix.active = true;
             mix.finished = false;
@@ -1467,8 +1505,8 @@ struct Audio::State {
 
         auto& voice = mixer.voice;
         if (voice.active && voice.resampler.clip) {
-            const double advance = static_cast<double>(voice.resampler.clip->sampleRate) * invFreq;
-            float peak = 0.f;
+            const double rate = static_cast<double>(voice.resampler.clip->sampleRate);
+            const double advance = rate * invFreq;
             bool exhausted = false;
             for (int i = 0; i < frames; ++i) {
                 float sample = 0.f;
@@ -1476,15 +1514,11 @@ struct Audio::State {
                     exhausted = true;
                     break;
                 }
-                peak = std::max(peak, std::abs(sample));
                 outputCase(buffer, i, channels, sample, voice.path, snap.voice.path, voice.filter, dt, slew);
             }
             if (exhausted) {
                 voice.active = false;
                 voice.finished = true;
-                voice.mouth = 0.f;
-            } else {
-                voice.mouth = std::max(voice.mouth, std::clamp(peak * 2.f, 0.f, 1.f));
             }
         }
     }
@@ -1543,7 +1577,13 @@ struct Audio::State {
         const float slew = std::min(1.f, 48.f * dt);
         mixer.here.aim(mixer.snap.here, dt);
         mixer.beyond.aim(mixer.snap.beyond, dt);
-        if (world) mixer.voice.mouth = 0.f;
+        // Onde o callback começa no clipe e quanto ele dura: a boca segue o som que sai.
+        if (world && mixer.voice.active && mixer.voice.resampler.clip) {
+            auto& voice = mixer.voice;
+            voice.heard = voice.resampler.cursor / static_cast<double>(voice.resampler.clip->sampleRate);
+            voice.span = frames * static_cast<double>(dt);
+            voice.stamp = SDL_GetTicksNS();
+        }
         for (int from = 0; from < frames; from += block) {
             const int count = std::min(block, frames - from);
             float* const out = buffer + from * spec->channels;
@@ -1612,9 +1652,10 @@ struct Audio::State {
                             if (mixSlot.finished) {
                                 // Mantém actor/clip para não reiniciar uma fala já concluída.
                                 in.playing = false;
-                                in.mouth = 0.f;
                             } else {
-                                in.mouth = mixSlot.mouth;
+                                in.heard = mixSlot.heard;
+                                in.span = mixSlot.span;
+                                in.stamp = mixSlot.stamp;
                             }
                         }
                     }
@@ -1796,41 +1837,67 @@ void Audio::feedback(glm::vec3 position, float strength)
     }
 }
 
-float Audio::voice(int actor, glm::vec3 position, const char* text, float remaining)
+float Audio::seconds(int actor, std::string_view text) const
 {
-    if (!state_) return 0.f;
+    if (!state_ || !state_->pack || actor < 0) return 0.f;
+    const PackClip* clip = state_->pack->findVoice(actor, text);
+    return clip ? static_cast<float>(clip->sampleCount) / static_cast<float>(clip->sampleRate) : 0.f;
+}
+
+Utterance Audio::voice(int actor, glm::vec3 position, const char* text, float remaining)
+{
+    if (!state_) return {};
     auto& s = *state_;
     const PackClip* clip = nullptr;
     if (text && actor >= 0 && s.pack) {
         clip = s.pack->findVoice(actor, text);
         if (clip && clip->sampleCount == 0) clip = nullptr;
     }
+    if (!clip) {
+        const std::lock_guard lock(s.inboxMutex);
+        s.inbox.data.voice = VoiceInbox{};
+        return {};
+    }
+
+    const double rem = std::isfinite(remaining) ? static_cast<double>(remaining) : 0.;
+    const double rate = static_cast<double>(clip->sampleRate);
+    const double length = static_cast<double>(clip->sampleCount) / rate;
+    const double simulated = std::clamp(length - rem, 0., length);
+    // A boca se arma antes do som, e o quadro ainda leva dois para aparecer.
+    constexpr double lead = .045;
+    const auto mouthOf = [&](const VoiceInbox& v) {
+        double when = length; // Terminou de tocar: repouso.
+        if (v.playing && v.stamp == 0) {
+            when = simulated;
+        } else if (v.playing) {
+            // Ouvido agora: o bloco misturado em `stamp` só sai depois do anterior, que começou em `heard - span`.
+            const double elapsed = static_cast<double>(SDL_GetTicksNS() - v.stamp) * 1e-9;
+            when = std::clamp(v.heard - v.span + elapsed, v.heard - v.span, v.heard + v.span) + lead;
+        }
+        return mouthAt(*s.pack, *clip, when);
+    };
 
     Listener listener;
     {
         const std::lock_guard lock(s.inboxMutex);
-        if (s.inbox.data.listener.muted || s.inbox.data.paused) return 0.f;
         auto& voice = s.inbox.data.voice;
+        // Mudo ou pausado: não há som; a boca segue a legenda.
+        if (s.inbox.data.listener.muted || s.inbox.data.paused) return mouthAt(*s.pack, *clip, simulated);
         // Só reaproveita a fala se ator e clipe forem os mesmos; texto trocado reinicia.
-        if (voice.actor == actor && clip != nullptr && voice.clip == clip) {
+        if (voice.actor == actor && voice.clip == clip) {
             voice.position = position;
-            return voice.mouth;
-        }
-        if (!clip) {
-            voice = VoiceInbox{};
-            return 0.f;
+            return mouthOf(voice);
         }
         listener = s.inbox.data.listener;
     }
 
-    const double rem = std::isfinite(remaining) ? static_cast<double>(remaining) : 0.;
     const double start = std::clamp(
-        static_cast<double>(clip->sampleCount) - rem * static_cast<double>(clip->sampleRate),
+        static_cast<double>(clip->sampleCount) - rem * rate,
         0., static_cast<double>(clip->sampleCount));
     const Path path = s.caseSpatial(listener, position);
     {
         const std::lock_guard lock(s.inboxMutex);
-        if (s.inbox.data.listener.muted || s.inbox.data.paused) return 0.f;
+        if (s.inbox.data.listener.muted || s.inbox.data.paused) return mouthAt(*s.pack, *clip, simulated);
         auto& voice = s.inbox.data.voice;
         voice = VoiceInbox{};
         voice.clip = clip;
@@ -1838,11 +1905,10 @@ float Audio::voice(int actor, glm::vec3 position, const char* text, float remain
         voice.position = position;
         voice.path = path;
         voice.actor = actor;
-        voice.mouth = 0.f;
         voice.playing = true;
         voice.serial = nextSerial(s.inbox.voiceSerial);
     }
-    return 0.f;
+    return mouthAt(*s.pack, *clip, simulated);
 }
 
 void Audio::step(glm::vec3 foot, bool rug, float strength)
@@ -1864,6 +1930,8 @@ void Audio::step(glm::vec3 foot, bool rug, float strength)
             const bool soft = floor == static_cast<std::uint8_t>(SoundMaterialId::Timber) ||
                               floor == static_cast<std::uint8_t>(SoundMaterialId::Cloth);
             clip = soft ? s.stepWoodClip : s.stepTileClip;
+        } else if (s.room->paved({foot.x, foot.z})) {
+            clip = s.stepTileClip;
         }
     }
     if (!clip || clip->sampleCount == 0) return;
@@ -1882,9 +1950,12 @@ void Audio::tread(glm::vec3 contact, glm::vec3 up, float loudness, float height)
     if (!state_ || !std::isfinite(loudness) || !(loudness > 0.f) || !(height > 0.f)) return;
     auto& s = *state_;
     if (!s.acoustics) return;
-    const auto material = s.acoustics->surface(contact, up);
+    auto material = s.acoustics->surface(contact, up);
     // Fora da casa o apoio é a terra; dentro, sem nada por perto, o corpo está no ar.
     if (!material && s.acoustics->place(contact) != Acoustics::outside) return;
+    // Calçada ou pista sob o pé soa como alvenaria; o resto de fora é terra.
+    if (!material && up.y > .7f && s.room && s.room->paved({contact.x, contact.z}))
+        material = SoundMaterialId::Masonry;
     const auto& touch = touches[material ? static_cast<std::size_t>(*material) : std::size(touches) - 1];
     const auto& side = up.y > .7f ? onFloor : up.y < -.7f ? onCeiling : onWall;
     float vary, creak;

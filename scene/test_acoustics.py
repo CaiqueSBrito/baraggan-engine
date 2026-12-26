@@ -16,7 +16,7 @@ from acoustics import MATERIALS
 import test_creature
 from voices import CLIP_HEADER, MAGIC, STREAM_HEADER
 
-SOURCES = ('venn/acoustics.cpp', 'venn/exploration.cpp', 'venn/audio.cpp', 'scene/audio_probe.cpp')
+SOURCES = ('venn/acoustics.cpp', 'venn/exploration.cpp', 'venn/playable.cpp', 'venn/audio.cpp', 'scene/audio_probe.cpp')
 RATE = 48000
 FRAME = 800  # Amostras de um quadro de 60 Hz.
 STONE, WOOD, GLASS, CLOTH, METAL = range(len(MATERIALS))
@@ -50,11 +50,15 @@ def ima(pcm, align=256):
     return align, bytes(out)
 
 
-def pack(folder, clips):
-    data = STREAM_HEADER.pack(MAGIC, len(clips))
+def pack(folder, clips, voices=()):
+    data = STREAM_HEADER.pack(MAGIC, len(clips) + len(voices))
     for name, samples in clips.items():
         align, body = ima(np.round(np.clip(samples, -1, 1) * 32000).astype(int).tolist())
         data += CLIP_HEADER.pack(0, 255, len(name), RATE, len(samples), align, 0, len(body)) + name.encode() + body
+    for name, samples, mouth in voices:
+        align, body = ima(np.round(np.clip(samples, -1, 1) * 32000).astype(int).tolist())
+        data += CLIP_HEADER.pack(1, 0, len(name), RATE, len(samples), align, 0, len(body)) + name.encode() + body
+        data += mouth.astype('u1').tobytes()
     (folder / 'audio.pack').write_bytes(data)
 
 
@@ -333,6 +337,30 @@ class AcousticsTests(unittest.TestCase):
         big, small = (self.step([1, 0, 1], [0, 1, 0], ear=BATH, altura=height, forca=.12*height) for height in (1.7, .1))
         self.assertGreater(rms(big), 1.5*rms(small))
         self.assertGreater(rms(small), 1e-4)
+
+
+    def test_the_mouth_follows_the_sound_and_not_the_caption(self):
+        """Meio segundo calado, meio de som, meio calado: a boca abre junto do que se ouve, com a legenda lenta ou rápida."""
+        tone = np.sin(2*np.pi*400*np.arange(3*RATE//2)/RATE)*.5
+        tone[:RATE//2] = tone[RATE:] = 0
+        mouth = np.tile((0, 128, 0, 0), (75, 1))
+        mouth[25:50, 0] = 255
+        folder = self.root / 'fala'
+        folder.mkdir(exist_ok=True)
+        pack(folder, clips(), [('oi', tone, mouth)])
+        for pace in (.7, 1., 1.4):
+            with self.subTest(pace):
+                sound, said = self.play(*at(BATH), do('falar', texto='oi', resta=1.5, ritmo=pace, ponto=[1.5, 1.6, 2]), go(1.4),
+                                        do('mudo', sim=True), go(.1), pasta=str(folder) + os.sep)
+                opened = np.array(said[-3])
+                self.assertGreaterEqual(opened.min(), 0)
+                loud = np.sqrt(np.square(sound[:len(opened)*FRAME, 0]).reshape(-1, FRAME).mean(axis=1))
+                heard = np.flatnonzero(loud > .3*loud.max())
+                # O bloco misturado só se ouve depois do anterior: um quadro mais tarde.
+                for mouth_at, sound_at in ((np.flatnonzero(opened > .5)[0], heard[0] + 1),
+                                           (np.flatnonzero(opened > .5)[-1], heard[-1] + 1)):
+                    self.assertGreaterEqual(sound_at - mouth_at, 0)
+                    self.assertLessEqual(sound_at - mouth_at, 5)
 
 
 if __name__ == '__main__':

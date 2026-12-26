@@ -94,6 +94,14 @@ class BlueprintNpcTest(unittest.TestCase):
         graph['nodes'][-1]['values']['humor'] = 'Raiva'
         blueprint.validate(d, self.entities())
 
+    def test_unknown_gesture_is_rejected(self):
+        graph = npc_graph('npc.gesto', {'npc': 'npc', 'gesto': 'Dançar'}, {'npc': 'npc'})
+        d = self.base(graph=graph, binding={'graph': 'casa/grafo/npc', 'refs': {'npc': 'casa/npc/ana'}})
+        with self.assertRaisesRegex(ValueError, 'gesto inexistente: Dançar'):
+            blueprint.validate(d, self.entities())
+        graph['nodes'][-1]['values']['gesto'] = 'Acenar'
+        blueprint.validate(d, self.entities())
+
     def test_unknown_speech_is_rejected(self):
         graph = npc_graph(
             'npc.falar',

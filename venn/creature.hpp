@@ -27,7 +27,7 @@ enum class Agent : uint8_t { Shot, Light, Sun, Fire, Sound, Cold, Dark, Count };
 // e o que o rascunho deixou em branco fica sem efeito.
 struct Species {
     enum class Gait : uint8_t { Floor, Wall, Ceiling, Gap, Flight, Count };
-    enum class Clip : uint8_t { Idle, Walk, Alert, Attack, Recoil, Pain, Death, Mutation, Count };
+    enum class Clip : uint8_t { Idle, Walk, Alert, Attack, Recoil, Pain, Death, Mutation, Flee, Withdraw, Count };
     enum class Condition : uint8_t { Always, Never, Time, Dark, Light, Presence, Wound, Silence, Noise, Count };
     enum class Cause : uint8_t { Loss, Time, Feeding, Exposure, Count };
     enum class Vitality : uint8_t { Alive, Wounded, Dead, Count };
@@ -133,7 +133,7 @@ template<> struct Catalog<Sense> { static constexpr std::array ids{"visao", "aud
 template<> struct Catalog<Agent> { static constexpr std::array ids{"tiro", "luz", "sol", "fogo", "som", "frio", "escuro"}; };
 template<> struct Catalog<Species::Gait> { static constexpr std::array ids{"chao", "parede", "teto", "fresta", "voo"}; };
 template<> struct Catalog<Species::Clip> { static constexpr std::array ids{"parado", "andar", "alerta", "ataque",
-    "recuo", "dor", "morte", "mutacao"}; };
+    "recuo", "dor", "morte", "mutacao", "fuga", "recolhido"}; };
 template<> struct Catalog<Species::Condition> { static constexpr std::array ids{"sempre", "nunca", "tempo", "escuro",
     "luz", "presenca", "ferida", "silencio", "ruido"}; };
 template<> struct Catalog<Species::Cause> { static constexpr std::array ids{"perda", "tempo", "alimentacao", "exposicao"}; };

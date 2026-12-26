@@ -39,13 +39,14 @@ Surface main(Vertex v, uint instance : SV_VulkanInstanceID) {
     float offset = cast ? float(castBase) : instance == 2 ? float(modelBase) : 0.;
     s.tex = float3(v.uv, v.material.x + offset);
     s.diffuse = float3(v.material.yz,v.dusk.a);
-    s.grainLayer = round(v.day.w * 255.);
+    s.grainLayer = cast ? 0. : round(v.day.w * 255.); // No elenco, o byte alto de day é a ruga, não a camada.
     s.auxLayer = cast ? 0. : round(v.bulb.a * 255.);
 #ifdef ACTOR
     // No elenco, a luz assada dá lugar ao que deform.comp.slang grava.
     s.flesh = float2(round(v.bulb.a * 255.),2. * v.day.x);
     s.gaze = (2. * v.dusk.rgb - 1.) * gazeRange;
     s.thin = v.day.y;
+    s.crease = v.day.w;
     // bulb.r é a rugosidade, e bulb.g, o limiar do recorte.
     s.cutout = v.bulb.g;
     s.cutoutRoughness = v.bulb.r;

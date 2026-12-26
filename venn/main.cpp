@@ -3,6 +3,7 @@
 #include "audio.hpp"
 #include "avatar.hpp"
 #include "exploration.hpp"
+#include "population.hpp"
 #include "fallen.hpp"
 #include "case_actions.hpp"
 #include "gamepad.hpp"
@@ -37,6 +38,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace venn {
@@ -800,11 +802,32 @@ void run(SDL_Window* window, const Options& opts) {
     std::optional<Exploration> player;
     std::optional<Acoustics> acoustics;
     std::optional<Audio> audio;
+    std::optional<Population> population; // Gente e carros da rua; só há com cidade e elenco.
+    int streetPeriod = 0; // Trocar o período fora da ocorrência acerta o relógio da rua.
+    float streetHour = 12;
+    // Relógio livre: 10h30, 18h e 22h pelo período, correndo a 12×.
+    constexpr float periodHour[] = {10.5f,18.f,22.f};
+    auto streetScene = [&](float hour, std::span<const PlacedActor> others) {
+        Population::Scene scene;
+        scene.hour = hour;
+        scene.rain = camera.view.rain;
+        scene.eye = camera.view.eye;
+        scene.forward = camera.view.forward;
+        scene.player = player->feet();
+        scene.others = others;
+        return scene;
+    };
     auto enter = [&] {
         const auto& profiles = renderer.room().profiles;
         if (actors) actors->setMotion(profiles ? *profiles : nlohmann::json{});
         if (fallen) fallen->clear();
-        player.emplace(renderer.room(),camera.view);
+        player.emplace(renderer.room(),camera.view,Case::playerIn(renderer.room(),occurrenceSpec ? std::string_view(occurrenceSpec->player) : std::string_view{}));
+        if (renderer.room().city && actors) {
+            population.emplace(renderer.room(),actors->characters());
+            streetPeriod = camera.period;
+            streetHour = occurrenceSpec ? float(occurrenceSpec->clock)/3600.f : periodHour[camera.period];
+            population->settle(streetScene(streetHour,player->npcs()),60.f);
+        }
     };
     auto listen = [&] {
         acoustics.emplace(renderer.room());
@@ -837,13 +860,37 @@ void run(SDL_Window* window, const Options& opts) {
         gamepad.start(window,padMap);
 #ifdef VIGILIA_DEVELOPMENT
     std::optional<CaseControl> control;
+    // Gente da rua pelo canal live: relógio livre, tiro no chão e assentamento.
+    bool streetAsked = false;
+    auto populationCommand = [&](const nlohmann::json& args) {
+        if (!population) throw std::runtime_error("Sem população: a cena não tem cidade");
+        if (args.contains("hour")) {
+            if (game) throw std::runtime_error("O relógio da ocorrência é o do caso");
+            streetHour = args.at("hour").get<float>();
+        }
+        if (args.contains("shot")) population->shoot({args.at("shot")[0].get<float>(),args.at("shot")[1].get<float>()});
+        if (args.contains("settle")) population->settle(streetScene(streetHour,player->npcs()),args.at("settle").get<float>());
+        return streetAsked = true;
+    };
+    auto populationReply = [&](nlohmann::json& result) {
+        if (!std::exchange(streetAsked,false)) return false;
+        const auto [people,cars,idle] = population->count();
+        result["street"] = {{"people",people},{"cars",cars},{"idle",idle},{"hour",streetHour}};
+        return true;
+    };
+    if (live && !game) {
+        live->extension = [&](const std::string& name, const nlohmann::json& args) { return name == "population" && populationCommand(args); };
+        live->settle = populationReply;
+    }
     if (live && game) {
         control.emplace(*game,*player,renderer.room(),camera.view,
                         [&](std::string_view id) { return live->locate(camera.view,renderer.room(),id); },
                         [&] { gamepad.start(window,padMap,true); });
         live->incident = occurrenceSpec->id;
-        live->extension = [&](const std::string& name, const nlohmann::json& args) { return control->command(name,args); };
-        live->settle = [&](nlohmann::json& result) { return control->settle(result); };
+        live->extension = [&](const std::string& name, const nlohmann::json& args) {
+            return name == "population" ? populationCommand(args) : control->command(name,args);
+        };
+        live->settle = [&](nlohmann::json& result) { return populationReply(result) || control->settle(result); };
     }
 #endif
     std::optional<Avatar> avatar;
@@ -896,6 +943,8 @@ void run(SDL_Window* window, const Options& opts) {
             if (live->clockSet) {
                 camera.destination = camera.period;
                 camera.progress = 1;
+                streetHour = float(camera.view.time)/3600.f;
+                streetPeriod = camera.period;
                 live->clockSet = false;
             }
         }
@@ -1035,15 +1084,25 @@ void run(SDL_Window* window, const Options& opts) {
             if (controls.nextPeriod) camera.period = (camera.period+1)%3;
             if (controls.nextWeather) camera.sky = (camera.sky+1)%3;
         }
+        if (player && !player->who().can(Gear::Flashlight)) camera.view.flashlight = false;
+        if (player) player->attach(audio ? &*audio : nullptr);
         if (controls.interact && (!game || (!game->paused() && game->allowsInteraction(*player)))) player->interact();
         const bool running = (!paused || single) && (!editor || editor->mode == Editor::Playing);
         const auto cameraStart = profile ? SDL_GetTicksNS() : 0;
         if (running && (!game || !game->paused())) camera.advance(dt);
+        if (population && running && (!game || !game->paused())) {
+            if (std::exchange(streetPeriod,camera.period) != camera.period) streetHour = periodHour[camera.period];
+            streetHour = game ? game->hours() : std::fmod(streetHour + float(dt)*12.f/3600.f,24.f);
+            Population::Scene scene = streetScene(streetHour,game ? game->people(*player) : player->npcs());
+            if (game) scene.shots = game->shots();
+            population->advance(float(dt),scene);
+        }
         if (player && running) {
             const auto physicsStart = profile ? SDL_GetTicksNS() : 0;
             if (!game || !game->paused()) {
                 player->circuits(camera.view,float(dt));
                 if (!game || !game->seated()) {
+                    if (population) player->crowd(population->solids());
                     player->advance(camera.view,controls.movement,float(dt),*audio);
                     if (const float jolt = player->balance().jolt; jolt > 0) gamepad.rumble(.7f*jolt,.5f*jolt,.18f);
                 }
@@ -1070,11 +1129,12 @@ void run(SDL_Window* window, const Options& opts) {
                 if (blueprint && !dialog) for (const auto& npc : blueprint->npcs()) {
                     if (npc.speechRemaining <= 0.f || !npc.speech || !npc.voice || *npc.voice < 0) continue;
                     if (game && game->claims(npc.id)) continue;
-                    audio->voice(*npc.voice,npc.feet,npc.speech->c_str(),npc.speechRemaining);
+                    player->speak(npc.id,audio->voice(*npc.voice,npc.feet,npc.speech->c_str(),npc.speechRemaining));
                     voiced = true;
                     break;
                 }
                 if (!dialog && !voiced && npcVoice) audio->voice(-1,{},nullptr,0.f);
+                if (!voiced) player->speak("",{});
                 npcVoice = voiced;
             }
             audio->update(v.eye,v.forward,v.rain,muted);
@@ -1107,7 +1167,7 @@ void run(SDL_Window* window, const Options& opts) {
             else fallen->advance(downedIn(people), renderer.room(), camera.view, step,
                                  [&](std::string_view id, glm::vec3 feet) { player->lay(id, feet); });
             if (game) game->dress();
-            actors->animate(avatar->camera(),step,avatar->pose(),people,
+            actors->animate(avatar->camera(),step,avatar->pose(),population ? population->with(people) : people,
                             game ? &game->state : nullptr,
                             game ? creaturePoses(game->creatures) : std::span<const CreaturePose>{});
             if (opts.focus <= 0) {
@@ -1150,6 +1210,7 @@ void run(SDL_Window* window, const Options& opts) {
             if (previousMode != editor->mode) camera.look(window,false);
             if (editor->mode == Editor::Editing && player) {
                 player.reset();
+                population.reset();
                 avatar.reset();
                 audio.reset();
                 lens = {};
@@ -1231,6 +1292,7 @@ void run(SDL_Window* window, const Options& opts) {
             display = &evidence;
         }
         if (editor && !avatar) editor->poseActors(*display,float(dt));
+        if (population) population->present(renderer);
         if (!renderer.draw(*display, overlay, capture)) {
             if (!replay.active() && !single && !pilot) {
                 dtMs = 0;

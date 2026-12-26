@@ -3,10 +3,12 @@ from copy import deepcopy
 import json
 from math import cos, isfinite, radians, sin
 from pathlib import Path
+import re
 
 import acoustics
 import blueprint
 import editing
+import life
 import unity_finishes
 from structure import Invalid, bounds, key, number, vector
 
@@ -42,6 +44,14 @@ EXTERIOR_RANGE = {'view': (260., 60, 400), 'detail': (1., .25, 4), 'budget': (19
 # `window` multiplica a luz que as janelas jogam no ar.
 # Campo: (padrão, mínimo, máximo).
 AMBIENT_RANGE = {'fog': (1., 0, 4), 'low': (0., 0, 1), 'reverb': (1., 0, 2), 'blur': (1., 0, 2), 'window': (1., 0, 4)}
+# Personagens jogáveis, como em playable.hpp: campo: (padrão, mínimo, máximo). O padrão não ocupa o arquivo.
+PLAYER_RANGE = {'eye': (1.78, 1.2, 2.1), 'stoop': (.7, .3, 1), 'walk': (1.55, .6, 3), 'run': (3.75, 1.5, 7),
+                'sneak': (.82, .3, 2), 'sway': (1, 0, 1)}
+PLAYER_FIELDS = ('name', 'model', 'view', *PLAYER_RANGE, 'carries', 'starts', 'plays')
+# Equipamento com quantidade: só esses podem começar na mão.
+COUNTED_GEAR = ('camera', 'sensor', 'gravador', 'microfone', 'uv', 'termica', 'kit_amostras')
+PLAYER_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,31}')
+CHARACTERS = Path(__file__).resolve().with_name('characters.json')
 
 
 def contents(source):
@@ -89,6 +99,19 @@ def trim_ambients(d):
         del d['ambients']
 
 
+def trim_players(d):
+    """O padrão não ocupa o arquivo: saem os campos iguais a ele e, sem personagens, a seção inteira."""
+    table = d.get('players')
+    if not isinstance(table, dict):
+        return
+    defaults = _player_defaults()
+    for name, item in list(table.items()):
+        if isinstance(item, dict):
+            table[name] = {k: v for k, v in item.items() if k not in defaults or v != defaults[k]}
+    if not table:
+        del d['players']
+
+
 def release_room(d, owner):
     """Descarta o ambiente de um cômodo apagado na planta; `owner` é o ID dele, `<casa>/room/<id>`."""
     root, _, local = owner.partition('/room/')
@@ -96,7 +119,7 @@ def release_room(d, owner):
 
 
 def _model(item, owner, resources):
-    if not isinstance(item, dict) or set(item) - {'resource', 'position', 'yaw', 'scale', 'solid', 'light'}:
+    if not isinstance(item, dict) or set(item) - {'resource', 'position', 'yaw', 'scale', 'solid', 'light', 'grip'}:
         raise ValueError(f'{owner}: componente de modelo inválido')
     if not isinstance(item.get('resource'), str) or item['resource'] not in resources:
         raise ValueError(f'{owner}: recurso ausente')
@@ -105,6 +128,10 @@ def _model(item, owner, resources):
             not editing.MIN_SCALE <= number(item.get('scale'), owner, 'scale') <= editing.MAX_SCALE or
             type(item.get('solid')) is not bool):
         raise ValueError(f'{owner}: confira a transformação e a colisão')
+    if 'grip' in item:
+        vector(item['grip'], owner, 'grip')
+        if any(abs(v) > 3 for v in item['grip']):
+            raise ValueError(f'{owner}: grip fora de 3 m da origem do modelo')
     if 'light' in item:
         light = item['light']
         if not isinstance(light, dict) or not {'offset', 'power'} <= set(light):
@@ -269,7 +296,7 @@ NPC_SPEED = .4, 2.5  # m/s; fora disso a passada do clipe de andar não acompanh
 NPC_PUSH_YAW = -180, 180  # Graus a partir da frente do NPC; 0 empurra para a frente, 180 para trás.
 NPC_PUSH_FORCE = 0, 300  # N·s no peito; zero só desaba o NPC.
 NPC_GAZES = 'jogador', 'frente'  # Sem escolha, olha quem chega perto.
-NPC_FACE = dict(mood_amount=1, skin=2, eyes=2, hair=2)  # Máximo de cada força do rosto; o mínimo é zero.
+NPC_FACE = dict(mood_amount=1, skin=2, eyes=2, hair=2, life=2)  # Máximo de cada força do rosto; o mínimo é zero.
 NPC_MARK_FIELDS = ('kind', 'part', 'side', 'along', 'radius', 'amount', 'age')  # Os campos de `Mark`, sem a espécie.
 NPC_MARK_LIMIT = 8  # Como MaxMarks do corpo: as marcas além disso não aparecem.
 
@@ -353,6 +380,8 @@ def _validate_npcs(doc, npcs):
                               f'Use de {NPC_PUSH_FORCE[0]} a {NPC_PUSH_FORCE[1]} N·s')
         if 'mood' in npc and npc['mood'] not in blueprint.moods():
             raise Invalid(npc_id, 'npc.mood', 'expressão desconhecida', f'Use {", ".join(blueprint.moods())}')
+        if 'gesture' in npc and npc['gesture'] not in blueprint.gestures():
+            raise Invalid(npc_id, 'npc.gesture', 'gesto desconhecido', f'Use {", ".join(blueprint.gestures())}')
         if 'gaze' in npc and npc['gaze'] not in NPC_GAZES:
             raise Invalid(npc_id, 'npc.gaze', 'olhar desconhecido', f'Use {", ".join(NPC_GAZES)}')
         for field, high in NPC_FACE.items():
@@ -440,6 +469,94 @@ def _validate_motion(table, npcs):
                           for owner in table if owner in npcs})
 
 
+def _player_defaults():
+    """Valores de `playable.hpp`: o que não sai do arquivo."""
+    return dict(view='terceira', carries=list(blueprint.gear()), starts=['kit_amostras'], plays=False,
+                **{field: default for field, (default, _, _) in PLAYER_RANGE.items()})
+
+
+def _player_models():
+    """Ids válidos de `model`: o elenco e os corpos jogáveis do pacote."""
+    catalog = json.loads(CHARACTERS.read_text(encoding='utf-8'))
+    bodies = {entry['id'] for entry in catalog.get('extras', ()) if entry.get('kind') == 'player'}
+    return {entry['id'] for entry in catalog['characters']} | bodies
+
+
+def _player_body():
+    """Id do corpo jogável do pacote, o do personagem de sempre."""
+    catalog = json.loads(CHARACTERS.read_text(encoding='utf-8'))
+    return next(entry['id'] for entry in catalog.get('extras', ()) if entry.get('kind') == 'player')
+
+
+def _validate_players(table):
+    """Personagens jogáveis da cena: cada regra do contrato, com o campo e o conserto."""
+    if not table:
+        return
+    if not isinstance(table, dict):
+        raise Invalid('personagens', 'players', 'bloco inválido', 'Informe um mapa de personagens')
+    known = _player_models()
+    body = _player_body()
+    gear = list(blueprint.gear())
+    defaults = _player_defaults()
+    plays = []
+    for ident, item in table.items():
+        if not isinstance(ident, str) or not PLAYER_ID.fullmatch(ident):
+            raise Invalid(ident, 'players', 'id inválido', 'Use letras minúsculas, números e hífens, até 32 caracteres')
+        if ident == 'bane':
+            raise Invalid(ident, 'players', 'id reservado ao personagem de sempre', 'Escolha outro id')
+        if not isinstance(item, dict):
+            raise Invalid(ident, 'players', 'registro inválido', 'Informe um mapa de campos')
+        for field in item:
+            if field not in PLAYER_FIELDS:
+                raise Invalid(ident, f'players.{field}', 'campo desconhecido', 'Remova este campo')
+        if not _is_valid_text(item.get('name')):
+            raise Invalid(ident, 'players.name', 'nome ausente ou vazio', 'Informe um nome não vazio')
+        if 'model' in item and (not isinstance(item['model'], str) or item['model'] not in known):
+            raise Invalid(ident, 'players.model', 'modelo desconhecido', f'Use {", ".join(sorted(known))}')
+        if 'view' in item and item['view'] not in ('primeira', 'terceira'):
+            raise Invalid(ident, 'players.view', 'vista desconhecida', 'Use "primeira" ou "terceira"')
+        usual = item.get('model', body) == body
+        if usual and item.get('view') == 'primeira':
+            raise Invalid(ident, 'players.view', 'este corpo só tem vista em terceira pessoa',
+                          'Use "terceira" ou escolha outro corpo')
+        values = {}
+        for field, (default, low, high) in PLAYER_RANGE.items():
+            value = item.get(field, default)
+            if type(value) not in (int, float) or not low <= value <= high:
+                raise Invalid(ident, f'players.{field}', 'valor fora do intervalo', f'Use de {low:g} a {high:g}')
+            values[field] = value
+        if values['eye'] - values['stoop'] < .5:
+            raise Invalid(ident, 'players.stoop', 'olhos a menos de .5 m do piso ao agachar',
+                          'Use um agachar menor ou olhos mais altos')
+        if values['run'] <= values['walk']:
+            raise Invalid(ident, 'players.run', 'corrida não é mais rápida que a caminhada',
+                          'Use uma corrida maior que a passada')
+        carries = item.get('carries', gear)
+        if not isinstance(carries, list) or any(not isinstance(g, str) or g not in gear for g in carries):
+            raise Invalid(ident, 'players.carries', 'equipamento desconhecido', f'Use ids de gear.inc: {", ".join(gear)}')
+        if len(set(carries)) != len(carries):
+            raise Invalid(ident, 'players.carries', 'equipamento repetido', 'Remova a repetição')
+        if not usual and 'espingarda' in carries:
+            raise Invalid(ident, 'players.carries', 'o corpo escolhido não tem arma',
+                          'Tire "espingarda" de "carries" ou use o corpo do Bane')
+        starts = item.get('starts', defaults['starts'])
+        if not isinstance(starts, list) or any(g not in COUNTED_GEAR for g in starts):
+            raise Invalid(ident, 'players.starts', 'equipamento sem quantidade ou desconhecido',
+                          f'Use ids de: {", ".join(COUNTED_GEAR)}')
+        if len(set(starts)) != len(starts):
+            raise Invalid(ident, 'players.starts', 'equipamento repetido', 'Remova a repetição')
+        if any(g not in carries for g in starts):
+            raise Invalid(ident, 'players.starts', 'começa na mão com equipamento que não pode carregar',
+                          'Tire este id de "starts" ou o inclua em "carries"')
+        if 'plays' in item and type(item['plays']) is not bool:
+            raise Invalid(ident, 'players.plays', 'valor inválido', 'Use true ou false')
+        if item.get('plays'):
+            plays.append(ident)
+    if len(plays) > 1:
+        raise Invalid(plays[1], 'players.plays', f'mais de um escolhido para a cena: {plays[0]} e {plays[1]}',
+                      'Deixe "plays" só em um personagem')
+
+
 def _next_instance_id(root, instances, number=1):
     while (owner := f'{root}/instance/item-{number:03}') in instances:
         number += 1
@@ -485,7 +602,7 @@ def _validate_position_yaw(action, owner):
 def entities(doc, d):
     if (not isinstance(d, dict) or
             set(d) - {'removed', 'finishes', 'npcs', 'devices', 'objects',
-                      'lights', 'sounds', 'acoustics', 'exterior', 'motion', 'ambients'} != set(SECTIONS) or
+                      'lights', 'sounds', 'acoustics', 'exterior', 'motion', 'ambients', 'players', 'life'} != set(SECTIONS) or
             not all(isinstance(v, dict) for k, v in d.items() if k != 'finishes')):
         raise ValueError('Estrutura de biblioteca inválida')
     result = originals(doc)
@@ -634,6 +751,9 @@ def validate(doc, d, *, layers=None):
     _validate_devices(doc, d, items)
     _validate_acoustics(d.get('acoustics', {}), items)
     _validate_motion(d.get('motion', {}), d.get('npcs', {}))
+    _validate_players(d.get('players', {}))
+    if 'life' in d:
+        life.validate(d['life'])
     validate_finishes(doc, d, items, layers=layers)
     blueprint.validate(d, items)
     resources = {e['resource'] for e in originals(doc).values() if e['kind'] == 'asset'} | d['imports'].keys()
@@ -684,6 +804,9 @@ def affected(old, new):
     targets.update(changed('acoustics'))
     targets.update(changed('motion'))
     targets.update(changed('ambients'))
+    targets.update(changed('players'))
+    if old.get('life') != new.get('life'):
+        targets.add('life')
     for d in (old, new):
         targets.update(k for k, v in d['bindings'].items() if v['graph'] in graphs)
         targets.update(k for k, v in d['instances'].items() if v['resource'] in models)
@@ -693,7 +816,10 @@ def affected(old, new):
 def preview(path, neighborhood, d, revision):
     d = deepcopy(d)
     trim_ambients(d)
-    return editing.Document(path, neighborhood).preview([], studio=d, token=revision)
+    trim_players(d)
+    doc = editing.Document(path, neighborhood)
+    life.trim(d, [row['id'] for row in doc.data.get('buildings', []) if row.get('classification') == 'street'])
+    return doc.preview([], studio=d, token=revision)
 
 
 def apply(path, neighborhood, proposal):
@@ -912,7 +1038,7 @@ def arrange(doc, d, root, action):
                     for cat in src.get('categories', [])
                 ],
             )
-            for field in ('model', 'pose', 'speed', 'push_yaw', 'push_force', 'voice_actor', 'mood', 'gaze', 'marks', *NPC_FACE):
+            for field in ('model', 'pose', 'speed', 'push_yaw', 'push_force', 'voice_actor', 'mood', 'gesture', 'gaze', 'marks', *NPC_FACE):
                 if field in src:
                     copied[field] = deepcopy(src[field])
             if 'uncategorized' in src:
@@ -951,6 +1077,8 @@ def arrange(doc, d, root, action):
                 scale=source_item['scale'],
                 solid=source_item.get('solid', source_item.get('collider') == 'footprint'),
             )
+            if 'grip' in source_item:
+                copy['grip'] = list(source_item['grip'])
             for target, light in items.items():
                 if light['kind'] == 'light' and light.get('mount') == owner:
                     copy['light'] = _component(d, source_item, target, light)
@@ -992,6 +1120,8 @@ def arrange(doc, d, root, action):
             model = dict(resource=item['resource'], yaw=item['yaw'], scale=item['scale'],
                          solid=item.get('solid', item.get('collider') == 'footprint'),
                          position=[a-b for a, b in zip(item['position'], origin)])
+            if 'grip' in item:
+                model['grip'] = list(item['grip'])
             if 'light' in item:
                 model['light'] = _component(d, item, owner+'/light', item['light'])
                 names[owner+'/light'] = names[owner]+'/light'

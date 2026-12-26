@@ -234,7 +234,7 @@ Tutorial::Context Case::tutorialContext(const Exploration& player) const {
     Tutorial::Context ctx;
     ctx.guideContext = true;
     ctx.inField = !inCab_;
-    ctx.fieldFocused = player.focused();
+    ctx.fieldFocused = !player.focused();
     ctx.capturing = ctx.photo = cameras_.photoMode();
     ctx.pageClinic = clinicOpen_;
     ctx.pageKit = inventoryOpen_;

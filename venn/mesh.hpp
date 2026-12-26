@@ -12,6 +12,9 @@
 #include <vector>
 
 namespace venn {
+// Até onde, em metros, quem se move na rua faz sombra.
+constexpr float movingShadow = 60.f;
+
 // Malha que muda fora da casa pronta: corpos deformados na GPU, entulho e paredes partidas.
 // Cada corpo tem a própria caixa: uma sombra só redesenha quem ela alcança.
 struct WorldMesh {
@@ -19,6 +22,7 @@ struct WorldMesh {
     struct Part {
         std::array<uint32_t,Bands> first{}, count{};
         Bounds bounds{};
+        std::array<uint32_t,Bands> unseen{}; // No fim de cada faixa: o que a câmera do próprio corpo não vê.
     };
     Buffer buffer;             // Índices em `offset`; na malha enviada pronta, os vértices vêm antes.
     vk::Buffer vertices;       // Onde estão os vértices: `buffer` ou a saída de Deform.
@@ -98,10 +102,12 @@ struct WorldMesh {
         parts.front().bounds = {(low+high)*.5f,(high-low)*.5f};
     }
 
-    // Desenha as faixas [low, high) dos corpos dentro da visão e não cobertos pelas paredes
-    // de `from`, unindo os trechos vizinhos. Devolve quantos índices desenhou.
+    // Desenha as faixas [low, high) dos corpos dentro da visão e não cobertas pelas paredes
+    // de `from`, unindo os trechos vizinhos. `own` tira o que a câmera do próprio corpo não vê.
+    // Devolve quantos índices desenhou.
     uint32_t draw(vk::CommandBuffer cmd, uint32_t instance, size_t low, size_t high,
-                  const Frustum& frustum, const Visibility* from) const {
+                  const Frustum& frustum, const Visibility* from, bool own = false,
+                  const glm::vec3* near = nullptr) const {
         uint32_t start = 0, end = 0, drawn = 0;
         auto flush = [&] {
             if (end == start) return;
@@ -114,12 +120,14 @@ struct WorldMesh {
         };
         for (size_t band = low; band < high; ++band)
             for (const auto& part : parts) {
-                if (!part.count[band] || !frustum.sees(part.bounds) || (from && from->covers(part.bounds))) continue;
+                const uint32_t count = own ? part.count[band]-part.unseen[band] : part.count[band];
+                if (!count || !frustum.sees(part.bounds) || (from && from->covers(part.bounds)) ||
+                    (near && glm::distance(part.bounds.center,*near) > movingShadow)) continue;
                 if (part.first[band] != end) {
                     flush();
                     start = part.first[band];
                 }
-                end = part.first[band]+part.count[band];
+                end = part.first[band]+count;
             }
         flush();
         return drawn;

@@ -47,6 +47,11 @@ constexpr const char* moodNames[] = {
 #include "moods.inc"
 #undef VENN_MOOD
 };
+constexpr const char* gestureNames[] = {
+#define VENN_GESTURE(label, gesture) label,
+#include "gestures.inc"
+#undef VENN_GESTURE
+};
 constexpr const char* markKindNames[] = {
 #define VENN_MARK_KIND(label, kind) label,
 #include "mark_kinds.inc"
@@ -693,6 +698,9 @@ void GraphEditor::Board::check(const Json& graph, const Json& types) {
             else if (type == "npc.expressao" && pin.name == "humor" &&
                      std::ranges::none_of(moodNames,[&](const char* mood) { return text(value) == mood; }))
                 view.error = "Escolha uma expressão da lista em:";
+            else if (type == "npc.gesto" && pin.name == "gesto" &&
+                     std::ranges::none_of(gestureNames,[&](const char* gesture) { return text(value) == gesture; }))
+                view.error = "Escolha um gesto da lista em:";
             else if (!markNames(type,pin.name).empty() &&
                      std::ranges::none_of(markNames(type,pin.name),[&](const char* name) { return text(value) == name; }))
                 view.error = "Escolha um valor da lista em:";
@@ -1873,6 +1881,8 @@ void GraphEditor::inspector(Json& d, Json& graph, const Json& types, Reply& repl
             if (const auto pick = nameCombo("##pose",text(field(values,name)),poseNames,"Escolher pose")) values[name] = *pick;
         } else if (text(node,"type") == "npc.expressao" && name == "humor") {
             if (const auto pick = nameCombo("##humor",text(field(values,name)),moodNames,"Escolher expressão")) values[name] = *pick;
+        } else if (text(node,"type") == "npc.gesto" && name == "gesto") {
+            if (const auto pick = nameCombo("##gesto",text(field(values,name)),gestureNames,"Escolher gesto")) values[name] = *pick;
         } else if (const auto names = markNames(text(node,"type"),name); !names.empty()) {
             const char* hint = name == "tipo" ? "Escolher tipo" : name == "parte" ? "Escolher parte" : "Escolher lado";
             const char* blank = text(node,"type") == "npc.limpar_marcas" ? "Todas" : nullptr;

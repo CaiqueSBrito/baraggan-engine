@@ -1,0 +1,13 @@
+// Equipamento que um personagem jogável pode carregar: id gravado, nome e Gear.
+VENN_GEAR("lanterna", "Lanterna", Flashlight)
+VENN_GEAR("camera", "Câmera de vigilância", Camera)
+VENN_GEAR("sensor", "Sensor de movimento", Sensor)
+VENN_GEAR("gravador", "Gravador", Recorder)
+VENN_GEAR("microfone", "Microfone de contato", ContactMic)
+VENN_GEAR("uv", "Lanterna UV", Ultraviolet)
+VENN_GEAR("termica", "Câmera térmica", Thermal)
+VENN_GEAR("kit_amostras", "Kit de amostras", SampleKit)
+VENN_GEAR("espingarda", "Espingarda", Shotgun)
+VENN_GEAR("martelo", "Martelo", Hammer)
+VENN_GEAR("armadilha", "Armadilha", Trap)
+VENN_GEAR("pessoa", "Pessoa ferida", Person)

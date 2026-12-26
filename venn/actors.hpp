@@ -1,6 +1,8 @@
 #pragma once
 
+#include "gesture.hpp"
 #include "mark.hpp"
+#include "utterance.hpp"
 #include "visibility.hpp"
 #include <glm/ext/quaternion_float.hpp>
 #include <glm/mat3x4.hpp>
@@ -37,9 +39,10 @@ struct Face {
     float amount = 1.f; // 0 a 1.
     Gaze gaze{};
     glm::vec3 surface{1.f}; // Luz que atravessa a pele, brilho dos olhos e luz no cabelo, de 0 a 2.
+    float life = 1.f;       // Gestos pequenos, ênfase da fala e respiração, de 0 a 2.
 };
 // Canais de forma do rosto, na ordem de MORPH_CHANNELS em actors.py. Numa criatura, são as formas da malha dela.
-enum class Shape { Talk, Blink, Pain, Fear, Anger, Joy, Round, LookUp, LookDown, Count };
+enum class Shape { Talk, Blink, Pain, Fear, Anger, Joy, Round, LookUp, LookDown, Shut, Wide, Brow, Count };
 using Expression = std::array<float, size_t(Shape::Count)>; // 0 a 1.
 // O andar, a direção e o giro saem do deslocamento de `feet` e `yaw` entre os quadros.
 struct BanePose {
@@ -60,15 +63,35 @@ struct BanePose {
     float seconds{};
     // Camada de apoio mascarada só em ShoulderR, com peso suavizado.
     bool carrying{};
+    // Para onde vai cada mão, no mundo; peso zero deixa a pose como está.
+    HandTargets hands{};
     bool armed = true; // Falso com as mãos ocupadas: a arma sai de cena.
     // Só precisam durar a chamada de animate.
     std::span<const Mark> marks;
+    // Corpo jogado, pelo id do modelo; vazio é o jogável do pacote.
+    std::string_view model;
+    bool first{};          // Vista dos olhos dele: a cabeça não aparece para a câmera.
+    glm::vec3 eye{};       // Os olhos, no mundo, com `first`.
+    std::string_view held; // Aparelho na mão dele; vazio: nada.
+    std::string_view light; // Lanterna na mão dele; vazia: nada.
+};
+
+// Pega de um aparelho na mão: a palma e os dedos da mão, no referencial do aparelho. `close` negativo: não há.
+struct Clasp { glm::vec3 grip{}, palm{}, fingers{}; float close{-1.f}; };
+// Um aparelho jogável: a junta dele, a mão que o leva, a pega principal e a da outra mão.
+struct HeldInfo {
+    glm::vec3 at{};
+    bool left{};
+    Clasp main, other;
+    float ahead{}; // Até a ponta da frente, em +Z a partir da pega.
 };
 
 struct CharacterInfo {
     std::string id, name;
     float height = 1.7f, radius = 0.25f;
 };
+// Assento de quem fica sentado: onde o quadril pousa e o rumo das pernas, em radianos.
+struct Perch { glm::vec3 at; float yaw; };
 struct PlacedActor {
     std::string id, modelId; // O objeto na planta e o personagem que ele mostra.
     glm::vec3 feet{};
@@ -81,6 +104,13 @@ struct PlacedActor {
     Face face;
     std::span<const Mark> marks;
     glm::vec3 push{}; // Golpe que o derruba na pose Caindo, em N·s no mundo.
+    Utterance mouth;  // Boca de quem fala, neste instante, pela gravação.
+    Gesture gesture{}; // Gesto de mão; Automático escolhe pelo humor e pela fala.
+    std::optional<Grip> reach; // Ponto que a mão pega agora, como a maçaneta de uma porta.
+    float scale = 1.f; // Altura relativa ao modelo.
+    uint8_t cloth = 0; // Cor da roupa: 1 a 15, da paleta de room.frag.slang; zero deixa a do modelo.
+    bool crowd = false; // Figurante: de longe pode usar o corpo mais barato.
+    std::optional<Perch> seat; // Móvel de assento perto do ponto; vazio: o chão diante dele.
 };
 // Quem percorre em torno de `center` o circuito que mostra um perfil de movimento: parado, andar, curva, correr,
 // recuar, lateral e virar. Só depende do tempo, em segundos, e recomeça a cada volta.
@@ -119,19 +149,21 @@ struct Deformation {
     glm::vec3 gaze;         // Quanto a íris anda sobre o olho, em metros no mundo.
     uint32_t morphs;        // Onde as expressões começam em meshes(), em palavras de 32 bits.
     Expression expression;
+    glm::vec3 sway;         // Quanto a ponta solta do cabelo se afasta do repouso, em metros no mundo.
     uint32_t surface;       // Face::surface, um byte cada, com 2 valendo 255; no último byte, quantas marcas.
 };
-static_assert(sizeof(Deformation) == 88);
+static_assert(sizeof(Deformation) == 112);
 struct ActorBody {
     Deformation deformation;
     std::array<uint32_t, 3> bands; // Índices opacos, de recorte e de recorte sem sombra.
     Bounds bounds{};               // Contém o corpo em qualquer mistura das juntas.
     const void* id{};              // Quem é, para achar o mesmo corpo no quadro anterior.
+    std::array<uint32_t, 3> unseen{}; // Índices no fim de cada faixa que a câmera do próprio corpo não vê.
 };
 // Nome em português da pose para o movimento; vazio quando não existe.
 std::optional<ResidentMotion> residentMotion(std::string_view name);
 std::optional<Mood> moodNamed(std::string_view name); // Pelos nomes de moods.inc.
-Face faceOf(const nlohmann::json& npc);               // Campos mood, mood_amount, gaze, skin, eyes e hair de um NPC.
+Face faceOf(const nlohmann::json& npc);               // Campos mood, mood_amount, gaze, skin, eyes, hair e life de um NPC.
 
 class Actors {
 public:
@@ -148,6 +180,9 @@ public:
     // O que derruba um corpo: o esqueleto dele como apareceu no último quadro; vazio se não estava em cena.
     // `id` é o do objeto na planta ou da criatura; no elenco da ocorrência, o do modelo.
     [[nodiscard]] std::optional<ragdoll::Figure> figure(std::string_view id) const;
+    // Morte que ainda não acabou nem começou: o clipe `morte` do corpo visto não chegou ao fim. Sem esse clipe, ou
+    // com o corpo fora de vista, falso.
+    [[nodiscard]] bool dying(std::string_view id) const;
     // Um modelo de pé, parado, com os pés em `feet` e a frente em `orientation`; sem quadro desenhado. Vazio sem juntas.
     [[nodiscard]] std::optional<ragdoll::Figure> figure(std::string_view model, glm::vec3 feet,
                                                         glm::quat orientation) const;
@@ -169,6 +204,10 @@ public:
     // Meio dos olhos, no mundo, de quem está em cena e de pé: pelo id do objeto na planta ou, no elenco da
     // ocorrência, pelo do personagem.
     [[nodiscard]] std::optional<glm::vec3> eyes(std::string_view id) const;
+    // Palma (ou ponta dos dedos, conforme o alvo) de cada mão, no mundo, no último quadro; id vazio é o jogador.
+    [[nodiscard]] std::optional<std::array<glm::vec3, 2>> palms(std::string_view id) const;
+    // O aparelho de `id` (pego do pacote como KindHeld); nulo se o id não é de um aparelho.
+    [[nodiscard]] const HeldInfo* held(std::string_view id) const;
     // Partes com malha, contendo o que as expressões do rosto ou do corpo movem; vazio sem modelo.
     [[nodiscard]] std::vector<PartBounds> partBounds(std::string_view species) const;
 

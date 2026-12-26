@@ -37,6 +37,16 @@ struct Studio {
     std::vector<MeshLevels> levels; // Um por modelo.
     std::vector<uint8_t> glazed; // Um por modelo: 1 se algum vértice tem vidro (terceiro byte de lamp > 127).
     std::vector<Instance> instances;
+    // Peça que se move por quadro: carro, roda, guarda-chuva, folha de porta. A rotação é um quaternion xyzw e a
+    // escala, -1: é assim que wind.slang a separa das peças paradas.
+    struct Piece {
+        uint32_t model;
+        Transform now{{0,0,0,-1},{0,0,0,1}}, before{{0,0,0,-1},{0,0,0,1}};
+        Bounds bounds{};
+        uint8_t level = 0;
+        bool shown = false, moved = false; // `moved`: mudou desde o quadro anterior e já estava à vista nele.
+    };
+    std::vector<Piece> fleet; // Na ordem de City::slots.
     std::vector<std::byte> payload;
     size_t offset{}, vertexBytes{}, meshBytes{}, baseBodies{};
     uint32_t materials{};

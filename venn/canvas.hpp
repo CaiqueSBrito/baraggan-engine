@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <string>
 #include <string_view>
+#include <vector>
 
 // Mapa 2D em metros, visto de cima, usado pela Planta e pelo Bairro do editor.
 namespace venn::mapview {
@@ -129,6 +130,20 @@ struct Canvas {
         list.AddRect(pixel(a),pixel(b),color,0,0,width);
     }
     void fill(Point a, Point b, ImU32 color) const { list.AddRectFilled(pixel(a),pixel(b),color); }
+    // Polígono convexo em metros; o buffer em pixels é reaproveitado entre quadros.
+    void fillConvex(const Point* corners, std::size_t count, ImU32 color) const {
+        thread_local std::vector<ImVec2> pixels;
+        pixels.clear();
+        for (std::size_t i = 0; i < count; ++i) pixels.push_back(pixel(corners[i]));
+        if (count > 2) list.AddConvexPolyFilled(pixels.data(),int(count),color);
+    }
+    // Polígono convexo de pares [x,z], como no bairro.
+    void fillConvex(const Json& polygon, ImU32 color) const {
+        thread_local std::vector<Point> corners;
+        corners.clear();
+        for (const auto& point : polygon) corners.push_back({point.at(0).get<double>(),point.at(1).get<double>()});
+        fillConvex(corners.data(),corners.size(),color);
+    }
     void measure(Point a, Point b, ImU32 color) const {
         const auto pa = pixel(a), pb = pixel(b);
         const float dx = pb.x-pa.x, dy = pb.y-pa.y;

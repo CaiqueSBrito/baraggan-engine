@@ -1,0 +1,12 @@
+// Gestos das mãos dos NPCs, compartilhados entre catálogo, editor e desenho.
+VENN_GESTURE("Automático", Auto)
+VENN_GESTURE("Nenhum", None)
+VENN_GESTURE("Explicar", Explain)
+VENN_GESTURE("Apontar", Point)
+VENN_GESTURE("Negar", Refuse)
+VENN_GESTURE("Mão no peito", Heart)
+VENN_GESTURE("Braços cruzados", Crossed)
+VENN_GESTURE("Mãos na cintura", Hips)
+VENN_GESTURE("Mão na cabeça", Head)
+VENN_GESTURE("Esfregar as mãos", Wring)
+VENN_GESTURE("Acenar", Wave)

@@ -13,8 +13,9 @@ from structure import Invalid
 
 MARK = dict(kind='Ferida', part='Tronco', side='Frente', along=.5, radius=.06, amount=1, age=0)
 BANDAGE = dict(kind='Curativo', part='Braço esquerdo', side='Frente', along=.5, radius=.06, amount=1, age=0)
-SETTINGS = dict(model='mara', pose='Sentado', speed=.8, voice_actor=4, mood='Raiva', mood_amount=.5, gaze='jogador',
-                skin=1.5, eyes=.5, hair=0, marks=[dict(MARK), dict(BANDAGE)])
+SETTINGS = dict(model='mara', pose='Sentado', speed=.8, voice_actor=4, mood='Raiva', mood_amount=.5, gesture='Acenar',
+                gaze='jogador',
+                skin=1.5, eyes=.5, hair=0, life=1.5, marks=[dict(MARK), dict(BANDAGE)])
 
 
 def mark(**changes):
@@ -67,6 +68,13 @@ class NpcTests(unittest.TestCase):
             self.assertIsNot(mine, theirs)
         studio.validate(self.doc, self.draft)
 
+    def test_unknown_gesture_is_refused_with_the_table(self):
+        name = self.create(gesture='Dançar')
+        with self.assertRaisesRegex(Invalid, 'gesto desconhecido'):
+            studio.validate(self.doc, self.draft)
+        self.draft['npcs'][name]['gesture'] = 'Acenar'
+        studio.validate(self.doc, self.draft)
+
     def test_copy_of_a_plain_npc_gains_no_settings(self):
         name = self.create()
         clone, = studio.arrange(self.doc, self.draft, 'B', dict(op='duplicate', id=name, offset=[.5, 0, 0]))
@@ -113,8 +121,10 @@ class NpcTests(unittest.TestCase):
         npc = self.draft['npcs'][name]
         cases = [('pose', 'Voando'), ('pose', ''), ('pose', ['Sentado']), ('speed', .39), ('speed', 2.51),
                  ('speed', float('nan')), ('speed', True), ('voice_actor', -1), ('voice_actor', 255),
-                 ('voice_actor', 1.0), ('mood', 'Fúria'), ('mood', ['Raiva']), ('mood_amount', 1.01), ('gaze', 'lado'),
+                 ('voice_actor', 1.0), ('mood', 'Fúria'), ('mood', ['Raiva']), ('gesture', 'Dançar'),
+                 ('gesture', ['Acenar']), ('mood_amount', 1.01), ('gaze', 'lado'),
                  ('skin', 2.01), ('eyes', -.01), ('hair', float('nan')), ('hair', True),
+                 ('life', 2.01), ('life', float('nan')), ('life', True),
                  ('marks', [dict(MARK) for _ in range(9)]), ('marks', [mark(kind='Pus')]),
                  ('marks', [mark(part='Asa')]), ('marks', [mark(side='Cima')]), ('marks', [mark(radius=.5)]),
                  ('marks', [mark(radius=.005)]), ('marks', [mark(amount=float('nan'))]), ('marks', [mark(along=True)]),

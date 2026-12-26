@@ -15,6 +15,9 @@
     "madeira-envernizada": {"file": "madeira-envernizada", "meters": 1.0, "source": "https://polyhaven.com/a/lacquered_cherry_wood", "author": "Jenelle van Heerden (escaneamento), Rico Cilliers (processamento)", "license": "CC0", "hue": 0.5, "contrast": 1.1, "relief": 1, "bare": false},
     "tabuas-pintadas": {"file": "tabuas-pintadas", "meters": 1.6, "source": "https://polyhaven.com/a/distressed_painted_planks", "author": "Rob Tuytel", "license": "CC0", "hue": 1, "contrast": 1, "relief": 1, "bare": [84, 75, 64]},
     "reboco": {"file": "reboco", "meters": 2.0, "source": "https://polyhaven.com/a/yellow_plaster", "author": "Rob Tuytel", "license": "CC0", "hue": 0.35, "contrast": 1, "relief": 1, "bare": false},
+    "paralelepipedo": {"file": "paralelepipedo", "meters": 2.4, "source": "https://polyhaven.com/a/cobblestone_01", "author": "Rob Tuytel", "license": "CC0", "hue": 0.4, "contrast": 1, "relief": 1, "bare": false},
+    "asfalto-gasto": {"file": "asfalto-gasto", "meters": 3.0, "source": "https://polyhaven.com/a/asphalt_02", "author": "Rob Tuytel", "license": "CC0", "hue": 0.4, "contrast": 1, "relief": 1, "bare": false},
+    "terra-batida": {"file": "terra-batida", "meters": 3.0, "source": "https://polyhaven.com/a/brown_mud_dry", "author": "Rob Tuytel", "license": "CC0", "hue": 0.4, "contrast": 0.4, "relief": 0.5, "bare": false},
     "trama": {"file": "trama", "meters": 0.274, "source": "https://polyhaven.com/a/hessian_380", "author": "colormass (fotografia), Rico Cilliers (processamento)", "license": "CC0", "hue": 1, "contrast": 1, "relief": 1, "bare": false}
   },
   "materials": {

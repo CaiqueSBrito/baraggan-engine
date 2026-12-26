@@ -4,6 +4,7 @@
 #include "../venn/acoustics.hpp"
 #include "../venn/audio.hpp"
 #include "../venn/renderer.hpp"
+#include "../venn/utterance.hpp"
 #include <SDL3/SDL.h>
 #include <nlohmann/json.hpp>
 #include <chrono>
@@ -23,12 +24,14 @@ namespace {
 SDL_AudioPostmixCallback mixer = nullptr;
 void* mixed = nullptr;
 std::string folder;
+Uint64 now = 1'000'000'000; // O relógio anda com o som misturado.
 }
 extern "C" {
 bool SDL_InitSubSystem(SDL_InitFlags) { return true; }
 void SDL_QuitSubSystem(SDL_InitFlags) {}
 const char* SDL_GetBasePath() { return folder.c_str(); }
 const char* SDL_GetError() { return ""; }
+Uint64 SDL_GetTicksNS() { return now; }
 void SDL_LogWarn(int, const char*, ...) {}
 SDL_AudioStream* SDL_OpenAudioDeviceStream(SDL_AudioDeviceID, const SDL_AudioSpec*, SDL_AudioStreamCallback, void*) {
     return reinterpret_cast<SDL_AudioStream*>(&folder);
@@ -93,6 +96,7 @@ Json run(const Json& script) {
     const auto clock = [] { return std::chrono::steady_clock::now(); };
     const auto since = [&](auto start) { return std::chrono::duration<double,std::micro>(clock()-start).count(); };
     std::vector<int> loops;
+    std::string speech; float remaining = 0, pace = 1; vec3 mouth{}; // Fala em curso, com o ritmo da legenda.
     for (const auto& step : script.at("passos")) {
         const std::string op = step.at("op");
         Json said = nullptr;
@@ -126,25 +130,40 @@ Json run(const Json& script) {
         else if (op == "recomecar") audio->reset();
         else if (op == "mudo") muted = step.at("sim");
         else if (op == "chuva") rain = step.at("nivel");
+        else if (op == "falar") {
+            speech = step.at("texto").get<std::string>();
+            remaining = step.at("resta").get<float>();
+            pace = step.value("ritmo",1.f);
+            mouth = vector(step.at("ponto"));
+        }
         else if (op == "medir") said = reported(*acoustics,acoustics->place(vector(step.at("ponto"))));
         else if (op == "zonas") {
             said = Json::array();
             for (int i = Acoustics::outside; i < int(room.zones.size()); ++i) said.push_back(reported(*acoustics,i));
         }
-        else if (op == "quadros") for (int i = 0; i < step.at("vezes"); ++i) {
-            const auto before = clock();
-            acoustics->update(view);
-            audio->update(view.eye,view.forward,rain,muted);
-            thinking += since(before);
-            const size_t made = allocations;
-            const auto start = clock();
-            mixer(mixed,&spec,buffer.data(),int(buffer.size()*sizeof(float)));
-            const double spent = since(start);
-            inside += allocations-made;
-            mixing += spent;
-            slowest = std::max(slowest,spent);
-            ++blocks;
-            if (step.value("gravar",true)) sound.insert(sound.end(),buffer.begin(),buffer.end());
+        else if (op == "quadros") {
+            if (!speech.empty()) said = Json::array();
+            for (int i = 0; i < step.at("vezes"); ++i) {
+                const auto before = clock();
+                acoustics->update(view);
+                audio->update(view.eye,view.forward,rain,muted);
+                thinking += since(before);
+                if (!speech.empty()) {
+                    const auto shape = audio->voice(0,mouth,speech.c_str(),std::max(remaining,0.f));
+                    said.push_back(shape.known ? shape.open : -1.f);
+                    remaining -= pace*float(block)/float(rate);
+                }
+                const size_t made = allocations;
+                const auto start = clock();
+                mixer(mixed,&spec,buffer.data(),int(buffer.size()*sizeof(float)));
+                const double spent = since(start);
+                inside += allocations-made;
+                mixing += spent;
+                slowest = std::max(slowest,spent);
+                ++blocks;
+                now += Uint64(block)*1'000'000'000u/Uint64(rate);
+                if (step.value("gravar",true)) sound.insert(sound.end(),buffer.begin(),buffer.end());
+            }
         }
         else throw std::runtime_error("ação desconhecida: "+op);
         out["passos"].push_back(std::move(said));

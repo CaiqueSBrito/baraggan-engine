@@ -75,6 +75,12 @@ float2 reliefOffset(float3 address, float2 dx, float2 dy, bool thumbnail,
 
 #include "flesh.slang"
 
+// Roupas gastas dos anos 2000, em cor linear; o figurante escolhe uma pelo byte de power do matte.
+static const float3 clothes[15] = {float3(.20,.30,.42), float3(.06,.09,.15), float3(.36,.33,.20), float3(.72,.66,.52),
+    float3(.27,.27,.27), float3(.09,.09,.10), float3(.13,.07,.04), float3(.19,.04,.06), float3(.13,.16,.07),
+    float3(.03,.05,.14), float3(.34,.16,.10), float3(.33,.27,.12), float3(.48,.26,.24), float3(.21,.27,.32),
+    float3(.66,.64,.58)};
+
 [shader("fragment")]
 Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
     Targets result;
@@ -88,7 +94,7 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
     float grain = frac(52.982 * frac(dot(s.position.xy,float2(.06711056,.00583715))) + frame.screen.z*.618034);
     if (s.fade != 0. && (s.fade > 0. ? grain >= s.fade : grain < -s.fade)) discard;
 #if defined(ACTOR) && !defined(PROBE)
-    if (grain >= smoothstep(.12,.32,distance(s.world,frame.eyeExposure.xyz))) discard; // O que encosta na lente se dissolve.
+    if (frame.bounce.x == 0. && grain >= smoothstep(.12,.32,distance(s.world,frame.eyeExposure.xyz))) discard; // O que encosta na lente se dissolve.
 #endif
     float3 world = s.world;
     float3 tex = s.tex;
@@ -198,11 +204,29 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
     if (!unitySource) refine(albedo,detail,s,distance(eye,world),relief);
 #endif
 #ifdef ACTOR
+    // Rugas de expressão: a pele tem a altura no alfa da normal, e não tem metal.
+    if (flesh.kind == skin) {
+        if (s.crease > .01) creased(address,dx,dy,detail.a,s.crease,basis,worldDx,worldDy,albedo,relief);
+        detail.a = 0.;
+    }
     // Derivadas fora do ramo, onde os quatro pontos vizinhos as calculam.
     float4 marksDx = ddx(s.marks), marksDy = ddy(s.marks);
     float3 restDx = ddx(s.rest.xyz), restDy = ddy(s.rest.xyz);
     if (any(s.marks > 0.) && flesh.kind != eyeball)
         marked(s.marks,s.rest,marksDx,marksDy,restDx,restDy,basis,worldDx,worldDy,albedo,detail,flesh,relief);
+    // Fios do cabelo: largura fixa no mundo, que a textura do cartão não tem.
+    if (flesh.kind == hair) {
+        const float width = abs(basis.area) / max(length(basis.t),1e-12); // Metros por unidade de u.
+        const float2 strand = strands(address.x,width,length(float2(dx.x,dy.x)));
+        albedo.rgb *= 1. + .34*strand.x + .22*strand.y;
+        flesh.axis = normalize(flesh.axis + basis.n*(.16*strand.x + .14*strand.y)); // O brilho se quebra de fio a fio.
+    }
+    // Roupa do figurante: a camada fosca troca de cor e mantém a luz do tecido; o byte vem de deform.comp.slang.
+    if (flesh.kind == matte && flesh.power > 0.) {
+        const uint cloth = uint(round(flesh.power*127.5));
+        const float3 color = clothes[(cloth + 7u*uint(layer)) % 15u];
+        albedo.rgb = lerp(albedo.rgb,color*clamp(luminance(albedo.rgb)/.06,.55,1.35),.9);
+    }
 #endif
     float unityOcclusion = unitySource ? saturate(detail.b) : 1.;
     if (editedMaterial) {
@@ -248,7 +272,12 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
     // Cartões de cabelo/barba são dupla-face: inverter normal no verso para não escurecer. Roupa também tem avesso, e o
     // de pele é o vão da boca ou dos olhos.
     if (cast && !frontFace) {
-        if (flesh.kind == skin) albedo.rgb *= .06;
+        // Membrana fina tem dois lados: só a pele grossa e a ruga (thin < .5) escurecem pelo avesso.
+        if (flesh.kind == skin && flesh.thin < .5) {
+            albedo.rgb *= .06;
+            albedo.a = 1.;
+            flesh.power = 0.;
+        }
         N = -N;
         flesh.facing = -flesh.facing;
     }
@@ -320,7 +349,9 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
         float3 delta = frame.beam.xyz - world;
         float3 L = normalize(delta);
         if (lit(flesh,N,L)) {
-            float intensity = 14. * flashlight(world + bias + emerges(flesh,L),pixel,clear.b) / (.24 + dot(delta,delta));
+            // De perto a pupila se fecharia: sem o piso, o rosto a um metro fica branco.
+            float reach = cast ? max(dot(delta,delta),5.) : dot(delta,delta);
+            float intensity = 14. * flashlight(world + bias + emerges(flesh,L),pixel,clear.b) / (.24 + reach);
             light += respond(flesh,N,V,L,albedo.rgb,albedo.a,detail.a,unityOcclusion) * torch * intensity;
             beamLight = max(dot(N,L),0.) * intensity * (1. - detail.a);
         }
@@ -349,7 +380,10 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
         N = flesh.axis;
         albedo.a = lerp(.6,lerp(albedo.a,.16,min(flesh.power,1.)),flesh.thin);
     }
-    result.normalRough = float4(encodeNormal(N),sqrt(min(1.,beamLight * .25)),albedo.a);
+    // Pele e cabelo refletem o cômodo sem nitidez, e quem está num vão, como os dentes, quase não o vê.
+    float outRough = flesh.kind == hair || flesh.kind == skin ? max(albedo.a,.8) : albedo.a;
+    if (cast && flesh.kind != eyeball) outRough = lerp(1.,outRough,smoothstep(.2,.9,diffuse.x));
+    result.normalRough = float4(encodeNormal(N),sqrt(min(1.,beamLight * .25)),outRough);
     float3 pigment = sqrt(albedo.rgb);
     // O vidro reserva RGB zero no G-buffer UNORM8; manter o preto opaco distinguível.
     if ((editedMaterial || editedDecal) && all(pigment < float3(.5 / 255.)))

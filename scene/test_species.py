@@ -17,7 +17,8 @@ import species_mesh
 import species_schema as schema
 from structure import Invalid
 
-PARASITE = species.SCENE.parent / 'assets' / 'Source' / 'parasite.glb'
+VIG001 = species.SCENE.parent / 'assets' / 'Source' / 'vig-001.glb'
+SEM_ANIMACAO = species.SCENE / 'props' / 'vasilha.glb'
 TYPES = {1: 'SCALAR', 2: 'VEC2', 3: 'VEC3', 4: 'VEC4', 16: 'MAT4'}
 COMPONENTS = {'f': 5126, 'H': 5123, 'I': 5125}
 # Formato combinado com o motor e com o painel. Mudou aqui, muda nos três.
@@ -30,7 +31,7 @@ CONTRACT = {
               'vida': 1, 'partes': [], 'estagios': [], 'formas': [], 'mutacoes': []},
     'movimento': {'deslocamentos': {}, 'animacoes': '',
                   'clipes': {'parado': '', 'andar': '', 'alerta': '', 'ataque': '', 'recuo': '', 'dor': '',
-                             'morte': '', 'mutacao': ''},
+                             'morte': '', 'mutacao': '', 'fuga': '', 'recolhido': ''},
                   'passada': .6},
     'mente': {'sentidos': [], 'memoria': {'guarda': [], 'segundos': 5}, 'rotina': [], 'comportamentos': []},
     'habilidades': [],
@@ -323,7 +324,7 @@ class ShelfTests(ShelfCase):
         value = self.ask('new', nome='Importada')['especie']
         text = self.root / 'texto.glb'
         text.write_bytes(b'nao sou um glb, so um texto')
-        for target, file, reason in (('modelo', text, 'GLB'), ('animacoes', PARASITE, 'animação'),
+        for target, file, reason in (('modelo', text, 'GLB'), ('animacoes', SEM_ANIMACAO, 'animação'),
                                      ('modelo', self.root / 'nada.glb', 'ler')):
             with self.subTest(target=target, file=file.name), self.assertRaisesRegex(ValueError, reason):
                 self.ask('import', especie=value, alvo=target, arquivo=str(file))
@@ -468,23 +469,24 @@ class MeshTests(ShelfCase):
                         arquivo=str(source))['especie']
 
     def test_real_model_lies_on_the_floor(self):
-        value = self.imported(PARASITE)
-        value['corpo']['modelo'].update(eixo_z_para_cima=True, escala=2.0)
+        value = self.imported(VIG001)
+        value['corpo']['modelo'].update(escala=2.0)
         answer, frames = self.preview(value)
         self.assertEqual(species_mesh.VERTEX.itemsize, 28)
         self.assertEqual(Path(answer['arquivo']).stat().st_size, answer['triangulos'] * 3 * 28)
-        self.assertEqual([p['malha'] for p in answer['partes']],
-                         ['Mantle', 'LeftMembrane', 'RightMembrane', 'Filaments', 'Nodule'])
+        self.assertEqual({p['malha'] for p in answer['partes']},
+                         {'Mantle', 'LeftMembrane', 'RightMembrane', 'Filaments', 'Nodule'})
         self.assertEqual(sum(p['quantos'] for p in answer['partes']), answer['triangulos'])
-        self.assertEqual((answer['quadros'], answer['ossos'], answer['clipes']), (1, [], []))
+        self.assertEqual((answer['quadros'], len(answer['ossos']), len(answer['clipes'])), (1, 40, 9))
         points = frames[0]['position']
         np.testing.assert_allclose((points.min(axis=0), points.max(axis=0)), (answer['baixo'], answer['alto']), atol=1e-6)
         np.testing.assert_allclose(points.min(axis=0)[1], 0, atol=1e-6)
-        # Deitado: a espessura do bicho fica em Y e os filamentos apontam para a frente (+Z).
-        np.testing.assert_allclose(np.ptp(points, axis=0), (.79, .1274, .96), atol=1e-3)
-        row = answer['partes'][3]
-        filaments = points[row['primeiro'] * 3:(row['primeiro'] + row['quantos']) * 3]
-        self.assertGreater(filaments[:, 2].min(), .37)
+        # Deitado sem girar o eixo: a espessura do bicho fica em Y. A frente é +Z e os filamentos ficam atrás.
+        np.testing.assert_allclose(np.ptp(points, axis=0), (.79, .2480, 1.0304), atol=1e-3)
+        filaments = [p for p in answer['partes'] if p['malha'] == 'Filaments']
+        for row in filaments:
+            limbs = points[row['primeiro'] * 3:(row['primeiro'] + row['quantos']) * 3]
+            self.assertLess(limbs[:, 2].max(), -.3)
         self.assertGreater(len(np.unique(frames[0]['color'], axis=0)), 10)
 
     def test_clip_moves_only_its_bone(self):

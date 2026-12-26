@@ -44,7 +44,7 @@ static_assert(sizeof(Blow) == 24);
 } // namespace
 
 Incident::Incident(int fd, Renderer& target, Acoustics& paths, Audio& audio, const OccurrenceSpec& spec)
-    : game(target.room(), spec), renderer(target), acoustics(paths), channel(fd), parasite(spec.parasite) {
+    : game(target.room(), spec, Case::playerIn(target.room(), spec.player)), renderer(target), acoustics(paths), channel(fd), parasite(spec.parasite) {
     game.attachMedia(target, audio);
     if (parasite) behavior.emplace(target.room(), *parasite, acoustics, game.state);
 }
@@ -206,9 +206,26 @@ void Incident::advance(Exploration& player, View& view, Audio& audio, float dt) 
         Span span(Slice::Audio);
         acoustics.update(view);
     }
+    player.bar(game.locked());
+    if (behavior) behavior->bar(game.locked());
     if (step > 0 && behavior) {
         Span span(Slice::Behavior);
         behavior->advance(state,view,step);
+    }
+    // Pose sem clipe próprio (parada ou andando) fica vazia: o corpo anda ou fica parada pela velocidade.
+    if (behavior) {
+        const auto clip = behavior->pose(state);
+        state.actors[Parasite].action = clip == Species::Clip::Idle || clip == Species::Clip::Walk
+            ? std::string_view{} : std::string_view{idOf(clip)};
+    }
+    for (int id = Mara; id < Parasite; ++id) {
+        auto& actor = state.actors[id];
+        if (actor.door < 0) {
+            actor.reach.reset();
+            continue;
+        }
+        player.open(actor.door);
+        actor.reach = player.knob(actor.door,actor.feet+glm::vec3{0,1,0});
     }
     if (step > 0) {
         Span span(Slice::Behavior);
@@ -222,10 +239,12 @@ void Incident::advance(Exploration& player, View& view, Audio& audio, float dt) 
     if (state.speaking >= 0 && !game.paused()) {
         Span span(Slice::Audio);
         auto& actor = state.actors[state.speaking];
-        actor.talk = audio.voice(state.speaking,actor.feet+glm::vec3{0,game.lying(state.speaking) ? .25f : 1.45f,0},
-                                 game.speech(),game.speechRemaining());
+        actor.mouth = audio.voice(state.speaking,actor.feet+glm::vec3{0,game.lying(state.speaking) ? .25f : 1.45f,0},
+                                  game.speech(),game.speechRemaining());
+        actor.talk = actor.mouth.open;
     } else if (previousSpeaker >= 0) {
         audio.voice(-1,{},nullptr,0.f);
+        state.actors[previousSpeaker].mouth = {};
     }
 }
 } // namespace venn

@@ -1,10 +1,14 @@
 #pragma once
 
+#include "gesture.hpp"
 #include "mark.hpp"
+#include "utterance.hpp"
 #include <glm/vec3.hpp>
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <span>
+#include <string_view>
 
 namespace venn {
 enum Resident { Mara, Daren, Lia, Nilo, Parasite, ActorCount };
@@ -17,6 +21,10 @@ struct Actor {
     float yaw{}, speed{}, talk{}, blink{}, hurt{};
     bool visible = true, alive = true;
     std::span<const Mark> marks; // Do dono do estado; duram até o próximo Actors::animate.
+    Utterance mouth;
+    std::optional<Grip> reach; // Ponto que a mão pega agora: a maçaneta da porta que ele abre.
+    int door = -1; // Porta que ele abre agora; -1: nenhuma. Transitório, fora do save.
+    std::string_view action; // Chave de `movimento.clipes`; vazia, anda ou fica parada pela velocidade. Transitório.
 };
 struct GameState {
     std::array<Actor,ActorCount> actors{};

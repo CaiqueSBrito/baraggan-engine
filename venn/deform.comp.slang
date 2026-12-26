@@ -1,6 +1,6 @@
 // Expressão, esqueleto e posição de um corpo por despacho. A saída é o Vertex que
 // todos os passes já desenham; os layouts são os de Vertex, MeshVertex e Morph na CPU.
-static const uint shapes = 9;
+static const uint shapes = 12;
 
 struct Body {
     uint source, count, target, palette; // Em vértices e em juntas.
@@ -9,7 +9,8 @@ struct Body {
     float3 gaze;                         // Quanto a íris anda sobre o olho, em metros no mundo.
     uint morphs;                         // Primeira palavra da tabela de expressões em `rest`.
     float expression[shapes];
-    uint surface;                        // Face::surface, um byte cada, com 2 valendo 255; no último byte, quantas marcas.
+    float3 sway;                         // Quanto a ponta solta do cabelo se afasta do repouso, em metros no mundo.
+    uint surface;                        // Face::surface, um byte cada, com 2 valendo 255; no último byte, quantas marcas (4 bits baixos) e a roupa do matte (4 altos).
 };
 [[vk::push_constant]] ConstantBuffer<Body> body;
 [[vk::binding(0)]] ByteAddressBuffer rest; // Aparência de 128 camadas, vértices e expressões.
@@ -19,6 +20,10 @@ struct Body {
 static const uint layers = 128, vertexBytes = 52, morphBytes = 4 + 24*shapes, posedBytes = 60;
 static const float gazeRange = .0075; // Repetido em flesh.slang.
 static const uint blood = 1, band = 1, whole = 2; // Mark e Marking em actors.cpp.
+// Quanto cada expressão aprofunda as rugas da testa, entre as sobrancelhas, dos olhos e da boca, na ordem de Shape.
+static const float4 folds[shapes] = {
+    float4(0.,0.,0.,.10), float4(0.), float4(0.,.9,.5,.55), float4(.7,.35,0.,.15), float4(0.,1.,.55,.5), float4(0.,0.,1.,1.),
+    float4(0.), float4(.25,0.,0.,0.), float4(0.), float4(0.,0.,0.,.2), float4(0.,0.,.1,.55), float4(.8,0.,0.,0.)};
 
 [shader("compute")]
 [numthreads(64,1,1)]
@@ -53,17 +58,26 @@ void main(uint id : SV_DispatchThreadID) {
     const float size = dot(normal,normal);
     normal = size > 1e-12 ? normal/sqrt(size) : float3(0.,1.,0.);
     const uint to = posedBytes*(body.target + id);
-    posed.Store3(to,asuint(body.origin + position));
-    posed.Store3(to + 12,asuint(normal));
-    posed.Store2(to + 24,uv);
     // No lugar da luz assada e do céu: força e espessura da superfície, para onde o olho aponta e a aparência da camada.
     const uint look = rest.Load(4*layer), kind = look >> 24;
-    const uint power = kind == 0 ? 0 : (body.surface >> (8*(kind - 1))) & 255u;
-    const uint thin = uint(255.*saturate(asfloat(rest.Load(at + 48))) + .5);
+    const uint power = kind == 0 ? body.surface >> 28 : (body.surface >> (8*(kind - 1))) & 255u; // Matte: a roupa, de 1 a 15.
+    // Espessura negativa na pele é ruga: zona (0 testa, 1 entre as sobrancelhas, 2 olhos, 3 boca) e força até .996.
+    // No cabelo, é quanto o fio balança.
+    const float thinIn = asfloat(rest.Load(at + 48));
+    const uint zone = min(uint(max(-thinIn, 0.)), 3u);
+    const float force = kind == 1 && thinIn < 0. ? -thinIn - float(zone) : 0.;
+    float crease = 0.;
+    for (uint j = 0; j < shapes; ++j) crease += body.expression[j]*folds[j][zone];
+    const uint crease8 = uint(255.*saturate(force*crease) + .5);
+    const float sway = saturate(thinIn);
+    posed.Store3(to,asuint(body.origin + position + (kind == 3 ? body.sway*(sway*sway) : float3(0.))));
+    posed.Store3(to + 12,asuint(normal));
+    posed.Store2(to + 24,uv);
+    const uint thin = kind == 3 ? 0u : uint(255.*saturate(thinIn) + .5);
     const uint3 aim = uint3(255.*saturate(.5 + .5*body.gaze/gazeRange) + .5);
-    uint sky = asuint(1.), day = power | (thin << 8), night = 0; // Céu inteiro, sem marca.
+    uint sky = asuint(1.), day = power | (thin << 8) | (crease8 << 24), night = 0; // Céu inteiro, sem marca.
     uint dusk = aim.x | (aim.y << 8) | (aim.z << 16);
-    const uint marks = body.surface >> 24;
+    const uint marks = (body.surface >> 24) & 15u;
     if (marks != 0 && kind != 2) { // O olho não se marca: a mesma palavra leva o olhar dele.
         float4 field = float4(0.);
         float age = 0., strongest = 0.;

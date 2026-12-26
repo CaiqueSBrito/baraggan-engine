@@ -10,6 +10,8 @@
 #include "fallen.hpp"
 #include "floorplan.hpp"
 #include "district_panel.hpp"
+#include "life_panel.hpp"
+#include "population.hpp"
 #include "occurrence_panel.hpp"
 #include "creature_panel.hpp"
 #include "problems.hpp"
@@ -102,6 +104,7 @@ private:
     std::vector<MarkList> npcMarks; // Marcas de cada NPC posto na cena; `placed` aponta para elas.
     FloorPlan plan;
     DistrictPanel lots;
+    LifePanel lifePanel; // Vida do bairro e da rua no inspetor.
     OccurrencePanel occurrences;
     CreaturePanel creatures;
     Json district; // Vazio fora de um bairro.
@@ -188,6 +191,8 @@ private:
         bool cut = false;    // Some por um quadro: o corpo recomeça no lugar novo, em vez de deslizar até ele.
     } rehearsal;
     std::string mover;       // Personagem escolhido no inspetor da casa.
+    std::string player; // Personagem da cena escolhido na lista.
+    void playerFields(); // Personagens jogáveis da cena, no inspetor da casa.
     bool studioDirty = false;
     std::vector<Change> edits;
     size_t cursor = 0;
@@ -211,6 +216,18 @@ private:
     // Cômodo na seção Ambiente: acompanha a câmera ou a superfície até o autor escolher outro na lista.
     struct { std::string seen, chosen; } ambience;
     void ambientSection(const View& view);
+    void lifeSection(bool street); // Vida do bairro, ou da rua escolhida.
+    // Prévia de movimento: só existe ligada; não grava nada. `built` guarda a cidade e o Room de que a população saiu.
+    struct MotionPreview {
+        bool on = false;
+        float hour = 12;
+        const Room* built = nullptr;
+        std::shared_ptr<const City> city;
+        std::optional<Population> crowd;
+        glm::vec2 settled{}; // Onde estava a câmera quando a rua se encheu.
+    } motionPreview;
+    void previewSection(); // Ver em movimento e a hora da prévia, na área do bairro.
+    std::span<const PlacedActor> previewCrowd(const View& view, float dt, std::span<const PlacedActor> placed);
     bool chooseSurface(int batch, glm::vec3 eye, glm::vec3 ray, float depth); // Lote sem dono atingido em eye+ray*depth.
     bool paint(int batch, glm::vec3 eye, glm::vec3 ray, float depth, const std::string& texture);
     bool paint(const std::string& texture); // Aplica na superfície já escolhida (`surface.layer`); show + recordStudio.

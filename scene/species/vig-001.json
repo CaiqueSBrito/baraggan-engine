@@ -2,7 +2,7 @@
   "formato": 1,
   "id": "vig-001",
   "nome": "VIG-001",
-  "publicada": "fdb822d2595433930d3f47a4147bf3e3e1fe3ecf9185a0338b49a54ad541aab5",
+  "publicada": "a3da0f0f7fd070cbe0aaefccefcda234e534f9b08e979e9ae72e047161356b49",
   "base": {
     "origem": "",
     "classe": "simbiotico",
@@ -20,11 +20,11 @@
   "corpo": {
     "tipo": "corpo",
     "modelo": {
-      "recurso": "../assets/Source/parasite.glb",
+      "recurso": "../assets/Source/vig-001.glb",
       "altura": 0.095,
       "raio": 0.052,
       "escala": 1.0,
-      "eixo_z_para_cima": true
+      "eixo_z_para_cima": false
     },
     "vida": 1.0,
     "partes": [
@@ -126,16 +126,18 @@
     },
     "animacoes": "",
     "clipes": {
-      "parado": "",
-      "andar": "",
-      "alerta": "",
-      "ataque": "",
-      "recuo": "",
-      "dor": "",
-      "morte": "",
-      "mutacao": ""
+      "parado": "Repouso",
+      "andar": "Andar",
+      "alerta": "Abrir",
+      "ataque": "Atacar",
+      "recuo": "Recuar",
+      "dor": "Ferida",
+      "morte": "Morrer",
+      "mutacao": "",
+      "fuga": "Fugir",
+      "recolhido": "Recolher"
     },
-    "passada": 0.3
+    "passada": 0.42
   },
   "mente": {
     "sentidos": [

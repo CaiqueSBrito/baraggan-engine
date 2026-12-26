@@ -282,7 +282,10 @@ void Case::drawInventory() {
             if (equipped) order[orderCount++] = *equipped;
             for (std::size_t index = 0; index < kToolCount; ++index) {
                 const Tool tool = static_cast<Tool>(index);
-                if (!equipped || *equipped != tool) order[orderCount++] = tool;
+                if (equipped && *equipped == tool) continue;
+                if (tool == Tool::Shotgun && !who_.can(Gear::Shotgun)) continue;
+                if (tool == Tool::Hammer && !who_.can(Gear::Hammer)) continue;
+                order[orderCount++] = tool;
             }
             for (std::size_t position = 0; position < orderCount; ++position) {
                 const Tool tool = order[position];

@@ -14,6 +14,7 @@ import occurrence
 import occurrence_editing
 from occurrence_editing import Desk
 import studio
+from structure import Invalid
 
 
 class DeskTests(unittest.TestCase):
@@ -223,6 +224,18 @@ class DeskTests(unittest.TestCase):
             job = self.finish_check(self.draft())
         self.assertEqual((job['failed'], job['message']), (True, 'sem numpy'))
         self.assertNotIn('problems', job)
+
+    def test_chosen_player_must_exist_in_the_place(self):
+        data = json.loads(self.path.read_text(encoding='utf-8'))
+        data.setdefault('studio', {})['players'] = {'ana': {'name': 'Ana'}}
+        self.path.write_text(json.dumps(data), encoding='utf-8')
+        doc = editing.Document(self.path, neighborhood=True)
+        occurrence._check_player_place(self.draft(jogador='ana'), doc, 'occurrence/prova')
+        occurrence._check_player_place(self.draft(jogador='bane'), doc, 'occurrence/prova')
+        with self.assertRaises(Invalid) as blocked:
+            occurrence._check_player_place(self.draft(jogador='bruno'), doc, 'occurrence/prova')
+        self.assertEqual(blocked.exception.detail['field'], 'jogador')
+        self.assertIn('bruno', blocked.exception.detail['cause'])
 
     def test_refuses_to_play_before_preparing(self):
         self.save(self.draft())

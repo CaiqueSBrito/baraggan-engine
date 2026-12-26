@@ -18,6 +18,7 @@ struct SDL_Window;
 namespace venn {
 class Actors;
 class Rubble;
+struct ModelPose;
 struct Room;
 struct RoomAir;
 struct EditMesh;
@@ -32,6 +33,7 @@ struct View {
     glm::vec3 eye, forward;
     float exposure = 1.0f;
     bool lamp = true, flashlight = false, shadows = true;
+    bool body = false; // O corpo de quem vê aparece: nada se dissolve junto à lente.
     bool mains = true;
     bool indirect = true, ao = true, reflections = true, temporal = true, atmosphere = true;
     bool rays = false; // Reflexos por raios; exige View::reflections e uma placa que os faça.
@@ -93,6 +95,10 @@ public:
     void fracture(const struct Breach& breach);
     // Move um modelo posto pelo editor sem mexer na colisão; escala 0 esconde. Ignora id sem modelo.
     void placeModel(std::string_view id, glm::vec3 position, float yaw, float scale);
+    // Peças da frota à vista neste quadro; as que faltam somem. Uma vez por quadro, antes de draw.
+    void fleet(std::span<const ModelPose> poses);
+    // Farol do veículo; potência zero apaga.
+    void headlight(int vehicle, glm::vec3 position, glm::vec3 direction, float power);
     bool loadPackage(const char* path);
     bool vsync() const;
     void setVSync(bool enabled);

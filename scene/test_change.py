@@ -15,8 +15,12 @@ import change
 import dev
 import district
 import editing
+import furniture
 import house
+import life
 import occurrence
+import scenery
+import streets
 import studio
 import test_session
 import works
@@ -51,6 +55,34 @@ def _workspace(root: Path) -> tuple[Path, Path]:
     return d_path, p_path
 
 
+def _vila_workspace(root: Path) -> Path:
+    """Copia vila-alta.json, plan.json e plantas/vazia.json para `root`, com imports/ real."""
+    root.mkdir(parents=True, exist_ok=True)
+    v_path = root / 'vila-alta.json'
+    v_path.write_bytes(district.DEFAULT_PLAN.with_name('vila-alta.json').read_bytes())
+    (root / 'plan.json').write_bytes(district.DEFAULT_PLAN.read_bytes())
+    (root / 'plantas').mkdir()
+    (root / 'plantas' / 'vazia.json').write_bytes(district.EMPTY_PLAN.read_bytes())
+    imports_dir = root / 'imports'
+    imports_dir.mkdir()
+    for glb in (change.works.SCENE_DIR / 'imports').glob('*.glb'):
+        (imports_dir / glb.name).symlink_to(glb)
+    return v_path
+
+
+def _editor_district_apply(path: Path, actions: list[dict]):
+    doc = editing.Document(path, neighborhood=True)
+    disk = doc.data['buildings']
+    rows, d, token = deepcopy(disk), deepcopy(studio.contents(doc.data)), studio.revision(doc)
+    for action in actions:
+        rows, d = district.edit(rows, d, action, folder=path.parent)
+    merged = district.merge(rows, disk, None)
+    lots = None if merged == disk else merged
+    lot_rows = disk if lots is None else lots
+    life.trim(d, [row['id'] for row in lot_rows if row.get('classification') == 'street'])
+    doc.publish('apply', doc.preview([], studio=d, token=token, buildings=lots))
+
+
 def _run_cli(argv):
     out, err = io.StringIO(), io.StringIO()
     with patch.object(sys, 'argv', ['dev.py', *argv]), redirect_stdout(out), redirect_stderr(err):
@@ -71,11 +103,14 @@ def _apply(path: Path, payload: dict):
     return prop
 
 
-def _editor_apply(path: Path, fn):
+def _editor_apply(path: Path, fn, *, via_preview=False):
     doc = editing.Document(path, neighborhood=True)
     d, token = deepcopy(studio.contents(doc.data)), studio.revision(doc)
     fn(doc, d, 'B')
-    doc.publish('apply', doc.preview([], studio=d, token=token))
+    if via_preview:
+        studio.apply(path, True, studio.preview(path, True, d, token))
+    else:
+        doc.publish('apply', doc.preview([], studio=d, token=token))
 
 
 def changes(binding=BINDING, clearance=0.24):
@@ -159,14 +194,14 @@ class ParityTests(unittest.TestCase):
         root = Path(temp.name)
         return root, _workspace(root / 'terminal')[0], _workspace(root / 'editor')[0]
 
-    def _assert_parity(self, t_path, e_path, payload, editor_fn):
+    def _assert_parity(self, t_path, e_path, payload, editor_fn, *, via_preview=False):
         before = t_path.read_bytes()
         self.assertEqual(e_path.read_bytes(), before)
         doc = editing.Document(t_path, neighborhood=True)
         proposal = change._preview(doc, payload, None)
         self.assertEqual(t_path.read_bytes(), before)
         doc.publish('apply', proposal)
-        _editor_apply(e_path, editor_fn)
+        _editor_apply(e_path, editor_fn, via_preview=via_preview)
         after = t_path.read_bytes()
         self.assertEqual(after, e_path.read_bytes())
         editing.Document(t_path, neighborhood=True).publish('undo')
@@ -274,9 +309,259 @@ class ParityTests(unittest.TestCase):
         for folder in (t_path.parent / 'imports', e_path.parent / 'imports'):
             self.assertFalse(folder.is_symlink())
 
+    def test_studio_parity(self):
+        gesture = blueprint.gestures()[-1]
+
+        def seed_player(t, e):
+            payload = dict(studio=dict(players=dict(ana=dict(name='Ana', walk=1.9))))
+            _apply(t, payload)
+            _editor_apply(e, lambda _doc, d, _r: d.__setitem__('players', deepcopy(payload['studio']['players'])),
+                          via_preview=True)
+            self.assertEqual(t.read_bytes(), e.read_bytes())
+
+        def seed_npc(t, e):
+            item = dict(op='add', house='B', name='Vizinha', position=[0.0, 0.0, 12.0], yaw=0.0, category='npc')
+            npc = _apply(t, dict(content=[item]))['created'][0]['created'][0]
+
+            def run(doc, d, root):
+                cid = studio.arrange(doc, d, root, dict(op='create_object', name='Vizinha', position=[0.0, 0.0, 12.0], yaw=0.0))[0]
+                studio.arrange(doc, d, root, dict(op='category', id=cid, category='npc'))
+
+            _editor_apply(e, run, via_preview=True)
+            self.assertEqual(t.read_bytes(), e.read_bytes())
+            return npc
+
+        def seed_instance(t, e):
+            _, resource = _asset(t)
+            inst = self._seed(t, e, dict(op='place', house='B', name=resource, position=[0.0, 0.0, 0.5]),
+                              dict(op='place', name=resource, position=[0.0, 0.0, 0.5]))[0]
+            return inst
+
+        cases = [
+            ('players_create_trimmed', None, lambda _ctx: (
+                dict(studio=dict(players=dict(ana=dict(name='Ana', eye=1.78, plays=False, walk=1.9)))),
+                lambda _doc, d, _r: d.__setitem__('players', dict(ana=dict(name='Ana', eye=1.78, plays=False, walk=1.9))))),
+            ('players_plays_true', seed_player, lambda _ctx: (
+                dict(studio=dict(players=dict(ana=dict(plays=True)))),
+                lambda _doc, d, _r: d['players']['ana'].__setitem__('plays', True))),
+            ('npc_gesture', seed_npc, lambda npc: (
+                dict(studio=dict(npcs={npc: dict(gesture=gesture)})),
+                lambda _doc, d, _r: d['npcs'][npc].__setitem__('gesture', gesture))),
+            ('instance_grip', seed_instance, lambda inst: (
+                dict(studio=dict(instances={inst: dict(grip=[0.1, 0.2, 0.3])})),
+                lambda _doc, d, _r: d['instances'][inst].__setitem__('grip', [0.1, 0.2, 0.3]))),
+            ('life_trimmed', None, lambda _ctx: (
+                dict(studio=dict(life=dict(
+                    people=12, cars=4, seed=0,
+                    streets={'R1': dict(people=1.0, flow='dupla'), 'R-apagada': dict(cars=2)},
+                ))),
+                lambda _doc, d, _r: d.__setitem__('life', dict(
+                    people=12, cars=4, seed=0,
+                    streets={'R1': dict(people=1.0, flow='dupla'), 'R-apagada': dict(cars=2)},
+                )))),
+        ]
+        for name, setup, build in cases:
+            with self.subTest(case=name):
+                _, t_path, e_path = self._pair()
+                ctx = setup(t_path, e_path) if setup else None
+                payload, edit_fn = build(ctx)
+                self._assert_parity(t_path, e_path, payload, edit_fn, via_preview=True)
+                if name == 'players_create_trimmed':
+                    self.assertEqual(house.read_json(t_path)['studio']['players'], dict(ana=dict(name='Ana', walk=1.9)))
+                elif name == 'life_trimmed':
+                    self.assertEqual(house.read_json(t_path)['studio']['life'],
+                                     dict(people=12, cars=4, streets={'R1': dict(flow='dupla')}))
+
+
+class DistrictChangeTests(unittest.TestCase):
+    """Paridade byte a byte, composição em proposta única e recusas de `district` em `change`."""
+
+    def _vila_pair(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        return root, _vila_workspace(root / 'terminal'), _vila_workspace(root / 'editor')
+
+    def _assert_district_parity(self, t_path, e_path, actions, expected_created=None):
+        before = t_path.read_bytes()
+        self.assertEqual(e_path.read_bytes(), before)
+        doc = editing.Document(t_path, neighborhood=True)
+        proposal = change._preview(doc, dict(district=dict(actions=actions)), None)
+        self.assertEqual(t_path.read_bytes(), before)
+        if expected_created is not None:
+            self.assertEqual(proposal['created'], expected_created)
+        doc.publish('apply', proposal)
+        _editor_district_apply(e_path, actions)
+        after = t_path.read_bytes()
+        self.assertEqual(after, e_path.read_bytes())
+        editing.Document(t_path, neighborhood=True).publish('undo')
+        self.assertEqual(t_path.read_bytes(), before)
+        editing.Document(t_path, neighborhood=True).publish('redo')
+        self.assertEqual(t_path.read_bytes(), after)
+        return proposal
+
+    def test_district_operations_parity_on_vila_alta(self):
+        street_create = [dict(op='street', path=[[260, -40], [290, -25], [320, -25]], kind='residencial')]
+
+        def seed_street(t, e):
+            _apply(t, dict(district=dict(actions=street_create)))
+            _editor_district_apply(e, street_create)
+            self.assertEqual(t.read_bytes(), e.read_bytes())
+
+        def seed_street_with_life(t, e):
+            seed_street(t, e)
+            life_payload = dict(studio=dict(life=dict(streets=dict(R20=dict(flow='dupla')))))
+            _apply(t, life_payload)
+            e_doc = editing.Document(e, neighborhood=True)
+            d, token = deepcopy(studio.contents(e_doc.data)), studio.revision(e_doc)
+            d.setdefault('life', {})['streets'] = dict(R20=dict(flow='dupla'))
+            e_doc.publish('apply', e_doc.preview([], studio=d, token=token))
+            self.assertEqual(t.read_bytes(), e.read_bytes())
+
+        cases = [
+            ('street', None, street_create, [dict(op='street', created=['R20'])]),
+            ('fields_street', seed_street,
+             [dict(op='fields', id='R20', fields=dict(kind='avenida', width=16))],
+             [dict(op='fields', created=[])]),
+            ('path', seed_street,
+             [dict(op='path', id='R20', path=[[260, -40], [295, -20], [330, -20]])],
+             [dict(op='path', created=[])]),
+            ('create_and_fields', None,
+             [dict(op='create', position=[280, 10], size=[10, 6, 12], kind='comercio'),
+              dict(op='fields', id='C', fields=dict(angle=25, color='paint_ochre'))],
+             [dict(op='create', created=['C']), dict(op='fields', created=[])]),
+            ('house', None,
+             [dict(op='house', position=[310, 20])],
+             [dict(op='house', created=['C'])]),
+            ('duplicate_house', None,
+             [dict(op='duplicate', id='A', position=[270, 50])],
+             [dict(op='duplicate', created=['C'])]),
+            ('place', None,
+             [dict(op='place', id='C196', position=[290, 50])],
+             [dict(op='place', created=[])]),
+            ('remove_lot', None,
+             [dict(op='remove', id='C196')],
+             [dict(op='remove', created=[])]),
+            ('remove_street_trims_life', seed_street_with_life,
+             [dict(op='remove', id='R20')],
+             [dict(op='remove', created=[])]),
+        ]
+        for name, setup, actions, expected in cases:
+            with self.subTest(op=name):
+                _, t_path, e_path = self._vila_pair()
+                if setup:
+                    setup(t_path, e_path)
+                self._assert_district_parity(t_path, e_path, actions, expected)
+                if name == 'duplicate_house':
+                    saved = studio.contents(editing.Document(t_path, neighborhood=True).data)
+                    self.assertIn('C/light/luz-001', saved['lights'])
+                    self.assertIn('C/npc/npc-001', saved['npcs'])
+                    self.assertIn('C', saved['finishes'])
+                elif name == 'remove_street_trims_life':
+                    saved = studio.contents(editing.Document(t_path, neighborhood=True).data)
+                    self.assertNotIn('R20', saved.get('life', {}).get('streets', {}))
+
+    def test_single_proposal_composition_and_one_undo(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        path = _vila_workspace(Path(temp.name))
+        cases = [
+            ('house_light_studio', dict(
+                district=dict(actions=[dict(op='house', position=[310, 20])]),
+                content=[dict(op='create_light', house='C', position=[1.0, 2.0, 2.0])],
+                studio=dict(lights={'C/light/luz-001': dict(power=9.0)}),
+            ), lambda doc, prop: (
+                self.assertEqual(prop['created'], [dict(op='house', created=['C']),
+                                                   dict(op='create_light', created=['C/light/luz-001'])]),
+                self.assertEqual(prop['operations']['district'], ['house']),
+                self.assertIn('C', doc.buildings),
+                self.assertEqual(studio.contents(doc.data)['lights']['C/light/luz-001']['power'], 9.0),
+            )),
+            ('house_construction_content', dict(
+                district=dict(actions=[dict(op='house', position=[310, 20])]),
+                construction=dict(house='C', actions=[dict(op='room', name='Anexo', floor=0, rect=[8.0, 0, 11.0, 4])]),
+                content=[dict(op='create_light', house='C', position=[9.5, 2.0, 2.0])],
+            ), lambda doc, prop: (
+                self.assertIn('Anexo', works._layout(doc, 'C')['rooms']),
+                self.assertIn('C/light/luz-001', studio.contents(doc.data)['lights']),
+            )),
+            ('street_and_life', dict(
+                district=dict(actions=[dict(op='street', path=[[260, -40], [290, -25], [320, -25]], kind='residencial')]),
+                studio=dict(life=dict(streets=dict(R20=dict(flow='dupla')))),
+            ), lambda doc, prop: (
+                self.assertIn('R20', doc.buildings),
+                self.assertEqual(studio.contents(doc.data)['life']['streets']['R20'], dict(flow='dupla')),
+            )),
+        ]
+        for name, payload, check in cases:
+            with self.subTest(case=name):
+                before = path.read_bytes()
+                doc = editing.Document(path, neighborhood=True)
+                proposal = change._preview(doc, payload, None)
+                self.assertEqual(path.read_bytes(), before)
+                doc.publish('apply', proposal)
+                check(editing.Document(path, neighborhood=True), proposal)
+                editing.Document(path, neighborhood=True).publish('undo')
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_district_refusals_keep_file(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        path = _vila_workspace(root / 'vila')
+        plan_path = root / 'vila' / 'plan.json'
+        tiny_path = root / 'tiny.json'
+        tiny_path.write_text(json.dumps(dict(
+            format=1,
+            buildings=[dict(id='S1', classification='scenery', position=[0, 0, 0], size=[8, 4, 8], kind='casa')],
+        )), encoding='utf-8')
+        before_vila = path.read_bytes()
+        before_plan = plan_path.read_bytes()
+        before_tiny = tiny_path.read_bytes()
+
+        cases = [
+            ('plan_source', plan_path, False, dict(district=dict(actions=[dict(op='house', position=[10, 10])])),
+             lambda d: (d['entity'] == 'district' and d['field'] == 'source'), before_plan),
+            ('exterior_op', path, True, dict(district=dict(actions=[dict(op='exterior', fields=dict(view=200))])),
+             lambda d: (d['entity'] == 'district' and d['field'] == 'actions[0]' and 'studio.exterior' in d['fix']), before_vila),
+            ('street_over_house', path, True, dict(district=dict(actions=[dict(op='street', path=[[-10, 4], [20, 4]])])),
+             lambda d: (d['entity'] == 'A' and d['field'] == 'position'), before_vila),
+            ('missing_id', path, True, dict(district=dict(actions=[dict(op='remove', id='INEXISTENTE')])),
+             lambda d: (d['entity'] == 'district' and d['field'] == 'actions[0]' and 'INEXISTENTE' in d['cause']), before_vila),
+            ('bad_path', path, True, dict(district=dict(actions=[dict(op='street', path=[[260, -40]])])),
+             lambda d: (d['entity'] == 'district' and d['field'] == 'actions[0]'), before_vila),
+            ('last_lot', tiny_path, True, dict(district=dict(actions=[dict(op='remove', id='S1')])),
+             lambda d: (d['entity'] == 'district' and d['field'] == 'actions[0]' and 'último lote' in d['cause']), before_tiny),
+            ('second_action_fails', path, True, dict(district=dict(actions=[
+                dict(op='house', position=[310, 20]),
+                dict(op='remove', id='Z'),
+            ])), lambda d: d['field'] == 'actions[1]', before_vila),
+            ('fields_not_dict', path, True, dict(district=dict(actions=[dict(op='fields', id='C196', fields=[])])),
+             lambda d: d['field'] == 'actions[0]', before_vila),
+            ('id_not_str', path, True, dict(district=dict(actions=[dict(op='remove', id=['A'])])),
+             lambda d: d['field'] == 'actions[0]', before_vila),
+            ('empty_section', path, True, dict(district=[]),
+             lambda d: (d['entity'] == 'change' and d['field'] == 'changes'), before_vila),
+            ('malformed_section', path, True, dict(district=['x']),
+             lambda d: (d['entity'] == 'district' and d['field'] == 'district'), before_vila),
+            ('unknown_field', path, True, dict(district=dict(actions=[dict(op='house', position=[310, 20], extra=1)])),
+             lambda d: d['field'] == 'actions[0]', before_vila),
+            ('missing_field', path, True, dict(district=dict(actions=[dict(op='place', id='C196')])),
+             lambda d: d['field'] == 'actions[0]', before_vila),
+        ]
+        for name, target, is_district, payload, check, before in cases:
+            with self.subTest(case=name):
+                doc = editing.Document(target, neighborhood=is_district)
+                with self.assertRaises(Invalid) as blocked:
+                    change._preview(doc, payload, None)
+                detail = blocked.exception.detail
+                self.assertTrue(all(detail[k] for k in ('entity', 'field', 'cause', 'fix')))
+                self.assertTrue(check(detail), f'{name}: detail inesperado {detail}')
+                self.assertEqual(target.read_bytes(), before)
+
 
 class EditorWindowParityTests(test_session.Case):
-    """Paridade ponta a ponta entre `Window.request('arrange', ...)` + `apply` e `change`."""
+    """Paridade ponta a ponta entre `Window.request('arrange'/'district', ...)` + `apply` e `change`."""
 
     def test_window_arrange_matches_change_apply(self):
         temp = TemporaryDirectory()
@@ -299,6 +584,30 @@ class EditorWindowParityTests(test_session.Case):
         _apply(t_path, dict(content=[dict(op='create_light', house='B', position=[1.0, 2.0, 3.0])]))
         # Window.send ordena chaves JSON; compara dados no apply e bytes exatos no undo.
         self.assertEqual(json.loads(t_path.read_bytes()), json.loads(e_path.read_bytes()))
+        self.assertEqual(window.request('undo'), '')
+        self.assertEqual(e_path.read_bytes(), before)
+
+    def test_window_district_matches_change_apply(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        t_path, _ = _workspace(Path(temp.name) / 'terminal')
+        e_dir = (Path(temp.name) / 'editor').resolve()
+        e_path, _ = _workspace(e_dir)
+        cases = e_dir / 'occurrences'
+        cases.mkdir()
+        for owner, name, value in ((occurrence, 'SCENE_DIR', e_dir), (occurrence, 'OCCURRENCES_DIR', cases),
+                                   (occurrence, 'VIG_PLAN', e_dir / 'plan.json')):
+            p = patch.object(owner, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        action = dict(op='street', path=[[200, -60], [225.981, -45], [245, -45]], kind='residencial')
+        before = e_path.read_bytes()
+        window = self.start(e_dir, dict(source='district.json', casa=None))
+        self.assertEqual(self.session.view.document.path.resolve(), e_path.resolve())
+        self.assertEqual(window.request('district', action), '')
+        self.assertEqual(window.request('apply'), '')
+        _apply(t_path, dict(district=dict(actions=[action])))
+        self.assertEqual(t_path.read_bytes(), e_path.read_bytes())
         self.assertEqual(window.request('undo'), '')
         self.assertEqual(e_path.read_bytes(), before)
 
@@ -354,10 +663,13 @@ class StudioPatchTests(unittest.TestCase):
              lambda d: self.assertEqual(d['acoustics'][self.asset], 'metal'),
              lambda d: self.assertNotIn('acoustics', d)),
             ('npcs',
-             dict(npcs={self.npc: dict(pose=blueprint.poses()[0], speed=1.2, mood=blueprint.moods()[0], mood_amount=0.5, marks=[mark])}),
-             dict(npcs={self.npc: dict(speed=None)}),
-             lambda d: self.assertEqual(d['npcs'][self.npc]['speed'], 1.2),
-             lambda d: self.assertNotIn('speed', d['npcs'][self.npc])),
+             dict(npcs={self.npc: dict(pose=blueprint.poses()[0], speed=1.2, mood=blueprint.moods()[0],
+                                      gesture=blueprint.gestures()[-1], mood_amount=0.5, marks=[mark])}),
+             dict(npcs={self.npc: dict(speed=None, gesture=None)}),
+             lambda d: (self.assertEqual(d['npcs'][self.npc]['speed'], 1.2),
+                        self.assertEqual(d['npcs'][self.npc]['gesture'], blueprint.gestures()[-1])),
+             lambda d: (self.assertNotIn('speed', d['npcs'][self.npc]),
+                        self.assertNotIn('gesture', d['npcs'][self.npc]))),
             ('lights',
              dict(lights={self.light: dict(power=5.0, color=[1.0, 0.8, 0.6], angle=60.0, direction=[0.0, -1.0, 0.0])}),
              dict(lights={self.light: dict(angle=None, direction=None)}),
@@ -374,15 +686,28 @@ class StudioPatchTests(unittest.TestCase):
              lambda d: self.assertEqual(d['objects'][self.obj]['name'], 'Mesa Nova'),
              lambda d: self.assertEqual(d['objects'][self.obj]['yaw'], 0.0)),
             ('instances',
-             dict(instances={self.inst: dict(solid=False, light=dict(offset=[0.0, 0.5, 0.0], power=2.0))}),
+             dict(instances={self.inst: dict(solid=False, grip=[0.1, 0.2, 0.3], light=dict(offset=[0.0, 0.5, 0.0], power=2.0))}),
              dict(instances=None),
-             lambda d: self.assertFalse(d['instances'][self.inst]['solid']),
+             lambda d: (self.assertFalse(d['instances'][self.inst]['solid']),
+                        self.assertEqual(d['instances'][self.inst]['grip'], [0.1, 0.2, 0.3])),
              lambda d: (self.assertEqual(d['instances'], {}), studio.entities(self.doc(), d))),
             ('devices',
              dict(devices={self.asset: 'tv'}),
              dict(devices={self.asset: None}),
              lambda d: self.assertEqual(d['devices'][self.asset], 'tv'),
              lambda d: self.assertNotIn('devices', d)),
+            ('players',
+             dict(players=dict(ana=dict(name='Ana', eye=1.78, view='terceira', plays=False,
+                                        carries=list(blueprint.gear()), starts=['kit_amostras'], walk=1.9))),
+             dict(players=dict(ana=None)),
+             lambda d: self.assertEqual(house.read_json(self.path)['studio']['players'], dict(ana=dict(name='Ana', walk=1.9))),
+             lambda d: self.assertNotIn('players', d)),
+            ('life',
+             dict(life=dict(people=12, seed=0, streets=dict(R1=dict(people=1.0, flow='dupla')))),
+             dict(life=dict(people=0, streets=dict(R1=dict(flow='auto')))),
+             lambda d: self.assertEqual(house.read_json(self.path)['studio']['life'],
+                                        dict(people=12, streets=dict(R1=dict(flow='dupla')))),
+             lambda d: self.assertNotIn('life', d)),
         ]
         if HAS_NUMPY:
             import motion_base
@@ -407,25 +732,43 @@ class StudioPatchTests(unittest.TestCase):
     def test_studio_refusals_keep_file(self):
         before = self.path.read_bytes()
         cases = [
-            ('finishes', dict(finishes=dict(B=dict(materials={'procedural: parquet': dict(roughness=2)})))),
-            ('finishes_empty_explicit', dict(finishes={'Z': {}})),
-            ('ambients', dict(ambients={'B/sala': dict(fog=5)})),
-            ('exterior', dict(exterior=dict(view=10))),
-            ('acoustics', dict(acoustics={self.asset: 'borracha'})),
-            ('npcs', dict(npcs={self.npc: dict(speed=5)})),
-            ('lights', dict(lights={self.light: dict(power=-1)})),
-            ('sounds', dict(sounds={self.sound: dict(volume=2)})),
-            ('objects', dict(objects={self.obj: dict(name='   ')})),
-            ('instances', dict(instances={self.inst: dict(scale=999)})),
-            ('devices', dict(devices={self.asset: 'geladeira'})),
+            ('finishes', dict(finishes=dict(B=dict(materials={'procedural: parquet': dict(roughness=2)}))), None),
+            ('finishes_empty_explicit', dict(finishes={'Z': {}}), None),
+            ('ambients', dict(ambients={'B/sala': dict(fog=5)}), None),
+            ('exterior', dict(exterior=dict(view=10)), None),
+            ('acoustics', dict(acoustics={self.asset: 'borracha'}), None),
+            ('npcs', dict(npcs={self.npc: dict(speed=5)}), None),
+            ('npcs_gesture', dict(npcs={self.npc: dict(gesture='Dançar')}), (self.npc, 'npc.gesture')),
+            ('lights', dict(lights={self.light: dict(power=-1)}), None),
+            ('sounds', dict(sounds={self.sound: dict(volume=2)}), None),
+            ('objects', dict(objects={self.obj: dict(name='   ')}), None),
+            ('instances', dict(instances={self.inst: dict(scale=999)}), None),
+            ('instances_grip_vec', dict(instances={self.inst: dict(grip=[0.1, 0.2])}), (self.inst, 'grip')),
+            ('instances_grip_range', dict(instances={self.inst: dict(grip=[4, 0, 0])}), None),
+            ('devices', dict(devices={self.asset: 'geladeira'}), None),
+            ('players_reserved', dict(players=dict(bane=dict(name='Bane'))), ('bane', 'players')),
+            ('players_two_plays', dict(players=dict(ana=dict(name='Ana', plays=True),
+                                                    bruno=dict(name='Bruno', plays=True))), ('bruno', 'players.plays')),
+            ('players_eye', dict(players=dict(ana=dict(name='Ana', eye=3))), ('ana', 'players.eye')),
+            ('players_view', dict(players=dict(ana=dict(name='Ana', view='primeira'))), ('ana', 'players.view')),
+            ('players_carries', dict(players=dict(ana=dict(name='Ana', model='mara'))), ('ana', 'players.carries')),
+            ('life_people', dict(life=dict(people=99)), ('bairro', 'life.people')),
+            ('life_flow', dict(life=dict(streets={'R1': dict(flow='x')})), ('R1', 'flow')),
+            ('life_street_bad_type', dict(life=dict(streets={'R1': 'x'})), ('R1', 'life.streets')),
         ]
         if HAS_NUMPY:
-            cases.append(('motion', dict(motion={'*': dict(depth=1.0)})))
-        for name, patch_data in cases:
+            cases.append(('motion', dict(motion={'*': dict(depth=1.0)}), None))
+        for name, patch_data, expected in cases:
             with self.subTest(case=name):
-                with self.assertRaises(Invalid):
+                with self.assertRaises(Invalid) as blocked:
                     change._preview(self.doc(), dict(studio=patch_data), None)
+                if expected is not None:
+                    self.assertEqual((blocked.exception.detail['entity'], blocked.exception.detail['field']), expected)
                 self.assertEqual(self.path.read_bytes(), before)
+        # Em --plan (sem chave buildings), _trim_life não falha e remove ruas inexistentes.
+        plan_doc = editing.Document(district.DEFAULT_PLAN, neighborhood=False)
+        plan_prop = change._preview(plan_doc, dict(studio=dict(life=dict(people=6, streets={'R-apagada': dict(cars=2)}))), None)
+        self.assertEqual(plan_prop['data']['life'], dict(people=6))
         with self.assertRaises(Invalid) as unknown:
             change._preview(self.doc(), dict(studio=dict(desconhecida={})), None)
         for section in change.STUDIO_SECTIONS:
@@ -549,6 +892,31 @@ class CatalogShowAndCliTests(unittest.TestCase):
         cat = change._catalog()
         self.assertTrue(cat['ok'])
         self.assertEqual(cat['order'], list(change.SECTIONS))
+        self.assertEqual(cat['order'][0], 'district')
+        dist = cat['sections']['district']
+        self.assertEqual(tuple(dist['operations']), change.DISTRICT_OPS)
+        self.assertNotIn('exterior', dist['operations'])
+        self.assertEqual(dist['streets']['kinds'], streets.KINDS)
+        self.assertEqual(dist['streets']['floors'], streets.FLOORS)
+        self.assertEqual(dist['streets']['toggles'], streets.TOGGLES)
+        self.assertEqual(dist['streets']['counts'], list(streets.COUNTS))
+        self.assertEqual(dist['streets']['max_length'], dict(max=streets._LONGEST, unit='m'))
+        self.assertEqual(list(dist['streets']['fields']), list(streets.FIELDS))
+        for key, (lo, hi) in streets.RANGES.items():
+            entry = dist['streets']['fields'][key]
+            self.assertEqual((entry['min'], entry['max']), (lo, hi))
+        self.assertEqual(set(dist['streets']['defaults']), {'', *streets.KINDS})
+        self.assertEqual(set(dist['streets']['furniture']), set(furniture.SIZE))
+        self.assertEqual(dist['scenery']['kinds'], scenery.KINDS)
+        self.assertEqual(dist['scenery']['colors'], scenery.COLORS)
+        self.assertEqual(set(dist['scenery']['least']), set(scenery.LEAST))
+        self.assertEqual(list(dist['scenery']['fields']), list(district._SCENERY))
+        # Números soltos omitidos não aparecem repetidos no catálogo.
+        self.assertNotIn('min', dist['scenery']['fields']['angle'])
+        self.assertNotIn('values', dist['scenery']['fields']['turn'])
+        self.assertNotIn('min', dist['streets']['fields']['color'])
+        self.assertNotIn('max_length', dist['streets']['fields']['name'])
+        self.assertNotIn('min_points', dist['streets']['fields']['path'])
         self.assertEqual(cat['sections']['construction']['operations'].keys(), works.OPERATIONS.keys())
         self.assertEqual(tuple(cat['sections']['content']['operations']), change.CONTENT_OPS)
         for op_spec in cat['sections']['content']['operations'].values():
@@ -573,22 +941,66 @@ class CatalogShowAndCliTests(unittest.TestCase):
             self.assertEqual((st['exterior'][key]['default'], st['exterior'][key]['min'], st['exterior'][key]['max']), (default, lo, hi))
         self.assertEqual(st['devices']['values'], list(studio.DEVICE_KINDS))
         self.assertEqual(st['acoustics']['values'], list(acoustics.MATERIALS))
+        self.assertEqual(st['npcs']['fields']['gesture'], dict(values=list(blueprint.gestures())))
         self.assertEqual((st['npcs']['fields']['speed']['min'], st['npcs']['fields']['speed']['max']), studio.NPC_SPEED)
         self.assertEqual((st['npcs']['fields']['marks']['ranges']['radius']['min'],
                           st['npcs']['fields']['marks']['ranges']['radius']['max']), blueprint.MARK_RANGE['radius'])
+        self.assertEqual(st['instances']['fields']['grip'], dict(type='vec3', unit='m'))
+        self.assertNotIn('min', st['instances']['fields']['grip'])
+        self.assertNotIn('max', st['instances']['fields']['grip'])
         self.assertEqual((st['instances']['fields']['scale']['min'], st['instances']['fields']['scale']['max']),
                          (editing.MIN_SCALE, editing.MAX_SCALE))
         self.assertEqual(st['instances']['fields']['yaw']['max'], editing.MAX_YAW)
+        players = st['players']
+        defaults = studio._player_defaults()
+        self.assertTrue(players['trimmed_defaults'])
+        self.assertEqual(players['id_pattern'], studio.PLAYER_ID.pattern)
+        self.assertEqual(set(players['fields']), set(studio.PLAYER_FIELDS))
+        self.assertEqual(players['fields']['model'], dict(values=sorted(studio._player_models()), default=studio._player_body()))
+        self.assertEqual(players['fields']['view'], dict(type='string', default=defaults['view']))
+        self.assertNotIn('values', players['fields']['view'])
+        self.assertEqual(players['fields']['carries'], dict(type='list', values=list(blueprint.gear()), default=list(defaults['carries'])))
+        self.assertEqual(players['fields']['starts'], dict(type='list', values=list(studio.COUNTED_GEAR), default=list(defaults['starts'])))
+        self.assertEqual(players['fields']['plays'], dict(type='bool', default=defaults['plays']))
+        for key, (default, lo, hi) in studio.PLAYER_RANGE.items():
+            entry = players['fields'][key]
+            self.assertEqual((entry['default'], entry['min'], entry['max']), (default, lo, hi))
+        life_cat = st['life']
+        self.assertTrue(life_cat['trimmed_defaults'])
+        for key, (default, lo, hi) in life.RANGE.items():
+            entry = life_cat['fields'][key]
+            self.assertEqual((entry['default'], entry['min'], entry['max']), (default, lo, hi))
+            self.assertEqual(entry.get('type') == 'int', key in life.WHOLE)
+        for key, default in life.HOURS.items():
+            entry = life_cat['fields'][key]
+            self.assertEqual(entry, dict(type='list', length=len(default), default=list(default)))
+            self.assertNotIn('min', entry)
+            self.assertNotIn('max', entry)
+        for key, (default, lo, hi) in life.STREET.items():
+            entry = life_cat['fields']['streets']['fields'][key]
+            self.assertEqual((entry['default'], entry['min'], entry['max']), (default, lo, hi))
+        self.assertEqual(life_cat['fields']['streets']['fields']['flow'],
+                         dict(values=list(life.FLOWS), default=life._STREET['flow']))
+        self.assertEqual(cat['units']['time'], 'h')
         json.dumps(cat, allow_nan=False)
 
     def test_show_table_and_errors(self):
-        _apply(self.path, dict(studio=dict(ambients={'B/sala': dict(reverb=1.4)})))
+        _apply(self.path, dict(studio=dict(
+            ambients={'B/sala': dict(reverb=1.4)},
+            players=dict(ana=dict(name='Ana', walk=1.9)),
+            life=dict(people=12, streets=dict(R1=dict(flow='dupla'))),
+        )))
         doc = self.doc()
         token = studio.revision(doc)
         asset_id, _ = _asset(self.path)
         for section, entity, check in (
+            ('district', None, lambda r: self.assertTrue({'A', 'B', 'R1'} <= set(r['data']))),
+            ('district', 'R1', lambda r: self.assertEqual((r['entity'], r['data']['id']), ('R1', 'R1'))),
             ('ambients', None, lambda r: self.assertEqual(r['data'], {'B/sala': dict(reverb=1.4)})),
             ('ambients', 'B/sala', lambda r: self.assertEqual((r['entity'], r['data']), ('B/sala', dict(reverb=1.4)))),
+            ('players', None, lambda r: self.assertEqual(r['data'], dict(ana=dict(name='Ana', walk=1.9)))),
+            ('players', 'ana', lambda r: self.assertEqual((r['entity'], r['data']), ('ana', dict(name='Ana', walk=1.9)))),
+            ('life', None, lambda r: self.assertEqual(r['data'], dict(people=12, streets=dict(R1=dict(flow='dupla'))))),
             ('construction', None, lambda r: self.assertIn('B', r['data'])),
             ('construction', 'B', lambda r: self.assertEqual(r['entity'], 'B')),
             ('scene', asset_id, lambda r: self.assertEqual(r['entity'], asset_id)),
@@ -600,11 +1012,16 @@ class CatalogShowAndCliTests(unittest.TestCase):
                 result = change._show(doc, section, entity)
                 self.assertEqual((result['ok'], result['revision']), (True, token))
                 check(result)
-        for section, entity in (('desconhecida', None), ('ambients', 'B/inexistente'), ('construction', 'C'),
-                                ('scene', 'B/asset/inexistente'), ('studio', 'nao-existe'), ('blueprint', 'nao-existe')):
+        for section, entity in (('desconhecida', None), ('district', 'Z'), ('ambients', 'B/inexistente'), ('players', 'inexistente'),
+                                ('construction', 'C'), ('scene', 'B/asset/inexistente'),
+                                ('studio', 'nao-existe'), ('blueprint', 'nao-existe')):
             with self.subTest(bad=(section, entity)):
                 with self.assertRaises(Invalid):
                     change._show(doc, section, entity)
+        plan_doc = editing.Document(district.DEFAULT_PLAN, neighborhood=False)
+        with self.assertRaises(Invalid) as blocked:
+            change._show(plan_doc, 'district')
+        self.assertEqual((blocked.exception.detail['entity'], blocked.exception.detail['field']), ('district', 'source'))
 
     def test_cli_json_roundtrip_and_errors(self):
         code, out, err = _run_cli(['change', 'catalog', '--json'])
@@ -614,25 +1031,43 @@ class CatalogShowAndCliTests(unittest.TestCase):
         self.assertEqual((code, err), (0, ''))
         self.assertEqual(json.loads(out)['revision'], studio.revision(self.doc()))
 
+        code, out, err = _run_cli(['change', 'show', '--district', str(self.path), '--section', 'district', '--entity', 'R1', '--json'])
+        self.assertEqual((code, err), (0, ''))
+        shown = json.loads(out)
+        self.assertTrue(shown['ok'])
+        self.assertEqual((shown['entity'], shown['data']['id']), ('R1', 'R1'))
+
         before = self.path.read_bytes()
         changes_file, proposal_file = self.root / 'changes.json', self.root / 'proposal.json'
-        changes_file.write_text(json.dumps(dict(studio=dict(ambients={'B/sala': dict(reverb=1.5)}))))
+        changes_file.write_text(json.dumps(dict(
+            district=dict(actions=[dict(op='street', path=[[200, -60], [225.981, -45], [245, -45]], kind='residencial')]),
+            studio=dict(ambients={'B/sala': dict(reverb=1.5)}),
+        )))
         code, out, err = _run_cli(['change', 'preview', '--district', str(self.path), '--changes', str(changes_file), '--json'])
         self.assertEqual((code, err), (0, ''))
         proposal_file.write_text(out)
         self.assertEqual(self.path.read_bytes(), before)
-        for argv in (['change', 'apply', '--district', str(self.path), '--proposal', str(proposal_file), '--json'],
-                     ['change', 'undo', '--district', str(self.path), '--json']):
-            code, out, err = _run_cli(argv)
-            self.assertEqual((code, err), (0, ''))
-            self.assertTrue(json.loads(out)['ok'])
+        code, out, err = _run_cli(['change', 'apply', '--district', str(self.path), '--proposal', str(proposal_file), '--json'])
+        self.assertEqual((code, err), (0, ''))
+        receipt = json.loads(out)
+        self.assertTrue(receipt['ok'])
+        self.assertIn('district', receipt['affected'])
+        code, out, err = _run_cli(['change', 'undo', '--district', str(self.path), '--json'])
+        self.assertEqual((code, err), (0, ''))
+        self.assertTrue(json.loads(out)['ok'])
         self.assertEqual(self.path.read_bytes(), before)
 
         bad_file = self.root / 'bad.json'
-        for argv, payload in (
-            (['change', 'show', '--district', str(self.path), '--section', 'desconhecida', '--json'], None),
-            (['change', 'preview', '--district', str(self.path), '--changes', str(bad_file), '--json'], dict(studio=dict(desconhecida={}))),
-            (['change', 'preview', '--district', str(self.path), '--changes', str(bad_file), '--json'], dict(studio=dict(ambients={'B/sala': dict(fog=5)}))),
+        for argv, payload, expected in (
+            (['change', 'show', '--district', str(self.path), '--section', 'desconhecida', '--json'], None, None),
+            (['change', 'preview', '--plan', str(self.root / 'plan.json'), '--changes', str(bad_file), '--json'],
+             dict(district=dict(actions=[dict(op='house', position=[10, 10])])), ('district', 'source')),
+            (['change', 'preview', '--district', str(self.path), '--changes', str(bad_file), '--json'], dict(studio=dict(desconhecida={})), None),
+            (['change', 'preview', '--district', str(self.path), '--changes', str(bad_file), '--json'], dict(studio=dict(ambients={'B/sala': dict(fog=5)})), None),
+            (['change', 'preview', '--district', str(self.path), '--changes', str(bad_file), '--json'],
+             dict(studio=dict(players=dict(ana=dict(name='Ana', eye=3)))), ('ana', 'players.eye')),
+            (['change', 'preview', '--district', str(self.path), '--changes', str(bad_file), '--json'],
+             dict(studio=dict(life=dict(people=99))), ('bairro', 'life.people')),
         ):
             with self.subTest(argv=argv, payload=payload):
                 if payload is not None:
@@ -641,6 +1076,8 @@ class CatalogShowAndCliTests(unittest.TestCase):
                 self.assertEqual((code, out), (1, ''))
                 body = json.loads(err)
                 self.assertFalse(body['ok'])
+                if expected is not None:
+                    self.assertEqual((body['detail']['entity'], body['detail']['field']), expected)
                 self.assertTrue(all(body['detail'][k] for k in ('entity', 'field', 'cause', 'fix')))
 
 

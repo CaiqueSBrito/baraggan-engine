@@ -1,4 +1,4 @@
-"""Proposta única de cena, planta, blueprint, conteúdo e studio: prévia, gravação e histórico.
+"""Proposta única de bairro, cena, planta, blueprint, conteúdo e studio: prévia, gravação e histórico.
 
 Na seção `studio`, aplica JSON Merge Patch (RFC 7386: `null` remove), podando objetos
 esvaziados por `null` (exceto seções fixas como `instances`) e limpando valores padrão.
@@ -11,13 +11,29 @@ import acoustics
 import authoring
 import blueprint
 import construction
+import district
 import editing
+import furniture
+import life
+import scenery
+import streets
 import stretch
 import works
 from structure import Invalid, vector
 import studio
 
-SECTIONS = ('construction', 'content', 'studio', 'blueprint', 'scene')
+SECTIONS = ('district', 'construction', 'content', 'studio', 'blueprint', 'scene')
+DISTRICT_SPECS = {
+    'create':    dict(required=('position', 'size'), optional=('kind',)),
+    'street':    dict(required=('path',), optional=('kind', 'width')),
+    'house':     dict(required=('position',), optional=()),
+    'place':     dict(required=('id', 'position'), optional=('size',)),
+    'fields':    dict(required=('id', 'fields'), optional=()),
+    'path':      dict(required=('id', 'path'), optional=()),
+    'duplicate': dict(required=('id', 'position'), optional=()),
+    'remove':    dict(required=('id',), optional=()),
+}
+DISTRICT_OPS = tuple(DISTRICT_SPECS)
 CONTENT_SPECS = {
     'add':           dict(required=('house', 'name', 'position', 'yaw'), optional=('category', 'model'), house='required'),
     'dialogue':      dict(required=('entity', 'lines'), optional=('house',), house='optional'),
@@ -45,12 +61,26 @@ CONTENT_OPS = tuple(CONTENT_SPECS)
 STUDIO_SECTIONS = (
     'finishes', 'ambients', 'exterior', 'acoustics', 'motion',
     'npcs', 'lights', 'sounds', 'objects', 'instances', 'devices',
+    'players', 'life',
 )
+
+
+def _trim_life(data, doc):
+    block = data.get('life')
+    streets = [row['id'] for row in doc.data.get('buildings', []) if row.get('classification') == 'street']
+    if isinstance(block, dict) and isinstance(block.get('streets'), dict):
+        if any(not isinstance(item, dict) for name, item in block['streets'].items() if name in streets):
+            return
+    life.trim(data, streets)
+
+
 STUDIO_TRIMMERS = {
-    'ambients': studio.trim_ambients,
+    'ambients': lambda data, _doc: studio.trim_ambients(data),
+    'players': lambda data, _doc: studio.trim_players(data),
+    'life': _trim_life,
 }
 SHOW_SECTIONS = (
-    *STUDIO_SECTIONS, 'imports', 'prefabs', 'removed', 'graphs', 'bindings',
+    'district', *STUDIO_SECTIONS, 'imports', 'prefabs', 'removed', 'graphs', 'bindings',
     'studio', 'blueprint', 'construction', 'scene',
 )
 FIX = 'Corrija o campo indicado e gere outra prévia'
@@ -105,6 +135,47 @@ def _candidate(doc, layout):
     data = deepcopy(doc.data)
     construction.stage(doc, data, layout['house'], layout['design'])
     return doc._candidate(data)
+
+
+def _district(doc, section, data):
+    if not doc.neighborhood:
+        raise Invalid('district', 'source', 'planta isolada não tem lotes nem ruas',
+                      'Use --district com um arquivo de bairro')
+    if not isinstance(section, dict) or section.keys() != {'actions'} or not isinstance(section['actions'], list):
+        raise Invalid('district', 'district', 'seção inválida', 'Use {"actions": [...]}')
+    disk = doc.data['buildings']
+    rows = deepcopy(disk)
+    created = []
+    for index, raw in enumerate(section['actions']):
+        with _section('district', f'actions[{index}]'):
+            if not isinstance(raw, dict):
+                raise ValueError(f'operação de bairro inválida: use {", ".join(DISTRICT_OPS)}')
+            op = raw.get('op')
+            if op == 'exterior':
+                raise Invalid('exterior', 'op', 'operação exterior já é coberta por studio.exterior',
+                              'Use a seção studio.exterior')
+            if op not in DISTRICT_SPECS:
+                raise ValueError(f'operação de bairro inválida: use {", ".join(DISTRICT_OPS)}')
+            spec = DISTRICT_SPECS[op]
+            allowed = {'op', *spec['required'], *spec['optional']}
+            extra = sorted(raw.keys() - allowed)
+            if extra:
+                raise ValueError(f'{op}: campos desconhecidos: {", ".join(extra)}')
+            for req in spec['required']:
+                if req not in raw:
+                    raise ValueError(f'{op}: campo obrigatório ausente: {req}')
+            if 'id' in raw and (not isinstance(raw['id'], str) or not raw['id']):
+                raise Invalid(str(raw['id']), 'id', 'lote inválido', 'Informe o ID do lote em texto')
+            if op == 'fields' and not isinstance(raw['fields'], dict):
+                raise Invalid(raw['id'], 'fields', 'mapa de ajustes inválido', 'Informe um objeto JSON em fields')
+            before_ids = {row['id'] for row in rows}
+            rows, data = district.edit(rows, data, raw, folder=doc.path.parent)
+            # Valida o lote e sobreposições de volumes apontando o índice actions[index].
+            doc._candidate(dict(doc.data, buildings=rows))
+            created.append(dict(op=op, created=[row['id'] for row in rows if row['id'] not in before_ids]))
+    merged = district.merge(rows, disk, None)
+    lots = None if merged == disk else merged
+    return lots, created, data
 
 
 def _layout(doc, section, data):
@@ -236,7 +307,7 @@ def _merge_patch(target, patch):
     return result, pruned
 
 
-def _studio(data, section):
+def _studio(doc, data, section):
     if section is None:
         return
     if not isinstance(section, dict):
@@ -262,12 +333,13 @@ def _studio(data, section):
             else:
                 data[key] = merged
     for trim in STUDIO_TRIMMERS.values():
-        trim(data)
+        trim(data, doc)
 
 
 def _operations(sections):
     blueprint_section = sections.get('blueprint') or {}
     return dict(
+        district=[item.get('op') for item in (sections.get('district') or {}).get('actions', [])],
         construction=[item.get('op') for item in (sections.get('construction') or {}).get('actions', [])],
         content=[item.get('op') for item in (sections.get('content') or [])],
         studio=sorted((sections.get('studio') or {}).keys()),
@@ -282,11 +354,25 @@ def _preview(doc, value, revision):
     if revision not in (None, token):
         raise Invalid('studio', 'revision', 'revisão mudou', 'Consulte novamente antes de gerar outra prévia')
     data = deepcopy(studio.contents(doc.data))
-    layout, moved = _layout(doc, sections['construction'], data) if sections.get('construction') is not None else (None, {})
-    # Conteúdo, inspetor e blueprint leem a planta já com as operações de construção.
-    source = doc if layout is None else _candidate(doc, layout)
-    created = _content(source, data, sections.get('content'))
-    _studio(data, sections.get('studio'))
+    if sections.get('district') is not None:
+        lots, district_created, data = _district(doc, sections['district'], data)
+    else:
+        lots, district_created = None, []
+    source = doc if lots is None else doc._candidate(dict(doc.data, buildings=lots))
+    if lots is not None:
+        # Rua apagada sai de life.streets mesmo quando a seção studio não foi enviada.
+        _trim_life(data, source)
+    layout, moved = _layout(source, sections['construction'], data) if sections.get('construction') is not None else (None, {})
+    # Conteúdo, inspetor e blueprint leem o bairro e a planta já com as operações anteriores.
+    if layout is not None:
+        source = _candidate(source, layout)
+    preview_layout = layout
+    if lots is not None and layout is not None and layout['house'] not in doc.buildings:
+        # Casa criada nesta mesma proposta não existe em doc.data: a planta dela vai em buildings.
+        lots = source.data['buildings']
+        preview_layout = None
+    created = district_created + _content(source, data, sections.get('content'))
+    _studio(source, data, sections.get('studio'))
     _blueprint(data, sections.get('blueprint'))
     scene = sections.get('scene')
     if scene is None:
@@ -299,7 +385,7 @@ def _preview(doc, value, revision):
              else item for item in scene]
     scene += [dict(id=key, after=dict(position=position)) for key, position in moved.items() if key not in asked]
     try:
-        report = doc.preview(scene, studio=data, token=token, layout=layout)
+        report = doc.preview(scene, studio=data, token=token, layout=preview_layout, buildings=lots)
     except Invalid:
         raise
     except ValueError as error:
@@ -356,6 +442,7 @@ def _motion_catalog():
 def _studio_catalog():
     clips = sorted(acoustics.clips())
     materials = list(acoustics.MATERIALS)
+    defaults = studio._player_defaults()
     light_fields = _fields_from_table(
         studio._LIGHT_FIELDS,
         units=dict(position='m', range='m', radius='m', angle='deg'),
@@ -405,6 +492,7 @@ def _studio_catalog():
                 uncategorized=dict(type='list'),
                 pose=dict(values=list(blueprint.poses())),
                 mood=dict(values=list(blueprint.moods())),
+                gesture=dict(values=list(blueprint.gestures())),
                 gaze=dict(values=list(studio.NPC_GAZES)),
                 speed=dict(min=studio.NPC_SPEED[0], max=studio.NPC_SPEED[1], unit='m/s'),
                 push_yaw=dict(min=studio.NPC_PUSH_YAW[0], max=studio.NPC_PUSH_YAW[1], unit='deg'),
@@ -448,10 +536,121 @@ def _studio_catalog():
                 yaw=dict(min=-editing.MAX_YAW, max=editing.MAX_YAW, unit='deg'),
                 scale=dict(min=editing.MIN_SCALE, max=editing.MAX_SCALE),
                 solid=dict(type='bool'),
+                grip=dict(type='vec3', unit='m'),
                 light=instance_light_fields,
             ),
         ),
         devices=dict(values=list(studio.DEVICE_KINDS)),
+        players=dict(
+            trimmed_defaults=True,
+            id_pattern=studio.PLAYER_ID.pattern,
+            fields=dict(
+                name=dict(type='string'),
+                model=dict(values=sorted(studio._player_models()), default=studio._player_body()),
+                view=dict(type='string', default=defaults['view']),
+                **_fields_from_range(
+                    studio.PLAYER_RANGE,
+                    units=dict(eye='m', stoop='m', walk='m/s', run='m/s', sneak='m/s'),
+                ),
+                carries=dict(type='list', values=list(blueprint.gear()), default=list(defaults['carries'])),
+                starts=dict(type='list', values=list(studio.COUNTED_GEAR), default=list(defaults['starts'])),
+                plays=dict(type='bool', default=defaults['plays']),
+            ),
+        ),
+        life=dict(
+            trimmed_defaults=True,
+            fields=dict(
+                **{
+                    name: entry | (dict(type='int') if name in life.WHOLE else {})
+                    for name, entry in _fields_from_range(life.RANGE, units=dict(open='h', close='h')).items()
+                },
+                **{
+                    name: dict(type='list', length=len(default), default=list(default))
+                    for name, default in life.HOURS.items()
+                },
+                streets=dict(
+                    fields=dict(
+                        **_fields_from_range(life.STREET),
+                        flow=dict(values=list(life.FLOWS), default=life._STREET['flow']),
+                    ),
+                ),
+            ),
+        ),
+    )
+
+
+def _district_catalog():
+    # Constantes ausentes nos módulos de origem (omitidas do catálogo em vez de repetir número solto):
+    # - streets.py: pontos de path (2..32), distância mínima entre pontos (1 m), folga de comprimento
+    #   (width+1 m), folga do canteiro (width-4 m), mínimo do retorno (edge+1 m), limite de name (48),
+    #   faixa dos canais de color (0..1).
+    # - district.py: faixa de angle (-45..45 deg) em _angle e valores de turn (range(4)) em _instance.
+    street_units = dict(
+        width='m', sidewalk='m', median='m', corner='m', turnaround='m',
+        curb='m', drains='m', spacing='m', range='m', planting='m',
+    )
+    street_fields = {}
+    for name in streets.FIELDS:
+        if name == 'kind':
+            street_fields[name] = dict(values=['', *streets.KINDS])
+        elif name == 'path':
+            street_fields[name] = dict(type='list', unit='m')
+        elif name == 'name':
+            street_fields[name] = dict(type='string')
+        elif name in streets.RANGES:
+            lo, hi = streets.RANGES[name]
+            entry = dict(min=lo, max=hi)
+            if name in streets.COUNTS:
+                entry['type'] = 'int'
+            if name in street_units:
+                entry['unit'] = street_units[name]
+            street_fields[name] = entry
+        elif name == 'floor':
+            street_fields[name] = dict(values=list(streets.FLOORS))
+        elif name == 'color':
+            street_fields[name] = dict(type='vec3')
+        elif name in streets.TOGGLES:
+            street_fields[name] = dict(type='bool')
+        else:
+            street_fields[name] = {}
+    scenery_fields = {}
+    for name in district._SCENERY:
+        if name == 'kind':
+            scenery_fields[name] = dict(values=list(scenery.KINDS))
+        elif name == 'color':
+            scenery_fields[name] = dict(values=list(scenery.COLORS))
+        elif name == 'turn':
+            scenery_fields[name] = dict(type='int')
+        elif name == 'lamp':
+            scenery_fields[name] = dict(type='bool')
+        elif name == 'angle':
+            scenery_fields[name] = dict(type='number', unit='deg')
+        else:
+            scenery_fields[name] = {}
+    return dict(
+        operations={
+            op: dict(required=list(spec['required']), optional=list(spec['optional']))
+            for op, spec in DISTRICT_SPECS.items()
+        },
+        streets=dict(
+            kinds=dict(streets.KINDS),
+            floors=dict(streets.FLOORS),
+            toggles=dict(streets.TOGGLES),
+            counts=list(streets.COUNTS),
+            max_length=dict(max=streets._LONGEST, unit='m'),
+            defaults={kind: deepcopy(streets.defaults(kind)) for kind in ('', *streets.KINDS)},
+            fields=street_fields,
+            furniture={
+                name: dict(half_width=half_w, half_depth=half_d, height=height, sound=sound)
+                for name, (half_w, half_d, height, sound) in furniture.SIZE.items()
+            },
+        ),
+        scenery=dict(
+            kinds=dict(scenery.KINDS),
+            colors=dict(scenery.COLORS),
+            least={kind: dict(side=side, height=height, unit='m') for kind, (side, height) in scenery.LEAST.items()},
+            fields=scenery_fields,
+        ),
     )
 
 
@@ -471,8 +670,9 @@ def _catalog():
     return dict(
         ok=True,
         order=list(SECTIONS),
-        units=dict(length='m', angle='deg', speed='m/s', impulse='N·s', memory='MiB', deviation='px'),
+        units=dict(length='m', angle='deg', speed='m/s', impulse='N·s', memory='MiB', deviation='px', time='h'),
         sections=dict(
+            district=_district_catalog(),
             construction={k: wcat[k] for k in ('unit', 'operations', 'cores', 'openings', 'axes', 'constraints')},
             content=dict(
                 operations=content_ops,
@@ -501,7 +701,19 @@ def _show(doc, section, entity=None):
                       f'Use uma das seções aceitas: {", ".join(SHOW_SECTIONS)}')
     token = studio.revision(doc)
     data = studio.contents(doc.data)
-    if section == 'studio':
+    if section == 'district':
+        if not doc.neighborhood:
+            raise Invalid('district', 'source', 'planta isolada não tem lotes nem ruas',
+                          'Use --district com um arquivo de bairro')
+        lots = {row['id']: row for row in doc.data['buildings']}
+        if entity is None:
+            content = lots
+        elif entity not in lots:
+            raise Invalid(entity, 'district', 'lote não encontrado no bairro',
+                          'Consulte change show --section district')
+        else:
+            content = lots[entity]
+    elif section == 'studio':
         if entity is None:
             content = data
         else:
@@ -562,6 +774,8 @@ def _show(doc, section, entity=None):
 def _receipt(report):
     # A revisão do relatório é a anterior à gravação; devolvê-la induziria a uma prévia recusada.
     affected = set(report['affected']) | {change['id'] for change in report['changes']}
+    if 'buildings' in report:
+        affected.add('district')
     if 'construction' in report:
         affected.add(report['construction']['house'])
     return dict(ok=True, affected=sorted(affected))
@@ -605,8 +819,8 @@ def _scope(parser):
 def register(commands):
     group = commands.add_parser(
         'change',
-        help='Proposta única de cena, planta, blueprint, conteúdo e studio',
-        description='Ordem: construction, content, studio (JSON Merge Patch RFC 7386 com poda de objetos esvaziados por null e limpeza de padrões), blueprint e scene.',
+        help='Proposta única de bairro, cena, planta, blueprint, conteúdo e studio',
+        description='Ordem: district, construction, content, studio (JSON Merge Patch RFC 7386 com poda de objetos esvaziados por null e limpeza de padrões), blueprint e scene.',
         allow_abbrev=False,
     )
     operations = group.add_subparsers(dest='operation', required=True)

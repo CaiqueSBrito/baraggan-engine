@@ -9,6 +9,7 @@ import bake
 import blueprint
 import editing
 import models
+import seats
 import studio
 
 
@@ -64,6 +65,9 @@ def prepare(doc, d, root, entities, index, previous=None, *, ready=True):
     data = dict(entities=local, names=names, removed=ranges, layers=index['layers'], lamps=index['lamps'],
                 root=root, devices=devices(d, local), sound=acoustics.resolve(d, index, root),
                 ambients=ambients)
+    seated = seats.find(doc.path, d, entities)
+    if seated:
+        data['seats'] = seated
     slip = acoustics.slips(d, index, root)
     if any(slip):
         data['slips'] = slip
@@ -81,6 +85,8 @@ def build(source, output, root='A', neighborhood=False):
         data['studio']['finishes'] = d['finishes']
     if 'motion' in d:
         data['studio']['motion'] = d['motion']
+    if d.get('players'):
+        data['studio']['players'] = d['players']
     if 'npcs' in d:
         npcs = {k: v for k, v in d['npcs'].items() if k.startswith(root+'/npc/')}
         if npcs:

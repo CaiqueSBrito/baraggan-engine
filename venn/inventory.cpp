@@ -58,6 +58,7 @@ std::string_view refusalText(Refusal refusal) {
     case Refusal::NoHammer: return "O martelo não faz parte da carga deste caso.";
     case Refusal::NotNearCargo: return "Fique junto à caçamba para mexer no estoque.";
     case Refusal::NoKit: return "Retire o equipamento na caçamba antes de equipar a espingarda.";
+    case Refusal::NoShotgun: return "Este personagem não usa espingarda.";
     }
     throw std::logic_error("motivo de recusa desconhecido");
 }
@@ -116,6 +117,9 @@ std::optional<Tool> Inventory::fromLegacy(int oldTool, const std::array<int, 3>&
 
 int Inventory::inHand(Tool tool) const { return toolSpec(tool).standalone ? 0 : hand_[index(tool)]; }
 int Inventory::inDepot(Tool tool) const { return toolSpec(tool).standalone ? 0 : depot_[index(tool)]; }
+int Inventory::total(Tool tool) const {
+    return toolSpec(tool).standalone ? 0 : load_.hand[index(tool)] + load_.depot[index(tool)];
+}
 std::optional<Tool> Inventory::equipped() const { return equipped_; }
 int Inventory::trapStock() const { return trap_; }
 
@@ -141,6 +145,7 @@ Refusal Inventory::store(Tool tool) {
 Refusal Inventory::equip(Tool tool) {
     if (toolSpec(tool).standalone) {
         if (tool == Tool::Hammer && !load_.hammer) return Refusal::NoHammer;
+        if (tool == Tool::Shotgun && !load_.shotgun) return Refusal::NoShotgun;
     } else if (hand_[index(tool)] == 0) {
         return Refusal::NotInHand;
     }

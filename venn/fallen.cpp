@@ -151,6 +151,8 @@ void Fallen::advance(std::span<const Downed> downed, const Room& room, const Vie
             start = !p.falls.has(d.id) && !e.refused;
         }
         if (!start) continue;
+        // Quem morreu agora cai só quando o clipe `morte` acaba; quem levou o golpe que mata cai na hora.
+        if (!d.resting && !d.hit && d.push == vec3{} && p.actors.dying(d.id)) continue;
         const bool rest = d.resting && !e.replayed && !e.moved;
         std::optional<ragdoll::Figure> fig;
         vec3 velocity{};
@@ -213,8 +215,11 @@ void Fallen::load(const Json& in, const Room& room, const View& view) {
     // Falls::load lança e não muda nada se o dado for inválido; só então trocamos as entradas.
     p.falls.load(in, [&](std::string_view model) { return p.actors.rig(model); }, room, view);
     p.entries.clear();
-    for (const auto& item : in.at("corpos"))
-        p.entries.try_emplace(item.at("id").get<std::string>()).first->second.adopt = true;
+    // Quem Falls::load pulou não tem entrada: cai de novo pela regra normal.
+    for (const auto& item : in.at("corpos")) {
+        const auto id = item.at("id").get<std::string>();
+        if (p.falls.has(id)) p.entries.try_emplace(id).first->second.adopt = true;
+    }
 }
 
 void Fallen::check(const Json& in, const Room& room, const View& view) const {

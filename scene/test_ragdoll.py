@@ -20,12 +20,13 @@ ENGINE = SCENE.parent
 BUILD = ENGINE / 'build'
 SDK = Path.home() / '.local/share/vigilia-sdk'
 JOLT = BUILD / '_deps/jolt-build/libJolt.a'
+MESHOPT = BUILD / '_deps/meshoptimizer-build/libmeshoptimizer.a'
 # Fontes que a sonda usa. ragdoll.cpp e solids.cpp usam Jolt, então compilam com as flags de venn_rubble.
-SOURCES = ('venn/navigation.cpp', 'venn/exploration.cpp', 'venn/actors.cpp', 'venn/motion.cpp',
-           'venn/ragdoll.cpp', 'venn/solids.cpp', 'scene/ragdoll_probe.cpp')
+SOURCES = ('venn/navigation.cpp', 'venn/exploration.cpp', 'venn/playable.cpp', 'venn/actors.cpp', 'venn/gesture.cpp',
+           'venn/motion.cpp', 'venn/ragdoll.cpp', 'venn/solids.cpp', 'scene/ragdoll_probe.cpp')
 RAGDOLL_SOURCES = ('venn/ragdoll.cpp', 'venn/solids.cpp')
 MODELS = ('mara', 'daren', 'lia', 'nilo')
-RECUSAS = {'repetido', 'nulo', 'modelo', 'junta_a_mais', 'parte_a_menos', 'sem_campo', 'poucas_juntas'}
+RECUSAS = {'repetido', 'nulo', 'modelo', 'junta_a_mais', 'parte_a_menos', 'sem_campo', 'poucas_juntas', 'criatura_pulada'}
 IMPULSO = {'ponto': [0, 0.35, 0.1], 'direcao': [0, 0, -1], 'forca': 60}
 # Limites medidos em 500 quedas sorteadas no laboratório de queda (ajustes do Queda1). `dobra` é a folga abaixo da
 # dobra inicial de cada junta.
@@ -52,7 +53,7 @@ def make_request():
             gente(m, 'porta', 'fechada', math.pi / 2, [1.5, 0, 0], aberta=False),
             gente(m, 'porta', 'aberta', math.pi / 2, [1.5, 0, 0], aberta=True),
         ]
-    # vig-001 tem cinco juntas com malha: cinco peças, e cai.
+    # vig-001: cinco malhas e 40 juntas com malha; cai como as outras criaturas.
     casos.append(gente('vig-001', 'plano', 'parado', 0, [0, 0, 0]))
     # Bicho: o mesmo esqueleto sem papéis de gente, no tamanho pedido.
     casos.append(gente('mara', 'plano', 'bicho', 0, [0, 0, 0.3], bicho=0.06))
@@ -85,7 +86,7 @@ def command_template(target, env):
 
 
 def compile_probe(folder):
-    """Compila as fontes da sonda em `folder` e liga com o Jolt. Devolve o executável."""
+    """Compila as fontes da sonda em `folder` e liga com o Jolt e o meshoptimizer. Devolve o executável."""
     env = environment()
     if not (BUILD / 'build.ninja').exists() or not shutil.which('ninja', path=env['PATH']):
         raise unittest.SkipTest('engine/build sem build.ninja ou ninja: sem comando de compilação')
@@ -105,7 +106,8 @@ def compile_probe(folder):
     with ThreadPoolExecutor() as pool:
         objects = list(pool.map(build, SOURCES))
     probe = folder / 'probe'
-    subprocess.run([main[0], '-pthread', '-Wl,--gc-sections', *map(str, objects), str(JOLT), '-o', str(probe)],
+    subprocess.run([main[0], '-pthread', '-Wl,--gc-sections', *map(str, objects), str(JOLT), str(MESHOPT),
+                    '-o', str(probe)],
                    cwd=BUILD, env=env, check=True)
     return probe
 
@@ -192,6 +194,11 @@ class RagdollTests(unittest.TestCase):
             with self.subTest(corpos=c['corpos']):
                 self.assertGreater(c['media_us'], 0)
                 self.assertGreaterEqual(c['pior_us'], c['media_us'])
+
+    def test_creature_whose_model_changed_is_skipped_not_refused(self):
+        recusas = self.report['recusas']
+        self.assertTrue(recusas['criatura_pulada'])  # Criatura: pulada, sem lançar.
+        self.assertTrue(recusas['junta_a_mais'])  # Gente com o modelo diferente continua recusada.
 
     def test_recusas_todas_verdadeiras(self):
         recusas = self.report['recusas']

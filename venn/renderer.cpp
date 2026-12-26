@@ -7,6 +7,7 @@
 #include "bloom.hpp"
 #include "defocus.hpp"
 #include "deform.hpp"
+#include "city.hpp"
 #include "fog.hpp"
 #include "rays.hpp"
 #include "upscale.hpp"
@@ -596,7 +597,7 @@ Uniforms Renderer::State::camera(const View& view, float dt, vk::Extent2D area) 
     data.debug.x = view.debug;
     data.debug.z = view.lamp && view.mains;
     if (!view.mains) data.lamp.w = 0;
-    data.bounce = {0,0,reaction.shown ? reaction.blend : 1-reaction.blend,0};
+    data.bounce = {view.body ? 1.f : 0.f,0,reaction.shown ? reaction.blend : 1-reaction.blend,0};
     data.debug.y = int(scene.volumes.size());
     for (size_t i = 0; i < scene.volumes.size(); ++i) {
         const auto& v = scene.volumes[i];
@@ -929,7 +930,7 @@ void Renderer::State::reconstruct(Frame& frame, const View& view, const Uniforms
         cmd.bindIndexBuffer(now.mesh.buffer.handle,0,vk::IndexType::eUint32);
         // Os índices contam a partir da saída do quadro inteiro.
         for (size_t band = 0; band < WorldMesh::Bands; ++band)
-            if (part.count[band]) cmd.drawIndexed(part.count[band],1,part.first[band],-int(body.target),0);
+            if (const auto count = part.count[band]-part.unseen[band]) cmd.drawIndexed(count,1,part.first[band],-int(body.target),0);
     }
     cmd.endRendering();
     readable(cmd, frame.motion, Stage::eFragmentShader | Stage::eComputeShader);
@@ -983,11 +984,12 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
     if (actors || rubble) {
         Span span(Slice::Geometry);
         if (deform) deform->record(gpu,cmd,*actors,frame.characters);
+        scene.movingTurn = uint32_t(serial%3);
         if (rubble) frame.debris.upload(gpu,rubble->vertices(),rubble->indices(),Rubble::maxVertices,Rubble::maxIndices);
-        for (auto i : {0,1}) scene.dirty(scene.worldMeshes[i]);
+        for (auto i : {0,1}) scene.dirty(scene.worldMeshes[i],i == 0 ? &view.eye : nullptr);
         scene.worldMeshes[0] = deform ? &frame.characters.mesh : nullptr;
         scene.worldMeshes[1] = rubble ? &frame.debris : nullptr;
-        for (auto i : {0,1}) scene.dirty(scene.worldMeshes[i]);
+        for (auto i : {0,1}) scene.dirty(scene.worldMeshes[i],i == 0 ? &view.eye : nullptr);
     }
     mark(Characters);
     frame.bloom.prepare(cmd);
@@ -1415,6 +1417,63 @@ void Renderer::placeModel(std::string_view id, vec3 position, float yaw, float s
     s.probeTime = -1;
     for (auto& f : s.frames) f.beamTime = -1;
     s.historyReady = false;
+}
+
+// Caixa de uma peça girada: centro no ponto girado e meia-medida pelas colunas da matriz de rotação.
+static Bounds pieceBounds(const Studio::Model& model, glm::vec3 position, glm::quat q) {
+    const glm::mat3 m = glm::mat3_cast(q);
+    const glm::vec3 c = (model.low+model.high)*.5f, h = (model.high-model.low)*.5f;
+    return {position + m*c, glm::abs(m[0])*h.x + glm::abs(m[1])*h.y + glm::abs(m[2])*h.z};
+}
+
+void Renderer::fleet(std::span<const ModelPose> poses) {
+    auto& s = *state;
+    auto& scene = *s.active;
+    auto& studio = scene.studio;
+    // O olho do quadro anterior: é ele que a sombra já usou.
+    const glm::vec3 eye = s.previous.eye;
+    std::vector<bool> seen(studio.fleet.size(),false);
+    for (const auto& pose : poses) {
+        if (pose.slot >= studio.fleet.size()) continue;
+        auto& piece = studio.fleet[pose.slot];
+        const auto& model = studio.models[piece.model];
+        const bool was = piece.shown;
+        seen[pose.slot] = true;
+        // Transform guarda o quaternion em xyzw; glm::quat é wxyz.
+        const glm::quat q = pose.rotation;
+        const Studio::Transform now{glm::vec4(pose.position,-1.f),glm::vec4(q.x,q.y,q.z,q.w)};
+        const Bounds bounds = pieceBounds(model,pose.position,q);
+        const bool moved = was && (now.positionScale != piece.now.positionScale || now.rotation != piece.now.rotation);
+        if (was) piece.before = piece.now;
+        // Sombra suja no lugar antigo (se estava à vista) e no novo, quando apareceu, andou ou sumiu.
+        if (!was || moved) {
+            if (was) {
+                const auto& b = piece.before;
+                const glm::quat old(b.rotation.w,b.rotation.x,b.rotation.y,b.rotation.z);
+                scene.dirtyMoving(pieceBounds(model,glm::vec3(b.positionScale),old),eye);
+            }
+            scene.dirtyMoving(bounds,eye);
+        }
+        piece.now = now;
+        piece.bounds = bounds;
+        piece.shown = true;
+        piece.moved = moved;
+    }
+    for (size_t i = 0; i < studio.fleet.size(); ++i) {
+        auto& piece = studio.fleet[i];
+        if (seen[i] || !piece.shown) continue;
+        scene.dirtyMoving(piece.bounds,eye,true);
+        piece.shown = false;
+        piece.moved = false;
+    }
+}
+
+void Renderer::headlight(int vehicle, glm::vec3 position, glm::vec3 direction, float power) {
+    auto& room = state->room;
+    const size_t index = size_t(room.roaming + vehicle);
+    if (vehicle < 0 || index >= room.lights.size()) return;
+    room.lights[index] = glm::vec4(position,power);
+    room.lightCones[index] = glm::vec4(direction,room.lightCones[index].w);
 }
 
 void Renderer::fracture(const Breach& breach) {

@@ -7,6 +7,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace venn {
@@ -56,6 +57,8 @@ public:
     bool cancelInteraction();
     bool interacting() const { return dragging; }
 
+    // Personagens da cena aberta, para o combo `jogador`; refaz a lista só se a tabela mudou.
+    void players(const Json& table);
     Json check() const; // Verificação de conclusão do rascunho; nula se não há ocorrência aberta.
     std::string opened() const { return token.is_null() ? std::string{} : saved.at("id").get<std::string>(); } // Vazio se não há ou se é nova.
     const std::string& selection() const { return selected; }
@@ -90,6 +93,8 @@ private:
          news = false;
     Json start;
     std::map<std::string,Json,std::less<>> kinds; // Espécies lidas; nula é a que não abriu.
+    std::vector<std::pair<std::string,std::string>> cast; // Id e nome dos personagens da cena.
+    Json castSeen;                                        // Tabela `players` de quando `cast` foi feita.
     glm::vec3 anchor{};
     double nextCheck = 0;
 
@@ -113,6 +118,7 @@ private:
     void point(const std::string& path, Camera& camera);
     void local();
     void contract();
+    void player();
     void opening(Camera& camera);
     void deposit(Camera& camera);
     void trace(size_t index, Camera& camera);

@@ -4,6 +4,7 @@ from copy import deepcopy
 from dataclasses import replace
 from functools import cached_property
 from itertools import combinations
+from math import atan2, ceil, floor, pi
 from pathlib import Path
 import struct
 from typing import NamedTuple
@@ -15,15 +16,20 @@ import bake
 import construction
 import editing
 import fracture
+import furniture
 import grounds
 import house
+import life
 import models
+import paving
+import polygons
 import scenery
 import sectors
+import seats
 import stage
 import streets
 import studio
-from structure import Building, Invalid, carve
+from structure import Building, Invalid
 
 
 _MARGIN = 16.  # Terra em volta do último lote ou rua.
@@ -139,6 +145,20 @@ def _capacity(plans, items):
         raise ValueError(f'O bairro soma {sounds} sons nas casas jogáveis; o máximo do pacote é {MAX_SOUNDS}')
 
 
+def _shared_area(road, other):
+    """Área de pista em comum entre duas ruas quase paralelas; cruzamentos em ângulo não contam."""
+    quads_a = road.line.band(-road.edge, road.edge)
+    quads_b = other.line.band(-other.edge, other.edge)
+    total = 0.
+    for i, a in enumerate(quads_a):
+        ua, va = road.line.ways[i]
+        for j, b in enumerate(quads_b):
+            u, v = other.line.ways[j]
+            if abs(ua*v-va*u) < .34 and (common := polygons.intersect(a, b)):
+                total += abs(polygons.area(common))
+    return total
+
+
 def check(doc, items):
     """Recusa na edição o que o preparo do pacote recusaria depois."""
     homes = _playable(doc, None)
@@ -147,20 +167,23 @@ def check(doc, items):
     for plan in plans.values():
         bake.light_grid(plan)
     outdoors = Outdoors(doc)
-    for a, b in combinations(outdoors.lots, 2):
-        if _overlaps(outdoors.lots[a], outdoors.lots[b]):
+    terrains = {key: polygons.rect(*rect) for key, rect in outdoors.lots.items()}
+    for a, b in combinations(terrains, 2):
+        if polygons.overlaps(terrains[a], terrains[b]):
             raise Invalid(b, 'position', f'terreno sobre o de {a}', 'Afaste os terrenos das casas')
-    for a, b in combinations(outdoors.streets, 2):
-        if a.turn == b.turn and _overlaps(outdoors.roads[a.id], outdoors.roads[b.id]):
-            raise Invalid(b.id, 'position', f'rua sobre a rua {a.id}', 'Separe as ruas paralelas ou use uma só')
-    for key, rect in (*outdoors.lots.items(), *outdoors.scenery.items()):
-        for road in outdoors.streets:
-            if any(_overlaps(rect, paved) for paved in (outdoors.roads[road.id], *outdoors.walks[road.id])):
-                raise Invalid(key, 'position', f'construção sobre a rua {road.id}', 'Deixe livres a pista e a calçada')
-
-
-def _overlaps(a, b):
-    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+    plan = outdoors.plan
+    for road in plan.streets:
+        for other in plan.pairs[road.id]:
+            if road.id < other.id and _shared_area(road, other) > 1.5*road.width*other.width:
+                raise Invalid(other.id, 'position', f'rua sobre a rua {road.id}', 'Separe as ruas paralelas ou use uma só')
+    owner = {id(quad): key for key, quads in plan.bands.items() for quad in quads}
+    masks = polygons.Masks(quad for quads in plan.bands.values() for quad in quads)
+    footprints = [(key, polygons.rect(*rect)) for key, rect in outdoors.lots.items()]
+    footprints += outdoors.plots.items()
+    for key, footprint in footprints:
+        for mask in masks.near(footprint):
+            if polygons.overlaps(footprint, mask):
+                raise Invalid(key, 'position', f'construção sobre a rua {owner[id(mask)]}', 'Deixe livres a pista e a calçada')
 
 
 def _lot(position):
@@ -195,27 +218,61 @@ _REACH = 14.  # Até onde uma construção procura a rua para se virar.
 _SIDE = 2.5  # Avanço máximo do muro para cada lado da casa.
 
 
+def _strips(road, line, t0, t1):
+    """Faixa de uma linha da rua; numa rua torta, em pedaços de até 4 m que acompanham a curva."""
+    if road.straight:
+        return line.band(t0, t1)
+    steps = ceil((line.end-line.start)/4)
+    return [quad for i in range(steps)
+            for quad in line.band(t0, t1, line.start+4*i, min(line.start+4*i+4, line.end))]
+
+
+def _near(box, rect):
+    """A caixa está a até _REACH+10 metros do retângulo?"""
+    reach = _REACH+10.
+    return box[0] < rect[2]+reach and rect[0]-reach < box[2] and box[1] < rect[3]+reach and rect[1]-reach < box[3]
+
+
+def _view(p, box, x, z, angle):
+    """Caixa de p vista da construção em (x, z): gira de volta quando ela é girada."""
+    return polygons.box(polygons.turned(p, x, z, -angle)) if angle else box
+
+
+def _seen(items, rect, x, z, angle, dense):
+    """Caixas dos pares (polígono, caixa) vistas da construção; numa planta densa, só as perto dela."""
+    if dense:
+        items = [item for item in items if _near(item[1], rect)]
+    return [_view(p, box, x, z, angle) for p, box in items]
+
+
 class Outdoors:
     """Ruas, terrenos e construções de cenário de um bairro, com o que se deduz da posição deles."""
 
     def __init__(self, doc):
         self.streets, self.lots, self.scenery, self.fields = [], {}, {}, {}
+        self.angles, self.plots = {}, {}
         for key, building in doc.buildings.items():
             fields = building.entities[key].components
             self.fields[key] = fields
+            self.angles[key] = fields.get('angle', 0)/90
             if fields['classification'] == 'street':
                 self.streets.append(streets.street(key, fields))
-            elif fields['classification'] == 'playable':
-                self.lots[key] = _lot(fields['position'])
+                continue
+            if fields['classification'] == 'playable':
+                self.lots[key] = rect = _lot(fields['position'])
             else:
-                self.scenery[key] = _footprint(building)
-        self.roads, self.walks = streets.layout(self.streets)
+                self.scenery[key] = rect = _footprint(building)
+            x, _, z = fields['position']
+            p = polygons.rect(*rect)
+            self.plots[key] = polygons.turned(p, x, z, self.angles[key]) if self.angles[key] else p
+        self.plan = streets.layout(self.streets)
 
     @cached_property
     def outer(self):
         """Retângulo externo do terreno (x0, z0, x1, z1)."""
-        x0, z0, x1, z1 = zip(*self.lots.values(), *self.scenery.values(), *self.roads.values(),
-                             *(walk for walks in self.walks.values() for walk in walks))
+        boxes = [*self.lots.values(), *map(polygons.box, self.plots.values()),
+                 *(polygons.box(p) for polys in (*self.plan.roads.values(), *self.plan.walks.values()) for p in polys)]
+        x0, z0, x1, z1 = zip(*boxes)
         return min(x0)-_MARGIN, min(z0)-_MARGIN, max(x1)+_MARGIN, max(z1)+_MARGIN
 
     @cached_property
@@ -227,25 +284,52 @@ class Outdoors:
 
     @cached_property
     def furniture(self):
-        return {road.id: streets.furniture(road, self.streets, self.gates) for road in self.streets}
+        signs = streets.signs(self.plan, self.gates)
+        result = {}
+        for road in self.streets:
+            f = streets.furniture(road, self.plan, self.gates)
+            result[road.id] = f._replace(items=[*f.items, *signs.get(road.id, ())])
+        return result
 
     @cached_property
     def sites(self):
-        edges = [edge for road in self.streets for edge in (self.walks[road.id] or [self.roads[road.id]])]
-        paved = [*edges, *self.roads.values()]
+        edges, paved = [], []
+        for road in self.streets:
+            line, walk = self.plan.lines[road.id]
+            pista = _strips(road, line, -road.edge, road.edge)
+            if road.sidewalk:
+                bordas = [quad for sign in (-1, 1)
+                          for quad in _strips(road, walk, *sorted((sign*road.edge, sign*road.reach)))]
+                edges += bordas
+                paved += bordas
+            else:
+                edges += pista
+            paved += pista
+        dense = any(not road.straight for road in self.streets) or any(self.angles.values())
+        # Caixas sem giro, calculadas uma vez; cada construção as vê girando de volta quando tem ângulo.
+        edge_items = [(p, polygons.box(p)) for p in edges]
+        paved_items = [(p, polygons.box(p)) for p in paved]
+        neighbour_items = [(key, p, polygons.box(p)) for key, p in
+                           (*((key, polygons.rect(*r)) for key, r in self.lots.items()),
+                            *((key, self.plots[key]) for key in self.scenery))]
         result = {}
         for key, rect in self.scenery.items():
-            fronts = {turn: min((gap for edge in edges if (gap := _gap(rect, edge, turn)) is not None), default=None)
+            x, _, z = self.fields[key]['position']
+            angle = self.angles[key]
+            seen_edges = _seen(edge_items, rect, x, z, angle, dense)
+            seen_paved = _seen(paved_items, rect, x, z, angle, dense)
+            neighbours = _seen([(p, box) for other, p, box in neighbour_items if other != key],
+                               rect, x, z, angle, dense)
+            fronts = {turn: min((gap for edge in seen_edges if (gap := _gap(rect, edge, turn)) is not None), default=None)
                       for turn in range(4)}
             near = [(gap, turn) for turn, gap in fronts.items() if gap is not None and gap <= _REACH]
             turn = self.fields[key].get('turn')
             if turn is None:
                 turn = min(near)[1] if near else 0
-            neighbours = [*self.lots.values(), *(r for other, r in self.scenery.items() if other != key)]
             sides = []
             for side in (turn+3) % 4, (turn+1) % 4:
                 room = min((gap/2 for other in neighbours if (gap := _gap(rect, other, side)) is not None), default=_SIDE)
-                road = min((gap for other in paved if (gap := _gap(rect, other, side)) is not None), default=_SIDE)
+                road = min((gap for other in seen_paved if (gap := _gap(rect, other, side)) is not None), default=_SIDE)
                 sides.append(max(0., min(room, road, _SIDE)))
             result[key] = Site(turn, fronts[turn], *sides)
         return result
@@ -261,20 +345,18 @@ class Outdoors:
     def solids(self):
         """Caixas sólidas do exterior, em coordenadas do bairro e na ordem do arquivo."""
         result = []
-        for key, fields in self.fields.items():
-            if key not in self.scenery:
-                continue
-            x, _, z = fields['position']
+        for key in self.scenery:
+            x, _, z = self.fields[key]['position']
             site = self.sites[key]
             kind, _, w, h, d, _ = self.shape(key)
             boxes = scenery.solids(key, kind, w, h, d)
             if scenery.fenced(kind, site.yard):
                 boxes += scenery.yard_solids(w, -d/2, site.yard, site.left, site.right)
-            result.extend((*scenery.world_box(box, x, z, site.turn), 'alvenaria') for box in boxes)
+            turn = site.turn+self.angles[key]
+            result += [dict(scenery.oriented(box, x, z, turn), sound='alvenaria', solid=True) for box in boxes]
         for road in self.streets:
-            result.extend(streets.solids(road, self.furniture[road.id]))
-        return [dict(center=[(x0+x1)/2, (y0+y1)/2, (z0+z1)/2], size=[x1-x0, y1-y0, z1-z0], sound=sound, solid=True)
-                for x0, x1, y0, y1, z0, z1, sound in result]
+            result += [dict(s, solid=True) for s in streets.solids(road, self.furniture[road.id])]
+        return result
 
     def lamps(self):
         """Luzes dos postes e das portas, por ID, em coordenadas do bairro."""
@@ -285,7 +367,7 @@ class Outdoors:
             kind, _, *shape = self.shape(key)
             if spot := scenery.porch(key, kind, *shape):
                 x, _, z = self.fields[key]['position']
-                result.update(scenery.lights(key, spot, x, z, site.turn))
+                result.update(scenery.lights(key, spot, x, z, site.turn+self.angles[key]))
         return result
 
 
@@ -298,14 +380,36 @@ def ground(doc):
 
 
 def volumes(doc):
-    """Caixas sólidas do cenário e das ruas, em coordenadas do bairro."""
-    return Outdoors(doc).solids()
+    """Caixas sólidas do cenário e das ruas, em coordenadas do bairro; as giradas viram caixas alinhadas por faixas de .5 m."""
+    result = []
+    for solid in Outdoors(doc).solids():
+        if list(solid['axis']) == [1, 0]:
+            result.append(solid)
+            continue
+        x, y, z = solid['center']
+        w, h, d = solid['size']
+        cos, sin = solid['axis']
+        p = polygons.turned(polygons.rect(x-w/2, z-d/2, x+w/2, z+d/2), x, z, atan2(sin, cos)/(pi/2))
+        xs, zs = [px for px, _ in p], [pz for _, pz in p]
+        x0, x1 = min(xs), max(xs)
+        for k in range(floor(min(zs)*2), ceil(max(zs)*2)):
+            q = polygons.intersect(p, polygons.rect(x0, k/2, x1, k/2+.5))
+            if q:
+                bx0, bz0, bx1, bz1 = polygons.box(q)
+                result.append(dict(center=[(bx0+bx1)/2, y, (bz0+bz1)/2], size=[bx1-bx0, h, bz1-bz0],
+                                   sound=solid['sound'], solid=solid['solid']))
+    return result
+
+
+def _rounded(polys):
+    """Polígonos como listas de [x, z] arredondadas a milímetros, para o editor."""
+    return [[[round(x, 3), round(z, 3)] for x, z in p] for p in polys]
 
 
 def sheet(doc):
     """Planta do bairro para o editor: lotes, ruas, cômodos do térreo e terreno de uma casa na origem."""
     outdoors = Outdoors(doc)
-    rows, roads = [], []
+    rows = []
     for key, building in doc.buildings.items():
         fields = outdoors.fields[key]
         position = fields['position']
@@ -317,21 +421,32 @@ def sheet(doc):
         elif key in outdoors.scenery:
             site = outdoors.sites[key]
             row.update(rect=outdoors.scenery[key], size=fields['size'], kind=fields.get('kind', 'casa'),
-                       color=fields.get('color'), turn=fields.get('turn'), lamp=fields.get('lamp'), front=site.turn)
+                       color=fields.get('color'), turn=fields.get('turn'), lamp=fields.get('lamp'), front=site.turn,
+                       angle=fields.get('angle', 0))
         else:
             road = next(road for road in outdoors.streets if road.id == key)
-            items = outdoors.furniture[key]
-            row.update(rect=road.rect(road.length/2, road.width/2), size=fields['size'],
-                       fields={name: fields[name] for name in streets.FIELDS if name in fields},
-                       lamps=[road.point(s, -(road.width/2+.36)) for s in items.poles],
-                       trees=[road.point(s, t) for s, t, _ in items.trees],
-                       cars=[road.point(s, road.width/2-1.02) for s, *_ in items.cars])
-            roads.append(dict(road=outdoors.roads[key], walks=outdoors.walks[key]))
+            furniture = outdoors.furniture[key]
+            row.update(rect=polygons.box([p for quad in road.line.band(-road.edge, road.edge) for p in quad]),
+                       fields={name: fields[name] for name in streets.FIELDS if name in fields and name != 'path'},
+                       path=[list(p) for p in road.path], line=[list(p) for p in road.line.points],
+                       width=road.width, values=road.values,
+                       lamps=[road.point(s, -(road.edge+.36)) for s in furniture.poles],
+                       trees=[road.point(s, t) for s, t, _ in furniture.trees],
+                       cars=[road.point(s, t) for s, t, *_ in furniture.cars],
+                       items=[[x, z] for piece, x, z, *_ in furniture.items if piece not in ('bueiro', 'tampa')])
+            if 'size' in fields:
+                row['size'] = fields['size']
         rows.append(row)
+    plan = outdoors.plan
+    roads = [dict(id=road.id, road=_rounded(plan.roads[road.id]), walks=_rounded(plan.walks[road.id]),
+                  medians=_rounded(plan.median(road))) for road in outdoors.streets]
     return dict(lots=rows, roads=roads, terrain=_lot((0, 0, 0)), exterior=doc.data.get('studio', {}).get('exterior', {}),
                 options=dict(kinds=list(scenery.KINDS.items()), colors=list(scenery.COLORS.items()),
-                             props=list(streets.PROPS.items()), controls=streets.CONTROLS, color=streets.LAMP_COLOR,
-                             width=streets.WIDTH, exterior=studio.EXTERIOR_RANGE))
+                             street=dict(kinds=[['', 'Clássica'], *map(list, streets.KINDS.items())],
+                                         floors=list(streets.FLOORS.items()), ranges=streets.RANGES,
+                                         toggles=list(streets.TOGGLES.items()),
+                                         defaults={k: streets.defaults(k) for k in ('', *streets.KINDS)}),
+                             exterior=studio.EXTERIOR_RANGE, life=life.options()))
 
 
 def houses(doc, primary):
@@ -423,7 +538,7 @@ class _Neighborhood:
             x0, z0, x1, z1 = self.outdoors.outer
             return [(x0+x1)/2, 1.7, z0+4.], [(x0+x1)/2, 1.7, z1]
         road = self.outdoors.streets[0]
-        (x, z), (u, v) = road.point(0., 0.), road.point(8., 0.)
+        (x, z), (u, v) = road.point(0.), road.point(min(8., road.length/2))
         return [x, 1.7, z], [u, 1.7, v]
 
     def compose(self, layer_names, procedural_index):
@@ -511,7 +626,7 @@ class _Neighborhood:
     def chunks(self, cache, procedural_index):
         """Ruas, terreno e construções, com a camada de cada material, repartidos em setores."""
         outdoors = self.outdoors
-        code = bake.source(streets, scenery, grounds, bake.make_mesh)
+        code = bake.source(streets, paving, polygons, furniture, scenery, grounds, bake.make_mesh)
         pieces = []
 
         def add(items, x, z, turn=None):
@@ -527,32 +642,39 @@ class _Neighborhood:
             yard = site.yard if scenery.fenced(shape[0], site.yard) else None
             arguments = (*shape, yard, site.left, site.right)
             add(_pieces(cache, ('construção', key), (code, arguments), lambda: scenery.build(key, *arguments)),
-                x, z, site.turn)
+                x, z, site.turn+outdoors.angles[key])
         size = sectors.SIZE
         roads = {}
 
         def street_sector(cell):
             if not roads:
-                roads.update(streets.build(outdoors.streets, outdoors.gates, size))
+                roads.update(paving.build(outdoors.plan, outdoors.furniture, size))
             return roads.get(cell, scenery.Model())
 
         # As ruas se cruzam: a malha delas vale para o conjunto, guardada setor por setor.
         x0, z0, x1, z1 = outdoors.outer
-        paved = [*outdoors.roads.values(), *(walk for walks in outdoors.walks.values() for walk in walks)]
-        plazas = [rect for key, rect in outdoors.scenery.items() if outdoors.shape(key)[0] == 'praca']
-        masks = [*outdoors.lots.values(), *paved, *plazas]
-        layout = bake.digest([(*road[:-1], sorted(road.props)) for road in outdoors.streets], [outdoors.gates, size], code)
+        # A terra fica fora de lotes, calçadas, faixas de rua e praças.
+        masks = polygons.Masks([*(polygons.rect(*r) for r in outdoors.lots.values()),
+                                *(p for bands in outdoors.plan.bands.values() for p in bands),
+                                *(outdoors.plots[key] for key in outdoors.scenery if outdoors.shape(key)[0] == 'praca')])
+        layout = bake.digest([(road.id, sorted((k, repr(v)) for k, v in road.values.items()), road.path)
+                              for road in outdoors.streets], [outdoors.gates, size], code)
         for i in range(int(x0//size), int(x1//size)+1):
             for j in range(int(z0//size), int(z1//size)+1):
                 at = (i+.5)*size, (j+.5)*size
                 add(_pieces(cache, ('ruas', i, j), (code, layout), lambda: street_sector((i, j))), *at)
-                cell = max(x0, i*size), max(z0, j*size), min(x1, (i+1)*size), min(z1, (j+1)*size)
-                near = [mask for mask in masks if _overlaps(mask, cell)]
-                earth = scenery.Model()
-                for a, b, c, d in carve(cell, near):
-                    scenery.floor(earth[grounds._EARTH], a, c, b, d, y=-.016, ao=.94, sample=6.)
+                lo_x, lo_z = max(x0, i*size), max(z0, j*size)
+                hi_x, hi_z = min(x1, (i+1)*size), min(z1, (j+1)*size)
+                if lo_x >= hi_x or lo_z >= hi_z:
+                    continue
+                square = polygons.rect(lo_x, lo_z, hi_x, hi_z)
+                earth = defaultdict(scenery.Model)
+                for piece, _ in polygons.grid(square, 12.):
+                    for rest in polygons.carve(piece, masks.near(piece)):
+                        paving.flat(earth, grounds._EARTH, rest, -.016, .94, 6., size)
                 add(((0, material, _mesh(surface, bake.make_mesh, 0))
-                     for (_, material), surface in earth.surfaces.items() if surface.faces), *at)
+                     for model in earth.values() for (_, material), surface in model.surfaces.items()
+                     if surface.faces), *at)
         return sectors.group(pieces, bake.join_meshes)
 
     def write_studio(self, output, index):
@@ -588,11 +710,16 @@ def table(doc, d, entities, index, primary=None, previous=None, *, ready=True, f
         if name in d['instances']:
             item['sound'] = acoustics.instance(d, name)
         world[name] = item
-    world.update(Outdoors(doc).lamps())
+    outdoors = Outdoors(doc)
+    world.update(outdoors.lamps())
     instances = {name: dict(item, position=world[name]['position']) for name, item in d['instances'].items()}
     # O empacotador precisa de um único prefixo para indexar os recursos.
     # Os IDs reais permanecem no Studio; modelos e texturas são deduplicados juntos.
-    pack = dict(d, instances={f'district/instance/{i}': item for i, item in enumerate(instances.values())})
+    # As peças da vida entram só no pacote: no Studio elas não são editáveis.
+    city = d.get('life', {}) if life.active(d.get('life', {})) else None
+    moving = {} if city is None else {f'district/instance/frota-{i}': dict(resource=name)
+                                      for i, name in enumerate(life.resources(city))}
+    pack = dict(d, instances={**{f'district/instance/{i}': item for i, item in enumerate(instances.values())}, **moving})
     key = stage.model_key(pack, 'district')
     if previous and previous[0] == key:
         names, payload = previous[1], b''
@@ -615,12 +742,22 @@ def table(doc, d, entities, index, primary=None, previous=None, *, ready=True, f
     bindings = {name: graph for name, graph in d['bindings'].items() if name in world}
     npcs = {name: dict(npc, position=world[name]['position']) for name, npc in d.get('npcs', {}).items()}
     root = primary or ''
+    studio_data = dict(instances=instances, graphs=d['graphs'], bindings=bindings, finishes=finishes,
+                       npcs=npcs, motion=d.get('motion', {}))
+    if d.get('players'):
+        studio_data['players'] = d['players']
+    if paved := streets.pavement(outdoors.plan):
+        studio_data['pavement'] = paved
     data = dict(entities=world, names=names, removed=removed, layers=index['layers'],
                 lamps=index['lamps'], root=root, sound=acoustics.resolve(d, index, root),
                 devices=stage.devices(d, world), fragments=list(fragments),
                 exterior=d.get('exterior', {}), ambients=d.get('ambients', {}),
-                studio=dict(instances=instances, graphs=d['graphs'], bindings=bindings, finishes=finishes,
-                            npcs=npcs, motion=d.get('motion', {})))
+                studio=studio_data)
+    if city is not None:
+        data['city'] = life.table(city, outdoors, names)
+    seated = seats.find(doc.path, d, world)
+    if seated:
+        data['seats'] = seated
     slip = acoustics.slips(d, index, root)
     if any(slip):
         data['slips'] = slip

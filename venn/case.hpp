@@ -36,8 +36,17 @@ bool toolHasFunction(Tool tool);
 
 class Case {
 public:
-    explicit Case(const Room& room, const OccurrenceSpec& spec);
+    explicit Case(const Room& room, const OccurrenceSpec& spec, Playable who);
     bool vennCast() const { return spec_.venn(); }
+    // Relógio do caso em horas (0 a 24), correndo a clockScale desde o início da ocorrência.
+    float hours() const;
+    // Disparos desde a abertura; cada aumento é um tiro para a população da rua.
+    unsigned shots() const { return shots_; }
+    const Playable& who() const { return who_; }
+    // Quem joga num lugar pelo id; id inexistente é erro de dados.
+    static Playable playerIn(const Room& room, std::string_view id);
+    // Trinco de cada porta: 1 trancada. Vazio: nenhuma.
+    std::span<const uint8_t> locked() const { return locked_; }
     GameState state;
     Habitat creatures; // As do manifesto; a do elenco vive em `state`.
     // Golpe na estrutura, na ordem em que aconteceu. Os valores padrão são os de um tiro.
@@ -147,11 +156,14 @@ private:
     // Lado do passageiro da F-1000: chão junto à porta, janela mirada e topo do banco.
     static constexpr glm::vec3 passengerStep{2.95f,0.f,-7.f}, passengerWindow{1.25f,1.2f,-5.96f},
                                passengerSeat{1.02f,.80f,-5.96f};
+    // Borda da caçamba da F-1000 no referencial da casa (XZ) e topo dela: contato de quem retira o kit.
+    static constexpr float rimMinX = -1.605f, rimMaxX = .50f, rimMinZ = -6.43f, rimMaxZ = -4.72f, rimTop = 1.15f;
     static constexpr glm::vec3 sofa{.65f,1.10f,.89f}; // Ponto de alcance acima do assento para não bloquear a linha de visão.
     static constexpr glm::vec3 money{1.4f, 1.0f, 1.7f}; // Reserva junto à mesa de cabeceira.
     static constexpr std::array deviceNames{"Câmera", "Sensor", "Armadilha"};
     // Carga da VIG-001 que o inventário começa com: caçamba, mão, armadilhas e martelo.
     static constexpr Loadout startingLoadout{{3, 2, 1, 1, 1, 1, 0}, {0, 0, 0, 0, 0, 0, 1}, 1, true};
+    static Loadout loadoutOf(const Playable& who); // Carga de quem joga: a da VIG-001 sem o que ele não carrega.
     static constexpr std::array evidenceTitles{"A denúncia", "Apetite e perda de peso", "Febre no sofá",
         "A televisão", "A festa", "Relógio caído", "Manchas na lavanderia", "Rastro junto à cama",
         "Fechadura e fresta", "Rastro recente", "Registro da obra", "Depois da queda", "Corpo do VIG-001",
@@ -205,7 +217,7 @@ private:
     bool placingCamera() const; // câmera na mão, pronta para fixar onde mira
     void updateCameraPlacement(const Exploration&, const View&);
     void act(Exploration&, View&, Audio&, SDL_Scancode);
-    void placeTrap(const Exploration&, const View&);
+    void placeTrap(Exploration&, const View&);
 
     void save(const Exploration&, const View&, const Rubble*);
     void load(Exploration&, View&, Incident&);
@@ -256,7 +268,7 @@ private:
     void advanceRoute();                // progresso da rota guiada da primeira noite
     // Ocorrência sem moradores: o desfecho vem dos vestígios do manifesto.
     std::size_t tracesCollected() const;
-    void collectTrace(const View&);
+    void collectTrace(Exploration&, const View&);
     void collectContract();
 
     const Room& room_;
@@ -290,6 +302,7 @@ private:
     bool rested_{true}; // Quem estiver no chão na próxima lista já estava lá: aparece assentado.
     std::array<MarkList, ActorCount> castMarks_; // O que `state.actors[i].marks` mostra.
     std::array<uint8_t, Parasite> interviews_{};
+    Playable who_;         // Quem joga: define a carga, o porte e a espingarda.
     Inventory inventory_;  // ferramentas da caçamba e da mão; o save grava pelo id textual
     Consequences consequences_; // ferimentos, socorro, transporte, desfecho e pagamento
     Clinic clinic_;             // saúde do jogador e procedimentos de campo

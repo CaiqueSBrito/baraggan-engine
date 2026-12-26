@@ -1,8 +1,9 @@
-"""Empacota personagens e criaturas em VACT v7: python actors.py OUTPUT ...
+"""Empacota personagens e criaturas em VACT v8: python actors.py OUTPUT ...
 
 Os personagens vêm do catálogo data-driven (characters.json por padrão, ou
 --catalog): uma lista de personagens selecionáveis (kind=0) seguida dos
-modelos extras da ocorrência (kind=1 criatura, kind=2 jogador). A criatura do
+modelos extras da ocorrência (kind=1 criatura, kind=2 jogador) e dos aparelhos
+que se levam na mão (kind=3, lista opcional "held"). A criatura do
 catálogo aponta para uma ficha de species/; `pack_species` grava o pacote de
 uma ficha só.
 
@@ -11,8 +12,8 @@ os mapas HDRP -> (sRGB+roughness/alpha, normal+metallic) em 1024x1024 BC7 (com
 fallback para texturas PBR embutidas no GLB) e as animações vêm de
 actor_motion.py.
 
-Formato VACT v7 little-endian (texto: tamanho u16 e UTF-8):
-    Header: 'VACT', version=7, model_count, layer_count.
+Formato VACT v8 little-endian (texto: tamanho u16 e UTF-8):
+    Header: 'VACT', version=8, model_count, layer_count.
     LayerInfo[layer_count]: cutoff (u8), shadow_cutoff (u8), roughness (u8),
                             superfície (u8: 0 comum, 1 pele, 2 olho, 3 cabelo).
     Por modelo: kind (u8), id (texto), name (texto),
@@ -27,6 +28,8 @@ Formato VACT v7 little-endian (texto: tamanho u16 e UTF-8):
                    actor_motion.JOINTS: giro_junta = giro_base * correção, no espaço do corpo;
          criatura: passada (f32), quantidade de partes (u32) e, por parte, id (texto),
                    quantidade (u32) e juntas (junta u8, âncora u8);
+         aparelho: mão (u8: 0 esquerda, 1 direita), lugar diante dos olhos (3*f32: esquerda, cima, frente) e
+                   duas pegas (10*f32: ponto, palma, dedos, quanto a mão fecha; -1 sem a segunda), sem clipes;
          quantidade de clipes (u32) e os clipes. O primeiro, repouso ou idle, dá a pose
          das juntas que o mapa não move.
     Cada clipe: nome (texto), frames (u32), flags (u32), duration (f32), stride (f32),
@@ -58,6 +61,8 @@ from PIL import Image
 
 import actor_motion
 import bake
+import face_relief
+import mouth_inside
 import species_schema
 
 
@@ -67,6 +72,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 KIND_CHARACTER = 0
 KIND_CREATURE = 1
 KIND_PLAYER = 2
+KIND_HELD = 3
 EXTRA_KINDS = {'creature': KIND_CREATURE, 'player': KIND_PLAYER}
 # Nomes de osso de Unity, Mixamo, Blender e Unreal, sem lado, número nem prefixo. Vale o primeiro que
 # houver: "shoulder" só é o braço onde nada mais é, e "spine" só é o quadril no esqueleto do Rigify.
@@ -86,7 +92,7 @@ BONE_SIDES = {'l': 'l', 'left': 'l', 'r': 'r', 'right': 'r'}
 UNMAPPED = 0xFFFFFFFF
 MAX_JOINTS = 255
 REST = 'repouso'
-LOOPING = ('parado', 'andar', 'alerta')
+LOOPING = ('parado', 'andar', 'alerta', 'fuga', 'recolhido')
 CLIP_RATE = 60
 CLIP_SECONDS = 600
 NEAR_TRIANGLES = 60000
@@ -103,10 +109,10 @@ MAX_PACKAGE_BYTES = 512 * 1024 * 1024
 VERTEX = np.dtype([
     ('position', '<f4', 3), ('normal', '<f4', 3), ('uv', '<f4', 2),
     ('layer', '<u4'), ('ao', '<f4'), ('joint', 'u1', 4), ('weight', 'u1', 4),
-    ('thin', '<f4'),  # Quanto a luz de trás atravessa a pele: 1 numa orelha, 0 num rosto.
+    ('thin', '<f4'),  # Na pele, quanto a luz de trás atravessa; negativo, ruga: -(zona + força). No cabelo, quanto o fio balança.
 ])
 
-# Canais de expressão do rosto, na ordem do enum Face em actors.cpp, com o peso de cada forma ARKit.
+# Canais de expressão do rosto, na ordem do enum Shape em actors.hpp, com o peso de cada forma ARKit.
 MORPH_CHANNELS = (
     {'jawOpen': 1},                                                                      # fala
     {'eyeBlinkLeft': 1, 'eyeBlinkRight': 1},                                             # piscada
@@ -120,6 +126,10 @@ MORPH_CHANNELS = (
     {'mouthPucker': .8, 'mouthFunnel': .6},                                              # boca redonda da fala
     {'eyeLookUpLeft': 1, 'eyeLookUpRight': 1},                                           # pálpebras para cima
     {'eyeLookDownLeft': 1, 'eyeLookDownRight': 1},                                       # pálpebras para baixo
+    {'mouthPressLeft': .55, 'mouthPressRight': .55, 'mouthRollLower': .45, 'mouthRollUpper': .35},  # lábios fechados
+    {'mouthStretchLeft': .55, 'mouthStretchRight': .55, 'mouthSmileLeft': .30, 'mouthSmileRight': .30,
+     'mouthLowerDownLeft': .35, 'mouthLowerDownRight': .35},                             # boca esticada
+    {'browInnerUp': .9, 'browOuterUpLeft': .9, 'browOuterUpRight': .9},                  # sobrancelhas
 )
 CHANNELS = len(MORPH_CHANNELS)
 MORPH = np.dtype([('index', '<u4'), ('delta', '<f4', (CHANNELS, 2, 3))])
@@ -169,6 +179,7 @@ class Rig:
     humanoid: tuple | None = None  # marcos, pernas, solas e mapa
     stride: float = 0.0
     parts: tuple = ()              # (id, [(junta, âncora)])
+    held: tuple | None = None      # aparelho: mão, lugar diante dos olhos e as duas pegas
 
 
 class SourceGlb:
@@ -509,7 +520,10 @@ def still(count):
 
 
 def strip_morphs(mesh):
-    return Mesh(mesh.vertices, mesh.faces, still(len(mesh.vertices)))
+    # A malha distante perde as rugas: `thin` negativo é ruga, e só a pele próxima a mostra.
+    vertices = mesh.vertices.copy()
+    vertices['thin'] = np.maximum(vertices['thin'], 0)
+    return Mesh(vertices, mesh.faces, still(len(mesh.vertices)))
 
 
 def thinness(position, normal, reach=.014, side=.006):
@@ -546,6 +560,26 @@ def thin_ears(meshes, bank):
         beside = np.flatnonzero((kind[v['layer']] == SKIN) & (away[:, 0] > .055) & (away[:, 0] < .13) & (away[:, 1] < .09))
         if len(beside):
             v['thin'][beside] = thinness(v['position'][beside], v['normal'][beside])
+
+
+def loosen(meshes, bank):
+    """Fio de cabelo longe do rosto fica solto: `thin` vai de 0, preso, a 1, solto, pela distância ao ponto de pele mais próximo."""
+    kind = np.array([info[3] for info in bank.layer_info])
+    face = [m.vertices['position'][kind[m.vertices['layer']] == SKIN] for m in meshes if np.any(m.morph)]
+    face = np.concatenate(face or [np.empty((0, 3))]).astype(np.float32)
+    if not len(face):
+        return
+    # Amostra de no máximo ~6000 pontos de pele, para a distância sair barata.
+    face = face[::max(1, len(face) // 6000)]
+    for mesh in meshes:
+        v = mesh.vertices
+        hair = np.flatnonzero(kind[v['layer']] == HAIR)
+        for start in range(0, len(hair), 256):
+            block = hair[start:start + 256]
+            points = v['position'][block].astype(np.float32)
+            gap = np.sqrt(((points[:, None] - face[None]) ** 2).sum(axis=2).min(axis=1))
+            t = np.clip((gap - .012) / .028, 0, 1)
+            v['thin'][block] = t * t * (3 - 2 * t)
 
 
 def tuck_eye(mesh, reach=.0032, depth=.0045):
@@ -852,7 +886,19 @@ class MaterialBank:
                 self.ao_maps[key] = np.ascontiguousarray(rgba[..., 1], dtype=np.float32)
         return self.ao_maps[key]
 
-    def _store_tile(self, color_tile, normal_tile, info, name, key=None):
+    def _store_tile(self, color_tile, normal_tile, info, name, key=None, relief=None):
+        if info[3] == SKIN:
+            # Pele não é metal: o alfa da normal é a altura das rugas, 128 na pele lisa.
+            normal_tile = normal_tile.copy()
+            normal_tile[..., 3] = int(face_relief.FLAT * 255 + .5)
+            if relief is not None:
+                # Rugas: a normal segue a inclinação da altura, n.xy/n.z - slope, e o alfa leva a altura.
+                folds, slope = relief
+                vec = normal_tile[..., :3].astype(np.float32) / 127.5 - 1.
+                xy = vec[..., :2] / np.maximum(vec[..., 2:3], 1e-4) - slope
+                vec = bake.unit_vectors(np.concatenate((xy, np.ones_like(xy[..., :1])), axis=-1), (0.0, 0.0, 1.0))
+                normal_tile[..., :3] = bake.unorm8(vec * 0.5 + 0.5)
+                normal_tile[..., 3] = bake.unorm8(folds)
         h = hashlib.blake2b(digest_size=16)
         h.update(color_tile.tobytes())
         h.update(normal_tile.tobytes())
@@ -891,6 +937,7 @@ class MaterialBank:
         metallic_override=None,
         name='',
         surface=None,
+        relief=None,
     ):
         surface = surface_of(name, cutoff > 0) if surface is None else surface
         key = (
@@ -907,6 +954,7 @@ class MaterialBank:
             round(float(cutoff), 4),
             round(float(shadow_cutoff), 4),
             None if metallic_override is None else round(float(metallic_override), 4),
+            None if relief is None else hashlib.blake2b(relief[0].tobytes() + relief[1].tobytes(), digest_size=8).digest(),
         )
         if key in self.by_key:
             return self.by_key[key], (self._load_ao(mask_path) if mask_path else None)
@@ -983,7 +1031,7 @@ class MaterialBank:
         rough_u8 = int(round(np.clip(rough_const, 0.0, 1.0) * 255.0))
         info = (cutoff_u8, shadow_u8, rough_u8, surface)
         label = name or (Path(albedo_path).stem if albedo_path else 'solid_tex')
-        layer = self._store_tile(color_tile, normal_tile, info, label, key=key)
+        layer = self._store_tile(color_tile, normal_tile, info, label, key=key, relief=relief)
         return layer, ao_image
 
     def register_solid(self, rgb_linear, roughness, metalness, name='solid'):
@@ -1002,10 +1050,11 @@ class MaterialBank:
         layer = self._store_tile(color_tile, normal_tile, (0, 0, rough_u8, 0), name, key=key)
         return layer, None
 
-    def register_embedded_gltf(self, glb, mat_idx, name='', *, pbr=None, tint=None):
+    def register_embedded_gltf(self, glb, mat_idx, name='', *, pbr=None, tint=None, relief=None):
         """Fallback PBR a partir de materiais e texturas embutidas no próprio GLB.
 
         `pbr` substitui os fatores do material; `tint` é a cor linear que multiplica a textura.
+        `relief` são as rugas (altura e inclinação) da pele, como em `register_textures`.
         """
         materials = glb.data.get('materials') or ()
         mat = materials[mat_idx] if mat_idx is not None and 0 <= mat_idx < len(materials) else {}
@@ -1017,7 +1066,8 @@ class MaterialBank:
         cutoff = float(mat.get('alphaCutoff', 0.5)) if alpha_mode == 'MASK' else 0.0
         shadow_cutoff = cutoff if cutoff > 0.0 else 0.0
         normal_scale = float((mat.get('normalTexture') or {}).get('scale', 1.0))
-        key = ('gltf_embedded', str(glb.path), mat_idx, None if tint is None else tuple(tint))
+        key = ('gltf_embedded', str(glb.path), mat_idx, None if tint is None else tuple(tint),
+               None if relief is None else hashlib.blake2b(relief[0].tobytes() + relief[1].tobytes(), digest_size=8).digest())
         if key in self.by_key:
             return self.by_key[key], None
 
@@ -1092,7 +1142,8 @@ class MaterialBank:
         rough_u8 = int(round(np.clip(rough_const, 0.0, 1.0) * 255.0))
         name = name or mat.get('name', 'gltf_mat')
         layer = self._store_tile(color_tile, normal_tile,
-                                 (cutoff_u8, shadow_u8, rough_u8, surface_of(name, is_cutout)), name, key=key)
+                                 (cutoff_u8, shadow_u8, rough_u8, surface_of(name, is_cutout)), name, key=key,
+                                 relief=relief)
         return layer, None
 
     def register_raw(self, color_tile, normal_tile, key, name='raw'):
@@ -1207,7 +1258,7 @@ def _find_shared_mat(chars_dir, filename):
 
 
 def resolve_character_material(char_id, glb, mat_idx, mat_name, source_dir, assets, guid_map,
-                               bank, deps, *, materials_hint='', file_stem=''):
+                               bank, deps, *, materials_hint='', file_stem='', relief=None):
     """Resolve material de um personagem sem nomes fixos, com fallback PBR embutido no GLB."""
     prefix, sep, part = mat_name.partition('_')
     if not sep:
@@ -1218,7 +1269,7 @@ def resolve_character_material(char_id, glb, mat_idx, mat_name, source_dir, asse
                or _find_char_dir(chars_dir, char_id)
                or _find_char_dir(chars_dir, prefix))
 
-    def from_mat(mat_file, part_kind, surface, albedo_override='', metallic_override=None):
+    def from_mat(mat_file, part_kind, surface, albedo_override='', metallic_override=None, relief=None):
         spec = parse_mat_file(mat_file, guid_map, deps)
         if albedo_override:
             spec['albedo_path'] = str(albedo_override)
@@ -1237,6 +1288,7 @@ def resolve_character_material(char_id, glb, mat_idx, mat_name, source_dir, asse
             metallic_override=metallic_override,
             name=mat_name,
             surface=surface,
+            relief=relief,
         )
         return layer, ao, part_kind
 
@@ -1258,7 +1310,8 @@ def resolve_character_material(char_id, glb, mat_idx, mat_name, source_dir, asse
         if part.endswith('_Face'):
             base = source_dir / f'{mat_name}_base.png'
             if base.is_file() and (res_dir / 'Skin.mat').is_file():
-                return from_mat(res_dir / 'Skin.mat', 'protected', SKIN, albedo_override=base, metallic_override=0.0)
+                return from_mat(res_dir / 'Skin.mat', 'protected', SKIN, albedo_override=base, metallic_override=0.0,
+                                relief=relief)
     if part in SOLID_FINISHES:
         rgb, rough, metal = SOLID_FINISHES[part]
         layer, ao = bank.register_solid(rgb, rough, metal, name=mat_name)
@@ -1276,10 +1329,11 @@ def resolve_character_material(char_id, glb, mat_idx, mat_name, source_dir, asse
             metallic_override=metallic_override,
             smoothness=0.28,
             name=mat_name,
+            relief=relief,
         )
         return layer, ao, 'opaque_body'
 
-    layer, ao = bank.register_embedded_gltf(glb, mat_idx, name=mat_name)
+    layer, ao = bank.register_embedded_gltf(glb, mat_idx, name=mat_name, relief=relief)
     mat_spec = (glb.data.get('materials') or ())[mat_idx] if mat_idx is not None else {}
     kind = 'cutout_hair' if mat_spec.get('alphaMode') == 'MASK' else 'opaque_body'
     return layer, ao, kind
@@ -1491,9 +1545,9 @@ def build_character_lods(parts_by_kind, joint_count, lod0_body_target=130000, lo
         elif kind == 'cutout_hair':
             lod0_parts.append(mesh)
             lod1_parts.append(decimate_cutout_by_area(mesh, lod1_hair_fraction))
-        elif kind == 'cutout_lashes':
+        elif kind in ('cutout_lashes', 'mouth'):
             lod0_parts.append(mesh)
-            # Cílios omitidos no LOD1 (distância >= 6.5 m).
+            # Cílios e dentes omitidos no LOD1 (distância >= 6.5 m).
         else:
             lod0_parts.append(mesh)
             lod1_parts.append(strip_morphs(mesh))
@@ -1585,6 +1639,13 @@ def _validate_catalog_entry(entry, where, source_dir, catalog_dir, seen_ids, *, 
     animations_hint = entry.get('animations', '')
     if not isinstance(animations_hint, str):
         raise ValueError(f"Personagem '{char_id}': campo opcional 'animations' deve ser texto.")
+    # Quanto as expressões enrugam o rosto; criança enruga pouco.
+    wrinkles = entry.get('wrinkles', 1)
+    if type(wrinkles) not in (int, float) or not 0 <= wrinkles <= 1:
+        raise ValueError(f"Personagem '{char_id}': campo opcional 'wrinkles' deve ser número de 0 a 1.")
+    moves_like = entry.get('moves_like')
+    if moves_like is not None and (not isinstance(moves_like, str) or not moves_like.strip()):
+        raise ValueError(f"Personagem '{char_id}': campo opcional 'moves_like' deve ser o id de outro personagem.")
     return {
         'id': char_id,
         'name': name.strip(),
@@ -1594,6 +1655,8 @@ def _validate_catalog_entry(entry, where, source_dir, catalog_dir, seen_ids, *, 
         'animations': animations_hint.strip(),
         'height': float(height) if height is not None else None,
         'radius': float(radius) if radius is not None else None,
+        'wrinkles': float(wrinkles),
+        'moves_like': moves_like.strip() if moves_like is not None else None,
     }
 
 
@@ -1604,6 +1667,51 @@ def load_finishes(catalog_path):
                                                  for value in finishes.values()):
         raise ValueError(f'{catalog_path}: "finishes" deve levar nomes de material a números de 0 a 1.')
     return finishes
+
+
+def _held_entry(item, where, source_dir, catalog_dir, seen_ids):
+    """Confere um aparelho de mão do catálogo."""
+    if not isinstance(item, dict) or not all(isinstance(item.get(key), str) and item[key].strip()
+                                             for key in ('id', 'name', 'file', 'node')):
+        raise ValueError(f'{where}: aparelho precisa de id, name, file e node em texto.')
+    ident = item['id']
+    if ident in seen_ids:
+        raise ValueError(f"{where}: identificador duplicado: '{ident}'.")
+    seen_ids.add(ident)
+    path = _resolve_model_path(item['file'], source_dir, catalog_dir)
+    if not path.is_file():
+        raise ValueError(f"Aparelho '{ident}': arquivo de modelo não encontrado: {path}")
+    if not any(node.get('name') == item['node'] for node in SourceGlb(path).data['nodes']):
+        raise ValueError(f"Aparelho '{ident}': o nó '{item['node']}' não está em {path}.")
+    if item.get('hand') not in ('left', 'right'):
+        raise ValueError(f"Aparelho '{ident}': 'hand' deve ser 'left' ou 'right'.")
+
+    def vector(source, key):
+        value = source.get(key)
+        if not isinstance(value, list) or len(value) != 3 or not all(
+                type(v) in (int, float) and math.isfinite(v) for v in value):
+            raise ValueError(f"Aparelho '{ident}': '{key}' deve ter três números.")
+        if key in ('palm', 'fingers') and not any(value):
+            raise ValueError(f"Aparelho '{ident}': '{key}' não pode ser nulo.")
+        return value
+
+    def clasp(source):
+        close = source.get('close')
+        if type(close) not in (int, float) or not 0 <= close <= 1:
+            raise ValueError(f"Aparelho '{ident}': 'close' deve ser número de 0 a 1.")
+        return {**{key: vector(source, key) for key in ('grip', 'palm', 'fingers')}, 'close': close}
+
+    return {'id': ident, 'name': item['name'], 'file': path, 'node': item['node'], 'hand': item['hand'],
+            'at': vector(item, 'at'), **clasp(item), 'other': clasp(item['other']) if 'other' in item else None}
+
+
+def load_held(catalog_path, source_dir, seen_ids):
+    """Aparelhos que um personagem jogado leva na mão, da lista opcional "held"."""
+    items = json.loads(Path(catalog_path).read_text(encoding='utf-8')).get('held', [])
+    if not isinstance(items, list):
+        raise ValueError(f'Catálogo de personagens ({catalog_path}): campo "held" deve ser uma lista.')
+    seen_ids = set(seen_ids)
+    return [_held_entry(item, f'held[{i}]', source_dir, Path(catalog_path).parent, seen_ids) for i, item in enumerate(items)]
 
 
 def load_catalog(catalog_path, source_dir):
@@ -1631,15 +1739,133 @@ def load_catalog(catalog_path, source_dir):
         _validate_catalog_entry(item, f'extras[{i}]', source_dir, catalog_path.parent, seen_ids, require_kind=True)
         for i, item in enumerate(raw_extras)
     ]
+    for i, item in enumerate(raw_extras):
+        if isinstance(item, dict) and 'moves_like' in item:
+            raise ValueError(f"extras[{i}]: 'moves_like' só vale para personagens.")
+    by_id = {entry['id']: entry for entry in characters}
+    for entry in characters:
+        donor_id = entry['moves_like']
+        if donor_id is None:
+            continue
+        where = f"Personagem '{entry['id']}'"
+        if donor_id == entry['id']:
+            raise ValueError(f"{where}: 'moves_like' não pode apontar para ele mesmo.")
+        if donor_id not in by_id:
+            raise ValueError(f"{where}: 'moves_like' aponta para '{donor_id}', que não está em 'characters'.")
+        if by_id[donor_id]['moves_like'] is not None:
+            raise ValueError(f"{where}: 'moves_like' aponta para '{donor_id}', que também usa 'moves_like'.")
+        entry['moves_like'] = by_id[donor_id]
     return catalog_path, characters, extras
 
 
-def resident(entry, source_dir, assets, guid_map, motion_dir, motion_bin, bank, deps):
-    char_id = entry['id']
-    char_name = entry['name']
-    glb_path = entry['file']
-    deps.add(glb_path.resolve())
-    glb = SourceGlb(glb_path)
+def eye_frame(glb, skin_nodes, nodes):
+    """Meio dos olhos e meia distância entre as bordas deles, em metros: mede o rosto para o relevo."""
+    centers = []
+    for node_id in skin_nodes:
+        for prim in glb.data['meshes'][nodes[node_id]['mesh']]['primitives']:
+            mat_idx = prim.get('material')
+            name = glb.data['materials'][mat_idx].get('name', '') if mat_idx is not None else ''
+            if surface_of(name) == EYE:
+                centers.append(glb.accessor(prim['attributes']['POSITION']).astype(np.float64).mean(axis=0))
+    if len(centers) < 2:
+        return None
+    eyes = np.asarray(centers)
+    return eyes.mean(axis=0), (eyes[:, 0].max() - eyes[:, 0].min()) / 2
+
+
+def open_mouth(glb, mesh_spec, prim, mesh, middle, bank):
+    """Abre os lábios, que uma tira de pele emenda, e devolve também o que o rosto não tem: dentes, gengiva e língua."""
+    targets = dict(zip(mesh_spec.get('extras', {}).get('targetNames') or (), prim.get('targets') or ()))
+    if not {'jawOpen', 'mouthSmileLeft'} <= targets.keys():
+        return mesh, None
+    drop, smile = (glb.accessor(targets[name]['POSITION']).astype(np.float64) for name in ('jawOpen', 'mouthSmileLeft'))
+    aside = np.array((middle, 0., 0.))
+    position = mesh.vertices['position'].astype(np.float64) - aside
+    travel = np.linalg.norm(drop, axis=1)
+    chin = int(travel.argmax())
+    lip, corner = position[chin], position[np.linalg.norm(smile, axis=1).argmax()].copy()
+    corner[0] = abs(corner[0])
+    faces, rim = mouth_inside.open_lips(position, mesh.faces, drop, lip, 1.5 * corner[0])
+    if not len(rim):
+        return mesh, None
+
+    # A pele dá duas voltas para dentro, da borda de cada lábio, para o corte não aparecer.
+    upper = travel[rim].mean(axis=1) < .3 * travel[chin]
+    ends, count = rim.reshape(-1), len(position)
+    normal = np.where(np.repeat(upper, 2)[:, None], (0., -1., 0.), (0., 1., 0.))
+    rings, strips = [mesh.vertices], [faces]
+    for fold, shade in zip(mouth_inside.flaps(position, rim, upper, corner[0] / mouth_inside.HALF_MOUTH), (.30, .08)):
+        ring = mesh.vertices[ends]
+        ring['position'], ring['normal'], ring['ao'] = fold.reshape(-1, 3) + aside, normal, shade
+        rings.append(ring)
+    start = np.arange(0, len(ends), 2)
+    turns = (ends[start], ends[start + 1]), (count + start, count + start + 1), (count + len(ends) + start, count + len(ends) + start + 1)
+    for (a, b), (c, d) in zip(turns, turns[1:]):
+        strips += [np.stack((b, a, c), axis=1), np.stack((b, c, d), axis=1)]
+    folded = Mesh(np.concatenate(rings), np.concatenate(strips).astype(np.int32),
+                  np.concatenate((mesh.morph, mesh.morph[ends], mesh.morph[ends])))
+
+    # Uma camada só serve a todos os rostos.
+    color, rough = mouth_inside.paint(TILE)
+    color = np.concatenate((bake.unorm8(bake.linear_to_srgb(color)), bake.unorm8(rough)[..., None]), axis=-1)
+    layer = bank.register_raw(color, np.full((TILE, TILE, 4), (128, 128, 255, 0), dtype=np.uint8), ('dentes',), name='Dentes')
+    pieces = []
+    for place, uv, tris, shade, lower in mouth_inside.build(lip, corner):
+        v = np.zeros(len(place), dtype=VERTEX)
+        side = np.cross(place[tris[:, 1]] - place[tris[:, 0]], place[tris[:, 2]] - place[tris[:, 0]])
+        normal = np.zeros_like(place)
+        for k in range(3):
+            np.add.at(normal, tris[:, k], side)
+        v['position'], v['normal'], v['uv'], v['layer'], v['ao'] = place + aside, bake.unit_vectors(normal), uv, layer, shade
+        v['joint'], v['weight'] = mesh.vertices['joint'][chin], mesh.vertices['weight'][chin]
+        deltas = still(len(place))
+        if lower:
+            moved = mouth_inside.jaw(place, lip, drop[chin])
+            for ch, shapes in enumerate(MORPH_CHANNELS):
+                deltas[:, ch, 0] = shapes.get('jawOpen', 0) * moved
+        pieces.append(Mesh(v, tris.astype(np.int32), deltas))
+    return folded, join_meshes(pieces)
+
+
+def mark_wrinkles(meshes, bank, frame, wrinkles):
+    """Rugas de expressão: `thin` negativo na pele perto dos traços, -(zona + força), só onde `thin` ainda é 0."""
+    kind = np.array([info[3] for info in bank.layer_info])
+    middle, unit = frame
+    for mesh in meshes:
+        v = mesh.vertices
+        skin = np.flatnonzero((kind[v['layer']] == SKIN) & (v['thin'] == 0))
+        if not len(skin):
+            continue
+        place = ((v['position'][skin] - middle) / unit).astype(np.float32)
+        w = face_relief.weights(place)
+        zone = w.argmax(axis=1)
+        force = np.minimum(.996, w.max(axis=1) * wrinkles)
+        marked = force > .01
+        v['thin'][skin[marked]] = -(zone[marked] + force[marked])
+
+
+@dataclass
+class Skeleton:
+    """Esqueleto de um GLB de personagem: ossos, pais, repouso e marcos humanoides."""
+    nodes: list
+    tree: dict
+    skin_nodes: list
+    source: list
+    joints: list
+    remap: dict
+    names: list
+    parents: list
+    bind: np.ndarray
+    rest: np.ndarray # por junta, sem escala: translação e quaternion
+    scale: float
+    trans: np.ndarray
+    roles: list
+    legs: list
+    table: list
+
+
+def read_skeleton(glb, char_id, glb_path):
+    """Lê o esqueleto do personagem e recusa o que não serve de corpo humanoide."""
     nodes, tree = glb.data.get('nodes', ()), hierarchy(glb)
     skins = glb.data.get('skins') or ()
     skin_nodes = [idx for idx in tree if 'skin' in nodes[idx]]
@@ -1730,7 +1956,116 @@ def resident(entry, source_dir, assets, guid_map, motion_dir, motion_bin, bank, 
             f"quadril, coluna, cabeça, braços e pernas com os nomes de Unity, Mixamo, Blender ou Unreal."
         )
     roles, legs, table = skeleton
+    return Skeleton(
+        nodes=nodes, tree=tree, skin_nodes=skin_nodes, source=source, joints=joints, remap=remap,
+        names=joint_names, parents=parents, bind=bind, rest=rest_unscaled, scale=rig_scale,
+        trans=rig_trans, roles=roles, legs=legs, table=table)
 
+
+def _rotations(quats):
+    """Rotações 3x3 de quaternions (x, y, z, w)."""
+    x, y, z, w = np.moveaxis(np.asarray(quats, dtype=np.float64), -1, 0)
+    rows = (1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w),
+            2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w),
+            2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y))
+    return np.stack(rows, axis=-1).reshape(*x.shape, 3, 3)
+
+
+def borrow_clips(clips, donor, own):
+    """Clipes feitos para o esqueleto `donor` no corpo `own`: cada junta dá o mesmo giro a partir da pose em T."""
+    def upright(body):  # Giro de cada junta na pose em T; quem não está no mapa acompanha o pai.
+        rest = np.linalg.inv(body.bind)[:, :3, :3]
+        mapped = {joint: _rotations(turn) for joint, turn in body.table if joint != UNMAPPED}
+        carried = {-1: np.eye(3)}
+        for j, parent in enumerate(body.parents):
+            carried[j] = mapped[j] @ rest[j].T if j in mapped else carried[parent]
+        return np.stack([carried[j] @ rest[j] for j in range(len(rest))])
+    given, wanted = upright(donor), upright(own)
+    # O par de cada junta sai do mapa de movimento; o que ele não cita, como os dedos, sai do nome.
+    names = {name: j for j, name in enumerate(donor.names)}
+    twin = {k: names.get(name) for k, name in enumerate(own.names)}
+    twin |= {k: j for (k, _), (j, _) in zip(own.table, donor.table, strict=True) if UNMAPPED not in (j, k)}
+    place = own.rest[:, :3] * own.scale
+    still = donor.rest[:, :3] * donor.scale
+    for body, offsets in ((own, place), (donor, still)):
+        offsets[np.asarray(body.parents) == -1] += body.trans
+    ratio = np.linalg.inv(own.bind)[own.roles[0], 1, 3] / np.linalg.inv(donor.bind)[donor.roles[0], 1, 3]
+    result = []
+    for duration, frames, loop in clips:
+        local, world = _rotations(frames[:, :, 3:7]), {}
+        for j, parent in enumerate(donor.parents):
+            world[j] = local[:, j] if parent < 0 else world[parent] @ local[:, j]
+        moved, turned = np.empty((len(frames), len(own.names), 7)), {}
+        for k, parent in enumerate(own.parents):
+            j = twin[k]
+            above = turned[parent] if parent >= 0 else np.broadcast_to(np.eye(3), (len(frames), 3, 3))
+            turned[k] = above @ _rotations(own.rest[k, 3:7]) if j is None else world[j] @ given[j].T @ wanted[k]
+            moved[:, k, 3:7] = actor_motion._matrix_quats(np.swapaxes(above, 1, 2) @ turned[k])
+            moved[:, k, :3] = place[k]
+            if j is not None and (parent < 0 or k == own.roles[0]):
+                moved[:, k, :3] += (frames[:, j, :3] - still[j]) * ratio
+        quats = moved[:, :, 3:7]
+        flips = np.where(np.sum(quats[1:] * quats[:-1], axis=2) < 0, -1., 1.)
+        quats[1:] *= np.cumprod(flips, axis=0)[:, :, None]
+        result.append((duration, np.ascontiguousarray(moved, dtype='<f4'), loop))
+    return result
+
+
+def held(entry, source_dir, assets, guid_map, bank, deps):
+    """Aparelho que se leva na mão: as malhas do nó e do que ele carrega, no espaço dele, numa junta só."""
+    deps.add(entry['file'])
+    glb = SourceGlb(entry['file'])
+    nodes, tree = glb.data['nodes'], hierarchy(glb)
+    root = next(i for i in tree if nodes[i].get('name') == entry['node'])
+    pieces = []
+    for index in tree:
+        above = index
+        while above not in (root, -1):
+            above = tree[above][0]
+        if above == -1 or 'mesh' not in nodes[index]:
+            continue
+        frame = np.linalg.inv(tree[root][1]) @ tree[index][1]
+        for prim in glb.data['meshes'][nodes[index]['mesh']]['primitives']:
+            attrs, mat_idx = prim['attributes'], prim['material']
+            layer, ao, _ = resolve_character_material(
+                entry['id'], glb, mat_idx, glb.data['materials'][mat_idx]['name'], source_dir, assets, guid_map, bank, deps)
+            position = glb.accessor(attrs['POSITION']).astype(np.float64)
+            v = np.zeros(len(position), dtype=VERTEX)
+            v['position'] = position @ frame[:3, :3].T + frame[:3, 3]
+            v['normal'] = bake.unit_vectors(glb.accessor(attrs['NORMAL']).astype(np.float64) @ np.linalg.inv(frame[:3, :3]))
+            v['uv'] = glb.accessor(attrs['TEXCOORD_0'])
+            v['layer'] = layer
+            v['ao'] = 1.0 if ao is None else bake.sample_occlusion(ao, v['uv'])
+            v['weight'][:, 0] = 255
+            pieces.append(Mesh(v, primitive_faces(glb, prim), still(len(v))))
+    mesh = join_meshes(pieces)
+    height, radius = compute_default_dimensions(mesh.vertices, float(mesh.vertices['position'][:, 1].min()))
+    grips = [[*clasp['grip'], *clasp['palm'], *clasp['fingers'], clasp['close']]
+             for clasp in (entry, entry['other'] or dict(grip=(0, 0, 0), palm=(0, 0, 0), fingers=(0, 0, 0), close=-1))]
+    rig = Rig([-1], np.eye(4)[None], [], held=(entry['hand'] == 'right', entry['at'], *grips))
+    print(f"=== {entry['name']} ({entry['id']}): {len(mesh.faces)} triângulos na mão ===")
+    return KIND_HELD, entry['id'], entry['name'], height, radius, 0., rig, (mesh, mesh)
+
+
+def resident(entry, source_dir, assets, guid_map, motion_dir, motion_bin, bank, deps):
+    char_id = entry['id']
+    char_name = entry['name']
+    glb_path = entry['file']
+    deps.add(glb_path.resolve())
+    glb = SourceGlb(glb_path)
+    skel = read_skeleton(glb, char_id, glb_path)
+    nodes, skin_nodes, source, joints, remap = skel.nodes, skel.skin_nodes, skel.source, skel.joints, skel.remap
+    joint_names, parents, bind, rest_unscaled = skel.names, skel.parents, skel.bind, skel.rest
+    rig_scale, rig_trans, roles, legs, table = skel.scale, skel.trans, skel.roles, skel.legs, skel.table
+    # Com moves_like, os clipes são amostrados no esqueleto do doador e passados para este corpo.
+    donor = entry['moves_like']
+    mover, mover_path = skel, glb_path
+    if donor is not None:
+        deps.add(donor['file'].resolve())
+        mover = read_skeleton(SourceGlb(donor['file']), donor['id'], donor['file'])
+        mover_path = donor['file']
+
+    frame = eye_frame(glb, skin_nodes, nodes)
     parts_by_kind = []
     mat_prefixes = []
     for node_id in skin_nodes:
@@ -1742,12 +2077,19 @@ def resident(entry, source_dir, assets, guid_map, motion_dir, motion_bin, bank, 
                 pref = mat_name.split('_', 1)[0]
                 if pref and pref not in mat_prefixes:
                     mat_prefixes.append(pref)
-            layer, ao_img, part_kind = resolve_character_material(
-                char_id, glb, mat_idx, mat_name, source_dir, assets, guid_map, bank, deps,
-                materials_hint=entry['materials'], file_stem=glb_path.stem)
             pos = glb.accessor(prim['attributes']['POSITION']).astype(np.float32)
             faces = primitive_faces(glb, prim)
             attrs = prim['attributes']
+            relief = None
+            # Malha de pele com as formas ARKit do rosto: o relevo das rugas sai da UV dela.
+            if frame is not None and surface_of(mat_name) == SKIN \
+                    and 'browInnerUp' in (mesh_spec.get('extras', {}).get('targetNames') or ()) \
+                    and 'TEXCOORD_0' in attrs:
+                relief = face_relief.relief(pos, glb.accessor(attrs['TEXCOORD_0']).astype(np.float32),
+                                            faces, frame[0], frame[1], TILE)
+            layer, ao_img, part_kind = resolve_character_material(
+                char_id, glb, mat_idx, mat_name, source_dir, assets, guid_map, bank, deps,
+                materials_hint=entry['materials'], file_stem=glb_path.stem, relief=relief)
             v = np.zeros(len(pos), dtype=VERTEX)
             v['position'] = pos
             v['normal'] = bake.unit_vectors(glb.accessor(attrs['NORMAL']).astype(np.float64)).astype(np.float32)
@@ -1757,12 +2099,21 @@ def resident(entry, source_dir, assets, guid_map, motion_dir, motion_bin, bank, 
             remapped = np.asarray([remap[j] for j in source], dtype=np.int32)[glb.accessor(attrs['JOINTS_0'])]
             v['joint'], v['weight'] = quantize_weights_batch(remapped, glb.accessor(attrs['WEIGHTS_0']), len(joints))
             deltas = extract_gltf_morphs(glb, mesh_spec, prim, len(v))
-            mesh_part = compact(Mesh(v, faces, deltas), faces)
+            whole = Mesh(v, faces, deltas)
+            if relief is not None:
+                whole, inside = open_mouth(glb, mesh_spec, prim, whole, frame[0][0], bank)
+                if inside is not None:
+                    parts_by_kind.append((f'{char_id}:boca', 'mouth', inside))
+            mesh_part = compact(whole, whole.faces)
             if bank.layer_info[layer][3] == EYE:
                 mesh_part = tuck_eye(mesh_part)
             parts_by_kind.append((f'{char_id}:{mesh_spec.get("name", "")}:{mat_name}', part_kind, mesh_part))
 
-    thin_ears([mesh for _, _, mesh in parts_by_kind], bank)
+    part_meshes = [mesh for _, _, mesh in parts_by_kind]
+    thin_ears(part_meshes, bank)
+    loosen(part_meshes, bank)
+    if frame is not None:
+        mark_wrinkles(part_meshes, bank, frame, entry['wrinkles'])
     print(f'=== {char_name} ({char_id}): {len(parts_by_kind)} submalhas carregadas ===')
     near, far = build_character_lods(
         parts_by_kind, len(joints),
@@ -1775,11 +2126,16 @@ def resident(entry, source_dir, assets, guid_map, motion_dir, motion_bin, bank, 
     auto_height, auto_radius = compute_default_dimensions(near.vertices, floor)
     default_height = entry['height'] if entry['height'] is not None else auto_height
     default_radius = entry['radius'] if entry['radius'] is not None else auto_radius
-    anim_candidates = [entry['animations'], glb_path.stem, *mat_prefixes]
+    if donor is None:
+        anim_candidates = [entry['animations'], glb_path.stem, *mat_prefixes]
+    else:
+        anim_candidates = [donor['animations'], donor['file'].stem]
     anim_prefix = discover_animation_prefix(Path(motion_dir).resolve(), anim_candidates)
     clips = sample_resident_clips(
-        char_id, glb_path, anim_prefix, motion_dir, motion_bin,
-        joint_names, parents, rest_unscaled, rig_scale, rig_trans, deps)
+        char_id, mover_path, anim_prefix, motion_dir, motion_bin,
+        mover.names, mover.parents, mover.rest, mover.scale, mover.trans, deps)
+    if donor is not None:
+        clips = borrow_clips(clips, mover, skel)
     return (KIND_CHARACTER, char_id, char_name, default_height, default_radius, floor,
             Rig(parents, bind, named_clips(actor_motion.RESIDENT_CLIPS, clips), (roles, legs, soles, table)), (near, far))
 
@@ -2043,7 +2399,7 @@ def _creature_clips(glb, path, tree, joints, parents, space, movement, deps):
         if len(frames) == 1:  # Nenhuma junta se move: repouso ou clipe só de formas.
             frames = np.repeat(frames, count, axis=0)
             stretch = None if stretch is None else np.repeat(stretch, count, axis=0)
-        stride = movement['passada'] if action == 'andar' else 0.0
+        stride = movement['passada'] if action in ('andar', 'fuga') else 0.0
         clips.append(Clip(action, duration, frames, action in (REST, *LOOPING), stride, stretch))
         shapes.append(moved)
 
@@ -2372,6 +2728,7 @@ def bane_duster(entry, duster_npz, source_dir, motion_dir, motion_bin, bank, dep
             t_cursor += nt_i
 
         thin_ears([mesh for _, _, mesh in bane_parts], bank)
+        loosen([mesh for _, _, mesh in bane_parts], bank)
         duster_floor_verts = d_verts
         print('=== Bane/Duster: peças excluídas (relatadas de duster.npz) ===')
         for nm, nv, nt, reason in zip(
@@ -2482,7 +2839,7 @@ def write_package(output, models, tiles, layer_info):
             put('H', len(raw))
             file.write(raw)
 
-        put('4s3I', b'VACT', 7, len(models), len(tiles))
+        put('4s3I', b'VACT', 8, len(models), len(tiles))
         for info in layer_info:
             put('4B', *info)
         for model_idx, (kind, char_id, char_name, default_height, default_radius,
@@ -2511,7 +2868,11 @@ def write_package(output, models, tiles, layer_info):
                     put_text(ident)
                     put('I', len(joints))
                     file.write(np.asarray(joints, dtype=np.uint8).tobytes())
-            put('I', len(rig.clips))
+            if kind == KIND_HELD:
+                right, at, *grips = rig.held
+                put('B3f10f10f', right, *at, *grips[0], *grips[1])
+            else:
+                put('I', len(rig.clips))
             for clip in rig.clips:
                 extras = clip.stretch, clip.expression
                 flags = clip.loop | sum(4 << bit for bit, rows in enumerate(extras) if rows is not None)
@@ -2552,7 +2913,7 @@ def write_depfile(depfile_path, output_path, deps):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Empacota o elenco do catálogo em VACT v7.')
+    parser = argparse.ArgumentParser(description='Empacota o elenco do catálogo em VACT v8.')
     parser.add_argument('output_pos', nargs='?', type=Path)
     parser.add_argument('--output', dest='output_opt', type=Path)
     parser.add_argument('--catalog', type=Path, default=DEFAULT_CATALOG)
@@ -2588,6 +2949,9 @@ def main():
             elif entry['kind'] == KIND_PLAYER:
                 models.append(bane_duster(entry, args.duster, source_dir, motion_dir,
                                           motion_bin, bank, deps))
+
+        seen = {entry['id'] if 'id' in entry else entry['species']['id'] for entry in (*characters, *extras)}
+        models += [held(entry, source_dir, assets, guid_map, bank, deps) for entry in load_held(catalog_path, source_dir, seen)]
 
         size = write_package(output, models, bank.tiles, bank.layer_info)
         if args.depfile:

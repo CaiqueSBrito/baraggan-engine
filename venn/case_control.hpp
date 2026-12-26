@@ -47,6 +47,8 @@ private:
     void act(const nlohmann::json& args);
     void expect(const nlohmann::json& args);
     void walk(const nlohmann::json& args);
+    // Procura o caminho de `feet` até o destino da rota. Falso: não há.
+    bool search(glm::vec3 feet);
     void step(ReplayInput& controls);
     void look(const nlohmann::json& args);
     void say(const nlohmann::json& args);

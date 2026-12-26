@@ -197,7 +197,7 @@ OccurrenceSpec OccurrenceSpec::load(const fs::path& path) {
     requireKeys(data, "manifesto", {
         "formato", "id", "rotulo", "titulo", "contrato", "relogio", "local",
         "elenco", "abertura", "kit", "deposito", "disjuntor", "vigilia", "vestigios"
-    }, {"criaturas"});
+    }, {"criaturas", "jogador"});
 
     const int format = requireInt(data.at("formato"), "formato");
     if (format != 1) fail("formato", "apenas formato 1 é suportado");
@@ -238,6 +238,7 @@ OccurrenceSpec OccurrenceSpec::load(const fs::path& path) {
         fail("local", "use exclusivamente {\"planta\"} ou {\"bairro\", \"casa\", \"revisao\"}");
     }
 
+    if (data.contains("jogador")) spec.player = requireText(data.at("jogador"), "jogador");
     spec.cast = requireText(data.at("elenco"), "elenco", false);
     if (spec.cast != "venn" && !spec.cast.empty()) {
         fail("elenco", "use \"venn\" ou \"\"");

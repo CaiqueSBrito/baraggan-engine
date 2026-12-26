@@ -26,6 +26,7 @@ public:
         if (found == value.end()) Field(value,path+"/"+key).fail("falta este campo");
         return {*found,path+"/"+key};
     }
+    bool has(const char* key) const { return value.is_object() && value.contains(key); }
     bool null() const { return value.is_null(); }
     std::string text() const {
         if (!value.is_string()) fail("deve ser texto");
@@ -150,7 +151,11 @@ Species Species::parse(const Json& json) {
         if (*gait == Gait::Gap) s.clearance = f["folga"].number();
     });
     s.animations = motion["animacoes"].text();
-    for (size_t i = 0; i < s.clips.size(); ++i) s.clips[i] = motion["clipes"][Catalog<Clip>::ids[i]].text();
+    // Ficha gravada antes de um clipe novo não tem a chave: o clipe vale vazio.
+    for (size_t i = 0; i < s.clips.size(); ++i) {
+        const char* id = Catalog<Clip>::ids[i];
+        s.clips[i] = motion["clipes"].has(id) ? motion["clipes"][id].text() : std::string{};
+    }
     s.stride = motion["passada"].number();
 
     mind["sentidos"].each([&](const Field& f) {

@@ -34,6 +34,7 @@ constexpr float tread = .026f;  // Nesta casa, até o rodapé segura o pé.
 constexpr float blow = .29f;    // Dano de um golpe no corpo ou numa membrana.
 constexpr float dread = 8;      // Segundos sem atacar depois de um susto.
 constexpr float earshot = 10;   // Até onde os moradores ouvem.
+constexpr float hurtShow = .25f; // Por quanto tempo a criatura mostra a última ferida.
 struct Profile { Traveler body; float speed, hearing = 0, memory = 0; };
 constexpr std::array<Profile,4> family{{
     {{.19f,1.61f,0,false,tread},1.03f,.25f,4.6f}, {{.21f,1.75f,0,false,tread},.88f,.39f,2.8f},
@@ -82,6 +83,7 @@ std::array<Profile,ActorCount> profilesWith(const Species& species) {
     if (!floor) throw std::runtime_error("espécie \""+species.id+"\": esta ocorrência precisa do deslocamento no chão");
     std::array<Profile,ActorCount> all;
     std::ranges::copy(family,all.begin());
+    for (int id = Mara; id < Parasite; ++id) all[id].body.opens = true; // Moradores abrem as portas; a criatura não.
     const bool gap = species.speeds[size_t(Gait::Gap)].has_value();
     all[Parasite] = {{species.model.radius,species.model.height,gap ? species.clearance : 0.f,gap,tread},*floor};
     return all;
@@ -141,6 +143,7 @@ struct Behavior::State {
     Navigator navigator{lot,{-7.04f,-7.04f},{12.16f,20.16f}};
     float elapsed{}, observed{}, huntAfter{}, phaseTime{}, alarm{}, pipeProgress{};
     float creatureMemory{}, creatureHurt{}, creatureFall{};
+    float hurtAge = std::numeric_limits<float>::infinity(); // Segundos desde a última ferida; transitório.
     vec3 creatureCue{}, refuge{};
     bool restArmed{}, mealCompleted{}, noiseHigh{}, feedbackHigh{}, fleeing{}, externalClock{};
     Phase phase = Phase::Host;
@@ -215,6 +218,7 @@ struct Behavior::State {
         const auto progress = navigator.follow(routes[id],actor.feet,actor.yaw,goal,dt,speed,profile.body,
                                                id == Parasite ? .05f : .26f);
         actor.speed = progress.traveled/dt;
+        actor.door = progress.door;
         return progress.arrived;
     }
 
@@ -312,6 +316,7 @@ struct Behavior::State {
         auto& bug = game.actors[Parasite];
         const auto& host = game.actors[Daren];
         creatureHurt = bug.hurt;
+        hurtAge = std::numeric_limits<float>::infinity();
         nodeStill = 0; nodeLastY = bug.feet.y; nodeAirborne = false;
         for (int i = Mara; i < Parasite; ++i) {
             lastPhysical[i] = game.physical[i];
@@ -468,6 +473,7 @@ struct Behavior::State {
         auto& actor = game.actors[id];
         if (!actor.alive || !actor.visible) return;
         actor.speed = 0;
+        actor.door = -1;
         auto& m = memory[id];
         const auto& a = agendas[id];
         const auto& p = profiles[id];
@@ -751,6 +757,7 @@ struct Behavior::State {
             glm::dot(view.forward,beam) > .87f*glm::length(beam) && visible(*room,view,view.eye,ears);
         const bool injured = bug.hurt > creatureHurt;
         creatureHurt = bug.hurt;
+        hurtAge = injured ? 0.f : hurtAge+dt;
         // Golpe direto do Case (V = .29 de dano corporal em VennPlayer.Strike) sem chamar shoot.
         const bool shellHurt = bug.hurt >= .8f && bug.hurt <= .95f;
         if (bug.hurt < .5f) shotNotified = false;
@@ -984,6 +991,26 @@ Behavior::Behavior(const Room& room, const Species& species, const Acoustics& ac
 Behavior::~Behavior() = default;
 
 void Behavior::rebuild(const Room& room) { state->rebuild(room); }
+
+void Behavior::bar(std::span<const uint8_t> bolted) { state->navigator.bar(bolted); }
+
+Species::Clip Behavior::pose(const GameState& game) const {
+    using Clip = Species::Clip;
+    const auto& s = *state;
+    const auto& bug = game.actors[Parasite];
+    if (!bug.alive) return Clip::Death;
+    if (game.nodeExposed) return Clip::Pain;
+    const auto phase = s.strike.phase;
+    if (phase == Strike::Phase::Windup) return Clip::Alert;
+    if (phase == Strike::Phase::Lunge) return Clip::Attack;
+    if (phase == Strike::Phase::Recoil) return Clip::Recoil;
+    if (game.feedback > 0 || bug.hurt >= .99f) return Clip::Withdraw;
+    if (s.hurtAge < hurtShow) return Clip::Pain;
+    const bool moving = bug.speed > .025f;
+    if (s.fleeing || s.alarm > 0) return moving ? Clip::Flee : Clip::Withdraw;
+    if (s.creatureMemory > 0 && !moving) return Clip::Alert;
+    return moving ? Clip::Walk : Clip::Idle;
+}
 
 void Behavior::advance(GameState& game, const View& view, float dt) {
     if (!(dt > 0) || !std::isfinite(dt)) return;

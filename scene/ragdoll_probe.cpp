@@ -198,6 +198,7 @@ Json run(const Json& item, Actors& actors) {
     // Um bicho qualquer: o mesmo esqueleto sem os papéis de gente, no tamanho pedido.
     Rig beast;
     const bool wild = item.contains("bicho");
+    if (wild) actors.setGround({}); // Sai antes da volta, e a cena não vive depois daqui.
     if (wild) {
         const float size = item["bicho"].get<float>();
         beast = *figure->rig;
@@ -389,6 +390,21 @@ Json refusals(const Json& item, Actors& actors) {
     small.flesh.resize(2);
     small.roles.fill(motion::None);
     out["poucas_juntas"] = !falls.start("dois", {&small, Poses(2), {0, 0}}, {}, scene.room, scene.view);
+    // Criatura cujo corpo mudou no editor é pulada, sem lançar: o save segue sem o corpo.
+    Rig beast = *figure.rig;
+    beast.roles.fill(motion::None);
+    Falls wild;
+    wild.start(who, figure, {}, scene.room, scene.view);
+    wild.advance(.2f);
+    Json changed = wild.save();
+    changed["corpos"][0]["ossos"].push_back(changed["corpos"][0]["ossos"][0]);
+    Falls reloaded;
+    try {
+        reloaded.load(changed, [&](std::string_view) { return &beast; }, scene.room, scene.view);
+        out["criatura_pulada"] = !reloaded.has(who) && reloaded.save()["corpos"].empty();
+    } catch (const std::invalid_argument&) {
+        out["criatura_pulada"] = false;
+    }
     return out;
 }
 } // namespace

@@ -16,7 +16,7 @@ BODIES = ('corpo', 'manifestacao')
 SENSES = ('visao', 'audicao', 'olfato', 'vibracao', 'temperatura', 'campo_eletrico', 'respiracao',
           'batimentos', 'ar', 'agua', 'memorias', 'emocoes', 'pensamentos')
 MOVES = ('chao', 'parede', 'teto', 'fresta', 'voo')
-CLIPS = ('parado', 'andar', 'alerta', 'ataque', 'recuo', 'dor', 'morte', 'mutacao')
+CLIPS = ('parado', 'andar', 'alerta', 'ataque', 'recuo', 'dor', 'morte', 'mutacao', 'fuga', 'recolhido')
 CONDITIONS = ('sempre', 'nunca', 'tempo', 'escuro', 'luz', 'presenca', 'ferida', 'silencio', 'ruido')
 HARMS = ('tiro', 'luz', 'sol', 'fogo', 'som', 'frio')
 EXPOSURES = ('sol', 'luz', 'fogo', 'frio', 'som', 'escuro')

@@ -1582,7 +1582,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
         # No fim da lista, para que o cenário não mude o número de nenhum corpo das casas.
         for box in neighborhood.volumes():
             (x, y, z), (w, h, d) = box['center'], box['size']
-            bodies.append((x, z, w/2, d/2, 1, 0, y-h/2, y+h/2))
+            bodies.append((x, z, w/2, d/2, *box.get('axis', (1, 0)), y-h/2, y+h/2))
             sounds.append(acoustics.body(box['sound']))
     if len(bodies) > MAX_BODIES or len(plan.zones) > 1024:
         raise ValueError(f'O lugar passa do limite de {MAX_BODIES} colisores ou de 1024 ambientes do pacote')

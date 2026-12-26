@@ -129,6 +129,23 @@ class AmbientTests(unittest.TestCase):
         self.assertEqual(ambients, {'Entrada e jantar': THICK})
         self.assertLessEqual(ambients.keys(), zones)
 
+    def publish_players(self, path, table):
+        doc = editing.Document(path, False)
+        draft = dict(studio.contents(doc.data), players=table)
+        studio.apply(path, False, studio.preview(path, False, draft, studio.revision(doc)))
+
+    def test_single_house_package_carries_the_chosen_player_only_when_there_is_one(self):
+        plan, output = self.path.with_name('casa.json'), self.path.with_name('casa.studio')
+        plan.write_text(json.dumps({k: v for k, v in house.read_json(district.DEFAULT_PLAN).items() if k != 'studio'}))
+        self.index(output)
+        self.publish_players(plan, {'ana': dict(name='Ana', plays=True)})
+        stage.build(plan, output)
+        self.assertEqual(self.package(output)['studio']['players'], house.read_json(plan)['studio']['players'])
+        self.assertTrue(self.package(output)['studio']['players']['ana']['plays'])
+        self.publish_players(plan, {})
+        stage.build(plan, output)
+        self.assertNotIn('players', self.package(output)['studio'])
+
     def test_open_house_of_a_district_only_takes_its_own_rooms(self):
         self.draft['ambients'] = {ROOM: dict(fog=2), 'A/sala': dict(fog=3)}
         items = studio.validate(self.doc, self.draft)

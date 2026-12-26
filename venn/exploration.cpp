@@ -18,7 +18,6 @@ constexpr float radius = .25f;
 constexpr float reach = 1.85f;
 constexpr float pi = std::numbers::pi_v<float>;
 constexpr float stepUp = .17f, stepDown = .07f;
-constexpr float stroll = 1.55f; // m/s do passeio; correr e agachar partem dele.
 constexpr float rainSlip = .2f; // Piso externo encharcado.
 
 struct Lights final : Host {
@@ -26,17 +25,24 @@ struct Lights final : Host {
     vec3 feet;
     Navigator* map;
     const std::function<bool(std::string_view)>& reserved;
+    const Audio* audio; // Gravação das falas; nulo sem som.
+    Exploration& house; // Dono das portas: é ele que as abre quando um NPC empurra.
     Lights(std::vector<uint8_t>& target, vec3 player, Navigator* navigation,
-           const std::function<bool(std::string_view)>& cast)
-        : states(target), feet(player), map(navigation), reserved(cast) {}
+           const std::function<bool(std::string_view)>& cast, const Audio* sounds, Exploration& owner)
+        : states(target), feet(player), map(navigation), reserved(cast), audio(sounds), house(owner) {}
     std::optional<vec3> player() override { return feet; }
     Navigator* navigator() override { return map; }
     bool npcBusy(std::string_view id) override { return reserved && reserved(id); }
+    float speechSeconds(int voice, std::string_view text, float estimate) override {
+        const float real = audio ? audio->seconds(voice,text) : 0.f;
+        return real > 0.f ? real : estimate;
+    }
     void light(uint32_t light, LightAction action) override {
         auto& state = states[light];
         state = action == LightAction::Toggle ? state ^ 1 : action == LightAction::On;
     }
     void connect(uint32_t) override {}
+    void door(int i) override { house.open(i); }
 };
 
 bool contains(vec2 p, vec2 low, vec2 high) {
@@ -73,10 +79,6 @@ RayHit cast(const Body& b, vec3 origin, vec3 direction, float limit, float radiu
                             {b.half.x+radius,b.top+radius,b.half.y+radius},limit);
     const vec2 face = b.axis*hit.normal.x + across(b.axis)*hit.normal.z;
     return {hit.distance,{face.x,hit.normal.y,face.y}};
-}
-
-float hit(const Body& b, const View& view) {
-    return cast(b,view.eye,view.forward,reach).distance;
 }
 
 } // namespace
@@ -159,6 +161,17 @@ float Room::slip(vec3 feet, float wetness) const {
     return most;
 }
 
+// Trecho pavimentado: `axis` é o eixo ao longo (s) e a normal (−z, x) é o eixo através (t).
+bool Room::paved(vec2 p) const {
+    for (const auto& r : paving) {
+        const vec2 d = p-r.center;
+        const float along = d.x*r.axis.x+d.y*r.axis.y;
+        const float across = -d.x*r.axis.y+d.y*r.axis.x;
+        if (std::abs(along) <= r.half.x && std::abs(across) <= r.half.y) return !r.earth;
+    }
+    return false;
+}
+
 // Algo baixo e solto à frente do pé: só peças pequenas, pois rodapé, soleira e degrau são compridos.
 bool Room::snag(vec3 feet, vec2 way, float width) const {
     constexpr float lowest = .015f, highest = .35f, longest = .45f;
@@ -186,8 +199,8 @@ float Room::lit(const View& view, int light) const {
     return light == mainLight ? view.lamp : view.circuits[light] || !controlled[light];
 }
 
-Exploration::Exploration(const Room& scene, const View& start)
-    : room(scene), moving(scene.bodies.begin(),scene.bodies.begin()+scene.rug()),
+Exploration::Exploration(const Room& scene, const View& start, Playable playable)
+    : room(scene), who_(std::move(playable)), moving(scene.bodies.begin(),scene.bodies.begin()+scene.rug()),
       position(xz(start.eye)), doors(scene.doors), states(scene.lights.size()) {
     room.reindex(); // O editor pode ter arrastado móveis desde a abertura.
     if (const auto* zone = scene.zone(start.eye)) floor = zone->floor;
@@ -209,7 +222,7 @@ void Exploration::stand(View& view) {
         room.bodiesIn(position,position,close);
         for (const int i : close) {
             const auto& solid = body(i);
-            if (room.collides(i) && solid.top > floor+underfoot && solid.bottom < floor+standing &&
+            if (room.collides(i) && solid.top > floor+underfoot && solid.bottom < floor+who_.eye &&
                 separation(solid,position) == vec2(0)) return false;
         }
         return true;
@@ -221,7 +234,7 @@ void Exploration::stand(View& view) {
         if (fits()) break;
     }
     grounded = true;
-    view.eye.y = floor+standing;
+    view.eye.y = floor+who_.eye;
     aim(view);
 }
 
@@ -235,12 +248,23 @@ void Exploration::restart() {
         const auto terrain = surroundings(room,feet);
         navigation = std::make_shared<Navigator>(terrain,terrain.low,terrain.high);
         navigation->rebuild(room);
+        navigation->bar(locks);
     }
     halted.clear();
     haltAt = {};
 }
 
 void Exploration::reserve(std::function<bool(std::string_view)> cast) { reserved = std::move(cast); }
+
+void Exploration::bar(std::span<const uint8_t> locked) {
+    locks.assign(locked.begin(),locked.end());
+    if (navigation) navigation->bar(locks);
+}
+
+void Exploration::open(int door) {
+    if (size_t(door) < locks.size() && locks[door]) return;
+    doors[door].open = true;
+}
 
 std::span<const Mark> Exploration::marks(const PlacedActor& placed) const {
     if (machine)
@@ -255,12 +279,18 @@ std::span<const PlacedActor> Exploration::npcs() {
         if (reserved && reserved(placed.id)) continue;
         auto& actor = bodies.emplace_back(placed);
         actor.marks = marks(placed);
-        if (const auto at = loose.find(placed.id); at != loose.end()) actor.feet = at->second;
+        if (placed.id == speaker) actor.mouth = speakerMouth;
+        if (const auto at = loose.find(placed.id); at != loose.end()) {
+            actor.feet = at->second;
+            actor.seat.reset();
+        }
         if (!machine) continue;
         const auto states = machine->npcs();
         const auto state = std::ranges::find(states,placed.id,&NpcState::id);
         if (state == states.end()) continue;
         actor.feet = state->feet;
+        // O assento vale só enquanto o NPC está no ponto da planta.
+        if (glm::distance(state->feet, placed.feet) > .05f) actor.seat.reset();
         actor.yaw = state->yaw;
         actor.push = state->push;
         actor.walking = state->walking;
@@ -268,9 +298,20 @@ std::span<const PlacedActor> Exploration::npcs() {
         actor.motion = state->walking ? ResidentMotion::Auto
                                       : residentMotion(state->pose).value_or(ResidentMotion::Auto);
         actor.seconds = state->poseSeconds;
+        if (state->rising > 0) {
+            actor.motion = ResidentMotion::Idle; // Levanta sozinho: o corpo faz a transição.
+            actor.seconds = -1;
+        }
+        if (!state->gesture.empty()) actor.gesture = gestureNamed(state->gesture).value_or(Gesture::Auto);
+        if (state->door >= 0) actor.reach = knob(state->door,state->feet+glm::vec3{0,1,0});
         if (const auto mood = moodNamed(state->mood)) actor.face.mood = *mood;
     }
     return bodies;
+}
+
+void Exploration::speak(std::string_view id, Utterance mouth) {
+    speaker = id;
+    speakerMouth = mouth;
 }
 
 std::vector<Downed> downedIn(std::span<const PlacedActor> npcs) {
@@ -306,6 +347,13 @@ Body Exploration::volume(const Room::Trigger& trigger) const {
         box.axis = {std::cos(owner->yaw),-std::sin(owner->yaw)};
         box.top += owner->feet.y - box.bottom;
         box.bottom = owner->feet.y;
+        // Sentado no assento do ponto da planta: a mira aponta para o corpo, e não para o chão.
+        const auto placed = std::ranges::find(room.npcs, owner->id, &PlacedActor::id);
+        if (owner->pose == "Sentado" && placed != room.npcs.end() && placed->seat
+            && glm::distance(owner->feet, placed->feet) <= .05f) {
+            box.center = xz(placed->seat->at);
+            box.axis = {std::cos(placed->seat->yaw),-std::sin(placed->seat->yaw)};
+        }
         // Caído e parado: caixa baixa em torno do quadril, para o gatilho de quem está no chão.
         if (!owner->walking && owner->pose == "Caindo") {
             box.half = {.5f, .5f};
@@ -356,7 +404,7 @@ void Exploration::report(std::optional<std::string> error) {
 void Exploration::circuits(View& view, float dt) {
     if (!machine) return;
     if (navigation) navigation->updateGeometry(view);
-    Lights host(states,feet(),navigation.get(),reserved);
+    Lights host(states,feet(),navigation.get(),reserved,sound,*this);
     report(machine->advance(dt,host));
     if (room.controlled.none()) return;
     view.circuits.reset();
@@ -367,7 +415,7 @@ void Exploration::circuits(View& view, float dt) {
 
 bool Exploration::clear(int index, const Body& candidate, vec2 player) const {
     vec2 d = separation(candidate,player);
-    if (candidate.top > floor && candidate.bottom < floor + standing + .12f &&
+    if (candidate.top > floor && candidate.bottom < floor + who_.eye + .12f &&
         dot(d,d) < radius*radius - 1e-6f) return false;
     auto raised = candidate;
     raised.bottom += underfoot;
@@ -459,7 +507,7 @@ void Exploration::walk(View& view, vec2 delta) {
     int steps = int(std::ceil(length(delta)/.025f));
     if (!steps) return;
     delta /= float(steps);
-    const float height = standing - .70f*glm::smoothstep(0.f,1.f,lowered) + .12f;
+    const float height = who_.eye - who_.stoop*glm::smoothstep(0.f,1.f,lowered) + .12f;
     for (int step = 0; step < steps; ++step) {
         vec2 next = position + delta;
         // As projeções abaixo levam o pé a menos de três raios daqui.
@@ -485,6 +533,16 @@ void Exploration::walk(View& view, vec2 delta) {
                            ramp(flight,{next.x,front})+.025f >= obstacle.top;
                 })) continue;
                 if (d2 == 0 || pass == 3) return;
+                next += d*(radius/std::sqrt(d2)-1.f);
+                free = false;
+            }
+            // Gente e carros da rua: parede que o pé desliza. Só bloqueia o que o afunda mais.
+            for (const Body& person : crowd_) {
+                if (person.top <= floor + underfoot || person.bottom >= floor + height) continue;
+                const vec2 d = separation(person,next);
+                const float d2 = dot(d,d);
+                if (d2 >= radius*radius - 1e-6f || d2 >= dot(separation(person,position),separation(person,position))) continue;
+                if (d2 == 0) { next = position; free = false; continue; }
                 next += d*(radius/std::sqrt(d2)-1.f);
                 free = false;
             }
@@ -528,21 +586,27 @@ void Exploration::aim(const View& view) {
     target = evidence = -1;
     oldDirection = view.forward;
     room.bodiesNear(xz(view.eye),xz(view.eye+view.forward*reach),0,close);
+    // Onde o olhar pousa num objeto; uma normal nula (olho dentro da caixa) cai no sentido contrário ao olhar.
+    const auto look = [&](const RayHit& hit) {
+        sight = {view.eye+view.forward*hit.distance, glm::length(hit.normal) > 0 ? hit.normal : -view.forward};
+    };
     for (const int i : close) {
         if (!room.collides(i)) continue;
-        float distance = hit(body(i),view);
-        if (distance < nearest) {
-            nearest = distance;
+        const RayHit hit = cast(body(i),view.eye,view.forward,reach);
+        if (hit.distance < nearest) {
+            nearest = hit.distance;
             target = i;
+            look(hit);
         }
     }
     trigger = -1;
     for (int i = 0; i < int(room.triggers.size()); ++i) {
         if (const auto* owner = npc(room.triggers[i]); owner && reserved && reserved(owner->id)) continue;
-        const float distance = hit(volume(room.triggers[i]),view);
-        if (distance < reach && distance <= nearest + .001f) {
+        const RayHit hit = cast(volume(room.triggers[i]),view.eye,view.forward,reach);
+        if (hit.distance < reach && hit.distance <= nearest + .001f) {
             trigger = i;
-            nearest = distance;
+            nearest = hit.distance;
+            look(hit);
         }
     }
     if (trigger >= 0) return;
@@ -564,17 +628,38 @@ void Exploration::interact() {
     if (inspecting()) inspection = -1;
     else if (!focused() && held < 0) {
         if (trigger >= 0) {
-            Lights host(states,feet(),navigation.get(),reserved);
-            report(machine->trigger(room.triggers[trigger].instance,host));
+            const Room::Trigger& volume = room.triggers[trigger];
+            if (!npc(volume)) used(Handling::Press, volume.grip ? Grip{*volume.grip, sight.normal} : sight);
+            Lights host(states,feet(),navigation.get(),reserved,sound,*this);
+            report(machine->trigger(volume.instance,host));
         } else if (evidence >= 0) {
             inspection = evidence;
             examined |= 1u << evidence;
+            used(Handling::Take, Grip{clue(evidence),{0,1,0}});
         } else if (target >= 0 && target < room.doors) {
             auto& door = doors[target];
             door.open = !door.open;
             door.blocked = false;
+            used(Handling::Grasp, *knob(target,sight.point),target);
         }
     }
+}
+
+void Exploration::used(Handling kind, const Grip& grip, int door) {
+    lastUse = {kind,grip,door,lastUse.count+1};
+}
+
+std::optional<Grip> Exploration::knob(int door, vec3 from) const {
+    if (door < 0 || door >= room.doors) return std::nullopt;
+    return room.knob(door,body(door),from);
+}
+
+// Os números vêm de scene/architecture.py: o puxador fica a 1,0 m do piso e .100 m da borda livre da folha.
+Grip Room::knob(int, const Body& leaf, vec3 from) const {
+    const vec2 side = across(leaf.axis);
+    const float facing = dot(xz(from)-leaf.center,side) >= 0 ? 1.f : -1.f;
+    const vec2 at = leaf.center + leaf.axis*(leaf.half.x+.025f-.100f) + side*facing*(leaf.half.y+.050f);
+    return {{at.x,leaf.bottom+1.0f,at.y},{side.x*facing,0,side.y*facing}};
 }
 
 void Exploration::advance(View& view, Movement input, float dt, Audio& audio) {
@@ -588,7 +673,7 @@ void Exploration::advance(View& view, Movement input, float dt, Audio& audio) {
         lowered += std::clamp(float(input.crouch)-lowered,-dt*3.7f,dt*3.7f);
         vec2 dir = right*input.direction.x + forward*input.direction.y;
         const bool moves = dot(dir,dir) > 0;
-        float speed = lowered > 0 ? .82f : input.sprint ? 3.75f : stroll;
+        float speed = lowered > 0 ? who_.sneak : input.sprint ? who_.run : who_.walk;
         if (moves && held >= 0) {
             speed = held == room.table() ? .73f : .54f;
             if (!room.removed[room.rug()] && separation(body(room.rug()),body(held).center) == vec2(0)) speed *= .78f;
@@ -599,15 +684,15 @@ void Exploration::advance(View& view, Movement input, float dt, Audio& audio) {
         footing.jolt = 0;
         if (moves && grounded && lowered == 0 && held < 0 && input.sprint &&
             room.snag(feet(),normalize(dir)*(dt*speed*share),radius))
-            footing.trip(normalize(dir),stroll);
-        if (footing.stumble > 0) speed = std::min(speed,.5f*stroll);
+            footing.trip(normalize(dir),who_.walk);
+        if (footing.stumble > 0) speed = std::min(speed,.5f*who_.walk);
         const vec2 wish = moves ? normalize(dir)*(speed*share) : vec2(0);
-        const bool slides = footing.step(wish,grounded ? room.slip(feet(),view.wetness) : 0.f,stroll,dt);
+        const bool slides = footing.step(wish,grounded ? room.slip(feet(),view.wetness) : 0.f,who_.walk,dt);
         // Piso firme: o passo de sempre, bit a bit; escorregando, o corpo vai com a velocidade que tem.
         if (slides) walk(view,footing.velocity*dt);
         else if (moves) walk(view,normalize(dir)*(dt*speed*share));
         if (dt > 0) footing.velocity = (position-before)/dt;
-        if (grounded && footing.jolt > 0) audio.tread({position.x,floor,position.y},{0,1,0},.25f+.5f*footing.jolt,standing);
+        if (grounded && footing.jolt > 0) audio.tread({position.x,floor,position.y},{0,1,0},.25f+.5f*footing.jolt,who_.eye);
     } else footing = {};
     fall(dt);
     float moved = distance(before,position);
@@ -622,9 +707,9 @@ void Exploration::advance(View& view, Movement input, float dt, Audio& audio) {
         bool carpet = floor == 0 && !room.removed[room.rug()] && separation(body(room.rug()),foot) == vec2(0);
         if (grounded) audio.step({foot.x,floor,foot.y},carpet,strength);
     }
-    vec2 head = position + right*(.024f*effort*std::sin(pi*gait));
-    float y = floor + standing - .70f*glm::smoothstep(0.f,1.f,lowered) + .004f*std::sin(1.64f*float(view.time))
-              - .024f*effort*std::cos(2*pi*gait);
+    vec2 head = position + right*(.024f*effort*std::sin(pi*gait)*who_.sway);
+    float y = floor + who_.eye - who_.stoop*glm::smoothstep(0.f,1.f,lowered) + .004f*std::sin(1.64f*float(view.time))
+              - .024f*effort*std::cos(2*pi*gait)*who_.sway;
     view.eye = {head.x,y,head.y};
     if (focused()) {
         focus += std::clamp(float(inspecting())-focus,-dt*4.f,dt*4.f);

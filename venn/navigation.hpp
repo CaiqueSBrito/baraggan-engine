@@ -21,6 +21,7 @@ struct Traveler {
     float radius, height, doorClearance = 0;
     bool climbs = false;
     float tread = underfoot; // Obstáculo até esta altura do piso não o segura.
+    bool opens = false;      // Gente: vira antes de andar e abre as portas do caminho.
 };
 
 struct Waypoint { glm::vec3 p; bool climb; };
@@ -34,7 +35,12 @@ struct Route {
     bool assigned{};
     bool partial{}; // Só chega perto: a procura acabou antes do destino.
     int trials{};   // Procuras seguidas que acabaram assim; cada uma dá mais fôlego à próxima.
-    void clear() { points.clear(); next = 0; retry = 0; assigned = partial = false; trials = 0; }
+    int door = -1;  // Folha que está sendo aberta; -1: nenhuma.
+    bool holding{}; // Diante do trinco, virada, empurrando a folha.
+    bool turning{}; // Parada, virando para o próximo ponto antes de andar.
+    bool moved{};   // Andou no passo anterior.
+    float clock{};  // Segundos na etapa atual da porta.
+    void clear() { points.clear(); next = 0; retry = 0; assigned = partial = false; trials = 0; door = -1; holding = turning = false; clock = 0; }
 };
 
 enum class Medium : uint8_t { Floor, Wall, Ceiling, Air, Count };
@@ -87,10 +93,10 @@ Terrain surroundings(const Room& room, std::span<const glm::vec3> points);
 float support(const Room& room, glm::vec2 p, float maximum, const Terrain& terrain);
 // Altura do piso visível sob p: nos lances quem anda sobe uma rampa, e o pé, o degrau. Fora deles, p.y.
 float tread(const Room& room, glm::vec3 p);
-// Gira `yaw` na direção de `target`, no máximo 5 rad/s vezes dt.
-void turn(float& yaw, float target, float dt);
+// Gira `yaw` na direção de `target`, no máximo `rate` rad/s vezes dt (5 por padrão).
+void turn(float& yaw, float target, float dt, float rate = 5.f);
 // Gira `yaw` para `target` a partir dos pés; sobre o alvo não gira.
-void face(glm::vec3 feet, float& yaw, glm::vec3 target, float dt);
+void face(glm::vec3 feet, float& yaw, glm::vec3 target, float dt, float rate = 5.f);
 
 // Grade de navegação sobre a geometria: nós por coluna, corpos móveis e A*. Num terreno grande, só existe
 // o trecho por onde as procuras passam, e cada uma tem limite: se ele acaba, a rota chega perto e continua de lá.
@@ -108,13 +114,15 @@ public:
     // Pontos da grade, ou o limite de uma procura quando ela não cabe inteira.
     size_t nodeCount() const { return whole ? nodes.size() : size_t(farEffort) << farTrials; }
 
+    // Portas trancadas, por folha: não se abrem. Vazio: nenhuma.
+    void bar(std::span<const uint8_t> bolted);
     bool clear(glm::vec3 a, glm::vec3 b, const Traveler& traveler, bool stairs = false) const;
     bool walk(glm::vec3 a, glm::vec3 b, const Traveler& traveler) const;
     bool gap(glm::vec3 a, glm::vec3 b, const Traveler& traveler) const;
     int nearest(glm::vec3 at, const Traveler& traveler, bool start) const;
     void plan(Route& route, glm::vec3 from, glm::vec3 goal, const Traveler& traveler);
 
-    struct Progress { bool arrived; float traveled; };
+    struct Progress { bool arrived; float traveled; int door = -1; }; // `door`: folha sendo aberta neste passo.
     // Anda pela rota até `goal`: replaneja, replaneja se o alvo saiu de `redirect`
     // e gira `yaw` para o trecho. `speed` já inclui ritmo e ferimentos de quem chama.
     Progress follow(Route& route, glm::vec3& feet, float& yaw, glm::vec3 goal, float dt, float speed,
@@ -141,6 +149,19 @@ public:
 private:
     struct Surfaces;
     Surfaces& climbing(const Climber& climber, glm::vec3 feet); // Em dia com a geometria viva, em volta de `feet`.
+    // Folha i fechada (no eixo do cômodo) e não trancada, que quem abre portas atravessa.
+    bool openable(int i, const Traveler& traveler) const;
+    bool shut(int i) const;
+    bool locked(int i) const;
+    // Ângulo da folha i em relação ao cômodo.
+    float leafAngle(int i) const;
+    // Folha fechada que o caminho cruza nos próximos passos; -1 se nenhuma.
+    int doorAhead(const Route& route, glm::vec3 feet, const Traveler& traveler) const;
+    void beginDoor(Route& route, glm::vec3 feet, int door, const Traveler& traveler) const;
+    // Parada, gira para o próximo ponto antes de andar. True: só girou neste passo.
+    bool turnFirst(Route& route, glm::vec3 feet, float& yaw, float dt) const;
+    // Anda até o ponto de espera, vira para o trinco e empurra. Devolve a folha que está sendo aberta, ou -1.
+    int doorStep(Route& route, glm::vec3 feet, float& yaw, float dt) const;
     struct Node {
         glm::vec3 p;
         int column, parent = -1, heapIndex = -1;
@@ -183,6 +204,7 @@ private:
     size_t bodyCount{}, slabCount{}, flightCount{}, zoneCount{};
     unsigned search{};
     int movingCount{};
+    std::vector<uint8_t> locks; // Por folha: trancada não se abre. Vazio: nenhuma.
     unsigned revision{}; // De rebuild.
     // Nascem na primeira escalada ou voo. Num terreno grande, cada uma cobre a vizinhança de um viajante.
     std::array<std::unique_ptr<Surfaces>,3> surfaces;

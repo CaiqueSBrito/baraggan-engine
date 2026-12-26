@@ -1,17 +1,19 @@
 """Bairro inteiro: ruas que se cruzam, mobiliário fora do caminho, fachadas viradas para a rua e setores."""
-from itertools import combinations
 import io
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 
 import numpy as np
 
 import bake
 import district
 import editing
+import furniture
 import neighborhood
+import paving
 import scenery
 import sectors
 import streets
@@ -29,8 +31,71 @@ def lot(identifier, x, z, w=8, h=3, d=8, **fields):
 CROSS = road('R1', 0, 0, 100, 6), road('R2', 10, 0, 6, 80)
 
 
-def overlap(a, b):
-    return min(a[2], b[2])-max(a[0], b[0]) > 1e-6 and min(a[3], b[3])-max(a[1], b[1]) > 1e-6
+def build(*pairs):
+    """Plano de ruas com os pares (identificador, campos), como o bairro os monta."""
+    return streets.layout([streets.street(identifier, fields) for identifier, fields in pairs])
+
+
+def crossings():
+    """Cruzamento em X, em T e a 35 graus, cada um como plano de ruas."""
+    return dict(
+        X=build(('R1', dict(position=[0, 0, 0], size=[100, 0, 6])), ('R2', dict(position=[0, 0, 0], size=[6, 0, 80]))),
+        T=build(('R1', dict(position=[0, 0, 0], size=[100, 0, 6])), ('R2', dict(position=[10, 0, -20], size=[6, 0, 40]))),
+        diagonal=build(('R1', dict(position=[0, 0, 0], size=[100, 0, 6])),
+                       ('R2', dict(position=[0, 0, 0], path=[[-40, -28], [40, 28]]))))
+
+
+def grid(plan, step=.7):
+    """Pontos numa grade sobre as pistas do plano, deslocada para não cair nas arestas."""
+    corners = np.array([p for polys in plan.roads.values() for poly in polys for p in poly], float)
+    (x0, z0), (x1, z1) = corners.min(0), corners.max(0)
+    x, z = np.meshgrid(np.arange(x0, x1, step)+step/3, np.arange(z0, z1, step)+step/3)
+    return np.column_stack([x.ravel(), z.ravel()])
+
+
+def furnish(plan):
+    return {road.id: streets.furniture(road, plan) for road in plan.streets}
+
+
+def gap(point, line):
+    """Distância do ponto à linha poligonal."""
+    a, b = line[:-1], line[1:]
+    d = b-a
+    t = np.clip(((point-a)*d).sum(1)/(d*d).sum(1), 0, 1)
+    return np.hypot(*(a+t[:, None]*d-point).T).min()
+
+
+def inside_triangle(points, tri):
+    (ax, az), (bx, bz), (cx, cz) = tri
+    det = (bz-cz)*(ax-cx)+(cx-bx)*(az-cz)
+    u = ((bz-cz)*(points[:, 0]-cx)+(cx-bx)*(points[:, 1]-cz))/det
+    v = ((cz-az)*(points[:, 0]-cx)+(ax-cx)*(points[:, 1]-cz))/det
+    return (u > 0) & (v > 0) & (u+v < 1)
+
+
+def inside_convex(points, poly):
+    """Amostras dentro de um polígono convexo, de qualquer lado da volta."""
+    sides = [(b[0]-a[0])*(points[:, 1]-a[1])-(b[1]-a[1])*(points[:, 0]-a[0]) for a, b in zip(poly, poly[1:]+poly[:1])]
+    return np.all([s >= 0 for s in sides], axis=0) | np.all([s <= 0 for s in sides], axis=0)
+
+
+def cover(sectors, levels, points):
+    """Quantas faces planas nos níveis da pista cobrem cada ponto."""
+    count = np.zeros(len(points), int)
+    for model in sectors.values():
+        for surface in model.surfaces.values():
+            xyz = np.array(surface.positions, float)
+            for face in surface.faces:
+                tri = xyz[list(face)]
+                if np.ptp(tri[:, 1]) < 1e-9 and any(abs(tri[0, 1]-level) < 1e-9 for level in levels):
+                    count += inside_triangle(points, tri[:, [0, 2]])
+    return count
+
+
+def box_corners(solid):
+    """Cantos, no chão, da caixa de um colisor (centro, medidas e eixo X)."""
+    (cx, _, cz), (sx, _, sz), (ax, az) = solid['center'], solid['size'], solid['axis']
+    return [(cx+u*sx/2*ax-v*sz/2*az, cz+u*sx/2*az+v*sz/2*ax) for u, v in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
 
 
 class StreetTests(unittest.TestCase):
@@ -45,26 +110,64 @@ class StreetTests(unittest.TestCase):
         return neighborhood.Outdoors(self.document(*rows))
 
     def test_crossing_paves_every_point_once(self):
-        roads = self.outdoors(*CROSS).streets
-        asphalt, stone = streets.paving(roads)
-        pieces = [rect for _, rect in (*asphalt, *stone)]
-        for a, b in combinations(pieces, 2):
-            self.assertFalse(overlap(a, b), (a, b))
-        area = sum((x1-x0)*(z1-z0) for _, (x0, z0, x1, z1) in asphalt)
-        self.assertAlmostEqual(area, 100*6 + 80*6 - 36, 3)
+        # Sem buracos, que são sorteados por rua: aqui a pista, a pintura e os remendos ficam sozinhos.
+        for name, plan in crossings().items():
+            with self.subTest(name), mock.patch.object(paving, '_holes', return_value=[]):
+                sectors_ = paving.build(plan, furnish(plan), sectors.SIZE)
+                points = grid(plan)
+                counts = cover(sectors_, [-road.curb for road in plan.streets], points)
+                asphalt, medians = np.zeros(len(points), bool), np.zeros(len(points), bool)
+                for road in plan.streets:
+                    asphalt |= np.any([inside_convex(points, poly) for poly in plan.roads[road.id]], axis=0)
+                    medians |= np.any([inside_convex(points, poly) for poly in plan.medians[road.id]], axis=0)
+                inside = asphalt & ~medians
+                self.assertGreater(inside.sum(), 500)
+                self.assertTrue(np.all(counts[inside] == 1), (name, points[inside & (counts != 1)][:5]))
 
-    def test_furniture_leaves_crossings_and_gates_free(self):
-        outdoors = self.outdoors(*CROSS)
-        for street in outdoors.streets:
-            items = outdoors.furniture[street.id]
-            self.assertTrue(items.poles)
-            others = [rect for other in outdoors.streets if other is not street
-                      for rect in (outdoors.roads[other.id], *outdoors.walks[other.id])]
-            for x0, x1, _, _, z0, z1, _ in streets.solids(street, items):
-                self.assertFalse(any(overlap((x0, z0, x1, z1), rect) for rect in others))
-        gate = (-60, -20, 60, 20)
-        blocked = streets.furniture(outdoors.streets[0], outdoors.streets, [gate])
+    def test_furniture_leaves_the_other_streets_free(self):
+        for name, plan in crossings().items():
+            for road in plan.streets:
+                with self.subTest(name, road=road.id):
+                    items = streets.furniture(road, plan)
+                    self.assertTrue(items.poles)
+                    others = [poly for other in plan.streets if other is not road for poly in plan.roads[other.id]]
+                    for solid in streets.solids(road, items):
+                        for corner in box_corners(solid):
+                            point = np.array([corner])
+                            self.assertFalse(any(inside_convex(point, poly)[0] for poly in others), (name, road.id, corner))
+        plan = crossings()['X']
+        blocked = streets.furniture(plan.streets[0], plan, [(-60, -20, 60, 20)])
         self.assertEqual((blocked.poles, blocked.trees, blocked.cars), ([], [], []))
+
+    def test_hole_bottoms_sit_between_the_curb_levels(self):
+        plan = build(('R1', dict(position=[0, 0, 0], path=[[-50, 0], [50, 0]], kind='beco', width=12, holes=12)))
+        sectors_ = paving.build(plan, furnish(plan), sectors.SIZE)
+        depths = [y for model in sectors_.values() for surface in model.surfaces.values()
+                  for _, y, _ in surface.positions if y < -.0505]
+        self.assertTrue(depths)
+        self.assertTrue(all(-.088 <= y <= -.056 for y in depths), (min(depths), max(depths)))
+
+    def test_curve_passes_through_its_points(self):
+        road = streets.street('C', dict(position=[100, 0, 50], path=[[0, 0], [20, 0], [30, 10], [30, 30]], width=6))
+        self.assertFalse(road.straight)
+        line = np.array(road.line.points, float)
+        for point in np.array(road.path, float):
+            self.assertLess(gap(point, line), .01, point)
+
+    def test_network_has_one_node_per_crossing(self):
+        centers = dict(X=(0, 0), T=(10, 0), diagonal=(0, 0))
+        for name, plan in crossings().items():
+            with self.subTest(name):
+                net = streets.network(plan)
+                self.assertEqual(len(net['nodes']), 1)
+                node = net['nodes'][0]
+                self.assertEqual(sorted(node['ways']), ['R1', 'R2'])
+                self.assertLess(np.hypot(node['x']-centers[name][0], node['z']-centers[name][1]), 3.)
+                self.assertEqual(len(net['ways']), 2)
+                self.assertEqual(len(net['crossings']), sum(len(spans) for spans in plan.crosswalks.values()))
+                for crossing in net['crossings']:
+                    road = plan.by_id[crossing['way']]
+                    self.assertLess(gap(np.array([crossing['x'], crossing['z']]), np.array(road.line.points, float)), .01)
 
     def test_props_and_their_spacing_come_from_the_street(self):
         def items(**fields):
@@ -127,7 +230,7 @@ class StreetTests(unittest.TestCase):
         self.assertNotIn('color', change(rows, 'A', color=None)[0])
         with self.assertRaisesRegex(ValueError, 'ajuste desconhecido'):
             change(rows, 'A', spacing=20)
-        rows, _ = district.edit(rows, content, dict(op='street', position=[0, 60], size=[60, 0, 6]))
+        rows, _ = district.edit(rows, content, dict(op='street', path=[[-30, 60], [30, 60]], width=6))
         self.assertEqual((rows[-1]['id'], rows[-1]['classification']), ('R3', 'street'))
 
     def test_sectors_split_by_place_and_distance_and_round_trip(self):
@@ -157,6 +260,16 @@ class StreetTests(unittest.TestCase):
             self.assertLess(index.max(), vertex_count)
             end = offset + vertex_count*sectors.VERTEX + indices*4
         self.assertEqual(end, len(data))
+
+    def test_plate_takes_any_street_name(self):
+        def vertices(name):
+            model = scenery.Model()
+            furniture.build('placa', model, [(name, 0)])
+            return sum(len(surface.positions) for surface in model.surfaces.values())
+
+        self.assertGreater(vertices("Rua da Caixa d'Água Ñ Ü 🚦"), 0)
+        self.assertEqual(vertices('Ñ'), vertices('N'))
+        self.assertEqual(vertices('Ü'), vertices('U'))
 
 
 if __name__ == '__main__':

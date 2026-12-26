@@ -242,7 +242,7 @@ enum class Op : std::uint8_t {
     Compare, CompareText, And, Or, Not, Add,
     ReadVariable, WriteVariable,
     NpcActivated, NpcNear, NpcArrived, NpcWalk, NpcStop, NpcFace, NpcFacePlayer,
-    NpcAnimate, NpcFall, NpcMood, NpcSpeak, NpcDistance, NpcWalking, NpcMark, NpcUnmark,
+    NpcAnimate, NpcFall, NpcMood, NpcGesture, NpcSpeak, NpcDistance, NpcWalking, NpcMark, NpcUnmark,
 };
 
 bool isEvent(Op op) {
@@ -292,6 +292,7 @@ Op opFor(std::string_view name) {
     if (name == "npc.animar") return Op::NpcAnimate;
     if (name == "npc.derrubar") return Op::NpcFall;
     if (name == "npc.expressao") return Op::NpcMood;
+    if (name == "npc.gesto") return Op::NpcGesture;
     if (name == "npc.falar") return Op::NpcSpeak;
     if (name == "npc.distancia") return Op::NpcDistance;
     if (name == "npc.andando") return Op::NpcWalking;
@@ -401,6 +402,15 @@ bool validPose(std::string_view name) {
 
 // Pose em que o NPC está caído no chão; o nó derrubar a usa e o andar a tira.
 constexpr std::string_view kFallPose = "Caindo";
+// Pose sentada: o NPC levanta antes de andar.
+constexpr std::string_view kSitPose = "Sentado";
+
+bool validGesture(std::string_view name) {
+#define VENN_GESTURE(label, id) if (name == label) return true;
+#include "gestures.inc"
+#undef VENN_GESTURE
+    return false;
+}
 
 // Força de um golpe em N·s, de 0 a 300. NaN não passa.
 bool validForce(double force) { return force >= 0 && force <= 300; }
@@ -828,6 +838,8 @@ Program parseGraph(const nlohmann::json& graph, const std::string& name) {
                     fail(nodeWhere + ": pose inexistente: " + prog.strings.at(input.literal.text));
                 if (node.op == Op::NpcMood && pinName == "humor" && !validMood(prog.strings.at(input.literal.text)))
                     fail(nodeWhere + ": expressão inexistente: " + prog.strings.at(input.literal.text));
+                if (node.op == Op::NpcGesture && pinName == "gesto" && !validGesture(prog.strings.at(input.literal.text)))
+                    fail(nodeWhere + ": gesto inexistente: " + prog.strings.at(input.literal.text));
                 if (node.op == Op::NpcFall && pinName == "forca" && !validForce(input.literal.number))
                     fail(nodeWhere + ": força de queda fora de 0 a 300 N·s");
                 if (node.op == Op::NpcMark || node.op == Op::NpcUnmark) {
@@ -1634,7 +1646,8 @@ struct Machine::Impl {
                 const NpcDef& def = npcDefs[npc];
                 NpcRuntime& runtime = npcRuntime[npc];
                 NpcState& view = npcViews[npc];
-                const Traveler traveler{def.radius, def.height, def.radius * 2.f, true};
+                Traveler traveler{def.radius, def.height, def.radius * 2.f, true};
+                traveler.opens = true;
                 runtime.destination = lugarDefs[lugar].position;
                 runtime.destinationId = lugarDefs[lugar].id;
                 runtime.failTime = 0;
@@ -1651,6 +1664,7 @@ struct Machine::Impl {
                 runtime.route.assigned = true;
                 runtime.controlled = true;
                 view.walking = true;
+                if (view.pose == kSitPose) view.rising = 1.35f;
                 view.pose.clear();
                 view.poseSeconds = 0;
                 view.push = {};
@@ -1748,6 +1762,19 @@ struct Machine::Impl {
                 if (!pushOut(instance, wire, node, 0)) return;
                 break;
             }
+            case Op::NpcGesture: {
+                const std::uint32_t npc = instance.refs[node.a.source];
+                if (!npcCommand(instance, npc, host)) return;
+                const std::string& gesture = program.strings.at(evalInput(instance, node.b).text);
+                if (!validGesture(gesture)) {
+                    halt(instance, "gesto inexistente: " + gesture);
+                    return;
+                }
+                npcViews[npc].gesture = gesture;
+                npcRuntime[npc].controlled = true;
+                if (!pushOut(instance, wire, node, 0)) return;
+                break;
+            }
             case Op::NpcMark: {
                 const std::uint32_t npc = instance.refs[node.a.source];
                 if (!npcCommand(instance, npc, host)) return;
@@ -1802,8 +1829,8 @@ struct Machine::Impl {
                     }
                     NpcState& view = npcViews[npc];
                     view.speech = line->text;
-                    view.speechRemaining = line->seconds;
                     view.voice = npcDefs[npc].voice;
+                    view.speechRemaining = view.voice ? host.speechSeconds(*view.voice,line->text,line->seconds) : line->seconds;
                 } catch (const std::exception& error) {
                     halt(instance, error.what());
                     return;
@@ -1840,6 +1867,7 @@ struct Machine::Impl {
             NpcState& view = npcViews[index];
             NpcRuntime& runtime = npcRuntime[index];
             view.voice = npcDefs[index].voice;
+            view.door = -1;
             if (!view.pose.empty() && view.poseSeconds >= 0) view.poseSeconds += static_cast<float>(seconds);
             if (view.speechRemaining > 0) {
                 view.speechRemaining -= static_cast<float>(seconds);
@@ -1847,6 +1875,10 @@ struct Machine::Impl {
                     view.speechRemaining = 0;
                     view.speech.reset();
                 }
+            }
+            if (view.rising > 0) {
+                view.rising -= static_cast<float>(seconds);
+                continue;
             }
             if (!runtime.route.assigned) {
                 view.walking = false;
@@ -1874,12 +1906,17 @@ struct Machine::Impl {
                 continue;
             }
             const NpcDef& def = npcDefs[index];
-            const Traveler traveler{def.radius, def.height, def.radius * 2.f, true};
+            Traveler traveler{def.radius, def.height, def.radius * 2.f, true};
+            traveler.opens = true;
             runtime.route.goal = runtime.destination;
             runtime.route.assigned = true;
             const auto progress = nav->follow(runtime.route, view.feet, view.yaw, runtime.destination,
                                               static_cast<float>(seconds), def.speed, traveler, .05f);
             if (progress.traveled > 0) runtime.failTime = 0;
+            if (progress.door >= 0) {
+                view.door = progress.door;
+                host.door(progress.door);
+            }
             if (progress.arrived) {
                 runtime.route.clear();
                 runtime.route.assigned = false;
@@ -2170,6 +2207,7 @@ void Machine::save(nlohmann::json& out) const {
         saved["pose_segundos"] = view.poseSeconds;
         if (view.push != glm::vec3{}) saved["empurrao"] = {view.push.x, view.push.y, view.push.z};
         if (!view.mood.empty()) saved["humor"] = view.mood;
+        if (!view.gesture.empty()) saved["gesto"] = view.gesture;
         if (!(view.marks == impl_->npcDefs[index].marks)) saved["marcas"] = jsonOf(view.marks);
         if (view.speech) {
             saved["fala"] = *view.speech;
@@ -2355,7 +2393,7 @@ void Machine::restore(const nlohmann::json& in) {
             const std::string where = root + ".npcs." + id;
             if (index == static_cast<std::size_t>(-1)) fail(where + ": NPC desconhecido: " + id);
             checkFields(saved, where, {"pes", "giro", "andando", "pose", "pose_segundos"},
-                        {"humor", "fala", "fala_restante", "lugar", "destino", "dono", "rota", "empurrao", "marcas"});
+                        {"humor", "gesto", "fala", "fala_restante", "lugar", "destino", "dono", "rota", "empurrao", "marcas"});
             NpcState& view = stagedViews[index];
             NpcRuntime& runtime = stagedRuntime[index];
             runtime.controlled = true;
@@ -2375,6 +2413,11 @@ void Machine::restore(const nlohmann::json& in) {
                 if (!saved["humor"].is_string() || !validMood(saved["humor"].get_ref<const std::string&>()))
                     fail(where + ".humor: expressão inexistente");
                 view.mood = saved["humor"].get<std::string>();
+            }
+            if (saved.contains("gesto")) {
+                if (!saved["gesto"].is_string() || !validGesture(saved["gesto"].get_ref<const std::string&>()))
+                    fail(where + ".gesto: gesto inexistente");
+                view.gesture = saved["gesto"].get<std::string>();
             }
             if (saved.contains("fala") != saved.contains("fala_restante"))
                 fail(where + ": fala e fala_restante devem vir juntas");

@@ -128,7 +128,13 @@ void Editor::poseActors(const View& view, float dt) {
         if (!hidden.count(o.id)) {
             const float yaw = glm::radians(o.pose[3]);
             const vec3 push = o.npcPose == ResidentMotion::Fall ? pushOf(yaw,npc) : vec3{};
-            placed.push_back({o.id,o.npcModel,at,yaw,false,0,o.npcPose,-1.f,Posture::Normal,faceOf(npc),npcMarks.back(),push});
+            PlacedActor actor{o.id,o.npcModel,at,yaw,false,0,o.npcPose,-1.f,Posture::Normal,faceOf(npc),npcMarks.back(),push};
+            actor.gesture = gestureNamed(npc.value("gesture",std::string{})).value_or(Gesture::Auto);
+            // O assento do pacote vale só se o NPC está no mesmo ponto; durante o arraste, o corpo fica sem ele.
+            const auto& packed = renderer->room().npcs;
+            const auto found = std::ranges::find(packed,o.id,&PlacedActor::id);
+            if (found != packed.end() && found->seat && glm::distance(found->feet,at) <= .001f) actor.seat = found->seat;
+            placed.push_back(std::move(actor));
         }
     }
     BanePose player;
@@ -169,7 +175,41 @@ void Editor::poseActors(const View& view, float dt) {
     std::vector<Downed> downed = downedIn(placed);
     std::erase_if(downed,[&](const Downed& d) { return fallWaiting.contains(d.id); });
     fallen->advance(downed,renderer->room(),view,dt);
-    actors->animate(view.eye,dt,player,placed);
+    actors->animate(view.eye,dt,player,previewCrowd(view,dt,placed));
+}
+
+// Prévia de movimento: a população corre com a câmera como observador. Desligada, esvazia a rua uma vez.
+std::span<const PlacedActor> Editor::previewCrowd(const View& view, float dt, std::span<const PlacedActor> placed) {
+    const Room& room = renderer->room();
+    if (!motionPreview.on || !room.city || !actors) {
+        if (motionPreview.crowd) {
+            motionPreview.crowd.reset();
+            renderer->fleet({});
+        }
+        return placed;
+    }
+    Population::Scene scene;
+    scene.hour = motionPreview.hour;
+    scene.rain = view.rain;
+    scene.eye = view.eye;
+    scene.forward = view.forward;
+    scene.others = placed;
+    // Cidade nova ou outra sala: a população é refeita e assenta antes de aparecer.
+    const bool rebuilt = !motionPreview.crowd || motionPreview.built != &room || motionPreview.city != room.city;
+    if (rebuilt) {
+        motionPreview.crowd.emplace(room,actors->characters());
+        motionPreview.built = &room;
+        motionPreview.city = room.city;
+    }
+    // A câmera do editor voa: ao chegar a outro canto do bairro, a rua dali já está cheia.
+    const glm::vec2 at{view.eye.x,view.eye.z};
+    if (rebuilt || glm::distance(at,motionPreview.settled) > 100.f) {
+        motionPreview.crowd->settle(scene,60.f);
+        motionPreview.settled = at;
+    }
+    motionPreview.crowd->advance(dt,scene);
+    motionPreview.crowd->present(*renderer);
+    return motionPreview.crowd->with(placed);
 }
 
 void Editor::open(Renderer& target) {

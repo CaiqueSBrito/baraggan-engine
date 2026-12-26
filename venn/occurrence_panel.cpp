@@ -726,10 +726,34 @@ void OccurrencePanel::local() {
     ImGui::PopTextWrapPos();
 }
 
+void OccurrencePanel::players(const Json& table) {
+    if (table == castSeen) return;
+    castSeen = table;
+    cast.clear();
+    for (const auto& [id, row] : table.items()) cast.push_back({id, row.value("name",id)});
+}
+
+// Quem joga a ocorrência. Sem `jogador` vale o escolhido da cena; "bane" é o personagem de sempre. Id que a cena não tem aparece com o id.
+void OccurrencePanel::player() {
+    const bool inherited = !draft.contains("jogador");
+    const std::string current = inherited ? std::string{} : draft.at("jogador").get<std::string>();
+    const auto known = std::ranges::find(cast,current,&std::pair<std::string,std::string>::first);
+    const std::string shown = inherited ? "O da cena" : current == "bane" ? "Bane (de sempre)" : known == cast.end() ? current : known->second;
+    ui::label("Personagem");
+    if (ImGui::BeginCombo("##personagem",shown.c_str())) {
+        if (ImGui::Selectable("O da cena",inherited)) draft.erase("jogador");
+        if (ImGui::Selectable("Bane (de sempre)",current == "bane")) draft["jogador"] = "bane";
+        for (const auto& [id, name] : cast) if (ImGui::Selectable(name.c_str(),current == id)) draft["jogador"] = id;
+        ImGui::EndCombo();
+    }
+    if (!inherited && current != "bane" && known == cast.end()) ImGui::TextColored(warning,"Não há \"%s\" nesta cena.",current.c_str());
+}
+
 void OccurrencePanel::contract() {
     if (token.is_null()) line(draft,"id","Identificador");
     line(draft,"rotulo","Rótulo");
     line(draft,"titulo","Título");
+    player();
     auto& row = draft.at("contrato");
     line(row,"contratante","Contratante");
     line(row,"cliente","Cliente");

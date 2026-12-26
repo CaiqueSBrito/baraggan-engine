@@ -312,14 +312,22 @@ void CaseControl::walk(const json& args) {
     if (to.size() == 2) goal.y = support(room,xz(goal),feet.y+.5f,terrain);
     navigator = std::make_unique<Navigator>(terrain,terrain.low,terrain.high);
     navigator->rebuild(room);
-    navigator->updateGeometry(view);
     route = std::make_unique<Route>();
-    navigator->plan(*route,feet,goal,walker);
-    if (route->points.empty() || norm2(xz(route->points.back().p)-xz(goal)) > .3f*.3f)
+    route->goal = goal;
+    if (!search(feet))
         return fail("walk","to",std::format("sem caminho até [{:.2f}, {:.2f}]",goal.x,goal.z),
                     "Abra as portas do caminho ou escolha um ponto livre");
     last = feet;
     begin(Job::Walk,args.value("timeout",20.f));
+}
+
+bool CaseControl::search(vec3 feet) {
+    navigator->updateGeometry(view);
+    // Num terreno grande a procura tem fôlego limitado: sem sair do lugar, tenta de novo com mais.
+    do navigator->plan(*route,feet,route->goal,walker);
+    while (route->points.empty() && route->trials && route->trials <= Navigator::farTrials);
+    return !route->points.empty() &&
+        (route->partial || norm2(xz(route->points.back().p)-xz(route->goal)) <= .3f*.3f);
 }
 
 void CaseControl::step(ReplayInput& controls) {
@@ -562,9 +570,12 @@ bool CaseControl::settle(json& result) {
             const vec3 feet = player.feet();
             const auto at = std::format("[{:.2f}, {:.2f}]",feet.x,feet.z);
             if (norm2(feet-last) > advance*advance) { last = feet; moved = ticks; }
-            if (norm2(xz(route->points.back().p)-xz(feet)) <= arrival*arrival) done();
+            // Uma rota parcial para perto do destino, talvez no andar errado: dali procura o resto.
+            const bool ended = norm2(xz(route->points.back().p)-xz(feet)) <= arrival*arrival;
+            if (ended && !route->partial) done();
             else if (ticks-moved >= stalled) fail("walk","to","bloqueado em "+at,"Abra a porta ou contorne o obstáculo");
             else if (ticks >= limit) fail("walk","timeout","o tempo acabou em "+at,"Aumente --timeout");
+            else if (ended && !search(feet)) fail("walk","to","sem caminho a partir de "+at,"Abra as portas do caminho ou escolha um ponto livre");
             break;
         }
         case Job::Wait: met(); break;

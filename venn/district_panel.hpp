@@ -41,12 +41,16 @@ private:
     using Point = glm::dvec2;
     enum class Tool { Select, House, Create, Street, Duplicate };
     enum class Type { House, Scenery, Street };
-    enum class Gesture { None, Pan, Move, Resize, Draw };
+    enum class Gesture { None, Pan, Move, Resize, Draw, Vertex };
     struct Lot {
         const Json* row;
         std::string_view id;
-        Point a, b, position;
+        Point a, b, position; // Caixa sem giro; numa rua, a caixa da pista.
         Type type;
+        double angle = 0.;    // Giro da construção, em graus, em torno do centro de a-b.
+        double width = 0.;    // Largura da rua.
+        const Json* path = nullptr; // Pontos de controle da rua, no mundo.
+        const Json* line = nullptr; // Linha central amostrada da rua, no mundo.
     };
     struct Values {
         Point position{};
@@ -54,13 +58,25 @@ private:
         bool operator==(const Values&) const = default;
     };
 
+    // Alça sob o cursor: canto de construção, vértice ou meio de trecho de rua.
+    struct Handle {
+        enum class Kind { None, Corner, Vertex, Middle } kind = Kind::None;
+        int index = 0;
+    };
     struct Pointer {
         Point p;
         const Lot* under;
-        int grip;
+        Handle handle;
         bool probing, hovered;
     };
-    struct Ghost { Point a{}, b{}; bool visible = false; };
+    struct Ghost {
+        Point a{}, b{};            // Caixa do contorno, sem giro.
+        double angle = 0.;         // Giro do contorno, em graus.
+        bool visible = false;
+        std::vector<Point> trace;  // Linha central de rua, já suavizada.
+        double width = 0.;         // Largura do traço.
+        std::vector<Point> joints; // Pontas presas a outra rua.
+    };
 
     // Referências ao mapa do quadro.
     std::vector<Lot> lots;
@@ -82,23 +98,36 @@ private:
     int frame = -1;
     bool fit = true, snapping = true, reveal = false;
     Values source, value;
+    std::vector<Point> bend;   // Traçado de rua em edição, no mundo.
+    int vertex = -1;           // Vértice de `bend` que o cursor arrasta.
+    std::string newStreetKind = "residencial";
+    bool anchorJoined = false; // A ponta inicial de uma rua nova se prendeu a outra rua.
 
     void refresh(const Json& district, bool editable);
     Ghost interact(const Pointer& pointer, const Json& district, bool editable, const Lot*& chosen, Json& action);
     Bounds volumeOf(const Lot& lot) const;
     // O canto oposto a este fica parado ao redimensionar.
     static Point corner(const Lot& lot, int i) { return {i&1 ? lot.b.x : lot.a.x,i&2 ? lot.b.y : lot.a.y}; }
+    // Alça sob o cursor entre os vértices de uma rua (quadrados) e os meios de trecho (bolinhas), em pixels.
+    static Handle gripAt(const std::vector<glm::vec2>& vertices, glm::vec2 mouse);
     void describe(const Json& district);
-    void list(std::string_view open, const Json& kinds);
+    void list(std::string_view open, const Json& options);
     void toolbar(bool editable);
     void canvas(const mapview::Canvas& map, const Json& district, bool editable, Json& action);
     void inspector(const Lot* chosen, const Json& district, std::string_view open, Json& action);
     void scenery(const Lot& lot, const Json& options, Json& action);
     void street(const Lot& lot, const Json& options, Json& action);
     void distances(const Json& district, Json& action);
-    bool slide(const char* label, const std::string& key, double saved, const Json& range, const char* format, double& chosen);
+    bool slide(const char* label, const std::string& key, double saved, double min, double max, const char* format,
+               double& chosen);
     const Lot* find(std::string_view id) const;
+    // Lote sob o ponto: construção ou casa primeiro, depois a rua mais perto.
     const Lot* pick(Point point) const;
+    const Lot* streetAt(Point point) const;
     Point snap(Point point) const;
+    // Ponta de rua sob o ponto: prende-se à outra rua quando perto, senão cai na grade.
+    Point endpoint(Point point, const Lot* self, bool& joined) const;
+    // Arraste quase reto vira reto no eixo de maior avanço.
+    Point aligned(Point from, Point to) const;
 };
 } // namespace venn

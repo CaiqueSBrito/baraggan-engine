@@ -5,22 +5,26 @@ import struct
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 import numpy as np
 
+import actor_motion
 import actors
+import face_relief
+import mouth_inside
 import species_mesh
 import species_schema as schema
 from test_species import Glb, armed, part
 
 
 class Package:
-    """Leitura de um VACT v7 pelo formato descrito em actors.py."""
+    """Leitura de um VACT v8 pelo formato descrito em actors.py."""
 
     def __init__(self, path):
         self.raw, self.at = path.read_bytes(), 0
         magic, version, count, layers = self.take('4s3I')
-        assert (magic, version) == (b'VACT', 7)
+        assert (magic, version) == (b'VACT', 8)
         self.looks = [self.take('4B') for _ in range(layers)]
         self.models = [self.model() for _ in range(count)]
         self.tiles = self.block('u1', 2, layers, actors.bake.texture_bytes(actors.TILE, actors.TILE))
@@ -44,7 +48,7 @@ class Package:
     def model(self):
         m = SimpleNamespace(kind=self.take('B'), id=self.text(), name=self.text(), size=self.take('2f'))
         m.joints, m.floor = self.take('If')
-        m.parents, m.bind, m.humanoid, m.stride, m.parts, m.clips = [], [], None, 0, {}, {}
+        m.parents, m.bind, m.humanoid, m.stride, m.parts, m.clips, m.held = [], [], None, 0, {}, {}, None
         for _ in range(m.joints):
             m.parents.append(self.take('i'))
             m.bind.append(self.block('<f4', 4, 3).T)
@@ -54,7 +58,13 @@ class Package:
         if m.joints and m.kind == actors.KIND_CREATURE:
             m.stride, count = self.take('fI')
             m.parts = {self.text(): self.block('u1', self.take('I'), 2).tolist() for _ in range(count)}
-        for _ in range(self.take('I') if m.joints else 0):
+        clip_count = 0
+        if m.kind == actors.KIND_HELD:
+            right, *values = self.take('B3f10f10f')
+            m.held = SimpleNamespace(right=bool(right), at=values[:3], grips=(values[3:13], values[13:]))
+        elif m.joints:
+            clip_count = self.take('I')
+        for _ in range(clip_count):
             name = self.text()
             frames, flags, duration, stride = self.take('2I2f')
             m.clips[name] = SimpleNamespace(
@@ -345,6 +355,31 @@ class ActorsCase(unittest.TestCase):
                 self.assert_t_pose(SimpleNamespace(bind=np.array(bind)[:, :3], humanoid=SimpleNamespace(
                     map=[(joint, *turn) for joint, turn in skeleton[2]])))
 
+    def write_catalog(self, characters):
+        path = self.root / 'personagens.json'
+        path.write_text(json.dumps({'characters': characters}), encoding='utf-8')
+        return path
+
+    def test_moves_like_takes_the_donor_entry(self):
+        lia = {'id': 'lia', 'name': 'Lia', 'file': str(actors.REPO_ROOT / 'engine/assets/Source/Lia.glb')}
+        nilo = {'id': 'nilo', 'name': 'Nilo', 'file': str(actors.REPO_ROOT / 'engine/assets/Source/Nilo.glb'),
+                'moves_like': 'lia'}
+        _, characters, _ = actors.load_catalog(self.write_catalog([lia, nilo]), self.root)
+        self.assertIsNone(characters[0]['moves_like'])
+        self.assertEqual(characters[1]['moves_like']['id'], 'lia')
+
+    def test_moves_like_names_a_plain_character(self):
+        lia = {'id': 'lia', 'name': 'Lia', 'file': str(actors.REPO_ROOT / 'engine/assets/Source/Lia.glb')}
+        nilo = {'id': 'nilo', 'name': 'Nilo', 'file': str(actors.REPO_ROOT / 'engine/assets/Source/Nilo.glb')}
+        cases = (
+            ([lia, {**nilo, 'moves_like': 'nilo'}], 'ele mesmo'),
+            ([lia, {**nilo, 'moves_like': 'mara'}], 'não está em'),
+            ([{**lia, 'moves_like': 'nilo'}, {**nilo, 'moves_like': 'lia'}], 'também usa'),
+        )
+        for characters, reason in cases:
+            with self.subTest(reason), self.assertRaisesRegex(ValueError, reason):
+                actors.load_catalog(self.write_catalog(characters), self.root)
+
     def test_part_without_body_is_refused(self):
         path = armed(self.root / 'armado.glb')
         for broken, reason in ((part('asa', 'Asa'), 'não tem malha nem osso'),
@@ -370,6 +405,202 @@ class ActorsCase(unittest.TestCase):
                 [model] = Package(output).models
                 self.assertEqual((model.id, model.humanoid), (entry['id'], None))
                 self.assertEqual(list(model.parts), [item['id'] for item in entry['species']['corpo']['partes']])
+
+
+def sampled(skeleton, frames=4):
+    """Quadros de um clipe no formato de sample_resident_clips: repouso com giros suaves e a raiz subindo."""
+    parents = np.asarray(skeleton.parents)
+    out = np.zeros((frames, len(parents), 7))
+    for f in range(frames):
+        angle = .3 * np.sin(f + np.arange(len(parents)))
+        spin = np.zeros((len(parents), 4))
+        spin[:, 2], spin[:, 3] = np.sin(angle / 2), np.cos(angle / 2)
+        out[f, :, :3] = skeleton.rest[:, :3] * skeleton.scale
+        out[f, parents == -1, :3] += skeleton.trans + (0, .02 * np.sin(f), 0)
+        out[f, :, 3:] = actor_motion._quat_product(skeleton.rest[:, 3:7], spin)
+    return out
+
+
+def joints_world(parents, frames):
+    """Posição de cada junta no mundo, quadro a quadro, pela cadeia de pais."""
+    turns, local = actors._rotations(frames[:, :, 3:7]), frames[:, :, :3].astype(np.float64)
+    origin, world = np.zeros(local.shape), np.zeros(turns.shape)
+    for j, parent in enumerate(parents):
+        if parent < 0:
+            origin[:, j], world[:, j] = local[:, j], turns[:, j]
+        else:
+            origin[:, j] = origin[:, parent] + np.einsum('fab,fb->fa', world[:, parent], local[:, j])
+            world[:, j] = world[:, parent] @ turns[:, j]
+    return origin
+
+
+def bone_directions(parents, origin):
+    """Direção unitária de cada osso, do pai para o filho, quadro a quadro."""
+    pairs = [(j, parent) for j, parent in enumerate(parents) if parent >= 0]
+    bones = np.stack([origin[:, j] - origin[:, parent] for j, parent in pairs], axis=1)
+    return bones / np.linalg.norm(bones, axis=2, keepdims=True)
+
+
+class BorrowCase(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def skeleton(self, name, naming):
+        path = person(self.root / name, naming)
+        return actors.read_skeleton(actors.SourceGlb(path), name, path)
+
+    def test_same_body_gives_back_the_donor_pose(self):
+        donor, body = self.skeleton('doador.glb', 3), self.skeleton('igual.glb', 3)
+        frames = sampled(donor)
+        [(_, moved, _)] = actors.borrow_clips([(1., frames, True)], donor, body)
+        np.testing.assert_allclose(joints_world(body.parents, moved), joints_world(donor.parents, frames), atol=1e-3)
+
+    def test_other_names_with_the_same_proportions_bend_the_same_way(self):
+        donor, body = self.skeleton('doador.glb', 3), self.skeleton('corpo.glb', 5)
+        self.assertNotEqual(donor.names, body.names)
+        frames = sampled(donor)
+        [(_, moved, _)] = actors.borrow_clips([(1., frames, True)], donor, body)
+        np.testing.assert_allclose(bone_directions(body.parents, joints_world(body.parents, moved)),
+                                   bone_directions(donor.parents, joints_world(donor.parents, frames)), atol=1e-3)
+
+
+def hand_glb(path):
+    """Arma com o nó 'Arma' e, filho dele, o 'Gatilho'; os dois usam o mesmo material."""
+    glb = Glb()
+    glb.data['materials'] = [dict(name='Metal')]
+    glb.data['meshes'] = [dict(primitives=[dict(material=0, attributes=dict(
+        POSITION=glb.add([(0, 0, 0), (1, 0, 0), (0, 1, 0)]), NORMAL=glb.add([(0, 0, 1)] * 3),
+        TEXCOORD_0=glb.add([(0, 0), (1, 0), (0, 1)])))])]
+    glb.data['nodes'] = [dict(name='Arma', mesh=0, children=[1]),
+                         dict(name='Gatilho', mesh=0, translation=[0, .1, 0])]
+    return glb.save(path)
+
+
+def held_item(path, **fields):
+    item = dict(id='espada', name='Espada', file=str(path), node='Arma', hand='right', at=[.1, .2, .3],
+                grip=[0, 0, .05], palm=[0, 0, 1], fingers=[0, 1, 0], close=.8)
+    return item | fields
+
+
+class HeldCase(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def write_held(self, *items):
+        path = self.root / 'personagens.json'
+        path.write_text(json.dumps({'held': list(items)}), encoding='utf-8')
+        return path
+
+    def test_hand_node_and_grip_are_checked(self):
+        path = hand_glb(self.root / 'arma.glb')
+        cases = (
+            (held_item(path, hand='middle'), "'hand' deve ser"),
+            (held_item(path, node='Mao'), 'não está em'),
+            (held_item(path, close=1.5), "'close' deve ser número de 0 a 1"),
+            (held_item(path, palm=[0, 0, 0]), "'palm' não pode ser nulo"),
+        )
+        for item, reason in cases:
+            with self.subTest(reason), self.assertRaisesRegex(ValueError, reason):
+                actors.load_held(self.write_held(item), self.root, set())
+
+    def test_held_item_goes_into_the_package_and_back(self):
+        path = hand_glb(self.root / 'arma.glb')
+        other = dict(grip=[0, .02, 0], palm=[1, 0, 0], fingers=[0, 0, 1], close=.3)
+        [entry] = actors.load_held(self.write_held(held_item(path, other=other)), self.root, set())
+        with mock.patch.object(actors, 'resolve_character_material', return_value=(0, None, 'metal')):
+            model = actors.held(entry, self.root, None, None, None, set())
+        tile = np.zeros(actors.bake.texture_bytes(actors.TILE, actors.TILE), dtype=np.uint8)
+        output = self.root / 'arma.vig'
+        actors.write_package(output, [model], [(tile, tile)], [(0, 0, 0, 0)])
+        [back] = Package(output).models
+        self.assertEqual((back.kind, back.id, back.name, back.joints, back.humanoid, back.clips),
+                         (actors.KIND_HELD, 'espada', 'Espada', 1, None, {}))
+        self.assertTrue(back.held.right)
+        np.testing.assert_allclose(back.held.at, (.1, .2, .3), atol=1e-6)
+        np.testing.assert_allclose(back.held.grips, [[0, 0, .05, 0, 0, 1, 0, 1, 0, .8],
+                                                     [0, .02, 0, 1, 0, 0, 0, 0, 1, .3]], atol=1e-6)
+
+
+class FaceReliefCase(unittest.TestCase):
+    def test_each_zone_reaches_its_own_place(self):
+        places = np.array([(0, 1.8, 0), (.27, .8, 0), (1.98, 0, 0), (1.1, -2, 0)], dtype=np.float32)
+        self.assertEqual(list(face_relief.weights(places).argmax(axis=1)), [0, 1, 2, 3])
+
+    def test_weights_are_symmetric_in_x(self):
+        left = face_relief.weights(np.array([(-1.1, -2, 0)], dtype=np.float32))
+        right = face_relief.weights(np.array([(1.1, -2, 0)], dtype=np.float32))
+        np.testing.assert_allclose(left, right)
+
+    def test_forehead_fold_is_deeper_on_its_line_than_away_from_it(self):
+        size = 96
+        xs, ys = np.meshgrid(np.linspace(-2.5, 2.5, 41), np.linspace(-2.5, 2.5, 41))
+        position = np.stack((xs.ravel(), ys.ravel(), np.zeros(xs.size)), axis=1).astype(np.float32)
+        uv = np.stack(((xs.ravel() + 2.5) / 5, (ys.ravel() + 2.5) / 5), axis=1).astype(np.float32)
+        index = np.arange(41 * 41).reshape(41, 41)
+        a, b = index[:-1, :-1].ravel(), index[:-1, 1:].ravel()
+        c, d = index[1:, :-1].ravel(), index[1:, 1:].ravel()
+        faces = np.concatenate((np.stack((a, b, d), axis=1), np.stack((a, d, c), axis=1)))
+        folds, _ = face_relief.relief(position, uv, faces, np.zeros(3), 1.0, size)
+
+        def at(x, y):
+            col = int(round((x + 2.5) / 5 * size - .5))
+            row = int(round((y + 2.5) / 5 * size - .5))
+            return folds[row, col]
+
+        self.assertLess(at(0, 1.8), at(0, -1.0) - .05)
+
+
+class MouthCase(unittest.TestCase):
+    def test_only_the_strip_between_the_lips_is_cut(self):
+        # Três faixas de pele: lábio de cima, a tira que os emenda e lábio de baixo; só o de baixo desce.
+        across = np.linspace(-.02, .02, 9)
+        heights = (.02, .001, -.001, -.02)
+        position = np.array([(x, y, 0.) for y in heights for x in across])
+        dropped = np.where(position[:, 1:2] < 0, (0., -.04, 0.), (0., 0., 0.))
+        faces = mouth_inside.grid(4, 9)
+        neck = np.array([(0, -.09, 0.), (.01, -.09, 0.), (0, -.10, 0.)])
+        position = np.concatenate((position, neck))
+        dropped = np.concatenate((dropped, ((0, 0, 0), (0, 0, 0), (0, -.04, 0))))
+        faces = np.concatenate((faces, [[36, 38, 37]]))
+        kept, rim = mouth_inside.open_lips(position, faces, dropped, (0., -.001, 0.), .03)
+        self.assertEqual(len(faces) - len(kept), 16)
+        self.assertEqual(sorted(np.unique(position[rim][..., 1]).tolist()), [-.001, .001])
+        self.assertEqual(len(rim), 16)
+
+    def test_lower_teeth_follow_the_jaw_and_stay_below_the_upper(self):
+        lip, corner = np.array((0., 1.5, .12)), np.array((mouth_inside.HALF_MOUTH, 1.5, .105))
+        drop = np.array((0., -.04, -.018))
+        parts = mouth_inside.build(lip, corner)
+        self.assertEqual({part[4] for part in parts}, {True, False})
+        for place, _, _, _, lower in parts:
+            if lower:
+                front = place[place[:, 2] > lip[2] - .02]
+                self.assertTrue(np.all(mouth_inside.jaw(front, lip, drop)[:, 1] < -.02))
+        np.testing.assert_allclose(mouth_inside.jaw(lip[None], lip, drop)[0], drop, atol=1e-9)
+
+
+class SteadyHeadCase(unittest.TestCase):
+    def test_head_sways_less_against_the_torso_and_torso_stays(self):
+        t = np.arange(30) / 30 * 2 * np.pi
+        frames = np.zeros((30, 3, 7), dtype=np.float32)
+        frames[:, :, 6] = 1.0
+        for joint, angle in ((1, np.deg2rad(15) * np.sin(t)), (2, np.deg2rad(40) * np.sin(2 * t + .9))):
+            frames[:, joint, 3] = np.sin(angle / 2)
+            frames[:, joint, 6] = np.cos(angle / 2)
+
+        def swing(f):
+            product = actor_motion._quat_product(f[:, 1, 3:7].astype(np.float64), f[:, 2, 3:7].astype(np.float64))
+            angle = 2 * np.arctan2(product[:, 0], product[:, 3])
+            return angle.max() - angle.min()
+
+        before, torso = swing(frames), frames[:, 1].copy()
+        actor_motion._steady_head(frames, [-1, 0, 1], 2)
+        self.assertLess(swing(frames), .4 * before)
+        np.testing.assert_array_equal(frames[:, 1], torso)
 
 
 if __name__ == '__main__':

@@ -21,7 +21,7 @@ ENGINE = SCENE.parent
 BUILD = ENGINE / 'build'
 SDK = Path.home() / '.local/share/vigilia-sdk'
 SOURCES = ('venn/creature.cpp', 'venn/creature_species.cpp', 'venn/navigation.cpp', 'venn/acoustics.cpp',
-           'venn/exploration.cpp', 'venn/footing.cpp', 'scene/creature_probe.cpp')
+           'venn/exploration.cpp', 'venn/playable.cpp', 'venn/footing.cpp', 'scene/creature_probe.cpp')
 FLOOR_ONLY = '01b1026bc9ff8bc1b96fe0805adddd0d5cfa6c6d'  # Última versão só com rotas de chão.
 
 
@@ -429,7 +429,7 @@ class CreatureTests(unittest.TestCase):
         outputs = []
         for folder, source in ((old, old / 'navigation.cpp'), (self.root / 'agora', 'venn/navigation.cpp')):
             include = old if folder == old else ENGINE / 'venn'
-            probe = compile_probe(folder, (source, 'venn/exploration.cpp', 'scene/creature_probe.cpp'),
+            probe = compile_probe(folder, (source, 'venn/exploration.cpp', 'venn/playable.cpp', 'scene/creature_probe.cpp'),
                                   ('-DONLY_FLOOR', '-iquote', include, '-I', include, '-I', ENGINE / 'venn'))
             outputs.append(subprocess.run([probe], capture_output=True, check=True).stdout)
         self.assertGreater(len(set(outputs[0].splitlines())), 5000)
@@ -667,6 +667,14 @@ class CreatureTests(unittest.TestCase):
             self.assertIn('preparar_plano', order)
             self.assertIn('Ficar exposta', order[order.index('preparar_plano'):])
             self.assertTrue(self.events(frames, 'vestigio'))
+
+    def test_fleeing_on_foot_uses_the_fuga_clip(self):
+        species = hound(comportamentos=acts(('ferida', 'fugir_ferida')))
+        frames = self.frames(species, [dict(vezes=5), dict(acoes=[hurt('perna', .1)], vezes=60)])
+        walking = [b['pose'] for a, b in zip(frames, frames[1:])
+                   if b['decisao'] == 'fugir_ferida' and b['pes'] != a['pes'] and b['pose'] != 'dor']
+        self.assertTrue(walking)
+        self.assertEqual(set(walking), {'fuga'})
 
     def test_routine_patrols_returns_and_feeds(self):
         species = hound(comportamentos=[], rotina=[dict(acao='rondar', segundos=4.), dict(acao='voltar', segundos=4.),

@@ -47,9 +47,11 @@ constexpr struct { const char *key, *label; } answers[] = {
     {"aquisicao","Aquisição"},{"processamento","Processamento"},{"execucao","Execução"},{"custo","Custo"},
     {"limitacao","Limitação"},{"evidencia","Evidência"},{"contramedida","Contramedida"},
 };
-constexpr struct { const char *key, *label; } clipRows[] = {
-    {"parado","Parado"},{"andar","Andar"},{"alerta","Alerta"},{"ataque","Ataque"},
-    {"recuo","Recuo"},{"dor","Dor"},{"morte","Morte"},{"mutacao","Mutação"},
+constexpr struct { const char *key, *label, *help; } clipRows[] = {
+    {"parado","Parado",nullptr},{"andar","Andar",nullptr},{"alerta","Alerta",nullptr},{"ataque","Ataque",nullptr},
+    {"recuo","Recuo",nullptr},{"dor","Dor",nullptr},{"morte","Morte",nullptr},{"mutacao","Mutação",nullptr},
+    {"fuga","Fuga","Anda quando foge. Sem clipe, usa Andar."},
+    {"recolhido","Recolhida","Encolhida e parada, com medo. Sem clipe, usa Parado."},
 };
 const Json unset;
 
@@ -1392,7 +1394,7 @@ void CreaturePanel::movement(Json& action) {
         else list.AddTriangleFilled({middle.x-r*.8f,middle.y-r*1.2f},{middle.x+r*1.2f,middle.y},{middle.x-r*.8f,middle.y+r*1.2f},ink);
         ImGui::EndDisabled();
         hint(chosen.empty() ? "Escolha um clipe para tocar." : playing ? "Parar" : "Tocar no modelo");
-        end(field);
+        end(field,row.help);
     }
     number(moving,path,"passada","Passada","%.2f m",.01f,"Distância percorrida a cada ciclo de Andar.");
 }

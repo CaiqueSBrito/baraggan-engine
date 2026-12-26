@@ -3,6 +3,7 @@
 static const int matte = 0, skin = 1, eyeball = 2, hair = 3;
 static const float gazeRange = .0075; // Repetido em deform.comp.slang.
 static const float irisRadius = .22;  // Na textura do olho, centrada na íris.
+static const float foldDepth = .0034; // Metros entre a altura 0 e a 1.
 
 struct Flesh {
     int kind;
@@ -36,6 +37,35 @@ float2 lookThrough(float2 uv, float3 gaze, float3 view, SurfaceFrame basis, out 
 float3 softened(float3 nl, float3 spread) {
     float3 x = nl / max(spread,float3(.004));
     return max(nl / (1. + exp(-1.702 * clamp(x,-24.,24.))) + spread * .39894 * exp(-.5 * x*x),0.);
+}
+
+// Rugas de expressão: a altura vem no alfa da normal da pele, 128 na pele lisa. `slope` é o relevo no mundo.
+void creased(float3 address, float2 dx, float2 dy, float height, float depth, SurfaceFrame basis, float3 worldDx, float3 worldDy,
+             inout float4 albedo, inout float3 slope) {
+    if (abs(basis.area) < 1e-12) return;
+    const float2 rise = float2(castNormal.SampleGrad(address + float3(dx,0.),dx,dy).a,
+                               castNormal.SampleGrad(address + float3(dy,0.),dx,dy).a) - height;
+    float3 tilt = (cross(worldDy,basis.n)*rise.x + cross(basis.n,worldDx)*rise.y)*(foldDepth*depth/basis.area);
+    slope -= tilt*min(1.,.9/max(length(tilt),1e-6));
+    albedo.rgb *= 1. - .45*depth*saturate(1. - 2.*height); // O fundo recebe menos luz.
+}
+
+// Mechas e fios que a textura não tem, com largura fixa no mundo; somem quando não cabem num ponto da tela.
+float thread(float x) { // Ruído liso de -1 a 1 ao longo de uma reta.
+    const float cell = floor(x), f = x - cell, s = f*f*(3. - 2.*f);
+    const float2 at = frac(sin(float2(cell,cell + 1.)*12.9898)*43758.547);
+    return 2.*lerp(at.x,at.y,s) - 1.;
+}
+float2 strands(float u, float width, float pixel) { // `width`: metros por unidade de u; `pixel`: quanto u muda num ponto da tela.
+    float2 sum = float2(0.);
+    const float2 size = float2(.0032,.0009);
+    for (int i = 0; i < 2; ++i) {
+        const float level = log2(max(width/size[i],1.)), low = floor(level);
+        const float2 count = exp2(float2(low,low + 1.));
+        const float2 seen = 1. - smoothstep(float2(.30),float2(.85),pixel*count);
+        sum[i] = lerp(thread(u*count.x + 7.*float(i))*seen.x,thread(u*count.y + 7.*float(i))*seen.y,level - low);
+    }
+    return sum;
 }
 
 float3 fleshed(Flesh f, float3 N, float3 V, float3 L, float3 base, float rough, float occlusion) {

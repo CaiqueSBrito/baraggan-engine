@@ -1,0 +1,161 @@
+{
+  "vehicles": [
+    {
+      "id": "seda",
+      "name": "Sedã",
+      "bodies": [
+        "Props/Veiculos/seda-azul.glb",
+        "Props/Veiculos/seda-prata.glb",
+        "Props/Veiculos/seda-vinho.glb"
+      ],
+      "wheel": "Props/Veiculos/roda-carro.glb",
+      "lamps": "Props/Veiculos/seda-farois.glb",
+      "brakes": "Props/Veiculos/seda-freio.glb",
+      "size": [
+        1.64,
+        1.4,
+        4.1
+      ],
+      "axles": [
+        1.25,
+        -1.25
+      ],
+      "track": 1.38,
+      "radius": 0.29,
+      "cruise": 12.0,
+      "bus": false,
+      "share": 4
+    },
+    {
+      "id": "hatch",
+      "name": "Hatch",
+      "bodies": [
+        "Props/Veiculos/hatch-branco.glb",
+        "Props/Veiculos/hatch-verde.glb",
+        "Props/Veiculos/hatch-vermelho.glb"
+      ],
+      "wheel": "Props/Veiculos/roda-carro.glb",
+      "lamps": "Props/Veiculos/hatch-farois.glb",
+      "brakes": "Props/Veiculos/hatch-freio.glb",
+      "size": [
+        1.58,
+        1.4,
+        3.75
+      ],
+      "axles": [
+        1.175,
+        -1.175
+      ],
+      "track": 1.32,
+      "radius": 0.29,
+      "cruise": 11.0,
+      "bus": false,
+      "share": 4
+    },
+    {
+      "id": "perua",
+      "name": "Perua",
+      "bodies": [
+        "Props/Veiculos/perua-bege.glb",
+        "Props/Veiculos/perua-cinza.glb"
+      ],
+      "wheel": "Props/Veiculos/roda-carro.glb",
+      "lamps": "Props/Veiculos/perua-farois.glb",
+      "brakes": "Props/Veiculos/perua-freio.glb",
+      "size": [
+        1.62,
+        1.44,
+        4.15
+      ],
+      "axles": [
+        1.275,
+        -1.275
+      ],
+      "track": 1.36,
+      "radius": 0.29,
+      "cruise": 11.0,
+      "bus": false,
+      "share": 2
+    },
+    {
+      "id": "furgao",
+      "name": "Furgão",
+      "bodies": [
+        "Props/Veiculos/furgao-branco.glb"
+      ],
+      "wheel": "Props/Veiculos/roda-carro.glb",
+      "lamps": "Props/Veiculos/furgao-farois.glb",
+      "brakes": "Props/Veiculos/furgao-freio.glb",
+      "size": [
+        1.72,
+        1.95,
+        4.45
+      ],
+      "axles": [
+        1.35,
+        -1.35
+      ],
+      "track": 1.46,
+      "radius": 0.29,
+      "cruise": 10.0,
+      "bus": false,
+      "share": 1
+    },
+    {
+      "id": "picape",
+      "name": "Picape",
+      "bodies": [
+        "Props/Veiculos/picape-grafite.glb"
+      ],
+      "wheel": "Props/Veiculos/roda-carro.glb",
+      "lamps": "Props/Veiculos/picape-farois.glb",
+      "brakes": "Props/Veiculos/picape-freio.glb",
+      "size": [
+        1.65,
+        1.5,
+        4.4
+      ],
+      "axles": [
+        1.3,
+        -1.3
+      ],
+      "track": 1.39,
+      "radius": 0.29,
+      "cruise": 11.0,
+      "bus": false,
+      "share": 1
+    },
+    {
+      "id": "onibus",
+      "name": "Ônibus",
+      "bodies": [
+        "Props/Veiculos/onibus-bege.glb"
+      ],
+      "wheel": "Props/Veiculos/roda-onibus.glb",
+      "lamps": "Props/Veiculos/onibus-farois.glb",
+      "brakes": "Props/Veiculos/onibus-freio.glb",
+      "size": [
+        2.45,
+        3.05,
+        9.6
+      ],
+      "axles": [
+        3.1,
+        -3.0
+      ],
+      "track": 2.13,
+      "radius": 0.46,
+      "cruise": 8.0,
+      "bus": true,
+      "share": 1
+    }
+  ],
+  "umbrellas": [
+    "Props/Rua/guarda-chuva-preto.glb",
+    "Props/Rua/guarda-chuva-xadrez.glb",
+    "Props/Rua/guarda-chuva-vinho.glb"
+  ],
+  "portal": "Props/Rua/vao-porta.glb",
+  "leaf": "Props/Rua/folha-porta.glb",
+  "shop": "Props/Rua/loja-aberta.glb"
+}

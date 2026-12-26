@@ -18,5 +18,6 @@ struct Surface {
     [[vk::location(14)]] float thin;                   // Quanto a luz de trás atravessa a pele.
     [[vk::location(15)]] float4 marks;                 // Ferida, sangue, curativo e sujeira: meio na borda de cada marca.
     [[vk::location(16)]] float4 rest;                  // Onde o ponto fica no corpo em repouso, de -1 a 1, e a idade do sangue.
+    [[vk::location(17)]] float crease;                 // Quanto a expressão enruga a pele aqui.
 #endif
 };

@@ -1,6 +1,7 @@
 """Propostas de conteúdo de cena: add, duplicate, remove e dialogue, sempre publicadas por apply."""
 import importlib.util
 import io
+import json
 import subprocess
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -10,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import authoring
+import blueprint
 import district
 import house
 import studio
@@ -105,6 +107,42 @@ class SceneContentTests(unittest.TestCase):
             self.scene('add', house='B', category='npc', name='X', position=[1, 0, 2], yaw=0.0, model='inexistente')
         self.assertEqual(blocked.exception.detail['field'], 'model')
 
+    def test_instance_grip_is_checked_and_follows_duplicate(self):
+        instance = 'A/instance/item-001'
+        # O district.json temporário não tem estúdio: a instância é gravada nele com um recurso já
+        # aceito pela planta (o symlink de imports faria a checagem do GLB sair da cópia).
+        resource = self.scene('query', house='A', kind='asset')['entities'][0]['components']['resource']
+
+        def set_grip(grip):
+            data = house.read_json(self.path)
+            block = data.setdefault('studio', studio.contents({}))
+            item = block['instances'].setdefault(instance, dict(resource=resource, position=[-0.3, 0, 3.28],
+                                                                yaw=180, scale=1, solid=True))
+            if grip is None:
+                item.pop('grip', None)
+            else:
+                item['grip'] = grip
+            self.path.write_text(json.dumps(data))
+
+        set_grip([0.1, 0.2, 0.3])
+        clone = self.scene('duplicate', entity='A/instance/item-001', offset=[0.5, 0.0, 0.0])
+        self.apply(clone)
+        copy, = clone['created']
+        self.assertEqual(self.studio_block()['instances'][copy]['grip'], [0.1, 0.2, 0.3])
+
+        set_grip(None)
+        clone = self.scene('duplicate', entity='A/instance/item-001', offset=[0.5, 0.0, 0.0])
+        self.apply(clone)
+        copy, = clone['created']
+        self.assertNotIn('grip', self.studio_block()['instances'][copy])
+
+        # Só a prévia valida o estúdio; o grip a 4 m da origem é recusado antes de gravar.
+        set_grip([4, 0, 0])
+        before = self.state()
+        with self.assertRaisesRegex(ValueError, 'grip'):
+            self.scene('duplicate', entity=instance, offset=[0.5, 0.0, 0.0])
+        self.assertEqual(self.state(), before)
+
     def test_stale_proposal_is_refused_without_writing(self):
         old = self.scene('add', house='B', category='npc', name='Antigo', position=[1, 0, 2], yaw=0.0)
         self.add_npc('Novo', position=(2, 0, 2))
@@ -151,6 +189,56 @@ class SceneContentTests(unittest.TestCase):
         with self.assertRaises(Invalid) as blocked:
             self.scene('dialogue', entity=npc, lines=bad)
         self.assertEqual(blocked.exception.detail['entity'], npc)
+
+    def test_players_refuse_each_rule_with_field_and_fix(self):
+        cases = {
+            'eye': dict(name='Ana', eye=3),
+            'stoop': dict(name='Ana', eye=1.2, stoop=.9),
+            'run': dict(name='Ana', walk=2, run=1.5),
+            'model': dict(name='Ana', model='inexistente'),
+            'view': dict(name='Ana', view='lateral'),
+            'carries': dict(name='Ana', carries=['inexistente']),
+            'starts': dict(name='Ana', carries=['lanterna'], starts=['camera']),
+            'cor': dict(name='Ana', cor='azul'),
+        }
+        for field, profile in cases.items():
+            with self.subTest(field=field):
+                with self.assertRaises(Invalid) as blocked:
+                    studio._validate_players({'ana': profile})
+                self.assertEqual(blocked.exception.detail['field'], f'players.{field}')
+
+    def test_two_chosen_players_are_refused_and_bane_id_is_reserved(self):
+        table = {'ana': dict(name='Ana', plays=True), 'bruno': dict(name='Bruno', plays=True)}
+        with self.assertRaises(Invalid) as blocked:
+            studio._validate_players(table)
+        self.assertEqual(blocked.exception.detail['field'], 'players.plays')
+        with self.assertRaises(Invalid) as blocked:
+            studio._validate_players({'bane': dict(name='Outro')})
+        self.assertEqual(blocked.exception.detail['entity'], 'bane')
+
+    def test_players_keep_only_what_differs_from_the_usual_character(self):
+        data = dict(players={'ana': dict(name='Ana', eye=1.78, walk=1.9, carries=list(blueprint.gear()),
+                                         starts=['kit_amostras'], view='terceira', plays=False)})
+        studio._validate_players(data['players'])
+        studio.trim_players(data)
+        self.assertEqual(data, dict(players={'ana': dict(name='Ana', walk=1.9)}))
+        nothing = dict(players={})
+        studio.trim_players(nothing)
+        self.assertNotIn('players', nothing)
+
+    def test_first_person_needs_a_body_that_has_that_view(self):
+        with self.assertRaises(Invalid) as blocked:
+            studio._validate_players({'ana': dict(name='Ana', view='primeira')})
+        self.assertEqual(blocked.exception.detail['field'], 'players.view')
+        without_shotgun = [g for g in blueprint.gear() if g != 'espingarda']
+        studio._validate_players({'ana': dict(name='Ana', view='primeira', model='mara', carries=without_shotgun)})
+
+    def test_shotgun_needs_a_body_that_carries_arms(self):
+        with self.assertRaises(Invalid) as blocked:
+            studio._validate_players({'ana': dict(name='Ana', model='mara')})
+        self.assertEqual(blocked.exception.detail['field'], 'players.carries')
+        without_shotgun = [g for g in blueprint.gear() if g != 'espingarda']
+        studio._validate_players({'ana': dict(name='Ana', model='mara', carries=without_shotgun)})
 
     def test_category_device_round_trip_restores_json_with_undo(self):
         proposal = self.scene('add', house='B', name='Caixa', position=[1, 0, 2], yaw=0.0)

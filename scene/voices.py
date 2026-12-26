@@ -10,8 +10,10 @@ import struct
 import sys
 from tempfile import NamedTemporaryFile
 
+import speech
 
-MAGIC = b'VAUDIO02'
+
+MAGIC = b'VAUDIO03'
 STREAM_HEADER = struct.Struct('<8sI')
 CLIP_HEADER = struct.Struct('<BBHIIHHI')
 
@@ -482,6 +484,7 @@ def build_pack(catalog, output, *, sounds_path=None, root=None):
                         1, line['actor_index'], len(text), sample_rate, len(pcm), block_align, 0, len(data)))
                     pack.write(text)
                     pack.write(data)
+                    pack.write(speech.curves(pcm, sample_rate, line['text_str']).tobytes())
                     seconds = len(pcm) / sample_rate
                     if line['fallback']:
                         ogg_used.add(line['clip'].name)

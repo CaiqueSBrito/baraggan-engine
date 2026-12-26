@@ -2,6 +2,7 @@
 
 #include "actors.hpp"
 #include "exploration.hpp"
+#include "hands.hpp"
 #include "renderer.hpp"
 #include <optional>
 
@@ -16,11 +17,14 @@ struct Stance {
     bool pointing = false;    // a ferramenta na mão age onde o olhar pousa
     bool carrying = false;
     bool armed = true;                 // mãos livres para a arma
+    std::optional<Grip> work;          // ferramenta na mão: age no ponto dado
+    bool tending = false;              // as mãos cuidam de algo à frente do corpo
     std::optional<float> reload; // progresso de 0 a 1
     unsigned shots = 0;          // contador de disparos; cada mudança toca o recuo
     float figure = 36.f;         // distância do personagem mais próximo no centro do olhar
     std::string_view speaker;    // com quem conversa, pelo id que Actors conhece; vazio fora de conversa
     MarkList marks;              // ferimentos à mostra
+    std::string_view tool;       // Aparelho na mão, pelo id de gear.inc
 };
 
 // Corpo do jogador e câmera sobre o ombro. View continua sendo o olho do personagem, de onde saem
@@ -40,6 +44,7 @@ private:
     void gesture(const Stance&, const Actors&, float dt);
 
     BanePose bane;
+    Hands hands;
     MarkList marks; // O que `bane.marks` mostra.
     View shown;
     View::Torch torch;
@@ -55,5 +60,12 @@ private:
     float shotTime = -1;    // segundos desde o disparo; negativo fora do recuo
     unsigned shots = 0;
     bool placed = false;
+    // Aparelho na mão e lanterna: o id e o peso erguido, de 0 a 1 (.28 s para subir e descer).
+    struct HeldItem { std::string_view id; float lift = 0; };
+    HeldItem tool, flash;
+    float load = 0; // Carga no peito, de 0 a 1 (.28 s para pegar e soltar).
+    float spent = 0;  // 1 ao correr; cai em 6 s.
+    float breath = 0; // Fase da respiração, em radianos.
+    float stride = 0; // Fase do passo, em radianos.
 };
 }

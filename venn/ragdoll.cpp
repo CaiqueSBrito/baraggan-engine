@@ -693,12 +693,22 @@ void Falls::load(const Json& in, const std::function<const Rig*(std::string_view
             fall.model = item.at("modelo").get<std::string>();
             if (std::ranges::find(read, fall.id, &Fall::id) != read.end()) broken("corpo repetido, " + fall.id);
             const Rig* rig = rigs(fall.model);
+            if (!rig) broken("o modelo de " + fall.id + " não existe");
+            // Corpo de gente que não bate com o modelo recusa o save. Criatura cujo modelo mudou no editor é pulada:
+            // cai de novo pela regra normal.
+            const bool person = rig->roles[motion::Hips] != motion::None;
             const auto &parts = item.at("partes"), &bones = item.at("ossos");
-            if (!rig || bones.size() != rig->parents.size()) broken("o modelo de " + fall.id + " mudou ou não existe");
+            if (bones.size() != rig->parents.size()) {
+                if (person) broken("o modelo de " + fall.id + " mudou");
+                continue;
+            }
             fall.lost.resize(bones.size());
             for (const auto& j : item.at("perdidas")) fall.lost.at(j.get<size_t>()) = 1;
             const auto pieces = plan(*rig, fall.lost);
-            if (pieces.size() < minPieces || parts.size() != pieces.size()) broken("o modelo de " + fall.id + " mudou");
+            if (pieces.size() < minPieces || parts.size() != pieces.size()) {
+                if (person) broken("o modelo de " + fall.id + " mudou");
+                continue;
+            }
             for (const auto& row : parts)
                 fall.parts.push_back(
                     {posed(row), posed(row, 7), vector(row, 14), vector(row, 17), vector(row, 20), vector(row, 23)});

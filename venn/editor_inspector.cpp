@@ -3,6 +3,7 @@
 #include "actors.hpp"
 #include "blueprint.hpp"
 #include "motion.hpp"
+#include "playable.hpp"
 #include "renderer.hpp"
 #include "text_input.hpp"
 #include <algorithm>
@@ -75,7 +76,7 @@ void redButton() {
 }
 
 // X, Y e Z lado a lado; devolve verdadeiro enquanto um deles muda.
-bool axes(float* values, float low, float high, bool& started, bool& ended) {
+bool axes(float* values, float low, float high, bool& started, bool& ended, float step = .005f) {
     constexpr const char* formats[] = {"X %.3f m","Y %.3f m","Z %.3f m"};
     const float gap = px(4), width = std::floor((ImGui::GetContentRegionAvail().x-2*gap)/3);
     bool changed = false;
@@ -83,7 +84,7 @@ bool axes(float* values, float low, float high, bool& started, bool& ended) {
         ImGui::PushID(axis);
         if (axis) ImGui::SameLine(0,gap);
         ImGui::SetNextItemWidth(width);
-        changed |= ImGui::DragFloat("##eixo",values+axis,.005f,low,high,formats[axis],ImGuiSliderFlags_ClampOnInput);
+        changed |= ImGui::DragFloat("##eixo",values+axis,step,low,high,formats[axis],ImGuiSliderFlags_ClampOnInput);
         started |= ImGui::IsItemActivated();
         ended |= ImGui::IsItemDeactivatedAfterEdit();
         ImGui::SetItemTooltip("Arraste para mudar  ·  Ctrl + clique para digitar");
@@ -310,6 +311,23 @@ void Editor::faceFields(Object& o, std::function<void()>& after) {
         ImGui::EndCombo();
     }
     ImGui::SetItemTooltip("Como está o rosto quando a casa abre. Um blueprint pode mudar depois.");
+    static constexpr const char* gestureNames[] = {
+#define VENN_GESTURE(label, gesture) label,
+#include "gestures.inc"
+#undef VENN_GESTURE
+    };
+    const auto gesture = npc.value("gesture",std::string(gestureNames[0]));
+    row("Gesto","gesture");
+    if (ImGui::BeginCombo("##gesto",gesture.c_str())) {
+        for (const char* name : gestureNames) {
+            if (!ImGui::Selectable(name,gesture == name) || gesture == name) continue;
+            if (name == gestureNames[0]) npc.erase("gesture");
+            else npc["gesture"] = name;
+            recordStudio();
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("O que ele faz com as mãos. No automático, só gesticula ao falar, conforme a expressão.");
     auto drag = [&](const char* text, const char* key, float high, const char* help) {
         ImGui::PushID(key);
         row(text,key);
@@ -332,6 +350,7 @@ void Editor::faceFields(Object& o, std::function<void()>& after) {
         recordStudio();
     }
     ImGui::SetItemTooltip("Aqui no editor, quem é olhado é a câmera.");
+    drag("Vida do rosto","life",2,"Gestos pequenos, sobrancelha e cabeça que acompanham a voz, e a respiração. Zero deixa o rosto parado; a boca segue a fala assim mesmo.");
     drag("Luz na pele","skin",2,"Quanto a luz se espalha pela pele e atravessa orelhas e nariz.");
     drag("Brilho dos olhos","eyes",2,"O reflexo da lágrima sobre a íris.");
     drag("Luz no cabelo","hair",2,"O brilho ao longo dos fios e a luz que passa por eles.");
@@ -660,6 +679,28 @@ void Editor::pieceInspector(View& view, std::function<void()>& after) {
                 item["solid"] = solid;
                 recordStudio();
             }
+            // Ponto de pega: começa no centro da caixa do modelo; X, Y e Z vão a centímetros.
+            if (label("Ponto de pega",stored.changed("grip"))) {
+                stored.restore("grip");
+                after = rebuild;
+            }
+            bool gripped = item.contains("grip");
+            if (ImGui::Checkbox("Definir##gancho",&gripped)) {
+                if (gripped) {
+                    const auto& shape = mesh.studio->models[mesh.studio->instances[o.instance].model];
+                    const auto centre = (shape.low+shape.high)*.5f;
+                    item["grip"] = {centre.x,centre.y,centre.z};
+                } else item.erase("grip");
+                recordStudio();
+            }
+            ImGui::SetItemTooltip("Onde a mão de quem usa o objeto toca. Desligado, a mão vai ao ponto para onde a pessoa olha.");
+            if (item.contains("grip")) {
+                const auto& g = item.at("grip");
+                float mark[3] = {g[0].get<float>(),g[1].get<float>(),g[2].get<float>()};
+                bool started = false, ended = false;
+                if (axes(mark,-3,3,started,ended,.01f)) item["grip"] = {mark[0],mark[1],mark[2]};
+                if (ended) recordStudio();
+            }
             const bool switched = stored.saved && stored.saved->contains("light") != light;
             if (label("Emitir luz",switched)) {
                 stored.restore("light");
@@ -925,10 +966,266 @@ void Editor::ambientSection(const View& view) {
     request("show",house);
 }
 
+// Vida do bairro (sem rua escolhida) ou da rua escolhida: edita `draft["life"]` e refaz o Studio como as outras seções.
+void Editor::lifeSection(bool street) {
+    if (district.empty() || !district.contains("options")) return;
+    std::string id;
+    if (street) {
+        const std::string& chosen = lots.chosen();
+        const auto& rows = district.at("lots");
+        const auto row = std::ranges::find_if(rows,[&](const Json& r) { return r.at("id") == chosen; });
+        if (row == rows.end() || row->at("type") != "street") return;
+        id = chosen;
+    }
+    static const Json nobody = Json::object();
+    const Json& was = saved.contains("life") ? saved.at("life") : nobody;
+    Json life = draft.contains("life") ? draft.at("life") : nobody;
+    const Json& options = district.at("options").at("life");
+    bool ended = false;
+    const bool changed = street ? lifePanel.street(life,was,options,id,ended) : lifePanel.district(life,was,options,ended);
+    if (!changed) return;
+    LifePanel::trim(life,options);
+    if (life.empty()) draft.erase("life");
+    else draft["life"] = std::move(life);
+    request("show",house);
+    if (ended) recordStudio();
+}
+
+// Prévia de movimento: liga pessoas e carros na cena, vistos pela câmera. Não grava nada no bairro.
+void Editor::previewSection() {
+    if (!section("Prévia de movimento")) return;
+    if (!renderer->room().city) {
+        ImGui::TextDisabled("Dê vida ao bairro para ver gente e carros.");
+        return;
+    }
+    ImGui::Checkbox("Ver em movimento",&motionPreview.on);
+    ImGui::SetItemTooltip("Pessoas e carros do bairro andam na cena. Só a prévia; nada é gravado.");
+    ImGui::BeginDisabled(!motionPreview.on);
+    label("Hora");
+    ImGui::SliderFloat("##hora",&motionPreview.hour,0.f,24.f,"%.1f h");
+    ImGui::SetItemTooltip("Hora do dia na prévia: muda quanta gente e quantos carros há.");
+    ImGui::EndDisabled();
+}
+
+// Personagens que se pode jogar nesta cena, por cima do de sempre.
+void Editor::playerFields() {
+    if (!section("Personagens jogáveis",false)) return;
+    constexpr struct { const char *id, *text; bool counted; } gears[] = {
+#define VENN_GEAR(id, text, gear) {id, text, Gear::gear >= Gear::Camera && Gear::gear <= Gear::SampleKit},
+#include "gear.inc"
+#undef VENN_GEAR
+    };
+    static const Json nobody = Json::object();
+    const Json cast = draft.value("players",nobody);
+    auto done = [&] {
+        if (draft.contains("players") && draft.at("players").empty()) draft.erase("players");
+        recordStudio();
+        request("show",house);
+    };
+    auto named = [&](const std::string& id) { return cast.at(id).value("name",id); };
+    // Só um joga; ninguém marcado, joga o de sempre.
+    std::string lead;
+    for (const auto& [id, row] : cast.items()) if (row.value("plays",false)) lead = id;
+    auto play = [&](const std::string& id) {
+        for (const auto& entry : cast.items()) draft["players"][entry.key()].erase("plays");
+        if (!id.empty()) draft["players"][id]["plays"] = true;
+        done();
+    };
+    label("Quem joga");
+    if (ImGui::BeginCombo("##quem_joga",lead.empty() ? "Bane" : named(lead).c_str())) {
+        if (ImGui::Selectable("Bane",lead.empty()) && !lead.empty()) play({});
+        for (const auto& [id, row] : cast.items()) {
+            ImGui::PushID(id.c_str());
+            if (ImGui::Selectable(named(id).c_str(),id == lead) && id != lead) play(id);
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("Com quem o Teste e as ocorrências deste lugar começam. Uma ocorrência pode escolher outro.");
+
+    if (!cast.contains(player)) player = lead.empty() && !cast.empty() ? cast.begin().key() : lead;
+    if (!cast.empty()) {
+        label("Editar");
+        if (ImGui::BeginCombo("##personagem_editado",named(player).c_str())) {
+            for (const auto& [id, row] : cast.items()) {
+                ImGui::PushID(id.c_str());
+                if (ImGui::Selectable(named(id).c_str(),id == player)) player = id;
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SetItemTooltip("O personagem mostrado abaixo.");
+    }
+    // O corpo do pacote que não é o do Bane; o provisório, se houver.
+    std::string body;
+    if (actors) for (const auto& info : actors->characters()) if (body.empty() || info.id == "personagem-2") body = info.id;
+    auto fresh = [&] {
+        int n = 2;
+        while (cast.contains("personagem-"+std::to_string(n))) ++n;
+        return n;
+    };
+    const float third = std::floor((ImGui::GetContentRegionAvail().x-2*ImGui::GetStyle().ItemSpacing.x)/3);
+    if (act("Novo",body.empty() ? "O elenco não foi carregado." : "","Cria um personagem em primeira pessoa",third)) {
+        const auto number = std::to_string(fresh());
+        Json carries = Json::array();
+        for (const auto& gear : gears) if (std::string_view(gear.id) != "espingarda") carries.push_back(gear.id);
+        player = "personagem-"+number;
+        draft["players"][player] = {{"name","Personagem "+number},{"model",body},{"view","primeira"},{"eye",1.62},{"carries",carries}};
+        done();
+        return;
+    }
+    ImGui::SameLine();
+    const char* none = cast.empty() ? "Crie um personagem primeiro." : "";
+    if (act("Duplicar",none,"Copia o personagem mostrado",third)) {
+        Json copy = cast.at(player);
+        copy.erase("plays");
+        copy["name"] = named(player)+" (cópia)";
+        player = "personagem-"+std::to_string(fresh());
+        draft["players"][player] = std::move(copy);
+        done();
+        return;
+    }
+    ImGui::SameLine();
+    if (act("Apagar",none,"Tira o personagem mostrado desta cena",third)) {
+        draft["players"].erase(player);
+        player.clear();
+        done();
+        return;
+    }
+    if (cast.empty()) return;
+
+    const std::string id = player;
+    const Json& row = cast.at(id);
+    const Json* was = saved.contains("players") && saved.at("players").contains(id) ? &saved.at("players").at(id) : nullptr;
+    static const Json absent;
+    auto field = [&](const Json& from, const char* key) -> const Json& { return from.contains(key) ? from.at(key) : absent; };
+    auto put = [&](const char* key, Json value) { // Nulo volta ao padrão.
+        Json& fields = draft["players"][id];
+        if (value.is_null()) fields.erase(key);
+        else fields[key] = std::move(value);
+    };
+    // Rótulo com o botão que volta ao valor salvo.
+    auto back = [&](const char* text, const char* key) {
+        const Json& before = was ? field(*was,key) : absent;
+        if (label(text,was && field(row,key) != before)) { put(key,before); done(); }
+    };
+    ImGui::PushID(id.c_str());
+    std::string name = named(id);
+    back("Nome","name");
+    if (inputText("##nome","Nome de quem joga",name) && !name.empty()) put("name",name);
+    if (ImGui::IsItemDeactivatedAfterEdit()) done();
+    ImGui::SetItemTooltip("Como este personagem aparece nas listas do editor.");
+
+    const std::string model = row.value("model",std::string{});
+    const CharacterInfo* info = actors ? actors->findCharacter(model) : nullptr;
+    const bool usual = model.empty() || (actors && !info); // Com o corpo do Bane.
+    auto has = [&](const char* key, std::string_view gear, bool missing) {
+        const Json& list = field(row,key);
+        return list.is_null() ? missing : std::ranges::any_of(list,[&](const Json& item) { return item == gear; });
+    };
+    auto carried = [&](std::string_view gear) { return has("carries",gear,true); };
+    auto inHand = [&](std::string_view gear) { return has("starts",gear,gear == "kit_amostras"); };
+    // Grava o que ele carrega e tira da mão o que deixou de carregar.
+    auto carry = [&](auto&& keeps) {
+        Json carries = Json::array(), starts = Json::array();
+        for (const auto& gear : gears) {
+            if (!keeps(std::string_view(gear.id))) continue;
+            carries.push_back(gear.id);
+            if (gear.counted && inHand(gear.id)) starts.push_back(gear.id);
+        }
+        put("carries",carries.size() == std::size(gears) ? Json{} : carries);
+        put("starts",starts == Json::array({"kit_amostras"}) ? Json{} : starts);
+    };
+    back("Corpo","model");
+    if (ImGui::BeginCombo("##corpo",usual ? "Corpo do Bane" : info ? info->name.c_str() : model.c_str())) {
+        if (ImGui::Selectable("Corpo do Bane",usual) && !usual) {
+            put("model",{});
+            put("view",{}); // Esse corpo só tem vista em terceira pessoa.
+            done();
+        }
+        if (actors) for (const auto& other : actors->characters())
+            if (ImGui::Selectable(other.name.c_str(),other.id == model) && other.id != model) {
+                put("model",other.id);
+                carry([&](std::string_view gear) { return gear != "espingarda" && carried(gear); });
+                done();
+            }
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("O modelo que aparece no jogo, nos espelhos e na sombra.");
+
+    back("Vista","view");
+    int view = row.value("view",std::string{}) == "primeira";
+    ImGui::BeginDisabled(usual);
+    if (ImGui::Combo("##vista",&view,"Terceira pessoa\0Primeira pessoa\0")) {
+        put("view",view ? Json("primeira") : Json{});
+        done();
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s",usual ? "O corpo do Bane só tem vista em terceira pessoa." : "Se a câmera fica nos olhos ou atrás do ombro.");
+
+    auto drag = [&](const char* text, const char* key, float standard, float low, float high, const char* unit, const char* help) {
+        ImGui::PushID(key);
+        back(text,key);
+        float value = row.value(key,standard);
+        if (ImGui::DragFloat("##valor",&value,(high-low)*.004f,low,high,unit,ImGuiSliderFlags_AlwaysClamp) && std::isfinite(value))
+            put(key,std::abs(value-standard) < .005f ? Json{} : Json(std::round(double(value)*100)/100));
+        if (ImGui::IsItemDeactivatedAfterEdit()) done();
+        ImGui::SetItemTooltip("%s",help);
+        ImGui::PopID();
+    };
+    const Playable standard{};
+    drag("Olhos","eye",standard.eye,1.2f,2.1f,"%.2f m","Altura dos olhos em pé, a partir do piso.");
+    drag("Agacha","stoop",standard.stoop,.3f,1.f,"%.2f m","Quanto os olhos descem ao agachar. Sobram ao menos 0,5 m até o piso.");
+    drag("Anda","walk",standard.walk,.6f,3.f,"%.2f m/s","Velocidade ao andar.");
+    drag("Corre","run",standard.run,1.5f,7.f,"%.2f m/s","Velocidade ao correr; precisa ser maior que a de andar.");
+    drag("Agachado","sneak",standard.sneak,.3f,2.f,"%.2f m/s","Velocidade agachado.");
+    drag("Balanço","sway",standard.sway,0.f,1.f,"%.2f","0 deixa a câmera firme; 1 é o andar inteiro. Não gira a mira.");
+
+    back("Carrega","carries");
+    ImGui::NewLine();
+    const float half = ImGui::GetContentRegionAvail().x*.5f;
+    int shown = 0;
+    for (const auto& gear : gears) {
+        const bool armless = !usual && std::string_view(gear.id) == "espingarda";
+        if (shown++ % 2) ImGui::SameLine(half);
+        bool on = carried(gear.id) && !armless;
+        ImGui::BeginDisabled(armless);
+        if (ImGui::Checkbox(gear.text,&on)) {
+            carry([&](std::string_view other) { return other == gear.id ? on : carried(other); });
+            done();
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s",armless ? "O corpo escolhido não tem arma." : "Sem isto, ele não pega nem usa este equipamento.");
+    }
+    back("Já na mão","starts");
+    ImGui::NewLine();
+    shown = 0;
+    for (const auto& gear : gears) {
+        if (!gear.counted || !carried(gear.id)) continue;
+        if (shown++ % 2) ImGui::SameLine(half);
+        bool on = inHand(gear.id);
+        ImGui::PushID("mao");
+        if (ImGui::Checkbox(gear.text,&on)) {
+            Json starts = Json::array();
+            for (const auto& other : gears)
+                if (other.counted && carried(other.id) && (std::string_view(other.id) == gear.id ? on : inHand(other.id))) starts.push_back(other.id);
+            put("starts",starts == Json::array({"kit_amostras"}) ? Json{} : starts);
+            done();
+        }
+        ImGui::PopID();
+        ImGui::SetItemTooltip("Começa com uma unidade; o resto fica na caçamba.");
+    }
+    ImGui::PopID();
+}
+
 void Editor::houseInspector(View& view) {
     if (area()) {
         reshape(lots.properties(district));
         ambientSection(view);
+        lifeSection(false);
+        previewSection();
         return;
     }
     ImGui::TextColored(amber,"Casa %s",houses[house].c_str());
@@ -956,6 +1253,7 @@ void Editor::houseInspector(View& view) {
     bool changed = false;
     if (section("Exterior")) changed |= Finishes::exterior(draft,houses[house]);
     if (section("Distâncias")) changed |= Finishes::reach(draft,houses[house]);
+    playerFields();
     if (changed) request("show",house);
     if (actors && section("Movimento dos personagens",false)) {
         const auto bodies = actors->motionBodies();
@@ -993,8 +1291,15 @@ void Editor::inspector(View& view) {
         surfaceInspector();
         ambientSection(view);
     }
-    else if (!occurrences.selection().empty()) perform(occurrences.inspector(camera(view)));
-    else if (lots.active()) reshape(lots.properties(district));
+    else if (!occurrences.selection().empty()) {
+        static const Json nobody = Json::object();
+        occurrences.players(draft.contains("players") ? draft.at("players") : nobody);
+        perform(occurrences.inspector(camera(view)));
+    }
+    else if (lots.active()) {
+        reshape(lots.properties(district));
+        lifeSection(true);
+    }
     else if (!itemInspector()) houseInspector(view);
     ImGui::EndDisabled();
     ImGui::PopID();

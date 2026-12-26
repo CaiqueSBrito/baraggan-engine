@@ -22,6 +22,7 @@ struct Loadout {
     std::array<int, kStockableCount> depot{}, hand{};
     int traps = 0;
     bool hammer = false;
+    bool shotgun = true; // Sem ela, o personagem não equipa a espingarda.
 };
 
 // Dados de uma ferramenta, da tabela em inventory.cpp.
@@ -33,7 +34,7 @@ struct ToolSpec {
 const ToolSpec& toolSpec(Tool tool);
 
 // Motivo de uma operação recusada. `refusalText` dá o texto em português para a interface.
-enum class Refusal : std::uint8_t { None, NotStockable, NotInDepot, NotInHand, NoTrap, NoHammer, NotNearCargo, NoKit };
+enum class Refusal : std::uint8_t { None, NotStockable, NotInDepot, NotInHand, NoTrap, NoHammer, NotNearCargo, NoKit, NoShotgun };
 std::string_view refusalText(Refusal refusal);
 
 // Inventário do caso: quantidades de cada item na mão e na caçamba, a ferramenta equipada e o estoque de armadilhas.
@@ -50,6 +51,7 @@ public:
 
     int inHand(Tool tool) const;
     int inDepot(Tool tool) const;
+    int total(Tool tool) const; // Mão mais caçamba da carga inicial; zero para equipamento à parte.
     std::optional<Tool> equipped() const;
     int trapStock() const;
 

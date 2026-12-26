@@ -167,6 +167,13 @@ def handle(args):
             raise ValueError('A captura requer caminho .png')
         path.parent.mkdir(parents=True, exist_ok=True)
         values['path'] = str(path)
+    elif action == 'population':
+        if args.hour is not None:
+            values['hour'] = args.hour
+        if args.shot is not None:
+            values['shot'] = list(args.shot)
+        if args.settle is not None:
+            values['settle'] = args.settle
     elif action == 'debug':
         mode = int(args.value) if args.value.isdecimal() else render.MODES.get(args.value)
         if mode not in render.MODES.values():
@@ -213,6 +220,10 @@ def register(commands):
     actions.add_parser('time').add_argument('value', help='HH:MM')
     actions.add_parser('weather').add_argument('value', choices=WEATHER)
     actions.add_parser('inspect').add_argument('value', help='ID do modelo em A, índice do colisor ou player')
+    population = actions.add_parser('population', help='Gente da rua: hora livre, tiro ou assentamento')
+    population.add_argument('--hour', type=float, help='Relógio livre em horas')
+    population.add_argument('--shot', type=float, nargs=2, metavar=('X', 'Z'), help='Tiro no chão, em metros')
+    population.add_argument('--settle', type=float, metavar='SEGUNDOS', help='Corre a simulação antes de ver')
     actions.add_parser('debug').add_argument('value', help='Modo de render debug, número ou off')
     capture = actions.add_parser('capture')
     capture.add_argument('path', type=Path, nargs='?')

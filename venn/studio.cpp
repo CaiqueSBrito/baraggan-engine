@@ -1,9 +1,11 @@
 #include "studio.hpp"
 #include "acoustics.hpp"
 #include "blueprint.hpp"
+#include "city.hpp"
 #include "../scene/vertex.hpp"
 #include <cstring>
 #include <fstream>
+#include <optional>
 #include <set>
 
 namespace venn {
@@ -20,11 +22,34 @@ vec3 xyz(const Json& v) { return {v.at(0).get<float>(),v.at(1).get<float>(),v.at
 Body volume(vec3 p, vec3 half, glm::vec2 axis = {1,0}) {
     return {{p.x,p.z},{half.x,half.z},axis,p.y-half.y,p.y+half.y};
 }
+// Ponto de pega no mundo: o `grip` do plano gira e escala junto com o modelo, como em `Instance::place`.
+vec3 gripAt(vec3 p, float yaw, float scale, vec3 local) {
+    const float a = glm::radians(yaw), c = std::cos(a), s = std::sin(a);
+    return p+scale*vec3(c*local.x+s*local.z,local.y,c*local.z-s*local.x);
+}
+// Abajur sem pega: a luz ligada a ele, se estiver dentro da caixa, dá o ponto .40 m abaixo dela (no mínimo .10 m acima da base).
+std::optional<vec3> lampGrip(const std::vector<glm::vec4>& lights, const std::vector<std::string>& ids, const Json& binding, const Body& box) {
+    const auto refs = binding.find("refs");
+    if (refs == binding.end() || !refs->is_object()) return std::nullopt;
+    const glm::vec2 across{-box.axis.y,box.axis.x};
+    for (const auto& ref : *refs)
+        for (size_t i = 0; i < ids.size(); ++i) {
+            if (ref != ids[i]) continue;
+            const vec3 light = lights[i];
+            const glm::vec2 offset = glm::vec2(light.x,light.z)-box.center;
+            if (std::abs(glm::dot(offset,box.axis)) > box.half.x || std::abs(glm::dot(offset,across)) > box.half.y ||
+                light.y < box.bottom || light.y > box.top) continue;
+            return vec3(light.x,std::max(light.y-.40f,box.bottom+.1f),light.z);
+        }
+    return std::nullopt;
+}
 PlacedActor standing(const std::string& id, const Json& npc, const MarkList& marks) {
     const float yaw = glm::radians(npc.value("yaw",0.f));
     const auto motion = residentMotion(npc.value("pose",std::string{})).value_or(ResidentMotion::Auto);
     const glm::vec3 push = motion == ResidentMotion::Fall ? pushOf(yaw, npc) : glm::vec3{};
-    return {id,npc.at("model"),xyz(npc.at("position")),yaw,false,0,motion,-1.f,Posture::Normal,faceOf(npc),marks,push};
+    PlacedActor placed{id,npc.at("model"),xyz(npc.at("position")),yaw,false,0,motion,-1.f,Posture::Normal,faceOf(npc),marks,push};
+    placed.gesture = gestureNamed(npc.value("gesture",std::string{})).value_or(Gesture::Auto);
+    return placed;
 }
 
 // O editor envia a autoria do bairro inteiro; a máquina recebe só os objetos desta casa.
@@ -131,6 +156,8 @@ void Studio::load(Room& room, std::span<Batch> batches, const std::filesystem::p
 
 void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
     static_assert(sizeof(Model) == 32 && sizeof(Transform) == 32);
+    fleet.clear();
+    room.city.reset();
     if (!payload.empty()) {
         uint32_t header[4];
         if (payload.size() < sizeof(header)) throw std::runtime_error("Pacote de modelos truncado");
@@ -168,6 +195,7 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         std::fill_n(room.removed.begin()+body,bodies,1);
     }
     room.triggers.clear();
+    room.grips.clear();
     room.lights.clear();
     room.lightRadii.clear();
     room.lightBounce.clear();
@@ -209,14 +237,27 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         room.floorSlips = slips->get<std::vector<float>>();
         if (room.floorSlips.size() != room.zones.size()) throw std::runtime_error("Escorregamento dos cômodos incompatível com casa.vig");
     }
+    room.paving.clear();
+    if (const auto pavement = data.find("pavement"); pavement != data.end()) {
+        for (const auto& piece : *pavement) {
+            if (piece.size() != 7) throw std::runtime_error("Calçamento malformado: cada trecho tem sete valores");
+            const auto v = piece.get<std::array<float,7>>();
+            if (!(v[2] > 0.f && v[3] > 0.f)) throw std::runtime_error("Calçamento malformado: meio-tamanho nulo");
+            room.paving.push_back({{v[0],v[1]},{v[2],v[3]},{v[4],v[5]},v[6] < 0.f});
+        }
+    }
     room.npcs.clear();
     room.npcMarks.clear();
     room.blueprints.reset();
     room.profiles.reset();
+    room.players.clear();
     const auto& d = data.at("studio");
     if (const auto profiles = d.find("motion"); profiles != d.end() && !profiles->empty())
         room.profiles = std::make_shared<const Json>(*profiles);
+    if (const auto players = d.find("players"); players != d.end() && !players->empty())
+        room.players = playablesOf(*players);
     const auto& entities = data.at("entities");
+    const auto seats = data.find("seats"); // Ponto de assento de quem fica sentado num móvel perto dele.
     if (const auto npcs = d.find("npcs"); npcs != d.end()) {
         // As listas de marcas não podem realocar: cada PlacedActor guarda um ponteiro para a sua.
         std::size_t placed = 0;
@@ -227,6 +268,10 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
             if (!entities.contains(id) || npc.value("model",std::string{}).empty()) continue;
             room.npcMarks.push_back(npc.contains("marks") ? marksOf(npc.at("marks")) : MarkList{});
             room.npcs.push_back(standing(id,npc,room.npcMarks.back()));
+            if (seats != data.end() && seats->contains(id)) {
+                const auto s = seats->at(id).get<std::array<float,4>>();
+                room.npcs.back().seat = Perch{glm::vec3{s[0],s[1],s[2]}, glm::radians(s[3])};
+            }
         }
     }
     const auto& root = data.at("root").get_ref<const std::string&>();
@@ -244,6 +289,7 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         room.lightCones.emplace_back(0,-1,0,-2);
         Finishes::lamp(room,room.lights.size()-1,item);
     }
+    room.roaming = int(room.lights.size());
     Machine machine;
     if (data.value("playable",true)) {
         auto scoped = blueprints(d,entities);
@@ -258,6 +304,25 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
             for (size_t i = 0; i < room.lightIds.size(); ++i)
                 if (ref == room.lightIds[i]) room.controlled.set(i);
     }
+    // Os faróis entram depois da máquina: ela só enxerga as luzes das entidades.
+    if (const auto cityData = data.find("city"); cityData != data.end()) {
+        const auto city = std::make_shared<const City>(cityOf(*cityData));
+        for (const uint32_t model : city->slots) {
+            if (model >= models.size()) throw std::runtime_error("Peça móvel fora do pacote de modelos");
+            fleet.push_back({model});
+        }
+        for (size_t vehicle = 0; vehicle < city->vehicles.size(); ++vehicle) {
+            if (room.lights.size() >= maxLights) throw std::runtime_error("Limite de luzes excedido");
+            room.lightIds.push_back("city/farol-" + std::to_string(vehicle));
+            room.lightPublic.push_back(1);
+            room.lights.emplace_back(0.f,0.f,0.f,0.f);
+            room.lightRadii.push_back(.1f);
+            room.lightBounce.push_back(0);
+            room.lightColors.emplace_back(1.f,.86f,.62f,18.f);
+            room.lightCones.emplace_back(0.f,0.f,1.f,std::cos(glm::radians(34.f)));
+        }
+        room.city = city;
+    }
     for (const auto& [id,item] : entities.items()) {
         if (item.at("kind") == "light") continue;
         vec3 p = xyz(item.at("position"));
@@ -270,10 +335,15 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         const bool bound = machine.playable(instance);
         Body box{};
         int body = -1;
+        std::optional<vec3> grip;
         if (d.at("instances").contains(id)) {
             auto model = data.at("names").at(item.at("resource").get_ref<const std::string&>()).get<uint32_t>();
             auto& instance = instances.emplace_back(id,model);
             box = instance.place(p,item.at("yaw"),item.at("scale"),models.at(model));
+            if (const auto mark = item.find("grip"); mark != item.end()) {
+                grip = gripAt(p,item.at("yaw").get<float>(),item.at("scale").get<float>(),xyz(*mark));
+                room.grips[id] = *grip;
+            }
             if (item.at("solid")) {
                 room.bodies.push_back(box);
                 room.soundMaterials.push_back(item.at("sound").get<uint8_t>());
@@ -281,6 +351,7 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         } else if (bound) {
             if (item.at("kind") == "switch") {
                 box = volume(p,glm::max(xyz(item.at("half")),vec3(.065f)));
+                grip = p;
             } else if (item.at("kind") == "npc") {
                 const float height = item.value("height",1.7f), radius = item.value("radius",.25f);
                 const float angle = glm::radians(item.value("yaw",0.f));
@@ -292,9 +363,11 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
                 box = local.place(p,item.at("yaw"),item.at("scale"),{0,0,center-half,center+half});
                 if (item.at("role") == "table") body = room.table();
                 if (item.at("role") == "chair") body = room.chair();
+                if (item.at("kind") == "asset" && !item.contains("grip") && d.contains("bindings") && d.at("bindings").contains(id))
+                    grip = lampGrip(room.lights,room.lightIds,d.at("bindings").at(id),box);
             }
         }
-        if (bound) room.triggers.push_back({box,body,instance});
+        if (bound) room.triggers.push_back({box,body,instance,grip});
     }
     room.removed.resize(room.bodies.size());
     room.reindex();

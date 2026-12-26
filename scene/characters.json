@@ -3,12 +3,24 @@
     {"id": "mara",  "name": "Mara",  "file": "engine/assets/Source/Mara.glb"},
     {"id": "daren", "name": "Daren", "file": "engine/assets/Source/Daren.glb"},
     {"id": "lia",   "name": "Lia",   "file": "engine/assets/Source/Lia.glb"},
-    {"id": "nilo",  "name": "Nilo",  "file": "engine/assets/Source/Nilo.glb"}
+    {"id": "nilo",  "name": "Nilo",  "file": "engine/assets/Source/Nilo.glb"},
+    {"id": "personagem-2", "name": "Personagem 2 (provisório)", "file": "engine/assets/Source/Personagem2.glb", "moves_like": "lia", "wrinkles": 0}
   ],
-  "finishes": {"Nódulo de contração": 0.34},
   "extras": [
     {"species": "vig-001", "kind": "creature"},
     {"id": "bane",     "name": "Bane",     "file": "engine/assets/Source/Bane.glb",     "kind": "player", "animations": "Bane"}
+  ],
+  "held": [
+    {"id": "lanterna", "name": "Lanterna", "file": "engine/assets/Source/Aparelhos.glb", "node": "lanterna", "hand": "left", "at": [0.19, -0.18, 0.42], "grip": [0, -0.018, -0.03], "palm": [-0.45, 0.89, 0], "fingers": [-0.62, -0.31, 0.72], "close": 0.9},
+    {"id": "camera", "name": "Câmera de vigilância", "file": "engine/assets/Source/Aparelhos.glb", "node": "camera", "hand": "right", "at": [-0.15, -0.17, 0.42], "grip": [-0.004, -0.004, 0.005], "palm": [0.3, 0.95, 0], "fingers": [0.35, -0.1, 0.93], "close": 0.4},
+    {"id": "sensor", "name": "Sensor de movimento", "file": "engine/assets/Source/Aparelhos.glb", "node": "sensor", "hand": "right", "at": [-0.15, -0.16, 0.42], "grip": [-0.03, -0.032, 0], "palm": [0.6, 0.8, 0], "fingers": [0.25, -0.1, 0.96], "close": 0.4},
+    {"id": "gravador", "name": "Gravador", "file": "engine/assets/Source/Aparelhos.glb", "node": "gravador", "hand": "right", "at": [-0.13, -0.15, 0.44], "grip": [-0.055, -0.043, 0], "palm": [0.45, 0.89, 0], "fingers": [0.35, -0.1, 0.93], "close": 0.35},
+    {"id": "microfone", "name": "Microfone de contato", "file": "engine/assets/Source/Aparelhos.glb", "node": "microfone", "hand": "right", "at": [-0.15, -0.15, 0.44], "grip": [0, -0.014, -0.05], "palm": [0.25, 0.92, 0.3], "fingers": [0.25, -0.25, 0.93], "close": 0.45},
+    {"id": "uv", "name": "Lanterna UV", "file": "engine/assets/Source/Aparelhos.glb", "node": "uv", "hand": "right", "at": [-0.17, -0.18, 0.42], "grip": [0, -0.014, -0.035], "palm": [0.45, 0.89, 0], "fingers": [0.62, -0.31, 0.72], "close": 0.9},
+    {"id": "termica", "name": "Câmera térmica", "file": "engine/assets/Source/Aparelhos.glb", "node": "termica", "hand": "right", "at": [-0.13, -0.17, 0.4], "grip": [-0.016, -0.03, -0.02], "palm": [1, 0, 0.1], "fingers": [-0.1, -0.1, 1], "close": 0.8, "other": {"grip": [0.03, 0.02, 0.08], "palm": [-1, 0.3, 0], "fingers": [-0.1, 0.2, 1], "close": 0.5}},
+    {"id": "kit_amostras", "name": "Kit de amostras", "file": "engine/assets/Source/Aparelhos.glb", "node": "kit_amostras", "hand": "right", "at": [-0.17, -0.2, 0.44], "grip": [0, 0.024, 0], "palm": [0, -1, 0.1], "fingers": [0.15, 0.1, 1], "close": 0.9},
+    {"id": "martelo", "name": "Martelo", "file": "engine/assets/Source/Aparelhos.glb", "node": "martelo", "hand": "right", "at": [-0.19, -0.18, 0.4], "grip": [0, -0.012, -0.08], "palm": [0.45, 0.89, 0], "fingers": [0.62, -0.31, 0.72], "close": 0.95},
+    {"id": "armadilha", "name": "Armadilha", "file": "engine/assets/Source/Aparelhos.glb", "node": "armadilha", "hand": "right", "at": [0, -0.2, 0.44], "grip": [-0.034, 0.002, -0.07], "palm": [0.45, 0.89, 0], "fingers": [0.2, -0.1, 0.97], "close": 0.35, "other": {"grip": [0.034, 0.002, -0.07], "palm": [-0.45, 0.89, 0], "fingers": [-0.2, -0.1, 0.97], "close": 0.35}}
   ],
   "motion": {
     "*": {

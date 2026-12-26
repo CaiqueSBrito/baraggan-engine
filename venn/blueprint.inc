@@ -35,6 +35,8 @@ VENN_BLUEPRINT_NODE("npc.derrubar", "Derrubar NPC", "NPCs", action, "npc", "entr
     "Derruba o NPC com um golpe no peito. A direção é em graus a partir da frente dele: 0 empurra para a frente, 180 para trás. A força vai de 0 a 300 N·s. Ele fica caído até outra pose ou até andar.")
 VENN_BLUEPRINT_NODE("npc.expressao", "Expressão do NPC", "NPCs", action, "npc", "entrada:exec,npc:npc!,humor:text!|saida:exec",
     "Muda a expressão do rosto do NPC. Ela vale até outra expressão.")
+VENN_BLUEPRINT_NODE("npc.gesto", "Gesto do NPC", "NPCs", action, "npc", "entrada:exec,npc:npc!,gesto:text!|saida:exec",
+    "Põe o gesto das mãos do NPC. Ele vale até outro gesto. Automático gesticula só ao falar, conforme a expressão.")
 VENN_BLUEPRINT_NODE("npc.marcar", "Marcar NPC", "NPCs", action, "npc", "entrada:exec,npc:npc!,tipo:text!,parte:text!,lado:text,altura:number,raio:number,forca:number,idade:number|saida:exec",
 "Põe uma ferida, sangue, curativo ou sujeira no corpo do NPC. No mesmo lugar, troca a do mesmo tipo.")
 VENN_BLUEPRINT_NODE("npc.limpar_marcas", "Limpar marcas do NPC", "NPCs", action, "npc", "entrada:exec,npc:npc!,tipo:text|saida:exec",

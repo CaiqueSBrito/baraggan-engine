@@ -57,7 +57,7 @@ struct Frame {
     float4 dustBreach[16]; // 8 eventos × (centro+início, eixo+semente/flags).
     float4 bloom; // Intensidade, bit ligado, limiar, espalhamento.
     float4 lampColor;       // RGB linear do abajur.
-    float4 bounce;          // Z: peso do segundo campo.
+    float4 bounce;          // X: a vista é a dos olhos de um corpo à mostra; Z: peso do segundo campo.
     float4 previousMotion[128];
     float4 previousAir;     // Tempo, rajada e chuva do quadro anterior; W: reinício.
     float4 output;          // Largura e altura da saída, deslocamento subpixel.

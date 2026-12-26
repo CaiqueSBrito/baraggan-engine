@@ -7,7 +7,7 @@ file(GLOB sound_effects CONFIGURE_DEPENDS
 add_custom_command(OUTPUT audio.pack dialogue.inc audio_credits.txt
     COMMAND Python3::Interpreter "${scene}/voices.py" "${scene}/plan.json"
             "${CMAKE_CURRENT_BINARY_DIR}/audio.pack"
-    DEPENDS "${scene}/voices.py" "${scene}/plan.json" "${scene}/sounds.json"
+    DEPENDS "${scene}/voices.py" "${scene}/speech.py" "${scene}/plan.json" "${scene}/sounds.json"
             ${voices_audio} ${sound_effects}
     VERBATIM)
 target_sources(vigilia-engine PRIVATE audio.pack dialogue.inc audio_credits.txt)

@@ -1435,7 +1435,15 @@ void Creature::advance(const World& world, float dt) {
             pose_ = Clip::Recoil;
         } else {
             decide(world,dt);
-            pose_ = hurt_ > painSeconds-.4f ? Clip::Pain : norm2(feet()-before) > 1e-8f ? Clip::Walk
+            // Fugir, ou encolher-se quando algo a faz parar, usa as condutas de fuga.
+            const bool fleeing = decision_.act == Decision::Act::Conduct &&
+                (decision_.conduct == Species::Conduct::Avoid || decision_.conduct == Species::Conduct::FleeWound ||
+                 decision_.conduct == Species::Conduct::Hide);
+            const bool moved = norm2(feet()-before) > 1e-8f;
+            pose_ = hurt_ > painSeconds-.4f ? Clip::Pain
+                : moved && fleeing ? Clip::Flee
+                : !moved && fleeing && decision_.prompted ? Clip::Withdraw
+                : moved ? Clip::Walk
                 : decision_.prompted ? Clip::Alert : Clip::Idle;
         }
     }

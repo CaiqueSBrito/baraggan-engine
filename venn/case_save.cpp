@@ -484,6 +484,7 @@ void Case::save(const Exploration& player, const View& view, const Rubble* rubbl
         Archive<false> occurrence{document["caso"]};
         CaseSnapshot::fields(std::as_const(*this), occurrence);
         document["caso"]["inventario"] = inventory_.toJson();
+        document["caso"]["jogador"] = who_.id;
         // Módulos da ocorrência: consequências, clínica, tutorial e caderno de papel.
         consequences_.save(document);
         clinic_.save(document["clinica"]);
@@ -548,7 +549,14 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
             caso["passo_rota"] = 0;
         }
 
-        Case next(room_, spec_);
+        const std::string savedWho = document.at("caso").value("jogador", std::string(Playable::usual));
+        const auto who = playableFrom(room_.players, savedWho);
+        if (!who) {
+            feedback_ = "Sessão salva recusada: o personagem jogável \"" + savedWho + "\" não existe neste lugar. A partida atual foi mantida.";
+            feedbackHold_ = 5.f;
+            return;
+        }
+        Case next(room_, spec_, *who);
         root.field("valor_recebido", next.received_);
         Exploration restored(player);
         restored.footing = {}; // a cópia salva não herda o tropeço de quem a carregou
@@ -570,7 +578,7 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
                 oldStock[i] = stock[i].get<int>();
             }
             try {
-                Inventory::fromLegacy(oldTool, oldStock, caso.at("equipado").get<bool>(), Case::startingLoadout, next.inventory_);
+                Inventory::fromLegacy(oldTool, oldStock, caso.at("equipado").get<bool>(), Case::loadoutOf(next.who_), next.inventory_);
                 settleLegacyRecorder(document, next.inventory_);
             } catch (const std::runtime_error& error) {
                 feedback_ = std::string("Sessão salva recusada: ") + error.what() + ". A partida atual foi mantida.";
@@ -693,6 +701,7 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         Commit occurrenceCommit{next};
         CaseSnapshot::fields(*this, occurrenceCommit);
         inventory_ = next.inventory_;
+        who_ = next.who_;
         electronics_ = std::move(next.electronics_);
         settleRecorder();
         electronics_.setMains(breakerOn_);
@@ -720,6 +729,7 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         Commit explorationCommit{restored};
         explorationSnapshot(explorationCommit, player);
         player.machine = std::move(restored.machine);
+        player.become(who_);
         player.halted.clear();
         view = camera;
         // Portas, móveis e escombros já estão no lugar em que os corpos os encontraram.

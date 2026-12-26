@@ -363,6 +363,7 @@ struct Scene {
     std::unique_ptr<Buffer> models;
     Image modelColor{MemoryKind::SceneTextures}, modelNormal{MemoryKind::SceneTextures};
     std::array<const WorldMesh*,3> worldMeshes{};
+    uint32_t movingTurn{}; // Quadro da vez, de 0 a 2, em dirtyMoving.
     std::unique_ptr<WorldMesh> remnants;
     std::array<vk::UniqueImageView, 6> lampFaces, probeFaces;
     Image fixedShadow{MemoryKind::Shadows};
@@ -522,6 +523,18 @@ struct Scene {
         sun.include(b);
         if (sectors.active()) for (auto& map : sunFar) map.include(b);
     }
+    // Quem se move na rua suja a sombra de perto e, a meia distância, só o mapa de 72 m, um quadro em cada três: a folga
+    // cobre o que ele andou desde o último. Quem some (`gone`) não espera a vez.
+    void dirtyMoving(const Bounds& b, glm::vec3 eye, bool gone = false) {
+        sun.include(b);
+        const float away = glm::distance(b.center,eye);
+        if (away < 25.f) {
+            dirtyFixed(b);
+            dirtyLamp(b);
+        }
+        if (sectors.active() && (gone || movingTurn == 0) && away > 15.f && away < movingShadow + 2.f)
+            sunFar[0].include({b.center,b.half+.8f});
+    }
 
     // Marca as faces das luminárias fixas cuja pirâmide a caixa pode tocar.
     void dirtyFixed(const Bounds& b) {
@@ -548,9 +561,10 @@ struct Scene {
     }
 
     // Refazer só as sombras que cada corpo da malha alcança.
-    void dirty(const WorldMesh* mesh) {
+    void dirty(const WorldMesh* mesh, const glm::vec3* eye = nullptr) {
         if (!mesh) return;
         for (const auto& part : mesh->parts) {
+            if (eye && sectors.active()) { dirtyMoving(part.bounds,*eye); continue; }
             dirtySun(part.bounds);
             dirtyLamp(part.bounds);
             dirtyFixed(part.bounds);
@@ -583,6 +597,8 @@ struct Scene {
         if (sectors.active()) sectors.cull(camera);
         for (auto& item : studio.instances)
             item.level = settle(item.level,deviation*item.bounds.distance(eye)/item.transform.positionScale.w);
+        for (auto& piece : studio.fleet)
+            piece.level = settle(piece.level,deviation*piece.bounds.distance(eye)/piece.now.positionScale.w);
     }
 
     // Unir vizinhos visíveis sem criar uma lista de comandos por câmera.
@@ -622,13 +638,31 @@ struct Scene {
                               sizeof(item.transform),&item.transform);
             cmd.drawIndexed(mesh.count,1,mesh.first,0,2);
         }
+        // Peças da frota: só as à vista; no passe de sombra, nada além de 60 m do olho.
+        const glm::vec3 eye = from ? from->eye : camera.eye;
+        for (const auto& piece : studio.fleet) {
+            if (!piece.shown || !frustum.sees(piece.bounds) || (from && from->covers(piece.bounds))) continue;
+            if (pass == Pass::Shadows && glm::distance(piece.bounds.center,eye) > movingShadow) continue;
+            if (pass == Pass::Surfaces && sectors.active() && !sectors.view()) continue;
+            if (!bound) {
+                cmd.bindVertexBuffers(0,vk::Buffer(models->handle),vk::DeviceSize(0));
+                cmd.bindIndexBuffer(models->handle,studio.vertexBytes,vk::IndexType::eUint32);
+                bound = true;
+            }
+            const auto mesh = studio.levels[piece.model][pass == Pass::Surfaces ? piece.level :
+                coarsest(allowed(piece.bounds)/piece.now.positionScale.w)];
+            cmd.pushConstants(*layout,vk::ShaderStageFlagBits::eVertex,sizeof(glm::mat4),
+                              sizeof(piece.now),&piece.now);
+            cmd.drawIndexed(mesh.count,1,mesh.first,0,2);
+        }
         for (size_t i = 0; i < worldMeshes.size(); ++i) {
             const auto* mesh = worldMeshes[i];
             if (!mesh || (i == 0 && pass != Pass::Shadows)) continue; // Os corpos têm drawActors.
             // Na sombra, só a faixa opaca; o recorte vai para Pass::ShadowsCutout.
             const bool surfaces = pass == Pass::Surfaces;
             const auto drawn = mesh->draw(cmd,i == 0 ? 3 : 4,WorldMesh::Opaque,
-                pass == Pass::Shadows ? WorldMesh::Cutout : WorldMesh::Bands,frustum,surfaces ? &camera : from);
+                pass == Pass::Shadows ? WorldMesh::Cutout : WorldMesh::Bands,frustum,surfaces ? &camera : from,false,
+                i == 0 ? shadowEye(from) : nullptr);
             if (surfaces) camera.triangles += drawn/3;
             bound |= drawn > 0;
         }
@@ -640,6 +674,11 @@ struct Scene {
         return wind;
     }
 
+    // No bairro, os corpos longe deste ponto não fazem sombra.
+    const glm::vec3* shadowEye(const Visibility* from) const {
+        return sectors.active() ? &(from ? from->eye : camera.eye) : nullptr;
+    }
+
     // Os corpos do elenco, no passe em que drawVisible desenha a casa. `pipeline` é o deles nesse passe; nulo, vale o que
     // já está preso.
     void drawActors(vk::CommandBuffer cmd, const glm::mat4& vp, vk::Pipeline pipeline, const Visibility& from) {
@@ -649,7 +688,7 @@ struct Scene {
         if (std::ranges::none_of(mesh->parts, [&](const auto& part) { return frustum.sees(part.bounds) && !from.covers(part.bounds); }))
             return;
         if (pipeline) cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
-        const auto drawn = mesh->draw(cmd,3,WorldMesh::Opaque,WorldMesh::Bands,frustum,&from);
+        const auto drawn = mesh->draw(cmd,3,WorldMesh::Opaque,WorldMesh::Bands,frustum,&from,&from == &camera);
         if (&from == &camera) camera.triangles += drawn/3;
         bindGeometry(cmd);
     }
@@ -738,7 +777,7 @@ struct Scene {
                 cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelines[Pass::ShadowsCutout]);
                 cutoutBound = true;
             }
-            mesh->draw(cmd,i == 0 ? 3 : 4,WorldMesh::Cutout,WorldMesh::Loose,shadowFrustum,from);
+            mesh->draw(cmd,i == 0 ? 3 : 4,WorldMesh::Cutout,WorldMesh::Loose,shadowFrustum,from,false,i == 0 ? shadowEye(from) : nullptr);
         }
         if (walls) {
             // O recorte que abre a luminária não pode abrir a parede ou a laje em que ela está presa.
@@ -885,8 +924,10 @@ struct Scene {
         if (assign) {
             claims.clear();
             // Quem já tem cubo só o perde para uma luz claramente mais próxima.
-            for (const auto& item : lights.lit())
+            for (const auto& item : lights.lit()) {
+                if (item.light >= room.roaming) continue;
                 claims.emplace_back(item.away-(cubeOf[item.light] >= 0 ? 2.f : 0.f),item.light);
+            }
             const size_t count = std::min(claims.size(),cubes.size());
             std::ranges::partial_sort(claims,claims.begin()+count);
             for (size_t k = 0; k < count; ++k) {

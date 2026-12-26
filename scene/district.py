@@ -9,6 +9,7 @@ from string import ascii_uppercase
 
 import grounds
 import house
+import polygons
 import scenery
 import streets
 from architecture import _WALL_DEPTH
@@ -22,23 +23,24 @@ EMPTY_PLAN = Path(__file__).with_name('plantas') / 'vazia.json'
 
 
 # Sem cor, frente ou luz na porta, a construção escolhe pela rua mais próxima e pelo ID.
-_SCENERY = 'kind', 'color', 'turn', 'lamp'
+_SCENERY = 'kind', 'color', 'turn', 'lamp', 'angle'
 
 
 def _instance(identifier, spec, directory):
     position = vector(spec.get('position'), identifier, 'position')
     classification = spec.get('classification')
-    allowed = {'id', 'position', 'classification', 'plan', 'size'}
+    if classification == 'street':
+        allowed = {'id', 'position', 'classification', 'size', *streets.FIELDS}
+    else:
+        allowed = {'id', 'position', 'classification', 'plan', 'size'}
     if classification == 'playable':
         allowed.update(('overrides', 'construction'))
     elif classification == 'scenery':
         allowed.update(_SCENERY)
-    elif classification == 'street':
-        allowed.update(streets.FIELDS)
     unknown = spec.keys() - allowed
     if unknown:
         raise Invalid(identifier, min(unknown), 'campo de construção desconhecido',
-                      'Declare plan para playable ou size para scenery e street; a classificação determina o dano')
+                      'Declare plan para playable, size para scenery, size ou path para street; a classificação determina o dano')
     if classification == 'playable':
         plan = spec.get('plan')
         if not isinstance(plan, str) or not plan or Path(plan).is_absolute() or 'size' in spec:
@@ -58,21 +60,30 @@ def _instance(identifier, spec, directory):
     if classification not in ('scenery', 'street'):
         raise Invalid(identifier, 'classification', 'classificação ausente ou desconhecida',
                       'Use playable, scenery ou street')
+    if classification == 'street':
+        if ('size' in spec) == ('path' in spec):
+            raise Invalid(identifier, 'path', 'rua exige size ou path, um dos dois',
+                          'Use size na rua antiga ou path no traçado')
+        if 'width' in spec and 'path' not in spec:
+            raise Invalid(identifier, 'width', 'largura só com traçado', 'Na rua antiga, a largura é o lado menor de size')
+        streets.validate(identifier, spec)
+        building = Building(identifier, classification, position)
+        shell = building.entities[identifier]
+        shell.components.update((name, spec[name]) for name in ('size', *streets.FIELDS) if name in spec)
+        return building
     size = vector(spec.get('size'), identifier, 'size')
     if min(size[0], size[2]) <= 0 or 'plan' in spec:
         raise Invalid(identifier, 'size', 'medidas inválidas', 'Use dimensões positivas sem planta interna')
     building = Building(identifier, classification, position)
     shell = building.entities[identifier]
     shell.components['size'] = size
-    if classification == 'street':
-        streets.validate(identifier, spec)
-        shell.components.update((name, spec[name]) for name in streets.FIELDS if name in spec)
-        return building
     if size[1] <= 0:
         raise Invalid(identifier, 'size', 'altura inválida', 'Use uma altura maior que zero')
     for name, known in (('kind', scenery.KINDS), ('color', scenery.COLORS), ('turn', range(4)), ('lamp', (False, True))):
         if name in spec and spec[name] not in known:
             raise Invalid(identifier, name, f'valor desconhecido: {spec[name]}', 'Use ' + ', '.join(map(str, known)))
+    if 'angle' in spec:
+        _angle(spec['angle'], identifier)
     kind = spec.get('kind', 'casa')
     side, height = scenery.LEAST[kind]
     if min(size[0], size[2]) < side or size[1] < height:
@@ -85,7 +96,13 @@ def _instance(identifier, spec, directory):
     return building
 
 
+def _angle(value, owner):
+    if type(value) not in (float, int) or not math.isfinite(value) or not -45 <= value <= 45:
+        raise Invalid(owner, 'angle', 'ângulo fora de -45 a 45 graus', 'Informe um número de graus entre -45 e 45')
+
+
 def _volumes(building):
+    """Volume de cada parte da construção no mundo, com a planta no chão e se ela tem ângulo."""
     root = building.entities[building.id]
     offset = root.components['position']
     for entity in building.entities.values():
@@ -93,12 +110,20 @@ def _volumes(building):
             x0, z0, x1, z1 = entity.components['rect']
             margin = _WALL_DEPTH / 2
             y = 3 * entity.components['floor']
-            local = ((x0-margin, x1+margin), (y, y+3), (z0-margin, z1+margin))
+            local, angle = ((x0-margin, x1+margin), (y, y+3), (z0-margin, z1+margin)), 0
         elif entity.kind in ('building', 'boundary', 'gate', 'post') and entity.boxes:
-            local = bounds(entity.boxes[0])
+            local, angle = bounds(entity.boxes[0]), entity.components.get('angle', 0)
         else:
             continue
-        yield entity.id, tuple((a+delta, b+delta) for (a, b), delta in zip(local, offset))
+        (x0, x1), height, (z0, z1) = local
+        corners = [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]
+        if angle:
+            corners = polygons.turned(corners, 0, 0, angle/90)
+            xs, zs = zip(*corners)
+            # A caixa que envolve a planta girada entra no teste de cruzamento; a planta decide quando ele existe.
+            local = ((min(xs), max(xs)), height, (min(zs), max(zs)))
+        plant = [(x+offset[0], z+offset[2]) for x, z in corners]
+        yield entity.id, tuple((a+delta, b+delta) for (a, b), delta in zip(local, offset)), plant, bool(angle)
 
 
 def load(path, *, data=None):
@@ -119,9 +144,10 @@ def load(path, *, data=None):
             raise Invalid(identifier, 'id', 'construção duplicada', 'Atribua um identificador único')
         building = _instance(identifier, spec, path.parent)
         volumes = list(_volumes(building))
-        for name, volume in volumes:
-            for other, taken in occupied:
-                if intersects(volume, taken):
+        for name, volume, plant, turned in volumes:
+            for other, taken, other_plant, other_turned in occupied:
+                # Sem ângulo a caixa decide; com ângulo, as plantas também precisam se cruzar.
+                if intersects(volume, taken) and (not (turned or other_turned) or polygons.overlaps(plant, other_plant)):
                     raise Invalid(name, 'position', f'sobreposição com {other}', 'Separe os volumes das construções')
         occupied.extend(volumes)
         buildings[identifier] = building
@@ -153,7 +179,9 @@ def start(path):
 
 # Meio da rua que passa diante de uma casa na origem.
 _FRONT_ROAD = grounds._STREET - streets.SIDEWALK - streets.WIDTH/2
-_LOT = ('id', 'classification', 'position', 'plan', 'size', *_SCENERY, *streets.FIELDS, 'overrides', 'construction')
+# Ordem de gravação: os campos de rua na ordem de streets.FIELDS, depois os de cenário que faltam.
+_LOT = ('id', 'classification', 'position', 'plan', 'size', *streets.FIELDS,
+        *(name for name in _SCENERY if name not in streets.FIELDS), 'overrides', 'construction')
 
 
 def merge(rows, disk, root):
@@ -175,7 +203,7 @@ def merge(rows, disk, root):
 
 
 def _measures(values, size, owner, field):
-    """Medidas em milímetros inteiros; valores redondos seguem como inteiros no arquivo."""
+    """Medidas em metros, arredondadas ao milímetro; valor redondo sai como inteiro."""
     if not isinstance(values, list) or len(values) != size or any(
             type(v) not in (int, float) or not math.isfinite(v) for v in values):
         raise Invalid(owner, field, 'medida inválida', f'Informe {size} números em metros')
@@ -207,6 +235,26 @@ def _rename(value, old, new):
     return value
 
 
+def _path(points, owner):
+    """Traçado no mundo, em metros: a posição é o meio da caixa dos pontos, e os pontos saem relativos a ela."""
+    if not isinstance(points, list) or len(points) < 2 or any(not isinstance(p, list) or len(p) != 2 for p in points):
+        raise Invalid(owner, 'path', 'traçado inválido', 'Informe pelo menos dois pontos [x, z]')
+    flat = _measures([v for p in points for v in p], 2*len(points), owner, 'path')
+    xs, zs = flat[::2], flat[1::2]
+    x, z = _measures([(min(xs)+max(xs))/2, (min(zs)+max(zs))/2], 2, owner, 'position')
+    relative = _measures([v-x if i % 2 == 0 else v-z for i, v in enumerate(flat)], len(flat), owner, 'path')
+    return x, z, [relative[i:i+2] for i in range(0, len(relative), 2)]
+
+
+def _tidy(row):
+    """Tira da rua os campos iguais ao padrão do tipo; a rua clássica, de tipo vazio, não grava o tipo."""
+    defaults = streets.defaults(row.get('kind', ''))
+    for name in [n for n in row if n in streets.FIELDS and n != 'kind' and row[n] == defaults.get(n)]:
+        del row[name]
+    if row.get('kind') == '':
+        del row['kind']
+
+
 def edit(buildings, content, action, draft=None, folder=DEFAULT_PLAN.parent):
     """Aplica uma operação do editor a cópias da lista de lotes e do conteúdo de autoria.
 
@@ -223,9 +271,12 @@ def edit(buildings, content, action, draft=None, folder=DEFAULT_PLAN.parent):
         return buildings, content
     if op == 'street':
         identifier = _free_id(rows, 'R')
-        x, z = _measures(action.get('position'), 2, identifier, 'position')
-        buildings.append(dict(id=identifier, classification='street', position=[x, 0, z],
-                              size=_measures(action.get('size'), 3, identifier, 'size')))
+        x, z, path = _path(action.get('path'), identifier)
+        row = dict(id=identifier, classification='street', position=[x, 0, z], path=path)
+        row.update((name, action[name]) for name in ('kind', 'width') if action.get(name) is not None)
+        streets.validate(identifier, row)
+        _tidy(row)
+        buildings.append(row)
         return buildings, content
     if op == 'exterior':
         content['exterior'] = action['fields']
@@ -249,19 +300,46 @@ def edit(buildings, content, action, draft=None, folder=DEFAULT_PLAN.parent):
         if 'size' in action:
             if playable:
                 raise Invalid(target, 'size', 'casa jogável não é um volume', 'Mude o tamanho na Planta')
+            if 'path' in row:
+                raise Invalid(target, 'size', 'rua com traçado não tem tamanho', 'Mude o traçado com a operação path')
             row['size'] = _measures(action['size'], 3, target, 'size')
+            if row['classification'] == 'street':
+                streets.validate(target, row)
     elif op == 'fields':
         if playable:
             raise Invalid(target, 'id', 'casa jogável não tem estes ajustes', 'Edite a casa na Planta e na Cena')
-        known = streets.FIELDS if row['classification'] == 'street' else _SCENERY
+        street = row['classification'] == 'street'
+        # O traçado muda só pela operação path.
+        known = tuple(name for name in streets.FIELDS if name != 'path') if street else _SCENERY
         for name, value in action['fields'].items():
             if name not in known:
                 raise Invalid(target, name, 'ajuste desconhecido', 'Use ' + ', '.join(known))
+            if name == 'angle' and value is not None:
+                _angle(value, target)
+            if name == 'width' and 'size' in row:
+                # Rua antiga: a largura é o lado menor do tamanho, então não se grava à parte.
+                width = streets.defaults(row.get('kind', ''))['width'] if value is None else value
+                axis = 2 if row['size'][2] <= row['size'][0] else 0
+                row['size'][axis] = _measures([width], 1, target, name)[0]
             # Nulo volta ao automático ou ao padrão.
-            if value is None:
+            elif value is None or name == 'angle' and value == 0:
                 row.pop(name, None)
             else:
                 row[name] = value
+        if street:
+            streets.validate(target, row)
+            _tidy(row)
+    elif op == 'path':
+        if row['classification'] != 'street':
+            raise Invalid(target, 'id', 'só a rua tem traçado', 'Escolha uma rua')
+        x, z, path = _path(action.get('path'), target)
+        if 'size' in row:
+            # Rua antiga: o traçado troca o tamanho, e a largura passa a ser o lado menor dele.
+            size = row.pop('size')
+            row['width'] = _measures([min(size[0], size[2])], 1, target, 'width')[0]
+        row.update(position=[x, row['position'][1], z], path=path)
+        streets.validate(target, row)
+        _tidy(row)
     elif op == 'duplicate':
         identifier = _free_id(rows, 'R' if row['classification'] == 'street' else None)
         x, z = _measures(action.get('position'), 2, identifier, 'position')

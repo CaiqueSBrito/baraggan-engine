@@ -9,7 +9,8 @@ import sys
 
 
 _CATALOG = Path(__file__).resolve().parents[1] / 'venn' / 'blueprint.inc'
-_NAME = re.compile(r'VENN_(?:POSE|MOOD|MARK_KIND|BODY_PART|BODY_SIDE)\("([^"]+)",\s*([A-Za-z0-9_]+)\)')
+_NAME = re.compile(r'VENN_(?:POSE|MOOD|GESTURE|MARK_KIND|BODY_PART|BODY_SIDE)\("([^"]+)",\s*([A-Za-z0-9_]+)\)')
+_GEAR = re.compile(r'VENN_GEAR\("([^"]+)",\s*"([^"]+)",\s*([A-Za-z0-9_]+)\)')
 _NODE = re.compile(
     r'\s*VENN_BLUEPRINT_NODE\("([^"]+)",\s*"([^"]+)",\s*"([^"]+)",\s*(event|action|flow|value),'
     r'\s*"([^"]*)",\s*"([^"]*)",\s*"([^"]+)"\)'
@@ -66,6 +67,25 @@ def poses():
 def moods():
     """Nomes das expressões de rosto dos NPCs, na ordem da tabela única."""
     return _names('moods.inc')
+
+
+def gestures():
+    """Gestos das mãos dos NPCs, na ordem da tabela única."""
+    return _names('gestures.inc')
+
+
+def gear():
+    """Equipamento que um personagem jogável pode carregar: {id: nome}, na ordem de gear.inc."""
+    result = {}
+    for index, line in enumerate(_CATALOG.with_name('gear.inc').read_text(encoding='utf-8').splitlines(), 1):
+        text = line.strip()
+        if not text or text.startswith('//'):
+            continue
+        match = _GEAR.fullmatch(text)
+        if match is None or match[1] in result:
+            raise ValueError(f'gear.inc: linha {index} inválida')
+        result[match[1]] = match[2]
+    return result
 
 
 def mark_kinds():
@@ -279,6 +299,8 @@ def _graph(graph, where):
                 raise ValueError(f'{here}: pose inexistente: {value}')
             if name == 'npc.expressao' and pin == 'humor' and value not in moods():
                 raise ValueError(f'{here}: expressão inexistente: {value}')
+            if name == 'npc.gesto' and pin == 'gesto' and value not in gestures():
+                raise ValueError(f'{here}: gesto inexistente: {value}')
             if name == 'fluxo.esperar' and pin == 'segundos' and value < 0:
                 raise ValueError(f'{here}: espera negativa')
             if name == 'npc.derrubar' and pin == 'forca' and not 0 <= value <= 300:

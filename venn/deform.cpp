@@ -62,7 +62,7 @@ void Deform::record(const GPU& gpu, vk::CommandBuffer cmd, const Actors& actors,
     target.bodies.clear();
     if (bodies.empty()) return;
     for (const auto& body : bodies) {
-        mesh.parts.push_back({{}, body.bands, body.bounds});
+        mesh.parts.push_back({{}, body.bands, body.bounds, body.unseen});
         target.bodies.push_back({body.id, body.deformation.source, body.deformation.count, body.deformation.target});
     }
     const auto indices = actors.indices();

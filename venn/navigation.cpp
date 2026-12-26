@@ -21,6 +21,15 @@ constexpr size_t nodeLimit = 400000; // De um terreno grande; acima disso, recom
 constexpr float farAway = 24;        // m: daqui em diante a rota anda a passos largos onde o chão é livre.
 constexpr int stride = 8;            // Colunas de um passo largo.
 constexpr float farHaste = 1.5f;     // Quanto a procura longa confia na linha reta.
+constexpr float turnRate = 3.6f;      // rad/s: gira antes de andar e para encarar o trinco.
+constexpr float sightAhead = .9f;     // m do caminho olhados à frente em busca de folha fechada.
+constexpr float reachDistance = .62f; // m entre a folha e o ponto de espera, do lado de quem chega.
+constexpr float turnFrom = 50*pi/180; // Parada, só vira para um ponto mais longe que isso da frente.
+constexpr float turnDone = 25*pi/180; // Para de virar ao ficar a menos que isso.
+constexpr float aimed = 30*pi/180;    // Virada para o trinco o bastante para empurrar.
+constexpr float opened = 75*pi/180;   // Folha além disso já está aberta o bastante.
+constexpr float walkFor = 1.f;        // s para chegar ao ponto de espera antes de parar onde está.
+constexpr float holdFor = 1.6f;       // s empurrando a folha antes de desistir.
 } // namespace
 
 bool active(const Room& room, int i) {
@@ -109,13 +118,13 @@ Terrain surroundings(const Room& room, std::span<const vec3> points) {
     for (const auto& p : points) extend(xz(p),xz(p));
     return t;
 }
-void turn(float& yaw, float target, float dt) {
+void turn(float& yaw, float target, float dt, float rate) {
     const float delta = std::remainder(target-yaw,2*pi);
-    yaw += std::clamp(delta,-5.f*dt,5.f*dt);
+    yaw += std::clamp(delta,-rate*dt,rate*dt);
 }
-void face(vec3 feet, float& yaw, vec3 target, float dt) {
+void face(vec3 feet, float& yaw, vec3 target, float dt, float rate) {
     const vec2 d = xz(target-feet);
-    if (glm::dot(d,d) > .0004f) turn(yaw,std::atan2(d.x,d.y),dt);
+    if (glm::dot(d,d) > .0004f) turn(yaw,std::atan2(d.x,d.y),dt,rate);
 }
 
 ivec2 Navigator::index(vec2 p) const { return ivec2(glm::floor((p-origin)/cell)); }
@@ -140,6 +149,8 @@ void Navigator::rebuild(const Room& geometry) {
     for (const auto& z : room->zones) extend(z.low,z.high);
     for (const auto& s : room->slabs) extend(s.low,s.high);
     for (const auto& f : room->flights) extend({f.rect.x,f.rect.z},{f.rect.y,f.rect.w});
+    // Grade presa ao mundo: aumentar o bairro não muda por onde se passa numa escada.
+    origin = glm::floor(origin/cell)*cell;
     dimensions = ivec2(glm::ceil((high-origin)/cell));
     bucketSize = ivec2(glm::ceil(high-origin))+1;
     buckets.resize(size_t(bucketSize.x)*bucketSize.y);
@@ -208,6 +219,17 @@ bool Navigator::updateGeometry(const View& view) {
     return rebuilt;
 }
 
+namespace {
+// Corpo que o trecho a-b atravessa, com `clearance` de folga sob ele.
+bool crosses(const Body& box, vec3 a, vec3 b, const Traveler& traveler, float clearance) {
+    const float y0 = std::min(a.y,b.y), y1 = std::max(a.y,b.y);
+    if (box.top <= y0+traveler.tread || box.bottom >= y1+clearance) return false;
+    const vec2 half = box.half+traveler.radius;
+    return segmentBox({local(box,a),a.y},{local(box,b),b.y},
+                      {-half,box.bottom-clearance},{half,box.top-traveler.tread});
+}
+} // namespace
+
 bool Navigator::clear(vec3 a, vec3 b, const Traveler& traveler, bool stairs) const {
     const float radius = traveler.radius, height = traveler.height;
     const float y0 = std::min(a.y,b.y), y1 = std::max(a.y,b.y);
@@ -221,10 +243,7 @@ bool Navigator::clear(vec3 a, vec3 b, const Traveler& traveler, bool stairs) con
     auto hits = [&](int i, const Body& box) {
         // Só o viajante que se comprime (climbs) usa a folga física sob as folhas.
         const float clearance = i < room->doors && traveler.doorClearance > 0 ? traveler.doorClearance : height;
-        if (box.top <= y0+traveler.tread || box.bottom >= y1+clearance || !active(*room,i)) return false;
-        const vec2 half = box.half+radius;
-        if (!segmentBox({local(box,a),a.y},{local(box,b),b.y},
-                        {-half,box.bottom-clearance},{half,box.top-traveler.tread})) return false;
+        if (!active(*room,i) || !crosses(box,a,b,traveler,clearance)) return false;
         // Espelho final: o raio alcança sua borda antes do centro do pé.
         return !stairs || std::ranges::none_of(room->flights,[&](const auto& f) {
             if (box.top >= f.floor+3 || box.top < f.floor+2.55f ||
@@ -236,7 +255,7 @@ bool Navigator::clear(vec3 a, vec3 b, const Traveler& traveler, bool stairs) con
             return ramp(f,{p.x,front})+.026f >= box.top;
         });
     };
-    for (int i = 0; i < movingCount; ++i) if (hits(i,moving[i])) return false;
+    for (int i = 0; i < movingCount; ++i) if (!openable(i,traveler) && hits(i,moving[i])) return false;
     const auto lo = bucket(glm::min(xz(a),xz(b))-radius), hi = bucket(glm::max(xz(a),xz(b))+radius);
     for (int y = lo.y; y <= hi.y; ++y)
         for (int x = lo.x; x <= hi.x; ++x)
@@ -408,6 +427,87 @@ void Navigator::plan(Route& route, vec3 from, vec3 goal, const Traveler& travele
     }
 }
 
+void Navigator::bar(std::span<const uint8_t> bolted) { locks.assign(bolted.begin(),bolted.end()); }
+bool Navigator::locked(int i) const { return size_t(i) < locks.size() && locks[i] != 0; }
+// Mesmo eixo do cômodo: a folha está fechada.
+bool Navigator::shut(int i) const { return glm::dot(moving[i].axis,room->bodies[i].axis) > 1-1e-5f; }
+float Navigator::leafAngle(int i) const {
+    return std::acos(std::clamp(glm::dot(moving[i].axis,room->bodies[i].axis),-1.f,1.f));
+}
+bool Navigator::openable(int i, const Traveler& traveler) const {
+    return traveler.opens && i < room->doors && shut(i) && !locked(i);
+}
+int Navigator::doorAhead(const Route& route, vec3 feet, const Traveler& traveler) const {
+    float reach = 0;
+    vec3 from = feet;
+    for (size_t k = route.next; k < route.points.size() && reach < sightAhead; ++k) {
+        const vec3 to = route.points[k].p;
+        for (int i = 0; i < room->doors; ++i)
+            if (active(*room,i) && shut(i) && !locked(i) && crosses(moving[i],from,to,traveler,traveler.height)) return i;
+        reach += glm::length(to-from);
+        from = to;
+    }
+    return -1;
+}
+void Navigator::beginDoor(Route& route, vec3 feet, int door, const Traveler& traveler) const {
+    const Body& leaf = moving[door];
+    const vec2 knob = leaf.center+leaf.axis*leaf.half.x, hinge = leaf.center-leaf.axis*leaf.half.x;
+    const vec2 normal = across(leaf.axis);
+    const float side = glm::dot(xz(feet)-knob,normal) < 0 ? -1.f : 1.f;
+    vec2 spot = knob+normal*(side*reachDistance);
+    // O ponto de espera não pode cair no arco que a folha varre em torno da dobradiça.
+    const float arc = 2*leaf.half.x+traveler.radius;
+    if (glm::length(spot-hinge) < arc) spot = hinge+glm::normalize(spot-hinge)*arc;
+    // Só anda até o ponto de espera se o caminho até ele está livre; senão, para onde está.
+    if (!walk(feet,point(spot,feet.y),traveler)) spot = xz(feet);
+    route.points.assign(1,Waypoint{point(spot,feet.y),false});
+    route.next = 0; route.partial = false;
+    route.door = door; route.holding = route.turning = false; route.clock = 0;
+}
+// Parada, vira para o próximo ponto antes de andar: começa a partir de `turnFrom` e vai até `turnDone`.
+bool Navigator::turnFirst(Route& route, vec3 feet, float& yaw, float dt) const {
+    if (route.next >= route.points.size()) return false;
+    const vec2 d = xz(route.points[route.next].p-feet);
+    if (glm::dot(d,d) <= .0004f) return false;
+    const float heading = std::atan2(d.x,d.y);
+    const float off = std::abs(std::remainder(heading-yaw,2*pi));
+    if (route.turning ? off < turnDone : (route.moved || off < turnFrom)) {
+        route.turning = false;
+        return false;
+    }
+    route.turning = true;
+    turn(yaw,heading,dt,turnRate);
+    return true;
+}
+int Navigator::doorStep(Route& route, vec3 feet, float& yaw, float dt) const {
+    const int i = route.door;
+    route.clock += dt;
+    const vec2 knob = moving[i].center+moving[i].axis*moving[i].half.x;
+    const float angle = leafAngle(i);
+    if (route.holding) {
+        if (angle > opened || route.clock > holdFor) {
+            route.retry = angle > opened ? 0 : .25f; // Abriu: replaneja já; não abriu: espera antes de tentar de novo.
+            route.door = -1; route.holding = false; route.clock = 0;
+            route.points.clear(); route.next = 0;
+            return -1;
+        }
+        face(feet,yaw,point(knob,feet.y),dt,turnRate);
+        return i;
+    }
+    if (route.next < route.points.size()) {
+        // Se não chega ao ponto de espera a tempo, para onde está.
+        if (route.clock > walkFor) { route.points.assign(1,Waypoint{feet,false}); route.next = 0; }
+        return -1;
+    }
+    face(feet,yaw,point(knob,feet.y),dt,turnRate);
+    const vec2 d = knob-xz(feet);
+    if (std::abs(std::remainder(std::atan2(d.x,d.y)-yaw,2*pi)) < aimed) {
+        route.holding = true; route.clock = 0;
+        return i;
+    }
+    return -1;
+}
+
 Navigator::Progress Navigator::follow(Route& route, vec3& feet, float& yaw, vec3 goal, float dt, float speed,
                                       const Traveler& traveler, float redirect) {
     route.retry = std::max(0.f,route.retry-dt);
@@ -415,12 +515,19 @@ Navigator::Progress Navigator::follow(Route& route, vec3& feet, float& yaw, vec3
         route.clear(); route.assigned = true; route.goal = goal;
     }
     if (route.partial && route.next == route.points.size()) route.points.clear();
-    if (route.points.empty() && route.retry == 0) {
+    if (route.door < 0 && route.points.empty() && route.retry == 0) {
         plan(route,feet,goal,traveler);
         route.retry = whole || !route.points.empty() ? .85f : 3.f; // Uma procura longa sem saída custa caro.
     }
+    // Quem abre portas para diante da folha fechada que o caminho cruza; criaturas seguem direto.
+    if (traveler.opens && route.door < 0) {
+        if (const int ahead = doorAhead(route,feet,traveler); ahead >= 0) beginDoor(route,feet,ahead,traveler);
+    }
+    // Parada neste passo: virando antes de andar, até para o ponto de espera da porta.
+    const bool stays = traveler.opens && turnFirst(route,feet,yaw,dt);
+    const int door = route.door >= 0 ? doorStep(route,feet,yaw,dt) : -1;
     float budget = speed*dt, traveled = 0;
-    while (route.next < route.points.size()) {
+    while (!stays && !route.holding && route.next < route.points.size()) {
         const auto waypoint = route.points[route.next];
         const vec3 d = waypoint.p-feet;
         const float length = glm::length(d);
@@ -437,8 +544,9 @@ Navigator::Progress Navigator::follow(Route& route, vec3& feet, float& yaw, vec3
         budget -= amount;
         traveled += amount;
     }
-    const bool arrived = (!route.partial && !route.points.empty() && route.next == route.points.size()) || norm2(feet-goal) < .0064f;
-    return {arrived,traveled};
+    route.moved = traveled > 0;
+    const bool arrived = (route.door < 0 && !route.partial && !route.points.empty() && route.next == route.points.size()) || norm2(feet-goal) < .0064f;
+    return {arrived,traveled,door};
 }
 
 // Escalada e voo. Nada abaixo roda nem ocupa memória enquanto só há quem ande no chão.

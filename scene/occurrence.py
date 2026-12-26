@@ -386,6 +386,21 @@ def _check_creatures(value, owner):
     return creatures
 
 
+def _check_player(value, owner):
+    """`jogador` é "bane" ou um id de personagem; só `resolve` e `prepare` conferem se a cena o tem."""
+    if not isinstance(value, str) or not studio.PLAYER_ID.fullmatch(value):
+        raise Invalid(owner, 'jogador', 'id de personagem inválido', 'Use "bane" ou o id de um personagem da cena')
+    return value
+
+
+def _check_player_place(manifest, doc, owner):
+    """Recusa `jogador` que o bairro do lugar não tem em `studio.players`, dizendo o id."""
+    player = manifest.get('jogador', 'bane')
+    if player != 'bane' and player not in studio.contents(doc.data).get('players', {}):
+        raise Invalid(owner, 'jogador', f'personagem "{player}" não existe nesta cena',
+                      'Escolha um personagem da cena ou "bane"')
+
+
 def _items(value, owner, field):
     if not isinstance(value, list):
         raise Invalid(owner, field, 'lista inválida', f'Use uma lista em {field}.')
@@ -398,7 +413,7 @@ def validate(data, *, expected_id=None):
         raise Invalid('manifesto', 'raiz', 'manifesto inválido', 'Informe um objeto JSON.')
     raw_id = data.get('id')
     owner = f'occurrence/{raw_id}' if isinstance(raw_id, str) and ID_RE.fullmatch(raw_id) else 'manifesto'
-    _require_keys(data, owner, 'manifesto', TOP_KEYS, optional=('criaturas',))
+    _require_keys(data, owner, 'manifesto', TOP_KEYS, optional=('criaturas', 'jogador'))
 
     fmt = _require_int(data['formato'], owner, 'formato')
     if fmt != 1:
@@ -548,6 +563,7 @@ def validate(data, *, expected_id=None):
         'vigilia': watch,
         'vestigios': traces,
         **({'criaturas': _check_creatures(data['criaturas'], owner)} if 'criaturas' in data else {}),
+        **({'jogador': _check_player(data['jogador'], owner)} if 'jogador' in data else {}),
     }
 
 
@@ -612,6 +628,7 @@ def resolve(identifier, manifest=None):
         }
 
     doc = _district(place['bairro'], f'occurrence/{occ_id}', 'local.bairro')
+    _check_player_place(manifest, doc, f'occurrence/{occ_id}')
     casa = place['casa']
     plan_path, offset = _site(doc, casa, f'occurrence/{occ_id}')
     package_dir = (PACKAGE_ROOT / occ_id).resolve()
@@ -824,6 +841,7 @@ def prepare(identifier, *, district=None):
                       'Prepare a engine com ./engine/run build antes de preparar ocorrências.')
 
     doc = _district(district if district is not None else place['bairro'], owner, 'local.bairro')
+    _check_player_place(manifest, doc, owner)
     casa = place['casa']
     _site(doc, casa, owner)
     token = studio.revision(doc)

@@ -697,6 +697,22 @@ def _finish_frames(frames, parents, where):
     return np.ascontiguousarray(frames, dtype='<f4')
 
 
+def _steady_head(frames, parents, head, keep=.35):
+    """Contém a cabeça em relação ao quadril, em volta da pose média: o tronco gesticula por baixo dela."""
+    quats = frames[:, :, 3:7]
+    carrier = np.broadcast_to((0., 0., 0., 1.), quats[:, head].shape)
+    joint = parents[head]
+    while parents[joint] >= 0:
+        carrier = _quat_product(quats[:, joint], carrier)
+        joint = parents[joint]
+    held = _quat_product(carrier, quats[:, head])
+    held = held * np.where(held @ held[-1] < 0., -1., 1.)[:, None]
+    middle = held.mean(axis=0)
+    held = middle + (held - middle) * keep
+    held /= np.linalg.norm(held, axis=1, keepdims=True)
+    quats[:, head] = _quat_product(carrier * (-1., -1., -1., 1.), held)
+
+
 def _matrix_quats(matrices):
     """Quaternions (x, y, z, w) de rotações 3x3, pelo maior componente de cada uma."""
     m = matrices
@@ -743,5 +759,7 @@ def clips(name, motion_dir, motion_bin, joint_names, parents, rest):
             frames[:, perm, 3:7] = quats
         _apply_animation(frames, animation, timeline, str(anim_path))
         frames = _finish_frames(frames, parent_list, str(anim_path))
+        if clip_name == 'Talk':  # O clipe joga a cabeça para trás e para baixo; quem conversa olha para o outro.
+            _steady_head(frames, parent_list, joint_index['Head'])
         result.append((float(duration), frames, bool(animation.loop)))
     return result

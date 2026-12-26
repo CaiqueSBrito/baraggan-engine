@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <iterator>
+#include <ranges>
 #include <stdexcept>
 
 namespace venn {
@@ -358,6 +359,11 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
     };
     require(game.frontDoor_ >= 0 && game.frontDoor_ < room.doors,"porta frontal ausente do pacote");
     const int front = game.frontDoor_;
+    // Folha da porta da sala: a mais perto do ponto de porta, sem depender do alvo da mira.
+    const int living = *std::ranges::min_element(std::views::iota(0, room.doors), {}, [&](int i) {
+        const vec2 gap = room.bodies[i].center - livingDoor;
+        return gap.x*gap.x + gap.y*gap.y;
+    });
     const auto& leaf = room.bodies[front];
     const vec2 facade = leaf.center;
     const vec2 doorstep = facade-vec2(0,1.20f);
@@ -861,8 +867,8 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
                 if (!waypoint_) {
                     if (!go(livingSide)) break;
                     look(view,point(livingDoor,1.f));
-                    if (!attempts_) attempts_ = open();
-                    else if (player.target < 0 || player.doors[player.target].angle >= 1.53f) waypoint_ = 1;
+                    if (player.doors[living].angle >= 1.53f) waypoint_ = 1;
+                    else if (player.target == living) open();
                     break;
                 }
                 attempts_ = 0;

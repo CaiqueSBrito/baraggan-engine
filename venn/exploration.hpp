@@ -5,8 +5,11 @@
 #include "lights.hpp"
 #include "nearby.hpp"
 #include "placement.hpp"
+#include "playable.hpp"
+#include "utterance.hpp"
 #include "fallen.hpp"
 #include "footing.hpp"
+#include "gesture.hpp"
 #include <nlohmann/json_fwd.hpp>
 #include <array>
 #include <cstdint>
@@ -14,6 +17,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -64,8 +68,12 @@ struct BakedLamp {
 };
 // Mancha no piso que tira o apoio do pé.
 struct Slick { glm::vec3 center; float radius, slip; };
+// Trecho pavimentado de fora de casa (calçada ou pista), retângulo girado; `earth` é terra batida.
+struct Paved { glm::vec2 center, half, axis; bool earth; };
+struct City;
 struct Room {
     static constexpr int maxDoors = 120;
+    std::shared_ptr<const City> city; // Vida do bairro; nulo sem ela.
     static constexpr size_t maxMotion = 128; // Folhas, mesa e poltrona; o byte do vértice vai até 255.
     int doors{};
     std::vector<uint8_t> latchLeft; // Por porta: o trinco fica à esquerda.
@@ -91,8 +99,11 @@ struct Room {
     std::vector<Slick> slicks;
     std::vector<float> floorSlips; // Escorregamento do piso, um por cômodo; vazio: nenhum.
     float damp = 1;                // Multiplica a umidade do piso externo.
+    std::vector<Paved> paving;     // Pista e calçada de fora; a primeira que contém o ponto decide.
     // 0: firme; 1: sabão. Maior entre manchas, piso do cômodo e chuva no que está fora.
     float slip(glm::vec3 feet, float wetness) const;
+    // Pé sobre piso pavimentado fora de casa; terra e fora de qualquer trecho dão falso.
+    bool paved(glm::vec2 p) const;
     // Algo baixo e solto à frente do pé, que faz tropeçar.
     bool snag(glm::vec3 feet, glm::vec2 way, float width) const;
     static constexpr size_t maxSounds = 32;
@@ -103,12 +114,18 @@ struct Room {
     // Pose da folha da porta aberta em `angle` radianos: cosseno, seno e deslocamento em XZ.
     glm::vec4 swung(int door, float angle) const;
     // `instance` é o blueprint do objeto na máquina montada com `blueprints` e `lightIds`.
-    struct Trigger { Body volume; int body; uint32_t instance; };
+    struct Trigger { Body volume; int body; uint32_t instance; std::optional<glm::vec3> grip; };
     std::vector<Trigger> triggers;
+    // Pontos de pega dos objetos que os definem, no mundo; a mão vai até eles.
+    std::map<std::string, glm::vec3, std::less<>> grips;
+    // Puxador da folha `leaf` da porta `door`, do lado de `from`; `leaf` é o corpo que se move com ela.
+    Grip knob(int door, const Body& leaf, glm::vec3 from) const;
     // Grafos e vínculos desta casa; nulo quando nenhum objeto tem blueprint.
     std::shared_ptr<const nlohmann::json> blueprints;
     // Perfis de movimento desta cena, para Actors::setMotion; nulo, valem os do pacote.
     std::shared_ptr<const nlohmann::json> profiles;
+    // Personagens jogáveis desta cena além do de sempre.
+    std::vector<Playable> players;
     std::vector<glm::vec4> lights;
     // Meia aresta do cubo que contém a própria luminária; ela não faz sombra em si.
     std::vector<float> lightRadii;
@@ -117,6 +134,7 @@ struct Room {
     std::vector<glm::vec4> lightCones;  // direção e cosseno da borda do cone; -2 ilumina em volta
     std::vector<uint8_t> lightPublic;   // energia da rua: não dependem do disjuntor e acendem pela hora
     std::vector<std::string> lightIds;
+    int roaming = 0; // Primeira das luzes que andam com os carros; lights.size() sem elas.
     // Quanto a luz `light` está acesa agora, de 0 a 1.
     float lit(const View& view, int light) const;
     LightMask controlled;
@@ -169,11 +187,19 @@ std::vector<Downed> downedIn(std::span<const PlacedActor> npcs);
 
 class Exploration {
 public:
-    Exploration(const Room& room, const View& start);
+    Exploration(const Room& room, const View& start, Playable playable = {});
+    // Gente e carros da rua: o corpo do jogador os desliza como paredes. Guarda só o span; quem o dá vive junto.
+    void crowd(std::span<const Body> people) { crowd_ = people; }
+    // Quem se joga: os números e o equipamento do personagem.
+    const Playable& who() const { return who_; }
+    // Troca quem se joga, sem mover o corpo.
+    void become(Playable next) { who_ = std::move(next); }
     // Põe o jogador em pé no piso sob a câmera, de qualquer altura; sem cômodos, no terreno.
     void stand(View& view);
     // Tempo dos blueprints: corre mesmo sem controle do jogador e só para na pausa.
     void circuits(View& view, float dt);
+    // Liga a gravação das falas, para a duração real.
+    void attach(const Audio* audio) { sound = audio; }
     void advance(View& view, Movement input, float dt, Audio& audio);
     void interact();
     bool focused() const { return inspecting() || focus > 0; }
@@ -189,6 +215,8 @@ public:
     const Machine* blueprintMachine() const { return machine.get(); }
     // NPCs com modelo, onde os blueprints os deixaram.
     std::span<const PlacedActor> npcs();
+    // Boca do NPC que fala agora, pela gravação; id vazio: ninguém. `npcs()` a copia para o rosto dele.
+    void speak(std::string_view id, Utterance mouth);
     // NPCs que caem agora, para o módulo de queda.
     std::vector<Downed> downed();
     // Põe o NPC onde o corpo está: no blueprint, se ele está na máquina; senão guarda o ponto para `npcs()`.
@@ -201,6 +229,21 @@ public:
     RayHit sweep(glm::vec3 origin, glm::vec3 direction, float limit, float radius = 0) const;
     // Distância do que está no centro do olhar: a casa ou um NPC dos blueprints.
     float gaze(const View& view, float limit) const;
+    // O último uso de algo da casa: a mão do corpo vai até lá. Não muda a mecânica.
+    struct Use { Handling kind{}; Grip grip; int door = -1; unsigned count = 0; };
+    const Use& use() const { return lastUse; }
+    void used(Handling kind, const Grip& grip, int door = -1);
+    // O móvel que o jogador arrasta; -1 sem nenhum.
+    int dragging() const { return held; }
+    // Puxador da porta `door` na folha onde ela está agora, do lado de `from`; nulo se a porta não existe.
+    std::optional<Grip> knob(int door, glm::vec3 from) const;
+    // Portas que os NPCs não abrem; vazio: nenhuma. Repassa ao navegador, também quando ele é recriado.
+    void bar(std::span<const uint8_t> locked);
+    // Abre a porta, se ela não está trancada. Fica aberta.
+    void open(int door);
+    // Corpo sólido `i` (portas, móveis e paredes) onde está agora; os índices são os de `Room::bodies`.
+    const Body& solid(int i) const { return body(i); }
+    const Room& house() const { return room; }
     unsigned examined = 0;
     glm::vec3 feet() const { return {position.x, floor, position.y}; }
     // Desequilíbrio de quem anda; dura instantes e não é salvo.
@@ -216,8 +259,14 @@ private:
     friend class CaseControl;
 
     const Room& room;
+    Playable who_;
     std::vector<Body> moving;
+    std::span<const Body> crowd_; // Gente e carros da rua, de population; vazio não muda nada.
     std::map<std::string, glm::vec3, std::less<>> loose; // NPC sem máquina: o quadril que `lay` lhe deu.
+    std::vector<uint8_t> locks; // Trancas das portas, para reaplicar ao navegador quando ele é recriado.
+    std::string speaker; // Quem fala agora, para `npcs()`; vazio: ninguém.
+    Utterance speakerMouth{};
+    const Audio* sound = nullptr; // De onde vem a duração das falas gravadas.
     mutable std::vector<int> close, touching; // Rascunho das buscas por corpos.
     const Body& body(int i) const { return i < room.rug() ? moving[i] : room.bodies[i]; }
     bool clear(int index, const Body& candidate, glm::vec2 player) const;
@@ -227,6 +276,9 @@ private:
     void fall(float dt);
     void aim(const View& view);
     glm::vec3 clue(int index) const;
+    // Onde o olhar pousou na última mira, e a normal da face; é o ponto de pega de `interact()`.
+    Grip sight;
+    Use lastUse;
     // NPC dono do gatilho, ou nulo quando ele é de um objeto parado.
     const NpcState* npc(const Room::Trigger& trigger) const;
     Body volume(const Room::Trigger& trigger) const;

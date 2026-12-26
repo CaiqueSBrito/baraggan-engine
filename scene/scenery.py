@@ -3,7 +3,7 @@
 Cada peça nasce num referencial próprio, com a frente em -Z, e `place` a leva ao lote em quartos de volta.
 Lotes base ficam sempre visíveis; `DETAIL` só aparece de perto e `COARSE` só de longe."""
 from collections import defaultdict
-from math import ceil, cos, hypot, sin, tau
+from math import ceil, cos, hypot, pi, sin, tau
 from random import Random
 
 import grounds
@@ -50,17 +50,21 @@ class _Layer:
 
 
 def turned(x, z, turn):
-    """Gira um ponto em quartos de volta: a frente -Z vai para +X, +Z e -X."""
-    return ((x, z), (-z, x), (-x, -z), (z, -x))[turn % 4]
+    """Gira um ponto em quartos de volta: a frente -Z vai para +X, +Z e -X; fração gira por cos e sin."""
+    if turn == int(turn):
+        return ((x, z), (-z, x), (-x, -z), (z, -x))[int(turn) % 4]
+    c, s = cos(turn*pi/2), sin(turn*pi/2)
+    return x*c-z*s, x*s+z*c
 
 
-def place(target, model, x, z, turn=0):
+def place(target, model, x, z, turn=0, y=0.):
+    """Leva a peça ao ponto (x, z), girada `turn` quartos de volta e elevada `y`."""
     for key, source in model.surfaces.items():
         out = target.surfaces[key]
         base = len(out.positions)
         for px, py, pz in source.positions:
             u, v = turned(px, pz, turn)
-            out.positions.append((x+u, py, z+v))
+            out.positions.append((x+u, y+py, z+v))
         for nx, ny, nz in source.normals:
             u, v = turned(nx, nz, turn)
             out.normals.append((u, ny, v))
@@ -74,6 +78,16 @@ def world_box(box, x, z, turn):
     x0, x1, y0, y1, z0, z1 = box
     (a, c), (b, d) = turned(x0, z0, turn), turned(x1, z1, turn)
     return x+min(a, b), x+max(a, b), y0, y1, z+min(c, d), z+max(c, d)
+
+
+def oriented(box, x, z, turn):
+    """Caixa local no bairro: centro, medidas e eixo X (cos, sin) quando o giro é fracionário."""
+    if turn == int(turn):
+        x0, x1, y0, y1, z0, z1 = world_box(box, x, z, turn)
+        return dict(center=[(x0+x1)/2, (y0+y1)/2, (z0+z1)/2], size=[x1-x0, y1-y0, z1-z0], axis=[1., 0.])
+    x0, x1, y0, y1, z0, z1 = box
+    u, v = turned((x0+x1)/2, (z0+z1)/2, turn)
+    return dict(center=[x+u, (y0+y1)/2, z+v], size=[x1-x0, y1-y0, z1-z0], axis=[cos(turn*pi/2), sin(turn*pi/2)])
 
 
 def floor(s, x0, x1, z0, z1, *, y=0., ao=1., sample=0.):

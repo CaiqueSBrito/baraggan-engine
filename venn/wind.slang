@@ -10,13 +10,22 @@ float2 rotateXZ(float2 v, float2 axis) {
 }
 
 // O ar é tempo, rajada e chuva; a pose vale para portas e móveis (motion > 0).
-float3 deformAt(float3 p, float layer, float motion, uint instance, float4 pose, float3 air, inout float3 normal) {
+// `placed` e `turn` são a posição/escala e a rotação da instância 2: se a escala é negativa, a rotação é um
+// quaternion xyzw (peça da frota); senão, é o yaw de sempre, em xz.
+float3 deformAt(float3 p, float layer, float motion, uint instance, float4 pose, float3 air, float4 placed, float4 turn,
+                inout float3 normal) {
     if (instance >= 3) return p;
     if (instance == 2) {
-        float2 axis = placement.rotation.xy;
+        if (placed.w < 0.) {
+            const float3 axis = turn.xyz;
+            p = p + 2. * cross(axis, cross(axis,p) + turn.w * p);
+            normal = normal + 2. * cross(axis, cross(axis,normal) + turn.w * normal);
+            return placed.xyz + p;
+        }
+        float2 axis = turn.xy;
         normal.xz = rotateXZ(normal.xz,axis);
         p.xz = rotateXZ(p.xz,axis);
-        return placement.positionScale.xyz + p * placement.positionScale.w;
+        return placed.xyz + p * placed.w;
     }
     if (motion > 0.) {
         normal.xz = rotateXZ(normal.xz,pose.xy);
@@ -52,11 +61,15 @@ int poseIndex(float motion) {
 
 float3 deform(float3 p, float layer, float motion, uint instance, inout float3 normal) {
     return deformAt(p,layer,motion,instance,frame.motion[poseIndex(motion)],
-                    float3(frame.air.x,frame.air.w,frame.weather.x),normal);
+                    float3(frame.air.x,frame.air.w,frame.weather.x),placement.positionScale,placement.rotation,normal);
 }
 
-// Onde o mesmo ponto estava no quadro anterior.
+// Onde o mesmo ponto estava no quadro anterior. No passe de movimento o placement não traz vp: vp[0] leva a
+// positionScale anterior e vp[1] a rotation anterior. A matriz vai em coluna (-matrix-layout-column-major), então a
+// linha de transpose(vp) é a coluna que o C++ grava.
 float3 deformBefore(float3 p, float layer, float motion, uint instance) {
     float3 normal = float3(0.);
-    return deformAt(p,layer,motion,instance,frame.previousMotion[poseIndex(motion)],frame.previousAir.xyz,normal);
+    const float4x4 rows = transpose(placement.vp);
+    return deformAt(p,layer,motion,instance,frame.previousMotion[poseIndex(motion)],frame.previousAir.xyz,
+                    rows[0],rows[1],normal);
 }

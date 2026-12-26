@@ -45,6 +45,10 @@ void exteriorWet(inout float4 albedo, inout float3 normalDetail,
         float broad = .65 * rainSmoothNoise(world.xz * .31 + 5.3) + .35 * rainSmoothNoise(world.xz * 1.3 + 2.1);
         pool = smoothstep(.46,.66,broad);
         gloss = lerp(.62,.26,pool);
+        // Buraco cheio de chuva: a água fica entre -.088 e -.056 m e reflete pouco.
+        float hole = smoothstep(-.092,-.088,world.y) * (1. - smoothstep(-.056,-.052,world.y));
+        pool = lerp(pool,1.,hole);
+        gloss = lerp(gloss,.1,hole);
         // Longe, a ondulação é menor que um pixel e só cintila.
         pool = lerp(.22,1.,pool) * (1. - smoothstep(8.,30.,distance(world,frame.eyeExposure.xyz)));
     }

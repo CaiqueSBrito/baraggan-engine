@@ -24,6 +24,7 @@ import district
 import editing
 import house
 import library
+import life
 import models
 import neighborhood
 import occurrence
@@ -380,6 +381,10 @@ class View:
         root, action, d = self.root, body.get('action', {}), body['studio']
         layout, lots = d.pop('construction', None), d.pop('buildings', None)
         studio.trim_ambients(d)
+        studio.trim_players(d)
+        # Rua apagada sai da vida; o rascunho manda quando veio, senão vale o disco.
+        lot_rows = self.document.data.get('buildings', []) if lots is None else lots
+        life.trim(d, [row['id'] for row in lot_rows if row.get('classification') == 'street'])
         for name, position in d.pop('places', {}).items():
             d['npcs'][name]['position'] = position
         original = None if root is None else construction.design(construction.source(self.document, root)[0])

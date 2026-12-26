@@ -1,4 +1,5 @@
 #pragma once
+#include "utterance.hpp"
 #include <glm/vec3.hpp>
 #include <cstddef>
 #include <string_view>
@@ -18,8 +19,10 @@ public:
     void setRoom(const Room& room, const Acoustics& acoustics);
     void effect(int kind, glm::vec3 position);
     void feedback(glm::vec3 position, float strength);
-    // Segue a legenda da simulação; devolve a amplitude para a mandíbula.
-    float voice(int actor, glm::vec3 position, const char* text, float remaining);
+    // Duração da gravação de uma fala, ou 0 sem ela.
+    float seconds(int actor, std::string_view text) const;
+    // Segue a legenda da simulação; devolve a boca de quem fala neste instante.
+    Utterance voice(int actor, glm::vec3 position, const char* text, float remaining);
     void step(glm::vec3 foot, bool rug, float strength);
     // Passo ou arrasto de um corpo de `height` metros, com o material e o lado achados pelo contato e pela
     // normal do apoio. `loudness` vai de 0 a 1.

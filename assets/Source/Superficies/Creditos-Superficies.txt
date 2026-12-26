@@ -13,4 +13,14 @@ Fonte: https://polyhaven.com/a/yellow_plaster
 Poly Haven: hessian_380 (colormass, fotografia; Rico Cilliers, processamento)
 Licença: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
 Fonte: https://polyhaven.com/a/hessian_380
+Poly Haven: cobblestone_01 (Rob Tuytel)
+Licença: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+Fonte: https://polyhaven.com/a/cobblestone_01
+Poly Haven: asphalt_02 (Rob Tuytel)
+Licença: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+Fonte: https://polyhaven.com/a/asphalt_02
+Poly Haven: brown_mud_dry (Rob Tuytel)
+Licença: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+Fonte: https://polyhaven.com/a/brown_mud_dry
 Modificações (2026-12-25): já em 1024 px, sem reamostragem; JPEG q92 para cor, rugosidade e oclusão; normal em PNG; assoalho girado 90° para as tábuas correrem em U, com a normal transformada na mesma rotação.
+Modificações (2026-12-25), paralelepipedo, asfalto-gasto e terra-batida: já em 1024 px, sem reamostragem; JPEG q92 para cor, rugosidade e oclusão; normal em PNG com G invertido, como reboco e trama; oclusão do paralelepipedo é o canal R do arm (a Poly Haven não traz AO separado).

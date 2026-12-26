@@ -87,6 +87,8 @@ COMPONENTS = {
     'latch_side': {'type': 'int', 'values': [-1, 1]},
     'power': {'type': 'number', 'min': 0},
     'radius': {'type': 'number', 'unit': 'm', 'exclusiveMin': 0},
+    'angle': {'type': 'number', 'unit': 'deg', 'min': -45, 'max': 45},
+    'path': {'type': 'vec2[]', 'unit': 'm', 'minItems': 2, 'maxItems': 32, 'axes': 'XZ relative to position'},
 }
 
 

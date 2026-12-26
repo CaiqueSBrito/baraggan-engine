@@ -103,7 +103,7 @@ def _prepare(file, signature):
     return _Model(digest, mesh, bounds, tuple(materials))
 
 
-def _source(directory, imports, resource):
+def source(directory, imports, resource):
     if resource not in imports:
         # Um caminho nativo absoluto não recebe o prefixo de ASSET_DIR.
         return (bake.ASSET_DIR / resource).resolve()
@@ -125,7 +125,7 @@ def pack(path, d, root):
     records, vertices, indices, colors, normals = [], [], [], [], []
     vertex_count = index_count = 0
     for resource in resources:
-        file = _source(directory, d['imports'], resource)
+        file = source(directory, d['imports'], resource)
         if file in files:
             names[resource] = files[file]
             continue

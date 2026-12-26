@@ -32,6 +32,9 @@ struct NpcState {
     float poseSeconds = 0.f; // Negativo na pose inicial, em que o NPC já está quando a casa abre.
     std::optional<std::string> speech;
     bool walking = false;
+    std::string gesture; // Vazio: o gesto configurado no NPC.
+    int door = -1;       // Porta que ele está abrindo agora; -1: nenhuma.
+    float rising{};      // Tempo que falta para levantar antes de andar.
     std::optional<int> voice;
     MarkList marks; // Começam com as da planta; `npc.marcar` e `npc.limpar_marcas` mudam.
     glm::vec3 push{}; // Golpe que derrubou o NPC, em N·s no mundo; zera quando a pose muda.
@@ -50,7 +53,10 @@ struct Host {
     // Suporte opcional: sem ele o nó de NPC para com erro claro.
     virtual std::optional<glm::vec3> player() { return std::nullopt; }
     virtual Navigator* navigator() { return nullptr; }
+    virtual void door(int) {} // Porta que um NPC empurra neste passo.
     virtual bool npcBusy(std::string_view) { return false; }
+    // Duração real da gravação de uma fala, ou a estimativa sem ela.
+    virtual float speechSeconds(int, std::string_view, float estimate) { return estimate; }
     virtual ~Host() = default;
 };
 
