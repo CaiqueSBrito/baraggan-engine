@@ -118,7 +118,7 @@ class ProjectsTests(unittest.TestCase):
                             self.assertNotIn(term, content, f'{term} encontrado em {file_path}')
 
                 for tpl_file in (projects.TEMPLATES / tpl_id).rglob('*'):
-                    if tpl_file.is_file() and tpl_file.suffix != '.png':
+                    if tpl_file.is_file() and tpl_file.suffix not in ('.png', '.glb'):
                         content = tpl_file.read_text(encoding='utf-8')
                         for term in FORBIDDEN_TERMS:
                             self.assertNotIn(term, content, f'{term} encontrado em {tpl_file}')
