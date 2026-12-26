@@ -44,6 +44,9 @@ struct Loop {
 constexpr std::uint32_t kContinues = 1u << 31;
 // Fatos que um nó de evento guarda enquanto o fio dele está ocupado.
 constexpr std::size_t kQueue = 8;
+// A cena perdeu o relógio com alguém esperando por ele.
+constexpr const char* kClockLost =
+    "este blueprint espera pelo relógio, e esta cena não tem relógio. Desligue pelo_relogio ou abra uma cena com relógio.";
 
 struct Wire {
     std::vector<std::uint32_t> stack;
@@ -124,6 +127,7 @@ using namespace blueprint_detail;
 
 // Estado de uma chamada de nodes/: o nó só lê e escreve por NodeCall.
 struct NodeCall::Frame {
+    std::string_view owner;
     std::span<Slot> outs;
     const Properties& properties;
     Ticket ticket;
@@ -174,6 +178,7 @@ struct Machine::Impl {
     void refuse(Instance& instance, std::uint32_t nodeIndex, const std::string& cause);
     bool step(Instance& instance);
     void beginConsumption(Instance& instance, std::uint32_t wireIndex);
+    bool timed() const; // Alguém conta o tempo do relógio: a hora do último avanço vai para o save.
     bool given(const Instance& instance, std::uint32_t nodeIndex, std::uint32_t slot) const;
     // Entrada `slot` do nó. Alvo vazio, sumido ou valor fora da faixa param o grafo; confira `halted`.
     Value read(Instance& instance, std::uint32_t nodeIndex, std::uint32_t slot);
@@ -188,6 +193,7 @@ struct Machine::Impl {
     void evaluate(Instance& instance, std::uint32_t nodeIndex);
     bool pushOut(Instance& instance, Wire& wire, const Node& node, std::uint8_t output);
     bool npcCommand(Instance& instance, std::uint32_t npc, Host& host);
+    void endWalk(std::size_t npc);
     void runWire(Instance& instance, std::uint32_t wireIndex, Host& host);
     void runNode(Instance& instance, std::uint32_t wireIndex, std::uint32_t nodeIndex, bool continues, Host& host);
     // Roda o fio e, quando ele termina, os fatos que esperavam por ele.
@@ -219,9 +225,12 @@ struct Machine::Impl {
     bool deliver(const Signal& signal, Host& host);
     void drain(Host& host);
     bool request(ActionId action, const Aim& aim, Host& host, bool early);
+    bool awaits(ActionId action, const Actions* actions) const;
     bool resume(const Ticket& ticket, std::size_t exit, Host& host, std::span<const Value> out);
     void watchArea(Instance& instance, std::uint32_t wireIndex, Host& host);
     void watchAim(Instance& instance, std::uint32_t wireIndex, Host& host);
+    // `before`: o relógio no avanço anterior; nulo no primeiro.
+    void watchClock(Instance& instance, std::uint32_t wireIndex, std::optional<double> before, Host& host);
     void hold(Instance& instance, std::uint32_t wireIndex, double seconds, Host& host);
 };
 

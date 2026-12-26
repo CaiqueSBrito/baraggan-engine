@@ -50,7 +50,7 @@ def compile_probe(folder, sources=SOURCES, flags=()):
         del command[at:at + 1 + extra]
 
     def build(source):
-        target = folder / (Path(source).stem + '.o')
+        target = folder / (str(source).replace('/', '_') + '.o')  # nodes/ e domains/ repetem nomes.
         subprocess.run([*command, *flags, '-O1', '-ffunction-sections', '-fdata-sections', '-o', target, '-c', ENGINE / source],
                        cwd=BUILD, env=env, check=True)
         return target

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <SDL3/SDL_scancode.h>
 #include <glm/vec3.hpp>
 #include <nlohmann/json.hpp>
 #include <cstdint>
@@ -21,12 +22,21 @@ struct Route;
 struct View;
 namespace dialogue { struct Topic; }
 
-// Opera o caso pelo canal local: lê o estado, age com as entradas do jogador e explica o que falta.
+// O que o canal pede a quem roda a partida, com ou sem ocorrência.
+struct PlayPort {
+    std::function<void(const CaseAction&, ReplayInput&)> press; // O mesmo caminho do teclado: regras e depois o nativo.
+    std::function<void(SDL_Scancode)> release;
+    std::function<bool()> power;
+    std::function<double()> daySecond; // Segundos desde a meia-noite.
+    std::function<std::string()> message, hint; // O aviso e a dica na tela; vazio: nenhum.
+};
+
+// Opera a partida pelo canal local: lê o estado, age com as entradas do jogador e explica o que falta.
 // Nada aqui força posição, porta, prova ou desfecho. Só existe na compilação de desenvolvimento.
 class CaseControl {
 public:
-    CaseControl(Case& game, Exploration& player, const Room& room, View& view,
-                std::function<glm::vec3(std::string_view)> locate, std::function<void()> startGamepad);
+    CaseControl(Case* game, Exploration& player, const Room& room, View& view,
+                std::function<glm::vec3(std::string_view)> locate, std::function<void()> startGamepad, PlayPort port);
     ~CaseControl();
     // Atende state, act, wait e why; false quando o comando é de outro módulo.
     bool command(const std::string& name, const nlohmann::json& args);
@@ -34,14 +44,17 @@ public:
     bool busy() const { return job != Job::None; }
     // As entradas vêm daqui, e não da janela. Com o controle virtual, elas passam pela janela.
     bool drives() const { return busy() && job != Job::Pad; }
+    // A tecla que `act hold` segura; SDL_SCANCODE_UNKNOWN: nenhuma. Só o canal a solta.
+    SDL_Scancode holding() const;
     // Entradas deste quadro, antes da simulação.
-    void input(ReplayInput& controls, bool& flashlight);
+    void input(ReplayInput& controls);
     // Depois da simulação: true quando `result` recebeu a resposta.
     bool settle(nlohmann::json& result);
 
 private:
     enum class Job : uint8_t { None, Press, Hold, Walk, Look, Say, Wait, Pad };
     nlohmann::json state() const;
+    void occurrence(nlohmann::json& state) const; // Junta o que só existe na ocorrência.
     nlohmann::json creature(size_t index) const;
     nlohmann::json why(const std::string& target) const;
     void act(const nlohmann::json& args);
@@ -61,12 +74,13 @@ private:
     void finish(nlohmann::json reply);
     void fail(std::string_view entity, std::string_view field, std::string cause, std::string_view fix);
 
-    Case& game;
+    Case* game; // Nulo: a partida não tem ocorrência.
     Exploration& player;
     const Room& room;
     View& view;
     std::function<glm::vec3(std::string_view)> locate;
     std::function<void()> startGamepad;
+    PlayPort port;
     std::unique_ptr<Navigator> navigator;
     std::unique_ptr<Route> route;
 

@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
 
+import architecture
 import construction
 import district
 import editing
@@ -134,6 +135,30 @@ class DistrictTests(unittest.TestCase):
         self.doc = editing.Document(self.path, neighborhood=True)
         self.undo()
         self.assertEqual(self.path.read_bytes(), before)
+
+    def test_engine_table_lists_doors_in_the_order_of_the_package_bodies(self):
+        content = studio.contents(self.doc.data)
+        content.pop('finishes', None)  # O índice abaixo não tem as camadas do atlas.
+        entities = studio.validate(self.doc, content)
+        piece = next(name for name, item in entities.items() if name.startswith('B/room/') and item['kind'] == 'asset')
+        index = dict(layers=[], lamps=[], objects=[dict(path=piece, batch=0, count=1, body=20, bodies=2)],
+                     sound=dict(bodies=[], floors=[], panes=[]))
+        models = None
+        for primary, first in (('A', 'A/'), ('B', 'B/'), (None, 'A/')):
+            with self.subTest(primary=primary):
+                # A mesma planta reunida que o preparo grava no pacote.
+                combined = neighborhood._Neighborhood(self.doc, [], primary).compose([], lambda material: 0)
+                leaves = list(architecture.leaves(combined.doors))
+                data, _, models = neighborhood.table(self.doc, content, entities, index, primary, models)
+                self.assertEqual({name[:2] for name in data['doors']}, {'A/', 'B/'})
+                self.assertTrue(data['doors'][0].startswith(first))
+                self.assertEqual(len(data['doors']), len(leaves))
+                for name, (x, z, *_, low, _) in zip(data['doors'], leaves):
+                    for value, body in zip(data['entities'][name]['position'], (x, low, z)):
+                        self.assertAlmostEqual(value, body, delta=.1)
+                self.assertEqual(data['entities'][piece]['bodies'], [20, 2])
+                self.assertEqual(data['entities'][piece]['name'], Path(entities[piece]['resource']).stem)
+        self.assertNotIn('name', entities[piece])
 
     def test_refusals_leave_the_file_alone(self):
         self.edit(op='remove', id='B')

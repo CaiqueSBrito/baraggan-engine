@@ -47,7 +47,7 @@ def scene(plan, items, root, district=None):
         rects += [(a-x, b-z, c-x, d-z) for a, b, c, d in (lot['rect'] for lot in district['lots'])]
     result = []
     for name, item in items.items():
-        if not name.startswith(root+'/') or item['kind'] in ('switch', 'regra'):
+        if not name.startswith(root+'/') or item['kind'] in ('door', 'switch', 'regra'):
             continue
         x, y, z = item['position']
         away = min(_distance(r, x, z) for r in rects)

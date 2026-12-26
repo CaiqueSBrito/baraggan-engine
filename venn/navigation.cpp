@@ -139,6 +139,7 @@ void Navigator::rebuild(const Room& geometry) {
     slabCount = room->slabs.size();
     flightCount = room->flights.size();
     zoneCount = room->zones.size();
+    shifted = room->shifted;
     movingCount = std::clamp(room->rug(),0,int(std::min(moving.size(),bodyCount)));
     origin = gridLow;
     vec2 high = gridHigh;
@@ -213,7 +214,7 @@ void Navigator::build(ivec2 at, int& tile) const {
 
 bool Navigator::updateGeometry(const View& view) {
     const bool rebuilt = bodyCount != room->bodies.size() || slabCount != room->slabs.size() ||
-        flightCount != room->flights.size() || zoneCount != room->zones.size();
+        flightCount != room->flights.size() || zoneCount != room->zones.size() || shifted != room->shifted;
     if (rebuilt) rebuild(*room);
     for (int i = 0; i < movingCount; ++i) moving[i] = posed(*room,view,i);
     return rebuilt;
@@ -425,6 +426,16 @@ void Navigator::plan(Route& route, vec3 from, vec3 goal, const Traveler& travele
         for (int z = -1; z <= 1; ++z) for (int x = -1; x <= 1; ++x)
             if (x || z) reach(center+ivec2(x,z),false);
     }
+}
+
+bool Navigator::seek(Route& route, vec3 from, vec3 goal, const Traveler& traveler) {
+    int before;
+    do {
+        before = route.trials;
+        plan(route,from,goal,traveler);
+        // Sem outra tentativa contada, a procura viu tudo o que alcança: mais fôlego não muda a resposta.
+    } while (route.points.empty() && route.trials > before && route.trials <= farTrials);
+    return !route.points.empty() && (route.partial || norm2(xz(route.points.back().p)-xz(goal)) <= .3f*.3f);
 }
 
 void Navigator::bar(std::span<const uint8_t> bolted) { locks.assign(bolted.begin(),bolted.end()); }

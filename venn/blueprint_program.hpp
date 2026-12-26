@@ -22,7 +22,7 @@ std::string hex64(std::uint64_t value);
 std::uint64_t semanticFingerprint(const nlohmann::json& graph);
 
 enum class Op : std::uint8_t {
-    Switch, ObjectActivated, ObjectReceived, Start, Interval,
+    Switch, ObjectActivated, ObjectReceived, Start, Interval, ClockReached,
     Connect, LightOn, LightOff, LightToggle,
     Condition, Sequence, Wait, While, Once,
     Compare, CompareText, And, Or, Not, Add,

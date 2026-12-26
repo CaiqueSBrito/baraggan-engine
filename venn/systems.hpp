@@ -10,6 +10,14 @@ namespace venn {
 
 struct Power;
 struct Screen;
+struct Domain; // domain.hpp
+// Um por domínio de nós. A interface é de quem faz o domínio, em nodes/<domínio>.hpp.
+struct House;
+struct Items;
+struct Sounds;
+struct People;
+struct Beasts;
+struct Story;
 
 enum class ActionId : std::uint16_t {};
 // Ações do jogador, pelos IDs que a autoria usa.
@@ -22,6 +30,9 @@ struct Actions {
 struct Clock {
     virtual ~Clock() = default;
     virtual double now() const = 0; // Segundos do jogo desde o começo da partida; o jogo os guarda no save.
+    // Segundos desde a meia-noite quando `now()` era zero; a hora do dia é a soma dos dois. Quem acerta a hora durante a
+    // partida muda este, e nunca `now()`: assim nenhuma espera nem prazo vence por isso.
+    virtual double start() const = 0;
 };
 
 // Valor que corre num fio. O texto aponta para um lugar que vale até o fim da chamada.
@@ -73,6 +84,13 @@ struct Systems {
     Targets* targets{};
     Actions* actions{};
     Clock* clock{};
+    House* house{};
+    Items* items{};
+    Sounds* sounds{};
+    People* people{};
+    Beasts* beasts{};
+    Story* story{};
+    std::vector<Domain*> domains; // Os que têm estado no save, na ordem em que a cena os abriu.
     SignalQueue signals;
 };
 

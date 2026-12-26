@@ -75,15 +75,14 @@ void ve(NodeCall& call) {
 }
 
 void mostrar(NodeCall& call) {
-    call.systems.targets->show(call.target(0), call.flag(1));
+    if (const auto cause = call.systems.targets->show(call.target(0), call.flag(1)); !cause.empty())
+        return call.stop("alvo.mostrar: " + std::string(cause));
     call.go();
 }
 
 void mover(NodeCall& call) {
-    if (!call.systems.targets->move(call.target(0), call.target(1))) {
-        call.stop("alvo.mover: não há piso no lugar escolhido. Escolha outro.");
-        return;
-    }
+    if (const auto cause = call.systems.targets->move(call.target(0), call.target(1)); !cause.empty())
+        return call.stop("alvo.mover: " + std::string(cause));
     call.go();
 }
 
@@ -131,7 +130,7 @@ void dica(NodeCall& call) {
         call.stop("tela.dica: esta cena não tem tela. Remova o nó ou abra uma cena com tela.");
         return;
     }
-    call.systems.screen->hint(call.text(0));
+    call.systems.screen->hint(call.text(0), call.owner());
     call.go();
 }
 

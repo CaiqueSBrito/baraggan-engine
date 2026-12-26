@@ -327,6 +327,7 @@ class Desk:
             place['revisao'] = previous['revisao'] if same else ''
         valid = occurrence.validate(manifest, expected_id=identifier)
         scene = self._site(valid, owner)
+        occurrence._check_rules_place(valid, scene.doc, owner)
         casa = 'A' if 'planta' in place else place['casa']
         if casa is not None and not valid['abertura']['cabine']:
             offset = scene.doc.buildings[casa].entities[casa].components['position'] if scene.doc.neighborhood else (0, 0, 0)
@@ -360,6 +361,8 @@ class Desk:
         elif scene.doc.neighborhood:
             command = [SCENE / 'works.py', 'occurrence', 'prepare', identifier]
         else:
+            # O preparo da planta monta o projeto sem ler a ocorrência; no bairro, `occurrence.prepare` confere.
+            occurrence._check_rules_place(manifest, scene.doc, f'occurrence/{identifier}')
             command = [SCENE / 'dev.py', 'project', 'build', '--json']
         self._launch(kind, identifier, command)
 

@@ -87,26 +87,27 @@ def command_template(target, env):
     return command
 
 
-def compile_probe(folder):
-    """Compila as fontes da sonda em `folder` e liga com o Jolt e o meshoptimizer. Devolve o executável."""
+def compile_probe(folder, sources=SOURCES, physics=RAGDOLL_SOURCES):
+    """Compila a sonda em `folder`, as fontes de `physics` com as opções do Jolt, e liga com ele e o meshoptimizer.
+    Devolve o executável."""
     env = environment()
     if not (BUILD / 'build.ninja').exists() or not shutil.which('ninja', path=env['PATH']):
         raise unittest.SkipTest('engine/build sem build.ninja ou ninja: sem comando de compilação')
-    missing = [source for source in SOURCES if not (ENGINE / source).exists()]
+    missing = [source for source in sources if not (ENGINE / source).exists()]
     if missing:
         raise unittest.SkipTest(f'fontes ainda não existem: {", ".join(missing)}')
     main = command_template('CMakeFiles/vigilia-engine.dir/venn/main.cpp.o', env)
     rubble = command_template('CMakeFiles/venn_rubble.dir/venn/rubble.cpp.o', env)
 
     def build(source):
-        command = rubble if source in RAGDOLL_SOURCES else main
+        command = rubble if source in physics else main
         target = folder / (Path(source).stem + '.o')
         subprocess.run([*command, '-ffunction-sections', '-fdata-sections', '-w', '-c', str(ENGINE / source),
                         '-o', str(target)], cwd=BUILD, env=env, check=True)
         return target
 
     with ThreadPoolExecutor() as pool:
-        objects = list(pool.map(build, SOURCES))
+        objects = list(pool.map(build, sources))
     probe = folder / 'probe'
     subprocess.run([main[0], '-pthread', '-Wl,--gc-sections', *map(str, objects), str(JOLT), str(MESHOPT),
                     '-o', str(probe)],

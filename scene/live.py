@@ -17,7 +17,8 @@ import render
 BUILD = Path(__file__).resolve().parents[1] / 'build'
 UPSCALE = ('off', 'native', 'quality', 'balanced', 'performance')
 WEATHER = ('dry', 'rain', 'storm')
-SECTIONS = ('residents', 'inventory', 'contract', 'evidence', 'player', 'dialogue', 'doors', 'npcs', 'creatures')
+SECTIONS = ('residents', 'inventory', 'contract', 'evidence', 'player', 'dialogue', 'doors', 'npcs', 'creatures',
+            'hint', 'message', 'clock', 'power')
 CASE = ('state', 'act', 'wait', 'why')  # respondem com a falha estruturada em vez de lançar
 
 
@@ -87,22 +88,19 @@ def launch(address, log, *, validation=False, case=None, jogo=None, weather=None
         environment['XDG_DATA_HOME'] = str(data_dir)
     if case:
         command = [sys.executable, Path(__file__).with_name('incident.py'), '--ocorrencia', case]
-        if weather:
-            command += '--weather', weather
-        if headless:
-            command.append('--headless')
     elif jogo:
         command = [BUILD / 'vigilia-engine', '--jogo', str(Path(jogo).resolve())]
-        if headless:
-            command.append('--headless')
-        if size:
-            command += '--size', size
     else:
+        import pack
+
+        pack.ensure()
         command = [BUILD / 'vigilia-engine', '--packages', str(project.BUILD), '--no-hud']
-        if headless:
-            command.append('--headless')
-        if size:
-            command += '--size', size
+    if size and not case:
+        command += '--size', size
+    if weather:
+        command += '--weather', weather
+    if headless:
+        command.append('--headless')
     if validation:
         command.append('--validation')
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener, log.open('wb') as output:
@@ -120,10 +118,10 @@ def launch(address, log, *, validation=False, case=None, jogo=None, weather=None
 
 
 def start(validation, case=None, weather=None, *, jogo=None, headless=False, data=None, size=None):
-    if weather and not case:
-        raise ValueError('--weather requer --case. Com a janela aberta, use live weather.')
     if case and jogo:
         raise ValueError('Use --case ou --jogo, não ambos.')
+    if weather and jogo:
+        raise ValueError('Com --jogo, o clima inicial vem do arquivo do jogo. Retire --weather.')
     rt = runtime()
     dev_dir = _dev()
     dev_dir.mkdir(parents=True, exist_ok=True)
@@ -134,12 +132,8 @@ def start(validation, case=None, weather=None, *, jogo=None, headless=False, dat
                 current = f'a ocorrência {status["case"]}' if 'case' in status else 'a exploração da casa'
                 raise ValueError(f'A janela aberta mostra {current}. Use ./engine/run live stop antes de abrir {case}.')
             return status
-        if not case and not jogo:
-            import pack
-
-            pack.ensure()
-        if data is None and (case or jogo):
-            data = dev_dir / ('caso' if case else 'jogo')
+        if data is None:
+            data = dev_dir / ('caso' if case else 'jogo' if jogo else 'livre')
             if case:
                 shutil.rmtree(data, ignore_errors=True)
         return launch(_address(), dev_dir / 'last-live.log', validation=validation, case=case, jogo=jogo,
@@ -155,7 +149,7 @@ def literal(text):
 
 
 def play(args):
-    """Comandos que consultam ou jogam a ocorrência aberta."""
+    """Comandos que consultam ou jogam a partida aberta."""
     action = args.action
     if action == 'state':
         return request('state', **({'section': args.section} if args.section else {}))
@@ -261,7 +255,7 @@ def register(commands):
     connect.add_argument('--validation', action='store_true')
     connect.add_argument('--case', metavar='ID', help='Abrir uma ocorrência, com partida salva isolada')
     connect.add_argument('--jogo', metavar='PATH', help='Abrir a partir de um arquivo de definição do jogo')
-    connect.add_argument('--weather', choices=WEATHER, help='Clima inicial da ocorrência')
+    connect.add_argument('--weather', choices=WEATHER, help='Clima inicial; com a janela aberta, use live weather')
     connect.add_argument('--headless', action='store_true', help='Abrir sem servidor gráfico')
     connect.add_argument('--data', metavar='PATH', help='Pasta isolada para XDG_DATA_HOME')
     connect.add_argument('--size', metavar='WxH', help='Tamanho inicial da janela (ex.: 1280x720)')
@@ -294,7 +288,7 @@ def register(commands):
     graphics.add_argument('setting', choices=('shadows', 'ao', 'reflections', 'rays', 'indirect', 'temporal', 'atmosphere', 'autoExposure', 'depthOfField', 'upscale'))
     graphics.add_argument('value', help=f"on ou off; em upscale, {', '.join(UPSCALE)}")
 
-    actions.add_parser('state', help='Estado da ocorrência aberta').add_argument('--section', choices=SECTIONS)
+    actions.add_parser('state', help='Estado da partida aberta').add_argument('--section', choices=SECTIONS)
     why = actions.add_parser('why', help='O que falta para uma fala, ação ou desfecho')
     why.add_argument('target', help='line/ID, action/AÇÃO ou outcome/success')
     wait = actions.add_parser('wait', help='Avançar a simulação até uma condição do estado')
@@ -304,7 +298,7 @@ def register(commands):
     condition.add_argument('--equals', metavar='V')
     condition.add_argument('--at-least', dest='atLeast', type=float, metavar='N')
     condition.add_argument('--contains', metavar='V')
-    act = actions.add_parser('act', help='Jogar a ocorrência com as entradas do jogo')
+    act = actions.add_parser('act', help='Jogar a partida com as entradas do jogo')
     verbs = act.add_subparsers(dest='verb', required=True)
     walk = verbs.add_parser('walk')
     walk.add_argument('--to', type=float, nargs='+', required=True, metavar='N', help='X Z ou X Y Z')

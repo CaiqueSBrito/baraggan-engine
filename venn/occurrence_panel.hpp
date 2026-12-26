@@ -59,6 +59,8 @@ public:
 
     // Personagens da cena aberta, para o combo `jogador`; refaz a lista só se a tabela mudou.
     void players(const Json& table);
+    // Regras da cena aberta, para as caixas de `regras`; `bindings` diz quais têm blueprint.
+    void rules(const Json& table, const Json& bindings);
     Json check() const; // Verificação de conclusão do rascunho; nula se não há ocorrência aberta.
     std::string opened() const { return token.is_null() ? std::string{} : saved.at("id").get<std::string>(); } // Vazio se não há ou se é nova.
     const std::string& selection() const { return selected; }
@@ -83,6 +85,7 @@ private:
         glm::vec3 position;
         float reach;
     };
+    struct Rule { std::string id, name; bool automatic, bound; };
     Json listing, jobs;
     Json draft, saved, token; // saved e token nulos numa ocorrência ainda não gravada.
     Json checkpoint;          // Rascunho no último passo do histórico.
@@ -96,6 +99,8 @@ private:
     std::map<std::string,Json,std::less<>> kinds; // Espécies lidas; nula é a que não abriu.
     std::vector<std::pair<std::string,std::string>> cast; // Id e nome dos personagens da cena.
     Json castSeen;                                        // Tabela `players` de quando `cast` foi feita.
+    std::vector<Rule> ruled; // Regras da cena.
+    Json rulesSeen;          // Tabela `rules` de quando `ruled` foi feita.
     glm::vec3 anchor{};
     double nextCheck = 0;
 
@@ -120,6 +125,7 @@ private:
     void local();
     void contract();
     void player();
+    void citations();
     void opening(Camera& camera);
     void deposit(Camera& camera);
     void trace(size_t index, Camera& camera);

@@ -511,6 +511,8 @@ def validate(d, entities):
             raise ValueError(f'{where}: grafo desconhecido: {graph_name}')
         graph = canonical[graph_name]
         trigger = _entity_kind(entities, identifier, where)
+        if trigger == 'door':
+            raise ValueError(f'{where}: uma porta não tem blueprint próprio; use uma regra da cena')
         kinds = [types[node['type']] for node in graph['nodes']]
         targets = {spec['target'] for spec in kinds if spec['kind'] == 'event' and spec['target']}
         if trigger == 'regra' and targets:

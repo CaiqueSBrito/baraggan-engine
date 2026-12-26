@@ -1312,6 +1312,7 @@ void Editor::inspector(View& view) {
     else if (!occurrences.selection().empty()) {
         static const Json nobody = Json::object();
         occurrences.players(draft.contains("players") ? draft.at("players") : nobody);
+        occurrences.rules(draft.contains("rules") ? draft.at("rules") : nobody,draft.at("bindings"));
         perform(occurrences.inspector(camera(view)));
     }
     else if (lots.active()) {

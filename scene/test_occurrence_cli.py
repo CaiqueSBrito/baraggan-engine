@@ -17,6 +17,7 @@ import district
 import occurrence
 import occurrence_editing
 import project
+from test_occurrence_editing import write_rules
 import works
 
 
@@ -120,6 +121,28 @@ class OccurrenceCliTests(unittest.TestCase):
         if expected_field is not None:
             self.assertEqual(error['field'], expected_field)
         return error
+
+    def test_create_cites_rules_of_the_place(self):
+        rest = ['--titulo', 'T', '--contratante', 'C', '--cliente', 'X', '--endereco', 'E', '--pedido', 'P',
+                '--valor', '100', '--frente', '0,0,1', '--vestigio', 'v|V|nota|1,1,1', '--json']
+        district_place = ['--district', str(self.root / 'district.json'), '--casa', 'B', '--olho', '24,1.7,0']
+        for house, scene, place in (('B', 'district.json', district_place),
+                                    ('A', 'plan.json', ['--olho', '0,1.7,0'])):
+            rules = [f'{house}/regra/{name}' for name in ('trancas', 'chuva')]
+            write_rules(self.root / scene, dict.fromkeys(rules, True))
+            with self.subTest(scene), mock.patch.object(project, 'district_path', return_value=None):
+                before = self._snapshot()
+                code, _, stderr = self._run_cli(['occurrence', 'create', f'com-{house.lower()}', *place, *rest,
+                                                 '--regra', rules[0], '--regra', f'{house}/regra/perdida'])
+                self._assert_error(code, stderr, f'occurrence/com-{house.lower()}', 'regras[1]')
+                self.assertEqual(self._snapshot(), before)
+                code, _, stderr = self._run_cli(['occurrence', 'create', f'com-{house.lower()}', *place, *rest,
+                                                 '--regra', rules[0], '--regra', rules[1]])
+                self.assertEqual(code, 0, stderr)
+                self.assertEqual(occurrence.load(f'com-{house.lower()}')['regras'], rules)
+        code, _, stderr = self._run_cli(['occurrence', 'create', 'sem-regra', *district_place, *rest])
+        self.assertEqual(code, 0, stderr)
+        self.assertNotIn('regras', occurrence.load('sem-regra'))
 
     def test_show_preserves_fields_and_returns_editor_token(self):
         expected_show = occurrence.show('prova')

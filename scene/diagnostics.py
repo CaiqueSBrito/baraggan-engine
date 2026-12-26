@@ -34,6 +34,7 @@ AUTH_TEST_COMMAND = shlex.join(['python3', '-m', 'unittest', 'discover', '-s', s
 VULKAN_REQUIREMENTS = ['Vulkan 1.3', 'dynamicRendering', 'synchronization2', 'textureCompressionBC', 'VK_KHR_swapchain',
                        'fila com gráficos, compute, timestamps e apresentação na superfície SDL']
 INCLUDE = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.M)
+OPTIONAL_INCLUDE = re.compile(r'\b__has_include\s*\(\s*"([^"]+)"\s*\)')
 CMAKE_COMMAND = re.compile(r'(\w+)\s*\(([^()]*)\)')
 CMAKE_INCLUDE = re.compile(r'(?m)^\s*include\(\s*([\w./-]+\.cmake)\s*\)')
 CMAKE_CPP = re.compile(r'[\w${}./*-]+\.cpp\b')
@@ -191,6 +192,7 @@ def _local_files(roots):
             continue
         text = path.read_text(encoding='utf-8')
         deps = {path.parent / name for name in INCLUDE.findall(text)}
+        deps -= {file for name in OPTIONAL_INCLUDE.findall(text) if not (file := path.parent / name).is_file()}
         if path.suffix == '.py':
             for node in ast.walk(ast.parse(text, filename=str(path))):
                 if isinstance(node, ast.Import):

@@ -6,10 +6,13 @@ import shutil
 import tempfile
 import unittest
 
+import architecture
 import change
+import construction
 import district
 import editing
 import project
+import stage
 import studio
 import test_change
 
@@ -94,6 +97,52 @@ class RulesTest(unittest.TestCase):
         self.arrange('blueprint', owner=switch, library='luz-do-interruptor', refs={'luz': light})
         studio.validate(self.doc, self.d)
         self.assertEqual(self.d['bindings'][switch], dict(graph='Luz do interruptor', refs={'luz': light}))
+
+    def test_door_is_no_piece_to_edit(self):
+        door = self.owner('door')
+        self.refused('escolha um modelo', 'remove', id=door)
+        self.refused('inválido para duplicação', 'duplicate', id=door)
+        self.refused('inexistente para troca de categoria', 'category', id=door, category='tv')
+        self.refused('não pode ser marcado como aparelho', 'device', id=door, kind='tv')
+        self.refused('reage a Interruptor', 'blueprint', owner=door, library='luz-do-interruptor')
+        with self.assertRaisesRegex(ValueError, 'inválido para remoção'):
+            studio.validate(self.doc, self.d | dict(removed={door: True}))
+        with self.assertRaisesRegex(ValueError, 'modelo não encontrado para prefab'):
+            change._preview(self.doc, dict(content=[dict(op='prefab', name='x', house=self.house, selection=[door])]), None)
+
+    def test_engine_table_has_doors_names_and_colliders_and_the_plan_does_not(self):
+        self.d.pop('finishes', None)  # O índice abaixo não tem as camadas do atlas.
+        self.arrange('property', id=self.owner('asset'), name='molhado', value=1)
+        content, source = copy.deepcopy(self.d), copy.deepcopy(self.doc.data)
+        items = studio.validate(self.doc, self.d)
+        solid, flat = [name for name, item in items.items() if item['kind'] == 'asset' and name not in self.d['instances']][:2]
+        local = len(self.house) + 1
+        index = dict(layers=[], lamps=[], sound=dict(bodies=[], floors=[], panes=[]), objects=[
+            dict(path=solid[local:], batch=0, count=1, body=8, bodies=3),
+            dict(path=flat[local:], batch=1, count=1, body=0, bodies=0)])
+        data, _, models = stage.prepare(self.doc, self.d, self.house, items, index)
+
+        leaves = list(architecture.leaves(construction.plan(self.doc, self.house, []).doors))
+        self.assertGreater(len(leaves), 1)
+        self.assertEqual(len(data['doors']), len(leaves))
+        for name, (x, z, *_, low, high) in zip(data['doors'], leaves):
+            door = data['entities'][name]
+            self.assertEqual(door['kind'], 'door')
+            for value, body in zip(door['position'], (x, low, z)):
+                self.assertAlmostEqual(value, body, delta=.1)
+            self.assertAlmostEqual(2*door['half'][1], high-low, delta=.1)
+        self.assertEqual(data['entities'][solid]['bodies'], [8, 3])
+        self.assertNotIn('bodies', data['entities'][flat])
+        self.assertEqual(data['entities'][solid]['name'], Path(items[solid]['resource']).stem)
+        placed, resource = next((name, item['resource']) for name, item in self.d['instances'].items()
+                                if item['resource'] in self.d['imports'])
+        self.assertEqual(data['entities'][placed]['name'], Path(self.d['imports'][resource]['source']).stem)
+        # Com a planta ainda em preparo, o pacote aberto pode ter outras portas.
+        self.assertNotIn('doors', stage.prepare(self.doc, self.d, self.house, items, index, models, ready=False)[0])
+
+        self.assertEqual((self.d, self.doc.data), (content, source))
+        self.doc.publish('apply', self.doc.preview([], studio=self.d, token=studio.revision(self.doc)))
+        self.assertEqual(json.loads(self.plan.read_text(encoding='utf-8')), source | dict(studio=content))
 
     def test_terminal_writes_the_same_bytes_as_the_window(self):
         owner, rule = self.owner('asset'), f'{self.house}/regra/chuva'

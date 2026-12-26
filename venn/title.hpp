@@ -49,7 +49,7 @@ public:
         bool dlssAvailable = false;
         std::string raysReason;
         bool hasGameSpec = false;
-        bool hasCase = false;
+        bool canSave = false; // Há partida aberta, com ou sem ocorrência, e ela grava.
         bool unsaved = false;
         bool pauseAllowed = false;
         std::string controlsText;

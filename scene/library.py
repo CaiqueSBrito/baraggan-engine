@@ -591,6 +591,14 @@ def _preview(directory, file, signature):
     return digest, thumbnail
 
 
+def title(imports, resource):
+    """Nome que o usuário lê para um modelo: o do import ou, sem ele, o do arquivo."""
+    metadata = imports.get(resource)
+    if metadata is None:
+        return Path(resource).stem
+    return metadata.get('name') or Path(metadata.get('source') or metadata['file']).stem
+
+
 def catalog(path, d, entities) -> dict:
     """Reúne recursos originais distintos e os imports, sem confundir modelo e instância."""
     records, originals = {}, {}
@@ -617,9 +625,7 @@ def catalog(path, d, entities) -> dict:
                 resources.add(resource)
     for resource in sorted(resources):
         relative = Path(resource)
-        add(resource, _inside(asset_dir, relative), relative.parent.name or 'Modelos', relative.stem)
+        add(resource, _inside(asset_dir, relative), relative.parent.name or 'Modelos', title(imports, resource))
     for identifier, metadata in imports.items():
-        file = _inside(root, metadata['file'])
-        name = metadata.get('name') or Path(metadata.get('source') or file).stem
-        add(identifier, file, metadata['category'], name)
+        add(identifier, _inside(root, metadata['file']), metadata['category'], title(imports, identifier))
     return records

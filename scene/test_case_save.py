@@ -18,7 +18,8 @@ LEFT_OUT = {'main.cpp', 'menu.cpp', 'title.cpp', 'camera.cpp', 'gamepad.cpp', 'r
             'audio.cpp', 'incident.cpp', 'demolition.cpp', 'rubble.cpp', 'ragdoll.cpp', 'solids.cpp', 'profile.cpp'}
 SOURCES = ('scene/case_probe.cpp', *(f'venn/{p.name}' for p in sorted((ENGINE / 'venn').glob('*.cpp'))
                                       if p.name not in LEFT_OUT and not p.name.startswith('editor')),
-           *(f'venn/nodes/{p.name}' for p in sorted((ENGINE / 'venn' / 'nodes').glob('*.cpp'))))
+           *(f'venn/{folder}/{p.name}' for folder in ('nodes', 'domains')
+             for p in sorted((ENGINE / 'venn' / folder).glob('*.cpp'))))
 FLAGS = ('-I', ENGINE / 'build', '-I', ENGINE / 'build/_deps/jolt-src', '-iquote', ENGINE / 'venn')
 
 
@@ -84,6 +85,42 @@ class CaseSave(unittest.TestCase):
         self.assertEqual(loaded['jogador'], 'bane')
         self.assertEqual(loaded['inventario'], loaded['inventario_antes'])
         self.assertEqual(loaded['posicao_depois'], loaded['posicao_antes'])
+
+    def test_arquivo_incompleto_nao_muda_a_partida(self):
+        self.run_probe('salvar', 'ana')
+        path = self.save_file()
+        document = json.loads(path.read_text(encoding='utf-8'))
+        whole = {part: {name: value for name, value in document.items() if name != part} for part in ('caderno', 'tutorial', 'clinica')}
+        for name, broken in {**whole, 'caderno ilegível': document | {'caderno': {'hipotese': 3}}}.items():
+            with self.subTest(name):
+                path.write_text(json.dumps(broken), encoding='utf-8')
+                loaded = self.run_probe('carregar', 'bane')
+                self.assertEqual(loaded['feedback'], 'Sessão salva inválida. A partida atual foi mantida.')
+                self.assertEqual((loaded['caso_jogador'], loaded['jogador']), ('bane', 'bane'))
+                self.assertEqual(loaded['inventario'], loaded['inventario_antes'])
+                self.assertEqual(loaded['posicao_depois'], loaded['posicao_antes'])
+
+    def test_estado_dos_sistemas_da_cena(self):
+        self.run_probe('salvar', 'bane', 'nota=')
+        # Sem regra nenhuma, o arquivo tem os campos de sempre.
+        self.assertNotIn('mundo', json.loads(self.save_file().read_text(encoding='utf-8')))
+        old = self.run_probe('carregar', 'bane', 'nota=desta partida')
+        self.assertEqual((old['feedback'], old['nota']), ('Sessão carregada.', ''))
+        self.run_probe('salvar', 'bane', 'nota=guardada')
+        self.assertEqual(json.loads(self.save_file().read_text(encoding='utf-8'))['mundo'], {'nota': 'guardada'})
+        self.assertEqual(self.run_probe('carregar', 'bane', 'nota=desta partida')['nota'], 'guardada')
+
+    def test_estado_que_a_cena_recusa_nao_muda_a_partida(self):
+        self.run_probe('salvar', 'ana', 'nota=guardada')
+        path = self.save_file()
+        document = json.loads(path.read_text(encoding='utf-8'))
+        for world, cause in (({'nota': 3}, 'a nota não é um texto'), ([], 'a parte "mundo" do arquivo está errada')):
+            with self.subTest(cause):
+                path.write_text(json.dumps(document | {'mundo': world}), encoding='utf-8')
+                loaded = self.run_probe('carregar', 'bane', 'nota=desta partida')
+                self.assertEqual(loaded['feedback'], f'Sessão salva recusada: {cause}. A partida atual foi mantida.')
+                self.assertEqual((loaded['nota'], loaded['caso_jogador'], loaded['jogador']), ('desta partida', 'bane', 'bane'))
+                self.assertEqual(loaded['posicao_depois'], loaded['posicao_antes'])
 
 
 if __name__ == '__main__':

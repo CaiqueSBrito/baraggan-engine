@@ -66,6 +66,13 @@ struct Shard {
     bool active = true;
 };
 
+// Peça da Biblioteca, que uma regra pode mover ou esconder. Escondida, não tem corpo no Jolt.
+struct Piece {
+    int body; // Em Room::bodies.
+    Body box;
+    JPH::BodyID id;
+};
+
 struct Face { int axis, side, u, uSign, v, vSign; };
 constexpr Face faces[] = {{0,1,2,1,1,-1}, {0,-1,2,-1,1,-1},
                           {1,1,0,1,2,-1}, {1,-1,0,1,2,1},
@@ -144,7 +151,9 @@ struct Rubble::Impl {
     JPH::TempAllocatorImpl temp{16*1024*1024};
     JPH::JobSystemSingleThreaded jobs{JPH::cMaxPhysicsJobs};
     JPH::PhysicsSystem world;
-    std::vector<JPH::BodyID> fixed;
+    std::vector<JPH::BodyID> fixed; // Inclui os de `pieces`.
+    std::vector<Piece> pieces;
+    uint32_t shifted{}; // Room::shifted que `pieces` acompanha.
     std::vector<Shard> fragments;
     std::vector<Vertex> mesh;
     std::vector<uint32_t> triangles;
@@ -172,6 +181,29 @@ struct Rubble::Impl {
 
     // Toda a ponte roda na mesma thread; não há acesso concorrente durante Update.
     JPH::BodyInterface& bodies() { return world.GetBodyInterfaceNoLock(); }
+
+    // Cria, sem pôr no mundo.
+    JPH::BodyID fix(const solids::FixedBox& box) {
+        const auto rotation = JPH::Quat::sRotation(JPH::Vec3::sAxisY(),box.yaw);
+        JPH::BodyCreationSettings settings(solids::boxShape(box.half),toJolt(box.center),rotation,
+                                           JPH::EMotionType::Static,fixedLayer);
+        settings.mFriction = .85f;
+        auto* body = bodies().CreateBody(settings);
+        if (!body) throw std::runtime_error("Não foi possível criar colisor fixo no Jolt");
+        return fixed.emplace_back(body->GetID());
+    }
+
+    JPH::AABox bounds(JPH::BodyID id) {
+        JPH::BodyLockRead lock(world.GetBodyLockInterfaceNoLock(),id);
+        return lock.GetBody().GetWorldSpaceBounds();
+    }
+
+    // Acorda quem dorme encostado em `area`: o apoio dele mudou.
+    void wake(JPH::AABox area) {
+        area.ExpandBy(JPH::Vec3::sReplicate(.05f));
+        for (const auto& fragment : fragments)
+            if (!fragment.active && area.Overlaps(bounds(fragment.id))) bodies().ActivateBody(fragment.id);
+    }
 
     void appendMesh(Shard& fragment) {
         fragment.firstVertex = uint32_t(mesh.size());
@@ -211,15 +243,15 @@ void Rubble::replaceRoom(const Room& room) {
         bodies.DestroyBodies(p.fixed.data(),int(p.fixed.size()));
         p.fixed.clear();
     }
-    for (const auto& box : boxes) {
-        const auto rotation = JPH::Quat::sRotation(JPH::Vec3::sAxisY(),box.yaw);
-        JPH::BodyCreationSettings settings(solids::boxShape(box.half),toJolt(box.center),rotation,
-                                           JPH::EMotionType::Static,fixedLayer);
-        settings.mFriction = .85f;
-        auto* body = bodies.CreateBody(settings);
-        if (!body) throw std::runtime_error("Não foi possível criar colisor fixo no Jolt");
-        p.fixed.push_back(body->GetID());
+    for (const auto& box : boxes) p.fix(box);
+    p.pieces.clear();
+    for (const auto& thing : room.things) {
+        if (!thing.placed || thing.body < 0) continue;
+        const auto at = std::ranges::find(boxes,thing.body,&solids::FixedBox::body);
+        p.pieces.push_back({thing.body,room.bodies[thing.body],
+                            at == boxes.end() ? JPH::BodyID() : p.fixed[size_t(at-boxes.begin())]});
     }
+    p.shifted = room.shifted;
     if (!p.fixed.empty()) {
         const int count = int(p.fixed.size());
         auto state = bodies.AddBodiesPrepare(p.fixed.data(),count);
@@ -232,6 +264,32 @@ void Rubble::replaceRoom(const Room& room) {
     p.publishedCount = 0;
     p.publishedRoom = nullptr;
     p.collisionDirty = true;
+}
+
+void Rubble::follow(const Room& room) {
+    auto& p = *impl;
+    if (room.shifted == p.shifted) return;
+    p.shifted = room.shifted;
+    auto& bodies = p.bodies();
+    for (auto& piece : p.pieces) {
+        const Body& now = room.bodies[piece.body];
+        const bool hidden = room.removed[piece.body];
+        if (hidden == piece.id.IsInvalid() && now == piece.box) continue;
+        piece.box = now;
+        if (!piece.id.IsInvalid()) {
+            const auto left = p.bounds(piece.id);
+            bodies.RemoveBody(piece.id);
+            bodies.DestroyBody(piece.id);
+            std::erase(p.fixed,piece.id);
+            piece.id = {};
+            p.wake(left);
+        }
+        if (hidden) continue;
+        piece.id = p.fix(solids::fixedBox(now));
+        bodies.AddBody(piece.id,JPH::EActivation::DontActivate);
+        p.wake(p.bounds(piece.id));
+    }
+    p.refresh();
 }
 
 Rubble::Snapshot Rubble::snapshot() const {
@@ -394,12 +452,7 @@ bool Rubble::clear(vec3 origin, vec3 direction, float reach) {
     const auto found = std::ranges::find(p.fragments,hit.mBodyID,&Shard::id);
     if (found == p.fragments.end() || found->active) return false;
 
-    JPH::AABox area;
-    {
-        JPH::BodyLockRead lock(p.world.GetBodyLockInterfaceNoLock(),found->id);
-        area = lock.GetBody().GetWorldSpaceBounds();
-    }
-    area.ExpandBy(JPH::Vec3::sReplicate(.05f));
+    const auto area = p.bounds(found->id);
     auto& bodies = p.bodies();
     bodies.RemoveBody(found->id);
     bodies.DestroyBody(found->id);
@@ -410,16 +463,7 @@ bool Rubble::clear(vec3 origin, vec3 direction, float reach) {
     for (auto it = p.fragments.erase(found); it != p.fragments.end(); ++it)
         it->firstVertex -= uint32_t(deletedVertices);
 
-    // Retirar a peça de baixo deve liberar as peças que dormiam apoiadas nela.
-    for (const auto& fragment : p.fragments) {
-        if (fragment.active) continue;
-        bool overlaps;
-        {
-            JPH::BodyLockRead lock(p.world.GetBodyLockInterfaceNoLock(),fragment.id);
-            overlaps = area.Overlaps(lock.GetBody().GetWorldSpaceBounds());
-        }
-        if (overlaps) bodies.ActivateBody(fragment.id);
-    }
+    p.wake(area); // Retirar a peça de baixo deve liberar as peças que dormiam apoiadas nela.
     p.refresh();
     p.collisionDirty = true;
     return true;

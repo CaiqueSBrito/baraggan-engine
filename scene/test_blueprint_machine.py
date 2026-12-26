@@ -60,6 +60,25 @@ def each_box(waiting):
         'esperar.saida avisar.entrada', 'cada.fim fim.entrada')
 
 
+def deadline(clocked):
+    """Prazo de 1 s para `quem`, que avisa o nome dele ao vencer."""
+    return graph({'inicio': ('evento.inicio', {}), 'prazo': ('alvo.prazo', {
+        'alvo': 'quem', 'nome': 'secar', 'segundos': 1, 'pelo_relogio': clocked}),
+        'venceu': ('alvo.venceu', {'nome': 'secar'}), 'nome': ('alvo.nome', {}),
+        'avisar': ('tela.avisar', {'segundos': 1})}, 'inicio.saida prazo.entrada', 'venceu.saida avisar.entrada',
+        'venceu.alvo nome.alvo', 'nome.nome avisar.texto', parameters={'quem': 'alvo'})
+
+
+def at_hour(second):
+    return scene({'r/1': graph({'chegou': ('relogio.chegou', {'hora': second}), 'avisar': warn('chegou')},
+                               'chegou.saida avisar.entrada')})
+
+
+DAY = 86400
+CLOCK_LOST = ('este blueprint espera pelo relógio, e esta cena não tem relógio. '
+              'Desligue pelo_relogio ou abra uma cena com relógio.')
+
+
 def world(**extra):
     return {'tela': True, 'acoes': ['pegar', 'usar'], 'alvos': {
         'a': {'lugar': [1, 0, 0], 'grupos': ['caixa']},
@@ -228,13 +247,37 @@ class BlueprintMachine(unittest.TestCase):
         self.assertEqual(out['salvo']['alvos'], {'a': {'molhado': 2}, 'b': {'molhado': 0}})
         self.assertEqual(out['pedidos'], [False, True, True, False, True])
 
+    def test_refused_show_and_move_stop_with_the_cause(self):
+        cause = 'a peça faz parte da casa.'
+        mundo = world()
+        mundo['alvos']['a']['preso'] = cause
+        for node, values, places in (('alvo.mostrar', {'visivel': False}, {}), ('alvo.mover', {'para': 'onde'}, {'onde': 'mesa'})):
+            with self.subTest(node):
+                change = graph({'pedida': ('acao.pedida', {'acao': 'pegar'}), 'mudar': (node, values)},
+                               'pedida.saida mudar.entrada', 'pedida.alvo mudar.alvo', parameters=dict.fromkeys(places, 'alvo'))
+                data = scene({'r/1': change}, {'r/1': places})
+                out = self.play(data, [{'mirar': 'a'}, {'pedir': 'pegar'}, {'quadros': 1}], mundo)
+                self.assertEqual(out['erro'], f'Blueprint g-r/1, objeto r/1, nó mudar: {node}: {cause}')
+                self.assertIsNone(self.play(data, [{'mirar': 'b'}, {'pedir': 'pegar'}, {'quadros': 1}], mundo)['erro'])
+
+    def test_moved_npc_stops_walking(self):
+        ana = 'r/npc/ana'
+        move = graph({'pedida': ('acao.pedida', {'acao': 'pegar'}), 'mover': ('alvo.mover', {'alvo': 'quem', 'para': 'onde'})},
+                     'pedida.saida mover.entrada', parameters={'quem': 'alvo', 'onde': 'alvo'})
+        data = scene({'r/1': move}, {'r/1': {'quem': ana, 'onde': 'mesa'}}, npcs={ana: {'position': [0, 0, 0]}})
+        mundo = world()
+        mundo['alvos'][ana] = {'tipo': 'npc'}
+        walking = self.play(data, mundo=mundo)['salvo']
+        walking['npcs'] = {ana: {'pes': [0, 0, 0], 'giro': 0, 'andando': True, 'pose': '', 'pose_segundos': 0, 'dono': 'r/1',
+                                 'lugar': 'r/porta', 'destino': [3, 0, 0],
+                                 'rota': {'pontos': [[3, 0, 0, False]], 'proximo': 0, 'espera': 0}}}
+        # A sonda não tem navegação: quem continua andando para o dono da rota.
+        out = self.play(data, mundo=mundo, restaurar=walking, passos_depois=[{'quadros': 1}])
+        self.assertIn('npc.andar sem suporte do host', out['erro_depois'])
+        out = self.play(data, mundo=mundo, restaurar=walking, passos_depois=[{'pedir': 'pegar'}, {'quadros': 2}])
+        self.assertEqual((out['pedidos'], out['erro_depois']), ([True], None))
+
     def test_deadline_restarts_is_saved_and_follows_the_clock(self):
-        def deadline(clocked):
-            return graph({'inicio': ('evento.inicio', {}), 'prazo': ('alvo.prazo', {
-                'alvo': 'quem', 'nome': 'secar', 'segundos': 1, 'pelo_relogio': clocked}),
-                'venceu': ('alvo.venceu', {'nome': 'secar'}), 'nome': ('alvo.nome', {}),
-                'avisar': ('tela.avisar', {'segundos': 1})}, 'inicio.saida prazo.entrada', 'venceu.saida avisar.entrada',
-                'venceu.alvo nome.alvo', 'nome.nome avisar.texto', parameters={'quem': 'alvo'})
         refs = {'r/1': {'quem': 'mesa'}}
         data = scene({'r/1': deadline(False)}, refs)
         self.assertEqual(self.play(data, [{'quadros': 30}])['textos'], [])
@@ -243,6 +286,54 @@ class BlueprintMachine(unittest.TestCase):
         clocked = scene({'r/1': deadline(True)}, refs)
         self.assertEqual(self.play(clocked, [{'quadros': 10}], world(relogio=10))['textos'], ['mesa'])
         self.assertIn('alvo.prazo: esta cena não tem relógio.', self.play(clocked, [{'quadros': 1}])['erro'])
+
+    # Relógio.
+
+    def test_losing_the_clock_stops_who_waits_for_it(self):
+        lose = [{'quadros': 2}, {'relogio': None}, {'quadros': 1}]
+        waiting = graph({'inicio': ('evento.inicio', {}), 'fim': warn('fim'),
+                         'esperar': ('fluxo.esperar', {'segundos': 10, 'pelo_relogio': True})},
+                        'inicio.saida esperar.entrada', 'esperar.saida fim.entrada')
+        out = self.play(scene({'r/1': waiting}), lose, world(relogio=1))
+        self.assertEqual(out['erro'], f'Blueprint g-r/1, objeto r/1, nó inicio: evento.inicio: {CLOCK_LOST}')
+        # Para quem ouve aquele prazo, e não o primeiro que ouve algum.
+        other = graph({'venceu': ('alvo.venceu', {'nome': 'outro'}), 'avisar': warn('outro')}, 'venceu.saida avisar.entrada')
+        data = scene({'r/0': other, 'r/1': deadline(True)}, {'r/1': {'quem': 'mesa'}})
+        out = self.play(data, lose, world(relogio=1))
+        self.assertEqual(out['erro'], f'Blueprint g-r/1, objeto r/1, nó venceu: alvo.venceu: {CLOCK_LOST}')
+        self.assertNotIn('prazos', out['salvo'])
+        out = self.play(at_hour(60), lose, world(relogio=1))
+        self.assertEqual(out['erro'], 'Blueprint g-r/1, objeto r/1, nó chegou: relogio.chegou: esta cena não tem relógio. '
+                                      'Tire este nó ou abra uma cena com relógio.')
+
+    def test_hour_comes_once_a_day_across_midnight(self):
+        def heard(second, start, *steps, **extra):
+            out = self.play(at_hour(second), steps, world(relogio=600, inicio=start), **extra)  # 10 s por quadro.
+            self.assertIsNone(out['erro'])
+            return out['textos']
+        jump, frame = {'relogio': {'pula': DAY}}, {'quadros': 1}
+        self.assertEqual(heard(0, DAY - 45, {'quadros': 4}), [])
+        self.assertEqual(heard(0, DAY - 45, {'quadros': 20}), ['chegou'])
+        self.assertEqual(heard(60, DAY - 45, {'quadros': 10}), [])
+        self.assertEqual(heard(60, DAY - 45, {'quadros': 20}), ['chegou'])
+        self.assertEqual(heard(3600, 0, frame, {'relogio': {'pula': 2 * DAY}}, {'quadros': 5}), ['chegou'])
+        self.assertEqual(heard(3600, 0, frame, jump, frame, jump, frame), ['chegou'] * 2)
+        self.assertEqual(heard(3600, 0, frame, passos_depois=[jump, frame]), ['chegou'])
+
+    def test_hour_does_not_come_by_starting_on_it_or_by_setting_the_time(self):
+        out = self.play(at_hour(3600), [{'quadros': 5}], world(relogio=1, inicio=3600))
+        self.assertEqual((out['erro'], out['textos']), (None, []))
+        late = [{'quadros': 2}, {'relogio': {'inicio': 7200}}, {'quadros': 2}]
+        self.assertEqual(self.play(at_hour(3600), late, world(relogio=1))['textos'], [])
+        late += [{'relogio': {'pula': DAY}}, {'quadros': 1}]
+        self.assertEqual(self.play(at_hour(3600), late, world(relogio=1))['textos'], ['chegou'])
+
+    def test_hour_is_skipped_while_the_last_one_still_runs(self):
+        slow = graph({'chegou': ('relogio.chegou', {'hora': 3600}), 'esperar': ('fluxo.esperar', {'segundos': .5}),
+                      'avisar': warn('chegou')}, 'chegou.saida esperar.entrada', 'esperar.saida avisar.entrada')
+        jump = [{'relogio': {'pula': DAY}}, {'quadros': 1}]
+        out = self.play(scene({'r/1': slow}), [{'quadros': 1}, *jump, *jump, {'quadros': 90}], world(relogio=1))
+        self.assertEqual((out['erro'], out['textos']), (None, ['chegou']))
 
     # Nó que espera um sistema.
 
@@ -286,6 +377,22 @@ class BlueprintMachine(unittest.TestCase):
         mundo = world(relogio=60)  # Um segundo de relógio por quadro: a espera acaba no 11º.
         self.assertEqual(self.play(clocked, [{'quadros': 5}], mundo, passos_depois=[{'quadros': 5}])['textos'], [])
         self.assertEqual(self.play(clocked, [{'quadros': 5}], mundo, passos_depois=[{'quadros': 6}])['textos'], ['fim'])
+
+    def test_save_keeps_the_clock_only_for_who_counts_on_it(self):
+        def wait(clocked):
+            return graph({'inicio': ('evento.inicio', {}), 'esperar': ('fluxo.esperar', {'segundos': 9, 'pelo_relogio': clocked})},
+                         'inicio.saida esperar.entrada')
+
+        def every(clocked):
+            return graph({'bate': ('evento.intervalo', {'segundos': 9, 'pelo_relogio': clocked}), 'avisar': warn('bate')},
+                         'bate.saida avisar.entrada')
+        for name, make in (('espera', wait), ('intervalo', every), ('prazo', deadline)):
+            refs = {'r/1': {'quem': 'mesa'}} if make is deadline else {}
+            for clocked in (False, True):
+                with self.subTest(name, clocked=clocked):
+                    out = self.play(scene({'r/1': make(clocked)}, refs), [{'quadros': 3}], world(relogio=1))
+                    self.assertEqual((out['erro'], 'relogio' in out['salvo']), (None, clocked))
+        self.assertIn('relogio', self.play(at_hour(3600), [{'quadros': 3}], world(relogio=1))['salvo'])
 
     def test_rule_that_passed_the_action_cannot_hold_it(self):
         both = graph({'pedida': ('acao.pedida', {'acao': 'pegar'}), 'seq': ('fluxo.sequencia', {}), 'passar': ('acao.passar', {}),
@@ -367,13 +474,14 @@ class BlueprintMachine(unittest.TestCase):
             'entrou': ('evento.entrou', {'centro': 'centro', 'raio': 4, 'grupo': 'caixa'}),
             'ouvir': ('evento.recebido', {'nome': 'queda'}),
             'inicio': ('evento.inicio', {}), 'esperar': ('fluxo.esperar', {'segundos': 1e6}),
-            'intervalo': ('evento.intervalo', {'segundos': 1e6}),
+            'intervalo': ('evento.intervalo', {'segundos': 1e6}), 'chegou': ('relogio.chegou', {'hora': 3600}),
             'nada': ('valor.nao', {'a': True}), 'se': ('fluxo.condicao', {}),
         }, 'pedida.saida se.entrada', 'mudou.saida se.entrada', 'entrou.saida se.entrada', 'ouvir.saida se.entrada',
-            'intervalo.saida se.entrada', 'nada.resultado se.teste', 'inicio.saida esperar.entrada', parameters={'centro': 'alvo'})
+            'intervalo.saida se.entrada', 'chegou.saida se.entrada', 'nada.resultado se.teste', 'inicio.saida esperar.entrada',
+            parameters={'centro': 'alvo'})
         ids = [f'r/{i}' for i in range(64)]
         data = scene(dict.fromkeys(ids, rule), dict.fromkeys(ids, {'centro': 'mesa'}), properties={'a': {'marcado': 1}})
-        out = self.play(data, [{'mirar': 'a'}, {'quadros': 2}], custo=2000)
+        out = self.play(data, [{'mirar': 'a'}, {'quadros': 2}], world(relogio=1), custo=2000)
         self.assertIsNone(out['erro'])
         cost = out['custo']
         self.assertEqual(cost['alocacoes'], 0)

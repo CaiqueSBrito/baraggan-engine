@@ -27,6 +27,7 @@ class CaseControl;
 class Incident;
 class Renderer;
 class Rubble;
+struct Being;
 struct Stance;
 struct View;
 namespace dialogue { struct Line; struct Topic; }
@@ -40,6 +41,11 @@ public:
     bool vennCast() const { return spec_.venn(); }
     // Relógio do caso em horas (0 a 24), correndo a clockScale desde o início da ocorrência.
     float hours() const;
+    // O mesmo relógio em segundos: quanto correu nesta partida e a hora do dia em que ela começou.
+    double seconds() const { return double(state.elapsed)*clockScale; }
+    double startSecond() const { return startSeconds; }
+    // Moradores do elenco, mortos e criaturas, para os alvos dos blueprints.
+    void beings(std::vector<Being>& out) const;
     // Disparos desde a abertura; cada aumento é um tiro para a população da rua.
     unsigned shots() const { return shots_; }
     const Playable& who() const { return who_; }
@@ -83,8 +89,8 @@ public:
     bool lying(int slot) const { return fallen_ && fallen_->hips(bodyId(slot)).has_value(); }
     // Atualiza as marcas nos corpos do elenco; chamar antes de cada Actors::animate.
     void dress();
-    // NPC que não obedece mais aos blueprints: é do elenco ou morreu.
-    bool claims(std::string_view npc) const;
+    // O que não obedece mais aos blueprints: o NPC que é do elenco ou morreu, e o aparelho que captureDevices desenha.
+    bool claims(std::string_view id) const;
     // `reticle`: posição da mira na tela, de 0 a 1. Devolve o topo das legendas, em pixels.
     float draw(glm::vec2 reticle = glm::vec2(.5f), float subtitleScale = 1.f);
     // O que o corpo do jogador e a câmera precisam saber do caso neste quadro.
@@ -120,8 +126,6 @@ private:
     friend struct Pilot;
     friend class CaseControl;
     friend struct CaseSnapshot;
-    template<class Archive, class Player>
-    static void explorationSnapshot(Archive&, Player&);
     enum class Outcome : uint8_t { Open, Success, Partial, Failure };
     enum class DeviceKind : uint8_t { Camera, Sensor, Trap };
     enum class Evidence : uint8_t { Denial, Appetite, Fever, Television, Party, Clock, Laundry, Bed,

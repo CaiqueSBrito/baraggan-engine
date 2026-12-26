@@ -43,8 +43,10 @@ struct Targets {
     virtual bool reaches(const Target& from, const Target& to) const = 0;
     virtual Target player() const = 0;
     virtual const Aim& aim() const = 0; // Uma consulta por quadro; vale até o próximo.
-    virtual void show(const Target&, bool visible) = 0;
-    virtual bool move(const Target&, const Target& to) = 0; // Falso: não há piso ali.
+    // As duas devolvem vazio quando fizeram e, quando não, a causa e o que fazer, sem mudar nada. O nó para com
+    // "alvo.mostrar: <causa>" ou "alvo.mover: <causa>". O texto vale até a próxima chamada.
+    virtual std::string_view show(const Target&, bool visible) = 0;
+    virtual std::string_view move(const Target&, const Target& to) = 0; // Para o piso de `to`.
 };
 
 } // namespace venn

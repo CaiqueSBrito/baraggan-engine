@@ -47,6 +47,19 @@ bool validTraceId(std::string_view id) {
     });
 }
 
+// `<casa>/regra/<chave>`, sem barra nem espaço nas pontas de cada nome.
+bool validRuleId(std::string_view id) {
+    constexpr std::string_view middle = "/regra/";
+    const auto cut = id.find(middle);
+    if (cut == id.npos) return false;
+    const auto named = [](std::string_view part) {
+        return !part.empty() && part.find('/') == part.npos &&
+               !std::isspace(static_cast<unsigned char>(part.front())) &&
+               !std::isspace(static_cast<unsigned char>(part.back()));
+    };
+    return named(id.substr(0, cut)) && named(id.substr(cut + middle.size()));
+}
+
 bool containsKey(std::initializer_list<const char*> list, std::string_view key) {
     for (const char* item : list) {
         if (key == item) return true;
@@ -197,7 +210,7 @@ OccurrenceSpec OccurrenceSpec::load(const fs::path& path) {
     requireKeys(data, "manifesto", {
         "formato", "id", "rotulo", "titulo", "contrato", "relogio", "local",
         "elenco", "abertura", "kit", "deposito", "disjuntor", "vigilia", "vestigios"
-    }, {"criaturas", "jogador"});
+    }, {"criaturas", "jogador", "regras"});
 
     const int format = requireInt(data.at("formato"), "formato");
     if (format != 1) fail("formato", "apenas formato 1 é suportado");
@@ -239,6 +252,18 @@ OccurrenceSpec OccurrenceSpec::load(const fs::path& path) {
     }
 
     if (data.contains("jogador")) spec.player = requireText(data.at("jogador"), "jogador");
+    if (const auto rules = data.find("regras"); rules != data.end()) {
+        if (!rules->is_array()) fail("regras", "esperada uma lista de regras");
+        if (rules->empty()) fail("regras", "lista vazia; cite ao menos uma regra ou apague a chave");
+        spec.rules.reserve(rules->size());
+        for (std::size_t i = 0; i < rules->size(); ++i) {
+            const std::string context = "regras[" + std::to_string(i) + "]";
+            std::string rule = requireText((*rules)[i], context);
+            if (!validRuleId(rule)) fail(context, "use <casa>/regra/<chave>");
+            if (std::ranges::contains(spec.rules, rule)) fail(context, "regra repetida: \"" + rule + "\"");
+            spec.rules.push_back(std::move(rule));
+        }
+    }
     spec.cast = requireText(data.at("elenco"), "elenco", false);
     if (spec.cast != "venn" && !spec.cast.empty()) {
         fail("elenco", "use \"venn\" ou \"\"");

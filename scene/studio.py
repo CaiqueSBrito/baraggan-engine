@@ -71,6 +71,12 @@ def originals(doc):
     result = {}
     for building in doc.buildings.values():
         for entity in building.entities.values():
+            if entity.kind == 'door':
+                # Só o lugar, para um blueprint apontar a porta; o resto dela se edita na planta.
+                x, y, z = entity.components['opening']['center']
+                half = [v/2 for v in entity.components['opening']['size']]
+                result[entity.id] = dict(kind='door', position=[x, y-half[1], z], half=half)
+                continue
             if entity.kind not in ('switch', 'light', 'asset'):
                 continue
             item = dict(entity.components, kind=entity.kind)

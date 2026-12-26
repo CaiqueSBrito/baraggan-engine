@@ -5,6 +5,7 @@
 #include "../scene/vertex.hpp"
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <optional>
 #include <set>
 
@@ -202,6 +203,9 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         std::fill_n(room.removed.begin()+body,bodies,1);
     }
     room.triggers.clear();
+    room.things.clear();
+    static uint32_t updates = 0; // Um só para todas as casas: a que é aberta de novo também tem outro número.
+    room.revision = ++updates;
     room.grips.clear();
     room.lights.clear();
     room.lightRadii.clear();
@@ -306,7 +310,7 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         auto scoped = blueprints(d,entities);
         machine = Machine(scoped,room.lightIds);
         room.controlled = machine.controlled();
-        if (!machine.empty()) room.blueprints = std::make_shared<const Json>(std::move(scoped));
+        if (!scoped.at("bindings").empty()) room.blueprints = std::make_shared<const Json>(std::move(scoped));
     } else for (const auto& [id,binding] : d.at("bindings").items()) {
         // Rascunho em edição pode ter grafo incompleto: basta saber quais luzes algum objeto comanda.
         const auto refs = binding.find("refs");
@@ -334,52 +338,105 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         }
         room.city = city;
     }
+    // A porta `i` da lista é o corpo `i`. Sem a lista não se sabe qual é qual, e nenhuma entra.
+    std::map<std::string_view,int> doors;
+    if (const auto list = data.find("doors"); list != data.end()) {
+        if (int(list->size()) != room.doors)
+            throw std::runtime_error("A planta tem " + std::to_string(list->size()) + " portas e o pacote, " + std::to_string(room.doors) +
+                ". Execute ./engine/run build ou, em outra ocorrência, ./engine/run works occurrence prepare <id>");
+        for (const auto& id : *list) doors.emplace(id.get_ref<const std::string&>(),int(doors.size()));
+    }
     for (const auto& [id,item] : entities.items()) {
-        if (item.at("kind") == "light" || item.at("kind") == "regra") continue;
-        vec3 p = xyz(item.at("position"));
-        if (item.at("kind") == "sound") {
+        const auto& kind = item.at("kind").get_ref<const std::string&>();
+        const auto door = kind == "door" ? doors.find(id) : doors.end();
+        if (kind == "door" && door == doors.end()) continue;
+        auto& thing = room.things.emplace_back();
+        thing.id = id;
+        if (kind == "regra") {
+            thing.kind = Target::Kind::Rule;
+            thing.name = item.at("name").get<std::string>();
+            continue;
+        }
+        const vec3 p = xyz(item.at("position"));
+        thing.at = p;
+        if (kind == "door") {
+            thing.kind = Target::Kind::Door;
+            thing.name = "porta";
+            thing.body = door->second;
+            thing.bodies = 1;
+            const auto& leaf = room.bodies[door->second].center;
+            thing.at = {leaf.x,p.y,leaf.y};
+            continue;
+        }
+        if (kind == "light") {
+            thing.kind = Target::Kind::Light;
+            thing.name = "luz";
+            continue;
+        }
+        thing.kind = kind == "npc" ? Target::Kind::Npc : Target::Kind::Object;
+        thing.name = kind == "switch" ? "interruptor" : item.value("name",std::string{});
+        if (kind == "sound") {
             if (room.sounds.size() >= Room::maxSounds) throw std::runtime_error("Limite de sons excedido");
             room.sounds.push_back({item.at("clip").get<std::string>(),p,item.at("volume").get<float>(),item.at("range").get<float>()});
             continue;
         }
-        const auto instance = machine.find(id);
-        const bool bound = machine.playable(instance);
-        Body box{};
+        thing.yaw = item.value("yaw",0.f);
+        thing.scale = item.value("scale",1.f);
+        const bool bound = machine.playable(id);
         int body = -1;
         std::optional<vec3> grip;
         if (d.at("instances").contains(id)) {
             auto model = data.at("names").at(item.at("resource").get_ref<const std::string&>()).get<uint32_t>();
             auto& instance = instances.emplace_back(id,model);
-            box = instance.place(p,item.at("yaw"),item.at("scale"),models.at(model));
+            thing.placed = true;
+            thing.box = instance.place(p,thing.yaw,thing.scale,models.at(model));
             if (const auto mark = item.find("grip"); mark != item.end()) {
-                grip = gripAt(p,item.at("yaw").get<float>(),item.at("scale").get<float>(),xyz(*mark));
+                grip = gripAt(p,thing.yaw,thing.scale,xyz(*mark));
                 room.grips[id] = *grip;
             }
             if (item.at("solid")) {
-                room.bodies.push_back(box);
+                thing.body = int(room.bodies.size());
+                thing.bodies = 1;
+                room.bodies.push_back(*thing.box);
                 room.soundMaterials.push_back(item.at("sound").get<uint8_t>());
             }
-        } else if (bound) {
-            if (item.at("kind") == "switch") {
-                box = volume(p,glm::max(xyz(item.at("half")),vec3(.065f)));
-                grip = p;
-            } else if (item.at("kind") == "npc") {
-                const float height = item.value("height",1.7f), radius = item.value("radius",.25f);
-                const float angle = glm::radians(item.value("yaw",0.f));
-                box = volume({p.x,p.y+height*.5f,p.z},{radius,height*.5f,radius},
-                             {std::cos(angle),-std::sin(angle)});
-            } else {
-                vec3 center = xyz(item.at("center")), half = xyz(item.at("half"));
-                Instance local{};
-                box = local.place(p,item.at("yaw"),item.at("scale"),{0,0,center-half,center+half});
-                if (item.at("role") == "table") body = room.table();
-                if (item.at("role") == "chair") body = room.chair();
-                if (item.at("kind") == "asset" && !item.contains("grip") && d.contains("bindings") && d.at("bindings").contains(id))
-                    grip = lampGrip(room.lights,room.lightIds,d.at("bindings").at(id),box);
+        } else if (kind == "switch") {
+            thing.box = volume(p,glm::max(xyz(item.at("half")),vec3(.065f)));
+            grip = p;
+        } else if (kind == "npc") {
+            const float height = item.value("height",1.7f), radius = item.value("radius",.25f);
+            const float angle = glm::radians(thing.yaw);
+            thing.box = volume({p.x,p.y+height*.5f,p.z},{radius,height*.5f,radius},{std::cos(angle),-std::sin(angle)});
+        } else {
+            if (const auto own = item.find("bodies"); own != item.end()) {
+                const auto [first,count] = own->get<std::array<uint32_t,2>>();
+                if (first > baseBodies || count > baseBodies-first)
+                    throw std::runtime_error("Colisores de " + id + " incompatíveis com casa.vig");
+                thing.body = int(first);
+                thing.bodies = int(count);
             }
+            const auto role = item.find("role");
+            if (role != item.end() && *role == "table") body = room.table();
+            if (role != item.end() && *role == "chair") body = room.chair();
+            if (body >= 0) {
+                thing.body = body;
+                thing.bodies = 1;
+            }
+            if (bound || item.contains("center")) {
+                const vec3 center = xyz(item.at("center")), half = xyz(item.at("half"));
+                Instance local{};
+                thing.box = local.place(p,thing.yaw,thing.scale,{0,0,center-half,center+half});
+                if (bound && kind == "asset" && !item.contains("grip"))
+                    grip = lampGrip(room.lights,room.lightIds,d.at("bindings").at(id),*thing.box);
+            } else if (thing.body == room.rug()) thing.box = room.bodies[room.rug()];
         }
-        if (bound) room.triggers.push_back({box,body,instance,grip});
+        if (bound) room.triggers.push_back({*thing.box,body,id,grip});
+        if (thing.body >= 0 && thing.body != room.rug()) thing.box.reset();
     }
+    if (const auto list = data.find("devices"); list != data.end())
+        for (const auto& entry : *list)
+            if (const auto* owner = room.thing(entry.at("id").get_ref<const std::string&>()))
+                room.things[size_t(owner-room.things.data())].device = entry.at("kind").get<std::string>();
     room.removed.resize(room.bodies.size());
     room.reindex();
     distances = {};

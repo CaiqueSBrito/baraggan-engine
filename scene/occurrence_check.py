@@ -404,6 +404,10 @@ def check(identifier, manifest=None):
         errors.append(dict(error.detail))
     except ValueError as error:
         errors.append(_issue('estúdio', 'studio', str(error), 'Corrija o estúdio da planta'))
+    try:
+        occurrence._check_rules_place(manifest, doc, owner)
+    except Invalid as error:
+        errors.append(dict(error.detail))
 
     npcs = {} if host is None else {
         nid: npc for nid, npc in studio.contents(doc.data).get('npcs', {}).items()

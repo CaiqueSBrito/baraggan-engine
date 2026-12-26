@@ -29,6 +29,8 @@ void Incident::rebuild(std::vector<Case::Impact>& impacts, bool restore, const R
     const auto start = SDL_GetTicksNS();
     Span span(Slice::Colliders);
     Room& room = renderer.world();
+    // A casa se refaz de `original`: o que uma regra mudou desde então vai junto.
+    if (original && original->shifted != room.shifted) original->follow(room);
     if (impacts.empty()) {
         renderer.dynamics(nullptr);
         rubble.reset();
@@ -140,6 +142,7 @@ void Incident::clearBreaches() {
 }
 
 void Incident::advance(Exploration& player, View& view, Audio& audio, float dt) {
+    if (rubble) rubble->follow(renderer.world());
     auto& state = game.state;
     const auto revision = game.loadRevision;
     const int previousSpeaker = state.speaking;

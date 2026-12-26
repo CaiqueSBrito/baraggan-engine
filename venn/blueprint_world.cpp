@@ -103,6 +103,8 @@ void NodeCall::stop(std::string reason) {
     if (frame_.reason.empty()) frame_.reason = std::move(reason);
 }
 
+std::string_view NodeCall::owner() const { return frame_.owner; }
+
 bool NodeCall::in(const Target& target, std::string_view group) const {
     return grouped(frame_.properties, *systems.targets, target, group);
 }
@@ -295,6 +297,19 @@ void Machine::Impl::expire(double seconds, double clockSeconds, Host& host) {
     for (auto& deadline : deadlines)
         if (!std::exchange(deadline.fresh, false)) deadline.remaining -= deadline.clocked ? clockSeconds : seconds;
     static const EventId due = eventNamed("alvo.venceu");
+    if (!scene->clock) {
+        for (const Deadline& lost : deadlines) {
+            if (!lost.clocked) continue;
+            const Signal signal{due, {}, lost.name, {}};
+            for (const Listener& listener : listeners[due]) {
+                Instance& instance = instances[listener.instance];
+                if (instance.halted || !hears(instance, listener.wire, signal)) continue;
+                refuse(instance, instance.program->events[listener.wire].node, kClockLost);
+                break;
+            }
+        }
+        std::erase_if(deadlines, [](const Deadline& deadline) { return deadline.clocked; });
+    }
     // Um a um: quem ouve pode começar e cancelar outros. O que nasce agora vem com `fresh`.
     for (;;) {
         const auto first = std::ranges::find_if(deadlines, [](const Deadline& d) { return !d.fresh && d.remaining <= 0; });
@@ -355,6 +370,19 @@ void Machine::Impl::drain(Host& host) {
             refuse(instance, instance.program->events[listener.wire].node, "mais de 256 eventos, ou de 64 KiB de texto, num quadro.");
             break;
         }
+}
+
+bool Machine::Impl::awaits(ActionId action, const Actions* actions) const {
+    return std::ranges::any_of(askers, [&](const Listener& asker) {
+        const Instance& instance = instances[asker.instance];
+        if (instance.halted) return false;
+        const Program& program = *instance.program;
+        const Input& wanted = inputAt(program, program.nodes[program.events[asker.wire].node], 0);
+        // Ligada a outro nó ou desconhecida, só `request` resolve: ela lê o valor ou para a regra com a causa.
+        if (wanted.kind != Input::Kind::Literal || !actions) return true;
+        const auto found = actions->find(wanted.literal.text);
+        return !found || *found == action;
+    });
 }
 
 bool Machine::Impl::request(ActionId action, const Aim& aim, Host& host, bool early) {
@@ -477,6 +505,21 @@ void Machine::Impl::watchAim(Instance& instance, std::uint32_t wireIndex, Host& 
     data[1].target = hit ? now : wire.aimed.value.target; // Ao sair, diz de quem saiu.
     wire.aimed.value.target = now;
     fireEvent(instance, wireIndex, host, data);
+    drain(host);
+}
+
+// relogio.chegou: conta quantas vezes a hora já passou, com o começo de agora nos dois lados, para que acertar a hora do
+// dia não dispare nada.
+void Machine::Impl::watchClock(Instance& instance, std::uint32_t wireIndex, std::optional<double> before, Host& host) {
+    const std::uint32_t nodeIndex = instance.program->events[wireIndex].node;
+    if (!scene->clock)
+        return refuse(instance, nodeIndex, "esta cena não tem relógio. Tire este nó ou abra uma cena com relógio.");
+    beginConsumption(instance, wireIndex);
+    const double hour = read(instance, nodeIndex, 0).number;
+    if (instance.halted || !before) return;
+    const double first = scene->clock->start() - hour;
+    if (std::floor((first + *clockAt) / 86400) <= std::floor((first + *before) / 86400)) return;
+    fireEvent(instance, wireIndex, host);
     drain(host);
 }
 

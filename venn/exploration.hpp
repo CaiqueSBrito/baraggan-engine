@@ -18,6 +18,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <vector>
@@ -33,6 +34,7 @@ struct NpcState;
 struct Body {
     glm::vec2 center, half, axis;
     float bottom, top;
+    bool operator==(const Body&) const = default;
 };
 static_assert(sizeof(Body) == 32);
 // Tapetes e outros objetos até esta altura do piso não seguram pessoas nem portas.
@@ -71,6 +73,17 @@ struct BakedLamp {
 struct Slick { glm::vec3 center; float radius, slip; };
 // Trecho pavimentado de fora de casa (calçada ou pista), retângulo girado; `earth` é terra batida.
 struct Paved { glm::vec2 center, half, axis; bool earth; };
+// Uma entidade da planta como os blueprints a veem durante a partida.
+struct Thing {
+    std::string id, name;     // `name`: como aparece para o jogador.
+    Target::Kind kind{};      // Npc, Door, Light, Object ou Rule.
+    glm::vec3 at{};           // Ponto na planta; no piso para gente e porta.
+    float yaw{}, scale = 1;   // `yaw` em graus, como na planta.
+    int body = -1, bodies{};  // Colisores próprios em Room::bodies.
+    std::optional<Body> box;  // Volume para a mira quando não há colisor; de um NPC, o do lugar na planta.
+    std::string device;       // Tipo do aparelho; vazio se não é um.
+    bool placed{};            // Peça da Biblioteca.
+};
 // Espelho posto numa parede ou num móvel; `side` e `up` são os meios lados do vidro.
 struct Mirror { glm::vec3 center, normal, side, up; };
 
@@ -118,9 +131,15 @@ struct Room {
     bool collides(int i) const { return i != rug() && !removed[i]; }
     // Pose da folha da porta aberta em `angle` radianos: cosseno, seno e deslocamento em XZ.
     glm::vec4 swung(int door, float angle) const;
-    // `instance` é o blueprint do objeto na máquina montada com `blueprints` e `lightIds`.
-    struct Trigger { Body volume; int body; uint32_t instance; std::optional<glm::vec3> grip; };
+    // `object` é o ID de quem tem o blueprint: a instância dele muda de uma máquina para outra.
+    struct Trigger { Body volume; int body; std::string object; std::optional<glm::vec3> grip; };
     std::vector<Trigger> triggers;
+    std::vector<Thing> things; // As entidades da planta, em ordem de ID.
+    const Thing* thing(std::string_view id) const; // Nulo: não há nenhuma com este ID.
+    // Traz de `now`, a mesma casa mais tarde, as peças que uma regra moveu ou escondeu.
+    void follow(const Room& now);
+    uint32_t revision{}; // Outro a cada Studio::update, que refaz `triggers` e `things`.
+    uint32_t shifted{};  // Cresce quando uma regra move, esconde ou mostra uma peça; os navegadores se refazem.
     // Pontos de pega dos objetos que os definem, no mundo; a mão vai até eles.
     std::map<std::string, glm::vec3, std::less<>> grips;
     // Puxador da folha `leaf` da porta `door`, do lado de `from`; `leaf` é o corpo que se move com ela.
@@ -177,6 +196,8 @@ float streetLevel(const View& view);
 // Primeiro contato de um raio: distância, normal da face e corpo de Room (-2 laje, -3 terreno, -1 nenhum).
 struct RayHit { float distance; glm::vec3 normal{}; int body = -1; };
 RayHit rayBox(glm::vec3 from, glm::vec3 direction, glm::vec3 low, glm::vec3 high, float limit);
+// O mesmo contra uma caixa girada, com `radius` de folga em volta; sem número de corpo.
+RayHit rayBody(const Body& box, glm::vec3 from, glm::vec3 direction, float limit, float radius = 0);
 
 // Hora e clima de abertura; a ordem é a dos canais de luz pré-calculada.
 constexpr const char* periods[] = {"Dia", "Entardecer", "Noite"};
@@ -192,7 +213,8 @@ std::vector<Downed> downedIn(std::span<const PlacedActor> npcs);
 
 class Exploration {
 public:
-    Exploration(const Room& room, const View& start, Playable playable = {});
+    // `cited`: as regras desligadas que esta partida usa. Lança std::runtime_error se uma delas não está na casa.
+    Exploration(const Room& room, const View& start, Playable playable = {}, std::vector<std::string> cited = {});
     // Gente e carros da rua: o corpo do jogador os desliza como paredes. Guarda só o span; quem o dá vive junto.
     void crowd(std::span<const Body> people) { crowd_ = people; }
     // Quem se joga: os números e o equipamento do personagem.
@@ -201,6 +223,8 @@ public:
     void become(Playable next) { who_ = std::move(next); }
     // Põe o jogador em pé no piso sob a câmera, de qualquer altura; sem cômodos, no terreno.
     void stand(View& view);
+    // Leva o jogador a outro lugar: em pé no piso `feet`, sem o móvel que arrastava nem o que examinava.
+    void put(View& view, glm::vec3 feet);
     // Tempo dos blueprints: corre mesmo sem controle do jogador e só para na pausa.
     void circuits(View& view, float dt);
     // Liga a gravação das falas, para a duração real.
@@ -208,11 +232,21 @@ public:
     // Sistemas da cena para os blueprints; nulo: nenhum.
     void join(Systems* sys) { systems = sys; }
     const Targets* targets() const { return systems ? systems->targets : nullptr; }
+    // Oferece a ação do jogador às regras, com o que está na mira, e diz se alguma ficou com ela. `early`: as que vêm
+    // antes do uso normal da casa.
+    bool request(ActionId action, bool early);
+    // Alguma regra em pé pode ficar com esta ação. Barato: não olha a mira.
+    bool awaits(ActionId action) const;
+    // Continua o nó que esperava um sistema, pela saída `exit`; ver Machine::resume.
+    bool resume(const Ticket& ticket, std::size_t exit, std::span<const Value> out = {});
     void advance(View& view, Movement input, float dt, Audio& audio);
     void interact();
     bool focused() const { return inspecting() || focus > 0; }
     bool inspecting() const { return inspection >= 0; }
-    bool pointing() const { return target >= 0 || trigger >= 0 || evidence >= 0; } // Há algo utilizável sob o olhar.
+    bool pointing() const { return target >= 0 || trigger >= 0 || evidence >= 0; } // Há algo perto sob o olhar, com ou sem uso.
+    bool usable() const; // O próximo interact() faz alguma coisa.
+    // A casa foi refeita (Room::revision): a mira apontava para os gatilhos de antes, e a do próximo passo vale.
+    void lose();
     const char* action() const;
     const char* observation() const;
     // Último blueprint que parou por erro; vazio enquanto todos rodam.
@@ -229,12 +263,30 @@ public:
     std::vector<Downed> downed();
     // Põe o NPC onde o corpo está: no blueprint, se ele está na máquina; senão guarda o ponto para `npcs()`.
     void lay(std::string_view id, glm::vec3 feet);
+    // Leva o NPC a outro lugar e acaba com a caminhada dele. Falso: ele não está nos blueprints, que por isso não o salvam.
+    bool put(std::string_view npc, glm::vec3 feet);
+    // Devolve à planta um NPC que os blueprints não têm.
+    void replant(std::string_view npc);
+    // Esconde ou volta a mostrar um NPC ou uma peça: escondido, sai de `npcs()`, da mira e do uso.
+    void show(std::string_view id, bool visible);
+    bool hidden(std::string_view id) const { return unseen.contains(id); }
+    // Outro sistema comanda este NPC ou aparelho; ver `reserve`.
+    bool claimed(std::string_view id) const { return reserved && reserved(id); }
+    // Onde está um NPC da planta agora, e o volume dele; `yaw` em radianos.
+    struct Spot { glm::vec3 feet; float yaw; };
+    Spot spot(const Thing& npc) const;
+    Body volume(const Thing& npc) const;
     // As marcas de um NPC da planta: as da máquina, se ele está nela; senão as da planta.
     std::span<const Mark> marks(const PlacedActor& placed) const;
-    // NPCs que a ocorrência encarna por conta própria: saem de npcs() e os blueprints não os comandam.
+    // NPCs e aparelhos que a ocorrência comanda por conta própria: os blueprints não os mudam, e os NPCs saem de npcs().
     void reserve(std::function<bool(std::string_view)> cast);
     // Varre uma esfera (raio zero: um raio) pela casa sólida, com portas e móveis onde estão.
-    RayHit sweep(glm::vec3 origin, glm::vec3 direction, float limit, float radius = 0) const;
+    // `through`: os corpos desta peça não contam.
+    RayHit sweep(glm::vec3 origin, glm::vec3 direction, float limit, float radius = 0, const Thing* through = nullptr) const;
+    // Piso sob o ponto, ou até 0,5 m acima dele; nulo sem nenhum.
+    std::optional<float> ground(glm::vec3 at) const;
+    // Dá para ir a pé de um ponto ao outro com as portas como estão.
+    bool reaches(const View& view, glm::vec3 from, glm::vec3 to);
     // Distância do que está no centro do olhar: a casa ou um NPC dos blueprints.
     float gaze(const View& view, float limit) const;
     // O último uso de algo da casa: a mão do corpo vai até lá. Não muda a mecânica.
@@ -265,6 +317,7 @@ private:
     friend class Live;
     friend class Case;
     friend class CaseControl;
+    friend struct Snapshot;
 
     const Room& room;
     Playable who_;
@@ -288,10 +341,16 @@ private:
     // Onde o olhar pousou na última mira, e a normal da face; é o ponto de pega de `interact()`.
     Grip sight;
     Use lastUse;
+    // Instância do dono do gatilho, um de `room.triggers`; kNoInstance se ele não está na máquina desta partida.
+    uint32_t instance(const Room::Trigger& trigger) const;
+    void bind() const;
     // NPC dono do gatilho, ou nulo quando ele é de um objeto parado.
     const NpcState* npc(const Room::Trigger& trigger) const;
     Body volume(const Room::Trigger& trigger) const;
+    Body volume(Body box, const NpcState& npc) const; // `box`: a do lugar na planta.
+    struct Lights;
     void restart();
+    Navigator& paths(); // O navegador, montado no primeiro uso.
     void report(std::optional<std::string> error);
 
     glm::vec2 position;
@@ -306,9 +365,14 @@ private:
     std::vector<uint8_t> states; // Um por luz da planta.
     // Copiar a exploração compartilha a máquina; a cópia chama restart() antes de alterá-la.
     std::shared_ptr<Machine> machine;
+    // Instâncias em `machine`, paralelas a `room.triggers`: quem troca a máquina troca junto.
+    struct Bound { std::vector<uint32_t> instances; uint32_t revision{}; };
+    mutable Bound bound; // Refeito no primeiro uso depois que o editor muda os gatilhos.
     std::vector<PlacedActor> bodies;
     std::function<bool(std::string_view)> reserved;
-    // Só existe quando a cena tem NPC.
+    std::set<std::string, std::less<>> unseen; // NPCs e peças que uma regra escondeu.
+    std::vector<std::string> cited;            // Regras desligadas que esta partida usa.
+    // Nasce com a cena, se ela tem NPC; sem nenhum, quando uma regra pergunta por um caminho.
     std::shared_ptr<Navigator> navigation;
     std::string halted;
     Machine::Halt haltAt;

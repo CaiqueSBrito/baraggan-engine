@@ -8,6 +8,7 @@ import acoustics
 import bake
 import blueprint
 import editing
+import library
 import mirrors
 import models
 import project
@@ -39,6 +40,21 @@ def devices(d, entities):
     return exported
 
 
+def describe(d, entities, index, prefix=''):
+    """Põe em cada modelo o nome que o jogador lê e os colisores que ele tem no pacote."""
+    for item in entities.values():
+        if item['kind'] == 'asset':
+            item['name'] = library.title(d['imports'], item['resource'])
+    for obj in index['objects']:
+        if obj['bodies'] and (item := entities.get(prefix+obj['path'])):
+            item['bodies'] = [obj['body'], obj['bodies']]
+
+
+def doors(building):
+    """Portas na ordem de `plan.doors`: a porta `i` do pacote é o corpo `i`."""
+    return [entity.id for entity in building.entities.values() if entity.kind == 'door']
+
+
 def prepare(doc, d, root, entities, index, previous=None, *, ready=True):
     if ready:
         studio.validate_finishes(doc, d, entities, layers=index['layers'], root=root)
@@ -56,6 +72,7 @@ def prepare(doc, d, root, entities, index, previous=None, *, ready=True):
             item.update(center=center.tolist(), half=half.tolist())
     for name in d['instances'].keys() & local.keys():
         local[name]['sound'] = acoustics.instance(d, name)
+    describe(d, local, index, root+'/')
     removed = d.get('removed', {})
     ranges = [[obj['batch'], obj['count'], obj['body'], obj['bodies']] for obj in index['objects']
               if root+'/'+obj['path'] in removed] if removed else []
@@ -67,6 +84,8 @@ def prepare(doc, d, root, entities, index, previous=None, *, ready=True):
     data = dict(entities=local, names=names, removed=ranges, layers=index['layers'], lamps=index['lamps'],
                 root=root, devices=devices(d, local), sound=acoustics.resolve(d, index, root),
                 ambients=ambients)
+    if ready:  # Antes disso, o pacote ainda tem as portas da planta anterior.
+        data['doors'] = doors(doc.buildings[root])
     seated = seats.find(doc.path, d, entities)
     if seated:
         data['seats'] = seated

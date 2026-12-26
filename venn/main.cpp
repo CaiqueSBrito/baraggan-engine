@@ -23,6 +23,10 @@
 #include "packages.hpp"
 #include "settings.hpp"
 #include "title.hpp"
+#include "domains/all.hpp"
+#include "scene_targets.hpp"
+#include "session.hpp"
+#include "player_actions.hpp"
 #include "systems.hpp"
 #include "nodes/energia.hpp"
 #include "nodes/tela.hpp"
@@ -293,16 +297,18 @@ struct Camera {
     }
 
     // No caso, relógio e clima pertencem à ocorrência: T e C são teclas do jogo.
-    void event(const SDL_Event& event, bool& panel, bool still, bool inCase) {
-        if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
-            switch (event.key.scancode) {
-            case SDL_SCANCODE_F1: panel = !panel; break;
-            case SDL_SCANCODE_F: view.flashlight = !view.flashlight; break;
-            case SDL_SCANCODE_T: if (!inCase) period = (period + 1) % 3; break;
-            case SDL_SCANCODE_C: if (!inCase) sky = (sky + 1) % 3; break;
-            default: break;
-            }
+    void key(SDL_Scancode key, bool& panel, bool inCase) {
+        switch (key) {
+        case SDL_SCANCODE_F1: panel = !panel; break;
+        case SDL_SCANCODE_F: view.flashlight = !view.flashlight; break;
+        case SDL_SCANCODE_T: if (!inCase) period = (period + 1) % 3; break;
+        case SDL_SCANCODE_C: if (!inCase) sky = (sky + 1) % 3; break;
+        default: break;
         }
+    }
+
+    void event(const SDL_Event& event, bool& panel, bool still, bool inCase) {
+        if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) key(event.key.scancode, panel, inCase);
         if (!still) follow(event);
     }
 
@@ -532,7 +538,7 @@ void panel(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor&
     ImGui::TextDisabled("%s",padHint(top > 0 ? "Mouse olhar   E usar   G mover" : "Mouse olhar, sem o painel   E usar   G mover",
                                      "RS olhar   {A} usar   {RB} mover"));
     ImGui::TextDisabled("%s",top > 0 ? "R recomeçar   F6 pausar   Esc parar"
-                                     : padHint("R restaurar   F1 painel   Esc sair","{LB} ações   {Start} painel"));
+                                     : padHint("F5 salvar   F9 carregar   R restaurar   F1 painel   Esc sair","{LB} ações   {Start} painel"));
     ImGui::End();
 }
 
@@ -611,27 +617,136 @@ std::string buildControlsText(bool padActive) {
     return keyboard;
 }
 
-// Energia e avisos do lugar para os blueprints: a ocorrência manda quando há uma; sem ela, a própria vista.
-struct Place final : Power, Screen {
-    Place(Case*& occurrence, View& scene) : game(occurrence), view(scene) {}
+// Energia, avisos e relógio do lugar para os blueprints: a ocorrência manda quando há uma; sem ela, a própria vista.
+// No save, em `lugar`: a dica sempre; a energia, a hora, o período e o céu, só quando não são da ocorrência.
+struct Place final : Power, Screen, Clock, Domain {
+    Place(Case*& occurrence, Camera& scene, const std::optional<Exploration>& playing)
+        : game(occurrence), camera(scene), player(playing) {}
     Place(const Place&) = delete;
     Place& operator=(const Place&) = delete;
-    bool on() const override { return game ? game->powered() : view.mains; }
-    void set(bool v) override { if (game) game->power(v); else view.mains = v; }
+    bool on() const override { return game ? game->powered() : camera.view.mains; }
+    void set(bool v) override { if (game) game->power(v); else camera.view.mains = v; }
     void notice(std::string_view t, float seconds) override {
         if (game) game->notice(t,seconds);
         else { text = t; left = seconds; }
     }
-    void hint(std::string_view t) override { tip = t; }
+    void hint(std::string_view t, std::string_view owner) override {
+        tip = t;
+        tipOwner = owner;
+    }
+    double now() const override { return game ? game->seconds() : seconds; }
+    double start() const override { return game ? game->startSecond() : first; }
+    // Hora do dia, de 0 a 24.
+    float hour() const { return game ? game->hours() : float(std::fmod((first+seconds)/3600,24)); }
+    // Começa a partida nesta hora do dia, em segundos.
+    void begin(double daySecond) {
+        first = daySecond;
+        seconds = 0;
+        clockPeriod = camera.period;
+    }
+    // Acerta a hora do dia sem mexer no tempo que já correu: nenhum prazo vence por isso.
+    void adjust(double daySecond) {
+        first = daySecond-seconds;
+        clockPeriod = camera.period;
+    }
+    // Trocar o período fora da ocorrência acerta o relógio.
+    void follow() { if (camera.period != clockPeriod) adjust(opening[camera.period]); }
+    void advance(float dt) override {
+        left = std::max(0.f,left-dt);
+        seconds += double(dt)*rate;
+    }
     void clear() {
         left = 0;
         tip.clear();
     }
+    std::string_view key() const override { return "lugar"; }
+    void save(nlohmann::json& out) const override {
+        if (!tip.empty()) out["dica"] = {{"texto",tip},{"dono",tipOwner}};
+        if (game) return;
+        out["energia"] = on();
+        out["inicio"] = first;
+        out["segundos"] = seconds;
+        out["periodo"] = camera.period;
+        out["ceu"] = camera.sky;
+    }
+    void check(const nlohmann::json& in) const override {
+        const auto need = [](bool right) {
+            if (!right) throw std::invalid_argument("a parte \"lugar\" do arquivo está errada");
+        };
+        need(in.is_object());
+        if (const auto shown = in.find("dica"); shown != in.end())
+            need(shown->is_object() && shown->contains("texto") && shown->at("texto").is_string() &&
+                 shown->contains("dono") && shown->at("dono").is_string());
+        if (game) return;
+        for (const char* name : {"energia","inicio","segundos","periodo","ceu"}) need(in.contains(name));
+        need(in["energia"].is_boolean() && in["inicio"].is_number() && in["segundos"].is_number() && in["segundos"] >= 0);
+        need(in["periodo"].is_number_unsigned() && in["periodo"] < std::size(periods));
+        need(in["ceu"].is_number_unsigned() && in["ceu"] < std::size(skies));
+    }
+    void load(const nlohmann::json& in) override {
+        left = 0;
+        tip.clear();
+        // Sem o blueprint que a mostrou, ninguém a tiraria: a ocorrência pode ter deixado de citar a regra.
+        if (in.contains("dica")) {
+            const std::string owner = in["dica"]["dono"];
+            const Machine* machine = player ? player->blueprintMachine() : nullptr;
+            if (machine && machine->find(owner) != Machine::kNoInstance) hint(in["dica"]["texto"].get<std::string>(),owner);
+        }
+        if (game) return;
+        if (in.is_null()) {
+            camera.view.mains = true;
+            return begin(opening[camera.period]);
+        }
+        camera.view.mains = in["energia"];
+        first = in["inicio"];
+        seconds = in["segundos"];
+        camera.period = camera.destination = clockPeriod = in["periodo"];
+        camera.sky = in["ceu"];
+        // Um crepúsculo salvo no meio termina a partir da luz que a vista guarda.
+        camera.origin = camera.view.daylight;
+        camera.progress = 0;
+    }
+    static constexpr double rate = 12; // Segundos do relógio por segundo de jogo, como nas ocorrências.
+    static constexpr double opening[] = {37800,64800,79200}; // Relógio livre: 10h30, 18h e 22h pelo período.
     Case*& game;
-    View& view;
-    std::string text, tip; // Aviso, por `left` segundos, e dica de uso, até a próxima.
+    Camera& camera;
+    const std::optional<Exploration>& player;
+    std::string text, tip, tipOwner; // Aviso, por `left` segundos, e dica de uso, até a próxima.
     float left = 0;
-    Systems systems{.power = this, .screen = this};
+    double first = 0, seconds = 0; // Relógio sem ocorrência: a hora em que a partida começou e o que correu nela.
+    int clockPeriod = 0;           // O período que acertou o relógio.
+    Systems systems{.power = this, .screen = this, .clock = this};
+};
+
+// Os sistemas de domains/ nesta partida. Numa ocorrência não há nenhum: lá, `Case` ainda cuida dos mesmos assuntos.
+class Domains {
+public:
+    explicit Domains(Systems& scene) : systems(scene) {}
+    Domains(const Domains&) = delete;
+    Domains& operator=(const Domains&) = delete;
+    ~Domains() { close(); }
+    void open(const SceneStage& stage) {
+        for (const OpenDomain make : domainOpeners) {
+            opened.push_back(make(stage));
+            systems.domains.push_back(opened.back().get());
+        }
+    }
+    void advance(float dt) { for (const auto& one : opened) one->advance(dt); }
+    // Antes de trocar o jogador, o som ou a casa. O último a abrir sai primeiro, e nenhum alcança outro ao sair.
+    void close() {
+        systems.house = nullptr;
+        systems.items = nullptr;
+        systems.sounds = nullptr;
+        systems.people = nullptr;
+        systems.beasts = nullptr;
+        systems.story = nullptr;
+        systems.domains.resize(systems.domains.size()-opened.size());
+        while (!opened.empty()) opened.pop_back();
+    }
+
+private:
+    Systems& systems;
+    std::vector<std::unique_ptr<Domain>> opened;
 };
 
 bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor& stats,
@@ -671,8 +786,9 @@ bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Moni
     float bottom = ImGui::GetIO().DisplaySize.y*.92f;
     if (game) bottom = std::min(bottom,game->draw(reticle, subtitleScale)-4.f);
     if (failed) {
+        // Acima das legendas da ocorrência, que ocupam a largura toda.
         const auto size = ImGui::GetIO().DisplaySize;
-        ImGui::SetNextWindowPos({16.f,size.y-16.f},ImGuiCond_Always,{0.f,1.f});
+        ImGui::SetNextWindowPos({16.f,bottom},ImGuiCond_Always,{0.f,1.f});
         ImGui::SetNextWindowBgAlpha(.93f);
         ImGui::Begin("##blueprint parado",nullptr,ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                      ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoFocusOnAppearing);
@@ -1014,13 +1130,11 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
     std::optional<Acoustics> acoustics;
     std::optional<Audio> audio;
     std::optional<Population> population; // Gente e carros da rua; só há com cidade e elenco.
-    int streetPeriod = 0; // Trocar o período fora da ocorrência acerta o relógio da rua.
-    float streetHour = 12;
-    // Relógio livre: 10h30, 18h e 22h pelo período, correndo a 12×.
-    constexpr float periodHour[] = {10.5f,18.f,22.f};
-    auto streetScene = [&](float hour, std::span<const PlacedActor> others) {
+    Case* game = nullptr;
+    Place place{game, camera, player};
+    auto streetScene = [&](std::span<const PlacedActor> others) {
         Population::Scene scene;
-        scene.hour = hour;
+        scene.hour = place.hour();
         scene.rain = camera.view.rain;
         scene.eye = camera.view.eye;
         scene.forward = camera.view.forward;
@@ -1028,17 +1142,44 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
         scene.others = others;
         return scene;
     };
+    SceneTargets targets;
+    PlayerActions actions;
+    place.systems.targets = &targets;
+    place.systems.actions = &actions;
+    place.systems.domains = {&place, &targets};
+    Domains domains{place.systems};
+    // Povoa a rua outra vez, na hora do lugar e em volta do jogador.
+    auto populate = [&] {
+        if (!renderer.room().city || !actors) return;
+        population.emplace(renderer.room(),actors->characters());
+        population->settle(streetScene(player->npcs()),60.f);
+    };
+    // O que serve a partida sai antes do jogador, do som e da casa.
+    auto leave = [&] {
+        domains.close();
+        targets.close();
+    };
+    // Depois de `listen`: os domínios recebem o som pronto.
     auto enter = [&] {
+        leave();
+        actions.clear();
+        place.begin(occurrenceSpec ? double(occurrenceSpec->clock) : Place::opening[camera.period]);
         const auto& profiles = renderer.room().profiles;
         if (actors) actors->setMotion(profiles ? *profiles : nlohmann::json{});
         if (fallen) fallen->clear();
-        player.emplace(renderer.room(),camera.view,Case::playerIn(renderer.room(),occurrenceSpec ? std::string_view(occurrenceSpec->player) : std::string_view{}));
-        if (renderer.room().city && actors) {
-            population.emplace(renderer.room(),actors->characters());
-            streetPeriod = camera.period;
-            streetHour = occurrenceSpec ? float(occurrenceSpec->clock)/3600.f : periodHour[camera.period];
-            population->settle(streetScene(streetHour,player->npcs()),60.f);
-        }
+        player.emplace(renderer.room(),camera.view,Case::playerIn(renderer.room(),occurrenceSpec ? std::string_view(occurrenceSpec->player) : std::string_view{}),
+                       occurrenceSpec ? occurrenceSpec->rules : std::vector<std::string>{});
+        if (editor && editor->playHere) player->stand(camera.view);
+        // As luzes que uma regra citada comanda só se conhecem com a máquina desta partida.
+        const Machine* machine = player->blueprintMachine();
+        renderer.world().controlled = machine ? machine->controlled() : LightMask{};
+        place.systems.signals.clear();
+        player->join(&place.systems);
+        targets.open(*player,renderer.world(),camera.view,[&](std::string_view id, glm::vec3 at, float yaw, float scale) {
+            renderer.placeModel(id,at,yaw,scale);
+        });
+        populate();
+        if (!occurrenceSpec) domains.open({place.systems,*player,renderer,*acoustics,*audio,camera.view});
     };
     auto listen = [&] {
         acoustics.emplace(renderer.room());
@@ -1049,26 +1190,26 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
     auto begin = [&] {
         camera = *opening;
         enter();
-        if (editor->playHere) player->stand(camera.view);
     };
     if (gameSpec) {
         listen();
     } else if (!editor && (!opts.benchmark || profile) && !opts.capture) {
-        enter();
         listen();
+        enter();
     }
     std::optional<Incident> incident;
     auto openIncident = [&](const fs::path& packagePath, const OccurrenceSpec& spec) {
         incident.emplace(packagePath, renderer, *acoustics, *audio, spec);
     };
     if (occurrenceSpec) openIncident(opts.package ? fs::path(opts.package) : packagesDir() / "casa.vig", *occurrenceSpec);
-    Case* game = incident ? &incident->game : nullptr;
-    Place place{game, camera.view};
-    if (game && fallen) game->attachFallen(*fallen);
-    if (game) {
-        player->reserve([game](std::string_view npc) { return game->claims(npc); });
+    auto enterCase = [&] {
+        game = &incident->game;
+        if (fallen) game->attachFallen(*fallen);
+        player->reserve([game](std::string_view id) { return game->claims(id); });
+        targets.add([game](std::vector<Being>& out) { game->beings(out); });
         shapeCreatures(game->creatures,*actors);
-    }
+    };
+    if (incident) enterCase();
     CreaturePoses creaturePoses;
     Gamepad gamepad;
     const PadMap& padMap = game ? casePad : freePad;
@@ -1105,7 +1246,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
     bool asked = opts.upscale != Upscale::Off;
     bool askedRays = opts.rays;
     bool unsaved = false, hadSession = false, loadingShown = false, quitRequested = false;
-    float initialElapsed = game ? game->state.elapsed : 0.f;
+    double initialElapsed = place.now(); // Relógio da partida no último começo ou carregamento.
     uint64_t lastSaveRev = game ? game->saveRevision() : 0;
     uint64_t lastLoadRev = game ? game->loadRevision : 0;
 
@@ -1129,6 +1270,68 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
     if (usePrefs) applySettings();
     if (gameSpec) menu.openTitle(prefDir);
 
+    // O corpo, o som, a lente e a poeira recomeçam com a partida que entrou.
+    auto renew = [&] {
+        avatar.reset();
+        if (audio) audio->reset();
+        lens = {};
+        dust.reset();
+    };
+    // Sem ocorrência, a partida é um arquivo por lugar. O teste do editor e os percursos não gravam.
+    const auto savesFree = [&] { return player && !game && !editor && !replay.active(); };
+    const auto sessionFile = [&] { return sessionPath(loadedPackage,gameSpec.has_value()); };
+    const auto sessionScene = [&] { return SessionScene{*player,camera.view,fallen ? &*fallen : nullptr}; };
+    // Vazio: salvou.
+    auto saveFree = [&] {
+        auto problem = saveSession(sessionFile(),sessionScene());
+        if (problem.empty()) unsaved = false;
+        return problem;
+    };
+    // Vazio: carregou.
+    auto loadFree = [&] {
+        auto problem = loadSession(sessionFile(),sessionScene());
+        if (!problem.empty()) return problem;
+        actions.clear();
+        populate();
+        renew();
+        applySettings();
+        initialElapsed = place.now();
+        unsaved = false;
+        return problem;
+    };
+
+    // O menu, um painel ou a pausa recebem as teclas, e não as regras.
+    const auto blocked = [&] {
+        return !player || menu.open() ||
+               (game && (game->pointerOpen() || game->paused() || game->photoMode() || game->seated()));
+    };
+    // Oferece a tecla às regras. Verdadeiro: uma ficou com ela, e o uso de sempre não acontece.
+    auto offer = [&](SDL_Scancode key, bool shift) {
+        actions.press(key);
+        const auto action = actionOf(key,shift);
+        if (!action || blocked()) return false;
+        if (player->request(*action,true)) return true; // Regra acima de 100.
+        const bool house = key == SDL_SCANCODE_E && !shift && player->usable() &&
+                           (!game || game->allowsInteraction(*player));
+        return !house && player->request(*action,false); // O uso da casa vem antes das regras até 100.
+    };
+    // Uma tecla apertada, venha do teclado, do controle ou do canal local. Verdadeiro: acabou numa regra.
+    auto press = [&](SDL_Scancode key, bool shift, ReplayInput& controls) {
+        if (offer(key,shift)) {
+            actions.take(key);
+            return true;
+        }
+        if (game) game->key(key);
+        else if (key == SDL_SCANCODE_R) controls.reset = true;
+        else if ((key == SDL_SCANCODE_F5 || key == SDL_SCANCODE_F9) && savesFree()) {
+            const bool saving = key == SDL_SCANCODE_F5;
+            const auto problem = saving ? saveFree() : loadFree();
+            place.notice(!problem.empty() ? problem : saving ? "Sessão salva." : "Sessão carregada.",5.f);
+        }
+        if (key == SDL_SCANCODE_E && !(game && game->pointerOpen())) controls.interact = true;
+        return false;
+    };
+
 #ifdef VIGILIA_DEVELOPMENT
     std::optional<CaseControl> control;
     // Gente da rua pelo canal live: relógio livre, tiro no chão e assentamento.
@@ -1138,29 +1341,41 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
         if (!population) throw std::runtime_error("Sem população: a cena não tem cidade");
         if (args.contains("hour")) {
             if (game) throw std::runtime_error("O relógio da ocorrência é o do caso");
-            streetHour = args.at("hour").get<float>();
+            place.adjust(args.at("hour").get<double>()*3600);
         }
         if (args.contains("shot")) population->shoot({args.at("shot")[0].get<float>(),args.at("shot")[1].get<float>()});
-        if (args.contains("settle")) population->settle(streetScene(streetHour,player->npcs()),args.at("settle").get<float>());
+        if (args.contains("settle")) population->settle(streetScene(player->npcs()),args.at("settle").get<float>());
         return streetAsked = true;
     };
     auto populationReply = [&](nlohmann::json& result) {
         if (!std::exchange(streetAsked,false)) return false;
         const auto [people,cars,idle] = population->count();
-        result["street"] = {{"people",people},{"cars",cars},{"idle",idle},{"hour",streetHour}};
+        result["street"] = {{"people",people},{"cars",cars},{"idle",idle},{"hour",place.hour()}};
         return true;
     };
     auto bindControl = [&] {
         if (!live) return;
         control.reset();
-        if (game) {
-            control.emplace(*game,*player,renderer.room(),camera.view,
+        if (player) {
+            control.emplace(game,*player,renderer.room(),camera.view,
                             [&](std::string_view id) { return live->locate(camera.view,renderer.room(),id); },
-                            [&] { gamepad.start(window,casePad,true); });
-            live->incident = occurrenceSpec->id;
-        } else {
-            live->incident.clear();
+                            [&] { gamepad.start(window,game ? casePad : freePad,true); },
+                            PlayPort{
+                                .press = [&](const CaseAction& action, ReplayInput& controls) {
+                                    if (menu.open() || press(action.key,action.shift,controls)) return;
+                                    // Como no controle, F1 abre o guia da ocorrência sem o painel do motor.
+                                    if (!game || action.key != SDL_SCANCODE_F1) camera.key(action.key,show,game != nullptr);
+                                },
+                                .release = [&](SDL_Scancode key) {
+                                    actions.release(key);
+                                    if (game) game->release(key);
+                                },
+                                .power = [&] { return place.on(); },
+                                .daySecond = [&] { return std::fmod(place.start()+place.now(),86400); },
+                                .message = [&] { return game ? game->feedback() : place.left > 0 ? place.text : std::string(); },
+                                .hint = [&] { return place.tip; }});
         }
+        live->incident = game ? occurrenceSpec->id : std::string();
     };
     if (live) bindControl();
 #endif
@@ -1168,6 +1383,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
     auto clearSession = [&] {
         camera.look(window, false);
         if (game) game->setExternalPause(false);
+        leave();
         place.clear();
 #ifdef VIGILIA_DEVELOPMENT
         control.reset();
@@ -1177,17 +1393,14 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
         incident.reset();
         game = nullptr;
         occurrenceSpec.reset();
-        avatar.reset();
         population.reset();
         player.reset();
         if (fallen) fallen->clear();
-        dust.reset();
-        lens = {};
+        renew();
         stance = {};
         npcVoice = false;
-        if (audio) audio->reset();
         unsaved = false;
-        initialElapsed = 0.f;
+        initialElapsed = 0;
         lastSaveRev = 0;
         lastLoadRev = 0;
     };
@@ -1261,10 +1474,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
         applySettings();
         enter();
         openIncident(occ.package, *occurrenceSpec);
-        game = &incident->game;
-        if (fallen) game->attachFallen(*fallen);
-        player->reserve([game](std::string_view npc) { return game->claims(npc); });
-        shapeCreatures(game->creatures, *actors);
+        enterCase();
         gamepad.setMap(casePad);
 #ifdef VIGILIA_DEVELOPMENT
         bindControl();
@@ -1284,7 +1494,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
         }
         menu.close();
         unsaved = false;
-        initialElapsed = game->state.elapsed;
+        initialElapsed = place.now();
         lastSaveRev = game->saveRevision();
         lastLoadRev = game->loadRevision;
     };
@@ -1305,6 +1515,9 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
                     lastSaveRev = game->saveRevision();
                     unsaved = false;
                 }
+            } else if (savesFree()) {
+                const auto problem = saveFree();
+                menu.setNotice(problem.empty() ? "Sessão salva." : problem);
             }
             break;
         case TitleMenu::MenuAction::Kind::Load:
@@ -1315,7 +1528,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
                 incident->advance(*player, camera.view, *audio, 0.f);
                 if (game->loadRevision != before) {
                     lastLoadRev = game->loadRevision;
-                    initialElapsed = game->state.elapsed;
+                    initialElapsed = place.now();
                     unsaved = false;
                     game->setExternalPause(false);
                     applySettings();
@@ -1323,6 +1536,10 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
                 } else {
                     menu.setNotice(game->feedback());
                 }
+            } else if (savesFree()) {
+                const auto problem = loadFree();
+                if (problem.empty()) menu.close();
+                else menu.setNotice(problem);
             }
             break;
         case TitleMenu::MenuAction::Kind::Quit:
@@ -1347,7 +1564,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
         menuCaps.dlssAvailable = renderer.upscaleUnavailable().empty();
         menuCaps.raysReason = renderer.raysUnavailable();
         menuCaps.hasGameSpec = gameSpec.has_value();
-        menuCaps.hasCase = game != nullptr;
+        menuCaps.canSave = game || savesFree();
         menuCaps.unsaved = unsaved;
         menuCaps.pauseAllowed = pauseAllowed;
         if (menu.screen() == TitleMenu::Screen::Options && menu.tab() == TitleMenu::OptionsTab::Controls)
@@ -1413,6 +1630,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
         ReplayInput controls{};
         bool paused = false, single = false;
         bool driven = pilot.has_value(); // Roteiro ou ação pedida pelo canal local: o teclado não entra.
+        SDL_Scancode kept = SDL_SCANCODE_UNKNOWN; // A que o canal local segura.
         if (profile && !benchmark.warmup && benchmark.times.empty()) profile->begin(renderer,*player,*audio);
 #ifdef VIGILIA_DEVELOPMENT
         if (live) {
@@ -1421,6 +1639,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
             if (control && control->busy()) {
                 live->step = true;
                 driven = control->drives();
+                kept = control->holding();
             }
             paused = live->paused;
             single = live->step;
@@ -1428,12 +1647,12 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
             if (live->clockSet) {
                 camera.destination = camera.period;
                 camera.progress = 1;
-                streetHour = float(camera.view.time)/3600.f;
-                streetPeriod = camera.period;
+                place.adjust(camera.view.time);
                 live->clockSet = false;
             }
         }
 #endif
+        targets.frame(camera.view); // Depois do canal local, que pode recarregar a casa.
         bool liveBusy = false;
 #ifdef VIGILIA_DEVELOPMENT
         liveBusy = control && control->busy();
@@ -1454,6 +1673,17 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
         gamepad.begin(scene());
         SDL_Event event;
         while (gamepad.poll(event,scene())) {
+            // A soltura chega sempre, com menu ou painel aberto ou o canal local conduzindo: senão a ação segurada ficaria
+            // presa. O roteiro e a tecla que o canal segura não dependem da janela.
+            if (!pilot) {
+                if (event.type == SDL_EVENT_KEY_UP && event.key.scancode != kept) {
+                    actions.release(event.key.scancode);
+                    if (game) game->release(event.key.scancode);
+                } else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+                    actions.clear(kept);
+                    if (game && kept != SDL_SCANCODE_E) game->release(SDL_SCANCODE_E);
+                }
+            }
             if (menu.open()) {
                 ImGui_ImplSDL3_ProcessEvent(&event);
                 if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
@@ -1471,11 +1701,6 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
             const bool gui = editor || show ||
                 (game && (game->pointerOpen() || game->monitorOpen() || game->photoMode() || game->paused()));
             if (gui && !(camera.looking && event.type == SDL_EVENT_MOUSE_MOTION)) ImGui_ImplSDL3_ProcessEvent(&event);
-            // A soltura chega sempre, mesmo com painel aberto: senão a ação segurada ficaria presa.
-            if (game && !driven) {
-                if (event.type == SDL_EVENT_KEY_UP) game->release(event.key.scancode);
-                else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) game->release(SDL_SCANCODE_E);
-            }
             if ((editor || show) && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode != SDL_SCANCODE_F1 &&
                 event.key.scancode != SDL_SCANCODE_ESCAPE &&
                 ImGui::GetIO().WantCaptureKeyboard &&
@@ -1526,11 +1751,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
             if (!player || (paused && !single) || profile || driven || (replay.active() && !replay.live())) continue;
             if (editor && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F1) continue;
             if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
-                if (game) {
-                    game->key(event.key.scancode);
-                } else if (event.key.scancode == SDL_SCANCODE_R) controls.reset = true;
-                if (event.key.scancode == SDL_SCANCODE_E && !(game && game->pointerOpen()))
-                    controls.interact = true;
+                if (press(event.key.scancode,event.key.mod & SDL_KMOD_SHIFT,controls)) continue;
                 if (replay.active()) {
                     switch (event.key.scancode) {
                     case SDL_SCANCODE_F: controls.toggleFlashlight = true; break;
@@ -1546,6 +1767,8 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
             if (game && gamepad.active() && event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F1) continue;
             camera.event(event,show,player->focused() || (game && (game->paused() || game->pointerOpen())),game != nullptr);
         }
+        // O que abriu por cima do jogo fica com as teclas; o que estava segurado acaba.
+        if (blocked() || (show && !wasShow) || (editor && editor->mode != Editor::Playing)) actions.clear();
         if (wasShow && !show && usePrefs && panelDirty) {
             saveSettings(prefDir, persisted);
             panelDirty = false;
@@ -1564,7 +1787,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
             }
             if (game->loadRevision != lastLoadRev) {
                 lastLoadRev = game->loadRevision;
-                initialElapsed = game->state.elapsed;
+                initialElapsed = place.now();
                 unsaved = false;
             }
             game->setExternalPause(menu.inPause());
@@ -1596,21 +1819,16 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
             Span span(Slice::Harness);
             controls.movement = pilot->input(*game,*player,renderer.room(),camera.view);
         }
-        bool flashlight = pilot && pilot->flashlight();
 #ifdef VIGILIA_DEVELOPMENT
-        if (control && control->busy()) control->input(controls,flashlight);
+        if (control && control->busy()) control->input(controls);
 #endif
+        if (actions.taken(SDL_SCANCODE_G)) controls.movement.grab = false;
         if (replay.active()) {
             controls.forward = camera.view.forward;
             controls = replay.input(controls,camera.view,*player);
         }
         if (pilot) route.stage = pilot->stage();
-        if (flashlight) { // O F do roteiro segue o tratamento do teclado.
-            SDL_Event key{};
-            key.type = SDL_EVENT_KEY_DOWN;
-            key.key.scancode = SDL_SCANCODE_F;
-            camera.event(key,show,true,true);
-        }
+        if (pilot && pilot->flashlight()) camera.key(SDL_SCANCODE_F,show,true); // Como no teclado.
         if (game && game->pointerOpen()) controls.movement = {};
         if (controls.reset && !menu.open()) {
             place.clear();
@@ -1621,10 +1839,9 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
                 applySettings();
                 enter();
             }
-            avatar.reset();
-            if (audio) audio->reset();
-            lens = {};
-            dust.reset();
+            renew();
+            initialElapsed = place.now();
+            unsaved = false;
         }
         if (replay.active()) {
             camera.view.forward = controls.forward;
@@ -1635,7 +1852,6 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
         }
         if (player && !player->who().can(Gear::Flashlight)) camera.view.flashlight = false;
         if (player) player->attach(audio ? &*audio : nullptr);
-        if (player) player->join(&place.systems);
         if (!menu.open() && controls.interact && (!game || (!game->paused() && game->allowsInteraction(*player)))) player->interact();
         const bool running = !menu.inPause() && (!paused || single) && (!editor || editor->mode == Editor::Playing);
         const auto cameraStart = profile ? SDL_GetTicksNS() : 0;
@@ -1652,18 +1868,18 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
             }
         } else {
             if (running && (!game || !game->paused())) camera.advance(dt);
+            if (running) place.follow();
             if (population && running && (!game || !game->paused())) {
-                if (std::exchange(streetPeriod,camera.period) != camera.period) streetHour = periodHour[camera.period];
-                streetHour = game ? game->hours() : std::fmod(streetHour + float(dt)*12.f/3600.f,24.f);
-                Population::Scene scene = streetScene(streetHour,game ? game->people(*player) : player->npcs());
+                Population::Scene scene = streetScene(game ? game->people(*player) : player->npcs());
                 if (game) scene.shots = game->shots();
                 population->advance(float(dt),scene);
             }
             if (player && running) {
                 const auto physicsStart = profile ? SDL_GetTicksNS() : 0;
                 if (!game || !game->paused()) {
-                    place.left = std::max(0.f,place.left-float(dt));
+                    place.advance(float(dt));
                     player->circuits(camera.view,float(dt));
+                    domains.advance(float(dt));
                     if (!game || !game->seated()) {
                         if (population) player->crowd(population->solids());
                         player->advance(camera.view,controls.movement,float(dt),*audio);
@@ -1672,10 +1888,8 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
                 }
                 if (incident) incident->advance(*player,camera.view,*audio,float(dt));
                 else acoustics->update(camera.view);
-                if (game && !game->paused()) {
-                    feel(gamepad,*game,camera.view.eye);
-                    if (dt > 0. && game->state.elapsed > initialElapsed) unsaved = true;
-                }
+                if (game && !game->paused()) feel(gamepad,*game,camera.view.eye);
+                if (dt > 0. && (!game || !game->paused()) && place.now() > initialElapsed) unsaved = true;
                 dust.advance(player->feet(), float(dt));
                 if (game) while (!game->wallImpacts.empty()) {
                     const auto& impact = game->wallImpacts.front();
@@ -1786,6 +2000,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
             const auto shown = camera.view.area;
             if (previousMode != editor->mode) camera.look(window,false);
             if (editor->mode == Editor::Editing && player) {
+                leave();
                 player.reset();
                 place.clear();
                 population.reset();
@@ -1812,9 +2027,9 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
                 }
                 opening.emplace(from,options);
                 failure.clear();
+                listen();
                 begin();
                 camera.view.area = shown;
-                listen();
                 dust.reset();
             } else if (editor->mode == Editor::Paused) {
                 audio->update(camera.view.eye,camera.view.forward,0,muted);

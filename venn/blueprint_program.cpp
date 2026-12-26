@@ -294,7 +294,8 @@ std::string pinProblem(const PinSpec& pin, const Value& value) {
 bool isEvent(Op op) {
     return op == Op::Switch || op == Op::ObjectActivated || op == Op::ObjectReceived ||
         op == Op::Start || op == Op::Interval || op == Op::NpcActivated || op == Op::NpcNear ||
-        op == Op::NpcArrived || op == Op::Fact || op == Op::ActionAsked || op == Op::Entered || op == Op::AimChanged;
+        op == Op::NpcArrived || op == Op::Fact || op == Op::ActionAsked || op == Op::Entered || op == Op::AimChanged ||
+        op == Op::ClockReached;
 }
 
 bool isValue(Op op) {
@@ -314,6 +315,7 @@ Op opFor(const NodeSpec& spec) {
     if (name == "objeto.ligado") return Op::ObjectReceived;
     if (name == "evento.inicio") return Op::Start;
     if (name == "evento.intervalo") return Op::Interval;
+    if (name == "relogio.chegou") return Op::ClockReached;
     if (name == "objeto.ligar") return Op::Connect;
     if (name == "luz.acender") return Op::LightOn;
     if (name == "luz.apagar") return Op::LightOff;

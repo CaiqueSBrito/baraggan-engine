@@ -29,6 +29,7 @@ public:
     Systems& systems;
     Host& host;
 
+    std::string_view owner() const;    // Objeto ou regra que tem o blueprint.
     bool given(std::size_t pin) const; // Ligado ou com valor no grafo.
     double number(std::size_t pin, double otherwise = 0) const;
     bool flag(std::size_t pin, bool otherwise = false) const;

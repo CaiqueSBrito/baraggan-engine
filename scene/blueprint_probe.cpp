@@ -50,7 +50,7 @@ struct Board final : Screen {
     void notice(std::string_view text, float seconds) override {
         shown.push_back(Json::array({std::string(text), seconds}));
     }
-    void hint(std::string_view text) override { tip = text; }
+    void hint(std::string_view text, std::string_view) override { tip = text; }
     Json shown = Json::array();
     std::string tip;
 };
@@ -62,6 +62,7 @@ struct Things final : Targets, Actions, Clock {
         Target target;
         glm::vec3 at{};
         std::vector<std::string> groups;
+        std::string stuck; // Por que não some nem anda; vazio: some e anda.
         bool gone = false;
     };
     explicit Things(const Json& world) {
@@ -71,6 +72,7 @@ struct Things final : Targets, Actions, Clock {
         for (const auto& id : world.value("acoes", Json::array())) actions.push_back(id);
         clocked = world.contains("relogio");
         rate = world.value("relogio", 1.);
+        origin = world.value("inicio", 0.);
     }
     void add(const std::string& id, const Json& thing) {
         Thing next{id, {Target::Kind::Object, std::uint32_t(list.size()), 1, {}, {}}, {}, {}};
@@ -79,6 +81,7 @@ struct Things final : Targets, Actions, Clock {
         else if (kind == "luz") next.target.kind = Target::Kind::Light;
         else if (kind == "regra") next.target.kind = Target::Kind::Rule;
         place(next, thing);
+        next.stuck = thing.value("preso", std::string());
         for (const auto& group : thing.value("grupos", Json::array())) next.groups.push_back(group);
         list.push_back(std::move(next));
     }
@@ -113,10 +116,17 @@ struct Things final : Targets, Actions, Clock {
     bool reaches(const Target&, const Target&) const override { return true; }
     Target player() const override { return list.front().target; }
     const Aim& aim() const override { return aimed; }
-    void show(const Target& target, bool visible) override { list[target.index].gone = !visible; }
-    bool move(const Target& target, const Target& to) override {
-        list[target.index].at = *at(to);
-        return true;
+    std::string_view show(const Target& target, bool visible) override {
+        Thing& thing = list[target.index];
+        if (thing.stuck.empty()) thing.gone = !visible;
+        return thing.stuck;
+    }
+    std::string_view move(const Target& target, const Target& to) override {
+        Thing& thing = list[target.index];
+        if (!thing.stuck.empty()) return thing.stuck;
+        thing.at = *at(to);
+        if (target.kind == Target::Kind::Npc) machine->put(thing.id, thing.at); // De dentro do nó, como fará a cena.
+        return {};
     }
     std::optional<ActionId> find(std::string_view id) const override {
         const auto found = std::ranges::find(actions, id);
@@ -124,13 +134,15 @@ struct Things final : Targets, Actions, Clock {
     }
     bool held(ActionId action) const override { return holding == int(action); }
     double now() const override { return seconds; }
+    double start() const override { return origin; }
 
     std::vector<Thing> list;
     std::vector<std::string> actions;
     Aim aimed;
     int holding = -1;
-    double seconds = 0, rate = 1;
+    double seconds = 0, rate = 1, origin = 0;
     bool clocked = false;
+    Machine* machine = nullptr; // A que roda agora.
 };
 
 // Sem jogo por trás: luz e ligação não fazem nada. Cada sistema só existe quando "mundo" o pede.
@@ -175,6 +187,7 @@ namespace {
 // Roda os passos até o primeiro erro; `asked` guarda a resposta de cada "pedir" e "responder".
 std::optional<std::string> play(Machine& machine, Quiet& host, const Json& steps, Json& asked) {
     std::optional<std::string> error;
+    if (host.things) host.things->machine = &machine;
     const auto frame = [&] {
         if (host.things) host.things->seconds += dt * host.things->rate;
         if (!error) error = machine.advance(dt, host);
@@ -218,6 +231,16 @@ std::optional<std::string> play(Machine& machine, Quiet& host, const Json& steps
             auto& thing = host.things->called(step.at("mudar").get<std::string>());
             Things::place(thing, step);
             thing.gone = step.value("some", false);
+        } else if (step.contains("relogio")) {
+            // Muda o ritmo, pula segundos ou acerta o começo do relógio; nulo o tira da cena.
+            const auto& change = step.at("relogio");
+            if (change.is_null()) {
+                host.scene.clock = nullptr;
+                continue;
+            }
+            host.things->rate = change.value("ritmo", host.things->rate);
+            host.things->seconds += change.value("pula", 0.);
+            host.things->origin = change.value("inicio", host.things->origin);
         } else {
             for (int i = 0; i < step.at("quadros").get<int>() && !error; ++i) frame();
         }
@@ -246,7 +269,8 @@ Json costOf(Machine& machine, Quiet& host, int frames) {
 int main() try {
     // Entrada: {"dados": casa no formato do editor, "passos": ver play(), "luzes": [ids] opcional,
     // "citadas": regras desligadas que a partida usa,
-    // "mundo": {"energia": bool, "tela": bool, "alvos": {id: {tipo, lugar, grupos}}, "acoes": [ids], "relogio": ritmo}, tudo opcional,
+    // "mundo": {"energia": bool, "tela": bool, "alvos": {id: {tipo, lugar, grupos, preso: causa}}, "acoes": [ids],
+    // "relogio": ritmo, "inicio": segundos desde a meia-noite}, tudo opcional,
     // "restaurar": save opcional, "dados_depois" e "passos_depois": a máquina restaurada, se for outra, e o que roda nela,
     // "custo": quadros a medir}.
     // Saída: antes, depois, salvo, erro; energia (bool ou null), avisos ([texto, segundos]), dica, pedidos, luzes,

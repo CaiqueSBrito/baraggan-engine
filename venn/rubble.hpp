@@ -50,6 +50,9 @@ public:
 
     // O Room deve vir do bake, sem o sufixo de sync. Só preserva escombros da mesma residência.
     void replaceRoom(const Room& room);
+    // Antes de advance: leva ao lugar de agora as peças que uma regra moveu ou escondeu (Room::shifted) e acorda os
+    // escombros encostados nelas.
+    void follow(const Room& room);
     // No F9 a planta fornece todas as formas na ordem dos impactos. O save só fornece poses.
     void collapse(std::span<const Fragment> fragments, const Snapshot* saved = nullptr);
     Snapshot snapshot() const;

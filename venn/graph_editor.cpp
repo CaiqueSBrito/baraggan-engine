@@ -39,7 +39,8 @@ constexpr Kind kinds[] = {
     {"npc","NPC",{.72f,.62f,.95f,1}},{"lugar","Lugar",{.56f,.82f,.74f,1}},{"alvo","Alvo",{.76f,.92f,.28f,1}}};
 // Donos e alvos que não são tipo de pino.
 struct Owner { const char *name, *label; };
-constexpr Owner owners[] = {{"switch","Interruptor"},{"object","Objeto vazio"},{"sound","Som"},{"regra","Regra da cena"}};
+constexpr Owner owners[] = {{"switch","Interruptor"},{"object","Objeto vazio"},{"sound","Som"},{"regra","Regra da cena"},
+                            {"door","Porta"}};
 constexpr const char* variableTypes[] = {"number","bool","text"};
 constexpr const char* referenceTypes[] = {"light","asset","npc","lugar","alvo"};
 constexpr const char* poseNames[] = {

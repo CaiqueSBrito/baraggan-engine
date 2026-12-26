@@ -222,6 +222,7 @@ def _execute_occurrence(args):
         vestigios=args.vestigio,
         aviso=args.aviso,
         rotulo=args.rotulo,
+        regras=args.regra,
         district=args.district,
     )
 
@@ -344,6 +345,8 @@ def _parser():
                             help='Vestígio no formato id|titulo|nota|x,y,z[|alcance] (repetível)')
     occ_create.add_argument('--aviso', default=None, help='Texto inicial de abertura.aviso')
     occ_create.add_argument('--rotulo', default=None, help='Rótulo da ocorrência no cabeçalho')
+    occ_create.add_argument('--regra', action='append', default=[], metavar='ID',
+                            help='Regra da cena que vale nesta ocorrência: <casa>/regra/<chave> (repetível)')
     occ_create.add_argument('--district', type=Path, default=None, help='Arquivo do bairro')
     occ_create.add_argument('--json', action='store_true', help='Emitir JSON em uma linha')
     return parser

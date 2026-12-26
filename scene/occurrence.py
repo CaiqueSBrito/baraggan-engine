@@ -42,6 +42,7 @@ def main_studio():
 ID_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,31}$')
 TRACE_RE = re.compile(r'^[a-z0-9-]{1,32}$')
 CLOCK_RE = re.compile(r'^(\d{2}):(\d{2})$')
+RULE_RE = re.compile(r'[^/\s](?:[^/]*[^/\s])?/regra/[^/\s](?:[^/]*[^/\s])?')
 PLAYER_RADIUS = .25
 
 # Regras por elenco: hospedeiro (chave de morador em when) e catálogo de provas do C++.
@@ -412,6 +413,37 @@ def _check_player_place(manifest, doc, owner):
                       f'Escolha um personagem da cena ou "{usual}"')
 
 
+def _check_rules(value, owner):
+    """`regras` cita regras da cena; só `_check_rules_place` confere se o lugar as tem."""
+    if not isinstance(value, list):
+        raise Invalid(owner, 'regras', 'lista inválida', 'Use uma lista de IDs, como ["A/regra/trancas"].')
+    if not value:
+        raise Invalid(owner, 'regras', 'lista vazia', 'Cite ao menos uma regra ou apague a chave "regras".')
+    for index, rule in enumerate(value):
+        if not isinstance(rule, str) or not RULE_RE.fullmatch(rule):
+            raise Invalid(owner, f'regras[{index}]', f'id de regra inválido: {rule!r}',
+                          'Use <casa>/regra/<chave>, como "A/regra/trancas".')
+        if rule in value[:index]:
+            raise Invalid(owner, f'regras[{index}]', f'regra repetida: "{rule}"', 'Cite cada regra uma vez.')
+    return list(value)
+
+
+def _check_rules_place(manifest, doc, owner):
+    """Recusa regra citada que o lugar não tem ou que está sem blueprint, dizendo o id."""
+    cited = manifest.get('regras')
+    if not cited:
+        return
+    data = studio.contents(doc.data)
+    rules = data.get('rules', {})
+    for index, rule in enumerate(cited):
+        if rule not in rules:
+            raise Invalid(owner, f'regras[{index}]', f'a regra "{rule}" não existe nesta cena',
+                          'Tire-a da ocorrência ou, se ela é nova no editor, publique a cena antes.')
+        if rule not in data['bindings']:
+            raise Invalid(owner, f'regras[{index}]', f'a regra "{rule}" está sem blueprint',
+                          'Escolha o blueprint dela em Regras da cena e publique, ou tire-a da ocorrência.')
+
+
 def _items(value, owner, field):
     if not isinstance(value, list):
         raise Invalid(owner, field, 'lista inválida', f'Use uma lista em {field}.')
@@ -424,7 +456,7 @@ def validate(data, *, expected_id=None):
         raise Invalid('manifesto', 'raiz', 'manifesto inválido', 'Informe um objeto JSON.')
     raw_id = data.get('id')
     owner = f'occurrence/{raw_id}' if isinstance(raw_id, str) and ID_RE.fullmatch(raw_id) else 'manifesto'
-    _require_keys(data, owner, 'manifesto', TOP_KEYS, optional=('criaturas', 'jogador'))
+    _require_keys(data, owner, 'manifesto', TOP_KEYS, optional=('criaturas', 'jogador', 'regras'))
 
     fmt = _require_int(data['formato'], owner, 'formato')
     if fmt != 1:
@@ -575,6 +607,7 @@ def validate(data, *, expected_id=None):
         'vestigios': traces,
         **({'criaturas': _check_creatures(data['criaturas'], owner)} if 'criaturas' in data else {}),
         **({'jogador': _check_player(data['jogador'], owner)} if 'jogador' in data else {}),
+        **({'regras': _check_rules(data['regras'], owner)} if 'regras' in data else {}),
     }
 
 
@@ -739,6 +772,7 @@ def create(
     vestigios=(),
     aviso=None,
     rotulo=None,
+    regras=(),
     district=None,
 ):
     occ_id = _check_id(identifier)
@@ -757,6 +791,7 @@ def create(
             raise Invalid(owner, 'casa', f'este projeto não tem bairro; casa "{casa}" não existe',
                           'Omita --casa ou informe --district.')
         plan_path, offset = project.PLAN.resolve(), (0.0, 0.0, 0.0)
+        doc = editing.Document(plan_path)
         local = {'planta': _relative_to_scene(plan_path)}
     else:
         doc = _district(project.DISTRICT if district is None else district, owner, 'district')
@@ -837,8 +872,10 @@ def create(
         'disjuntor': breaker,
         'vigilia': watch,
         'vestigios': parsed_traces,
+        **({'regras': list(regras)} if regras else {}),
     }
     validated = validate(manifest, expected_id=occ_id)
+    _check_rules_place(validated, doc, owner)
     if path.exists():
         raise Invalid(owner, 'id', f'ocorrência "{occ_id}" já existe', 'Escolha outro ID.')
     _save_manifest(path, validated)
@@ -863,6 +900,7 @@ def prepare(identifier, *, district=None):
 
     doc = _district(district if district is not None else place['bairro'], owner, 'local.bairro')
     _check_player_place(manifest, doc, owner)
+    _check_rules_place(manifest, doc, owner)
     casa = place['casa']
     _site(doc, casa, owner)
     token = studio.revision(doc)

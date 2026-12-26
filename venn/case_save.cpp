@@ -1,40 +1,26 @@
-#include "blueprint.hpp"
 #include "case.hpp"
 #include "devices.hpp"
 #include "exploration.hpp"
 #include "incident.hpp"
 #include "packages.hpp"
 #include "renderer.hpp"
-#include <SDL3/SDL.h>
-#include <nlohmann/json.hpp>
+#include "snapshot.hpp"
 #include <algorithm>
-#include <bit>
-#include <cmath>
-#include <cstdio>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <limits>
 #include <random>
 #include <stdexcept>
 #include <string_view>
-#include <type_traits>
-#include <unistd.h>
 #include <utility>
 
 namespace venn {
 namespace {
-using Json = nlohmann::json;
+using namespace snapshot;
 namespace fs = std::filesystem;
 constexpr int version = 4;
-constexpr std::uintmax_t maxFileSize = 8 * 1024 * 1024;
 // O nome do arquivo é montado por savePath(occurrence): "case-" + código + ".json".
 constexpr std::size_t occurrenceIdSize = 32;
 constexpr char hexDigits[] = "0123456789abcdef";
-
-void expect(bool condition) {
-    if (!condition) throw std::runtime_error("dados fora do formato da ocorrência");
-}
 
 fs::path savePath(const std::string& occurrence) {
     const auto name = "case-" + occurrence + ".json";
@@ -43,155 +29,8 @@ fs::path savePath(const std::string& occurrence) {
     return dir / name;
 }
 
-bool replaceFile(const fs::path& path, const std::string& data) {
-    // O temporário é exclusivo e fica no mesmo diretório; o slot antigo só muda no rename.
-    auto temporary = path.string() + ".XXXXXX";
-    const int fd = mkstemp(temporary.data());
-    if (fd < 0) return false;
-    bool written = false;
-    if (auto* file = fdopen(fd, "wb")) {
-        written = std::fwrite(data.data(), 1, data.size(), file) == data.size() &&
-                  std::fflush(file) == 0 && fsync(fd) == 0;
-        if (std::fclose(file) != 0) written = false;
-    } else close(fd);
-    if (written && std::rename(temporary.c_str(), path.c_str()) == 0) return true;
-    std::remove(temporary.c_str());
-    return false;
-}
-
-bool writeDocument(const fs::path& path, const Json& document) {
-    auto data = document.dump();
-    data.push_back('\n');
-    return data.size() <= maxFileSize && replaceFile(path, data);
-}
-
-Json readDocument(std::ifstream& file) {
-    const std::streamoff size = file.tellg();
-    expect(size > 0 && std::uintmax_t(size) <= maxFileSize);
-    file.seekg(0);
-    // Ler um tamanho fixo também limita o custo se o arquivo for alterado durante a leitura.
-    std::string data(std::size_t(size), '\0');
-    expect(bool(file.read(data.data(), std::streamsize(size))) && file.peek() == std::char_traits<char>::eof());
-    return Json::parse(data, [](int depth, Json::parse_event_t, Json&) {
-        expect(depth <= 16);
-        return true;
-    });
-}
-
 bool validOccurrenceId(std::string_view id) {
     return id.size() == occurrenceIdSize && id.find_first_not_of(hexDigits) == std::string_view::npos;
-}
-
-// Um esquema para escrever e ler: nenhum campo de sessão depende do layout binário de um tipo.
-template<bool Reading>
-struct Archive {
-    static constexpr bool reading = Reading;
-    Json& data;
-
-    Json& child(const char* name) {
-        if constexpr (Reading) {
-            expect(data.is_object());
-            return data.at(name);
-        } else return data[name];
-    }
-
-    template<class Value>
-    static void value(Json& node, Value& result) {
-        using T = std::remove_const_t<Value>;
-        if constexpr (std::is_enum_v<T>) {
-            using Storage = std::underlying_type_t<T>;
-            auto raw = static_cast<Storage>(result);
-            value(node, raw);
-            if constexpr (Reading) result = static_cast<T>(raw);
-        } else if constexpr (std::is_same_v<T, std::string>) {
-            if constexpr (Reading) {
-                const auto& text = node.get_ref<const std::string&>();
-                expect(text.size() <= 1024 && text.find('\0') == std::string::npos);
-                result = text;
-            } else node = result;
-        } else if constexpr (std::is_same_v<T, bool>) {
-            if constexpr (Reading) result = node.get<bool>();
-            else node = result;
-        } else if constexpr (std::is_integral_v<T>) {
-            if constexpr (Reading) {
-                expect(node.is_number_integer());
-                if (node.is_number_unsigned()) {
-                    const auto raw = node.get<std::uint64_t>();
-                    expect(std::in_range<T>(raw));
-                    result = static_cast<T>(raw);
-                } else {
-                    const auto raw = node.get<std::int64_t>();
-                    expect(std::in_range<T>(raw));
-                    result = static_cast<T>(raw);
-                }
-            } else node = result;
-        } else if constexpr (std::is_floating_point_v<T>) {
-            if constexpr (Reading) {
-                expect(node.is_number());
-                const double raw = node.get<double>();
-                expect(std::isfinite(raw) && std::abs(raw) <= std::numeric_limits<T>::max());
-                result = static_cast<T>(raw);
-            } else {
-                expect(std::isfinite(result));
-                node = result;
-            }
-        } else {
-            constexpr auto n = T::length();
-            if constexpr (Reading) expect(node.is_array() && node.size() == std::size_t(n));
-            else node = Json::array();
-            for (glm::length_t i = 0; i < n; ++i) value(node[std::size_t(i)], result[i]);
-        }
-    }
-
-    void field(const char* name, auto& result) { value(child(name), result); }
-    void field(const char* name, auto& result, auto codec) {
-        Archive nested{child(name)};
-        codec(nested, result);
-    }
-    void member(const char* name, auto& object, auto fieldPtr, auto... codec) {
-        field(name, object.*fieldPtr, codec...);
-    }
-    void optionalMember(const char* name, auto& object, auto fieldPtr, auto... codec) {
-        if constexpr (Reading) {
-            expect(data.is_object());
-            if (!data.contains(name)) return;
-        }
-        member(name, object, fieldPtr, codec...);
-    }
-
-    void sequence(auto& values, std::size_t limit, auto... codec) {
-        if constexpr (Reading) {
-            expect(data.is_array() && data.size() <= limit);
-            if constexpr (requires { values.resize(data.size()); }) values.resize(data.size());
-            else expect(data.size() == values.size());
-        } else {
-            expect(values.size() <= limit);
-            data = Json::array();
-        }
-        std::size_t index = 0;
-        for (auto& item : values) {
-            if constexpr (sizeof...(codec) == 0) value(data[index++], item);
-            else {
-                Archive nested{data[index++]};
-                (codec(nested, item), ...);
-            }
-        }
-    }
-};
-
-template<class T>
-struct Commit {
-    T& source;
-    void member(const char*, T& destination, auto field, auto...) const noexcept {
-        destination.*field = std::move(source.*field);
-    }
-    void optionalMember(const char* name, T& destination, auto field, auto... codec) const noexcept {
-        member(name, destination, field, codec...);
-    }
-};
-
-auto arrayOf(std::size_t limit, auto... codec) {
-    return [=](auto& ar, auto& values) { ar.sequence(values, limit, codec...); };
 }
 
 constexpr auto actor = [](auto& ar, auto& v) {
@@ -216,55 +55,6 @@ constexpr auto game = [](auto& ar, auto& v) {
     ar.field("dano_material", v.damaged);
     ar.field("falante", v.speaking);
 };
-constexpr auto body = [](auto& ar, auto& v) {
-    ar.field("centro", v.center);
-    ar.field("meia_extensao", v.half);
-    ar.field("eixo", v.axis);
-    ar.field("base", v.bottom);
-    ar.field("topo", v.top);
-};
-constexpr auto door = [](auto& ar, auto& v) {
-    ar.field("angulo", v.angle);
-    ar.field("abrindo", v.open);
-    ar.field("obstruida", v.blocked);
-};
-// Índices das luzes acesas. Sessões anteriores guardavam um número com um bit por luz.
-constexpr auto circuits = [](auto& ar, auto& mask) {
-    if constexpr (ar.reading) {
-        mask.reset();
-        if (ar.data.is_number_unsigned()) {
-            for (auto bits = ar.data.template get<std::uint64_t>(); bits; bits &= bits - 1) mask.set(std::countr_zero(bits));
-            return;
-        }
-        expect(ar.data.is_array() && ar.data.size() <= maxLights);
-        for (const auto& item : ar.data) {
-            expect(item.is_number_unsigned() && item.template get<std::uint64_t>() < maxLights);
-            mask.set(item.template get<std::size_t>());
-        }
-    } else {
-        ar.data = Json::array();
-        for (std::size_t i = 0; i < maxLights; ++i) if (mask[i]) ar.data.push_back(i);
-    }
-};
-constexpr auto viewFields = [](auto& ar, auto& v) {
-    ar.field("olho", v.eye);
-    ar.field("frente", v.forward);
-    ar.field("exposicao", v.exposure);
-    ar.field("luminaria", v.lamp);
-    ar.field("lanterna", v.flashlight);
-    ar.field("deslocamento_lampada", v.bulbOffset);
-    ar.field("luz_do_dia", v.daylight);
-    ar.field("tempo_visual", v.time);
-    ar.field("chuva", v.rain);
-    ar.field("umidade", v.wetness);
-    ar.field("relampago", v.lightning);
-    ar.field("autoexposicao", v.autoExposure);
-    ar.optionalMember("profundidade_de_campo", v, &View::depthOfField); // Partidas antigas não o têm.
-    ar.field("zoom", v.zoom);
-    ar.field("circuitos", v.circuits, circuits);
-    ar.field("movimento", v.motion, arrayOf(v.motion.size()));
-};
-
 constexpr auto debris = [](auto& ar, auto& v) {
     ar.field("gerados", v.generated);
     ar.field("tempo_residual", v.remainder);
@@ -277,14 +67,6 @@ constexpr auto debris = [](auto& ar, auto& v) {
         item.field("ativo", pose.active);
     }));
 };
-
-bool between(auto value, auto low, auto high) { return value >= low && value <= high; }
-
-bool worldPoint(glm::vec3 point) {
-    return glm::all(glm::lessThanEqual(glm::abs(point), glm::vec3(10000.f)));
-}
-
-bool unit(auto value) { return std::abs(glm::dot(value, value) - 1.f) <= .02f; }
 
 // Save antigo: o gravador portátil vem em `aparelhos.itens` com "emMaos". Em mãos, a unidade sai da caçamba para a mão;
 // apoiado no mundo, sai da carga, para não existirem dois gravadores (um no mundo e outro na caçamba).
@@ -333,8 +115,8 @@ struct CaseSnapshot {
         });
         field("ponto_colapso", &Case::collapsePoint_);
         field("ponto_armadilha", &Case::trapHold_);
-        field("trancas", &Case::locked_, arrayOf(32));
-        field("vedacoes", &Case::sealed_, arrayOf(32));
+        field("trancas", &Case::locked_, arrayOf(Room::maxDoors));
+        field("vedacoes", &Case::sealed_, arrayOf(Room::maxDoors));
         field("dispositivos", &Case::devices_, arrayOf(5, device));
         field("gravacoes", &Case::samples_, arrayOf(Case::maximumSamples, sample));
         field("album", &Case::album_, arrayOf(Case::maximumSamples, sample));
@@ -410,29 +192,6 @@ struct CaseSnapshot {
     }
 };
 
-template<class A, class P>
-void Case::explorationSnapshot(A& ar, P& p) {
-    auto field = [&](const char* name, auto ptr, auto... codec) { ar.member(name, p, ptr, codec...); };
-    field("examinado", &Exploration::examined);
-    field("pose_dos_objetos", &Exploration::moving, arrayOf(32, body));
-    field("portas", &Exploration::doors, arrayOf(32, door));
-    field("posicao_xz", &Exploration::position);
-    field("direcao_anterior", &Exploration::oldDirection);
-    field("piso", &Exploration::floor);
-    field("agachamento", &Exploration::lowered);
-    field("passada", &Exploration::gait);
-    field("esforco", &Exploration::effort);
-    field("foco", &Exploration::focus);
-    field("velocidade_de_queda", &Exploration::fallSpeed);
-    field("no_chao", &Exploration::grounded);
-    field("alvo", &Exploration::target);
-    field("vestigio", &Exploration::evidence);
-    field("objeto_seguro", &Exploration::held);
-    field("inspecao", &Exploration::inspection);
-    field("interruptor", &Exploration::trigger);
-    field("estados_dos_circuitos", &Exploration::states, arrayOf(maxLights));
-}
-
 std::string Case::newOccurrenceId() {
     std::random_device source;
     std::uniform_int_distribution<std::uint32_t> nextWord;
@@ -490,14 +249,10 @@ void Case::save(const Exploration& player, const View& view, const Rubble* rubbl
         clinic_.save(document["clinica"]);
         tutorial_.save(document["tutorial"]);
         notebook_.save(document["caderno"], savePath(spec_.id).parent_path().string());
-        Archive<false> exploration{document["exploracao"]};
-        explorationSnapshot(exploration, player);
-        Archive<false> camera{document["camera"]};
-        viewFields(camera, view);
+        Snapshot::save(document, player, view);
         document["aparelhos"] = electronics_.save();
         if (!creatures.empty()) saveCreatures(document["criaturas"]);
         if (fallen_ && !fallen_->empty()) document["quedas"] = fallen_->save();
-        if (player.machine) player.machine->save(document["blueprints"],player.targets());
         if (auto surveillance = cameras_.save(); !surveillance.is_null())
             document["cameras"] = std::move(surveillance);
         if (rubble) {
@@ -558,9 +313,6 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         }
         Case next(room_, spec_, *who);
         root.field("valor_recebido", next.received_);
-        Exploration restored(player);
-        restored.footing = {}; // a cópia salva não herda o tropeço de quem a carregou
-        View camera = view; // Preserva opções de depuração e o overlay emprestado pelo loop.
         Archive<true> occurrence{document.at("caso")};
         CaseSnapshot::fields(next, occurrence);
         // Inventário atual: chave "inventario". Save antigo: `ferramenta` e `estoque` (com `equipado` dizendo se abasteceu) viram inventário.
@@ -586,24 +338,13 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
                 return;
             }
         }
-        // Poses acrescentadas depois da gravação ficam em repouso.
-        if (auto& motion = document.at("camera").at("movimento"); motion.is_array())
-            while (motion.size() < View{}.motion.size()) motion.push_back({1,0,0,0});
-        Archive<true> exploration{document.at("exploracao")};
-        explorationSnapshot(exploration, restored);
-        // Sessões anteriores guardavam um número fixo de circuitos, maior que o de luzes.
-        restored.states.resize(player.room.lights.size());
-        restored.restart();
-        // Sem o campo, a sessão é anterior aos blueprints com estado e eles começam do zero.
-        if (const auto blueprints = document.find("blueprints"); blueprints != document.end()) {
-            try {
-                if (!restored.machine) restored.machine = std::make_shared<Machine>();
-                restored.machine->restore(*blueprints);
-            } catch (const std::invalid_argument& error) {
-                feedback_ = std::string("Sessão salva recusada: ") + error.what() + ". A partida atual foi mantida.";
-                feedbackHold_ = 5.f;
-                return;
-            }
+        Exploration restored = Snapshot::player(document, player);
+        try {
+            Snapshot::world(document, restored);
+        } catch (const std::invalid_argument& error) {
+            feedback_ = std::string("Sessão salva recusada: ") + error.what() + ". A partida atual foi mantida.";
+            feedbackHold_ = 5.f;
+            return;
         }
         // Sem o campo, a sessão é anterior às criaturas do manifesto e elas começam do início.
         if (const auto wild = document.find("criaturas"); wild != document.end()) {
@@ -615,8 +356,7 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
                 return;
             }
         }
-        Archive<true> visual{document.at("camera")};
-        viewFields(visual, camera);
+        const View camera = Snapshot::view(document, view);
         CaseSnapshot::validate(next);
         if (document.contains("aparelhos")) {
             expect(document.at("aparelhos").is_object());
@@ -645,31 +385,7 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
             next.cameras_.load(document.at("cameras"));
         }
 
-        expect(restored.doors.size() == player.doors.size() && restored.moving.size() == player.moving.size());
-        const int clues = int(player.room.clues.size());
-        expect(clues >= 32 || restored.examined < (1u << clues));
-        expect(between(restored.evidence, -1, clues - 1) &&
-               between(restored.inspection, -1, clues - 1) && (!restored.focused() || restored.evidence >= 0));
-        expect(restored.held == -1 || restored.held == player.room.table() || restored.held == player.room.chair());
-        expect(restored.target >= -1 && restored.trigger >= -1);
-        if (restored.target >= int(player.room.bodies.size())) restored.target = -1;
-        if (restored.trigger >= int(player.room.triggers.size())) restored.trigger = -1;
-        expect(worldPoint({restored.position.x, restored.floor, restored.position.y}) &&
-               between(restored.lowered, 0.f, 1.f) &&
-               between(restored.effort, 0.f, 1.f) && between(restored.focus, 0.f, 1.f) &&
-               between(restored.gait, 0.f, 3.f) && std::abs(restored.fallSpeed) <= 10000.f);
-        expect(unit(restored.oldDirection) && worldPoint(camera.eye) && unit(camera.forward) &&
-               glm::dot(glm::vec2(camera.forward.x, camera.forward.z), glm::vec2(camera.forward.x, camera.forward.z)) > 1e-6f);
-        for (const auto& v : restored.doors) expect(between(v.angle, 0.f, 1.571f));
-        for (const auto& v : restored.moving)
-            expect(worldPoint({v.center.x, v.bottom, v.center.y}) && unit(v.axis) &&
-                   v.half.x >= 0.f && v.half.y >= 0.f && between(v.top, v.bottom, 10000.f));
-        for (const auto& v : camera.motion)
-            expect(unit(glm::vec2(v)) && std::abs(v.z) <= 20000.f && std::abs(v.w) <= 20000.f);
-        for (const auto value : restored.states) expect(value <= 1);
-        expect(camera.time >= 0. && camera.exposure > 0.f && between(camera.zoom, .1f, 10.f) &&
-               between(camera.rain, 0.f, 1.f) && between(camera.wetness, 0.f, 1.f) &&
-               between(camera.lightning, 0.f, 1.f));
+        Snapshot::check(player, restored, camera);
 
         // A v2 gravava apenas os impactos. A v3 distingue queda, repouso e remoção.
         std::optional<Rubble::Snapshot> saved;
@@ -692,10 +408,24 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
                 return;
             }
         }
+        const auto loadModules = [&](Case& game) {
+            // Antes da v4, ferimentos e mortes ficavam junto dos campos do caso.
+            game.consequences_.load(format >= 4 ? document : document.at("caso"));
+            if (format >= 4) {
+                game.clinic_.load(document.at("clinica"));
+                game.tutorial_.load(document.at("tutorial"));
+                // O caderno grava fotos como PNG ao lado do arquivo de sessão.
+                game.notebook_.load(document.at("caderno"), path.parent_path().string());
+            } else {
+                game.clinic_.load(Json::object());
+                game.notebook_.reset();
+            }
+        };
+        loadModules(next); // Ensaio: o que falta ou não se lê recusa o arquivo antes de a casa mudar.
         std::string notice = "Sessão carregada.";
         if (id == occurrenceId_ && next.received_ == 0) next.received_ = received_;
         incident.rebuild(next.impacts,true,saved ? &*saved : nullptr);
-        // A física aceitou o arquivo; a partir daqui não há alocações.
+        // Tudo o que podia recusar o arquivo já passou por ele.
         occurrenceId_.swap(id);
         received_ = next.received_;
         Commit occurrenceCommit{next};
@@ -710,29 +440,13 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         creatures.adopt(std::move(next.creatures));
         victims_ = std::move(next.victims_);
         noises_.clear();
-        // Módulos da ocorrência: consequências, clínica, tutorial e caderno de papel.
-        // O caderno grava fotos como PNG ao lado do arquivo de sessão.
-        // Antes da v4, ferimentos e mortes ficavam junto dos campos do caso.
         state.breached = std::ranges::any_of(impacts, [](const Impact& hit) { return hit.creature; });
-        consequences_.load(format >= 4 ? document : document.at("caso"));
+        loadModules(*this);
         state.creatureFled = consequences_.escaped();
         if (spec_.venn()) consequences_.setPayee(Mara);
-        if (format >= 4) {
-            clinic_.load(document.at("clinica"));
-            tutorial_.load(document.at("tutorial"));
-            notebook_.load(document.at("caderno"), savePath(spec_.id).parent_path().string());
-        } else {
-            clinic_.load(Json::object());
-            notebook_.reset();
-        }
         state.difficulty = tutorial_.difficulty;
-        Commit explorationCommit{restored};
-        explorationSnapshot(explorationCommit, player);
-        player.machine = std::move(restored.machine);
-        if (player.systems) player.systems->signals.clear();
+        Snapshot::adopt(document, player, restored, view, camera);
         player.become(who_);
-        player.halted.clear();
-        view = camera;
         // Portas, móveis e escombros já estão no lugar em que os corpos os encontraram.
         if (fallen_) {
             if (falls != document.end()) fallen_->load(*falls,room_,view);

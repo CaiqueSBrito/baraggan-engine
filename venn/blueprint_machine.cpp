@@ -518,7 +518,7 @@ void Machine::Impl::evaluate(Instance& instance, std::uint32_t nodeIndex) {
     Value result;
     switch (node.op) {
     case Op::CallValue: {
-        NodeCall::Frame frame{std::span(instance.cache).subspan(node.data, node.dataCount), properties, {}};
+        NodeCall::Frame frame{instance.object, std::span(instance.cache).subspan(node.data, node.dataCount), properties, {}};
         if (!callNode(instance, nodeIndex, frame)) return;
         instance.stamps[nodeIndex] = instance.stamp;
         return;
@@ -627,6 +627,15 @@ bool Machine::Impl::npcCommand(Instance& instance, std::uint32_t npc, Host& host
     return false;
 }
 
+void Machine::Impl::endWalk(std::size_t npc) {
+    NpcRuntime& runtime = npcRuntime[npc];
+    runtime.route.clear();
+    runtime.route.assigned = false;
+    runtime.failTime = 0;
+    runtime.owner = Machine::kNoInstance;
+    npcViews[npc].walking = false;
+}
+
 void Machine::Impl::runWire(Instance& instance, std::uint32_t wireIndex, Host& host) {
     Wire& wire = instance.wires[wireIndex];
     instance.running = true;
@@ -655,7 +664,7 @@ void Machine::Impl::runNode(Instance& instance, std::uint32_t wireIndex, std::ui
     const std::uint32_t self = static_cast<std::uint32_t>(&instance - instances.data());
     switch (node.op) {
     case Op::Call: {
-        NodeCall::Frame frame{std::span(wire.data).subspan(node.data, node.dataCount), properties, {self, wireIndex, 0}};
+        NodeCall::Frame frame{instance.object, std::span(wire.data).subspan(node.data, node.dataCount), properties, {self, wireIndex, 0}};
         if (!callNode(instance, nodeIndex, frame)) return;
         if (frame.parked) {
             stay();
@@ -799,13 +808,8 @@ void Machine::Impl::runNode(Instance& instance, std::uint32_t wireIndex, std::ui
     case Op::NpcStop: {
         std::uint32_t npc = 0;
         if (!reference(instance, nodeIndex, 0, npc) || !npcCommand(instance, npc, host)) return;
-        NpcRuntime& runtime = npcRuntime[npc];
-        runtime.route.clear();
-        runtime.route.assigned = false;
-        runtime.failTime = 0;
-        runtime.owner = Machine::kNoInstance;
-        runtime.controlled = true;
-        npcViews[npc].walking = false;
+        endWalk(npc);
+        npcRuntime[npc].controlled = true;
         if (!pushOut(instance, wire, node, 0)) return;
         break;
     }
@@ -859,16 +863,11 @@ void Machine::Impl::runNode(Instance& instance, std::uint32_t wireIndex, std::ui
             halt(instance, "força de queda fora de 0 a 300 N·s: " + std::to_string(force));
             return;
         }
-        NpcRuntime& runtime = npcRuntime[npc];
         NpcState& view = npcViews[npc];
-        runtime.controlled = true;
+        npcRuntime[npc].controlled = true;
         // Já caído e parado: nada muda. Andando, para de andar e cai de onde está.
         if (view.walking || view.pose != kFallPose) {
-            runtime.route.clear();
-            runtime.route.assigned = false;
-            runtime.failTime = 0;
-            runtime.owner = Machine::kNoInstance;
-            view.walking = false;
+            endWalk(npc);
             view.pose = std::string(kFallPose);
             view.poseSeconds = 0;
             view.push = kick(view.yaw, static_cast<float>(glm::radians(direction)), static_cast<float>(force));
@@ -1064,20 +1063,13 @@ void Machine::Impl::updateNpcs(double seconds, Host& host) {
             continue;
         }
         if (runtime.owner < instances.size() && instances[runtime.owner].halted) {
-            runtime.route.clear();
-            runtime.route.assigned = false;
-            runtime.owner = Machine::kNoInstance;
-            runtime.failTime = 0;
-            view.walking = false;
+            endWalk(index);
             continue;
         }
         Navigator* nav = host.navigator();
         if (!nav) {
             const std::uint32_t owner = runtime.owner;
-            runtime.route.clear();
-            runtime.route.assigned = false;
-            runtime.owner = Machine::kNoInstance;
-            view.walking = false;
+            endWalk(index);
             if (owner < instances.size()) {
                 instances[owner].node = runtime.node;
                 halt(instances[owner], "npc.andar sem suporte do host para navegação");
@@ -1097,21 +1089,14 @@ void Machine::Impl::updateNpcs(double seconds, Host& host) {
             host.door(progress.door);
         }
         if (progress.arrived) {
-            runtime.route.clear();
-            runtime.route.assigned = false;
-            runtime.owner = Machine::kNoInstance;
-            runtime.failTime = 0;
-            view.walking = false;
+            endWalk(index);
             fireNpcArrived(def.id, host);
         } else if (runtime.route.points.empty()) {
             view.walking = false;
             runtime.failTime += static_cast<float>(seconds);
             if (runtime.failTime >= 1.5f) {
                 const std::uint32_t owner = runtime.owner;
-                runtime.route.clear();
-                runtime.route.assigned = false;
-                runtime.owner = Machine::kNoInstance;
-                runtime.failTime = 0;
+                endWalk(index);
                 if (owner < instances.size()) {
                     instances[owner].node = runtime.node;
                     halt(instances[owner], "destino inalcançável para " + def.id + ": " + runtime.destinationId);
@@ -1183,6 +1168,7 @@ std::optional<std::string> Machine::Impl::advance(double seconds, Host& host) {
     const Turn turn(*this, host);
     if (!std::isfinite(seconds) || seconds < 0) seconds = 0;
     double clockSeconds = 0;
+    const std::optional<double> clockBefore = clockAt;
     if (scene->clock) {
         const double now = scene->clock->now();
         if (clockAt) clockSeconds = std::max(0., now - *clockAt);
@@ -1196,9 +1182,14 @@ std::optional<std::string> Machine::Impl::advance(double seconds, Host& host) {
 
     for (auto& instance : instances) {
         if (instance.halted) continue;
-        for (auto& wire : instance.wires) {
+        for (std::uint32_t w = 0; w < instance.wires.size(); ++w) {
+            Wire& wire = instance.wires[w];
             wire.waitDue = false;
             if (!wire.waiting || wire.ticket || wire.holding) continue;
+            if (wire.clocked && !scene->clock) {
+                refuse(instance, instance.program->events[w].node, kClockLost);
+                break;
+            }
             if (wire.fresh) {
                 wire.fresh = false;
             } else {
@@ -1240,6 +1231,8 @@ std::optional<std::string> Machine::Impl::advance(double seconds, Host& host) {
                 watchArea(instance, w, host);
             } else if (event.op == Op::AimChanged) {
                 watchAim(instance, w, host);
+            } else if (event.op == Op::ClockReached) {
+                watchClock(instance, w, clockBefore, host);
             } else if (event.op == Op::Interval) {
                 instance.node = event.node;
                 beginConsumption(instance, w);
@@ -1335,6 +1328,14 @@ void Machine::lay(std::string_view npc, glm::vec3 feet) {
     impl_->npcRuntime[index].controlled = true;
 }
 
+bool Machine::put(std::string_view npc, glm::vec3 feet) {
+    const std::size_t index = findDef(impl_->npcDefs, npc);
+    if (index == static_cast<std::size_t>(-1)) return false;
+    lay(npc, feet);
+    impl_->endWalk(index);
+    return true;
+}
+
 std::optional<std::string> Machine::advance(double gameSeconds, Host& host) {
     return impl_->advance(gameSeconds, host);
 }
@@ -1357,6 +1358,7 @@ bool Machine::emit(const Signal& signal, Host& host) {
 bool Machine::request(ActionId action, const Aim& aim, Host& host, bool early) {
     return impl_->request(action, aim, host, early);
 }
+bool Machine::awaits(ActionId action, const Actions* actions) const { return impl_->awaits(action, actions); }
 
 bool Machine::resume(const Ticket& ticket, std::size_t exit, Host& host, std::span<const Value> out) {
     return impl_->resume(ticket, exit, host, out);

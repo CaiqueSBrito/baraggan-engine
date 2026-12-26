@@ -9,6 +9,7 @@
 #include "incident.hpp"
 #include "navigation.hpp"
 #include "renderer.hpp"
+#include "scene_targets.hpp"
 
 #include <SDL3/SDL_keyboard.h>
 
@@ -195,6 +196,38 @@ std::pair<int,float> Case::figure(glm::vec3 origin, glm::vec3 direction, float l
         if (hit.distance < nearest.second) nearest = {i,hit.distance};
     }
     return nearest;
+}
+
+void Case::beings(std::vector<Being>& out) const {
+    using Kind = Target::Kind;
+    if (vennCast()) for (int i = 0; i < ActorCount; ++i) {
+        const auto& actor = state.actors[i];
+        const float height = (lying(i) || !actor.alive ? lyingHeight : 1.f)*heights[i];
+        Being one{.id = bodyId(i),.name = speakers[size_t(i)],.kind = Kind::Creature,.index = uint32_t(creatures.size()),
+                  .feet = actor.feet,.yaw = actor.yaw,.height = height,.radius = actorRadius[i],.visible = actor.visible};
+        if (i == Parasite) {
+            out.push_back(one);
+            break;
+        }
+        one.kind = Kind::Npc;
+        for (const auto& placed : room_.things)
+            if (placed.kind == Kind::Npc && spec_.embodies(placed.id) && placed.id.ends_with(residentIds[size_t(i)])) {
+                one.id = placed.id;
+                out.push_back(one);
+            }
+    }
+    for (const auto& victim : victims_) if (victim.wound >= 1) {
+        const Thing& placed = *room_.thing(victim.id);
+        out.push_back({.id = placed.id,.name = placed.name,.kind = Kind::Npc,.feet = victim.body.feet,.yaw = victim.body.yaw,
+                       .height = lyingHeight*(placed.box->top-placed.box->bottom),.radius = placed.box->half.x});
+    }
+    for (size_t i = 0; i < creatures.size(); ++i) {
+        const auto& c = creatures.creature(i);
+        const glm::vec3 front = c.orientation()*glm::vec3(0,0,1);
+        const auto& model = c.species().model;
+        out.push_back({.id = creatures.id(i),.name = c.species().name,.kind = Kind::Creature,.index = uint32_t(i),.feet = c.feet(),
+                       .yaw = std::atan2(front.x,front.z),.height = model.height,.radius = model.radius,.visible = c.manifested()});
+    }
 }
 
 Stance Case::stance(const View& view) const {

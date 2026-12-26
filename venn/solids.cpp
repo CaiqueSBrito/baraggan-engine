@@ -77,6 +77,11 @@ JPH::ShapeRefC boxShape(vec3 half) {
     return new JPH::BoxShape(toJolt(half),radius);
 }
 
+FixedBox fixedBox(const Body& b) {
+    return {{b.center.x,(b.bottom+b.top)*.5f,b.center.y},
+            {b.half.x,(b.top-b.bottom)*.5f,b.half.y},-std::atan2(b.axis.y,b.axis.x)};
+}
+
 std::vector<FixedBox> fixedBoxes(const Room& room, const View* view, const Area* area) {
     if (!room.removed.empty() && room.removed.size() != room.bodies.size())
         throw std::invalid_argument("Máscara de colisores da casa incompatível");
@@ -95,9 +100,9 @@ std::vector<FixedBox> fixedBoxes(const Room& room, const View* view, const Area*
     // Blocks de parede/móveis e lajes vêm de listas diferentes no VG10.
     for (size_t i = 0; i < room.bodies.size(); ++i) {
         if (i == size_t(room.rug()) || (!room.removed.empty() && room.removed[i])) continue;
-        const Body b = view ? posed(room,*view,int(i)) : room.bodies[i];
-        add({{b.center.x,(b.bottom+b.top)*.5f,b.center.y},
-             {b.half.x,(b.top-b.bottom)*.5f,b.half.y},-std::atan2(b.axis.y,b.axis.x)});
+        FixedBox box = fixedBox(view ? posed(room,*view,int(i)) : room.bodies[i]);
+        box.body = int(i);
+        add(box);
     }
 
     // O solo exterior acompanha Exploration: nível zero fora do térreo e -12 cm sob ele.

@@ -1,5 +1,7 @@
 """Ocorrências criadas e ajustadas no editor: coordenadas, avisos, conflitos, verificação e preparo."""
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
+import io
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,12 +13,26 @@ import cast
 import district
 import editing
 import house
+import neighborhood
 import occurrence
+import occurrence_check
 import occurrence_editing
 from occurrence_editing import Desk
 import project
 import studio
 from structure import Invalid
+import works
+
+
+def write_rules(path, rules):
+    """Põe regras desligadas na cena; `rules` diz, por ID, se a regra tem blueprint."""
+    data = json.loads(path.read_text(encoding='utf-8'))
+    content = data.setdefault('studio', {section: {} for section in studio.SECTIONS})
+    content['rules'] = {rule: dict(name='Regra', auto=False) for rule in rules}
+    content['graphs']['g'] = dict(formato=2, parameters={}, variables={}, edges=[],
+                                  nodes=[dict(id='inicio', type='evento.inicio', values={})])
+    content['bindings'].update({rule: dict(graph='g', refs={}) for rule, bound in rules.items() if bound})
+    path.write_text(json.dumps(data), encoding='utf-8')
 
 
 class DeskTests(unittest.TestCase):
@@ -239,6 +255,84 @@ class DeskTests(unittest.TestCase):
             occurrence._check_player_place(self.draft(jogador='bruno'), doc, 'occurrence/prova')
         self.assertEqual(blocked.exception.detail['field'], 'jogador')
         self.assertIn('bruno', blocked.exception.detail['cause'])
+
+    def test_cited_rules_have_a_strict_form(self):
+        good = 'A/regra/trancas'
+        for value, field in ((good, 'regras'), ([], 'regras'), (None, 'regras'), ([1], 'regras[0]'),
+                             (['trancas'], 'regras[0]'), (['/regra/trancas'], 'regras[0]'), (['A/regra/'], 'regras[0]'),
+                             (['A/regra/ trancas'], 'regras[0]'), (['A/light/trancas'], 'regras[0]'),
+                             (['A/B/regra/trancas'], 'regras[0]'), ([good, 'A/regra/trancas/x'], 'regras[1]'),
+                             ([good, good], 'regras[1]')):
+            with self.subTest(value), self.assertRaises(Invalid) as blocked:
+                occurrence.validate(self.draft(regras=value))
+            self.assertEqual(blocked.exception.detail['field'], field)
+        self.assertEqual(occurrence.validate(self.draft(regras=[good, 'B/regra/a noite']))['regras'],
+                         [good, 'B/regra/a noite'])
+        self.assertNotIn('regras', occurrence.validate(self.draft()))
+
+    def test_cited_rules_must_work_in_the_place(self):
+        plan = self.draft(local=dict(planta='plan.json'))
+        plan['abertura']['olho'] = [0, 1.7, 0]
+        for house_id, path, manifest in (('B', self.path, self.draft()), ('A', self.root / 'plan.json', plan)):
+            ready, vacant, lost = (f'{house_id}/regra/{name}' for name in ('pronta', 'vazia', 'perdida'))
+            write_rules(path, {ready: True, vacant: False})
+            for rules, cause in (([ready, vacant], 'sem blueprint'), ([ready, lost], 'não existe')):
+                with self.subTest(path=path.name, cause=cause):
+                    self.cases.joinpath('prova.json').unlink(missing_ok=True)
+                    broken = dict(manifest, regras=rules)
+                    self.refuse('/regras/1', broken)
+                    self.assertIn(cause, self.desk.problems[0]['text'])
+
+                    report = occurrence_check.check('prova', broken)
+                    self.assertFalse(report['ok'])
+                    issue, = (row for row in report['erros'] if row['field'].startswith('regras'))
+                    self.assertEqual((issue['field'], issue['entity']), ('regras[1]', 'occurrence/prova'))
+                    self.assertIn(cause, issue['cause'])
+
+                    # A regra se perdeu depois de a ocorrência ser gravada.
+                    self.store(broken)
+                    with self.assertRaisesRegex(Invalid, cause):
+                        if path == self.path:
+                            with mock.patch.object(occurrence, 'LIBRARY', self.path), \
+                                    mock.patch.object(neighborhood, 'build', side_effect=AssertionError('preparou')):
+                                occurrence.prepare('prova')
+                        else:
+                            self.ask(op='prepare', id='prova')
+                    self.assertEqual(self.desk.jobs, {})
+            with self.subTest(path=path.name, cause=None):
+                self.cases.joinpath('prova.json').unlink()
+                self.save(dict(manifest, regras=[ready]))
+                self.assertEqual(self.stored()['regras'], [ready])
+                self.assertFalse([row for row in occurrence_check.check('prova')['erros'] if row['field'].startswith('regras')])
+
+    def test_citing_a_rule_that_is_always_on_is_accepted(self):
+        write_rules(self.path, {'B/regra/chuva': True})
+        data = json.loads(self.path.read_text(encoding='utf-8'))
+        data['studio']['rules']['B/regra/chuva']['auto'] = True
+        self.path.write_text(json.dumps(data), encoding='utf-8')
+        self.save(self.draft(regras=['B/regra/chuva']))
+
+    def test_window_and_terminal_write_the_same_rules(self):
+        write_rules(self.path, {'A/regra/trancas': True, 'B/regra/chuva': True})
+        item, file = self.save(self.draft()), self.cases / 'prova.json'
+        before, token = file.read_bytes(), item['token']
+        cited = dict(item['manifest'], regras=['B/regra/chuva', 'A/regra/trancas'])
+        written = []
+        for manifest in (cited, item['manifest']):  # Citar e, depois, tirar a última: a chave some.
+            start = file.read_bytes()
+            saved = self.save(json.loads(json.dumps(manifest, sort_keys=True)), token)  # O editor ordena as chaves.
+            window = file.read_bytes()
+            file.write_bytes(start)
+            error = io.StringIO()
+            with mock.patch('sys.stdin', io.StringIO(json.dumps(manifest))), redirect_stdout(io.StringIO()), \
+                    redirect_stderr(error):
+                code = works.main(['occurrence', 'update', 'prova', '--manifesto', '-', '--token', token])
+            self.assertEqual(code, 0, error.getvalue())
+            self.assertEqual(file.read_bytes(), window)
+            written.append(window)
+            token = saved['token']
+        self.assertEqual(json.loads(written[0])['regras'], cited['regras'])
+        self.assertEqual(written[1], before)
 
     def test_refuses_to_play_before_preparing(self):
         self.save(self.draft())

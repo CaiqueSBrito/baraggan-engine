@@ -688,6 +688,7 @@ void OccurrencePanel::local() {
                 if (file.neighborhood) local = {{"bairro",file.source},{"casa",nullptr},{"revisao",""}};
                 else local = {{"planta",file.source}};
                 leave();
+                draft.erase("regras"); // São da cena do outro arquivo.
                 moved = true;
             }
         ImGui::EndCombo();
@@ -752,11 +753,70 @@ void OccurrencePanel::player() {
     if (!inherited && !usual && known == cast.end()) ImGui::TextColored(warning,"Não há \"%s\" nesta cena.",current.c_str());
 }
 
+void OccurrencePanel::rules(const Json& table, const Json& bindings) {
+    if (table != rulesSeen) {
+        rulesSeen = table;
+        ruled.clear();
+        for (const auto& [id, row] : table.items())
+            ruled.push_back({id,words(row,"name"),row.at("auto").get<bool>(),false});
+    }
+    for (auto& rule : ruled) rule.bound = bindings.contains(rule.id);
+}
+
+// Regras desligadas que valem nesta ocorrência. A chave `regras` só existe quando há alguma.
+void OccurrencePanel::citations() {
+    if (!ui::section("Regras desta ocorrência")) return;
+    const auto& place = draft.at("local");
+    ImGui::PushTextWrapPos();
+    if (field(place,"bairro") != field(spot,"bairro") || field(place,"planta") != field(spot,"planta")) {
+        ImGui::TextDisabled("As regras deste lugar aparecem depois que você salvar.");
+        ImGui::PopTextWrapPos();
+        return;
+    }
+    static const Json none = Json::array();
+    const auto found = draft.find("regras");
+    const auto& cited = found == draft.end() ? none : *found;
+    std::string turned; // Regra marcada, desmarcada ou tirada neste quadro.
+    bool any = false;
+    for (const auto& rule : ruled) {
+        bool on = std::ranges::any_of(cited,[&](const Json& id) { return id == rule.id; });
+        if (rule.automatic && !on) continue;
+        any = true;
+        ImGui::PushID(rule.id.c_str());
+        ImGui::BeginDisabled(!rule.bound && !on); // Citada, ela ainda pode ser desmarcada.
+        if (ImGui::Checkbox(rule.name.c_str(),&on)) turned = rule.id;
+        ImGui::EndDisabled();
+        hint(!rule.bound ? "Sem blueprint, esta regra não faz nada. Escolha um para ela em Regras da cena." :
+             rule.automatic ? "Esta regra está sempre ligada: vale com ou sem esta marca." : rule.id.c_str());
+        if (on && !rule.bound) ImGui::TextColored(warning,"Esta regra está sem blueprint. Escolha um ou desmarque-a.");
+        ImGui::PopID();
+    }
+    for (const auto& row : cited) {
+        const auto& id = row.get_ref<const std::string&>();
+        if (std::ranges::find(ruled,id,&Rule::id) != ruled.end()) continue;
+        ImGui::PushID(id.c_str());
+        ImGui::TextColored(warning,"A regra \"%s\" não existe mais nesta cena.",id.c_str());
+        if (ImGui::Button("Tirar")) turned = id;
+        ImGui::PopID();
+    }
+    if (!any) ImGui::TextDisabled("Este lugar não tem regra desligada. Sem nada selecionado, crie uma em Regras da cena e "
+                                  "desmarque Sempre ligada.");
+    ImGui::PopTextWrapPos();
+    if (turned.empty()) return;
+    auto& list = draft["regras"];
+    if (list.is_null()) list = Json::array();
+    if (const auto held = std::ranges::find(list,Json(turned)); held == list.end()) list.push_back(turned);
+    else list.erase(held);
+    if (list.empty()) draft.erase("regras");
+}
+
 void OccurrencePanel::contract() {
     if (token.is_null()) line(draft,"id","Identificador");
     line(draft,"rotulo","Rótulo");
     line(draft,"titulo","Título");
     player();
+    citations();
+    ImGui::Separator();
     auto& row = draft.at("contrato");
     line(row,"contratante","Contratante");
     line(row,"cliente","Cliente");

@@ -193,7 +193,8 @@ class BlueprintNpcTest(unittest.TestCase):
 class BlueprintTargets(unittest.TestCase):
     """Tipo alvo, regras da cena, faixas, opções e variáveis de partida, só no validador."""
     ENTITIES = {'casa/npc/ana': {'kind': 'npc'}, 'casa/asset/movel': {'kind': 'asset'}, 'casa/light/luz': {'kind': 'light'},
-                'casa/sound/chuva': {'kind': 'sound'}, 'casa/regra/a': {'kind': 'regra'}, 'casa/regra/b': {'kind': 'regra'}}
+                'casa/sound/chuva': {'kind': 'sound'}, 'casa/regra/a': {'kind': 'regra'}, 'casa/regra/b': {'kind': 'regra'},
+                'casa/wall/sala/south/door': {'kind': 'door'}}
 
     def check(self, nodes, edges=(), refs=None, owner='casa/regra/a', **extra):
         """Valida um grafo de {id: (tipo, valores[, campos])} vinculado a `owner`, com `refs` = {nome: (tipo, ID)}."""
@@ -222,6 +223,17 @@ class BlueprintTargets(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'parâmetro inexistente ou de tipo errado: quem'):
             self.check({'e': ('evento.inicio', {}), 'parar': ('npc.parar', {'npc': 'quem'})}, ['e.saida parar.entrada'],
                        {'quem': ('alvo', 'casa/npc/ana')})
+
+    def test_door_is_a_target_but_never_an_owner(self):
+        door = 'casa/wall/sala/south/door'
+        start = {'e': ('evento.inicio', {})}
+        self.check({**start, 'prazo': ('alvo.prazo', {'alvo': 'quem', 'nome': 'x', 'segundos': 1})}, ['e.saida prazo.entrada'],
+                   {'quem': ('alvo', door)})
+        with self.assertRaisesRegex(ValueError, 'uma porta não tem blueprint próprio; use uma regra da cena'):
+            self.check(start, owner=door)
+        with self.assertRaisesRegex(ValueError, 'entidade do tipo lugar'):
+            self.check({**start, 'mover': ('alvo.mover', {'alvo': 'quem', 'para': 'la'})}, ['e.saida mover.entrada'],
+                       {'quem': ('npc', 'casa/npc/ana'), 'la': ('lugar', door)})
 
     def test_ranges_options_and_operations(self):
         def deadline(seconds):
@@ -266,7 +278,8 @@ class BlueprintTargets(unittest.TestCase):
         venn = ENGINE / 'venn'
         listed = {line.split('"')[1].removeprefix('nodes/') for line in (venn / 'nodes.inc').read_text(encoding='utf-8').splitlines()
                   if line.startswith('#include')}
-        self.assertEqual(listed, {path.name for path in (venn / 'nodes').glob('*.inc')})
+        # nodes.inc também cita, sob __has_include, os domínios que ainda não têm arquivo.
+        self.assertLessEqual({path.name for path in (venn / 'nodes').glob('*.inc')}, listed)
 
 
 # Banco de prova compilado com a mesma base do footing, trocando só a sonda.

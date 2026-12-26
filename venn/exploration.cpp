@@ -20,33 +20,7 @@ constexpr float reach = 1.85f;
 constexpr float pi = std::numbers::pi_v<float>;
 constexpr float stepUp = .17f, stepDown = .07f;
 constexpr float rainSlip = .2f; // Piso externo encharcado.
-
-struct Lights final : Host {
-    std::vector<uint8_t>& states;
-    vec3 feet;
-    Navigator* map;
-    const std::function<bool(std::string_view)>& reserved;
-    const Audio* audio; // Gravação das falas; nulo sem som.
-    Exploration& house; // Dono das portas: é ele que as abre quando um NPC empurra.
-    Systems* scene;     // Sistemas da cena para os nós; nulo: nenhum.
-    Lights(std::vector<uint8_t>& target, vec3 player, Navigator* navigation,
-           const std::function<bool(std::string_view)>& cast, const Audio* sounds, Exploration& owner, Systems* sys)
-        : states(target), feet(player), map(navigation), reserved(cast), audio(sounds), house(owner), scene(sys) {}
-    std::optional<vec3> player() override { return feet; }
-    Navigator* navigator() override { return map; }
-    bool npcBusy(std::string_view id) override { return reserved && reserved(id); }
-    float speechSeconds(int voice, std::string_view text, float estimate) override {
-        const float real = audio ? audio->seconds(voice,text) : 0.f;
-        return real > 0.f ? real : estimate;
-    }
-    void light(uint32_t light, LightAction action) override {
-        auto& state = states[light];
-        state = action == LightAction::Toggle ? state ^ 1 : action == LightAction::On;
-    }
-    void connect(uint32_t) override {}
-    void door(int i) override { house.open(i); }
-    Systems* systems() override { return scene; }
-};
+constexpr float bottomless = -.12f; // `surface` sem piso nenhum.
 
 bool contains(vec2 p, vec2 low, vec2 high) {
     return glm::all(glm::greaterThanEqual(p,low)) && glm::all(glm::lessThanEqual(p,high));
@@ -74,16 +48,6 @@ bool overlap(const Body& a, const Body& b) {
     return !gap(a.axis) && !gap(across(a.axis)) && !gap(b.axis) && !gap(across(b.axis));
 }
 
-// Raio contra a caixa orientada; a normal volta ao espaço do mundo.
-RayHit cast(const Body& b, vec3 origin, vec3 direction, float limit, float radius = 0) {
-    const vec2 from = local(b,xz(origin)-b.center), move = local(b,xz(direction));
-    const auto hit = rayBox({from.x,origin.y,from.y},{move.x,direction.y,move.y},
-                            {-b.half.x-radius,b.bottom-radius,-b.half.y-radius},
-                            {b.half.x+radius,b.top+radius,b.half.y+radius},limit);
-    const vec2 face = b.axis*hit.normal.x + across(b.axis)*hit.normal.z;
-    return {hit.distance,{face.x,hit.normal.y,face.y}};
-}
-
 } // namespace
 
 RayHit rayBox(vec3 from, vec3 direction, vec3 low, vec3 high, float limit) {
@@ -107,6 +71,36 @@ RayHit rayBox(vec3 from, vec3 direction, vec3 low, vec3 high, float limit) {
     return {enter,face};
 }
 
+// A normal volta ao espaço do mundo.
+RayHit rayBody(const Body& b, vec3 origin, vec3 direction, float limit, float radius) {
+    const vec2 from = local(b,xz(origin)-b.center), move = local(b,xz(direction));
+    const auto hit = rayBox({from.x,origin.y,from.y},{move.x,direction.y,move.y},
+                            {-b.half.x-radius,b.bottom-radius,-b.half.y-radius},
+                            {b.half.x+radius,b.top+radius,b.half.y+radius},limit);
+    const vec2 face = b.axis*hit.normal.x + across(b.axis)*hit.normal.z;
+    return {hit.distance,{face.x,hit.normal.y,face.y}};
+}
+
+// O que a máquina de blueprints pode fazer nesta partida.
+struct Exploration::Lights final : Host {
+    Exploration& house;
+    explicit Lights(Exploration& owner) : house(owner) {}
+    std::optional<vec3> player() override { return house.feet(); }
+    Navigator* navigator() override { return house.navigation.get(); }
+    bool npcBusy(std::string_view id) override { return house.claimed(id); }
+    float speechSeconds(int voice, std::string_view text, float estimate) override {
+        const float real = house.sound ? house.sound->seconds(voice,text) : 0.f;
+        return real > 0.f ? real : estimate;
+    }
+    void light(uint32_t light, LightAction action) override {
+        auto& state = house.states[light];
+        state = action == LightAction::Toggle ? state ^ 1 : action == LightAction::On;
+    }
+    void connect(uint32_t) override {}
+    void door(int i) override { house.open(i); }
+    Systems* systems() override { return house.systems; }
+};
+
 const Zone* Room::zone(vec3 eye) const {
     const Zone* found = nullptr;
     zonesAt(xz(eye),[&](int i) {
@@ -116,6 +110,23 @@ const Zone* Room::zone(vec3 eye) const {
         return found != nullptr;
     });
     return found;
+}
+
+const Thing* Room::thing(std::string_view id) const {
+    const auto at = std::ranges::lower_bound(things,id,{},&Thing::id);
+    return at != things.end() && at->id == id ? &*at : nullptr;
+}
+
+void Room::follow(const Room& now) {
+    for (const Thing& piece : things) {
+        if (!piece.placed || piece.body < 0) continue;
+        bodies[piece.body] = now.bodies[piece.body];
+        removed[piece.body] = now.removed[piece.body];
+    }
+    triggers = now.triggers;
+    grips = now.grips;
+    shifted = now.shifted;
+    reindex();
 }
 
 void Room::reindex() const {
@@ -202,9 +213,10 @@ float Room::lit(const View& view, int light) const {
     return light == mainLight ? view.lamp : view.circuits[light] || !controlled[light];
 }
 
-Exploration::Exploration(const Room& scene, const View& start, Playable playable)
+Exploration::Exploration(const Room& scene, const View& start, Playable playable, std::vector<std::string> rules)
     : room(scene), who_(std::move(playable)), moving(scene.bodies.begin(),scene.bodies.begin()+scene.rug()),
-      position(xz(start.eye)), doors(scene.doors), states(scene.lights.size()) {
+      position(xz(start.eye)), doors(scene.doors), states(scene.lights.size()),
+      cited(std::move(rules)) {
     room.reindex(); // O editor pode ter arrastado móveis desde a abertura.
     if (const auto* zone = scene.zone(start.eye)) floor = zone->floor;
     const float support = surface(position,floor+1e-4f);
@@ -246,20 +258,73 @@ void Exploration::stand(View& view) {
     aim(view);
 }
 
+void Exploration::put(View& view, vec3 feet) {
+    if (focused()) {
+        inspection = -1;
+        focus = 0;
+        view.zoom = 1;
+        view.forward = oldDirection;
+    }
+    held = -1;
+    position = xz(feet);
+    floor = feet.y;
+    fallSpeed = 0;
+    grounded = true;
+    footing = {};
+    view.eye = {feet.x,floor+who_.eye-who_.stoop*glm::smoothstep(0.f,1.f,lowered),feet.z};
+}
+
 void Exploration::restart() {
-    machine = room.blueprints ? std::make_shared<Machine>(*room.blueprints,room.lightIds) : nullptr;
+    const auto* rules = room.blueprints && room.blueprints->contains("rules") ? &room.blueprints->at("rules") : nullptr;
+    for (const auto& rule : cited)
+        if (!rules || !rules->contains(rule))
+            throw std::runtime_error("a regra \"" + rule + "\" não existe neste lugar ou não tem blueprint. "
+                                     "Prepare a ocorrência ou tire a regra dela.");
+    machine = room.blueprints ? std::make_shared<Machine>(*room.blueprints,room.lightIds,cited) : nullptr;
+    if (machine && machine->empty()) machine.reset(); // Só há regras desligadas, e ninguém as citou.
+    bind();
     navigation.reset();
     loose.clear();
-    if (machine && !machine->npcs().empty()) {
-        std::vector<vec3> feet;
-        for (const auto& npc : machine->npcs()) feet.push_back(npc.feet);
-        const auto terrain = surroundings(room,feet);
-        navigation = std::make_shared<Navigator>(terrain,terrain.low,terrain.high);
-        navigation->rebuild(room);
-        navigation->bar(locks);
-    }
+    if (machine && !machine->npcs().empty()) paths();
     halted.clear();
     haltAt = {};
+}
+
+Navigator& Exploration::paths() {
+    if (navigation) return *navigation;
+    std::vector<vec3> points;
+    if (machine) for (const auto& npc : machine->npcs()) points.push_back(npc.feet);
+    if (points.empty()) points.push_back(feet());
+    const auto terrain = surroundings(room,points);
+    navigation = std::make_shared<Navigator>(terrain,terrain.low,terrain.high);
+    navigation->rebuild(room);
+    navigation->bar(locks);
+    return *navigation;
+}
+
+bool Exploration::reaches(const View& view, vec3 from, vec3 to) {
+    auto& map = paths();
+    map.updateGeometry(view);
+    // Num terreno grande a procura para no meio, sempre mais perto do destino: continua de onde chegou.
+    for (Route route; map.seek(route,from,to,onFoot); from = route.points.back().p)
+        if (!route.partial) return true;
+    return false;
+}
+
+bool Exploration::request(ActionId action, bool early) {
+    if (!awaits(action)) return false;
+    Lights host(*this);
+    return machine->request(action,targets()->aim(),host,early);
+}
+
+bool Exploration::awaits(ActionId action) const {
+    return machine && targets() && machine->awaits(action,systems->actions);
+}
+
+bool Exploration::resume(const Ticket& ticket, std::size_t exit, std::span<const Value> out) {
+    if (!machine) return false;
+    Lights host(*this);
+    return machine->resume(ticket,exit,host,out);
 }
 
 void Exploration::reserve(std::function<bool(std::string_view)> cast) { reserved = std::move(cast); }
@@ -284,7 +349,7 @@ std::span<const Mark> Exploration::marks(const PlacedActor& placed) const {
 std::span<const PlacedActor> Exploration::npcs() {
     bodies.clear();
     for (const auto& placed : room.npcs) {
-        if (reserved && reserved(placed.id)) continue;
+        if (claimed(placed.id) || hidden(placed.id)) continue;
         auto& actor = bodies.emplace_back(placed);
         actor.marks = marks(placed);
         if (placed.id == speaker) actor.mouth = speakerMouth;
@@ -340,44 +405,94 @@ void Exploration::lay(std::string_view id, vec3 feet) {
     else loose[std::string(id)] = feet;
 }
 
+bool Exploration::put(std::string_view npc, vec3 feet) {
+    if (machine && machine->put(npc,feet)) return true;
+    loose[std::string(npc)] = feet;
+    return false;
+}
+
+void Exploration::replant(std::string_view npc) {
+    if (const auto at = loose.find(npc); at != loose.end()) loose.erase(at);
+}
+
+void Exploration::show(std::string_view id, bool visible) {
+    if (visible) {
+        if (const auto at = unseen.find(id); at != unseen.end()) unseen.erase(at);
+    } else unseen.emplace(id);
+}
+
+Exploration::Spot Exploration::spot(const Thing& npc) const {
+    if (machine)
+        for (const auto& state : machine->npcs())
+            if (state.id == npc.id) return {state.feet,state.yaw};
+    const auto at = loose.find(npc.id);
+    return {at == loose.end() ? npc.at : at->second,glm::radians(npc.yaw)};
+}
+
+void Exploration::bind() const {
+    bound.revision = room.revision;
+    bound.instances.clear();
+    for (const auto& trigger : room.triggers)
+        bound.instances.push_back(machine ? machine->find(trigger.object) : Machine::kNoInstance);
+}
+
+uint32_t Exploration::instance(const Room::Trigger& trigger) const {
+    if (bound.revision != room.revision) bind();
+    return bound.instances[size_t(&trigger-room.triggers.data())];
+}
+
 const NpcState* Exploration::npc(const Room::Trigger& trigger) const {
-    if (!machine || trigger.instance >= machine->size()) return nullptr;
+    if (instance(trigger) == Machine::kNoInstance) return nullptr;
     const auto npcs = machine->npcs();
-    const auto found = std::ranges::find(npcs,machine->object(trigger.instance),&NpcState::id);
+    const auto found = std::ranges::find(npcs,trigger.object,&NpcState::id);
     return found == npcs.end() ? nullptr : &*found;
 }
 
 Body Exploration::volume(const Room::Trigger& trigger) const {
     if (trigger.body >= 0) return body(trigger.body);
-    Body box = trigger.volume;
-    if (const auto* owner = npc(trigger)) {
-        box.center = xz(owner->feet);
-        box.axis = {std::cos(owner->yaw),-std::sin(owner->yaw)};
-        box.top += owner->feet.y - box.bottom;
-        box.bottom = owner->feet.y;
-        // Sentado no assento do ponto da planta: a mira aponta para o corpo, e não para o chão.
-        const auto placed = std::ranges::find(room.npcs, owner->id, &PlacedActor::id);
-        if (owner->pose == "Sentado" && placed != room.npcs.end() && placed->seat
-            && glm::distance(owner->feet, placed->feet) <= .05f) {
-            box.center = xz(placed->seat->at);
-            box.axis = {std::cos(placed->seat->yaw),-std::sin(placed->seat->yaw)};
-        }
-        // Caído e parado: caixa baixa em torno do quadril, para o gatilho de quem está no chão.
-        if (!owner->walking && owner->pose == "Caindo") {
-            box.half = {.5f, .5f};
-            box.top = box.bottom + .45f;
-        }
+    const auto* owner = npc(trigger);
+    return owner ? volume(trigger.volume,*owner) : trigger.volume;
+}
+
+Body Exploration::volume(const Thing& npc) const {
+    if (machine)
+        for (const auto& state : machine->npcs())
+            if (state.id == npc.id) return volume(*npc.box,state);
+    Body box = *npc.box;
+    const vec3 feet = spot(npc).feet;
+    box.center = xz(feet);
+    box.top += feet.y-box.bottom;
+    box.bottom = feet.y;
+    return box;
+}
+
+Body Exploration::volume(Body box, const NpcState& npc) const {
+    box.center = xz(npc.feet);
+    box.axis = {std::cos(npc.yaw),-std::sin(npc.yaw)};
+    box.top += npc.feet.y - box.bottom;
+    box.bottom = npc.feet.y;
+    // Sentado no assento do ponto da planta: a mira aponta para o corpo, e não para o chão.
+    const auto placed = std::ranges::find(room.npcs, npc.id, &PlacedActor::id);
+    if (npc.pose == "Sentado" && placed != room.npcs.end() && placed->seat
+        && glm::distance(npc.feet, placed->feet) <= .05f) {
+        box.center = xz(placed->seat->at);
+        box.axis = {std::cos(placed->seat->yaw),-std::sin(placed->seat->yaw)};
+    }
+    // Caído e parado: caixa baixa em torno do quadril, para o gatilho de quem está no chão.
+    if (!npc.walking && npc.pose == "Caindo") {
+        box.half = {.5f, .5f};
+        box.top = box.bottom + .45f;
     }
     return box;
 }
 
-RayHit Exploration::sweep(vec3 origin, vec3 direction, float limit, float radius) const {
+RayHit Exploration::sweep(vec3 origin, vec3 direction, float limit, float radius, const Thing* through) const {
     RayHit nearest{limit};
     const vec2 from = xz(origin), to = xz(origin+direction*limit);
     room.bodiesNear(from,to,radius,close);
     for (const int i : close) {
-        if (!room.collides(i)) continue;
-        const auto hit = cast(body(i),origin,direction,nearest.distance,radius);
+        if (!room.collides(i) || (through && i >= through->body && i < through->body+through->bodies)) continue;
+        const auto hit = rayBody(body(i),origin,direction,nearest.distance,radius);
         if (hit.distance < nearest.distance) nearest = {hit.distance,hit.normal,i};
     }
     room.slabsAlong(from,to,radius,[&](int i) {
@@ -397,8 +512,8 @@ RayHit Exploration::sweep(vec3 origin, vec3 direction, float limit, float radius
 float Exploration::gaze(const View& view, float limit) const {
     float distance = sweep(view.eye,view.forward,limit).distance;
     for (const auto& trigger : room.triggers)
-        if (const auto* owner = npc(trigger); owner && !(reserved && reserved(owner->id)))
-            distance = cast(volume(trigger),view.eye,view.forward,distance).distance;
+        if (const auto* owner = npc(trigger); owner && !claimed(owner->id) && !hidden(owner->id))
+            distance = rayBody(volume(trigger),view.eye,view.forward,distance).distance;
     return distance;
 }
 
@@ -412,7 +527,7 @@ void Exploration::report(std::optional<std::string> error) {
 void Exploration::circuits(View& view, float dt) {
     if (!machine) return;
     if (navigation) navigation->updateGeometry(view);
-    Lights host(states,feet(),navigation.get(),reserved,sound,*this,systems);
+    Lights host(*this);
     {
         Span span(Slice::Blueprint);
         report(machine->advance(dt,host));
@@ -469,7 +584,7 @@ void Exploration::swing(View& view, int index, float dt) {
 }
 
 float Exploration::surface(vec2 point, float maximum) const {
-    float level = -.12f;
+    float level = bottomless;
     bool rampNearby = false;
     for (const auto& flight : room.flights) {
         if (!onFlight(flight,point)) continue;
@@ -501,6 +616,11 @@ float Exploration::surface(vec2 point, float maximum) const {
     // O terreno do lote é plano; dentro da casa fica sob a laje térrea.
     if (level < 0 && maximum >= 0 && !room.zone({point.x,0.f,point.y})) return 0.f;
     return level;
+}
+
+std::optional<float> Exploration::ground(vec3 at) const {
+    const float level = surface(xz(at),at.y+.5f);
+    return level > bottomless ? std::optional(level) : std::nullopt;
 }
 
 void Exploration::fall(float dt) {
@@ -603,7 +723,7 @@ void Exploration::aim(const View& view) {
     };
     for (const int i : close) {
         if (!room.collides(i)) continue;
-        const RayHit hit = cast(body(i),view.eye,view.forward,reach);
+        const RayHit hit = rayBody(body(i),view.eye,view.forward,reach);
         if (hit.distance < nearest) {
             nearest = hit.distance;
             target = i;
@@ -612,8 +732,9 @@ void Exploration::aim(const View& view) {
     }
     trigger = -1;
     for (int i = 0; i < int(room.triggers.size()); ++i) {
-        if (const auto* owner = npc(room.triggers[i]); owner && reserved && reserved(owner->id)) continue;
-        const RayHit hit = cast(volume(room.triggers[i]),view.eye,view.forward,reach);
+        if (instance(room.triggers[i]) == Machine::kNoInstance || hidden(room.triggers[i].object)) continue;
+        if (const auto* owner = npc(room.triggers[i]); owner && claimed(owner->id)) continue;
+        const RayHit hit = rayBody(volume(room.triggers[i]),view.eye,view.forward,reach);
         if (hit.distance < reach && hit.distance <= nearest + .001f) {
             trigger = i;
             nearest = hit.distance;
@@ -635,14 +756,24 @@ void Exploration::aim(const View& view) {
     }
 }
 
+bool Exploration::usable() const {
+    if (inspecting()) return true;
+    return !focused() && held < 0 && (trigger >= 0 || evidence >= 0 || (target >= 0 && target < room.doors));
+}
+
+void Exploration::lose() {
+    target = trigger = -1;
+    if (!focused()) evidence = -1; // Examinando, o vestígio segura a câmera.
+}
+
 void Exploration::interact() {
     if (inspecting()) inspection = -1;
     else if (!focused() && held < 0) {
         if (trigger >= 0) {
             const Room::Trigger& volume = room.triggers[trigger];
             if (!npc(volume)) used(Handling::Press, volume.grip ? Grip{*volume.grip, sight.normal} : sight);
-            Lights host(states,feet(),navigation.get(),reserved,sound,*this,systems);
-            report(machine->trigger(volume.instance,host));
+            Lights host(*this);
+            report(machine->trigger(instance(volume),host));
         } else if (evidence >= 0) {
             inspection = evidence;
             examined |= 1u << evidence;

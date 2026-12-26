@@ -20,6 +20,9 @@ VENN_BLUEPRINT_PIN("evento.entrou", "raio", "0..1000")
 VENN_BLUEPRINT_NODE("fluxo.para_cada", "Para cada", "Fluxo", flow, "", "entrada:exec,grupo:text!,centro:alvo,raio:number|corpo:exec,fim:exec,alvo:alvo",
     "Executa o corpo para cada elemento do grupo, do mais perto ao mais longe, e depois segue por fim.")
 VENN_BLUEPRINT_PIN("fluxo.para_cada", "raio", "0..1000")
+VENN_BLUEPRINT_NODE("relogio.chegou", "Chegou a hora", "Relógio", event, "", "hora:number!|saida:exec",
+    "Começa todo dia quando o relógio do jogo passa da hora, em segundos desde a meia-noite.")
+VENN_BLUEPRINT_PIN("relogio.chegou", "hora", "0..86399")
 VENN_BLUEPRINT_NODE("mira.alvo", "Alvo na mira", "Mira", value, "", "alcance:number!,grupo:text|achou:bool,alvo:alvo,metros:number",
     "Informa o que está no centro da visão, até o alcance em metros.")
 VENN_BLUEPRINT_PIN("mira.alvo", "alcance", "0..1000")

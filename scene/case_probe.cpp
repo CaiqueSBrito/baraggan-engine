@@ -1,7 +1,8 @@
 // Banco de prova do save do personagem (`caso.jogador`): o Case de verdade grava e carrega uma sessão numa sala sintética.
 // Som, GPU e Incident são dublês de ligação; a pasta de salvamento vem de VIGILIA_PASTA_SALVA, nunca a do jogador.
-// Compilado e conferido por test_case_save.py. Uso: `probe salvar|carregar|novo <quem> [sem-ana]`; sai uma linha JSON.
-// `salvar` grava de (5, 5); `carregar` começa de (12, 20), para o load mostrar a posição que restaura.
+// Compilado e conferido por test_case_save.py. Uso: `probe salvar|carregar|novo <quem> [sem-ana] [nota=TEXTO]`; sai uma
+// linha JSON. `salvar` grava de (5, 5); `carregar` começa de (12, 20), para o load mostrar a posição que restaura. A nota é
+// o estado de um sistema da cena, que só existe com o argumento.
 #include <nlohmann/json.hpp>
 #include <cstddef>
 #include <cstdio>
@@ -9,6 +10,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <SDL3/SDL_error.h>
 #include <SDL3/SDL_surface.h>
 
@@ -17,6 +19,7 @@
 #include "../venn/acoustics.hpp"
 #include "../venn/audio.hpp"
 #include "../venn/case.hpp"
+#include "../venn/domain.hpp"
 #include "../venn/exploration.hpp"
 #include "../venn/playable.hpp"
 #include "../venn/incident.hpp"
@@ -120,22 +123,42 @@ View viewAt(float x, float z) {
     return view;
 }
 
+// Sistema da cena com um texto. Vazio, não grava nada.
+struct Note final : Domain {
+    std::string_view key() const override { return "nota"; }
+    void save(Json& out) const override { if (!text.empty()) out = text; }
+    void check(const Json& in) const override { if (!in.is_string()) throw std::invalid_argument("a nota não é um texto"); }
+    void load(const Json& in) override { text = in.is_null() ? "" : in.get<std::string>(); }
+    std::string text;
+};
+
 Json vec2(glm::vec3 point) { return Json::array({point.x, point.z}); }
 } // namespace
 
 int main(int argc, char** argv) try {
-    if (argc < 3) throw std::runtime_error("uso: probe salvar|carregar|novo <quem> [sem-ana]");
+    if (argc < 3) throw std::runtime_error("uso: probe salvar|carregar|novo <quem> [sem-ana] [nota=TEXTO]");
     Playable usual;
     usual.id = "bane";
     usual.name = "Bane";
     setUsualPlayable(usual); // O personagem de sempre do teste: o id, sem corpo próprio.
     const std::string mode = argv[1];
-    const bool comAna = !(argc > 3 && std::string(argv[3]) == "sem-ana");
+    bool comAna = true;
+    Note note;
+    Systems systems;
+    for (int i = 3; i < argc; ++i) {
+        const std::string_view extra = argv[i];
+        if (extra == "sem-ana") comAna = false;
+        else if (extra.starts_with("nota=")) {
+            note.text = extra.substr(5);
+            systems.domains = {&note};
+        } else throw std::runtime_error("argumento desconhecido: " + std::string(extra));
+    }
     const Room room = cena(comAna);
     const OccurrenceSpec spec = occurrence();
     Case game(room, spec, Case::playerIn(room, argv[2]));
     View view = mode == "carregar" ? viewAt(12, 20) : viewAt(5, 5);
     Exploration player(room, view, game.who());
+    player.join(&systems);
     Json out{{"quem", game.who().id}};
     if (mode == "salvar") {
         game.save(player, view, nullptr);
@@ -157,6 +180,7 @@ int main(int argc, char** argv) try {
         out["posicao_antes"] = vec2(before);
         out["posicao_depois"] = vec2(player.feet());
         out["feedback"] = game.feedback_;
+        out["nota"] = note.text;
     } else if (mode == "novo") {
         out["inventario"] = game.inventory_.toJson();
     } else {

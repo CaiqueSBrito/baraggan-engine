@@ -1,5 +1,7 @@
 from copy import deepcopy
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
 
@@ -34,8 +36,21 @@ class ScenarioTests(unittest.TestCase):
             {'act': 'say', 'line': 'maraReport'},
             {'wait': {'path': 'doors.0.state', 'equals': 'open'}, 'timeout': 5},
             {'expect': {'path': 'evidence', 'contains': 'denial'}}, {'capture': 'fim'},
+            {'act': 'press', 'action': 'place-box'}, {'act': 'hold', 'action': 'lock', 'seconds': 1}, {'reopen': True},
         ]
         self.assertIs(scenario.validate(data), data)
+
+    def test_without_case_accepts_play_but_not_lines(self):
+        data = {'format': 1, 'id': 'prova', 'weather': 'storm',
+                'steps': [{'act': 'press', 'action': 'save'}, {'reopen': True}]}
+        # Um projeto sem ocorrência não tem as falas compiladas.
+        with mock.patch.object(scenario, 'lines', side_effect=ValueError('Falas ausentes')):
+            self.assertIs(scenario.validate(data), data)
+            data['steps'].append({'act': 'say', 'line': 'maraReport'})
+            with self.assertRaises(Invalid) as caught:
+                scenario.validate(data)
+        self.assertEqual(caught.exception.detail['entity'], 'scenario/prova/steps/3')
+        self.assertEqual(caught.exception.detail['field'], 'act')
 
     def test_refuses_bad_steps_naming_step_and_field(self):
         for step, field in (
@@ -44,7 +59,7 @@ class ScenarioTests(unittest.TestCase):
                 ({'act': 'walk', 'to': [1, float('nan')]}, 'to'),
                 ({'act': 'look', 'at': ''}, 'at'),
                 ({'act': 'press', 'action': 'drag'}, 'action'),
-                ({'act': 'hold', 'action': 'cab', 'seconds': 1}, 'action'),
+                ({'act': 'hold', 'action': 'voar', 'seconds': 1}, 'action'),
                 ({'act': 'hold', 'action': 'drag', 'seconds': 0}, 'seconds'),
                 ({'act': 'say', 'line': 'ninguem'}, 'line'),
                 ({'act': 'press', 'action': 'cab', 'to': [1, 2]}, 'to'),
@@ -54,6 +69,9 @@ class ScenarioTests(unittest.TestCase):
                 ({'expect': {'path': 'clock', 'equals': 1}, 'timeout': 5}, 'timeout'),
                 ({'capture': '../fora'}, 'capture'),
                 ({'capture': 'a', 'act': 'press'}, 'passo'),
+                ({'reopen': False}, 'reopen'),
+                ({'reopen': 1}, 'reopen'),
+                ({'reopen': True, 'timeout': 5}, 'timeout'),
                 ('press', 'passo')):
             with self.subTest(step=step):
                 self.refuse(step, field)
@@ -70,6 +88,62 @@ class ScenarioTests(unittest.TestCase):
         for path in sorted((scenario.ENGINE / 'scene' / 'scenarios').glob('*.json')):
             with self.subTest(path=path.name):
                 scenario.validate(json.loads(path.read_text(encoding='utf-8')))
+
+
+class ReopenTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.directory = Path(folder.name)
+        patch = mock.patch.object(scenario.live, 'runtime', return_value=self.directory)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.open, self.sessions, self.events = None, [], []
+
+    def launch(self, address, log, **options):
+        self.assertIsNone(self.open, 'a sessão anterior ainda estava aberta')
+        self.open = len(self.sessions)
+        self.sessions.append((address, options))
+        self.events.append('abre')
+        return self.open, {'ok': True}
+
+    def close(self, process):
+        self.assertEqual(process, self.open)
+        self.open = None
+        self.events.append('fecha')
+
+    def request(self, command, **values):
+        self.assertIsNotNone(self.open)
+        self.events.append(values.get('action', command))
+        return {'ok': True}
+
+    def run_with(self, launch, **header):
+        data = {'format': 1, 'id': 'prova', **header, 'steps': [
+            {'act': 'press', 'action': 'save'}, {'reopen': True}, {'act': 'press', 'action': 'load'}]}
+        with mock.patch.multiple(scenario.live, launch=launch, close=self.close, request=self.request):
+            return scenario.run(data, self.directory)
+
+    def test_reopens_with_the_same_arguments_and_data(self):
+        for header in ({'weather': 'storm'}, {'case': 'vig-001'}):
+            with self.subTest(header=header):
+                self.sessions, self.events = [], []
+                result = self.run_with(self.launch, **header)
+                self.assertTrue(result['ok'], result)
+                self.assertEqual(self.events, ['abre', 'save', 'fecha', 'abre', 'load', 'fecha'])
+                self.assertEqual(self.sessions[0], self.sessions[1])
+                options = self.sessions[0][1]
+                self.assertEqual(options['data'], self.directory / 'dados')
+                self.assertEqual((options['case'], options['weather']), (header.get('case'), header.get('weather')))
+
+    def test_failed_reopen_reports_the_step(self):
+        def launch(*args, **options):
+            if self.sessions:
+                raise RuntimeError('Falha iniciando')
+            return self.launch(*args, **options)
+
+        result = self.run_with(launch)
+        self.assertEqual((result['ok'], result['step'], result['error']), (False, 2, 'Falha iniciando'))
+        self.assertEqual(self.events, ['abre', 'save', 'fecha'])
 
 
 if __name__ == '__main__':

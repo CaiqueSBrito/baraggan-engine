@@ -108,7 +108,7 @@ def _replay(args):
 def register(subparsers):
     test = subparsers.add_parser('test', help='Executar provas de exploração')
     test_commands = test.add_subparsers(dest='teste', required=True, metavar='COMANDO')
-    command = test_commands.add_parser('scenario', help='Executar um cenário, todos em série ou um arquivo de ocorrência')
+    command = test_commands.add_parser('scenario', help='Executar um cenário, todos em série ou um arquivo')
     command.add_argument('nome', metavar='NOME', help=f'{", ".join((*SCENARIOS, "all"))} ou ARQUIVO.json')
     command.set_defaults(handler=_scenario)
 

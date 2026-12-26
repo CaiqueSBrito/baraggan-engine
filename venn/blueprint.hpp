@@ -91,14 +91,20 @@ public:
     // Luzes que só um alvo escolhido na partida alcança: começam acesas, como as que ninguém controla.
     LightMask wired() const;
     std::span<const NpcState> npcs() const;
+
+    // De dentro de um sistema que um nó chamou, só `lay` e `put` podem mudar a máquina; consultar pode sempre.
+
     // Põe o NPC onde o corpo dele está. Só marca o NPC como controlado se o quadril mudou de fato.
     void lay(std::string_view npc, glm::vec3 feet);
+    // Leva o NPC a outro lugar: `lay` e o fim da caminhada em curso, sem npc.chegou. Falso se ele não está na máquina.
+    bool put(std::string_view npc, glm::vec3 feet);
+
     // Onde parou o primeiro erro devolvido pelo último avanço ou gatilho: nó vazio se não for conhecido.
     struct Halt { std::string graph, node, object; };
     const Halt& lastHalt() const;
 
-    // Nada daqui é chamado de dentro de um nó, de um sistema ou de um Host que a máquina chamou: ela recusa com
-    // std::logic_error. De lá, avise por Systems::signals.
+    // Daqui a `resume`, nada é chamado de dentro de um nó, de um sistema ou de um Host que a máquina chamou: ela recusa
+    // com std::logic_error. De lá, avise por Systems::signals.
 
     // Avança um quadro (tempo do jogo) e devolve o primeiro erro; a instância que falhou para.
     // Erros de `emit`, `request` e `resume` saem no próximo avanço ou gatilho.
@@ -111,6 +117,8 @@ public:
     // Oferece a ação às regras, da maior prioridade à menor, e diz se alguma ficou com ela.
     // `early`: só as acima de 100, que vêm antes do uso normal da casa; senão, só as outras.
     bool request(ActionId action, const Aim& aim, Host& host, bool early);
+    // Alguma instância em pé ouve acao.pedida e pode querer esta ação. Falso: `request` não teria a quem oferecer.
+    bool awaits(ActionId action, const Actions* actions) const;
     // Continua o nó que esperava, pela saída `exec` de número `exit`, com `out` nas saídas de valor dele.
     // Falso se o fio não espera mais por este bilhete.
     bool resume(const Ticket& ticket, std::size_t exit, Host& host, std::span<const Value> out = {});

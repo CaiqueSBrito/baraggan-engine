@@ -1,4 +1,4 @@
-"""Cenários de ocorrência em JSON: passos e verificações jogados pelo canal local, sem recompilar."""
+"""Cenários em JSON, com ou sem ocorrência: passos e verificações jogados pelo canal local, sem recompilar."""
 import json
 import math
 import os
@@ -11,7 +11,7 @@ from structure import Invalid
 
 ENGINE = Path(__file__).resolve().parents[1]
 FORMAT = 1
-KINDS = ('act', 'wait', 'expect', 'capture')
+KINDS = ('act', 'wait', 'expect', 'capture', 'reopen')
 CONDITIONS = ('equals', 'atLeast', 'contains')
 NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
 # Campos de cada ação: obrigatórios e opcionais, além de "act".
@@ -28,7 +28,7 @@ def actions():
     """Ações do caso e se cada uma precisa ficar segurada, lidas da tabela que o jogo usa."""
     table = (ENGINE / 'venn' / 'case_actions.hpp').read_text(encoding='utf-8')
     return {name: hold == 'true'
-            for name, hold in re.findall(r'\{"(\w+)",\s*SDL_SCANCODE_\w+,\s*\w+,\s*(true|false)', table)}
+            for name, hold in re.findall(r'\{"([\w-]+)",\s*SDL_SCANCODE_\w+,\s*\w+,\s*(true|false)', table)}
 
 
 def lines():
@@ -82,6 +82,7 @@ def _condition(value, owner):
 
 
 def _step(value, owner, names, lines):
+    """Valida um passo. `lines` é None no cenário sem ocorrência, onde não há fala."""
     kinds = [kind for kind in KINDS if isinstance(value, dict) and kind in value]
     if len(kinds) != 1:
         raise Invalid(owner, 'passo', 'tipo de passo ausente ou repetido', f'Use só um entre {", ".join(KINDS)}.')
@@ -90,6 +91,11 @@ def _step(value, owner, names, lines):
         _fields(value, owner, (kind,))
         if not isinstance(value[kind], str) or not NAME.fullmatch(value[kind]):
             raise Invalid(owner, kind, 'nome inválido', 'Use letras ASCII, números, hífens ou sublinhados.')
+        return
+    if kind == 'reopen':
+        _fields(value, owner, (kind,))
+        if value[kind] is not True:
+            raise Invalid(owner, kind, f'valor inválido: {value[kind]}', 'Use {"reopen": true}.')
         return
     if kind != 'act':
         _fields(value, owner, (kind,), ('timeout',) if kind == 'wait' else ())
@@ -105,11 +111,14 @@ def _step(value, owner, names, lines):
         elif verb == 'look' and not (isinstance(value['at'], str) and value['at']):
             _point(value['at'], owner, 'at', (3,))
         elif verb in ('press', 'hold'):
-            wanted = verb == 'hold'
-            _member(value['action'], owner, 'action', [name for name, hold in names.items() if hold == wanted],
-                    'ação inexistente ou de outro tipo')
-            if wanted:
+            # Uma regra pode pedir que qualquer ação fique segurada; as que o jogo já segura não têm toque.
+            holding = verb == 'hold'
+            _member(value['action'], owner, 'action', [name for name, hold in names.items() if holding or not hold],
+                    'ação inexistente' if holding else 'ação inexistente ou que precisa ficar segurada')
+            if holding:
                 _number(value['seconds'], owner, 'seconds', positive=True)
+        elif verb == 'say' and lines is None:
+            raise Invalid(owner, 'act', 'não há falas sem ocorrência', 'Informe "case" no cenário ou retire o passo.')
         elif verb == 'say' and value['line'] not in lines:
             raise Invalid(owner, 'line', f'fala inexistente: {value["line"]}',
                           'Consulte os IDs em projeto/interviews.json ou live state --section dialogue.')
@@ -130,7 +139,7 @@ def load(path):
 
 
 def validate(data):
-    _fields(data, 'scenario', ('format', 'id', 'case', 'steps'), ('weather',))
+    _fields(data, 'scenario', ('format', 'id', 'steps'), ('case', 'weather'))
     name = data['id']
     if not isinstance(name, str) or not NAME.fullmatch(name):
         raise Invalid('scenario', 'id', f'identificador inválido: {name}',
@@ -138,12 +147,13 @@ def validate(data):
     owner = f'scenario/{name}'
     if data['format'] != FORMAT:
         raise Invalid(owner, 'format', f'formato {data["format"]} não aceito', f'Use {FORMAT}.')
-    occurrence.load(data['case'])
+    if 'case' in data:
+        occurrence.load(data['case'])
     if 'weather' in data:
         _member(data['weather'], owner, 'weather', live.WEATHER, 'clima desconhecido')
     if not isinstance(data['steps'], list) or not data['steps']:
         raise Invalid(owner, 'steps', 'lista vazia ou inválida', 'Informe ao menos um passo.')
-    names, known = actions(), lines()
+    names, known = actions(), lines() if 'case' in data else None
     for index, step in enumerate(data['steps'], 1):
         _step(step, f'{owner}/steps/{index}', names, known)
     return data
@@ -164,17 +174,27 @@ def _play(step, directory, address):
 
 
 def run(scenario, directory):
-    """Joga o cenário numa ocorrência própria, sem tela e com partida salva isolada."""
+    """Joga o cenário na ocorrência dele ou no lugar principal do projeto, sem tela e com partida salva isolada."""
     log = directory / 'execucao.log'
-    result = {'ok': True, 'id': scenario['id'], 'case': scenario['case'], 'steps': []}
+    result = {'ok': True, 'id': scenario['id'], 'case': scenario.get('case'), 'steps': []}
     address = str(live.runtime() / f'cenario-{os.getpid()}')
     process = None
-    try:
+
+    def launch():
         # A primeira ordem é a pausa: a partir daí o tempo só passa dentro dos passos.
-        process, _ = live.launch(address, log, case=scenario['case'], weather=scenario.get('weather'),
-                                 headless=True, data=directory / 'dados', first='pause')
+        return live.launch(address, log, case=scenario.get('case'), weather=scenario.get('weather'),
+                           headless=True, data=directory / 'dados', first='pause')
+
+    try:
+        process, _ = launch()
         for index, step in enumerate(scenario['steps'], 1):
-            reply = _play(step, directory, address)
+            if 'reopen' in step:
+                live.close(process)
+                process = None
+                log = directory / f'execucao-{index}.log'  # Cada sessão tem o seu registro.
+                process, reply = launch()
+            else:
+                reply = _play(step, directory, address)
             done = {name: reply[name] for name in ('ticks', 'elapsed', 'message', 'changed', 'path') if name in reply}
             result['steps'].append({'step': index, **step, 'result': done})
             if reply['ok']:

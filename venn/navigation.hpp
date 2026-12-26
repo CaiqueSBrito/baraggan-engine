@@ -24,6 +24,9 @@ struct Traveler {
     bool opens = false;      // Gente: vira antes de andar e abre as portas do caminho.
 };
 
+// Quem anda no lugar do jogador: as medidas dele, sem abrir portas.
+constexpr Traveler onFoot{.25f,Exploration::standing,.5f,true};
+
 struct Waypoint { glm::vec3 p; bool climb; };
 
 // Caminho em andamento. `retry` espera antes de replanejar após uma falha.
@@ -109,7 +112,7 @@ public:
     Navigator& operator=(Navigator&&) noexcept;
     // Reindexa a geometria inteira. Não mexe em rotas: quem chama as limpa.
     void rebuild(const Room& room);
-    // Reconstrói se as contagens mudaram e atualiza os corpos móveis. Devolve true se reconstruiu.
+    // Reconstrói se as contagens ou Room::shifted mudaram e atualiza os corpos móveis. Devolve true se reconstruiu.
     bool updateGeometry(const View& view);
     // Pontos da grade, ou o limite de uma procura quando ela não cabe inteira.
     size_t nodeCount() const { return whole ? nodes.size() : size_t(farEffort) << farTrials; }
@@ -121,6 +124,9 @@ public:
     bool gap(glm::vec3 a, glm::vec3 b, const Traveler& traveler) const;
     int nearest(glm::vec3 at, const Traveler& traveler, bool start) const;
     void plan(Route& route, glm::vec3 from, glm::vec3 goal, const Traveler& traveler);
+    // Como plan(), repetindo com mais fôlego enquanto a procura não sai do lugar. Falso: não há caminho até 0,30 m de
+    // `goal`. Com Route::partial, a rota só chega perto e continua de lá.
+    bool seek(Route& route, glm::vec3 from, glm::vec3 goal, const Traveler& traveler);
 
     struct Progress { bool arrived; float traveled; int door = -1; }; // `door`: folha sendo aberta neste passo.
     // Anda pela rota até `goal`: replaneja, replaneja se o alvo saiu de `redirect`
@@ -202,6 +208,7 @@ private:
     glm::vec2 origin{};
     glm::ivec2 dimensions{}, bucketSize{};
     size_t bodyCount{}, slabCount{}, flightCount{}, zoneCount{};
+    uint32_t shifted{}; // Room::shifted de rebuild.
     unsigned search{};
     int movingCount{};
     std::vector<uint8_t> locks; // Por folha: trancada não se abre. Vazio: nenhuma.

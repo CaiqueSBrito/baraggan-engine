@@ -290,6 +290,21 @@ void loadObject(const Json& saved, const std::string& where, Instance& instance)
 
 } // namespace
 
+bool Machine::Impl::timed() const {
+    if (std::ranges::any_of(deadlines, &Deadline::clocked)) return true;
+    for (const Instance& instance : instances) {
+        if (std::ranges::any_of(instance.wires, [](const Wire& wire) { return wire.waiting && wire.clocked; })) return true;
+        const Program& program = *instance.program;
+        for (const EventInfo& event : program.events) {
+            if (event.op == Op::ClockReached) return true;
+            if (event.op != Op::Interval) continue;
+            const Input& clocked = inputAt(program, program.nodes[event.node], 1);
+            if (clocked.kind == Input::Kind::Literal ? clocked.literal.boolean : clocked.kind != Input::Kind::None) return true;
+        }
+    }
+    return false;
+}
+
 void Machine::save(nlohmann::json& out, const Targets* targets) const {
     out = Json::object();
     out["versao"] = 2;
@@ -309,7 +324,7 @@ void Machine::save(nlohmann::json& out, const Targets* targets) const {
         objects[instance.object] = std::move(saved);
     }
     out["objetos"] = std::move(objects);
-    if (impl_->clockAt) out["relogio"] = *impl_->clockAt;
+    if (impl_->clockAt && impl_->timed()) out["relogio"] = *impl_->clockAt;
     for (std::size_t i = 0; i < impl_->common.size(); ++i)
         out["partida"][impl_->commonNames[i]] = jsonOf(impl_->common[i], impl_->commonTypes[i], nullptr);
     // Só o que mudou da autoria; zero é o que a partida apagou.

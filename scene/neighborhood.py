@@ -716,6 +716,7 @@ def table(doc, d, entities, index, primary=None, previous=None, *, ready=True, f
         if name in d['instances']:
             item['sound'] = acoustics.instance(d, name)
         world[name] = item
+    stage.describe(d, world, index)
     outdoors = Outdoors(doc)
     world.update(outdoors.lamps())
     instances = {name: dict(item, position=world[name]['position']) for name, item in d['instances'].items()}
@@ -760,6 +761,8 @@ def table(doc, d, entities, index, primary=None, previous=None, *, ready=True, f
                 devices=stage.devices(d, world), fragments=list(fragments),
                 exterior=d.get('exterior', {}), ambients=d.get('ambients', {}),
                 studio=studio_data)
+    if ready:  # Antes disso, o pacote ainda tem as portas da planta anterior.
+        data['doors'] = [name for key in _playable(doc, primary) for name in stage.doors(doc.buildings[key])]
     if city is not None:
         data['city'] = life.table(city, outdoors, names)
     seated = seats.find(doc.path, d, world)

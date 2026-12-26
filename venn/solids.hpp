@@ -6,6 +6,7 @@
 #include <vector>
 
 namespace venn {
+struct Body;
 struct Room;
 struct View;
 }
@@ -23,8 +24,14 @@ struct JoltRuntime {
 
 std::shared_ptr<const JoltRuntime> joltRuntime();
 
-struct FixedBox { glm::vec3 center, half; float yaw; };
+struct FixedBox {
+    glm::vec3 center, half;
+    float yaw;
+    int body = -1; // Em Room::bodies; -1: solo, laje ou degrau.
+};
 struct Area { glm::vec3 low, high; };
+
+FixedBox fixedBox(const Body& body);
 
 constexpr unsigned maxFixed = 8192;
 

@@ -33,9 +33,10 @@ constexpr int blowFrames = 2;         // O golpe de um quadro só fere o morador
 [[noreturn]] void broken(const std::string& reason) { throw std::runtime_error(reason); }
 } // namespace
 
-bool Case::claims(std::string_view npc) const {
-    return spec_.embodies(npc) ||
-           std::ranges::any_of(victims_,[&](const Victim& v) { return v.wound >= 1 && v.id == npc; });
+bool Case::claims(std::string_view id) const {
+    return spec_.embodies(id) ||
+           std::ranges::any_of(victims_,[&](const Victim& v) { return v.wound >= 1 && v.id == id; }) ||
+           std::ranges::any_of(room_.devices,[&](const DevicePlacement& d) { return d.id == id; });
 }
 
 std::string_view Case::bodyId(int slot) const {

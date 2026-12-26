@@ -402,8 +402,8 @@ std::vector<TitleMenu::MenuItem> TitleMenu::buildItems(const Settings& settings,
     }
     if (screen_ == Screen::Pause) {
         items.push_back({"resume", "Continuar", {}, true, ItemKind::Action, nullptr});
-        items.push_back({"save", "Salvar", {}, caps.hasCase, ItemKind::Action, nullptr});
-        items.push_back({"load", "Carregar", {}, caps.hasCase, ItemKind::Action, nullptr});
+        items.push_back({"save", "Salvar", {}, caps.canSave, ItemKind::Action, nullptr});
+        items.push_back({"load", "Carregar", {}, caps.canSave, ItemKind::Action, nullptr});
         items.push_back({"options", "Opções", {}, true, ItemKind::Action, nullptr});
         if (caps.hasGameSpec)
             items.push_back({"to_title", "Voltar ao título", {}, true, ItemKind::Action, nullptr});
@@ -574,13 +574,13 @@ void TitleMenu::activate(std::string_view id, Settings& settings, const MenuCaps
             return;
         }
         if (id == "save") {
-            if (!caps.hasCase) throw std::runtime_error("Salvar está disponível apenas durante uma ocorrência.");
+            if (!caps.canSave) throw std::runtime_error("Não há partida aberta. Entre numa antes de salvar.");
             playConfirm();
             emit({MenuAction::Kind::Save});
             return;
         }
         if (id == "load") {
-            if (!caps.hasCase) throw std::runtime_error("Carregar está disponível apenas durante uma ocorrência.");
+            if (!caps.canSave) throw std::runtime_error("Não há partida aberta. Entre numa antes de carregar.");
             playConfirm();
             emit({MenuAction::Kind::Load});
             return;
