@@ -1,6 +1,6 @@
 # Componentes de terceiros
 
-O código da engine usa a licença MIT (`LICENSE`). Os componentes abaixo mantêm a própria licença. Um jogo exportado precisa levar os avisos dos que o acompanham.
+O código da engine usa a licença MIT (`LICENSE`). Os componentes abaixo mantêm a própria licença. **Arquivo > Exportar jogo** põe os avisos dos que acompanham o jogo em `licencas/`; mantenha essa pasta ao distribuir.
 
 ## Vão no jogo exportado
 
@@ -14,6 +14,7 @@ O código da engine usa a licença MIT (`LICENSE`). Os componentes abaixo mantê
 | [GLM](https://github.com/g-truc/glm) | Matemática | MIT |
 | [Vulkan Memory Allocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) | Memória de vídeo | MIT |
 | [Vulkan-Loader](https://github.com/KhronosGroup/Vulkan-Loader) e [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | Vulkan | Apache 2.0 |
+| [libstdc++ e libgcc](https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html), quando a engine foi compilada na sua máquina | Biblioteca do compilador | GPL 3 com a exceção de tempo de execução do GCC |
 | [Noto Sans](https://fonts.google.com/noto) | Fonte | SIL OFL 1.1 (`assets/Fonts/OFL.txt`) |
 | [DejaVu](https://dejavu-fonts.github.io) | Fonte de rótulos de objetos | Bitstream Vera (`assets/Fonts/DejaVu.txt`) |
 | [100STYLE](https://zenodo.org/records/8127870) | Movimento de pessoas | CC BY 4.0 (`assets/Motion/Creditos-Movimento.txt`) |
@@ -29,9 +30,12 @@ O código da engine usa a licença MIT (`LICENSE`). Os componentes abaixo mantê
 | [Slang](https://github.com/shader-slang/slang) | Shaders | Apache 2.0 com exceção LLVM |
 | [libsndfile](https://github.com/libsndfile/libsndfile) e codecs FLAC, Ogg, Vorbis, Opus, mpg123 e LAME | Leitura de áudio | LGPL 2.1 e BSD |
 | [oneTBB](https://github.com/uxlfoundation/oneTBB) | Tarefas do Embree | Apache 2.0 |
+| [GNU OpenMP](https://gcc.gnu.org/projects/gomp/) | Tarefas do preparo da luz | GPL 3 com a exceção de tempo de execução do GCC |
 | [Python](https://www.python.org) 3.13 | Ferramentas e editor | PSF |
 | [NumPy](https://numpy.org) | Preparo das cenas | BSD de 3 cláusulas |
 | [Pillow](https://python-pillow.org) | Imagens | MIT-CMU |
+
+No pacote para Linux, os textos dessas bibliotecas ficam em `runtime/licencas/`. As de licença LGPL são arquivos `.so` separados em `runtime/lib/` e podem ser trocadas; o código-fonte delas é o do Ubuntu 24.04.
 
 ## Opcional
 

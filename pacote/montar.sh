@@ -23,7 +23,13 @@ sound=$(ldconfig -p | sed -n "s#.*libsndfile.so.1 .*=> ##p" | head -1)
 for lib in $(LD_LIBRARY_PATH=/usr/local/lib ldd /build/vigilia-engine /build/libdaylight.so "$sound" \
         | sed -nE "s#.*(libSDL3|libembree4|libtbb|libgomp|libFLAC|libvorbis|libvorbisenc|libogg|libopus|libmpg123|libmp3lame)\.so\S* => (\S+) .*#\2#p" | sort -u) "$sound"; do
     cp -L "$lib" /runtime/lib/
-done'
+done
+# As bibliotecas do Ubuntu levam o próprio aviso e os textos que ele cita.
+mkdir -p /runtime/licencas
+for lib in embree4-4 tbb12 gomp1 flac12t64 vorbis0a ogg0 opus0 mpg123-0t64 mp3lame0 sndfile1; do
+    cp -L "/usr/share/doc/lib$lib/copyright" "/runtime/licencas/lib$lib.txt"
+done
+cp -L /usr/share/common-licenses/{Apache-2.0,GPL-2,GPL-3,LGPL-2,LGPL-2.1,LGPL-3} /runtime/licencas/'
 
 cp -a "$work/fonte" "$pack/engine"
 rm -rf "$pack"/engine/pacote "$pack"/engine/scene/test_*.py "$pack"/engine/scene/*_probe.cpp

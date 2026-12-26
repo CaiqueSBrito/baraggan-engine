@@ -61,8 +61,10 @@ def _motor(target):
         _copy(source, target / 'motor' / 'lib' / name)
     for name in ('NotoSans-Regular.ttf', 'OFL.txt'):
         _copy(ENGINE / 'assets' / 'Fonts' / name, target / 'assets' / 'Fonts' / name)
+    # MIT e zlib pedem que o texto da licença acompanhe cada cópia do programa.
     for source, name in ((ENGINE / 'LICENSE', 'Umbra.txt'), (ENGINE / 'TERCEIROS.md', 'Terceiros.md'),
-                         (BUILD / 'dlss' / 'LICENSE.txt', 'NVIDIA-DLSS.txt')):
+                         (BUILD / 'dlss' / 'LICENSE.txt', 'NVIDIA-DLSS.txt'),
+                         *((p, p.name) for p in sorted((ENGINE / 'licencas').glob('*.txt')))):
         if source.is_file():
             _copy(source, target / 'licencas' / name)
 
