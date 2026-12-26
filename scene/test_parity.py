@@ -9,6 +9,7 @@ from pathlib import Path
 import unittest
 
 import change
+import projects
 import species_cli
 import works
 
@@ -214,6 +215,8 @@ def _discover_occurrence(read):
     run_text = read('run')
     if '== case ]]' in run_text and 'scene/incident.py' in run_text and _incident_has_flag(read, '--ocorrencia'):
         covered.add('play')
+    if 'export' in _subcommands(projects.register, 'project'):
+        covered.add('export')
     return discovered, covered
 
 

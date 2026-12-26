@@ -9,6 +9,7 @@ namespace {
 constexpr const char* question = "Alterações não salvas";
 
 std::string title(const nlohmann::json& place) {
+    if (place.value("op","") == "projects") return "Projetos";
     if (place.contains("new")) return place.at("new").get<std::string>();
     auto name = place.at("source").get<std::string>();
     if (name.ends_with(".json")) name.resize(name.size()-5);
@@ -40,6 +41,7 @@ void Editor::reopen() {
 
 bool Editor::staying() const {
     const auto op = destination.value("op","");
+    if (op == "projects") return false;
     if (op == "new") return true; // Ocorrência nova no lugar aberto.
     if (op == "reopen") return false;
     if (destination.contains("new") || destination.at("source") != source) return false;
@@ -59,6 +61,12 @@ void Editor::abandon() {
 
 // Vai ao destino. Sem o pacote pronto, só pede de novo mais tarde: o lugar atual segue valendo.
 void Editor::depart(View& view) {
+    if (destination.value("op","") == "projects") {
+        destination = nullptr;
+        reopenProjects = true;
+        quit = true;
+        return;
+    }
     const bool stays = staying(), again = destination.value("op","") == "reopen";
     if (!stays) {
         // Reabrir mantém o que o autor via; `enter` limpa tudo para um lugar novo.
@@ -150,11 +158,14 @@ void Editor::switching(View& view) {
         if (ImGui::GetTime() < nextOpen || dragging || occurrences.interacting() || ImGui::IsAnyItemActive() ||
             ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopup)) return;
         nextOpen = ImGui::GetTime()+.5;
+        const bool toProjects = destination.value("op","") == "projects";
         recordStudio();
         recordOccurrence(true);
+        if (toProjects) recordCreature(true);
         const bool stays = staying();
-        const bool pendingWork = (!stays && dirty()) ||
-            (occurrences.dirty() && (!stays || destination.contains("op")));
+        const bool pendingWork = toProjects
+            ? modified()
+            : ((!stays && dirty()) || (occurrences.dirty() && (!stays || destination.contains("op"))));
         // Quem mexeu em algo depois de aceitar perder as alterações é perguntado de novo.
         if (!pendingWork || consent == revision) return depart(view);
         asking = true;
@@ -163,10 +174,13 @@ void Editor::switching(View& view) {
     const ImVec2 size = ImGui::GetIO().DisplaySize;
     ImGui::SetNextWindowPos({size.x*.5f,size.y*.5f},ImGuiCond_Appearing,{.5f,.5f});
     if (ImGui::BeginPopupModal(question,nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
-        const bool stays = staying(), scene = !stays && dirty();
-        ImGui::TextUnformatted(!occurrences.dirty() ? "Há alterações não salvas na cena." :
-                               scene ? "Há alterações não salvas na cena e na ocorrência." :
-                                       "Há alterações não salvas na ocorrência.");
+        const bool toProjects = destination.value("op","") == "projects";
+        const bool stays = staying(), scene = !stays && dirty(), creature = toProjects && creatures.dirty();
+        std::string where;
+        int left = int(scene)+int(occurrences.dirty())+int(creature);
+        for (const auto& [unsaved,name] : {std::pair{scene,"na cena"},{occurrences.dirty(),"na ocorrência"},{creature,"na criatura"}})
+            if (unsaved) where += std::string(where.empty() ? "" : left == 1 ? " e " : ", ")+name, --left;
+        ImGui::Text("Há alterações não salvas %s.",where.c_str());
         if (!stays) ImGui::TextDisabled(destination.value("op","") == "reopen" ? "Reabrir do disco: %s" : "Destino: %s",
                                         title(destination).c_str());
         ImGui::Spacing();

@@ -4,7 +4,7 @@ Execução, em segundo plano e sem interface (Blender 5.0.1):
 
     blender --background --factory-startup --python engine/scene/fleet_models.py -- [--only nome1,nome2]
 
-Gera game/Props/Veiculos/*.glb, game/Props/Rua/*.glb e engine/scene/fleet.json.
+Gera projeto/modelos/Props/Veiculos/*.glb, projeto/modelos/Props/Rua/*.glb e engine/scene/fleet.json.
 `--only` aceita nomes de arquivo sem extensão para gerar um subconjunto.
 
 Convenção: a frente do veículo é +Z, a altura é +Y, e a direita do veículo é -X
@@ -26,11 +26,12 @@ import bmesh
 import bpy
 from mathutils import Vector
 
-ROOT = Path(__file__).resolve().parents[2]
-GAME = ROOT / 'game'
-CATALOG = Path(__file__).resolve().parent / 'fleet.json'
-CAR_DIR = GAME / 'Props' / 'Veiculos'
-STREET_DIR = GAME / 'Props' / 'Rua'
+SCENE = Path(__file__).resolve().parent
+if str(SCENE) not in sys.path:
+    sys.path.insert(0, str(SCENE))
+import project
+
+CATALOG = SCENE / 'fleet.json'
 
 # Materiais compartilhados entre os arquivos. Cada entrada única vira uma camada no
 # pacote da engine, por isso o total fica em 24 (ver contrato da frota).
@@ -789,7 +790,7 @@ def shop_object():
 
 
 def _write_street(name, objects):
-    export(STREET_DIR / name, objects)
+    export(project.MODELS / 'Props' / 'Rua' / name, objects)
 
 
 # ---------------------------------------------------------------- catálogo e execução
@@ -864,28 +865,30 @@ def _vehicle_spec(spec):
 
 
 def build_all(only):
+    car_dir = project.MODELS / 'Props' / 'Veiculos'
+    street_dir = project.MODELS / 'Props' / 'Rua'
     specs = [_vehicle_spec(v) for v in VEHICLES]
     jobs = []
     for spec in specs:
         for variant, paint in spec['variants']:
-            jobs.append((f"{spec['id']}-{variant}", CAR_DIR / f"{spec['id']}-{variant}.glb",
+            jobs.append((f"{spec['id']}-{variant}", car_dir / f"{spec['id']}-{variant}.glb",
                          lambda s=spec, v=variant, p=paint: vehicle_objects(s, v, p)))
-        jobs.append((f"{spec['id']}-farois", CAR_DIR / f"{spec['id']}-farois.glb",
+        jobs.append((f"{spec['id']}-farois", car_dir / f"{spec['id']}-farois.glb",
                      lambda s=spec: [lamp_object(s, False)]))
-        jobs.append((f"{spec['id']}-freio", CAR_DIR / f"{spec['id']}-freio.glb",
+        jobs.append((f"{spec['id']}-freio", car_dir / f"{spec['id']}-freio.glb",
                      lambda s=spec: [lamp_object(s, True)]))
     jobs += [
-        ('roda-carro', CAR_DIR / 'roda-carro.glb', lambda: [wheel_object('carro')]),
-        ('roda-onibus', CAR_DIR / 'roda-onibus.glb', lambda: [wheel_object('onibus')]),
-        ('guarda-chuva-preto', STREET_DIR / 'guarda-chuva-preto.glb',
+        ('roda-carro', car_dir / 'roda-carro.glb', lambda: [wheel_object('carro')]),
+        ('roda-onibus', car_dir / 'roda-onibus.glb', lambda: [wheel_object('onibus')]),
+        ('guarda-chuva-preto', street_dir / 'guarda-chuva-preto.glb',
          lambda: [umbrella_object('guarda-chuva-preto', 'preto')]),
-        ('guarda-chuva-xadrez', STREET_DIR / 'guarda-chuva-xadrez.glb',
+        ('guarda-chuva-xadrez', street_dir / 'guarda-chuva-xadrez.glb',
          lambda: [umbrella_object('guarda-chuva-xadrez', 'tecido-xadrez')]),
-        ('guarda-chuva-vinho', STREET_DIR / 'guarda-chuva-vinho.glb',
+        ('guarda-chuva-vinho', street_dir / 'guarda-chuva-vinho.glb',
          lambda: [umbrella_object('guarda-chuva-vinho', 'tecido-vinho')]),
-        ('vao-porta', STREET_DIR / 'vao-porta.glb', lambda: [portal_object()]),
-        ('folha-porta', STREET_DIR / 'folha-porta.glb', lambda: [leaf_object()]),
-        ('loja-aberta', STREET_DIR / 'loja-aberta.glb', lambda: [shop_object()]),
+        ('vao-porta', street_dir / 'vao-porta.glb', lambda: [portal_object()]),
+        ('folha-porta', street_dir / 'folha-porta.glb', lambda: [leaf_object()]),
+        ('loja-aberta', street_dir / 'loja-aberta.glb', lambda: [shop_object()]),
     ]
     for name, path, make in jobs:
         if only and name not in only:
@@ -893,7 +896,8 @@ def build_all(only):
         reset_scene()
         objects = make()
         export(path, objects)
-        print(f'gerado: {path.relative_to(ROOT)}')
+        shown = path.relative_to(project.ROOT) if path.is_relative_to(project.ROOT) else path
+        print(f'gerado: {shown}')
     if not only:
         write_catalog(specs)
 

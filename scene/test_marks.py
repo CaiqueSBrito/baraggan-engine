@@ -7,12 +7,13 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
+import project
 import test_creature
 
 SCENE = Path(__file__).resolve().parent
 SOURCES = (*test_creature.SOURCES[:-1], 'venn/clinic.cpp', 'venn/consequences.cpp', 'venn/mark.cpp',
            'scene/marks_probe.cpp')
-SPECIES = SCENE / 'species' / 'vig-001.json'
+SPECIES = project.CREATURES / 'vig-001.json'
 
 # Valores dos enums de venn/mark.hpp e venn/clinic.hpp.
 WOUND, BLOOD, DRESSING, DIRT = 0, 1, 2, 3

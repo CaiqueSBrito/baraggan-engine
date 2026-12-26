@@ -63,7 +63,6 @@ private:
     // Aparelho na mão e lanterna: o id e o peso erguido, de 0 a 1 (.28 s para subir e descer).
     struct HeldItem { std::string_view id; float lift = 0; };
     HeldItem tool, flash;
-    float load = 0; // Carga no peito, de 0 a 1 (.28 s para pegar e soltar).
     float spent = 0;  // 1 ao correr; cai em 6 s.
     float breath = 0; // Fase da respiração, em radianos.
     float stride = 0; // Fase do passo, em radianos.

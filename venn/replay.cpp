@@ -1,5 +1,6 @@
 #include "replay.hpp"
 #include "renderer.hpp"
+#include "packages.hpp"
 #include <SDL3/SDL.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -187,9 +188,7 @@ struct Replay::State {
             output = fs::absolute(location, error).lexically_normal();
             if (error) fileError("Diretório de reprodução inválido", location);
         } else {
-            const auto* base = SDL_GetBasePath();
-            if (!base) throw std::runtime_error("Não foi possível localizar o diretório do executável");
-            output = fs::path(base) / "dev" / "replay" / "execucoes" / (std::string(action) + '-' + stamp());
+            output = packagesDir() / "dev" / "replay" / "execucoes" / (std::string(action) + '-' + stamp());
         }
         makeDirectory(output);
         report = {{"modo", modeName()}, {"semente_audio", audioSeed}, {"frequencia_hz", 60},

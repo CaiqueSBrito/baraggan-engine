@@ -7,10 +7,11 @@ import unittest
 import authoring
 import district
 import house
+import project
 from structure import Invalid
 
 
-NEIGHBORHOOD = Path(__file__).with_name('district.json')
+NEIGHBORHOOD = project.DISTRICT
 
 
 class AuthoringTests(unittest.TestCase):
@@ -44,14 +45,14 @@ class AuthoringTests(unittest.TestCase):
             self.assertEqual(error.exception.detail['field'], 'plan')
             del shell['size']
             shell['plan'] = 'house.json'
-            (path.parent / shell['plan']).write_bytes(district.DEFAULT_PLAN.read_bytes())
+            (path.parent / shell['plan']).write_bytes(project.PLAN.read_bytes())
             path.write_text(json.dumps(data))
             wall = authoring.execute('query', district=path, entity='C/wall/cozinha/south')['entities'][0]
             self.assertIn('C/room/cozinha/floor', wall['components']['supports'])
             self.assertEqual(wall['components']['damage']['hits'], [])
 
     def test_reordering_renaming_and_replacing_a_model_preserve_identity(self):
-        data = house.read_json(district.DEFAULT_PLAN)
+        data = house.read_json(project.PLAN)
         rooms = data['rooms']
         living = rooms.pop('Sala')
         rooms['Estar'] = living
@@ -59,14 +60,14 @@ class AuthoringTests(unittest.TestCase):
         sofa = next(item for item in living['assets'] if item['id'] == 'sofa')
         sofa['file'] = 'Furniture/LivingRoom/armchair.glb'
         changed = house.build(data).building.entities
-        self.assertEqual(changed.keys(), house.build(house.read_json(district.DEFAULT_PLAN)).building.entities.keys())
+        self.assertEqual(changed.keys(), house.build(house.read_json(project.PLAN)).building.entities.keys())
         self.assertEqual(changed['A/room/sala/asset/sofa'].components['resource'], sofa['file'])
         shared = changed['A/wall/sala/east/entrada']
         self.assertCountEqual(shared.rooms, ('A/room/entrada', 'A/room/sala'))
         self.assertNotIn(shared.id, changed['A/room/sala/ceiling'].components['supports'])
 
     def test_detached_cycle_is_not_a_foundation(self):
-        building = house.load(district.DEFAULT_PLAN).building
+        building = house.load(project.PLAN).building
         floor = building.entities['A/room/cozinha/floor']
         floor.components['supports'] = ['A/room/cozinha/ceiling']
         with self.assertRaises(Invalid) as error:
@@ -75,7 +76,7 @@ class AuthoringTests(unittest.TestCase):
         self.assertEqual(error.exception.detail['entity'], floor.id)
 
     def test_fixture_crossing_shared_door_is_rejected(self):
-        data = house.read_json(district.DEFAULT_PLAN)
+        data = house.read_json(project.PLAN)
         data['rooms']['Entrada e jantar']['boxes'].append(
             dict(center=[2.49, 1, 3.25], size=[.1, 2, .9], solid=True, material='sage'))
         with self.assertRaises(Invalid) as error:
@@ -84,7 +85,7 @@ class AuthoringTests(unittest.TestCase):
         self.assertIn('A/room/entrada/fixtures', error.exception.detail['cause'])
 
     def test_rotated_model_near_door_only_blocks_in_one_orientation(self):
-        building = house.load(district.DEFAULT_PLAN).building
+        building = house.load(project.PLAN).building
         door = 'A/wall/entrada/north/door'
         opening = building.entities[door].components['opening']
         x, _, z = opening['center']

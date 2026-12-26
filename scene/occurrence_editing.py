@@ -14,8 +14,10 @@ import sys
 import construction
 import district
 import editing
+import export
 import house
 import occurrence
+import project
 from structure import Invalid
 import studio
 
@@ -124,6 +126,14 @@ class _Scene:
         return house.layout(construction.plan(self.doc, self.houses[0], []).building)
 
 
+def _reason(line):
+    """O erro de uma resposta `--json`; qualquer outra linha vale como está."""
+    try:
+        return str(json.loads(line)['error'])
+    except (ValueError, KeyError, TypeError):
+        return line
+
+
 class Desk:
     """Todas as ocorrências e os processos que as verificam, preparam e jogam."""
 
@@ -141,6 +151,8 @@ class Desk:
             self._check(action['manifest'])
         elif op in ('prepare', 'play'):
             self._start(op, action['id'])
+        elif op == 'export':
+            self._export()
         elif op not in ('list', 'status'):
             raise ValueError(f'Operação de ocorrência desconhecida: {op}')
         if op == 'status':
@@ -152,7 +164,7 @@ class Desk:
         for _, manifest in self._manifests()[0]:
             place = manifest['local']
             if 'bairro' in place and place['casa'] is None and self._path(place) == document.path \
-                    and place['revisao'] == studio.revision(document) and not self._stale(manifest):
+                    and place['revisao'] == studio.revision(document) and not self.stale(manifest):
                 return self._package(manifest)
         return None
 
@@ -162,8 +174,8 @@ class Desk:
 
     @staticmethod
     def _package(manifest):
-        return occurrence.VIG_PACKAGE if 'planta' in manifest['local'] else \
-            occurrence.PACKAGE_ROOT / manifest['id'] / 'casa.vig'
+        return occurrence.main_package() if 'planta' in manifest['local'] else \
+            occurrence.package_root() / manifest['id'] / 'casa.vig'
 
     def _scene(self, path):
         scene = self.scenes.get(path)
@@ -174,7 +186,7 @@ class Desk:
     def _manifests(self):
         """Manifestos válidos, como estão no arquivo e normalizados, erros dos outros e todos os identificadores."""
         manifests, errors, ids = [], [], []
-        for path in sorted(occurrence.OCCURRENCES_DIR.glob('*.json')):
+        for path in sorted(project.OCCURRENCES.glob('*.json')):
             ids.append(path.stem)
             try:
                 raw = house.read_json(path)
@@ -187,7 +199,7 @@ class Desk:
         manifests, errors, ids = self._manifests()
         items = []
         for raw, manifest in manifests:
-            stale = self._stale(manifest)
+            stale = self.stale(manifest)
             items.append(dict(id=manifest['id'], manifest=raw, token=token(manifest), ready=not stale, stale=stale))
         casts = [dict(id=cast, label=cast.capitalize() or 'Sem elenco') for cast in occurrence.CAST_RULES]
         return dict(items=items, errors=errors, ids=ids, template=template(ids), deposit=deposit(), casts=casts,
@@ -196,7 +208,7 @@ class Desk:
     def _places(self):
         """Bairros e plantas da pasta da cena."""
         files = {}
-        for path in sorted(occurrence.SCENE_DIR.glob('*.json')):
+        for path in sorted(project.SCENES.glob('*.json')):
             known = self.files.get(path)
             stamp = _stamp(path)
             files[path] = known if known and known[0] == stamp else (stamp, self._place(path))
@@ -225,7 +237,7 @@ class Desk:
         place = manifest['local']
         field = 'planta' if 'planta' in place else 'bairro'
         path = self._path(place)
-        if field == 'planta' and path != occurrence.VIG_PLAN.resolve():
+        if field == 'planta' and path != project.PLAN.resolve():
             raise Invalid(owner, 'local.planta', 'esta planta não tem pacote de jogo',
                           'Coloque a casa em um bairro e escolha o bairro.')
         if not path.is_file():
@@ -243,7 +255,7 @@ class Desk:
                           'Escolha outra casa ou nenhuma.')
         return scene
 
-    def _stale(self, manifest):
+    def stale(self, manifest):
         """Por que a ocorrência não pode ser jogada agora; vazio se pode."""
         try:
             scene = self._site(manifest, '')
@@ -336,20 +348,26 @@ class Desk:
     def _start(self, kind, identifier):
         manifest = occurrence.load(identifier)
         scene = self._site(manifest, f'occurrence/{identifier}')
-        if self._running('prepare'):
-            raise ValueError('Há um preparo em andamento.')
+        if self._running('prepare') or self._running('export'):
+            raise ValueError('Há um preparo ou uma exportação em andamento.')
         if kind == 'play':
             if self._running('play'):
                 raise ValueError('A ocorrência já está aberta em outra janela.')
-            stale = self._stale(manifest)
+            stale = self.stale(manifest)
             if stale:
                 raise ValueError(f'{stale} Use Preparar.')
             command = [SCENE / 'incident.py', '--ocorrencia', identifier]
         elif scene.doc.neighborhood:
             command = [SCENE / 'works.py', 'occurrence', 'prepare', identifier]
         else:
-            command = [SCENE / 'dev.py', 'build', '--affected']
+            command = [SCENE / 'dev.py', 'project', 'build', '--json']
         self._launch(kind, identifier, command)
+
+    def _export(self):
+        if self._running('prepare') or self._running('export'):
+            raise ValueError('Há um preparo ou uma exportação em andamento.')
+        self._launch('export', project.name(), [SCENE / 'dev.py', 'project', 'export', '--json'],
+                     done=f'Pronto em {export.destination()}.')
 
     def _check(self, draft):
         """Começa a verificação do rascunho; o que já impede de começar é o próprio resultado."""
@@ -394,10 +412,11 @@ class Desk:
                 job['problems'] = self._findings(job)
                 self.problems = job['problems'] or []
             failed = job['problems'] is None if 'problems' in job else bool(code)
-            row = dict(id=job['id'], running=code is None, failed=failed, message='')
+            row = dict(id=job['id'], running=code is None, failed=failed,
+                       message=job.get('done', '') if code is not None else '')
             if failed:
                 lines = job['log'].read_text(errors='replace').strip().splitlines()
-                row['message'] = lines[-1] if lines else f'Processo encerrado com código {code}.'
+                row['message'] = _reason(lines[-1]) if lines else f'Processo encerrado com código {code}.'
             if job.get('problems') is not None:
                 row['problems'] = job['problems']
             result[kind] = row

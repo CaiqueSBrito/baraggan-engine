@@ -1185,10 +1185,17 @@ void Editor::playerFields() {
     back("Carrega","carries");
     ImGui::NewLine();
     const float half = ImGui::GetContentRegionAvail().x*.5f;
+    // Duas colunas só se o maior nome, com a caixa e o espaçamento, cabe em meia largura; senão, uma por linha.
+    auto twoColumns = [&] {
+        float widest = 0;
+        for (const auto& gear : gears) widest = std::max(widest,ImGui::CalcTextSize(gear.text).x);
+        return widest+ImGui::GetFrameHeight()+ImGui::GetStyle().ItemInnerSpacing.x <= half-ImGui::GetStyle().ItemSpacing.x;
+    };
+    const bool pairs = twoColumns();
     int shown = 0;
     for (const auto& gear : gears) {
         const bool armless = !usual && std::string_view(gear.id) == "espingarda";
-        if (shown++ % 2) ImGui::SameLine(half);
+        if (shown++ % 2 && pairs) ImGui::SameLine(half);
         bool on = carried(gear.id) && !armless;
         ImGui::BeginDisabled(armless);
         if (ImGui::Checkbox(gear.text,&on)) {
@@ -1204,7 +1211,7 @@ void Editor::playerFields() {
     shown = 0;
     for (const auto& gear : gears) {
         if (!gear.counted || !carried(gear.id)) continue;
-        if (shown++ % 2) ImGui::SameLine(half);
+        if (shown++ % 2 && pairs) ImGui::SameLine(half);
         bool on = inHand(gear.id);
         ImGui::PushID("mao");
         if (ImGui::Checkbox(gear.text,&on)) {

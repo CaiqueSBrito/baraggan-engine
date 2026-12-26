@@ -23,7 +23,7 @@ enum class Sense : uint8_t {
 };
 enum class Agent : uint8_t { Shot, Light, Sun, Fire, Sound, Cold, Dark, Count };
 
-// Espécie lida de scene/species/<id>.json. Medidas em metros e segundos; referências já viraram índices,
+// Espécie lida de criaturas/<id>.json. Medidas em metros e segundos; referências já viraram índices,
 // e o que o rascunho deixou em branco fica sem efeito.
 struct Species {
     enum class Gait : uint8_t { Floor, Wall, Ceiling, Gap, Flight, Count };

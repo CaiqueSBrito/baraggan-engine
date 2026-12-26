@@ -31,6 +31,7 @@ import evidence
 import grounds
 import house
 import joinery
+import project
 import scans
 import scenery
 import sectors
@@ -44,7 +45,6 @@ from grain import grain
 
 
 SCENE_DIR = Path(__file__).resolve().parent
-ASSET_DIR = SCENE_DIR.parents[1] / 'game'
 BUILD_DIR = SCENE_DIR.parent / 'build' / 'dev'
 CACHE_DIR = BUILD_DIR / 'bake-cache'
 REPORT = BUILD_DIR / 'bake-report.json'
@@ -56,6 +56,137 @@ HEADER = struct.Struct('<4s5I19f9I2f')
 MAGIC = b'VG10'
 VERTEX_SIZE = 60
 PANORAMA_SIZE = (4096, 1536)
+STRUCTURE_HEAD_BYTES = 262144
+_STRUCTURE_KINDS = frozenset((
+    'foundation', 'wall', 'floor', 'ceiling', 'stairs', 'rail', 'window',
+    'door', 'pillar', 'beam', 'boundary', 'post', 'gate', 'switch', 'outlet',
+))
+_PROFILE_IDS = {'rodape': 0, 'cimalha': 1, 'rodameio': 2, 'guarnicao': 3}
+_PANEL_IDS = {'lambri': 0, 'porta': 1}
+_CORE_IDS = {'wood': 0, 'concrete': 1, 'metal': 2}
+
+
+def structure_digest(size, head):
+    return hashlib.sha512(struct.pack('<Q', size) + head).hexdigest()
+
+
+def structure_data(plans, layers, materials, package_bytes=0, package_digest=''):
+    """Serializa apenas o que a demolição usa depois de construída (EST1 v1)."""
+    layer_map = {label.removeprefix('procedural: '): i for i, label in enumerate(layers)
+                 if label.startswith('procedural: ')}
+    if len(layers) > 1 and layers[1] in ('linho', 'linen'):
+        layer_map['linen'] = 1
+    mat_id = {}
+    mat_list = []
+    for plan in plans.values():
+        for box in plan.boxes:
+            name = box['material']
+            if name not in mat_id:
+                spec = materials[name]
+                mat_id[name] = len(mat_list)
+                pattern = spec.get('pattern')
+                mat_list.append({
+                    'name': name,
+                    'layer': layer_map.get(name, -1),
+                    'meters': float(spec['scan']['meters']) if 'scan' in spec else 1.0,
+                    'family': int(grain_family(spec)),
+                    'pattern': 1 if pattern == 'wood' else 2 if pattern == 'engraving' else 0,
+                })
+    houses = []
+    for plan in plans.values():
+        box_idx = {id(box): i for i, box in enumerate(plan.boxes)}
+        boxes = []
+        for box in plan.boxes:
+            entry = {
+                'c': [float(v) for v in box['center']],
+                's': [float(v) for v in box['size']],
+                'm': mat_id[box['material']],
+            }
+            if box.get('solid'):
+                entry['solid'] = True
+            if box.get('wallCore'):
+                entry['core'] = True
+            if 'motion' in box:
+                entry['motion'] = True
+            if 'grain' in box:
+                entry['grain'] = int(box['grain'])
+            if box.get('bevel'):
+                entry['bevel'] = float(box['bevel'])
+            if 'profile' in box:
+                p = box['profile']
+                entry['profile'] = {
+                    'name': _PROFILE_IDS[p['name']],
+                    'out': [int(p['out'][0]), int(p['out'][1])],
+                    'up': [int(p['up'][0]), int(p['up'][1])],
+                    'ends': [[float(v) for v in e] for e in p['ends']],
+                    'of': [float(v) for v in p['of']],
+                }
+            if 'panel' in box:
+                p = box['panel']
+                entry['panel'] = {
+                    'name': _PANEL_IDS[p['name']],
+                    'out': [int(p['out'][0]), int(p['out'][1])],
+                    'of': [float(v) for v in p['of']],
+                }
+            boxes.append(entry)
+        kept = [e for e in plan.building.entities.values() if e.kind in _STRUCTURE_KINDS]
+        ent_idx = {e.id: i for i, e in enumerate(kept)}
+        entities = []
+        for e in kept:
+            c = e.components
+            item = {
+                'id': e.id,
+                'kind': e.kind,
+                'boxes': [box_idx[id(b)] for b in e.boxes],
+            }
+            if c.get('supports'):
+                item['supports'] = [ent_idx[p] for p in c['supports']]
+            if c.get('mount') in ent_idx:
+                item['mount'] = ent_idx[c['mount']]
+            if 'damage' in c:
+                item['core'] = _CORE_IDS[c['damage']['core']]
+            if 'floor' in c:
+                item['floor'] = int(c['floor'])
+            if 'thickness' in c:
+                item['thickness'] = float(c['thickness'])
+            if e.kind == 'wall':
+                item['a'] = [float(c['a'][0]), float(c['a'][1])]
+                item['b'] = [float(c['b'][0]), float(c['b'][1])]
+            if e.kind == 'window':
+                o = c['opening']
+                item['opening'] = {'c': [float(v) for v in o['center']], 's': [float(v) for v in o['size']]}
+            if e.kind == 'stairs':
+                item['rect'] = [float(v) for v in c['rect']]
+                item['feet'] = float(c.get('feet', 3 * c['floor']))
+            entities.append(item)
+        houses.append({
+            'id': plan.building.id,
+            'foundation': ent_idx.get(f'{plan.building.id}/foundation', -1),
+            'boxes': boxes,
+            'entities': entities,
+            'panes': [[[float(v) for v in center], [float(v) for v in h], [float(v) for v in v_vec]]
+                      for center, h, v_vec in plan.panes],
+        })
+    batch = 0
+    body = sum(len(p.doors) for p in plans.values()) + 4
+    static = []
+    for h_idx, p in enumerate(plans.values()):
+        for b_idx, box in enumerate(p.boxes):
+            solid = bool(box.get('solid'))
+            if 'motion' not in box:
+                static.append([h_idx, b_idx, batch, body if solid else -1])
+                batch += 1
+            if solid:
+                body += 1
+    return {
+        'magic': 'EST1',
+        'version': 1,
+        'package_bytes': int(package_bytes),
+        'package_digest': str(package_digest),
+        'materials': mat_list,
+        'houses': houses,
+        'static': static,
+    }
 
 
 def texture_bytes(width, height):
@@ -275,7 +406,7 @@ def triangle_indices(indices, mode):
 class Glb:
     def __init__(self, filename, cache=None):
         self.filename = Path(filename).name
-        with (ASSET_DIR / filename).open('rb') as file:
+        with (project.MODELS / filename).open('rb') as file:
             stat = os.fstat(file.fileno())
             if stat.st_size < 12:
                 raise ValueError(f'{filename}: cabeçalho GLB 2 inválido')
@@ -1231,8 +1362,10 @@ def write_package(out, prefix, solid, windows, layers, layer_names, resident, fi
             out.write(page)
 
 
-def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REPORT, progress=lambda stage, share: None):
+def bake(scene, plan, library, output, room=None, removed=(), *, report_path=None, progress=lambda stage, share: None):
     """Grava o pacote. `progress(etapa, parcela)` acompanha o preparo, de 0 a 1."""
+    if report_path is None:
+        report_path = project.BUILD / 'dev' / 'bake-report.json'
     progress('Montando casas e ruas' if hasattr(plan, 'compose') else 'Montando a casa', 0.)
     cache = Cache()
     neighborhood = plan if hasattr(plan, 'compose') else None
@@ -1300,11 +1433,13 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
 
     if neighborhood is not None:
         plan = neighborhood.compose(layer_names, procedural_index)
+        structure_plans = neighborhood.plans
         rooms = {zone[0]: zone[0] for zone in plan.zones}
         # Casa que pode ter abajur e objetos interativos, e tem a picape; None na área do bairro.
         home = neighborhood.primary
         primary = (0., 0., 0.) if home is None else neighborhood.positions[home]
     else:
+        structure_plans = {plan.building.id: plan}
         home, primary = plan.building.id, (0., 0., 0.)
     # Folhas na ordem das plantas, depois os quatro objetos interativos da casa primária.
     bodies = list(architecture.leaves(plan.doors))
@@ -1758,6 +1893,16 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
             index['absent'] = [table, 4]  # Primeiro corpo e quantidade dos objetos interativos que não existem.
         if out.tell() != size:
             raise ValueError('tamanho inesperado ao gravar o pacote VG10')
+        out.flush()
+        out.seek(0)
+        head = out.read(min(size, STRUCTURE_HEAD_BYTES))
+        pkg_digest = structure_digest(size, head)
+        structure_path = output.with_suffix('.estrutura')
+        structure_file = stack.enter_context(staged(structure_path))
+        structure_file.write(json.dumps(
+            structure_data(structure_plans, layer_names, materials, size, pkg_digest),
+            ensure_ascii=False, separators=(',', ':'), allow_nan=False,
+        ).encode('utf-8'))
         report = dict(mode='room' if zone is not None else 'full', room=zone[0] if zone is not None else None,
                       output=str(output), index=str(index_path), report=str(report_path), bytes=size,
                       affected=affected, cache=cache.report(),
@@ -1766,7 +1911,7 @@ def bake(scene, plan, library, output, room=None, removed=(), *, report_path=REP
         index_file.write(encode(index))
         report_file = stack.enter_context(staged(report_path))
         report_file.write(encode(report) + b'\n')
-        files = [(out, output), (index_file, index_path), (report_file, report_path)]
+        files = [(out, output), (structure_file, structure_path), (index_file, index_path), (report_file, report_path)]
         if outside:
             sector_file = stack.enter_context(staged(output.with_suffix('.sectors')))
             sectors.write(sector_file, outside, size)
@@ -1785,13 +1930,14 @@ def main():
     parser = argparse.ArgumentParser(description='Grava a residência em formato VG10.')
     parser.add_argument('library', type=Path, metavar='DAYLIGHT')
     parser.add_argument('output', type=Path, metavar='OUTPUT')
-    parser.add_argument('--plan', type=Path, default=SCENE_DIR / 'plan.json')
+    parser.add_argument('--plan', type=Path, default=None)
     parser.add_argument('--room', metavar='AMBIENTE', help='recalcula e publica só a luz do ambiente indicado')
     args = parser.parse_args()
     try:
         scene = house.read_json(SCENE_DIR / 'scene.json')
-        data = house.read_json(args.plan)
-        plan = house.load(args.plan, scene=scene, data=data)
+        plan_path = args.plan or project.PLAN
+        data = house.read_json(plan_path)
+        plan = house.load(plan_path, scene=scene, data=data)
         output = args.output.resolve()
         BUILD_DIR.mkdir(parents=True, exist_ok=True)
         with (BUILD_DIR / ('.bake-' + digest(str(output)) + '.lock')).open('a') as lock:

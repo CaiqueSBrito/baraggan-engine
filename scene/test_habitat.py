@@ -8,6 +8,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
+import project
 import species_schema as schema
 import test_creature
 from test_creature import attack, being, hound, part, sense, whisper
@@ -40,17 +41,17 @@ class HabitatTests(unittest.TestCase):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
-        for name in ('species', 'occurrences'):
+        for name in ('criaturas', 'ocorrencias'):
             (self.root / name).mkdir()
-        self.manifest = json.loads((SCENE / 'occurrences/vig-002.json').read_text(encoding='utf-8'))
+        self.manifest = json.loads((project.OCCURRENCES / 'vig-002.json').read_text(encoding='utf-8'))
         self.manifest.pop('criaturas', None)
 
     def publish(self, sheet, **changes):
         sheet = schema.validate(sheet) | dict(publicada='0' * 64) | changes
-        (self.root / 'species' / f'{sheet["id"]}.json').write_text(json.dumps(sheet))
+        (self.root / 'criaturas' / f'{sheet["id"]}.json').write_text(json.dumps(sheet))
 
     def play(self, creatures, steps, **options):
-        path = self.root / 'occurrences' / 'prova.json'
+        path = self.root / 'ocorrencias' / 'prova.json'
         path.write_text(json.dumps(self.manifest | dict(id='prova', criaturas=creatures)))
         run = subprocess.run([self.probe], input=json.dumps(dict(manifesto=str(path), passos=steps) | options),
                              capture_output=True, text=True)

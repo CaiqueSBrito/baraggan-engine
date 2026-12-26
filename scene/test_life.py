@@ -7,10 +7,11 @@ import unittest
 import editing
 import life
 import neighborhood
+import project
 import studio
 from structure import Invalid
 
-VILA = Path(__file__).resolve().parent / 'vila-alta.json'
+VILA = project.SCENES / 'vila-alta.json'
 
 
 class ValidateTests(unittest.TestCase):

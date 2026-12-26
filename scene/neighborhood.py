@@ -23,6 +23,7 @@ import life
 import models
 import paving
 import polygons
+import project
 import scenery
 import sectors
 import seats
@@ -524,6 +525,7 @@ class _Neighborhood:
                 raise Invalid(str(target), 'id', 'impacto fora de uma casa jogável', 'Use o ID completo da peça da casa')
             self.hits[root].append(hit)
         self.before = {key: construction.plan(self.doc, key, []) for key in playable}
+        self.plans = {}
         self.fragments = []
         self.layouts = {}
         self.lost_switches = set()
@@ -573,6 +575,7 @@ class _Neighborhood:
             names = {e.components['name']: f'{key}/{e.id.rsplit("/", 1)[-1]}'
                      for e in after.building.entities.values() if e.kind == 'room'}
             _world(after, offset, len(combined.doors))
+            self.plans[key] = after
             combined.building.entities.update(after.building.entities)
             x, y, z = offset
             x0, z0, x1, z1, top = after.light_limits()
@@ -704,7 +707,7 @@ def table(doc, d, entities, index, primary=None, previous=None, *, ready=True, f
         if item.get('role') in ('table', 'chair', 'rug', 'radiogram') and root != primary:
             item['role'] = None
         if item['kind'] == 'asset' and name in d['bindings'] and name not in d['instances']:
-            path = bake.ASSET_DIR / item['resource']
+            path = project.MODELS / item['resource']
             center, half = editing._shape(item['resource'], path.stat().st_mtime_ns)
             item.update(center=center.tolist(), half=half.tolist())
         if name in d['instances']:

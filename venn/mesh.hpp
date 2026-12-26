@@ -105,9 +105,10 @@ struct WorldMesh {
     // Desenha as faixas [low, high) dos corpos dentro da visão e não cobertas pelas paredes
     // de `from`, unindo os trechos vizinhos. `own` tira o que a câmera do próprio corpo não vê.
     // Devolve quantos índices desenhou.
+    // Com `within`, só os corpos cujo centro está nessa caixa.
     uint32_t draw(vk::CommandBuffer cmd, uint32_t instance, size_t low, size_t high,
                   const Frustum& frustum, const Visibility* from, bool own = false,
-                  const glm::vec3* near = nullptr) const {
+                  const glm::vec3* near = nullptr, const Bounds* within = nullptr) const {
         uint32_t start = 0, end = 0, drawn = 0;
         auto flush = [&] {
             if (end == start) return;
@@ -122,7 +123,8 @@ struct WorldMesh {
             for (const auto& part : parts) {
                 const uint32_t count = own ? part.count[band]-part.unseen[band] : part.count[band];
                 if (!count || !frustum.sees(part.bounds) || (from && from->covers(part.bounds)) ||
-                    (near && glm::distance(part.bounds.center,*near) > movingShadow)) continue;
+                    (near && glm::distance(part.bounds.center,*near) > movingShadow) ||
+                    (within && glm::any(glm::greaterThan(glm::abs(part.bounds.center-within->center),within->half)))) continue;
                 if (part.first[band] != end) {
                     flush();
                     start = part.first[band];

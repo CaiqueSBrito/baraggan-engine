@@ -9,6 +9,7 @@ import sys
 import district
 import editing
 import house
+import project
 import studio
 from structure import Invalid, RESISTANCE, STRUCTURAL
 
@@ -43,7 +44,7 @@ COMMANDS = {
     'query': ('Consultar entidades e dependências. Sem filtros, listar construções.', SOURCES+FILTERS,
               'query --house A --room Cozinha --kind wall'),
     'validate': ('Validar identidades, vãos, dano e caminhos de sustentação.', SOURCES,
-                 'validate --district engine/scene/district.json'),
+                 'validate --district projeto/cenas/district.json'),
     'preview': ('Validar transformações sem gravar.', SOURCES+('entity', 'position', 'yaw', 'scale', 'revision', 'changes'),
                 'preview --entity A/room/sala/asset/coffee --yaw 15 --json'),
     'apply': ('Salvar uma prévia inteira sob controle de revisão.', SOURCES+('proposal',), 'apply --proposal -'),
@@ -205,7 +206,7 @@ def execute(command, **options):
     plan = options.pop('plan', None)
     if source is not None and plan is not None:
         raise Invalid('scene', 'source', 'duas fontes de dados', 'Use plan ou district')
-    document = editing.Document(source if source is not None else plan or district.DEFAULT_PLAN, source is not None)
+    document = editing.Document(source if source is not None else plan or project.PLAN, source is not None)
     if command in ('add', 'duplicate', 'remove', 'dialogue', 'category'):
         return result | _draft(command, document, options)
     if command == 'query':

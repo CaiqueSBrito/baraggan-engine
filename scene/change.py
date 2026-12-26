@@ -15,6 +15,7 @@ import district
 import editing
 import furniture
 import life
+import project
 import scenery
 import streets
 import stretch
@@ -109,7 +110,7 @@ def _document(args):
     try:
         if args.plan is not None:
             return editing.Document(Path(args.plan), neighborhood=False)
-        return editing.Document(Path(args.district or works.DEFAULT_DISTRICT), neighborhood=True)
+        return editing.Document(Path(args.district or project.DISTRICT), neighborhood=True)
     except (OSError, ValueError) as error:
         raise Invalid('change', 'source', str(error), 'Informe um arquivo válido em --plan ou --district') from error
 

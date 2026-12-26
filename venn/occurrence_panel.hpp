@@ -70,6 +70,7 @@ public:
     bool dirty() const { return !draft.is_null() && draft != saved; }
     Json save() const;
     bool changed(); // Verdadeiro uma vez depois de `problems` ou `tasks` mudarem.
+    bool exporting() const { return running("export"); }
     // Histórico, guardado pelo editor junto com os passos da cena.
     bool renewed(); // Verdadeiro uma vez depois de o rascunho passar a ser de outra ocorrência.
     bool settle(Json& before, bool force); // Fecha a mudança em curso; `before` recebe o rascunho anterior a ela.

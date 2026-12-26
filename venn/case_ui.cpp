@@ -66,20 +66,24 @@ void heading(const char* text) {
     ImGui::SeparatorText(text);
 }
 
-void hudText(ImDrawList& list, ImVec2 position, const char* text, ImU32 color, float width = 0.f) {
-    list.AddText(nullptr, 0.f, {position.x + 1.f, position.y + 1.f}, IM_COL32(5, 7, 7, 250), text, nullptr, width);
-    list.AddText(nullptr, 0.f, position, color, text, nullptr, width);
+void hudText(ImDrawList& list, ImVec2 position, const char* text, ImU32 color, float width = 0.f, float scale = 1.f) {
+    ImFont* font = scale == 1.f ? nullptr : ImGui::GetFont();
+    const float fontSize = scale == 1.f ? 0.f : ImGui::GetFontSize() * scale;
+    list.AddText(font, fontSize, {position.x + 1.f, position.y + 1.f}, IM_COL32(5, 7, 7, 250), text, nullptr, width);
+    list.AddText(font, fontSize, position, color, text, nullptr, width);
 }
 
-float hudCaption(ImDrawList& list, float center, float bottom, float width, const char* text, ImU32 color) {
-    const ImVec2 size = ImGui::CalcTextSize(text, nullptr, false, width);
-    hudText(list, {center - size.x * .5f, bottom - size.y}, text, color, width);
+float hudCaption(ImDrawList& list, float center, float bottom, float width, const char* text, ImU32 color, float scale = 1.f) {
+    const ImVec2 size = scale == 1.f
+        ? ImGui::CalcTextSize(text, nullptr, false, width)
+        : ImGui::GetFont()->CalcTextSizeA(ImGui::GetFontSize() * scale, FLT_MAX, width, text);
+    hudText(list, {center - size.x * .5f, bottom - size.y}, text, color, width, scale);
     return bottom - size.y - 4.f;
 }
 
 } // namespace
 
-float Case::draw(glm::vec2 reticle) {
+float Case::draw(glm::vec2 reticle, float subtitleScale) {
     electronics_.draw();
     settleRecorder(); // o painel do gravador apoia e recolhe
     cameras_.draw();
@@ -244,7 +248,7 @@ float Case::draw(glm::vec2 reticle) {
     if (!subtitle_.empty() && state.speaking >= 0 && state.speaking < Parasite) {
         char lineText[1152];
         std::snprintf(lineText, sizeof lineText, "%s: %s", speakers[state.speaking], subtitle_.c_str());
-        bottom = hudCaption(list, middle, bottom, captionWidth, lineText, hudInk);
+        bottom = hudCaption(list, middle, bottom, captionWidth, lineText, hudInk, subtitleScale);
     }
     const char* action = padHint(prompt_.c_str());
     if (finished() && collapseGrace_ <= 0.f && (inCab_ || prompt_.empty()))

@@ -46,9 +46,12 @@ struct PadScene {
 // Traduz o controle em teclas de SDL e em ponteiro do ImGui: o jogo não sabe de onde veio a entrada.
 class Gamepad {
 public:
+    struct Config { float sensitivity = 1.f; bool invertY = false, vibration = true; };
     ~Gamepad();
     // `onlyVirtual` ignora os aparelhos ligados na máquina.
     void start(SDL_Window* window, const PadMap& map, bool onlyVirtual = false);
+    void setConfig(Config config);
+    void setMap(const PadMap& map);
     // Uma vez por quadro, antes dos eventos.
     void begin(const PadScene& scene);
     // No lugar de SDL_PollEvent: devolve também as teclas que o controle apertou ou soltou.
@@ -86,6 +89,7 @@ private:
 
     SDL_Window* window_ = nullptr;
     PadMap map_;
+    Config config_{};
     bool started_ = false, onlyVirtual_ = false, active_ = false;
     std::vector<SDL_Gamepad*> pads_;
     SDL_Gamepad* pad_ = nullptr; // O último usado.

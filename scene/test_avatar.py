@@ -143,6 +143,30 @@ class AvatarTests(unittest.TestCase):
         with_hand, without = gestures(self.probe, [dict(porta=True, acao='interagir', quadros=120), dict(porta=True, acao='interagir', oculto=True, quadros=120)])
         self.assertTrue(all(a.camera == b.camera for a, b in zip(with_hand, without)))
 
+    def test_first_person_grasp_reaches_a_knob_beyond_touch_reach(self):
+        # Preso à câmera, o braço estica até o puxador: com peso cheio, o alvo cai no puxador. Começa a cerca de 1,45 m do
+        # ombro (além de touchReach, 1,26 m); a porta leva o puxador para longe, então só há quadros de peso cheio logo depois da entrada.
+        rows = gestures(self.probe, [dict(porta=True, acao='interagir', inicio=[0, -.4], primeira=True, quadros=120)])[0]
+        full = [r for r in rows if max(r.w0, r.w1) > .9999]
+        self.assertTrue(full)
+        for r in full:
+            hand = r.h0 if r.w0 >= r.w1 else r.h1
+            self.assertLess(math.dist(hand, r.knob), 1e-3)
+
+    def test_third_person_grasp_still_stops_short_of_a_knob_beyond_touch_reach(self):
+        rows = gestures(self.probe, [dict(porta=True, acao='interagir', inicio=[0, -.66], quadros=120)])[0]
+        full = [r for r in rows if max(r.w0, r.w1) > .99]
+        self.assertTrue(full)
+        for r in full:
+            hand = r.h0 if r.w0 >= r.w1 else r.h1
+            self.assertGreater(math.dist(hand, r.knob), .1)
+
+    def test_first_person_camera_is_the_same_with_and_without_a_stretched_grasp(self):
+        with_hand, without = gestures(self.probe, [dict(porta=True, acao='interagir', inicio=[0, -.66], primeira=True, quadros=120),
+                                                   dict(porta=True, acao='interagir', inicio=[0, -.66], primeira=True, oculto=True, quadros=120)])
+        self.assertTrue(any(max(r.w0, r.w1) > .99 for r in with_hand))
+        self.assertTrue(all(a.camera == b.camera for a, b in zip(with_hand, without)))
+
     def test_drag_puts_both_hands_on_the_table_and_releases_them(self):
         rows = gestures(self.probe, [dict(mesa=True, acao='arrastar', olhar=-35, quadros=180)])[0]
         dragging = [r for r in rows[:90] if min(r.w0, r.w1) > .9]

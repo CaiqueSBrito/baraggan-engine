@@ -7,9 +7,13 @@ from tempfile import mkdtemp
 
 import diagnostics
 import occurrence
+import project
 
-ROOT = diagnostics.STATE / 'routes'
 WIDTH, HEIGHT = 1920, 1080
+
+
+def _root():
+    return project.BUILD / 'dev' / 'routes'
 NUMBER = r'(\d+(?:\.\d+)?)'
 ROUTE = re.compile('Percurso: ' + r' \| '.join((
     r'(\d+) quadros', NUMBER + ' FPS', '1% low ' + NUMBER + ' FPS', 'p50 ' + NUMBER + ' ms',
@@ -68,8 +72,9 @@ def _route(args):
         raise ValueError(f'Ocorrência desconhecida: {args.ocorrencia}')
     floors = {key: getattr(args, key) for key in FLOORS}
     ceilings = {key: getattr(args, key) for key in CEILINGS}
-    ROOT.mkdir(parents=True, exist_ok=True)
-    directory = Path(mkdtemp(prefix=args.ocorrencia + '-', dir=ROOT))
+    root = _root()
+    root.mkdir(parents=True, exist_ok=True)
+    directory = Path(mkdtemp(prefix=args.ocorrencia + '-', dir=root))
     runs, failures, goals = [], [], []
     for index in range(1, args.runs + 1):
         log = directory / f'{index}.log'

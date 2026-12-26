@@ -3,48 +3,19 @@
 #include "audio.hpp"
 #include "renderer.hpp"
 #include "trace.hpp"
-#include <nlohmann/json.hpp>
 #include <SDL3/SDL_timer.h>
 #include <algorithm>
 #include <array>
-#include <cerrno>
 #include <cstdio>
 #include <stdexcept>
-#include <sys/socket.h>
 
 namespace venn {
-namespace {
-using Json = nlohmann::json;
 
-void transfer(int fd, void* data, size_t bytes, bool send) {
-    auto* p = static_cast<char*>(data);
-    while (bytes) {
-        auto n = send ? ::send(fd,p,bytes,MSG_NOSIGNAL) : ::recv(fd,p,bytes,0);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) throw std::runtime_error("Conexão com a simulação estrutural interrompida");
-        bytes -= n;
-        p += n;
-    }
-}
-
-template<class T>
-void receive(int fd, std::vector<T>& items, size_t limit) {
-    uint32_t bytes;
-    transfer(fd,&bytes,sizeof bytes,false);
-    if (bytes % sizeof(T) || bytes / sizeof(T) > limit) throw std::runtime_error("Bloco estrutural inválido");
-    items.resize(bytes/sizeof(T));
-    transfer(fd,items.data(),bytes,false);
-}
-// Um impacto como scene/incident.py o lê.
-struct Blow {
-    glm::vec3 point;
-    uint32_t destruction, centimeters, creature;
-};
-static_assert(sizeof(Blow) == 24);
-} // namespace
-
-Incident::Incident(int fd, Renderer& target, Acoustics& paths, Audio& audio, const OccurrenceSpec& spec)
-    : game(target.room(), spec, Case::playerIn(target.room(), spec.player)), renderer(target), acoustics(paths), channel(fd), parasite(spec.parasite) {
+Incident::Incident(const std::filesystem::path& packagePath, Renderer& target, Acoustics& paths, Audio& audio, const OccurrenceSpec& spec)
+    : game(target.room(), spec, Case::playerIn(target.room(), spec.player)),
+      renderer(target), acoustics(paths),
+      demolition(Demolition::load(std::filesystem::path(packagePath).replace_extension(".estrutura"), packagePath)),
+      parasite(spec.parasite) {
     game.attachMedia(target, audio);
     if (parasite) behavior.emplace(target.room(), *parasite, acoustics, game.state);
 }
@@ -71,59 +42,56 @@ void Incident::rebuild(std::vector<Case::Impact>& impacts, bool restore, const R
         }
         return;
     }
-    // Envie o histórico completo também no F9: o servidor não é dono da partida.
+    // Envie o histórico completo também no F9: a demolição não é dona da partida.
     uint32_t count = uint32_t(impacts.size());
-    std::optional<Span> exchange(std::in_place,Slice::Structure);
-    transfer(channel,&count,sizeof count,true);
-    uint32_t previous = restore ? 0 : uint32_t(applied);
-    transfer(channel,&previous,sizeof previous,true);
-    std::vector<Blow> blows;
+    std::vector<Demolition::Impact> blows;
     blows.reserve(count);
     for (const auto& i : impacts) blows.push_back({i.point,i.destruction,i.centimeters,i.creature});
-    transfer(channel,blows.data(),count*sizeof(Blow),true);
-    std::vector<char> data;
-    receive(channel,data,16*1024*1024);
-    const auto result = Json::parse(data);
-    if (result.contains("error")) throw std::runtime_error(result.at("error").get<std::string>());
-    if (auto* trace = FrameTrace::active) trace->cutMs += result.at("ms").get<double>();
-    exchange.reset();
-    const auto inert = result.find("inert");
-    if (inert != result.end() && !restore) {
-        for (auto i = inert->rbegin(); i != inert->rend(); ++i) impacts.erase(impacts.begin()+i->get<std::ptrdiff_t>());
+    Demolition::Result result;
+    {
+        Span exchange(Slice::Structure);
+        result = demolition.rebuild(blows,restore ? 0 : applied);
+    }
+    if (auto* trace = FrameTrace::active) trace->cutMs += result.ms;
+    if (!result.inert.empty() && !restore) {
+        for (auto i = result.inert.rbegin(); i != result.inert.rend(); ++i)
+            impacts.erase(impacts.begin()+std::ptrdiff_t(*i));
         count = uint32_t(impacts.size());
     }
-    if (!result.contains("hidden")) { // Nenhum golpe mudou a casa.
+    if (!result.changed) { // Nenhum golpe mudou a casa.
         if (restore) throw std::runtime_error("Rombos incompatíveis com a planta");
         return;
     }
+    if (restore && !result.inert.empty()) throw std::runtime_error("Rombos incompatíveis com a planta");
     if (!original) original.emplace(room);
     // No F9, só publicar após conferir as poses contra as formas refeitas pela planta.
     Room staged;
     auto& target = restore ? staged : room;
     target = *original;
-    Breach breach;
-    result.at("hidden").get_to(breach.hidden);
-    for (const auto& id : result.at("removed")) target.removed.at(id.get<size_t>()) = 1;
-    exchange.emplace(Slice::Structure);
-    receive(channel,target.slabs,65536);
-    receive(channel,target.flights,1024);
-    receive(channel,breach.vertices,4000000);
-    receive(channel,breach.indices,12000000);
-    exchange.reset();
-    if (restore && inert != result.end()) throw std::runtime_error("Rombos incompatíveis com a planta");
-    for (const auto& row : result.at("bodies")) {
-        auto [x,y,z,w,h,d] = row.get<std::array<float,6>>();
-        target.bodies.push_back({{x,z},{w*.5f,d*.5f},{1,0},y-h*.5f,y+h*.5f});
+    Breach breach{std::move(result.hidden),std::move(result.vertices),std::move(result.indices)};
+    for (uint32_t id : result.removed) target.removed.at(id) = 1;
+    target.slabs.clear();
+    target.slabs.reserve(result.slabs.size());
+    for (const auto& slab : result.slabs)
+        target.slabs.push_back({{slab.x0,slab.z0},{slab.x1,slab.z1},slab.bottom,slab.top});
+    target.flights.clear();
+    target.flights.reserve(result.flights.size());
+    for (const auto& flight : result.flights)
+        target.flights.push_back({{flight.x0,flight.x1,flight.z0,flight.z1},flight.floor});
+    for (const auto& box : result.bodies) {
+        const glm::vec3 c = box.center;
+        const glm::vec3 s = box.size;
+        target.bodies.push_back({{c.x,c.z},{s.x*.5f,s.z*.5f},{1,0},c.y-s.y*.5f,c.y+s.y*.5f});
         target.removed.push_back(0);
     }
-    for (const auto& layer : result.at("layers")) target.soundMaterials.push_back(target.layerSounds.at(layer.get<size_t>()));
-    for (const auto& id : result.at("broken_panes")) target.panes.at(id.get<size_t>()) = {};
+    for (uint32_t layer : result.layers) target.soundMaterials.push_back(target.layerSounds.at(layer));
+    for (uint32_t id : result.brokenPanes) target.panes.at(id) = {};
     target.reindex();
     std::unique_ptr<Rubble> replacement;
     auto& simulation = restore ? replacement : rubble;
     if (!simulation) simulation = std::make_unique<Rubble>(target);
     else simulation->replaceRoom(target);
-    simulation->collapse(result,saved);
+    simulation->collapse(result.fragments,saved);
     renderer.fracture(breach);
     if (restore) {
         room = std::move(staged);
@@ -136,7 +104,7 @@ void Incident::rebuild(std::vector<Case::Impact>& impacts, bool restore, const R
     else reroute();
     applied = count;
     std::printf("Ruptura: %u impactos, %zu novos corpos, %zu triângulos remanescentes, %.2f ms de atualização\n",
-                count,result.at("fragments").size(),breach.indices.size()/3,(SDL_GetTicksNS()-start)*1e-6);
+                count,result.fragments.size(),breach.indices.size()/3,(SDL_GetTicksNS()-start)*1e-6);
 }
 
 bool Incident::clear(const View& view) {

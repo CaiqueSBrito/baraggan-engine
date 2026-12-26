@@ -8,10 +8,11 @@ import district
 import editing
 import grounds
 import problems
+import project
 import studio
 
 
-SCENES = district.DEFAULT_PLAN.parent
+SCENES = project.SCENES
 
 
 class ProblemTests(unittest.TestCase):
@@ -20,7 +21,7 @@ class ProblemTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name) / 'district.json'
         self.path.write_bytes((SCENES / 'district.json').read_bytes())
-        self.path.with_name('plan.json').write_bytes(district.DEFAULT_PLAN.read_bytes())
+        self.path.with_name('plan.json').write_bytes(project.PLAN.read_bytes())
         self.path.with_name('imports').symlink_to(SCENES / 'imports', target_is_directory=True)
         self.doc = editing.Document(self.path, neighborhood=True)
         self.draft = studio.contents(self.doc.data)

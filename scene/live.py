@@ -11,21 +11,36 @@ import subprocess
 import sys
 import tempfile
 
+import project
 import render
 
 BUILD = Path(__file__).resolve().parents[1] / 'build'
-DEV = BUILD / 'dev'
-TOKEN = hashlib.sha256(bytes(BUILD)).hexdigest()[:16]
-RUNTIME = Path(os.environ.get('XDG_RUNTIME_DIR') or tempfile.gettempdir()) / f'vigilia-{os.getuid()}-{TOKEN}'
-ADDRESS = str(RUNTIME / 'control')
 UPSCALE = ('off', 'native', 'quality', 'balanced', 'performance')
 WEATHER = ('dry', 'rain', 'storm')
 SECTIONS = ('residents', 'inventory', 'contract', 'evidence', 'player', 'dialogue', 'doors', 'npcs', 'creatures')
 CASE = ('state', 'act', 'wait', 'why')  # respondem com a falha estruturada em vez de lançar
 
 
-def request(command, *, optional=False, address=ADDRESS, wait=0, **values):
+def _dev():
+    return project.BUILD / 'dev'
+
+
+def _token():
+    return hashlib.sha256(f'{BUILD}\0{project.ROOT}'.encode('utf-8')).hexdigest()[:16]
+
+
+def _runtime():
+    return Path(os.environ.get('XDG_RUNTIME_DIR') or tempfile.gettempdir()) / f'vigilia-{os.getuid()}-{_token()}'
+
+
+def _address():
+    return str(_runtime() / 'control')
+
+
+def request(command, *, optional=False, address=None, wait=0, **values):
     """Envia um comando. `wait` soma ao limite os segundos de simulação que ele pode consumir."""
+    if address is None:
+        address = _address()
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
         client.settimeout(45 + 4 * wait)
         try:
@@ -37,7 +52,7 @@ def request(command, *, optional=False, address=ADDRESS, wait=0, **values):
         client.sendall(json.dumps(dict(command=command, **values)).encode())
         data = client.recv(131072)
     if not data:
-        raise RuntimeError(f'A janela encerrou a conexão. Consulte {DEV / "last-live.log"}.')
+        raise RuntimeError(f'A janela encerrou a conexão. Consulte {_dev() / "last-live.log"}.')
     result = json.loads(data)
     if not result.get('ok') and command not in CASE:
         raise ValueError(result['error'])
@@ -45,11 +60,12 @@ def request(command, *, optional=False, address=ADDRESS, wait=0, **values):
 
 
 def runtime():
-    RUNTIME.mkdir(mode=0o700, exist_ok=True)
-    info = RUNTIME.lstat()
-    if info.st_uid != os.getuid() or info.st_mode & 0o077 or RUNTIME.is_symlink():
+    folder = _runtime()
+    folder.mkdir(mode=0o700, exist_ok=True)
+    info = folder.lstat()
+    if info.st_uid != os.getuid() or info.st_mode & 0o077 or folder.is_symlink():
         raise RuntimeError('Diretório do canal local inseguro')
-    return RUNTIME
+    return folder
 
 
 def close(process):
@@ -61,19 +77,32 @@ def close(process):
     process.wait()
 
 
-def launch(address, log, *, validation=False, case=None, weather=None, headless=False, data=None, first='status'):
+def launch(address, log, *, validation=False, case=None, jogo=None, weather=None, headless=False, data=None, size=None, first='status'):
     """Abre uma janela com o canal em `address` e devolve o processo e a resposta ao comando `first`."""
     Path(address).unlink(missing_ok=True)
     environment = os.environ.copy()
+    if data is not None:
+        data_dir = Path(data).resolve()
+        data_dir.mkdir(parents=True, exist_ok=True)
+        environment['XDG_DATA_HOME'] = str(data_dir)
     if case:
         command = [sys.executable, Path(__file__).with_name('incident.py'), '--ocorrencia', case]
         if weather:
             command += '--weather', weather
         if headless:
             command.append('--headless')
-        environment['XDG_DATA_HOME'] = str(data)
+    elif jogo:
+        command = [BUILD / 'vigilia-engine', '--jogo', str(Path(jogo).resolve())]
+        if headless:
+            command.append('--headless')
+        if size:
+            command += '--size', size
     else:
-        command = [BUILD / 'vigilia-engine', '--no-hud']
+        command = [BUILD / 'vigilia-engine', '--packages', str(project.BUILD), '--no-hud']
+        if headless:
+            command.append('--headless')
+        if size:
+            command += '--size', size
     if validation:
         command.append('--validation')
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener, log.open('wb') as output:
@@ -90,22 +119,31 @@ def launch(address, log, *, validation=False, case=None, weather=None, headless=
         raise RuntimeError(f'Falha iniciando o desenvolvimento: {log.read_text(errors="replace")[-1500:]}') from exc
 
 
-def start(validation, case=None, weather=None):
+def start(validation, case=None, weather=None, *, jogo=None, headless=False, data=None, size=None):
     if weather and not case:
         raise ValueError('--weather requer --case. Com a janela aberta, use live weather.')
-    runtime()
-    DEV.mkdir(parents=True, exist_ok=True)
-    with (RUNTIME / 'start.lock').open('a') as lock:
+    if case and jogo:
+        raise ValueError('Use --case ou --jogo, não ambos.')
+    rt = runtime()
+    dev_dir = _dev()
+    dev_dir.mkdir(parents=True, exist_ok=True)
+    with (rt / 'start.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if status := request('status', optional=True):
             if case and status.get('case') != case:
                 current = f'a ocorrência {status["case"]}' if 'case' in status else 'a exploração da casa'
                 raise ValueError(f'A janela aberta mostra {current}. Use ./engine/run live stop antes de abrir {case}.')
             return status
-        data = DEV / 'caso'
-        if case:
-            shutil.rmtree(data, ignore_errors=True)
-        return launch(ADDRESS, DEV / 'last-live.log', validation=validation, case=case, weather=weather, data=data)[1]
+        if not case and not jogo:
+            import pack
+
+            pack.ensure()
+        if data is None and (case or jogo):
+            data = dev_dir / ('caso' if case else 'jogo')
+            if case:
+                shutil.rmtree(data, ignore_errors=True)
+        return launch(_address(), dev_dir / 'last-live.log', validation=validation, case=case, jogo=jogo,
+                      weather=weather, headless=headless, data=data, size=size)[1]
 
 
 def literal(text):
@@ -147,10 +185,24 @@ def play(args):
 def handle(args):
     action = args.action
     if action in ('connect', 'start'):
-        return start(args.validation, args.case, args.weather)
+        return start(args.validation, args.case, args.weather, jogo=args.jogo, headless=args.headless,
+                     data=args.data, size=args.size)
     if action in CASE:
         return play(args)
     values = {}
+    if action == 'menu':
+        if args.choose is not None:
+            values['choose'] = args.choose
+        elif args.set is not None:
+            if '=' not in args.set:
+                raise ValueError('--set requer o formato ID=VALOR.')
+            key, val = args.set.split('=', 1)
+            if not key.strip():
+                raise ValueError('--set requer uma chave não vazia antes de "=".')
+            values['set'] = True
+            values['id'] = key.strip()
+            values['value'] = val
+        return request('menu', **values)
     if action == 'camera':
         if args.room is not None and (args.eye is not None or args.look is not None):
             raise ValueError('Use --room ou --eye/--look, não ambos.')
@@ -162,7 +214,7 @@ def handle(args):
         else:
             raise ValueError('Informe --room ou o par --eye e --look.')
     elif action == 'capture':
-        path = (args.output or args.path or DEV / 'live.png').resolve()
+        path = (args.output or args.path or _dev() / 'live.png').resolve()
         if path.suffix.lower() != '.png':
             raise ValueError('A captura requer caminho .png')
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -182,7 +234,7 @@ def handle(args):
         if mode == render.MODES['structure']:
             request('status')
             with render.structure_overlay() as overlay:
-                target = RUNTIME / 'structure'
+                target = _runtime() / 'structure'
                 shutil.copyfile(overlay, target)
                 values['overlay'] = str(target)
     elif action == 'graphics':
@@ -208,7 +260,15 @@ def register(commands):
     connect = actions.add_parser('connect', aliases=['start'])
     connect.add_argument('--validation', action='store_true')
     connect.add_argument('--case', metavar='ID', help='Abrir uma ocorrência, com partida salva isolada')
+    connect.add_argument('--jogo', metavar='PATH', help='Abrir a partir de um arquivo de definição do jogo')
     connect.add_argument('--weather', choices=WEATHER, help='Clima inicial da ocorrência')
+    connect.add_argument('--headless', action='store_true', help='Abrir sem servidor gráfico')
+    connect.add_argument('--data', metavar='PATH', help='Pasta isolada para XDG_DATA_HOME')
+    connect.add_argument('--size', metavar='WxH', help='Tamanho inicial da janela (ex.: 1280x720)')
+    menu_cmd = actions.add_parser('menu', help='Consultar ou operar as telas de título, pausa e opções')
+    menu_group = menu_cmd.add_mutually_exclusive_group()
+    menu_group.add_argument('--choose', metavar='ID', help='Acionar o item pelo identificador')
+    menu_group.add_argument('--set', metavar='ID=VALOR', help='Alterar uma opção pelo identificador')
     for name in ('status', 'pause', 'resume', 'step', 'reset', 'events', 'stop'):
         actions.add_parser(name)
     camera = actions.add_parser('camera')

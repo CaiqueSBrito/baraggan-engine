@@ -70,6 +70,9 @@ struct BakedLamp {
 struct Slick { glm::vec3 center; float radius, slip; };
 // Trecho pavimentado de fora de casa (calçada ou pista), retângulo girado; `earth` é terra batida.
 struct Paved { glm::vec2 center, half, axis; bool earth; };
+// Espelho posto numa parede ou num móvel; `side` e `up` são os meios lados do vidro.
+struct Mirror { glm::vec3 center, normal, side, up; };
+
 struct City;
 struct Room {
     static constexpr int maxDoors = 120;
@@ -95,6 +98,7 @@ struct Room {
     std::vector<uint8_t> layerSounds;    // SoundMaterialId de cada camada do atlas.
     std::vector<uint8_t> soundMaterials; // SoundMaterialId por corpo; os que faltam são alvenaria.
     std::vector<Body> panes;             // Vidros das janelas; o som não os atravessa inteiro. Vazio: quebrado.
+    std::vector<Mirror> mirrors;
     std::vector<uint8_t> floorMaterials; // SoundMaterialId do piso, um por cômodo.
     std::vector<Slick> slicks;
     std::vector<float> floorSlips; // Escorregamento do piso, um por cômodo; vazio: nenhum.

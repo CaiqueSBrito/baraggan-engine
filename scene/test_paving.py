@@ -1,24 +1,17 @@
-"""Aceite da malha das ruas: faces planas, cobertura exata, fundos de buraco, tempo e imagem de cima."""
-import os
+"""Aceite da malha das ruas: faces planas, cobertura exata, fundos de buraco e tempo."""
 import random
 import time
 import unittest
 from collections import defaultdict
 from math import floor
 
-from PIL import Image, ImageDraw
-
 import grounds
 import paving
 import streets
 
 _SIZE = 48.
-_SHOTS = os.path.expanduser('~/.cache/vigilia/lado-ruas/shots')
 _GROUND = {streets.ASPHALT, streets.WORN, streets.COBBLE, streets.DIRT, streets.PAINT, streets.STRIPE,
            grounds._CONCRETE, grounds._EARTH}
-_COLORS = {streets.ASPHALT: (58, 58, 62), streets.WORN: (96, 90, 84), streets.COBBLE: (120, 112, 104),
-           streets.DIRT: (141, 110, 74), streets.PAINT: (245, 245, 235), streets.STRIPE: (240, 200, 60),
-           grounds._CONCRETE: (190, 188, 180), grounds._EARTH: (96, 72, 48), grounds._LEAF: (60, 120, 50)}
 
 
 def _ruas():
@@ -132,19 +125,6 @@ class PavingTest(unittest.TestCase):
 
     def test_build_time(self):
         self.assertLess(self.elapsed, 3.)
-
-    def test_shot_from_above(self):
-        xs = [p[0] for _, pts in self.ground for p in pts]
-        zs = [p[2] for _, pts in self.ground for p in pts]
-        x0, z0 = min(xs), min(zs)
-        scale = 1024./max(max(xs)-x0, max(zs)-z0)
-        image = Image.new('RGB', (1024, 1024), (30, 40, 30))
-        draw = ImageDraw.Draw(image)
-        for material, pts in self.ground:
-            if material in _COLORS:
-                draw.polygon([((p[0]-x0)*scale, (p[2]-z0)*scale) for p in pts], fill=_COLORS[material])
-        os.makedirs(_SHOTS, exist_ok=True)
-        image.save(os.path.join(_SHOTS, 'malha.png'))
 
 
 if __name__ == '__main__':

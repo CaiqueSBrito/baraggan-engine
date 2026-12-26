@@ -202,6 +202,7 @@ void Fallen::clear() {
 }
 
 std::optional<vec3> Fallen::hips(std::string_view id) const { return impl->falls.hips(id); }
+std::optional<vec3> Fallen::top(std::string_view id) const { return impl->falls.top(id); }
 bool Fallen::settled(std::string_view id) const { return impl->falls.settled(id); }
 
 bool Fallen::empty() const {

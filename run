@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-project=$(dirname -- "$(realpath -- "$0")")
-build="$project/build"
+engine=$(dirname -- "$(realpath -- "$0")")
+build="$engine/build"
 sdk=${VIGILIA_SDK:-"$HOME/.local/share/vigilia-sdk"}
 if [[ -d $sdk/usr ]]; then
     export PATH="$sdk/bake/bin:$sdk/tool/cmake/data/bin:$sdk/usr/bin:$PATH"
@@ -12,32 +12,72 @@ fi
 if [[ -d $sdk/slang/bin ]]; then
     export PATH="$sdk/slang/bin:$PATH"
 fi
+if [[ ${1:-} == --project ]]; then
+    if [[ $# -lt 2 || -z ${2:-} ]]; then
+        echo "project · --project: pasta do projeto ausente. Informe --project PASTA antes do subcomando." >&2
+        exit 1
+    fi
+    export UMBRA_PROJECT=$(realpath -m -- "$2")
+    shift 2
+elif [[ ${1:-} == --project=* ]]; then
+    project_dir=${1#--project=}
+    if [[ -z $project_dir ]]; then
+        echo "project · --project: pasta do projeto ausente. Informe --project PASTA antes do subcomando." >&2
+        exit 1
+    fi
+    export UMBRA_PROJECT=$(realpath -m -- "$project_dir")
+    shift
+fi
+if [[ ${1:-} == projects ]]; then
+    shift
+    if [[ ! -x $build/umbra-menu || ! -x $build/vigilia-engine ]]; then
+        python3 "$engine/scene/dev.py" build --engine-only
+    fi
+    exec python3 "$engine/scene/editor.py" --projects "$@"
+fi
 if [[ ${1:-} == works ]]; then
     shift
-    exec python3 "$project/scene/works.py" "$@"
+    exec python3 "$engine/scene/works.py" "$@"
 fi
 if [[ ${1:-} == blueprint ]]; then
     shift
-    exec python3 "$project/scene/blueprint.py" "$@"
+    exec python3 "$engine/scene/blueprint.py" "$@"
 fi
 if [[ ${1:-} == scene ]]; then
     shift
-    exec python3 "$project/scene/authoring.py" "$@"
+    exec python3 "$engine/scene/authoring.py" "$@"
 fi
 case "${1:-}" in
-    ''|--validation|--benchmark|--capture|--period|--weather|--time|--flashlight|--no-hud|--headless|--cast|editor|case|--package|\
-    --scenario|--record|--play|--verify|--profile|--debug|--camera|--eye|--look|--overlay|--dlss|--raios) ;;
-    *) exec python3 "$project/scene/dev.py" "$@" ;;
+    ''|--validation|--benchmark|--capture|--period|--weather|--time|--flashlight|--no-hud|--headless|--cast|editor|case|--package|--packages|\
+    --scenario|--record|--play|--verify|--profile|--debug|--camera|--eye|--look|--overlay|--dlss|--raios|--jogo|--size) ;;
+    *) exec python3 "$engine/scene/dev.py" "$@" ;;
 esac
-if [[ ! -x $build/vigilia-engine || ( ${1:-} == editor && ! -f $build/casa.edit.json ) ]]; then
-    python3 "$project/scene/dev.py" build
-fi
 if [[ ${1:-} == editor ]]; then
     shift
-    exec python3 "$project/scene/editor.py" "$@"
+    if [[ ! -x $build/vigilia-engine || ! -x $build/umbra-menu ]]; then
+        python3 "$engine/scene/dev.py" build --engine-only
+    fi
+    exec python3 "$engine/scene/editor.py" "$@"
 fi
 if [[ ${1:-} == case ]]; then
     shift
-    exec python3 "$project/scene/incident.py" "$@"
+    if [[ ! -x $build/vigilia-engine ]]; then
+        python3 "$engine/scene/dev.py" build --engine-only
+    fi
+    exec python3 "$engine/scene/incident.py" "$@"
+fi
+if [[ ! -x $build/vigilia-engine ]]; then
+    python3 "$engine/scene/dev.py" build
+fi
+has_packages=0
+for arg in "$@"; do
+    if [[ $arg == --packages || $arg == --packages=* ]]; then
+        has_packages=1
+        break
+    fi
+done
+if [[ $has_packages -eq 0 ]]; then
+    packages_dir=$(python3 "$engine/scene/pack.py" ensure)
+    exec "$build/vigilia-engine" --packages "$packages_dir" "$@"
 fi
 exec "$build/vigilia-engine" "$@"

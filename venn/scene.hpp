@@ -8,6 +8,7 @@
 #include "editor.hpp"
 #include "dust.hpp"
 #include "screen_lights.hpp"
+#include "packages.hpp"
 #include "../scene/vertex.hpp"
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -76,7 +77,7 @@ static_assert(offsetof(Uniforms, eyeExposure) == 448 && offsetof(Uniforms, meter
               offsetof(Uniforms, lampColor) == 6832 && offsetof(Uniforms, volumes) == 8944);
 static_assert(sizeof(glm::mat4) + sizeof(Studio::Transform) == 96); // Placement em wind.slang.
 enum class Pass { Shadows, Surfaces, Probe, Lighting, Blend, Dust, DustCloud, Glass, Meter, Resolve,
-                  Television, Depth, Actors, ProbeActors, Overdraw, DebugLines, ShadowsCutout,
+                  Television, Depth, Actors, ProbeActors, Mirror, Overdraw, DebugLines, ShadowsCutout,
                   Motion, Moving, MovingActors, Reconstructed, LightingRays };
 struct DebugVertex { glm::vec3 position, color; };
 constexpr auto hdrFormat = Format::eB10G11R11UfloatPack32;
@@ -693,6 +694,18 @@ struct Scene {
         bindGeometry(cmd);
     }
 
+    // Os corpos já rebatidos por `vp`; `cropped` é a parte da visão que cai no espelho e `within`, a caixa do cômodo.
+    void drawMirrored(vk::CommandBuffer cmd, const glm::mat4& vp, const Frustum& cropped, const Bounds* within) {
+        const auto* mesh = worldMeshes[0];
+        cmd.pushConstants(*layout, vk::ShaderStageFlagBits::eVertex, 0, sizeof(vp), &vp);
+        cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelines[Pass::Mirror]);
+        cmd.setCullMode(vk::CullModeFlagBits::eFront); // Rebatida, a frente vira verso.
+        mesh->draw(cmd,3,WorldMesh::Opaque,WorldMesh::Cutout,cropped,nullptr,false,nullptr,within);
+        cmd.setCullMode(vk::CullModeFlagBits::eNone);
+        mesh->draw(cmd,3,WorldMesh::Cutout,WorldMesh::Bands,cropped,nullptr,false,nullptr,within);
+        bindGeometry(cmd);
+    }
+
     // Só a profundidade dos lotes visíveis, para não sombrear o que ficará encoberto.
     // O pequeno afastamento deixa a própria superfície passar em eGreater mesmo que os
     // dois shaders de vértice arredondem diferente; o resultado do passe não muda.
@@ -1120,7 +1133,7 @@ inline void readNavigation(std::istream& file, Room& room, const Header& header,
 }
 
 inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* path) {
-    base = SDL_GetBasePath();
+    base = packagesDir();
     fs::path package = path ? fs::path(path) : base / "casa.vig";
     std::ifstream file(package, std::ios::binary | std::ios::ate);
     auto bytes = file.tellg();
@@ -1138,7 +1151,7 @@ inline void Scene::load(const GPU& gpu, Room& room, EditMesh* edit, const char* 
         !(header.fov > 0 && header.fov < 180))
         throw std::runtime_error("Cabeçalho de casa.vig ausente ou inválido");
     if (std::string_view(header.magic, 4) == "VIG9")
-        std::cerr << "casa.vig é de um formato anterior (VIG9): reboco, pisos e madeiras aparecem sem o acabamento atual. Execute ./engine/run build\n";
+        std::cerr << "casa.vig é de um formato anterior (VIG9): reboco, pisos e madeiras aparecem sem o acabamento atual. Execute ./engine/run project build\n";
     // Pacote de outra versão da engine: a mensagem diz o número, não só o cabeçalho.
     if (header.layers > atlasLayerLimit)
         throw std::runtime_error("casa.vig tem " + std::to_string(header.layers) + " camadas; esta versão aceita até " +

@@ -1,6 +1,7 @@
 #include "audio.hpp"
 #include "acoustics.hpp"
 #include "utterance.hpp"
+#include "packages.hpp"
 
 #include <SDL3/SDL.h>
 #include <glm/geometric.hpp>
@@ -785,6 +786,7 @@ struct VoiceMixer {
 struct InboxSnapshot {
     Listener listener{};
     bool paused = false;
+    Audio::Volumes volumes{};
     std::uint64_t generation = 1;
     std::array<LoopInbox, 2> rain{}; // Um por ouvido.
     std::array<LoopInbox, Room::maxSounds> environmentLoops{};
@@ -945,10 +947,9 @@ struct Audio::State {
 
     void load()
     {
-        const char* base = SDL_GetBasePath();
-        if (!base) return;
-        std::string path(base);
-        path += "audio.pack";
+        std::filesystem::path path;
+        try { path = packagesDir() / "audio.pack"; }
+        catch (const std::exception&) { return; }
         std::ifstream file(path, std::ios::binary | std::ios::ate);
         if (!file) return;
         const auto size = file.tellg();
@@ -1390,7 +1391,7 @@ struct Audio::State {
     }
 
     void renderLoop(LoopMixer& mixSlot, const LoopInbox& in, float* buffer, int frames, int channels,
-                    float dt, float attack, float release, float invFreq)
+                    float dt, float attack, float release, float invFreq, float busGain)
     {
         if (!mixSlot.active || !mixSlot.resampler.clip) return;
         const double advance = static_cast<double>(mixSlot.resampler.clip->sampleRate) * invFreq * in.pitch;
@@ -1411,6 +1412,7 @@ struct Audio::State {
             } else {
                 mixSlot.filter = sample;
             }
+            sample *= busGain;
             output(buffer, i, channels, sample, path);
         }
         if (in.release && std::abs(path.gain.left) + std::abs(path.gain.right) < .002f) {
@@ -1422,7 +1424,7 @@ struct Audio::State {
     }
 
     void renderShot(ShotMixer& mixSlot, const ShotInbox& in, float* buffer, int frames, int channels,
-                    float dt, float slew, float invFreq)
+                    float dt, float slew, float invFreq, float busGain)
     {
         if (!mixSlot.active || !mixSlot.resampler.clip) return;
         const double advance = static_cast<double>(mixSlot.resampler.clip->sampleRate) * invFreq * in.pitch;
@@ -1451,6 +1453,7 @@ struct Audio::State {
                 mixSlot.filter = sample;
             }
             sample += path.above * (sample - follow(mixSlot.body, sample, split));
+            sample *= busGain;
             output(buffer, i, channels, sample, path);
         }
     }
@@ -1460,6 +1463,7 @@ struct Audio::State {
         const float attack = 1.f - std::exp(-dt / loopAttack);
         const float release = 1.f - std::exp(-dt / loopRelease);
         const auto& snap = mixer.snap;
+        const auto& vol = snap.volumes;
 
         for (int i = 0; i < frames; ++i) {
             for (std::size_t e = 0; e < mixer.effects.size(); ++e) {
@@ -1482,26 +1486,26 @@ struct Audio::State {
                 else if (effect.kind == 1) sample = (.65f * n * std::exp(-35.f * t) + .65f * low * env * env);
                 else if (effect.kind == 2) sample = (.9f * low + .12f * n) * env * (.7f + .3f * std::sin(13.f * t));
                 else sample = (.35f * n + .25f * std::sin(effect.phase)) * env * env;
-                outputCase(buffer, i, channels, sample * .45f, effect.path, snap.effects[e].path, effect.filter, dt, slew);
+                outputCase(buffer, i, channels, sample * .45f * vol.effects, effect.path, snap.effects[e].path, effect.filter, dt, slew);
             }
         }
 
         for (std::size_t i = 0; i < mixer.environmentLoops.size(); ++i)
             if (mixer.environmentLoops[i].active)
-                renderLoop(mixer.environmentLoops[i], snap.environmentLoops[i], buffer, frames, channels, dt, attack, release, invFreq);
+                renderLoop(mixer.environmentLoops[i], snap.environmentLoops[i], buffer, frames, channels, dt, attack, release, invFreq, vol.ambient);
         for (std::size_t i = 0; i < mixer.loops.size(); ++i)
             if (mixer.loops[i].active)
-                renderLoop(mixer.loops[i], snap.loops[i], buffer, frames, channels, dt, attack, release, invFreq);
+                renderLoop(mixer.loops[i], snap.loops[i], buffer, frames, channels, dt, attack, release, invFreq, vol.effects);
         if (mixer.feedbackLoop.active)
-            renderLoop(mixer.feedbackLoop, snap.feedbackLoop, buffer, frames, channels, dt, attack, release, invFreq);
+            renderLoop(mixer.feedbackLoop, snap.feedbackLoop, buffer, frames, channels, dt, attack, release, invFreq, vol.effects);
         for (std::size_t i = 0; i < mixer.shots.size(); ++i)
             if (mixer.shots[i].active)
-                renderShot(mixer.shots[i], snap.shots[i], buffer, frames, channels, dt, slew, invFreq);
+                renderShot(mixer.shots[i], snap.shots[i], buffer, frames, channels, dt, slew, invFreq, vol.effects);
         if (mixer.thunderShot.active)
-            renderShot(mixer.thunderShot, snap.thunderShot, buffer, frames, channels, dt, slew, invFreq);
+            renderShot(mixer.thunderShot, snap.thunderShot, buffer, frames, channels, dt, slew, invFreq, vol.ambient);
         for (std::size_t i = 0; i < mixer.rain.size(); ++i)
             if (mixer.rain[i].active)
-                renderLoop(mixer.rain[i], snap.rain[i], buffer, frames, channels, dt, attack, release, invFreq);
+                renderLoop(mixer.rain[i], snap.rain[i], buffer, frames, channels, dt, attack, release, invFreq, vol.ambient);
 
         auto& voice = mixer.voice;
         if (voice.active && voice.resampler.clip) {
@@ -1514,7 +1518,7 @@ struct Audio::State {
                     exhausted = true;
                     break;
                 }
-                outputCase(buffer, i, channels, sample, voice.path, snap.voice.path, voice.filter, dt, slew);
+                outputCase(buffer, i, channels, sample * vol.voice, voice.path, snap.voice.path, voice.filter, dt, slew);
             }
             if (exhausted) {
                 voice.active = false;
@@ -1525,6 +1529,7 @@ struct Audio::State {
 
     void renderUi(float* buffer, int frames, int channels, float invFreq)
     {
+        const float fx = mixer.snap.volumes.effects;
         for (std::size_t i = 0; i < mixer.uiShots.size(); ++i) {
             auto& shot = mixer.uiShots[i];
             if (!shot.active) continue;
@@ -1534,7 +1539,8 @@ struct Audio::State {
                 continue;
             }
             const double advance = static_cast<double>(shot.resampler.clip->sampleRate) * invFreq;
-            const Stereo gain{mixer.snap.uiShots[i].level, mixer.snap.uiShots[i].level};
+            const float level = mixer.snap.uiShots[i].level * fx;
+            const Stereo gain{level, level};
             for (int f = 0; f < frames; ++f) {
                 float sample = 0.f;
                 if (!shot.resampler.sample(advance, sample)) {
@@ -1596,8 +1602,9 @@ struct Audio::State {
         }
         s.renderUi(buffer, frames, spec->channels, dt);
         // Limitador suave, com margem para conversão ao formato físico.
+        const float master = mixer.snap.volumes.master;
         for (int i = 0; i < samples; ++i) {
-            const float x = buffer[i];
+            const float x = buffer[i] * master;
             buffer[i] = x / (1.f + 1.08f * std::abs(x));
         }
 
@@ -2061,6 +2068,15 @@ void Audio::stopLoop(int id)
     auto& s = *state_;
     const std::lock_guard lock(s.inboxMutex);
     if (auto* found = s.findLoopLocked(static_cast<std::uint32_t>(id))) *found = LoopInbox{};
+}
+
+void Audio::setVolumes(Volumes v)
+{
+    if (!state_) return;
+    auto clamp01 = [](float x) { return std::isfinite(x) ? std::clamp(x, 0.f, 1.f) : 1.f; };
+    const Volumes safe{clamp01(v.master), clamp01(v.voice), clamp01(v.effects), clamp01(v.ambient)};
+    const std::lock_guard lock(state_->inboxMutex);
+    state_->inbox.data.volumes = safe;
 }
 
 void Audio::setPaused(bool paused)

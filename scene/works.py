@@ -12,13 +12,13 @@ import editing
 import house
 import occurrence
 import partitions
+import project
 import stretch
 from structure import Invalid, RESISTANCE
 import studio
 
 
 SCENE_DIR = Path(__file__).resolve().parent
-DEFAULT_DISTRICT = SCENE_DIR / 'district.json'
 KITCHEN_HOUSE = 'B'
 KITCHEN_ROOM = 'room/cozinha'
 KITCHEN_WALL = 'wall/cozinha/south'
@@ -156,7 +156,7 @@ def _kitchen(doc, token, center, width):
     plan = house.load(doc.path.parent / spec['plan'], root, spec['position'], data=source,
                       overrides=spec.get('overrides'))
     command = ['python3', 'engine/scene/works_replay.py', '--district', str(doc.path),
-               '--output', 'engine/build/dev/works/cozinha_quintal']
+               '--output', str(project.BUILD / 'dev' / 'works' / 'cozinha_quintal')]
     return dict(proposal, action=action, before=before, after=_focus(plan.building),
                 circuit=dict(trigger=trigger, binding=KITCHEN_BINDING, graph=graph),
                 replay=dict(scenario=KITCHEN_SCENARIO, command=shlex.join(command)))
@@ -190,7 +190,7 @@ def _execute_occurrence(args):
         except (OSError, ValueError) as error:
             raise Invalid(f'occurrence/{args.id}', 'manifesto', str(error),
                           'Informe um arquivo JSON válido ou - para entrada padrão.') from error
-        desk = occurrence_editing.Desk(occurrence.OCCURRENCES_DIR)
+        desk = occurrence_editing.Desk(project.OCCURRENCES)
         return desk.update(args.id, manifest, args.token)
     if action == 'prepare':
         return occurrence.prepare(args.id, district=args.district)
@@ -232,7 +232,7 @@ def execute(args):
         return catalog()
     if command == 'occurrence':
         return _execute_occurrence(args)
-    doc = editing.Document(args.district, neighborhood=True)
+    doc = editing.Document(args.district or project.DISTRICT, neighborhood=True)
     if command in ('undo', 'redo'):
         return doc.publish(command)
     if command == 'apply':
@@ -286,7 +286,7 @@ def _parser():
         action = sub.add_parser(name, help=help_text, allow_abbrev=False)
         action.add_argument('--json', action='store_true', help='Emitir JSON em uma linha')
         if name != 'catalog':
-            action.add_argument('--district', type=Path, default=DEFAULT_DISTRICT, help='Arquivo do bairro')
+            action.add_argument('--district', type=Path, default=None, help='Arquivo do bairro')
         if name in ('query', 'preview'):
             action.add_argument('--house', default=KITCHEN_HOUSE, help='ID da casa jogável')
         if name in ('preview', 'kitchen'):
@@ -343,7 +343,7 @@ def _parser():
                             help='Vestígio no formato id|titulo|nota|x,y,z[|alcance] (repetível)')
     occ_create.add_argument('--aviso', default=None, help='Texto inicial de abertura.aviso')
     occ_create.add_argument('--rotulo', default=None, help='Rótulo da ocorrência no cabeçalho')
-    occ_create.add_argument('--district', type=Path, default=DEFAULT_DISTRICT, help='Arquivo do bairro')
+    occ_create.add_argument('--district', type=Path, default=None, help='Arquivo do bairro')
     occ_create.add_argument('--json', action='store_true', help='Emitir JSON em uma linha')
     return parser
 

@@ -4,7 +4,7 @@ Os personagens vêm do catálogo data-driven (characters.json por padrão, ou
 --catalog): uma lista de personagens selecionáveis (kind=0) seguida dos
 modelos extras da ocorrência (kind=1 criatura, kind=2 jogador) e dos aparelhos
 que se levam na mão (kind=3, lista opcional "held"). A criatura do
-catálogo aponta para uma ficha de species/; `pack_species` grava o pacote de
+catálogo aponta para uma ficha de criaturas/; `pack_species` grava o pacote de
 uma ficha só.
 
 Os GLBs são lidos do caminho indicado no catálogo, as texturas externas seguem
@@ -63,7 +63,9 @@ import actor_motion
 import bake
 import face_relief
 import mouth_inside
+import project
 import species_schema
+from structure import Invalid
 
 
 SCENE = Path(__file__).resolve().parent
@@ -1586,9 +1588,13 @@ def _catalog_species(entry, where, seen_ids):
     ident = entry.get('species')
     if not isinstance(ident, str) or not species_schema.ID_RE.fullmatch(ident):
         raise ValueError(f"{where}: a criatura precisa citar uma espécie em 'species' ({ident!r}).")
-    path = SCENE / 'species' / f'{ident}.json'
+    try:
+        creatures = project.CREATURES
+    except Invalid:
+        return None
+    path = creatures / f'{ident}.json'
     if not path.is_file():
-        raise ValueError(f"{where}: a espécie '{ident}' não existe: {path}")
+        return None
     if ident in seen_ids:
         raise ValueError(f"{where}: identificador de personagem duplicado: '{ident}'.")
     seen_ids.add(ident)
@@ -1736,8 +1742,9 @@ def load_catalog(catalog_path, source_dir):
         for i, item in enumerate(raw_chars)
     ]
     extras = [
-        _validate_catalog_entry(item, f'extras[{i}]', source_dir, catalog_path.parent, seen_ids, require_kind=True)
+        entry
         for i, item in enumerate(raw_extras)
+        if (entry := _validate_catalog_entry(item, f'extras[{i}]', source_dir, catalog_path.parent, seen_ids, require_kind=True)) is not None
     ]
     for i, item in enumerate(raw_extras):
         if isinstance(item, dict) and 'moves_like' in item:
@@ -2381,11 +2388,11 @@ def _creature_track(glb, nodes, tree, own, name, times):
     return tracks, shapes
 
 
-def _creature_clips(glb, path, tree, joints, parents, space, movement, deps):
+def _creature_clips(glb, path, tree, joints, parents, space, movement, deps, scenes):
     """Repouso e um clipe por ação ligada na ficha, cada um com as formas que move."""
     import species_mesh
     nodes = glb.data['nodes']
-    source = (SCENE / movement['animacoes']).resolve() if movement['animacoes'] else path
+    source = (scenes / movement['animacoes']).resolve() if movement['animacoes'] else path
     wanted = {action: name for action, name in movement['clipes'].items() if name}
     spans = {}
     if wanted:
@@ -2565,9 +2572,10 @@ def _creature_humanoid(glb, joints, parents, bind, vertices):
     return roles, legs, compute_soles(skin, legs, parents, bind)[1], table
 
 
-def creature(species, bank, deps, finishes):
-    """Modelo de uma ficha de espécie. Recursos são relativos a engine/scene."""
+def creature(species, bank, deps, finishes, scenes=None):
+    """Modelo de uma ficha de espécie. Recursos são relativos a cenas/."""
     import species_mesh
+    scenes = project.SCENES if scenes is None else Path(scenes)
     spec, movement = species['corpo']['modelo'], species['movimento']
     head = (KIND_CREATURE, species['id'], species['nome'] or species['id'], spec['altura'], spec['raio'])
     if not spec['recurso']:
@@ -2576,7 +2584,7 @@ def creature(species, bank, deps, finishes):
         raise ValueError('A escala precisa ser maior que zero.')
     if not movement['passada'] > 0:
         raise ValueError('A passada precisa ser maior que zero.')
-    path = (SCENE / spec['recurso']).resolve()
+    path = (scenes / spec['recurso']).resolve()
     deps.add(path)
     glb = species_mesh.source(path)
     tree = hierarchy(glb)
@@ -2585,7 +2593,7 @@ def creature(species, bank, deps, finishes):
     joints, shells = _creature_shells(glb, tree, space, parts)
     parents = _creature_parents(joints, tree)
     claimed = _creature_parts(glb, tree, joints, shells, parts)
-    clips, shapes = _creature_clips(glb, path, tree, joints, parents, space, movement, deps)
+    clips, shapes = _creature_clips(glb, path, tree, joints, parents, space, movement, deps, scenes)
     channels = _creature_channels(shells, clips, shapes)
     meshes = [(primitive, *_creature_mesh(glb, shell, primitive, channels, len(joints)))
               for shell in shells for primitive in shell.primitives]
@@ -2599,10 +2607,10 @@ def creature(species, bank, deps, finishes):
     return (*head, floor, Rig(parents, bind, clips, humanoid, movement['passada'], claimed), (near, far))
 
 
-def pack_species(species, output):
+def pack_species(species, output, *, scenes=None):
     """Grava em `output` um pacote só com a criatura da ficha `species`."""
     bank = MaterialBank(set())
-    model = creature(species, bank, bank.deps, load_finishes(DEFAULT_CATALOG))
+    model = creature(species, bank, bank.deps, load_finishes(DEFAULT_CATALOG), scenes=scenes)
     write_package(output, [model], bank.tiles, bank.layer_info)
 
 

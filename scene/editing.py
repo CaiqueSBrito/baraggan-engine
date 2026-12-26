@@ -63,9 +63,9 @@ def footprint(entity):
     """Volume orientado de um modelo: centro X e Z, metades, eixo e alturas."""
     fields = entity.components
     try:
-        import bake
+        import project
         resource = fields['resource']
-        center, half = _shape(resource, (bake.ASSET_DIR / resource).stat().st_mtime_ns)
+        center, half = _shape(resource, (project.MODELS / resource).stat().st_mtime_ns)
     except (ImportError, OSError, ValueError, KeyError) as error:
         raise Invalid(entity.id, 'resource', str(error), 'Confira o GLB e o ambiente Python do bake') from error
     x, y, z = fields['position']

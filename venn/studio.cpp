@@ -143,7 +143,7 @@ void Studio::load(Room& room, std::span<Batch> batches, const std::filesystem::p
     auto block = [&](auto& dest) {
         uint32_t size;
         if (!file.read(reinterpret_cast<char*>(&size),4) || file.tellg()+std::streamoff(size) > bytes)
-            throw std::runtime_error("Pacote casa.studio inválido. Execute ./engine/run build");
+            throw std::runtime_error("Pacote casa.studio inválido. Execute ./engine/run project build");
         dest.resize(size);
         if (!file.read(reinterpret_cast<char*>(dest.data()),size)) throw std::runtime_error("Falha lendo casa.studio");
     };
@@ -229,6 +229,10 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         const auto v = pane.get<std::array<float,8>>();
         room.panes.push_back({{v[0],v[1]},{v[2],v[3]},{v[4],v[5]},v[6],v[7]});
     }
+    room.mirrors.clear();
+    if (const auto mirrors = data.find("mirrors"); mirrors != data.end())
+        for (const auto& m : *mirrors)
+            room.mirrors.push_back({xyz(m.at("center")),xyz(m.at("normal")),xyz(m.at("side")),xyz(m.at("up"))});
     room.sounds.clear();
     room.slicks.clear();
     room.floorSlips.clear();

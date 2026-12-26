@@ -3,6 +3,7 @@
 #include "devices.hpp"
 #include "exploration.hpp"
 #include "incident.hpp"
+#include "packages.hpp"
 #include "renderer.hpp"
 #include <SDL3/SDL.h>
 #include <nlohmann/json.hpp>
@@ -14,7 +15,6 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
-#include <memory>
 #include <random>
 #include <stdexcept>
 #include <string_view>
@@ -38,9 +38,9 @@ void expect(bool condition) {
 
 fs::path savePath(const std::string& occurrence) {
     const auto name = "case-" + occurrence + ".json";
-    std::unique_ptr<char, decltype(&SDL_free)> dir(SDL_GetPrefPath("Vigilia", "Vigilia"), SDL_free);
-    if (!dir) throw std::runtime_error("diretório de salvamento indisponível");
-    return fs::path(dir.get()) / name;
+    const auto dir = dataDir();
+    if (dir.empty()) throw std::runtime_error("diretório de salvamento indisponível");
+    return dir / name;
 }
 
 bool replaceFile(const fs::path& path, const std::string& data) {

@@ -15,7 +15,6 @@
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/EPhysicsUpdateError.h>
-#include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -27,7 +26,6 @@ namespace venn {
 namespace {
 using glm::vec2;
 using glm::vec3;
-using Json = nlohmann::json;
 
 constexpr JPH::ObjectLayer fixedLayer = 0, rubbleLayer = 1;
 constexpr unsigned maxPairs = 32768, maxContacts = 16384;
@@ -45,14 +43,6 @@ bool finite(vec3 v) {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 }
 
-vec3 vector3(const Json& value) {
-    if (!value.is_array() || value.size() != 3)
-        throw std::invalid_argument("Vetor de fragmento inválido");
-    auto [x,y,z] = value.get<std::array<float,3>>();
-    if (!finite({x,y,z})) throw std::invalid_argument("Vetor de fragmento não finito");
-    return {x,y,z};
-}
-
 JPH::ShapeRefC shardShape(vec3 half) {
     // Folga de fratura só na simulação. Com encaixe exato o CCD trava
     // a peça nas faces coplanares do próprio corte, inclusive em repouso.
@@ -66,7 +56,7 @@ struct Box {
     vec3 center, half;
     uint32_t layer;
 };
-struct Fragment {
+struct Shard {
     std::vector<Box> boxes;
     vec3 origin;
     JPH::BodyID id;
@@ -82,12 +72,12 @@ constexpr Face faces[] = {{0,1,2,1,1,-1}, {0,-1,2,-1,1,-1},
                           {2,1,0,-1,1,-1}, {2,-1,0,1,1,-1}};
 constexpr vec2 corners[] = {{-1,-1},{1,-1},{1,1},{-1,1}};
 
-std::array<vec3,3> worldAxes(const Fragment& fragment) {
+std::array<vec3,3> worldAxes(const Shard& fragment) {
     return {fromJolt(fragment.pose.GetAxisX()),fromJolt(fragment.pose.GetAxisY()),fromJolt(fragment.pose.GetAxisZ())};
 }
 
 template<bool Append>
-void writeMesh(const Fragment& fragment, std::vector<Vertex>& mesh) {
+void writeMesh(const Shard& fragment, std::vector<Vertex>& mesh) {
     auto offset = fragment.firstVertex;
     const auto axes = worldAxes(fragment);
     for (const auto& box : fragment.boxes) {
@@ -155,7 +145,7 @@ struct Rubble::Impl {
     JPH::JobSystemSingleThreaded jobs{JPH::cMaxPhysicsJobs};
     JPH::PhysicsSystem world;
     std::vector<JPH::BodyID> fixed;
-    std::vector<Fragment> fragments;
+    std::vector<Shard> fragments;
     std::vector<Vertex> mesh;
     std::vector<uint32_t> triangles;
     size_t baseCount{}, publishedCount{};
@@ -183,7 +173,7 @@ struct Rubble::Impl {
     // Toda a ponte roda na mesma thread; não há acesso concorrente durante Update.
     JPH::BodyInterface& bodies() { return world.GetBodyInterfaceNoLock(); }
 
-    void appendMesh(Fragment& fragment) {
+    void appendMesh(Shard& fragment) {
         fragment.firstVertex = uint32_t(mesh.size());
         writeMesh<true>(fragment,mesh);
         for (uint32_t v = fragment.firstVertex; v < mesh.size(); v += 4)
@@ -258,9 +248,8 @@ Rubble::Snapshot Rubble::snapshot() const {
     return saved;
 }
 
-void Rubble::collapse(const Json& fracture, const Snapshot* saved) {
+void Rubble::collapse(std::span<const ::venn::Fragment> event, const Snapshot* saved) {
     auto& p = *impl;
-    const auto& event = fracture.at("fragments").get_ref<const Json::array_t&>();
     if (saved) {
         if (p.generated || saved->generated != event.size() || !(saved->remainder >= 0 && saved->remainder < fixedStep))
             throw std::invalid_argument("Histórico de fratura incompatível");
@@ -279,27 +268,27 @@ void Rubble::collapse(const Json& fracture, const Snapshot* saved) {
     const auto index = [&](size_t i) { return saved ? saved->poses[i].index : uint32_t(i); };
     size_t available = maxBoxes-p.mesh.size()/verticesPerBox;
     for (size_t i = 0; i < count; ++i) {
-        const auto count = event[index(i)].at("boxes").get_ref<const Json::array_t&>().size();
-        if (!count) throw std::invalid_argument("Fragmento sem caixas");
-        if (count > available) throw std::length_error("Impacto excede a capacidade de caixas dos escombros");
-        available -= count;
+        const auto boxCount = event[index(i)].boxes.size();
+        if (!boxCount) throw std::invalid_argument("Fragmento sem caixas");
+        if (boxCount > available) throw std::length_error("Impacto excede a capacidade de caixas dos escombros");
+        available -= boxCount;
     }
     for (size_t i = 0; i < count; ++i) {
         const auto& source = event[index(i)];
-        const auto& boxes = source.at("boxes").get_ref<const Json::array_t&>();
+        const auto& boxes = source.boxes;
         const auto* pose = saved ? &saved->poses[i] : nullptr;
-        Fragment fragment;
+        Shard fragment;
         fragment.index = p.generated+index(i);
         fragment.active = !pose || pose->active;
         fragment.boxes.reserve(boxes.size());
         for (const auto& piece : boxes) {
-            const vec3 center = vector3(piece.at("center")), half = vector3(piece.at("size"))*.5f;
-            const auto& value = piece.at("layer");
-            if (!value.is_number_integer() || value.get<uint64_t>() >= atlasLimit ||
-                std::min({half.x,half.y,half.z}) <= 0.f)
+            if (!finite(piece.center)) throw std::invalid_argument("Vetor de fragmento não finito");
+            if (!finite(piece.size)) throw std::invalid_argument("Vetor de fragmento não finito");
+            const vec3 center = piece.center, half = piece.size*.5f;
+            if (piece.layer >= atlasLimit || std::min({half.x,half.y,half.z}) <= 0.f)
                 throw std::invalid_argument("Caixa de fragmento inválida");
             if (fragment.boxes.empty()) fragment.origin = center;
-            fragment.boxes.push_back({center-fragment.origin,half,value.get<uint32_t>()});
+            fragment.boxes.push_back({center-fragment.origin,half,piece.layer});
         }
         JPH::ShapeRefC shape;
         if (fragment.boxes.size() == 1) {
@@ -333,7 +322,8 @@ void Rubble::collapse(const Json& fracture, const Snapshot* saved) {
         auto& bodies = p.bodies();
         auto* body = bodies.CreateBody(settings);
         if (!body) throw std::runtime_error("Não foi possível criar fragmento no Jolt");
-        body->SetLinearVelocityClamped(toJolt(pose ? pose->linear : vector3(source.at("velocity"))));
+        if (!pose && !finite(source.velocity)) throw std::invalid_argument("Vetor de fragmento não finito");
+        body->SetLinearVelocityClamped(toJolt(pose ? pose->linear : source.velocity));
         if (pose) body->SetAngularVelocityClamped(toJolt(pose->angular));
         fragment.id = body->GetID();
         fragment.pose = body->GetWorldTransform();
@@ -401,7 +391,7 @@ bool Rubble::clear(vec3 origin, vec3 direction, float reach) {
     const auto ray = JPH::RRayCast(toJolt(origin),toJolt(direction/std::sqrt(length2)*reach));
     // O primeiro sólido conta, inclusive parede, piso ou outro fragmento ainda em movimento.
     if (!p.world.GetNarrowPhaseQueryNoLock().CastRay(ray,hit) || hit.mFraction > 1.f) return false;
-    const auto found = std::ranges::find(p.fragments,hit.mBodyID,&Fragment::id);
+    const auto found = std::ranges::find(p.fragments,hit.mBodyID,&Shard::id);
     if (found == p.fragments.end() || found->active) return false;
 
     JPH::AABox area;

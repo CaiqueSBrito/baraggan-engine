@@ -2,9 +2,11 @@
 
 #include "behavior.hpp"
 #include "case.hpp"
+#include "demolition.hpp"
 #include "exploration.hpp"
 #include "occurrence_spec.hpp"
 #include "rubble.hpp"
+#include <filesystem>
 #include <memory>
 #include <optional>
 
@@ -14,7 +16,7 @@ class Renderer;
 
 class Incident {
 public:
-    Incident(int channel, Renderer& renderer, Acoustics& acoustics, Audio& audio, const OccurrenceSpec& spec);
+    Incident(const std::filesystem::path& packagePath, Renderer& renderer, Acoustics& acoustics, Audio& audio, const OccurrenceSpec& spec);
     void advance(Exploration&, View&, Audio&, float dt);
     bool clear(const View&); // true se retirou escombro
     Case game;
@@ -27,7 +29,7 @@ private:
     void reroute(); // A geometria mudou: refaz os caminhos de quem anda pela casa.
     Renderer& renderer;
     Acoustics& acoustics;
-    int channel;
+    Demolition demolition;
     std::shared_ptr<const Species> parasite;
     std::optional<Behavior> behavior;
     std::optional<Room> original;

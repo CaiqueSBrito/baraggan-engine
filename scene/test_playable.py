@@ -2,8 +2,7 @@
 
 Rodar: `python3 -m unittest test_playable`. Compila com a build existente (ver test_creature.compile_probe).
 Os números saem em float32 da engine; as comparações usam tolerância. Os olhos têm .03 m de folga: o balanço da cabeça
-chega a .024 m vezes o esforço, que demora a zerar depois de uma corrida. Não cobre o save do caso (`caso.jogador`):
-test_session.py só cobre editor e ocorrências.
+chega a .024 m vezes o esforço, que demora a zerar depois de uma corrida. O save do caso (`caso.jogador`) fica em test_case_save.py.
 """
 from collections import namedtuple
 import json

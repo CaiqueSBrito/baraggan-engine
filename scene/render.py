@@ -48,7 +48,12 @@ def camera_label(room=None, eye=None, look=None, *, default='sala'):
 
 
 BUILD = Path(__file__).resolve().parents[1] / 'build'
-DEV = BUILD / 'dev'
+
+
+def _dev():
+    import project
+
+    return project.BUILD / 'dev'
 MODES = {name: index for index, name in enumerate((
     'off', 'normals', 'albedo', 'roughness', 'depth', 'shadows', 'indirect', 'reflections',
     'overdraw', 'visibility', 'lod', 'collision', 'structure',
@@ -76,20 +81,22 @@ def _box_lines(box, color, lines):
 def structure_overlay():
     """Exporta os volumes e apoios espaciais da planta vinculada a casa.vig."""
     import house
+    import project
     from structure import STRUCTURAL
 
-    index_path = BUILD / 'casa.edit.json'
-    package = BUILD / 'casa.vig'
+    index_path = project.BUILD / 'casa.edit.json'
+    package = project.BUILD / 'casa.vig'
     try:
         index = house.read_json(index_path)
         size = package.stat().st_size
     except FileNotFoundError as exc:
-        raise RuntimeError('Pacote estrutural ausente. Execute ./engine/run build.') from exc
+        raise RuntimeError('Pacote estrutural ausente. Execute ./engine/run project build.') from exc
     except ValueError as exc:
         raise ValueError(f'Índice estrutural inválido: {index_path}.') from exc
-    building = house.load(Path(__file__).with_name('plan.json')).building
+
+    building = house.load(project.PLAN).building
     if not isinstance(index, dict) or index.get('bytes') != size or index.get('layout') != house.layout(building):
-        raise ValueError('A planta atual não corresponde à casa.vig. Execute ./engine/run build.')
+        raise ValueError('A planta atual não corresponde à casa.vig. Execute ./engine/run project build.')
 
     lines, centers = [], {}
     for entity in building.entities.values():
@@ -113,8 +120,9 @@ def structure_overlay():
     if not lines:
         raise ValueError('A planta vinculada não contém volumes estruturais.')
 
-    DEV.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix='estrutura-', dir=DEV) as temp:
+    dev_dir = _dev()
+    dev_dir.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix='estrutura-', dir=dev_dir) as temp:
         path = Path(temp) / 'estrutura.lines'
         with path.open('w', encoding='ascii') as output:
             output.write(f'VIGILIA-LINES-1 {len(lines)}\n')
@@ -153,14 +161,19 @@ def _save(image, path, metadata=None):
 
 
 def _capture(args):
+    import pack
+    import project
+
     mode = MODES.get(args.mode)
     if mode is None:
         raise ValueError(f'Modo de render desconhecido: {args.mode}. Use {", ".join(MODES)}.')
     camera, pose = camera_label(args.camera, args.eye, args.look)
-    path = _output(args.output or DEV / f'{args.mode}.png')
+    dev_dir = _dev()
+    path = _output(args.output or dev_dir / f'{args.mode}.png')
     binary = BUILD / 'vigilia-engine'
     if not binary.is_file():
         raise RuntimeError('Executável Vulkan ausente. Execute ./engine/run build.')
+    pack.ensure()
     Image, _, PngImagePlugin = _image_api()
     if pose is None:
         camera_args = ['--camera', camera]
@@ -168,11 +181,11 @@ def _capture(args):
         origin, target = pose
         camera_args = ['--eye', *(format(v, '.9g') for v in origin),
                        '--look', *(format(v, '.9g') for v in target)]
-    DEV.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix='captura-', dir=DEV) as temp:
+    dev_dir.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix='captura-', dir=dev_dir) as temp:
         capture = Path(temp) / 'debug.png'
-        command = [binary, '--debug', str(mode), '--capture', capture, '--no-hud', '--time', str(args.time),
-                   *camera_args]
+        command = [binary, '--packages', str(project.BUILD), '--debug', str(mode), '--capture', capture,
+                   '--no-hud', '--time', str(args.time), *camera_args]
         if args.validation:
             command.append('--validation')
         if args.mode == 'structure':
@@ -202,7 +215,7 @@ def _capture(args):
 
 def _compare(args):
     camera, pose = camera_label(args.camera, args.eye, args.look)
-    path = _output(args.output or DEV / 'diff.png')
+    path = _output(args.output or _dev() / 'diff.png')
     if path in (args.before.resolve(), args.after.resolve()):
         raise ValueError('O mapa de diferenças não pode sobrescrever as imagens de entrada.')
     Image, ImageChops, _ = _image_api()
@@ -250,7 +263,7 @@ def register(subparsers):
     compare.add_argument('--before', type=Path, required=True)
     compare.add_argument('--after', type=Path, required=True)
     for action in (debug, compare):
-        action.add_argument('--output', type=Path, help='PNG de saída (padrão: engine/build/dev/<modo ou diff>.png)')
+        action.add_argument('--output', type=Path, help='PNG de saída (padrão: <projeto>/.umbra/dev/<modo ou diff>.png)')
         action.add_argument('--camera', default=None, help='Cômodo de referência (padrão: sala)')
         action.add_argument('--eye', type=float, nargs=3, metavar=('X', 'Y', 'Z'),
                             help='Posição da câmera em metros')

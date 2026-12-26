@@ -7,6 +7,9 @@ from pathlib import Path
 import re
 import sys
 
+import project
+from structure import Invalid
+
 
 _CATALOG = Path(__file__).resolve().parents[1] / 'venn' / 'blueprint.inc'
 _NAME = re.compile(r'VENN_(?:POSE|MOOD|GESTURE|MARK_KIND|BODY_PART|BODY_SIDE)\("([^"]+)",\s*([A-Za-z0-9_]+)\)')
@@ -594,7 +597,7 @@ def main(argv=None):
             import studio
 
             neighborhood = args.district is not None
-            path = args.district if neighborhood else args.plan or Path(__file__).with_name('plan.json')
+            path = args.district if neighborhood else args.plan or project.PLAN
             if command == 'apply':
                 proposal = _object(_input(args.proposal), 'proposal')
                 if not isinstance(proposal.get('revision'), str) or not proposal['revision']:
@@ -618,8 +621,11 @@ def main(argv=None):
         return 0
     except (OSError, ValueError) as error:
         message = str(error)
-        print(json.dumps({'error': message}, ensure_ascii=False) if '--json' in argv else message,
-              file=sys.stderr)
+        if '--json' in argv:
+            payload = {'error': error.detail if isinstance(error, Invalid) else message}
+            print(json.dumps(payload, ensure_ascii=False), file=sys.stderr)
+        else:
+            print(message, file=sys.stderr)
         return 1
 
 

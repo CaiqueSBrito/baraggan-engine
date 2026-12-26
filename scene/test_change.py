@@ -19,6 +19,7 @@ import furniture
 import house
 import life
 import occurrence
+import project
 import scenery
 import streets
 import studio
@@ -46,11 +47,11 @@ def _workspace(root: Path) -> tuple[Path, Path]:
     """Copia district.json e plan.json para `root`, com imports/ real e symlinks por .glb."""
     root.mkdir(parents=True, exist_ok=True)
     d_path, p_path = root / 'district.json', root / 'plan.json'
-    d_path.write_bytes(district.DEFAULT_PLAN.with_name('district.json').read_bytes())
-    p_path.write_bytes(district.DEFAULT_PLAN.read_bytes())
+    d_path.write_bytes(project.DISTRICT.read_bytes())
+    p_path.write_bytes(project.PLAN.read_bytes())
     imports_dir = root / 'imports'
     imports_dir.mkdir()
-    for glb in (change.works.SCENE_DIR / 'imports').glob('*.glb'):
+    for glb in (project.SCENES / 'imports').glob('*.glb'):
         (imports_dir / glb.name).symlink_to(glb)
     return d_path, p_path
 
@@ -59,13 +60,13 @@ def _vila_workspace(root: Path) -> Path:
     """Copia vila-alta.json, plan.json e plantas/vazia.json para `root`, com imports/ real."""
     root.mkdir(parents=True, exist_ok=True)
     v_path = root / 'vila-alta.json'
-    v_path.write_bytes(district.DEFAULT_PLAN.with_name('vila-alta.json').read_bytes())
-    (root / 'plan.json').write_bytes(district.DEFAULT_PLAN.read_bytes())
+    v_path.write_bytes((project.SCENES / 'vila-alta.json').read_bytes())
+    (root / 'plan.json').write_bytes(project.PLAN.read_bytes())
     (root / 'plantas').mkdir()
-    (root / 'plantas' / 'vazia.json').write_bytes(district.EMPTY_PLAN.read_bytes())
+    (root / 'plantas' / 'vazia.json').write_bytes(project.EMPTY_PLAN.read_bytes())
     imports_dir = root / 'imports'
     imports_dir.mkdir()
-    for glb in (change.works.SCENE_DIR / 'imports').glob('*.glb'):
+    for glb in (project.SCENES / 'imports').glob('*.glb'):
         (imports_dir / glb.name).symlink_to(glb)
     return v_path
 
@@ -287,9 +288,9 @@ class ParityTests(unittest.TestCase):
 
     @NEEDS_NUMPY
     def test_import_and_reimport_parity(self):
-        glbs = sorted((change.works.SCENE_DIR / 'imports').glob('*.glb'), key=lambda p: p.stat().st_size)[:2]
+        glbs = sorted((project.SCENES / 'imports').glob('*.glb'), key=lambda p: p.stat().st_size)[:2]
         if len(glbs) < 2:
-            self.skipTest('Menos de dois GLBs disponíveis em engine/scene/imports')
+            self.skipTest('Menos de dois GLBs disponíveis em projeto/cenas/imports')
         root, t_path, e_path = self._pair()
         shared = root / 'shared'
         shared.mkdir()
@@ -571,8 +572,8 @@ class EditorWindowParityTests(test_session.Case):
         e_path, _ = _workspace(e_dir)
         cases = e_dir / 'occurrences'
         cases.mkdir()
-        for owner, name, value in ((occurrence, 'SCENE_DIR', e_dir), (occurrence, 'OCCURRENCES_DIR', cases),
-                                   (occurrence, 'VIG_PLAN', e_dir / 'plan.json')):
+        for owner, name, value in ((project, 'SCENES', e_dir), (project, 'OCCURRENCES', cases),
+                                   (project, 'PLAN', e_dir / 'plan.json')):
             p = patch.object(owner, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -595,8 +596,8 @@ class EditorWindowParityTests(test_session.Case):
         e_path, _ = _workspace(e_dir)
         cases = e_dir / 'occurrences'
         cases.mkdir()
-        for owner, name, value in ((occurrence, 'SCENE_DIR', e_dir), (occurrence, 'OCCURRENCES_DIR', cases),
-                                   (occurrence, 'VIG_PLAN', e_dir / 'plan.json')):
+        for owner, name, value in ((project, 'SCENES', e_dir), (project, 'OCCURRENCES', cases),
+                                   (project, 'PLAN', e_dir / 'plan.json')):
             p = patch.object(owner, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -766,7 +767,7 @@ class StudioPatchTests(unittest.TestCase):
                     self.assertEqual((blocked.exception.detail['entity'], blocked.exception.detail['field']), expected)
                 self.assertEqual(self.path.read_bytes(), before)
         # Em --plan (sem chave buildings), _trim_life não falha e remove ruas inexistentes.
-        plan_doc = editing.Document(district.DEFAULT_PLAN, neighborhood=False)
+        plan_doc = editing.Document(project.PLAN, neighborhood=False)
         plan_prop = change._preview(plan_doc, dict(studio=dict(life=dict(people=6, streets={'R-apagada': dict(cars=2)}))), None)
         self.assertEqual(plan_prop['data']['life'], dict(people=6))
         with self.assertRaises(Invalid) as unknown:
@@ -1018,7 +1019,7 @@ class CatalogShowAndCliTests(unittest.TestCase):
             with self.subTest(bad=(section, entity)):
                 with self.assertRaises(Invalid):
                     change._show(doc, section, entity)
-        plan_doc = editing.Document(district.DEFAULT_PLAN, neighborhood=False)
+        plan_doc = editing.Document(project.PLAN, neighborhood=False)
         with self.assertRaises(Invalid) as blocked:
             change._show(plan_doc, 'district')
         self.assertEqual((blocked.exception.detail['entity'], blocked.exception.detail['field']), ('district', 'source'))

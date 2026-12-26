@@ -1,0 +1,31 @@
+# Componentes de terceiros
+
+O código da engine usa a licença MIT (`LICENSE`). Os componentes abaixo mantêm a própria licença. Um jogo exportado precisa levar os avisos dos que o acompanham.
+
+## Vão no jogo exportado
+
+| Componente | Uso | Licença |
+|---|---|---|
+| [Dear ImGui](https://github.com/ocornut/imgui) 1.91.9b | Interface | MIT |
+| [nlohmann/json](https://github.com/nlohmann/json) 3.12.0 | Dados | MIT |
+| [Jolt Physics](https://github.com/jrouwe/JoltPhysics) 5.7.0 | Física | MIT |
+| [meshoptimizer](https://github.com/zeux/meshoptimizer) 1.3 | Malhas | MIT |
+| [SDL](https://github.com/libsdl-org/SDL) 3.4 | Janela, som e controle | zlib |
+| [GLM](https://github.com/g-truc/glm) | Matemática | MIT |
+| [Vulkan Memory Allocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) | Memória de vídeo | MIT |
+| [Vulkan-Loader](https://github.com/KhronosGroup/Vulkan-Loader) e [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | Vulkan | Apache 2.0 |
+| [Noto Sans](https://fonts.google.com/noto) | Fonte | SIL OFL 1.1 (`assets/Fonts/OFL.txt`) |
+| [100STYLE](https://zenodo.org/records/8127870) | Movimento de pessoas | CC BY 4.0 (`assets/Motion/Creditos-Movimento.txt`) |
+
+## Só para criar e compilar
+
+| Componente | Uso | Licença |
+|---|---|---|
+| [Embree](https://github.com/RenderKit/embree) 4 | Luz indireta | Apache 2.0 |
+| [Slang](https://github.com/shader-slang/slang) | Shaders | Apache 2.0 com exceção LLVM |
+| [NumPy](https://numpy.org) | Preparo das cenas | BSD de 3 cláusulas |
+| [Pillow](https://python-pillow.org) | Imagens | MIT-CMU |
+
+## Opcional
+
+O DLSS, da NVIDIA, tem licença própria e fechada. Ele não está no repositório e nasce desligado (`VIGILIA_DLSS`). Quem o ligar aceita a licença da NVIDIA e só pode distribuir as bibliotecas dentro do jogo, com a atribuição pedida por ela.

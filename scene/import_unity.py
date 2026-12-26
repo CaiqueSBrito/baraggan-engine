@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import struct
 
+import project
+
 
 PROJECT = Path(__file__).resolve().parents[2]
 PROPS = Path(__file__).with_name('props')
@@ -13,7 +15,7 @@ def register(commands):
     parser = commands.add_parser('import', help='Importar os móveis da Unity sem posicioná-los na planta')
     parser.add_argument('--source', type=Path, default=PROJECT / 'unity' / 'Source',
                         help='pasta da extração contendo room.json')
-    parser.add_argument('--plan', type=Path, default=Path(__file__).with_name('plan.json'),
+    parser.add_argument('--plan', type=Path, default=None,
                         help='planta cuja biblioteca receberá os modelos')
     only = parser.add_mutually_exclusive_group()
     only.add_argument('--node', action='append', metavar='ID=NOME',
@@ -134,8 +136,6 @@ def extract(source, room, identifier, target):
 
 def originals(room):
     """Arquivos GLB dos móveis da extração, por identificador na biblioteca."""
-    import bake
-
     # room.bin contém instâncias já transformadas e lotes combinados. O vínculo
     # glb preserva pivô, submateriais e os mapas ORM originais que Glb.material
     # empacota nos alfas de albedo e normal ao criar a instância no editor.
@@ -149,10 +149,11 @@ def originals(room):
                  if node['kind'] == 'furniture' and i not in owners]
     if furniture or not paths:
         raise ValueError(f"Extração sem GLB para: {', '.join(node['id'] for node in furniture) or 'casa'}")
+    models_dir = project.MODELS.resolve()
     result = {}
     for path in sorted(paths):
-        source = (bake.ASSET_DIR / path).resolve()
-        if not source.is_relative_to(bake.ASSET_DIR.resolve()):
+        source = (models_dir / path).resolve()
+        if not source.is_relative_to(models_dir):
             raise ValueError(f'Origem fora do projeto: {path}')
         result['unity-' + path.stem] = source
     return result
@@ -178,7 +179,7 @@ def run(args):
     else:
         sources = originals(room)
 
-    doc = editing.Document(args.plan)
+    doc = editing.Document(args.plan or project.PLAN)
     before = studio.contents(doc.data)
     data = deepcopy(before)
     imports = data['imports']

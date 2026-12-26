@@ -7,6 +7,7 @@ import shutil, signal, socket, stat, struct, subprocess, sys, sysconfig, tarfile
 from uuid import uuid4
 
 import bench_driver
+import project
 from structure import Invalid
 
 ENGINE, ROOT = Path(__file__).resolve().parents[1], Path(__file__).resolve().parents[2]
@@ -15,9 +16,9 @@ FONT = ENGINE / 'assets' / 'Fonts' / 'NotoSans-Regular.ttf'
 WAYLAND_DISPLAY, MAX_JOBS = 'vigilia-bench', 3
 LOCK_NAMES = ('compila', 'gpu', 'tela')
 FETCHCONTENT_DEPS = ('IMGUI', 'JSON', 'JOLT', 'MESHOPTIMIZER')
-PACKAGE_NAMES = ('casa.vig', 'casa.edit.json', 'casa.studio', 'elenco.vig', 'movimento.vig', 'audio.pack')
-INSTALLABLE_FILES = ('vigilia-engine', 'libdaylight.so', *PACKAGE_NAMES, 'casa.sectors', 'audio_credits.txt')
-EDITOR_LINKED_ITEMS = ('dlss', 'casa.edit.json', 'casa.studio', 'casa.sectors', 'elenco.vig', 'movimento.vig', 'audio.pack', 'libdaylight.so', 'CMakeCache.txt')
+ENGINE_FILES = ('vigilia-engine', 'umbra-menu', 'libdaylight.so', 'elenco.vig', 'movimento.vig')
+PROJECT_PACKAGE_FILES = ('casa.vig', 'casa.edit.json', 'casa.estrutura', 'casa.studio', 'casa.sectors', 'audio.pack', 'audio_credits.txt', 'pacotes.json')
+EDITOR_ENGINE_LINKS = ('dlss', 'elenco.vig', 'movimento.vig', 'libdaylight.so', 'CMakeCache.txt')
 DLSS_GLOB, PNG_MAGIC = 'libnvidia-ngx-dlss.so.*', b'\x89PNG\r\n\x1a\n'
 
 _sdk_dir = lambda: Path(os.environ['VIGILIA_SDK']) if os.environ.get('VIGILIA_SDK') else Path.home() / '.local/share/vigilia-sdk'
@@ -194,6 +195,16 @@ def _resolve_build_dir(path: Path, entity: str, field: str) -> Path:
     raise Invalid(entity, field, f'pasta de montagem inválida: {path}', 'Informe uma pasta com vigilia-engine ou *.spv.')
 
 
+def _find_source_packages(src_root: Path, src_build: Path) -> Path | None:
+    candidates = [src_root / 'projeto' / '.umbra']
+    if len(src_build.parents) >= 2:
+        candidates.append(src_build.parents[1] / 'projeto' / '.umbra')
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
 def _parse_cmake_cache(path: Path) -> dict[str, str]:
     values = {}
     if path.is_file():
@@ -242,7 +253,7 @@ def _sync_tree(src_dir: Path, dst_dir: Path, *, exclude_top: set[str] | None = N
 def _normalize_head_path(arg: str) -> str:
     clean = arg.replace('\\', '/').lstrip('./')
     if clean.startswith('engine/'): return clean
-    return f'engine/{clean}' if clean.startswith(('venn/', 'scene/', 'assets/', 'voices/')) or clean == 'CMakeLists.txt' else f'engine/venn/{clean}'
+    return f'engine/{clean}' if clean.startswith(('venn/', 'scene/', 'assets/')) or clean == 'CMakeLists.txt' else f'engine/venn/{clean}'
 
 
 def _apply_head_files(head_args: list[str], src_engine: Path):
@@ -315,7 +326,6 @@ def _cmd_build(args) -> dict:
         _sync_tree(ENGINE, src_engine, exclude_top={'build', '__pycache__'})
 
     _apply_head_files(args.head or [], src_engine)
-    if (ROOT / 'game').exists(): _safe_symlink(work / 'game', (ROOT / 'game').resolve())
     (build_dir / 'dev').mkdir(parents=True, exist_ok=True)
     if (BUILD / 'dev' / 'bake-cache').is_dir() and not (build_dir / 'dev' / 'bake-cache').exists():
         _hardlink_tree_readonly(BUILD / 'dev' / 'bake-cache', build_dir / 'dev' / 'bake-cache')
@@ -326,10 +336,22 @@ def _cmd_build(args) -> dict:
     _require_tool('cmake', 'cmake', 'bench.build', 'cmake', env=env)
     _require_tool('ninja', 'ninja-build', 'bench.build', 'ninja', env=env)
     cache = _parse_cmake_cache(BUILD / 'CMakeCache.txt')
-    cmake_args = ['cmake', '-S', str(src_engine), '-B', str(build_dir), '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DVIGILIA_DEVELOPMENT=ON']
+    cmake_args = ['cmake', '-S', str(src_engine), '-B', str(build_dir), '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
+                  '-DVIGILIA_DEVELOPMENT=ON']
     if (build_dir / 'dlss').is_dir(): cmake_args.append('-DVIGILIA_DLSS=ON')
     cmake_args.extend(f'-DFETCHCONTENT_SOURCE_DIR_{k}={v}' for k, v in _find_reuse_deps(cache).items())
     if (blender := cache.get('BLENDER_EXECUTABLE')) and Path(blender).is_file(): cmake_args.append(f'-DBLENDER_EXECUTABLE={blender}')
+
+    work_project = work / 'projeto'
+    packages_dir = work_project / '.umbra'
+    work_project.mkdir(parents=True, exist_ok=True)
+    for entry in project.ROOT.iterdir():
+        if entry.name == '.umbra':
+            continue
+        link_path = work_project / entry.name
+        if not link_path.exists() and not link_path.is_symlink():
+            _safe_symlink(link_path, entry.resolve())
+    packages_dir.mkdir(parents=True, exist_ok=True)
 
     cmake_log = work / 'cmake.log'
     with _lock('compila', 'gpu'):
@@ -338,17 +360,24 @@ def _cmd_build(args) -> dict:
             conf = subprocess.run(cmake_args, env=env, stdout=log, stderr=subprocess.STDOUT, text=True)
         if conf.returncode != 0:
             raise Invalid('bench.build', 'cmake', f'falha ao configurar CMake:\n{_log_tail(cmake_log)}', f'Confira {cmake_log}.')
-        build = subprocess.run(['cmake', '--build', str(build_dir), '--parallel', str(MAX_JOBS), '--target', 'vigilia-engine'],
+        build = subprocess.run(['cmake', '--build', str(build_dir), '--parallel', str(MAX_JOBS),
+                                '--target', 'vigilia-engine', 'umbra-menu', 'daylight'],
                                env=env, capture_output=True, text=True, errors='replace')
         if build.returncode != 0:
             raise Invalid('bench.build', 'cmake', f'falha ao compilar:\n{_tail_text(build.stdout + build.stderr)}', 'Corrija os erros reportados.')
+        pack_env = {**env, 'UMBRA_PROJECT': str(work_project)}
+        pack_run = subprocess.run([_sdk_python(), str(src_engine / 'scene' / 'pack.py'), 'build', '--force'],
+                                  env=pack_env, capture_output=True, text=True, errors='replace')
+        if pack_run.returncode != 0:
+            raise Invalid('bench.build', 'packages', f'falha ao gerar pacotes do projeto:\n{_tail_text(pack_run.stdout + pack_run.stderr)}',
+                          'Corrija os erros reportados na preparação dos pacotes.')
 
-    packages = [name for name in PACKAGE_NAMES if (build_dir / name).is_file()]
+    packages = [name for name in PROJECT_PACKAGE_FILES if (packages_dir / name).is_file()]
     packages_built = 'casa.vig' in packages
-    if args.commit is not None and not packages_built:
-        raise Invalid('bench.build', 'commit', 'casa.vig não foi gerado na montagem do commit', 'Confira o log de compilação.')
+    if not packages_built:
+        raise Invalid('bench.build', 'packages', 'casa.vig não foi gerado na montagem', 'Confira o log de preparação dos pacotes.')
     return dict(ok=True, mode='commit' if commit_sha else 'side', commit=commit_sha, work_dir=str(work),
-                build_dir=str(build_dir), binary=str(build_dir / 'vigilia-engine'),
+                build_dir=str(build_dir), packages_dir=str(packages_dir), binary=str(build_dir / 'vigilia-engine'),
                 shaders=len(list(build_dir.glob('*.spv'))), packages_built=packages_built, packages=packages, jobs=MAX_JOBS)
 
 
@@ -390,10 +419,15 @@ def _same_file_target(src: Path, dst: Path) -> bool:
     except OSError: return False
 
 
-def _collect_installables(src_build: Path, dest: Path) -> list[str]:
-    names = [*INSTALLABLE_FILES, *sorted(p.name for p in src_build.glob(DLSS_GLOB)), *sorted(p.name for p in src_build.glob('*.spv'))]
+def _collect_engine_installables(src_build: Path, dest: Path) -> list[str]:
+    names = [*ENGINE_FILES, *sorted(p.name for p in src_build.glob(DLSS_GLOB)), *sorted(p.name for p in src_build.glob('*.spv'))]
     return [n for n in dict.fromkeys(names) if ((s := src_build / n).is_file() or s.is_symlink())
             and not (s.is_symlink() and _same_file_target(s, dest / n))]
+
+
+def _collect_package_installables(src_packages: Path, pkg_dest: Path) -> list[str]:
+    return [n for n in PROJECT_PACKAGE_FILES if ((s := src_packages / n).is_file() or s.is_symlink())
+            and not (s.is_symlink() and _same_file_target(s, pkg_dest / n))]
 
 
 def _older_than_engine_mtime_ns() -> int:
@@ -416,6 +450,28 @@ def _restore_entry(dest: Path, backup_dir: Path, entry: dict):
     else: _safe_copy_file(backup_dir / entry['backup'], target, mode=entry['mode'], mtime_ns=entry['mtime_ns'])
 
 
+def _backup_entries(target_dir: Path, names: list[str], backup_subdir: Path, field_prefix: str) -> list[dict]:
+    entries = []
+    backup_subdir.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        target = target_dir / name
+        try:
+            st = os.lstat(target)
+        except FileNotFoundError:
+            entries.append(dict(name=name, existed=False))
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            entries.append(dict(name=name, existed=True, was_symlink=True, symlink_target=os.readlink(target)))
+        elif stat.S_ISREG(st.st_mode):
+            _safe_copy_file(target, backup_subdir / name)
+            entries.append(dict(name=name, existed=True, was_symlink=False, backup=name,
+                                mode=stat.S_IMODE(st.st_mode), mtime_ns=st.st_mtime_ns))
+        else:
+            raise Invalid('bench.install', f'{field_prefix}{name}', f'destino inválido: {target}',
+                          'Remova o item antes de instalar.')
+    return entries
+
+
 def _cmd_install(args) -> dict:
     dest = args.into.resolve() if args.into else BUILD
     if not dest.is_dir(): raise Invalid('bench.install', 'into', f'pasta inexistente: {dest}', 'Informe uma pasta existente.')
@@ -425,57 +481,80 @@ def _cmd_install(args) -> dict:
     if args.undo:
         if not (manifest_path := backup_dir / 'manifest.json').is_file():
             raise Invalid('bench.install', 'undo', f'nenhum backup para {dest}', 'Execute bench install antes.')
-        files = json.loads(manifest_path.read_text(encoding='utf-8')).get('files', [])
-        for entry in files: _restore_entry(dest, backup_dir, entry)
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+        files = manifest.get('files', [])
+        package_files = manifest.get('package_files', [])
+        engine_backup = backup_dir / 'engine' if (backup_dir / 'engine').is_dir() else backup_dir
+        for entry in files: _restore_entry(dest, engine_backup, entry)
+        pkg_dest_raw = manifest.get('pkg_dest')
+        restored_packages = []
+        if pkg_dest_raw and package_files:
+            pkg_dest = Path(pkg_dest_raw)
+            pkg_backup = backup_dir / 'packages'
+            for entry in package_files:
+                _restore_entry(pkg_dest, pkg_backup, entry)
+                restored_packages.append(entry['name'])
         shutil.rmtree(backup_dir, ignore_errors=True)
-        return dict(ok=True, action='undo', dest=str(dest), restored=[entry['name'] for entry in files])
+        return dict(ok=True, action='undo', dest=str(dest), restored=[entry['name'] for entry in files],
+                    packages_dest=pkg_dest_raw, restored_packages=restored_packages)
 
     if args.source is None: raise Invalid('bench.install', 'dir', 'pasta de origem ausente', 'Informe ./engine/run bench install DIR.')
-    src_build = _resolve_build_dir(args.source.resolve(), 'bench.install', 'dir')
+    src_root = args.source.resolve()
+    src_build = _resolve_build_dir(src_root, 'bench.install', 'dir')
     if src_build.resolve() == dest.resolve(): raise Invalid('bench.install', 'dir', 'origem igual ao destino', 'Informe outra pasta.')
-    if not (names := _collect_installables(src_build, dest)):
-        raise Invalid('bench.install', 'dir', f'nenhum artefato em {src_build}', 'Compile com ./engine/run bench build.')
+    if not (engine_names := _collect_engine_installables(src_build, dest)):
+        raise Invalid('bench.install', 'dir', f'nenhum artefato da engine em {src_build}', 'Compile com ./engine/run bench build.')
+
+    src_packages = _find_source_packages(src_root, src_build)
+    if src_packages is None or not (src_packages / 'casa.vig').is_file():
+        raise Invalid('bench.install', 'packages',
+                      'a montagem informada não contém pacotes de projeto compatíveis em projeto/.umbra',
+                      'Monte com ./engine/run bench build para gerar engine e pacotes juntos.')
+    pkg_dest = project.BUILD.resolve()
+    if src_packages.resolve() == pkg_dest:
+        raise Invalid('bench.install', 'packages', 'origem de pacotes igual ao destino', 'Informe outra montagem.')
+    pkg_dest.mkdir(parents=True, exist_ok=True)
+    package_names = _collect_package_installables(src_packages, pkg_dest)
 
     backup_dir.parent.mkdir(parents=True, exist_ok=True)
     staging = backup_dir.parent / f'.{backup_dir.name}.new'
     shutil.rmtree(staging, ignore_errors=True); staging.mkdir(parents=True, exist_ok=True)
-    entries = []
     try:
-        for name in names:
-            target = dest / name
-            try: st = os.lstat(target)
-            except FileNotFoundError:
-                entries.append(dict(name=name, existed=False)); continue
-            if stat.S_ISLNK(st.st_mode):
-                entries.append(dict(name=name, existed=True, was_symlink=True, symlink_target=os.readlink(target)))
-            elif stat.S_ISREG(st.st_mode):
-                _safe_copy_file(target, staging / name)
-                entries.append(dict(name=name, existed=True, was_symlink=False, backup=name, mode=stat.S_IMODE(st.st_mode), mtime_ns=st.st_mtime_ns))
-            else:
-                raise Invalid('bench.install', name, f'destino inválido: {target}', 'Remova o item antes de instalar.')
-        _safe_write_text(staging / 'manifest.json', json.dumps(dict(dest=str(dest), files=entries), indent=2))
+        entries = _backup_entries(dest, engine_names, staging / 'engine', '')
+        pkg_entries = _backup_entries(pkg_dest, package_names, staging / 'packages', 'packages/')
+        _safe_write_text(staging / 'manifest.json', json.dumps(
+            dict(dest=str(dest), pkg_dest=str(pkg_dest), files=entries, package_files=pkg_entries), indent=2))
         if backup_dir.exists(): shutil.rmtree(backup_dir)
         os.replace(staging, backup_dir)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True); raise
 
-    install_mtime_ns, staged = _older_than_engine_mtime_ns(), []
+    install_mtime_ns = _older_than_engine_mtime_ns()
+    staged_engine, staged_packages = [], []
     try:
-        for name in names:
-            staged.append((name, _stage_copy(src_build / name, dest, prefix=f'.bench-inst-{name}-', mtime_ns=install_mtime_ns)))
+        for name in engine_names:
+            staged_engine.append((name, _stage_copy(src_build / name, dest, prefix=f'.bench-inst-{name}-', mtime_ns=install_mtime_ns)))
+        for name in package_names:
+            staged_packages.append((name, _stage_copy(src_packages / name, pkg_dest, prefix=f'.bench-inst-{name}-')))
     except BaseException:
-        for _, tmp_path in staged: tmp_path.unlink(missing_ok=True)
+        for _, tmp_path in (*staged_engine, *staged_packages): tmp_path.unlink(missing_ok=True)
         raise
 
-    swapped, by_name = [], {entry['name']: entry for entry in entries}
+    swapped_engine, swapped_packages = [], []
+    engine_by_name = {entry['name']: entry for entry in entries}
+    pkg_by_name = {entry['name']: entry for entry in pkg_entries}
     try:
-        for name, tmp_path in staged:
-            os.replace(tmp_path, dest / name); swapped.append(name)
+        for name, tmp_path in staged_engine:
+            os.replace(tmp_path, dest / name); swapped_engine.append(name)
+        for name, tmp_path in staged_packages:
+            os.replace(tmp_path, pkg_dest / name); swapped_packages.append(name)
     except BaseException:
-        for _, tmp_path in staged: tmp_path.unlink(missing_ok=True)
-        for name in reversed(swapped): _restore_entry(dest, backup_dir, by_name[name])
+        for _, tmp_path in (*staged_engine, *staged_packages): tmp_path.unlink(missing_ok=True)
+        for name in reversed(swapped_packages): _restore_entry(pkg_dest, backup_dir / 'packages', pkg_by_name[name])
+        for name in reversed(swapped_engine): _restore_entry(dest, backup_dir / 'engine', engine_by_name[name])
         raise
-    return dict(ok=True, action='install', source=str(src_build), dest=str(dest), installed=names, backup=str(backup_dir))
+    return dict(ok=True, action='install', source=str(src_build), dest=str(dest), installed=engine_names,
+                packages_dest=str(pkg_dest), installed_packages=package_names, backup=str(backup_dir))
 
 
 def _pid_stat(pid: int) -> tuple[str, int, int, int] | None:
@@ -569,17 +648,37 @@ def _wait_for_path(path: Path, proc: subprocess.Popen, timeout: float, log_path:
 def _prepare_editor_sandbox(session_root: Path, scene_src: Path, scene_flag: str, override_build: Path | None) -> tuple[Path, Path, Path]:
     repo = session_root / 'repo'
     repo_engine, repo_scene, repo_build = repo / 'engine', repo / 'engine' / 'scene', repo / 'engine' / 'build'
-    for folder in (repo_build / 'dev', repo_scene, session_root / 'cfg', session_root / 'data', session_root / 'cache', session_root / 'logs'):
+    repo_project = repo / 'projeto'
+    repo_packages = repo_project / '.umbra'
+    repo_cenas = repo_project / 'cenas'
+    for folder in (repo_build / 'dev', repo_packages / 'dev', repo_scene, repo_cenas,
+                   session_root / 'cfg', session_root / 'data', session_root / 'cache', session_root / 'logs'):
         folder.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(ENGINE / 'scene', repo_scene, ignore=shutil.ignore_patterns('__pycache__', 'imports'), dirs_exist_ok=True)
-    (repo_scene / 'imports').mkdir(parents=True, exist_ok=True)
-    if (ENGINE / 'scene' / 'imports').is_dir():
-        for entry in (ENGINE / 'scene' / 'imports').iterdir(): _safe_symlink(repo_scene / 'imports' / entry.name, entry.resolve())
+    shutil.copytree(ENGINE / 'scene', repo_scene, ignore=shutil.ignore_patterns('__pycache__'), dirs_exist_ok=True)
 
-    if scene_src.is_relative_to((ENGINE / 'scene').resolve()):
-        scene_copy = repo_scene / scene_src.relative_to((ENGINE / 'scene').resolve())
+    # Cópia gravável do projeto para isolar edições da sessão.
+    if (project.ROOT / 'projeto.json').is_file():
+        _safe_copy_file(project.ROOT / 'projeto.json', repo_project / 'projeto.json')
+    if project.INTERVIEWS.is_file():
+        _safe_copy_file(project.INTERVIEWS, repo_project / project.INTERVIEWS.name)
+    for folder_name, target in (('ocorrencias', project.OCCURRENCES), ('criaturas', project.CREATURES)):
+        if target.is_dir():
+            shutil.copytree(target, repo_project / folder_name, dirs_exist_ok=True)
+    if project.SCENES.is_dir():
+        shutil.copytree(project.SCENES, repo_cenas, ignore=shutil.ignore_patterns('imports', '.vigilia-history'), dirs_exist_ok=True)
+    (repo_cenas / 'imports').mkdir(parents=True, exist_ok=True)
+    if (project.SCENES / 'imports').is_dir():
+        for entry in (project.SCENES / 'imports').iterdir():
+            if entry.is_file(): _hardlink_or_copy(entry.resolve(), repo_cenas / 'imports' / entry.name)
+    for link_name, target in (('modelos', project.MODELS), ('vozes', project.VOICES)):
+        if target.exists():
+            _safe_symlink(repo_project / link_name, target.resolve())
+
+    scenes_root = project.SCENES.resolve()
+    if scene_src.is_relative_to(scenes_root):
+        scene_copy = repo_cenas / scene_src.relative_to(scenes_root)
     else:
-        scene_copy = repo_scene / f'_bench_{scene_src.name}'
+        scene_copy = repo_cenas / f'_bench_{scene_src.name}'
         _safe_copy_file(scene_src, scene_copy)
         if scene_flag == '--district':
             try: data = json.loads(scene_src.read_text(encoding='utf-8'))
@@ -589,27 +688,49 @@ def _prepare_editor_sandbox(session_root: Path, scene_src: Path, scene_flag: str
                 if isinstance(building, dict) and isinstance(building.get('plan'), str):
                     plan_rel = Path(building['plan'])
                     if not plan_rel.is_absolute() and '..' not in plan_rel.parts and (scene_src.parent / plan_rel).is_file():
-                        _safe_copy_file(scene_src.parent / plan_rel, repo_scene / plan_rel)
+                        _safe_copy_file(scene_src.parent / plan_rel, repo_cenas / plan_rel)
 
-    for name in ('venn', 'assets', 'voices', 'CMakeLists.txt'):
+    if override_build is not None:
+        src_packages = _find_source_packages(override_build, override_build)
+        if src_packages is None or not (src_packages / 'casa.vig').is_file():
+            raise Invalid('bench.editor', 'build',
+                          'a montagem informada não contém pacotes de projeto compatíveis em projeto/.umbra',
+                          'Monte com ./engine/run bench build para gerar engine e pacotes juntos.')
+    else:
+        src_packages = project.BUILD
+        if not (src_packages / 'casa.vig').is_file():
+            raise Invalid('bench.editor', 'packages',
+                          f'pacote ausente em {src_packages}',
+                          'Gere os pacotes do projeto com ./engine/run project build.')
+
+    for name in ('venn', 'assets', 'templates', 'LICENSE', 'TERCEIROS.md', 'CMakeLists.txt'):
         if (ENGINE / name).exists(): _safe_symlink(repo_engine / name, (ENGINE / name).resolve())
-    if (ROOT / 'game').exists(): _safe_symlink(repo / 'game', (ROOT / 'game').resolve())
     _safe_copy_file((override_build or BUILD) / 'vigilia-engine', repo_build / 'vigilia-engine')
+    menu_src = (override_build / 'umbra-menu') if (override_build and (override_build / 'umbra-menu').is_file()) else (BUILD / 'umbra-menu')
+    if menu_src.is_file():
+        _safe_copy_file(menu_src, repo_build / 'umbra-menu')
     for spv in (override_build if (override_build and any(override_build.glob('*.spv'))) else BUILD).glob('*.spv'):
         _safe_copy_file(spv, repo_build / spv.name)
-    casa_src = ((override_build / 'casa.vig') if (override_build and (override_build / 'casa.vig').exists()) else (BUILD / 'casa.vig')).resolve()
-    if casa_src.is_file(): _hardlink_or_copy(casa_src, repo_build / 'casa.vig')
-    for name in EDITOR_LINKED_ITEMS:
+    for name in EDITOR_ENGINE_LINKS:
         src = (override_build / name) if (override_build and (override_build / name).exists()) else (BUILD / name)
         if src.exists(): _safe_symlink(repo_build / name, src.resolve())
     for dlss in ((sorted(override_build.glob(DLSS_GLOB)) if override_build else []) or sorted(BUILD.glob(DLSS_GLOB))):
         _safe_symlink(repo_build / dlss.name, dlss.resolve())
+    if (BUILD / 'dev' / 'bake-cache').is_dir(): _hardlink_tree_readonly(BUILD / 'dev' / 'bake-cache', repo_build / 'dev' / 'bake-cache')
+
+    for name in PROJECT_PACKAGE_FILES:
+        src = src_packages / name
+        if not src.is_file():
+            continue
+        if name == 'pacotes.json':
+            _safe_copy_file(src, repo_packages / name)
+        else:
+            _hardlink_or_copy(src.resolve(), repo_packages / name)
     for folder_name in ('ocorrencias', 'especies'):
-        src = (override_build / folder_name) if (override_build and (override_build / folder_name).is_dir()) else (BUILD / folder_name)
+        src = src_packages / folder_name
         if src.is_dir():
             # Pastas próprias: preparar ou publicar na sessão troca o arquivo daqui, não o do jogo.
-            _hardlink_tree_readonly(src, repo_build / folder_name)
-    if (BUILD / 'dev' / 'bake-cache').is_dir(): _hardlink_tree_readonly(BUILD / 'dev' / 'bake-cache', repo_build / 'dev' / 'bake-cache')
+            _hardlink_tree_readonly(src, repo_packages / folder_name)
     return repo_engine, repo_build, scene_copy
 
 
@@ -623,7 +744,7 @@ def _cmd_editor_start(args) -> dict:
         _editor_session_file().unlink(missing_ok=True)
 
     scene_flag = '--district' if args.district is not None else '--plan'
-    scene_src = _resolve_scene_arg(args.district if args.district is not None else (args.plan or ENGINE / 'scene' / 'plan.json'), scene_flag[2:])
+    scene_src = _resolve_scene_arg(args.district if args.district is not None else (args.plan or project.PLAN), scene_flag[2:])
     override_build = _resolve_build_dir(args.build.resolve(), 'bench.editor', 'build') if args.build else None
     if not (bin_source := (override_build or BUILD) / 'vigilia-engine').is_file():
         raise Invalid('bench.editor', 'build', f'executável ausente: {bin_source}', 'Compile com ./engine/run bench build.')
@@ -694,7 +815,8 @@ def _cmd_editor_start(args) -> dict:
         if not ready: raise Invalid('bench.editor', 'drv', f'driver não respondeu a ping:\n{_log_tail(drv_log)}', f'Confira {drv_log}.')
 
         _close_fds(lock_fds); parent_holds_locks = False
-        editor_env = {**_sdk_env(session_env), 'WAYLAND_DISPLAY': WAYLAND_DISPLAY, 'SDL_VIDEO_DRIVER': 'wayland'}
+        editor_env = {**_sdk_env(session_env), 'WAYLAND_DISPLAY': WAYLAND_DISPLAY, 'SDL_VIDEO_DRIVER': 'wayland',
+                      'UMBRA_PROJECT': str(repo_engine.parent / 'projeto')}
         editor_proc, editor_log = spawn('editor', [_sdk_python(), str(repo_engine / 'scene' / 'editor.py'), scene_flag, str(scene_copy)],
                                         env=editor_env, cwd=str(repo_engine))
         engine_pid, deadline = None, time.monotonic() + 180.0

@@ -14,6 +14,7 @@ import authoring
 import blueprint
 import district
 import house
+import project
 import studio
 from structure import Invalid
 
@@ -31,10 +32,10 @@ class SceneContentTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         self.path = root / 'district.json'
-        self.path.write_bytes(district.DEFAULT_PLAN.with_name('district.json').read_bytes())
-        (root / 'plan.json').write_bytes(district.DEFAULT_PLAN.read_bytes())
+        self.path.write_bytes(project.DISTRICT.read_bytes())
+        (root / 'plan.json').write_bytes(project.PLAN.read_bytes())
         # Instâncias com malha referenciam imports/; o link evita copiar o acervo.
-        (root / 'imports').symlink_to(district.DEFAULT_PLAN.with_name('imports'), target_is_directory=True)
+        (root / 'imports').symlink_to(project.SCENES / 'imports', target_is_directory=True)
 
     def scene(self, command, **options):
         return authoring.execute(command, district=self.path, **options)

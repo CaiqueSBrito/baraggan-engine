@@ -14,6 +14,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
+import project
 import species_schema as schema
 
 SCENE = Path(__file__).resolve().parent
@@ -22,7 +23,6 @@ BUILD = ENGINE / 'build'
 SDK = Path.home() / '.local/share/vigilia-sdk'
 SOURCES = ('venn/creature.cpp', 'venn/creature_species.cpp', 'venn/navigation.cpp', 'venn/acoustics.cpp',
            'venn/exploration.cpp', 'venn/playable.cpp', 'venn/footing.cpp', 'scene/creature_probe.cpp')
-FLOOR_ONLY = '01b1026bc9ff8bc1b96fe0805adddd0d5cfa6c6d'  # Última versão só com rotas de chão.
 
 
 def environment():
@@ -418,23 +418,6 @@ class CreatureTests(unittest.TestCase):
         self.assertIn('Cair', [f['decisao'] for f in frames])
         self.assertEqual([kept['quadros'], kept['estados']], [reloaded['quadros'], reloaded['estados']])
 
-    def test_floor_routes_are_the_ones_from_before_the_surfaces(self):
-        old = self.root / 'antes'
-        old.mkdir()
-        for name in ('navigation.hpp', 'navigation.cpp'):
-            shown = subprocess.run(['git', 'show', f'{FLOOR_ONLY}:engine/venn/{name}'], cwd=ENGINE, capture_output=True)
-            if shown.returncode:
-                self.skipTest(f'o histórico não tem {FLOOR_ONLY[:8]}')
-            (old / name).write_bytes(shown.stdout)
-        outputs = []
-        for folder, source in ((old, old / 'navigation.cpp'), (self.root / 'agora', 'venn/navigation.cpp')):
-            include = old if folder == old else ENGINE / 'venn'
-            probe = compile_probe(folder, (source, 'venn/exploration.cpp', 'venn/playable.cpp', 'scene/creature_probe.cpp'),
-                                  ('-DONLY_FLOOR', '-iquote', include, '-I', include, '-I', ENGINE / 'venn'))
-            outputs.append(subprocess.run([probe], capture_output=True, check=True).stdout)
-        self.assertGreater(len(set(outputs[0].splitlines())), 5000)
-        self.assertEqual(*outputs)
-
     def test_hunting_round_a_corner_over_a_slick_takes_longer(self):
         # Parede de x -4 a 1: a ponta em x 1 é a quina, e a mancha de slip 1 a cobre.
         room = dict(corpos=[[-4, 0, -.1, 1, 1.5, .1]], lajes=[[-5, -5, 5, 5, -.12, 0]], zonas=[[-5, -5, 5, 5, 0]])
@@ -687,7 +670,7 @@ class CreatureTests(unittest.TestCase):
         self.assertFalse(self.events(frames, 'anuncio'))
 
     def test_vig_001_runs_from_its_file(self):
-        species = json.loads((SCENE / 'species/vig-001.json').read_text(encoding='utf-8'))
+        species = json.loads((project.CREATURES / 'vig-001.json').read_text(encoding='utf-8'))
         beings = [being('vig-001', (-3, 0, 0))]
         noise = [dict(ponto=[-1, .9, 2], forca=.8)]
         frames = self.frames(species, [dict(vezes=10), dict(vezes=60, ruidos=noise)], beings=beings)

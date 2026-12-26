@@ -3,7 +3,6 @@
 #include "../scene/vertex.hpp"
 #include <glm/vec4.hpp>
 #include <memory>
-#include <nlohmann/json_fwd.hpp>
 #include <span>
 #include <vector>
 
@@ -15,6 +14,15 @@ struct Breach {
     std::vector<uint32_t> hidden;
     std::vector<Vertex> vertices;
     std::vector<uint32_t> indices;
+};
+
+struct Fragment {
+    struct Box {
+        glm::vec3 center{}, size{};
+        uint32_t layer{};
+    };
+    std::vector<Box> boxes;
+    glm::vec3 velocity{};
 };
 
 class Rubble {
@@ -43,7 +51,7 @@ public:
     // O Room deve vir do bake, sem o sufixo de sync. Só preserva escombros da mesma residência.
     void replaceRoom(const Room& room);
     // No F9 a planta fornece todas as formas na ordem dos impactos. O save só fornece poses.
-    void collapse(const nlohmann::json& fracture, const Snapshot* saved = nullptr);
+    void collapse(std::span<const Fragment> fragments, const Snapshot* saved = nullptr);
     Snapshot snapshot() const;
     void advance(float dt);
     std::span<const Vertex> vertices() const;

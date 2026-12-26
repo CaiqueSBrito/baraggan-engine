@@ -6,6 +6,7 @@ import numpy as np
 
 import bake
 import editing
+import project
 import seats
 
 D = {'imports': {}}
@@ -20,7 +21,7 @@ def npc(position, yaw):
 
 
 def find(entities):
-    return seats.find(bake.ASSET_DIR, D, entities)
+    return seats.find(project.MODELS, D, entities)
 
 
 def _wrap(deg):
@@ -30,7 +31,7 @@ def _wrap(deg):
 
 def half_depth(resource):
     """Meia profundidade do modelo na frente (+Z local, antes do giro), pela caixa da malha."""
-    return float(editing._shape(bake.ASSET_DIR / resource, (bake.ASSET_DIR / resource).stat().st_mtime_ns)[1][2])
+    return float(editing._shape(project.MODELS / resource, (project.MODELS / resource).stat().st_mtime_ns)[1][2])
 
 
 class SeatTests(unittest.TestCase):

@@ -3,6 +3,7 @@ import unittest
 import damage
 import district
 import house
+import project
 from structure import Building, Invalid, bounds, intersects
 
 
@@ -128,7 +129,7 @@ class DamageTests(unittest.TestCase):
     def test_upper_floor_cuts_only_the_ceiling_below_inside_its_footprint(self):
         for pd in (2, 4):
             with self.subTest(pd=pd):
-                plan = house.build(house.read_json(district.DEFAULT_PLAN))
+                plan = house.build(house.read_json(project.PLAN))
                 entities = plan.building.entities
                 floor = entities['A/room/lia/floor']
                 below = entities['A/room/cozinha/ceiling']
@@ -150,7 +151,7 @@ class DamageTests(unittest.TestCase):
                 self.assertShared(plan, below)
 
     def test_wall_height_is_local_to_its_own_floor(self):
-        plan = house.build(house.read_json(district.DEFAULT_PLAN))
+        plan = house.build(house.read_json(project.PLAN))
         entities = plan.building.entities
         upper = entities['A/wall/lia/south']
         lower = entities[KITCHEN_WALL]
@@ -179,7 +180,7 @@ class DamageTests(unittest.TestCase):
         self.assertIs(wall.boxes[0], intact)
 
     def test_full_ids_and_local_coordinates_isolate_houses(self):
-        data = house.read_json(district.DEFAULT_PLAN)
+        data = house.read_json(project.PLAN)
         a = house.build(data)
         b = house.build(data, 'B', (31, 6, 24))
         wall_a = a.building.entities[KITCHEN_WALL]
@@ -220,7 +221,7 @@ class DamageTests(unittest.TestCase):
             damage.apply(plan, hit())
 
     def test_authored_window_and_stair_void_are_not_impact_surfaces(self):
-        plan = house.build(house.read_json(district.DEFAULT_PLAN))
+        plan = house.build(house.read_json(project.PLAN))
         for impact in (hit(KITCHEN_WALL, x=0, z=13.25, height=1.7),
                        hit('A/room/hall/floor', x=6.6, z=5, height=0)):
             with self.subTest(impact=impact):

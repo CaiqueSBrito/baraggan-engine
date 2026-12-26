@@ -18,7 +18,7 @@
 #include <vector>
 namespace venn {
 namespace dialogue {
-#include <dialogue.inc>
+#include "dialogue.inc"
 }
 
 namespace {
@@ -211,9 +211,9 @@ Stance Case::stance(const View& view) const {
     s.tending = clinic_.busy() && !clinic_.buried();
     const int victim = consequences_.fieldVictim();
     if (holdingE_ && consequences_.caseBusy() && victim >= 0) {
-        // Corpo caído: a mão vai à superfície do quadril; soterrado, ao ponto do chão.
-        const auto hips = fallen_ ? fallen_->hips(bodyId(victim)) : std::nullopt;
-        s.work = hips ? Grip{*hips+up*.11f,up} : Grip{state.actors[victim].feet+up*.35f,up};
+        // Corpo caído: a mão vai ao alto do quadril; soterrado, ao ponto do chão.
+        const auto spot = fallen_ ? fallen_->top(bodyId(victim)) : std::nullopt;
+        s.work = spot ? Grip{*spot,up} : Grip{state.actors[victim].feet+up*.35f,up};
     }
     s.armed = !s.carrying && clinic_.canUseShotgun() && who_.can(Gear::Shotgun) && !s.work;
     s.marks = clinic_.marks();
@@ -1602,6 +1602,7 @@ void Case::advance(Exploration& player, View& view, Audio& audio, Incident& inci
     if (request_ == Request::Save) {
         consumeHits(player,view); // Os golpes do quadro anterior entram no salvamento.
         save(player,view,incident.rubble.get());
+        if (feedback_ == "Sessão salva.") ++saveRevision_;
     }
     else if (request_ == Request::Load) {
         electronics_.stopAudio(audio);

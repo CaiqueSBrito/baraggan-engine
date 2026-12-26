@@ -8,7 +8,9 @@ import acoustics
 import bake
 import blueprint
 import editing
+import mirrors
 import models
+import project
 import seats
 import studio
 
@@ -49,7 +51,7 @@ def prepare(doc, d, root, entities, index, previous=None, *, ready=True):
     for name in d['bindings'].keys() & local.keys():
         item = local[name]
         if item['kind'] == 'asset' and name not in d['instances']:
-            file = bake.ASSET_DIR / item['resource']
+            file = project.MODELS / item['resource']
             center, half = editing._shape(item['resource'], file.stat().st_mtime_ns)
             item.update(center=center.tolist(), half=half.tolist())
     for name in d['instances'].keys() & local.keys():
@@ -68,6 +70,9 @@ def prepare(doc, d, root, entities, index, previous=None, *, ready=True):
     seated = seats.find(doc.path, d, entities)
     if seated:
         data['seats'] = seated
+    mirrored = mirrors.find(doc.path, d, entities)
+    if mirrored:
+        data['mirrors'] = mirrored
     slip = acoustics.slips(d, index, root)
     if any(slip):
         data['slips'] = slip

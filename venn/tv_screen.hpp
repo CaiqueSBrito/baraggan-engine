@@ -4,7 +4,7 @@
 #include <cmath>
 
 // Dados puros da tela da TV; o shader tv_program.slang consome estes valores.
-// No espaço local de game/Props/Electronics/tv.glb (material único "tv"), a
+// No espaço local de modelos/Props/Electronics/tv.glb (material único "tv"), a
 // frente (botões ChannelMesh e VolumeMesh) encara +Z, a largura corre em X e
 // a altura em Y. As medidas são as do vidro na malha: fica à esquerda dos
 // botões e é abaulado. A curva foi medida nele e a imagem fica à frente.

@@ -128,6 +128,23 @@ class SystemContextTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'clinic.design.*Causa.*Correção'):
             diagnostics._section('clinic.design', 'VIGILIA_Design.md', '### Título inexistente')
 
+    def test_validate_project_without_district(self):
+        import os
+        import projects
+
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            with mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': str(base / 'cfg')}):
+                projects.create('SemBairro', base, 'casa', register=False)
+            proj = base / 'SemBairro'
+            with mock.patch.dict(os.environ, {'UMBRA_PROJECT': str(proj)}):
+                result = diagnostics._validate(SimpleNamespace(package=None))
+            self.assertIsNone(result['district'])
+            by_check = {c['check']: c for c in result['checks']}
+            self.assertEqual(by_check['autoria da planta']['status'], 'válido')
+            self.assertEqual(by_check['autoria do bairro']['status'], 'não configurado')
+            self.assertEqual(by_check['pacote VG10']['fix'], diagnostics._command('project', 'build'))
+
 
 class AtlasLimitTests(unittest.TestCase):
     # Um número divergente entre C++, shader e Python gera textura errada sem erro; lê-se cada fonte.

@@ -1,0 +1,69 @@
+# Umbra
+
+Engine 3D em C++23 e Vulkan para jogos de casas, bairros e investigação, com editor próprio. Gratuita e de código aberto, sob a licença [MIT](LICENSE).
+
+Está em desenvolvimento: formatos de arquivo ainda podem mudar. Hoje só funciona no Linux e foi testada numa GeForce RTX 4050.
+
+## O que faz
+
+- **Casas e bairros:** desenhe cômodos, paredes, portas, escadas e ruas na planta ou direto na cena 3D.
+- **Luz:** iluminação indireta calculada no preparo, sol, chuva, tempestade, lanterna e luz volumétrica nas janelas.
+- **Destruição:** paredes, lajes e escadas quebram de verdade durante o jogo.
+- **Blueprints:** ligue objetos, luzes, sons e personagens sem escrever código.
+- **Personagens e criaturas:** andar por captura de movimento, rotinas, percepção e um criador de criaturas.
+- **Terminal:** o que o editor grava também se faz por comando, com a mesma validação e o mesmo desfazer.
+- **Exportação:** gera uma pasta com o jogo, que abre sem a engine e sem Python.
+
+## Instalar
+
+Requisitos: driver com Vulkan 1.3, compilador C++23, CMake 3.24, Ninja, SDL 3.4, Python 3.10 com NumPy e Pillow, e [Slang](https://github.com/shader-slang/slang/releases). No Ubuntu 26.04:
+
+```bash
+sudo apt install g++ cmake ninja-build libsdl3-dev libvulkan-dev \
+    libglm-dev libvulkan-memory-allocator-dev libembree-dev \
+    python3-numpy python3-pil
+```
+
+Deixe `slangc` no `PATH`. `./engine/run doctor` mostra o que falta.
+
+## Primeiro projeto
+
+```bash
+./engine/run projects
+```
+
+1. Escolha **Novo projeto**, dê um nome e comece por **Casa vazia** ou **Bairro inicial**. O primeiro preparo leva cerca de um minuto.
+2. Na aba **Cena**, mova a câmera com o botão direito e `W A S D`. Arraste um modelo da **Biblioteca** para o cômodo.
+3. Na aba **Planta**, puxe uma parede para mudar o tamanho do cômodo.
+4. Selecione um objeto e crie um blueprint para ele reagir quando o jogador interagir.
+5. **F5** joga na hora. **Ctrl+S** salva.
+6. **Arquivo > Exportar jogo** grava o jogo pronto em `exportado/`.
+
+O mesmo começo pelo terminal:
+
+```bash
+./engine/run project new --name "Meu Jogo" --dir ~/jogos --template casa
+./engine/run --project ~/jogos/"Meu Jogo" editor
+./engine/run --project ~/jogos/"Meu Jogo" project export --dir ~/saida
+```
+
+## Como um projeto é organizado
+
+```text
+MeuJogo/
+  projeto.json     nome, planta e bairro iniciais
+  cenas/           plantas, bairros e modelos importados
+  ocorrencias/     missões
+  criaturas/       fichas de espécies
+  modelos/         móveis e objetos
+  vozes/           gravações
+  .umbra/          arquivos gerados, fora do Git
+```
+
+## Limites conhecidos
+
+- O editor e o jogo são só em português.
+- Exportação só para Linux.
+- Parte das regras de investigação ainda está em C++ e não em blueprints.
+
+Componentes de terceiros e suas licenças: [TERCEIROS.md](TERCEIROS.md).

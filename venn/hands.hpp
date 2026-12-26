@@ -66,6 +66,7 @@ private:
     glm::vec3 feet_{}, front_{0,0,1}, left_{1,0,0}, stride_{};
     float clock_ = 0, calm_ = 0, rest_ = 0, slack_ = 0, fade_ = 0;
     bool glide_ = false; // o passo anda devagar até o desejado enquanto há mão em Work
+    bool rooted_ = false; // corpo preso à câmera neste quadro: o Grasp não encurta o alvo
     float shoulderY_ = 0; // altura do ombro neste quadro: olho menos pés, desce ao agachar
     std::optional<unsigned> seen_;
     int dragging_ = -1;

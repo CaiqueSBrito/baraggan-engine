@@ -9,6 +9,7 @@ import acoustics
 import blueprint
 import editing
 import life
+import project
 import unity_finishes
 from structure import Invalid, bounds, key, number, vector
 
@@ -458,7 +459,7 @@ def _validate_motion(table, npcs):
     motion_base.validate(table)
     catalog = json.loads(motion_base.CATALOG.read_text(encoding='utf-8'))
     known = {entry.get('id', entry.get('species')) for entry in (*catalog['characters'], *catalog.get('extras', ()))}
-    known |= {'*', *catalog['motion'], *(path.stem for path in motion_base.CATALOG.with_name('species').glob('*.json'))}
+    known |= {'*', *catalog['motion'], *(path.stem for path in project.CREATURES.glob('*.json'))}
     for owner in table:
         if owner not in known and owner not in npcs:
             raise Invalid(owner, 'motion', 'perfil de movimento sem dono',

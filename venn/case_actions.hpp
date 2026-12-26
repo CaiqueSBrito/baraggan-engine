@@ -72,10 +72,10 @@ inline constexpr PadBinding casePadButtons[]{
     {PadButton::Left, SDL_SCANCODE_C, "Foto"},
     {PadButton::Right, SDL_SCANCODE_M, "Monitor"},
     {PadButton::Back, SDL_SCANCODE_N, "Caderno"},
-    {PadButton::Start, SDL_SCANCODE_TAB, "Inventário (pausa)"},
+    {PadButton::Start, SDL_SCANCODE_PAUSE, "Pausa"},
 };
 inline constexpr PadChoice casePadGear[]{
-    {SDL_SCANCODE_0, "Espingarda"}, {SDL_SCANCODE_J, "Kit"}, {SDL_SCANCODE_Y, "Vedar / armadilha"},
+    {SDL_SCANCODE_TAB, "Inventário"}, {SDL_SCANCODE_0, "Espingarda"}, {SDL_SCANCODE_J, "Kit"}, {SDL_SCANCODE_Y, "Vedar / armadilha"},
     {SDL_SCANCODE_H, "Martelo"}, {SDL_SCANCODE_F3, "Aparelhos"}, {SDL_SCANCODE_T, "Amplificador"},
     {SDL_SCANCODE_Q, "Microfonia"}, {SDL_SCANCODE_I, "Clínica"},
 };

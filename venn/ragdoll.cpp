@@ -211,6 +211,24 @@ uint32_t chestOf(const Rig& rig, std::span<const uint8_t> lost) {
     return chest;
 }
 
+// Um ponto da carne que cai junto, no referencial da própria junta.
+struct Skin { uint32_t joint; vec3 at; };
+
+// A carne do quadril e a da junta filha dele no caminho até `chest`, cada ponto no referencial da sua junta.
+std::vector<Skin> pelvisOf(const Rig& rig, uint32_t hips, uint32_t chest) {
+    std::vector<Skin> out;
+    const auto take = [&](uint32_t j) {
+        for (const vec3 p : rig.flesh[j]) out.push_back({j, inverse(rig.rest[j]) * p});
+    };
+    take(hips);
+    if (chest == hips || chest == motion::None) return out;
+    // Sobe de `chest` pelos pais até achar a junta cujo pai é o quadril; fora da coluna dele, nada.
+    int32_t j = int32_t(chest);
+    while (j >= 0 && rig.parents[size_t(j)] != int32_t(hips)) j = rig.parents[size_t(j)];
+    if (j >= 0) take(uint32_t(j));
+    return out;
+}
+
 struct Fall {
     std::string id, model;
     std::vector<uint8_t> lost, owner; // `owner`: a peça que leva cada junta.
@@ -219,6 +237,7 @@ struct Fall {
     std::vector<std::array<uint8_t, 2>> crossings; // Pares de peças que não colidem.
     vec3 place{}; // Onde começou: escolhe o que há em volta.
     uint32_t hips{}, chest = motion::None;
+    std::vector<Skin> pelvis; // A carne do quadril e da primeira junta da coluna, para o ombro.
     float time{}, quiet{};
     bool settled{};
     std::unique_ptr<World> world; // Só enquanto cai.
@@ -582,6 +601,7 @@ bool Falls::start(std::string_view id, const Figure& figure, vec3 velocity, cons
     fall.hips = pieces.front().joint;
     fall.place = figure.world[fall.hips].origin;
     fall.chest = chestOf(rig, figure.lost);
+    fall.pelvis = pelvisOf(rig, fall.hips, fall.chest);
     for (const auto& piece : pieces) {
         Part part;
         part.pose = {figure.world[piece.joint].origin, glm::normalize(figure.world[piece.joint].rotation)};
@@ -647,6 +667,18 @@ bool Falls::settled(std::string_view id) const {
 std::optional<vec3> Falls::hips(std::string_view id) const {
     const auto* fall = impl->find(id);
     return fall ? std::optional{fall->shown[fall->hips].origin} : std::nullopt;
+}
+// Em cima do quadril: onde a mão pousa.
+std::optional<vec3> Falls::top(std::string_view id) const {
+    const auto* fall = impl->find(id);
+    if (!fall) return std::nullopt;
+    const vec3 origin = fall->shown[fall->hips].origin;
+    vec3 peak = origin;
+    for (const Skin& s : fall->pelvis) {
+        const vec3 p = fall->shown[s.joint] * s.at;
+        if (glm::length(glm::vec2(p.x - origin.x, p.z - origin.z)) < .22f) peak.y = std::max(peak.y, p.y);
+    }
+    return peak;
 }
 std::span<const Pose> Falls::pose(std::string_view id) const {
     const auto* fall = impl->find(id);
@@ -720,6 +752,7 @@ void Falls::load(const Json& in, const std::function<const Rig*(std::string_view
             fall.hips = pieces.front().joint;
             fall.place = vector(item.at("lugar"));
             fall.chest = chestOf(*rig, fall.lost);
+            fall.pelvis = pelvisOf(*rig, fall.hips, fall.chest);
             fall.time = number(item.at("tempo"));
             fall.quiet = number(item.at("quieto"));
             fall.settled = item.at("assentado").get<bool>();

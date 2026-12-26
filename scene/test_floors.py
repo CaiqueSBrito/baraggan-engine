@@ -2,6 +2,7 @@ import unittest
 
 import district
 import house
+import project
 from structure import Invalid, bounds
 
 
@@ -17,7 +18,7 @@ def occupies(entity, x, y, z):
 
 class FloorTests(unittest.TestCase):
     def test_legacy_ids_and_geometry(self):
-        plan = house.build(house.read_json(district.DEFAULT_PLAN), 'B')
+        plan = house.build(house.read_json(project.PLAN), 'B')
         parts = plan.building.entities
         self.assertEqual(plan.stairs, [5.90, 7.44, 2.60, 7.80])
         self.assertEqual(parts['B/stairs'].components['rect'], plan.stairs)

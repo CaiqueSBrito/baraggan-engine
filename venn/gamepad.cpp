@@ -612,7 +612,8 @@ glm::vec2 Gamepad::turn(float dt, float zoom) {
         }
         return {};
     }
-    return right*lookRate*(dt*(scene_.aiming ? steady : 1.f)/std::max(zoom,1.f));
+    const glm::vec2 delta = right*lookRate*config_.sensitivity*(dt*(scene_.aiming ? steady : 1.f)/std::max(zoom,1.f));
+    return config_.invertY ? glm::vec2(delta.x,-delta.y) : delta;
 }
 
 void Gamepad::steer(Movement& movement) const {
@@ -626,7 +627,24 @@ void Gamepad::steer(Movement& movement) const {
     movement.grab |= std::ranges::contains(held_,SDL_SCANCODE_G,&Held::key);
 }
 
+void Gamepad::setConfig(Config config) {
+    config_.sensitivity = std::isfinite(config.sensitivity) ? std::clamp(config.sensitivity,.2f,3.f) : 1.f;
+    config_.invertY = config.invertY;
+    config_.vibration = config.vibration;
+    if (!config_.vibration) calm();
+}
+
+void Gamepad::setMap(const PadMap& map) {
+    map_ = map;
+    wheel_ = false;
+    page_ = 0;
+    choice_ = -1;
+    legend.map = &map_;
+    legend.clear();
+}
+
 void Gamepad::rumble(float low, float high, float seconds) {
+    if (!config_.vibration) return;
     const float strength = std::max(low,high);
     const auto now = SDL_GetTicksNS();
     if (!pad_ || !active_ || strength < .05f || (now < until_ && strength < strength_)) return;

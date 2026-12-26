@@ -8,9 +8,13 @@ import subprocess
 from tempfile import mkdtemp
 
 import diagnostics
+import project
 
-ROOT = diagnostics.STATE / 'profiles'
 ROUTE = 'venn-sala-day-rain-120warm-10s-off-on-v1'
+
+
+def _root():
+    return project.BUILD / 'dev' / 'profiles'
 SECTIONS = {
     'gpu': ('effects_ms', 'timing', 'expensive_models', 'off_camera_shadows'),
     'cpu': ('cpu_ms', 'timing', 'loading_ms', 'pointers_new_main'),
@@ -55,7 +59,7 @@ def _resources(run, batches, index):
         start = item['batch']
         parts = batches[start:start+item['count']]
         if len(parts) != item['count']:
-            raise ValueError('Índice de modelos não corresponde ao perfil; refaça o build.')
+            raise ValueError('Índice de modelos não corresponde ao perfil; execute ./engine/run project build.')
         triangles = sum(b[1] for b in parts)
         camera, shadows, probes = (sum(b[1]*b[k] for b in parts) for k in (2, 3, 4))
         models.append(dict(path='A/'+item['path'], triangles=triangles, layers=sorted({b[0] for b in parts}),
@@ -71,15 +75,20 @@ def _resources(run, batches, index):
 
 
 def _collect():
-    ROOT.mkdir(exist_ok=True, parents=True)
-    directory = Path(mkdtemp(prefix=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ-'), dir=ROOT))
+    import pack
+
+    pack.ensure()
+    root = _root()
+    root.mkdir(exist_ok=True, parents=True)
+    directory = Path(mkdtemp(prefix=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ-'), dir=root))
     raw, log = directory / 'samples.txt', directory / 'engine.log'
     with log.open('wb') as out:
-        result = subprocess.run([diagnostics.BUILD / 'vigilia-engine', '--profile', raw, '--no-hud'],
+        result = subprocess.run([diagnostics.BUILD / 'vigilia-engine', '--packages', str(project.BUILD),
+                                 '--profile', raw, '--no-hud'],
                                 stdout=out, stderr=subprocess.STDOUT)
     if result.returncode or not raw.is_file():
         raise RuntimeError(f'Perfil incompleto: {log}: {log.read_text(errors="replace")[-1500:]}')
-    index = json.loads((diagnostics.BUILD / 'casa.edit.json').read_text())
+    index = json.loads((project.BUILD / 'casa.edit.json').read_text())
     runs = []
     with raw.open() as source:
         for line in source:
@@ -145,7 +154,7 @@ def _baseline(value):
     if path.is_file():
         return path.resolve()
     if re.fullmatch(r'\d+(?:\.\d+)+', value):
-        for candidate in sorted(ROOT.glob('*/profile.json'), reverse=True):
+        for candidate in sorted(_root().glob('*/profile.json'), reverse=True):
             if _load(candidate)['version'] == value:
                 return candidate
     raise ValueError(f'Referência ausente: {value}. Use um JSON medido ou uma versão já medida.')

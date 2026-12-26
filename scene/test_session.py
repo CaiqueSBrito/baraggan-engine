@@ -23,6 +23,7 @@ import neighborhood
 import occurrence
 import occurrence_editing
 import oven
+import project
 import studio
 
 SCENE = Path(__file__).resolve().parent
@@ -229,14 +230,14 @@ class Case(unittest.TestCase):
                 return make(*args, **options)
             return run
         for owner, name, value in (
-                (editor, 'BUILD', self.build), (occurrence, 'PACKAGE_ROOT', self.build / 'ocorrencias'),
-                (occurrence, 'VIG_PACKAGE', self.build / 'casa.vig'), (bake, 'BUILD_DIR', self.build / 'dev'),
+                (editor, 'BUILD', self.build), (project, 'BUILD', self.build),
+                (bake, 'BUILD_DIR', self.build / 'dev'),
                 (oven, 'apart', together), (library, 'catalog', lambda *_: {}), (bake, 'bake', gated('casa', bake_house)),
                 (neighborhood, 'build', gated('area', bake_area))):
             patch = mock.patch.object(owner, name, value)
             patch.start()
             self.addCleanup(patch.stop)
-        plan = house.load(SCENE / 'plan.json')
+        plan = house.load(project.PLAN)
         package(self.build / 'casa.vig', {'A': plan}, house.layout(plan.building), False)
         (self.build / 'libdaylight.so').touch()
         self.scene, self.work = scene, self.build / 'sessao'
@@ -253,9 +254,9 @@ class PlacesTests(Case):
     """Os arquivos do projeto, só para leitura."""
 
     def test_one_session_opens_the_places_of_every_occurrence_and_an_area(self):
-        files = [SCENE / name for name in ('plan.json', 'district.json', 'vila-alta.json')]
+        files = [project.SCENES / name for name in ('plan.json', 'district.json', 'vila-alta.json')]
         before = [file.read_bytes() for file in files]
-        window = self.start(SCENE, dict(source='plan.json'))
+        window = self.start(project.SCENES, dict(source='plan.json'))
         # O pacote da partida já está na janela: o cabeçalho não manda carregar nada.
         self.assertIsNone(window.loaded)
         self.assertEqual((window.source, window.houses, window.origin), ('plan.json', ['A'], [0, 0, 0]))
@@ -292,8 +293,8 @@ class PlacesTests(Case):
         self.assertEqual([file.read_bytes() for file in files], before)
 
     def test_residents_of_the_area_stand_in_the_world_and_the_draft_keeps_the_local_place(self):
-        window = self.start(SCENE, dict(source='vila-alta.json', casa=None))
-        original = house.read_json(SCENE / 'vila-alta.json')['studio']['npcs']
+        window = self.start(project.SCENES, dict(source='vila-alta.json', casa=None))
+        original = house.read_json(project.SCENES / 'vila-alta.json')['studio']['npcs']
         self.assertEqual(window.draft['places'], {name: npc['position'] for name, npc in original.items()})
         self.assertEqual(window.request('district', dict(op='place', id='A', position=[10, 0])), '')
         for name, npc in original.items():
@@ -306,16 +307,17 @@ class SessionTests(Case):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
+        self.source_district = project.DISTRICT.read_bytes()
         self.path = self.root / 'district.json'
-        self.path.write_bytes((SCENE / 'district.json').read_bytes())
-        plan = house.read_json(SCENE / 'plan.json')
+        self.path.write_bytes(self.source_district)
+        plan = house.read_json(project.PLAN)
         # Os modelos importados ficam na pasta do projeto; a cópia só precisa das peças da planta.
         plan['studio'].update(imports={}, instances={}, devices={})
         self.root.joinpath('plan.json').write_text(json.dumps(plan))
-        self.cases = self.root / 'occurrences'
+        self.cases = self.root / 'ocorrencias'
         self.cases.mkdir()
-        for owner, name, value in ((occurrence, 'SCENE_DIR', self.root), (occurrence, 'OCCURRENCES_DIR', self.cases),
-                                   (occurrence, 'VIG_PLAN', self.root / 'plan.json')):
+        for owner, name, value in ((project, 'SCENES', self.root), (project, 'OCCURRENCES', self.cases),
+                                   (project, 'PLAN', self.root / 'plan.json')):
             patch = mock.patch.object(owner, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -390,7 +392,7 @@ class SessionTests(Case):
     def test_new_district_opens_and_a_failed_one_leaves_no_file(self):
         window = self.open()
         self.gate.clear()
-        with mock.patch.object(district, 'DEFAULT_PLAN', self.root / 'plan.json'):
+        with mock.patch.object(project, 'PLAN', self.root / 'plan.json'):
             self.assertEqual(window.visit(dict(new='vila')), 0)
             self.assertEqual((window.source, window.houses), ('vila.json', ['A']))
             with mock.patch.object(editor.View, 'snapshot', side_effect=ValueError('quebrou')):
@@ -589,7 +591,7 @@ class SessionTests(Case):
         window.visit(dict(source='district.json', casa=None))
         self.assertEqual(window.request('undo'), '')
         self.assertTrue(window.area)
-        self.assertEqual(self.path.read_bytes(), (SCENE / 'district.json').read_bytes())
+        self.assertEqual(self.path.read_bytes(), self.source_district)
         # Sem nenhuma casa o bairro continua válido, e a área segue aberta.
         for name in 'AB':
             self.assertEqual(window.request('district', dict(op='remove', id=name)), '')
@@ -611,7 +613,7 @@ class SessionTests(Case):
         window.visit(dict(source=item['manifest']['local']['bairro'], casa=item['manifest']['local']['casa']))
         self.assertTrue(window.area)
         # O pacote de uma ocorrência preparada para o mesmo bairro serve à vista, sem gerar outro.
-        prepared = occurrence.PACKAGE_ROOT / 'area' / 'casa.vig'
+        prepared = occurrence.package_root() / 'area' / 'casa.vig'
         bake_area(self.path, [], prepared, None, primary=None)
         stored = json.loads(self.cases.joinpath('area.json').read_text())
         stored['local']['revisao'] = studio.revision(editing.Document(self.path, neighborhood=True))

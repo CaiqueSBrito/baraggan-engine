@@ -34,6 +34,8 @@ public:
     int loop(std::string_view clip, glm::vec3 position, bool spatial = true);
     bool setLoop(int id, float level, float pitch = 1.f, glm::vec3 position = {});
     void stopLoop(int id);
+    struct Volumes { float master = 1.f, voice = 1.f, effects = 1.f, ambient = 1.f; };
+    void setVolumes(Volumes volumes);
     void setPaused(bool paused);
     void reset();
     std::size_t ownedBytes() const;

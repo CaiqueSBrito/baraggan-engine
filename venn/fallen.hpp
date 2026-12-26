@@ -39,6 +39,8 @@ public:
     void replay(std::string_view id);
     void clear();
     [[nodiscard]] std::optional<glm::vec3> hips(std::string_view id) const;
+    // Em cima do quadril: onde a mão pousa.
+    [[nodiscard]] std::optional<glm::vec3> top(std::string_view id) const;
     [[nodiscard]] bool settled(std::string_view id) const;
     [[nodiscard]] bool empty() const;
     [[nodiscard]] nlohmann::json save() const;                        // O de Falls::save.

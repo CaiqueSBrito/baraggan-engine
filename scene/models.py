@@ -7,6 +7,7 @@ import numpy as np
 
 import bake
 import library
+import project
 
 
 _HEADER = struct.Struct('<4I')
@@ -105,8 +106,8 @@ def _prepare(file, signature):
 
 def source(directory, imports, resource):
     if resource not in imports:
-        # Um caminho nativo absoluto não recebe o prefixo de ASSET_DIR.
-        return (bake.ASSET_DIR / resource).resolve()
+        # Um caminho nativo absoluto não recebe o prefixo de MODELS.
+        return (project.MODELS / resource).resolve()
     file = (directory / imports[resource]['file']).resolve()
     if not file.is_relative_to(directory) or file.suffix != '.glb':
         raise ValueError(f'{resource}: GLB local ausente ou fora da pasta da cena')

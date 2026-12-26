@@ -10,6 +10,7 @@ import struct
 import sys
 from tempfile import NamedTemporaryFile
 
+import project
 import speech
 
 
@@ -272,14 +273,21 @@ def _collect_npc_lines(npcs):
     return ordered
 
 
-def recordings(catalog, voices):
+def recordings(catalog, voices=None):
     data = load_catalog(catalog)
     if not isinstance(data, dict):
         raise ValueError(f'{catalog}: catálogo de falas deve ser um objeto')
     studio = data.get('studio')
-    if not isinstance(studio, dict) or 'npcs' not in studio:
-        raise ValueError(f'{catalog}: bloco studio.npcs ausente')
-    raw_lines = _collect_npc_lines(studio['npcs'])
+    if studio is None:
+        return []
+    if not isinstance(studio, dict):
+        raise ValueError(f'{catalog}: bloco studio inválido')
+    npcs = studio.get('npcs')
+    if npcs is None:
+        return []
+    raw_lines = _collect_npc_lines(npcs)
+    if voices is None:
+        voices = project.VOICES
     matches = []
     for line in raw_lines:
         label = line['name'] or line_label(line['text_str'], line['title'])
@@ -440,22 +448,62 @@ def write_temporary_text(destination, content):
         raise
 
 
+def render_dialogue(catalog, voices_dir=None):
+    """Devolve o conteúdo exato de dialogue.inc a partir do catálogo e das gravações."""
+    catalog = Path(catalog).resolve()
+    interviews = recordings(catalog, voices_dir)
+    codec = Codec() if any(line['has_audio'] and line['actor_index'] is not None for line in interviews) else None
+    constants = []
+    topics = []
+    for line in interviews:
+        seconds = line['seconds']
+        text = line['text']
+        if line['has_audio'] and line['actor_index'] is not None:
+            label = f'fala {line["name"] or line_label(line["text_str"], line["title"])}'
+            sample_rate, pcm = codec.decode(line['clip'], label)
+            if not pcm:
+                raise ValueError(f'{label}: gravação vazia')
+            seconds = len(pcm) / sample_rate
+        cpp_id = line['name']
+        if (cpp_id and cpp_id.isascii() and cpp_id.isidentifier()
+                and line['actor_index'] is not None):
+            constants.append(
+                f'constexpr Line {cpp_id}{{{line["actor"]}, '
+                f'{quote_cpp(text.decode("utf-8"))}, {seconds:.7f}f}};\n')
+            if line['section'] is not None:
+                topic_title = line['title'] if line['title'] is not None else line_label(line['text_str'])
+                topics.append((line['section'], topic_title, cpp_id))
+    return dialogue_include(constants, topics)
+
+
+def build_dialogue(catalog, output, *, voices_dir=None):
+    """Grava dialogue.inc atomicamente a partir do catálogo e das gravações."""
+    output = Path(output)
+    content = render_dialogue(catalog, voices_dir)
+    temp_path = write_temporary_text(output, content)
+    try:
+        os.replace(temp_path, output)
+        temp_path = None
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+
+
 def build_pack(catalog, output, *, sounds_path=None, root=None):
-    catalog = catalog.resolve()
-    root = root.resolve() if root is not None else catalog.parents[2]
-    sounds_path = sounds_path.resolve() if sounds_path is not None else catalog.with_name('sounds.json')
-    interviews = recordings(catalog, root / 'engine' / 'voices')
+    catalog = Path(catalog).resolve()
+    output = Path(output)
+    engine_scene = Path(__file__).resolve().parent
+    root = Path(root).resolve() if root is not None else engine_scene.parents[1]
+    sounds_path = Path(sounds_path).resolve() if sounds_path is not None else engine_scene / 'sounds.json'
+    interviews = recordings(catalog, None)
     licenses, effects = load_sounds(sounds_path, root)
     voiced = [line for line in interviews if line['has_audio'] and line['actor_index'] is not None]
 
     codec = Codec()
-    constants = []
-    topics = []
     ogg_used = set()
     output.parent.mkdir(parents=True, exist_ok=True)
     pack_temp = NamedTemporaryFile(mode='wb', dir=output.parent, prefix=f'.{output.name}.', delete=False)
     pack_path = Path(pack_temp.name)
-    dialogue_path = None
     credits_path = None
     try:
         with pack_temp as pack:
@@ -472,7 +520,6 @@ def build_pack(catalog, output, *, sounds_path=None, root=None):
                 pack.write(name)
                 pack.write(data)
             for line in interviews:
-                seconds = line['seconds']
                 text = line['text']
                 if line['has_audio'] and line['actor_index'] is not None:
                     label = f'fala {line["name"] or line_label(line["text_str"], line["title"])}'
@@ -485,24 +532,10 @@ def build_pack(catalog, output, *, sounds_path=None, root=None):
                     pack.write(text)
                     pack.write(data)
                     pack.write(speech.curves(pcm, sample_rate, line['text_str']).tobytes())
-                    seconds = len(pcm) / sample_rate
                     if line['fallback']:
                         ogg_used.add(line['clip'].name)
-                cpp_id = line['name']
-                if (cpp_id and cpp_id.isascii() and cpp_id.isidentifier()
-                        and line['actor_index'] is not None):
-                    constants.append(
-                        f'constexpr Line {cpp_id}{{{line["actor"]}, '
-                        f'{quote_cpp(text.decode("utf-8"))}, {seconds:.7f}f}};\n')
-                    if line['section'] is not None:
-                        topic_title = line['title'] if line['title'] is not None else line_label(line['text_str'])
-                        topics.append((line['section'], topic_title, cpp_id))
         credits = audio_credits(licenses, effects, ogg_used)
-        dialogue_path = write_temporary_text(output.with_name('dialogue.inc'),
-                                             dialogue_include(constants, topics))
         credits_path = write_temporary_text(output.with_name('audio_credits.txt'), credits)
-        os.replace(dialogue_path, output.with_name('dialogue.inc'))
-        dialogue_path = None
         os.replace(credits_path, output.with_name('audio_credits.txt'))
         credits_path = None
         os.replace(pack_path, output)
@@ -510,8 +543,6 @@ def build_pack(catalog, output, *, sounds_path=None, root=None):
     finally:
         if pack_path is not None:
             pack_path.unlink(missing_ok=True)
-        if dialogue_path is not None:
-            dialogue_path.unlink(missing_ok=True)
         if credits_path is not None:
             credits_path.unlink(missing_ok=True)
 
@@ -519,12 +550,16 @@ def build_pack(catalog, output, *, sounds_path=None, root=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('catalog', type=Path, help='planta ou catálogo de falas com studio.npcs')
-    parser.add_argument('output', type=Path, help='caminho de audio.pack')
+    parser.add_argument('output', type=Path, help='caminho de audio.pack (ou de dialogue.inc com --dialogue)')
+    parser.add_argument('--dialogue', action='store_true', help='gerar apenas dialogue.inc a partir das falas')
     parser.add_argument('--sounds', type=Path, default=None, help='caminho opcional para sounds.json')
     parser.add_argument('--root', type=Path, default=None, help='raiz opcional do repositório')
     args = parser.parse_args()
     try:
-        build_pack(args.catalog, args.output, sounds_path=args.sounds, root=args.root)
+        if args.dialogue:
+            build_dialogue(args.catalog, args.output)
+        else:
+            build_pack(args.catalog, args.output, sounds_path=args.sounds, root=args.root)
     except (OSError, ValueError, struct.error) as error:
         parser.exit(1, f'{parser.prog}: {error}\n')
 

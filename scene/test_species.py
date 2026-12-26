@@ -12,12 +12,13 @@ import numpy as np
 import actors
 import incident
 import occurrence
+import project
 import species
 import species_mesh
 import species_schema as schema
 from structure import Invalid
 
-VIG001 = species.SCENE.parent / 'assets' / 'Source' / 'vig-001.glb'
+VIG001 = project.MODELS / 'Criaturas' / 'vig-001.glb'
 SEM_ANIMACAO = species.SCENE / 'props' / 'vasilha.glb'
 TYPES = {1: 'SCALAR', 2: 'VEC2', 3: 'VEC3', 4: 'VEC4', 16: 'MAT4'}
 COMPONENTS = {'f': 5126, 'H': 5123, 'I': 5125}
@@ -133,7 +134,7 @@ class ShelfCase(unittest.TestCase):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
-        self.shelf = species.Shelf(self.root, self.root / 'previas', self.root / 'pacotes')
+        self.shelf = species.Shelf(self.root / 'criaturas', self.root / 'cenas', self.root / 'previas', self.root / 'pacotes')
 
     def ask(self, op, **fields):
         # A janela só troca JSON: nada pode depender do objeto em memória.
@@ -247,7 +248,7 @@ class ShelfTests(ShelfCase):
                 self.assertEqual(analysis['revisar'], [])
                 self.assertEqual(self.states(analysis), ['completa'] * 6 + ['vazia'])
                 with mock.patch.object(actors, 'pack_species', create=True,
-                                       side_effect=lambda _, output: output.write_bytes(b'pacote')) as pack:
+                                       side_effect=lambda _, output, **__: output.write_bytes(b'pacote')) as pack:
                     done = self.ask('publish', id=value['id'], token=token)
                 self.assertEqual(pack.call_args.args[0]['id'], value['id'])
                 self.assertEqual((self.root / 'pacotes' / f'{value["id"]}.vig').read_bytes(), b'pacote')
@@ -315,7 +316,7 @@ class ShelfTests(ShelfCase):
             with self.subTest(path), self.assertRaises(ValueError):
                 self.ask('save', especie=bad, token=None)
         self.ask('save', especie=value, token=None)
-        (self.root / 'species' / 'ruim.json').write_text('{"formato": 9}')
+        (self.root / 'criaturas' / 'ruim.json').write_text('{"formato": 9}')
         listed = self.ask('list')
         self.assertEqual([item['id'] for item in listed['itens']], ['torta'])
         self.assertEqual([item['id'] for item in listed['erros']], ['ruim'])
@@ -328,10 +329,10 @@ class ShelfTests(ShelfCase):
                                      ('modelo', self.root / 'nada.glb', 'ler')):
             with self.subTest(target=target, file=file.name), self.assertRaisesRegex(ValueError, reason):
                 self.ask('import', especie=value, alvo=target, arquivo=str(file))
-        self.assertFalse((self.root / 'imports').exists())
+        self.assertFalse((self.root / 'cenas' / 'imports').exists())
         source = armed(self.root / 'clipes.glb')
         found = self.ask('import', especie=value, alvo='animacoes', arquivo=str(source))['especie']
-        self.assertEqual((self.root / found['movimento']['animacoes']).read_bytes(), source.read_bytes())
+        self.assertEqual((self.root / 'cenas' / found['movimento']['animacoes']).read_bytes(), source.read_bytes())
         self.assertEqual(self.options(found, '/movimento/clipes/andar'), {'Acenar': ''})
 
 
@@ -454,7 +455,7 @@ class AnalysisTests(ShelfCase):
         self.assertNotIn('corpo/mutacoes/0/causa', told)
 
     def test_shipped_species_is_published_as_written(self):
-        shelf = species.Shelf(species.SCENE, self.root)
+        shelf = species.Shelf(project.CREATURES, project.SCENES, self.root)
         for item in shelf.request(dict(op='list'))['itens']:
             opened = shelf.request(dict(op='open', id=item['id']))
             with self.subTest(item['id']):
@@ -554,7 +555,7 @@ class OccurrenceCreaturesTests(unittest.TestCase):
     """A chave `criaturas` é opcional: sem ela a ocorrência sai como antes."""
 
     def setUp(self):
-        self.data = json.loads((occurrence.OCCURRENCES_DIR / 'vig-001.json').read_text(encoding='utf-8'))
+        self.data = json.loads((project.OCCURRENCES / 'vig-001.json').read_text(encoding='utf-8'))
         self.data.pop('criaturas', None)
         self.creature = dict(id='c1', especie='sussurro', posicao=[0, 0, 0], direcao=0, ferimentos={'tronco': .3},
                              memoria=[dict(sentido='audicao', posicao=[1, 0, 2])], traumas=['tambor'],
@@ -580,13 +581,13 @@ class LaunchTests(ShelfCase):
 
     def check(self, *placed, cast=''):
         incident.require_species(dict(elenco=cast, criaturas=[dict(especie=ident) for ident in placed]),
-                                 self.root, self.root / 'pacotes')
+                                 self.root / 'criaturas', self.root / 'pacotes')
 
     def test_only_the_published_content_opens_the_game(self):
         value, token, _ = self.with_stages()
         with self.assertRaisesRegex(ValueError, '"sussurro" ainda não foi publicada'):
             self.check('sussurro')
-        with mock.patch.object(actors, 'pack_species', side_effect=lambda _, output: output.write_bytes(b'pacote')):
+        with mock.patch.object(actors, 'pack_species', side_effect=lambda _, output, **__: output.write_bytes(b'pacote')):
             token = self.ask('publish', id='sussurro', token=token)['token']
         self.check('sussurro', 'sussurro')
         package = self.root / 'pacotes' / 'sussurro.vig'

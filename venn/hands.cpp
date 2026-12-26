@@ -72,6 +72,7 @@ void Hands::advance(const Exploration& player, glm::vec3 eye, glm::vec3 forward,
         left_ = {std::cos(yaw), 0, -std::sin(yaw)};
     }
     feet_ = player.feet();
+    rooted_ = able.rooted;
     shoulderY_ = eye.y - feet_.y - .27f;
     clock_ += dt;
     calm_ = able.still ? calm_ + dt : 0;
@@ -145,10 +146,11 @@ void Hands::advance(const Exploration& player, glm::vec3 eye, glm::vec3 forward,
         if (a.doing != Doing::Drag && a.doing != Doing::Tend && !allowed(h, able)) {
             leave(h, dt);
         } else if (a.doing == Doing::Grasp) {
-            // Durante a entrada a distância não solta; depois, só até touchReach.
+            // Durante a entrada a distância não solta; depois, só até touchReach (startReach, preso à câmera).
             const auto knob = player.knob(a.door, eye);
             const bool entering = a.age < timing(a).enter;
-            if (knob && (entering || glm::distance(shoulder(h), knob->point) <= touchReach)) a.grip = *knob;
+            const float limit = rooted_ ? startReach : touchReach;
+            if (knob && (entering || glm::distance(shoulder(h), knob->point) <= limit)) a.grip = *knob;
             else leave(h, dt);
         } else if (a.doing == Doing::Work && !inReach(h, a.grip.point, player, .05f, workStep)) {
             leave(h, dt);
@@ -356,11 +358,11 @@ HandTarget Hands::goal(int h, const Exploration& player) const {
     const Act& a = acts_[h];
     switch (a.doing) {
     case Doing::Grasp: {
-        // Além do alcance a mão só se estende na direção do puxador.
+        // Além do alcance a mão só se estende na direção do puxador; preso à câmera, o braço estica até ele.
         glm::vec3 point = a.grip.point;
         const glm::vec3 reach = point - shoulder(h);
         const float gap = glm::length(reach);
-        if (gap > touchReach) point = shoulder(h) + reach * (touchReach / gap);
+        if (!rooted_ && gap > touchReach) point = shoulder(h) + reach * (touchReach / gap);
         return aim(point, -a.grip.normal, up, 0, .15f);
     }
     case Doing::Press: {
@@ -373,8 +375,11 @@ HandTarget Hands::goal(int h, const Exploration& player) const {
         const HandTarget clue = std::abs(n.y) < .5f
             ? aim(a.grip.point, glm::normalize(-n + glm::vec3{0,-.5f,0}), -n, 1, .6f)
             : aim(a.grip.point, {0,-1,0}, glm::normalize(front_ + glm::vec3{0,-1,0}), .7f, .3f);
-        const HandTarget chest = aim(world({h == 0 ? .06f : -.06f, 1.22f, .34f}), -front_, up, 0, .3f);
-        return blend(clue, chest, glm::smoothstep(.40f + .60f * a.crouch, .70f + .60f * a.crouch, a.age));
+        // Com a câmera presa ao corpo, o peito enche a tela enquanto a pista está ampliada: a mão vai ao bolso.
+        const HandTarget second = rooted_
+            ? aim(world({h == 0 ? .22f : -.22f, .92f, .10f}), -up, -side(h), 0, .3f)
+            : aim(world({h == 0 ? .06f : -.06f, 1.22f, .34f}), -front_, up, 0, .3f);
+        return blend(clue, second, glm::smoothstep(.40f + .60f * a.crouch, .70f + .60f * a.crouch, a.age));
     }
     case Doing::Drag:
         return dragTarget(h, player);

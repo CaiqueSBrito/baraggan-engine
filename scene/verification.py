@@ -9,6 +9,7 @@ import subprocess
 
 import diagnostics
 import profiling
+import project
 import replay
 
 
@@ -171,7 +172,8 @@ def _groups(path):
     source = Path(path)
     if path == 'engine/CMakeLists.txt':
         return ('compilation', 'shaders', 'scene_resources')
-    if source.is_relative_to('game'):
+    resolved = source if source.is_absolute() else (diagnostics.ROOT / source)
+    if resolved.resolve().is_relative_to(project.ROOT):
         return ('scene_resources',)
     if path == 'engine/run':
         return ('cli_tests',)
@@ -297,7 +299,7 @@ def _verify(args):
     started = datetime.now(timezone.utc)
     args.visual_baseline = Path(args.visual_baseline).resolve() if args.visual_baseline else None
     args.benchmark_baseline = Path(args.benchmark_baseline).resolve() if args.benchmark_baseline else None
-    parent = diagnostics.STATE / 'verify'
+    parent = project.BUILD / 'dev' / 'verify'
     parent.mkdir(parents=True, exist_ok=True)
     directory = Path(mkdtemp(prefix=started.strftime('%Y%m%dT%H%M%SZ-'), dir=parent))
     default_report = directory / 'report.json'
@@ -305,7 +307,8 @@ def _verify(args):
     issue = None
     # O destino informado não pode sobrescrever as provas de referência ou o inventário do build.
     if target in (args.visual_baseline, args.benchmark_baseline, diagnostics.SNAPSHOT,
-                  diagnostics.STATE / 'last-build.log', diagnostics.STATE / 'last-live.log'):
+                  diagnostics.STATE / 'last-build.log', diagnostics.STATE / 'last-live.log',
+                  project.BUILD / 'dev' / 'last-live.log'):
         issue = f'O relatório não pode sobrescrever uma referência ou registro do desenvolvimento: {target}'
     impact, steps = _round(args, directory)
     for step in steps:

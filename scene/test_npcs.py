@@ -7,6 +7,7 @@ import unittest
 import district
 import editing
 import house
+import project
 import studio
 from structure import Invalid
 
@@ -31,9 +32,9 @@ class NpcTests(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name) / 'district.json'
-        self.path.write_bytes(district.DEFAULT_PLAN.with_name('district.json').read_bytes())
-        self.path.with_name('plan.json').write_bytes(district.DEFAULT_PLAN.read_bytes())
-        self.path.with_name('imports').symlink_to(district.DEFAULT_PLAN.with_name('imports'), target_is_directory=True)
+        self.path.write_bytes(project.DISTRICT.read_bytes())
+        self.path.with_name('plan.json').write_bytes(project.PLAN.read_bytes())
+        self.path.with_name('imports').symlink_to(project.SCENES / 'imports', target_is_directory=True)
         self.doc = editing.Document(self.path, neighborhood=True)
         self.draft = studio.contents(self.doc.data)
 

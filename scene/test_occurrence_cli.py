@@ -15,6 +15,7 @@ from unittest import mock
 import district
 import occurrence
 import occurrence_editing
+import project
 import works
 
 
@@ -26,8 +27,10 @@ class OccurrenceCliTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
+        self.source_district = project.DISTRICT.read_bytes()
+        self.source_plan = project.PLAN.read_bytes()
         self.root = self._prepare_root(Path(temp.name).resolve() / 'cli')
-        self.cases = self.root / 'occurrences'
+        self.cases = self.root / 'ocorrencias'
         self._patch_occurrence(self.root)
         self.desk = occurrence_editing.Desk(self.cases)
         self.initial = self._draft()
@@ -36,17 +39,17 @@ class OccurrenceCliTests(unittest.TestCase):
 
     def _prepare_root(self, root):
         root.mkdir(parents=True, exist_ok=True)
-        (root / 'district.json').write_bytes(district.DEFAULT_PLAN.with_name('district.json').read_bytes())
-        (root / 'plan.json').write_bytes(district.DEFAULT_PLAN.read_bytes())
-        (root / 'occurrences').mkdir()
+        (root / 'district.json').write_bytes(self.source_district)
+        (root / 'plan.json').write_bytes(self.source_plan)
+        (root / 'ocorrencias').mkdir()
         return root
 
     def _patch_occurrence(self, root):
         patches = []
-        for name, value in (('SCENE_DIR', root), ('OCCURRENCES_DIR', root / 'occurrences'),
-                            ('PACKAGE_ROOT', root / 'packages'), ('VIG_PLAN', root / 'plan.json'),
-                            ('VIG_PACKAGE', root / 'casa.vig')):
-            patch = mock.patch.object(occurrence, name, value)
+        for owner, name, value in ((project, 'SCENES', root), (project, 'OCCURRENCES', root / 'ocorrencias'),
+                                   (project, 'PLAN', root / 'plan.json'),
+                                   (project, 'BUILD', root)):
+            patch = mock.patch.object(owner, name, value)
             patch.start()
             patches.append(patch)
             self.addCleanup(patch.stop)
@@ -152,14 +155,13 @@ class OccurrenceCliTests(unittest.TestCase):
 
         # Repete exatamente as mesmas edições usando Desk.request({'op': 'save', ...}) em outra pasta temporária.
         editor_root = self._prepare_root(self.root.parent / 'editor')
-        editor_manifest_path = editor_root / 'occurrences' / 'prova.json'
+        editor_manifest_path = editor_root / 'ocorrencias' / 'prova.json'
         editor_manifest_path.write_bytes(initial_bytes)
-        with mock.patch.object(occurrence, 'SCENE_DIR', editor_root), \
-                mock.patch.object(occurrence, 'OCCURRENCES_DIR', editor_root / 'occurrences'), \
-                mock.patch.object(occurrence, 'PACKAGE_ROOT', editor_root / 'packages'), \
-                mock.patch.object(occurrence, 'VIG_PLAN', editor_root / 'plan.json'), \
-                mock.patch.object(occurrence, 'VIG_PACKAGE', editor_root / 'casa.vig'):
-            editor_desk = occurrence_editing.Desk(editor_root / 'occurrences')
+        with mock.patch.object(project, 'SCENES', editor_root), \
+                mock.patch.object(project, 'OCCURRENCES', editor_root / 'ocorrencias'), \
+                mock.patch.object(project, 'PLAN', editor_root / 'plan.json'), \
+                mock.patch.object(project, 'BUILD', editor_root):
+            editor_desk = occurrence_editing.Desk(editor_root / 'ocorrencias')
             editor_first = editor_desk.request(dict(op='save', manifest=first, token=token))
             self.assertEqual(editor_first['saved'], 'prova', editor_first['problems'])
             self.assertEqual(cli_first_bytes, editor_manifest_path.read_bytes())

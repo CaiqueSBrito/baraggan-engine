@@ -164,9 +164,6 @@ void Avatar::advance(const Exploration& player, const View& eye, const Stance& s
         const glm::vec3 grip = eye.eye + toEye(info->at + other.grip) + pulled[item == &flash];
         bane.hands[side] = HandTarget{grip, toEye(other.palm), toEye(other.fingers), item->lift, 0.f, 0.f, other.close};
     }
-    // Carregando alguém com o próprio corpo: a direita leva a carga junto ao peito; sobe e desce em .28 s.
-    load = std::clamp(load + (own && stance.carrying ? dt : -dt)/.28f, 0.f, 1.f);
-    if (load > 0) blend(bane.hands[1], HandTarget{eye.eye + right*.20f + level*.25f - up*.30f, -level, -right, load, 0.f, 0.f, .5f});
     bane.held = tool.lift > 0 ? tool.id : std::string_view{};
     bane.light = flash.lift > 0 ? flash.id : std::string_view{};
 
@@ -259,7 +256,7 @@ void Avatar::advance(const Exploration& player, const View& eye, const Stance& s
     }
     target = eye.eye + forward*ahead;
     // Em terceira pessoa o corpo nunca some; o shader só dissolve o que encosta na lente.
-    bane.visible = bane.first ? !stance.hidden && !player.focused() && (!stance.firstPerson || !stance.speaker.empty())
+    bane.visible = bane.first ? !stance.hidden && (!stance.firstPerson || !stance.speaker.empty())
                               : !stance.hidden && (!firstPerson || glm::distance(position,eye.eye) > nearBody);
 
     // Lanterna na mão, à frente do tronco, sem atravessar a parede em que o corpo encosta.

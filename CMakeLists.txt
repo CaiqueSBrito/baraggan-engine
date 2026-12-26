@@ -48,38 +48,7 @@ target_compile_features(daylight PRIVATE cxx_std_23)
 target_include_directories(daylight PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_include_directories(daylight SYSTEM PRIVATE ${GLM_INCLUDE_DIR} ${EMBREE_INCLUDE_DIR})
 target_link_libraries(daylight PRIVATE ${EMBREE_LIBRARY} OpenMP::OpenMP_CXX Vulkan::Vulkan)
-set(inputs "${scene}/bake.py" "${scene}/engraving.py" "${scene}/scene.json"
-           "${scene}/architecture.py" "${scene}/drapery.py" "${scene}/valley.py" "${scene}/grain.py"
-           "${scene}/upholstery.py" "${scene}/evidence.py" "${scene}/house.py"
-           "${scene}/partitions.py" "${scene}/damage.py" "${scene}/unity_finishes.py"
-           "${scene}/structure.py" "${scene}/grounds.py" "${scene}/case_pickup.py" "${scene}/joinery.py"
-           "${scene}/scans.py" "${scene}/plan.json")
-set(assets "${CMAKE_CURRENT_SOURCE_DIR}/assets")
-file(GLOB finish_textures CONFIGURE_DEPENDS
-     "${assets}/Source/paredes_*.png" "${assets}/Source/reboco_*.png"
-     "${assets}/Source/plaster_*.png" "${assets}/Source/verniz_*.png"
-     "${assets}/Source/wood_*.png" "${assets}/Source/ladrilho_*.png"
-     "${assets}/Source/granilite_*.png" "${assets}/Source/esmalte_*.png"
-     "${assets}/Source/linho_*.png" "${assets}/Source/calcamento_*.png"
-     "${assets}/Source/terra_*.png")
-list(APPEND inputs ${finish_textures})
-file(GLOB scan_textures CONFIGURE_DEPENDS "${assets}/Source/Superficies/*")
-list(APPEND inputs ${scan_textures})
-file(GLOB models CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../game/Furniture/*/*.glb"
-     "${CMAKE_CURRENT_SOURCE_DIR}/../game/Props/*/*.glb"
-     "${CMAKE_CURRENT_SOURCE_DIR}/../game/Architecture/*/*.glb")
-list(APPEND inputs ${models})
-# A luz de um cômodo também grava o pacote e o índice, mas não consome
-# alterações de outros ambientes. Só o preparo integral atualiza esta data.
-add_custom_command(OUTPUT casa.full.stamp casa.vig casa.edit.json
-    COMMAND Python3::Interpreter "${scene}/bake.py" $<TARGET_FILE:daylight> "${CMAKE_CURRENT_BINARY_DIR}/casa.vig"
-    COMMAND ${CMAKE_COMMAND} -E touch casa.full.stamp
-    DEPENDS daylight ${inputs} VERBATIM)
-add_custom_command(OUTPUT casa.studio
-    COMMAND Python3::Interpreter "${scene}/stage.py" "${scene}/plan.json" "${CMAKE_CURRENT_BINARY_DIR}/casa.studio"
-    DEPENDS casa.edit.json ${inputs} "${scene}/stage.py" "${scene}/studio.py" "${scene}/models.py" "${scene}/editing.py" "${scene}/library.py"
-            "${scene}/blueprint.py" venn/blueprint.inc VERBATIM)
-foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag actor.vert actor.frag probe_actor.vert probe_actor.frag shadow.vert shadow_cutout.vert shadow_cutout.frag
+foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag actor.vert actor.frag probe_actor.vert probe_actor.frag mirror.frag shadow.vert shadow_cutout.vert shadow_cutout.frag
                         screen.vert lighting.frag blend.frag glass.vert glass.frag dust.vert dust.frag meter.comp
                         resolve.frag bloom.frag defocus.frag gather.frag deform.comp fog.comp
                         motion.frag moving.vert moving_actor.vert moving.frag reconstructed.frag rays.comp lighting_rays.frag)
@@ -96,6 +65,9 @@ foreach(shader IN ITEMS room.vert room.frag probe.vert probe.frag actor.vert act
         if(CMAKE_MATCH_1)
             list(APPEND defines -DPROBE)
         endif()
+    elseif(shader STREQUAL "mirror.frag")
+        set(source room.frag.slang)
+        set(defines -DACTOR -DPROBE -DMIRROR)
     elseif(shader MATCHES "^probe\\.")
         string(REPLACE "probe." "room." source "${source}")
         set(defines -DPROBE)
@@ -163,7 +135,7 @@ foreach(stage IN ITEMS vertex fragment)
     list(APPEND shaders ${shader}.spv)
 endforeach()
 add_custom_target(shaders DEPENDS ${shaders})
-add_custom_target(residence DEPENDS casa.vig casa.edit.json casa.studio)
+set(assets "${CMAKE_CURRENT_SOURCE_DIR}/assets")
 file(GLOB animations CONFIGURE_DEPENDS "${assets}/Motion/*.anim.xz")
 # O Blender do sistema (3.14, sem numpy) falha em import_scene.fbx; prefira a
 # versão do usuário (numpy embutido) e isole o config sujo (~/.config/blender).
@@ -185,7 +157,8 @@ add_custom_command(OUTPUT duster.npz
             "${assets}/Characters/Duster/Hat.fbx" "${assets}/Characters/Duster/Hat.fbx.meta"
     VERBATIM)
 add_custom_command(OUTPUT elenco.vig
-    COMMAND Python3::Interpreter "${scene}/actors.py" "${CMAKE_CURRENT_BINARY_DIR}/elenco.vig"
+    COMMAND ${CMAKE_COMMAND} -E env --unset=UMBRA_PROJECT
+            "${Python3_EXECUTABLE}" "${scene}/actors.py" "${CMAKE_CURRENT_BINARY_DIR}/elenco.vig"
             --duster "${CMAKE_CURRENT_BINARY_DIR}/duster.npz"
             --assets "${assets}" --library "$<TARGET_FILE:daylight>"
             --depfile "${CMAKE_CURRENT_BINARY_DIR}/elenco.vig.d"
@@ -193,7 +166,7 @@ add_custom_command(OUTPUT elenco.vig
     DEPENDS duster.npz daylight "${scene}/actors.py" "${scene}/actor_motion.py" "${scene}/bake.py"
             "${scene}/face_relief.py" "${scene}/mouth_inside.py"
             "${scene}/species_mesh.py" "${scene}/species_schema.py"
-            "${scene}/characters.json" "${scene}/species/vig-001.json"
+            "${scene}/characters.json" "${scene}/project.py"
             "${assets}/Source/Bane.glb" "${assets}/Source/Daren.glb"
             "${assets}/Source/Lia.glb" "${assets}/Source/Mara.glb"
             "${assets}/Source/Nilo.glb"
@@ -211,8 +184,8 @@ add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/editor_frame.cp
                               venn/actors.cpp venn/gesture.cpp venn/fallen.cpp venn/avatar.cpp venn/hands.cpp venn/behavior.cpp venn/navigation.cpp venn/creature.cpp venn/creature_species.cpp venn/habitat.cpp venn/case.cpp venn/case_ui.cpp venn/case_save.cpp venn/case_field.cpp venn/case_creatures.cpp venn/inventory.cpp
                               venn/clinic.cpp venn/gamepad.cpp venn/tutorial.cpp venn/occurrence_spec.cpp venn/dialogue.cpp
                               venn/dialogue_panel.cpp venn/notebook.cpp venn/instruments.cpp venn/consequences.cpp
-                              venn/incident.cpp venn/pilot.cpp venn/finishes.cpp venn/motion.cpp elenco.vig movimento.vig
-                              casa.studio casa.vig casa.edit.json ${shaders})
+                              venn/demolition.cpp venn/incident.cpp venn/pilot.cpp venn/finishes.cpp venn/motion.cpp
+                              venn/settings.cpp venn/title.cpp elenco.vig movimento.vig ${shaders})
 if(VIGILIA_DEVELOPMENT)
     target_compile_definitions(vigilia-engine PRIVATE VIGILIA_DEVELOPMENT)
     target_sources(vigilia-engine PRIVATE venn/live.cpp venn/case_control.cpp)
@@ -225,25 +198,35 @@ target_compile_definitions(vigilia-engine PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE VU
 target_compile_options(vigilia-engine PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wno-missing-field-initializers>)
 target_link_libraries(vigilia-engine PRIVATE venn_support nlohmann_json::nlohmann_json meshoptimizer)
 include(physics.cmake)
-include(voices.cmake)
 include(upscale.cmake)
+
+# Executável leve de seleção de projetos (sem Vulkan, VMA, GLM nem meshoptimizer).
+add_library(umbra_menu_support STATIC
+    ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp
+    ${imgui_SOURCE_DIR}/imgui_tables.cpp ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp)
+target_include_directories(umbra_menu_support SYSTEM PUBLIC ${imgui_SOURCE_DIR})
+target_link_libraries(umbra_menu_support PUBLIC SDL3::SDL3)
+
+add_executable(umbra-menu venn/menu.cpp)
+target_compile_features(umbra-menu PRIVATE cxx_std_23)
+target_compile_definitions(umbra-menu PRIVATE VIGILIA_VERSION="${PROJECT_VERSION}")
+target_compile_options(umbra-menu PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wno-missing-field-initializers>)
+target_link_libraries(umbra-menu PRIVATE umbra_menu_support nlohmann_json::nlohmann_json)
 
 # `cmake --install engine/build --component jogo --prefix PASTA` separa o que o
 # jogo abre ao rodar. engine/run e scene/ esperam encontrar build/ ao lado.
 set(CMAKE_INSTALL_DEFAULT_COMPONENT_NAME jogo)
 install(PROGRAMS run DESTINATION engine)
-install(TARGETS vigilia-engine RUNTIME DESTINATION engine/build)
+install(TARGETS vigilia-engine umbra-menu RUNTIME DESTINATION engine/build)
 list(TRANSFORM shaders PREPEND "${CMAKE_CURRENT_BINARY_DIR}/")
 install(FILES ${shaders} DESTINATION engine/build)
-foreach(file IN ITEMS casa.vig casa.edit.json casa.studio elenco.vig movimento.vig audio.pack audio_credits.txt)
+foreach(file IN ITEMS elenco.vig movimento.vig)
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${file}" DESTINATION engine/build)
 endforeach()
 install(FILES "${assets}/Motion/Creditos-Movimento.txt" DESTINATION engine/build)
 install(FILES "${assets}/Fonts/NotoSans-Regular.ttf" "${assets}/Fonts/OFL.txt" DESTINATION engine/assets/Fonts)
-# Pacotes de ocorrências em outras casas; só existem depois de `works occurrence prepare`.
-install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ocorrencias" DESTINATION engine/build OPTIONAL)
-# Modelos das espécies; só existem depois de publicar alguma na aba Criaturas da Biblioteca.
-install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/especies" DESTINATION engine/build OPTIONAL)
 install(DIRECTORY scene/ DESTINATION engine/scene
     FILES_MATCHING PATTERN "*.py" PATTERN "*.json" PATTERN "test_*" EXCLUDE
-    PATTERN "__pycache__" EXCLUDE PATTERN "imports" EXCLUDE)
+    PATTERN "__pycache__" EXCLUDE)

@@ -7,7 +7,7 @@ from structure import Invalid
 
 SCHEMA_ERROR_RE = re.compile(r'^(/[a-zA-Z0-9_/-]*): (.+)$')
 ERROR_BY_OP = {
-    'list': ('species', 'Confira os arquivos em species/.'),
+    'list': ('species', 'Confira os arquivos em criaturas/.'),
     'open': ('id', 'Consulte as espécies existentes com ./engine/run species list.'),
     'new': ('name', 'Informe um nome com ao menos uma letra ou número.'),
     'check': ('species', 'Confira a ficha JSON contra o esquema de espécie.'),
@@ -27,9 +27,10 @@ def _entity(ident=None, data=None):
 
 
 def _shelf():
+    import project
     import species
 
-    return species.Shelf(species.SCENE, species.PACKAGES.parent / 'dev' / 'especies', species.PACKAGES)
+    return species.Shelf(project.CREATURES, project.SCENES, project.BUILD / 'dev' / 'especies', project.BUILD / 'especies')
 
 
 def _read_species(path):

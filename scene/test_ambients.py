@@ -13,6 +13,7 @@ import editing
 import house
 import neighborhood
 import occurrence
+import project
 import stage
 import studio
 from structure import Invalid
@@ -29,9 +30,9 @@ class AmbientTests(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name) / 'district.json'
-        self.path.write_bytes(district.DEFAULT_PLAN.with_name('district.json').read_bytes())
-        self.path.with_name('plan.json').write_bytes(district.DEFAULT_PLAN.read_bytes())
-        self.path.with_name('imports').symlink_to(district.DEFAULT_PLAN.with_name('imports'), target_is_directory=True)
+        self.path.write_bytes(project.DISTRICT.read_bytes())
+        self.path.with_name('plan.json').write_bytes(project.PLAN.read_bytes())
+        self.path.with_name('imports').symlink_to(project.SCENES / 'imports', target_is_directory=True)
         self.doc = editing.Document(self.path, neighborhood=True)
         self.draft = studio.contents(self.doc.data)
 
@@ -120,7 +121,7 @@ class AmbientTests(unittest.TestCase):
     def test_single_house_package_names_the_room_as_its_zone(self):
         plan, output = self.path.with_name('casa.json'), self.path.with_name('casa.studio')
         # Sem os modelos importados, que a planta do projeto procura na própria pasta.
-        plan.write_text(json.dumps({k: v for k, v in house.read_json(district.DEFAULT_PLAN).items() if k != 'studio'}))
+        plan.write_text(json.dumps({k: v for k, v in house.read_json(project.PLAN).items() if k != 'studio'}))
         self.publish({'A/entrada': dict(THICK)}, plan, False)
         self.index(output)
         stage.build(plan, output)
@@ -136,7 +137,7 @@ class AmbientTests(unittest.TestCase):
 
     def test_single_house_package_carries_the_chosen_player_only_when_there_is_one(self):
         plan, output = self.path.with_name('casa.json'), self.path.with_name('casa.studio')
-        plan.write_text(json.dumps({k: v for k, v in house.read_json(district.DEFAULT_PLAN).items() if k != 'studio'}))
+        plan.write_text(json.dumps({k: v for k, v in house.read_json(project.PLAN).items() if k != 'studio'}))
         self.index(output)
         self.publish_players(plan, {'ana': dict(name='Ana', plays=True)})
         stage.build(plan, output)
@@ -172,11 +173,11 @@ class EditorTests(test_session.Case):
         self.addCleanup(temp.cleanup)
         root = Path(temp.name).resolve()
         path = root / 'district.json'
-        path.write_bytes(district.DEFAULT_PLAN.with_name('district.json').read_bytes())
-        plan = house.read_json(district.DEFAULT_PLAN)
+        path.write_bytes(project.DISTRICT.read_bytes())
+        plan = house.read_json(project.PLAN)
         plan.pop('studio')
         (root / 'plan.json').write_text(json.dumps(plan))
-        patch = mock.patch.object(occurrence, 'SCENE_DIR', root)
+        patch = mock.patch.object(project, 'SCENES', root)
         patch.start()
         self.addCleanup(patch.stop)
         window = self.start(root, dict(source='district.json', casa='B'))

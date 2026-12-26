@@ -1,6 +1,7 @@
 #include "upscale.hpp"
 
 #ifdef VIGILIA_DLSS
+#include "packages.hpp"
 #include <nvsdk_ngx_helpers_vk.h>
 
 namespace venn {
@@ -14,8 +15,8 @@ struct Discovery {
     NVSDK_NGX_FeatureCommonInfo common{};
     NVSDK_NGX_FeatureDiscoveryInfo info{};
     Discovery() {
-        std::unique_ptr<char, decltype(&SDL_free)> path(SDL_GetPrefPath("Vigilia", "Vigilia"), SDL_free);
-        data = path ? std::filesystem::path(path.get()).wstring() : folder;
+        const auto dir = dataDir();
+        data = dir.empty() ? folder : dir.wstring();
         common.PathListInfo = {folders, 1};
         common.LoggingInfo.MinimumLoggingLevel = NVSDK_NGX_LOGGING_LEVEL_OFF;
         // Sem função própria, calar os registros faz a inicialização falhar.

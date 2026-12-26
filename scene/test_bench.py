@@ -169,13 +169,19 @@ class TestBench(unittest.TestCase):
         self.assertIn('apt install ffmpeg', str(ctx.exception))
 
     def test_install_sets_mtime_older_than_engine_sources_and_dlss_glob(self):
-        src, dst, ext = self.root / 'src', self.root / 'dst', self.root / 'ext'
-        for folder in (src, dst, ext):
-            folder.mkdir()
+        import project
+
+        src_root = self.root / 'src_root'
+        src = src_root / 'engine' / 'build'
+        src_pkg = src_root / 'projeto' / '.umbra'
+        dst, dst_pkg, ext = self.root / 'dst', self.root / 'dst_pkg', self.root / 'ext'
+        for folder in (src, src_pkg, dst, dst_pkg, ext):
+            folder.mkdir(parents=True)
         (src / 'vigilia-engine').write_bytes(b'NEW-BIN')
         (src / 'room.vert.spv').write_bytes(b'NEW-SPV')
-        (src / 'casa.vig').write_bytes(b'NEW-CASA')
         (src / 'libnvidia-ngx-dlss.so.999.1.2').write_bytes(b'NEW-DLSS')
+        (src_pkg / 'casa.vig').write_bytes(b'NEW-CASA')
+        (src_pkg / 'pacotes.json').write_text('{"formato":1,"pacotes":{}}', encoding='utf-8')
 
         external_file = ext / 'vigilia-engine'
         external_file.write_bytes(b'EXTERNAL-BIN')
@@ -185,20 +191,32 @@ class TestBench(unittest.TestCase):
         (dst / 'room.vert.spv').write_bytes(b'OLD-SPV')
         old_mtime_ns = 1_700_000_000_000_000_000
         os.utime(dst / 'room.vert.spv', ns=(old_mtime_ns, old_mtime_ns))
+        (dst_pkg / 'casa.vig').write_bytes(b'OLD-CASA')
 
-        install_res = bench._cmd_install(type('A', (), {'source': src, 'into': dst, 'undo': False})())
+        # Recusa montagem sem pacotes compatíveis.
+        no_pkg = self.root / 'no_pkg'
+        no_pkg.mkdir()
+        (no_pkg / 'vigilia-engine').write_bytes(b'BIN')
+        with patch.object(project, 'BUILD', dst_pkg):
+            with self.assertRaises(Invalid):
+                bench._cmd_install(type('A', (), {'source': no_pkg, 'into': dst, 'undo': False})())
+
+            install_res = bench._cmd_install(type('A', (), {'source': src_root, 'into': dst, 'undo': False})())
         self.assertTrue(install_res['ok'])
         self.assertIn('libnvidia-ngx-dlss.so.999.1.2', install_res['installed'])
+        self.assertEqual(install_res['packages_dest'], str(dst_pkg.resolve()))
+        self.assertIn('casa.vig', install_res['installed_packages'])
         self.assertEqual((dst / 'vigilia-engine').read_bytes(), b'NEW-BIN')
         self.assertEqual((dst / 'libnvidia-ngx-dlss.so.999.1.2').read_bytes(), b'NEW-DLSS')
-        self.assertEqual((dst / 'casa.vig').read_bytes(), b'NEW-CASA')
+        self.assertEqual((dst_pkg / 'casa.vig').read_bytes(), b'NEW-CASA')
+        self.assertFalse((dst / 'casa.vig').exists())
 
         # Alvo externo do symlink permanece intacto.
         ext_stat_after = os.stat(external_file)
         self.assertEqual(external_file.read_bytes(), b'EXTERNAL-BIN')
         self.assertEqual((ext_stat_after.st_ino, ext_stat_after.st_mtime_ns), (ext_stat_before.st_ino, ext_stat_before.st_mtime_ns))
 
-        # Todos os arquivos instalados ficam com data anterior à fonte mais antiga de engine/.
+        # Todos os arquivos instalados da engine ficam com data anterior à fonte mais antiga de engine/.
         min_engine_mtime = bench._older_than_engine_mtime_ns() + 60_000_000_000
         for name in install_res['installed']:
             self.assertLess(os.lstat(dst / name).st_mtime_ns, min_engine_mtime)
@@ -209,42 +227,50 @@ class TestBench(unittest.TestCase):
         self.assertEqual(os.readlink(dst / 'vigilia-engine'), str(external_file))
         self.assertEqual((dst / 'room.vert.spv').read_bytes(), b'OLD-SPV')
         self.assertEqual(os.lstat(dst / 'room.vert.spv').st_mtime_ns, old_mtime_ns)
-        self.assertFalse((dst / 'casa.vig').exists())
+        self.assertEqual((dst_pkg / 'casa.vig').read_bytes(), b'OLD-CASA')
+        self.assertFalse((dst_pkg / 'pacotes.json').exists())
         self.assertFalse((dst / 'libnvidia-ngx-dlss.so.999.1.2').exists())
 
     def test_install_rolls_back_on_partial_swap_failure(self):
-        src, dst, ext = self.root / 'src_rb', self.root / 'dst_rb', self.root / 'ext_rb'
-        for folder in (src, dst, ext):
-            folder.mkdir()
+        import project
+
+        src_root = self.root / 'src_rb_root'
+        src = src_root / 'engine' / 'build'
+        src_pkg = src_root / 'projeto' / '.umbra'
+        dst, dst_pkg, ext = self.root / 'dst_rb', self.root / 'dst_rb_pkg', self.root / 'ext_rb'
+        for folder in (src, src_pkg, dst, dst_pkg, ext):
+            folder.mkdir(parents=True)
         (src / 'vigilia-engine').write_bytes(b'NEW-BIN')
         (src / 'room.vert.spv').write_bytes(b'NEW-SPV')
-        (src / 'casa.vig').write_bytes(b'NEW-CASA')
+        (src_pkg / 'casa.vig').write_bytes(b'NEW-CASA')
 
         ext_spv = ext / 'room.vert.spv'
         ext_spv.write_bytes(b'EXT-SPV')
         (dst / 'vigilia-engine').write_bytes(b'OLD-BIN')
         (dst / 'room.vert.spv').symlink_to(ext_spv)
+        (dst_pkg / 'casa.vig').write_bytes(b'OLD-CASA')
 
         real_replace = os.replace
-        calls = {'dst_swaps': 0}
+        calls = {'swaps': 0}
 
         def flaky_replace(a, b):
-            if Path(b).parent == dst:
-                calls['dst_swaps'] += 1
-                if calls['dst_swaps'] == 2:
+            if Path(b).parent in (dst, dst_pkg):
+                calls['swaps'] += 1
+                if calls['swaps'] == 3:
                     raise OSError('falha provocada')
             return real_replace(a, b)
 
-        with patch('bench.os.replace', side_effect=flaky_replace):
+        with patch.object(project, 'BUILD', dst_pkg), patch('bench.os.replace', side_effect=flaky_replace):
             with self.assertRaises(OSError):
-                bench._cmd_install(type('A', (), {'source': src, 'into': dst, 'undo': False})())
+                bench._cmd_install(type('A', (), {'source': src_root, 'into': dst, 'undo': False})())
 
         self.assertEqual(list(dst.glob('.bench-inst-*')), [])
+        self.assertEqual(list(dst_pkg.glob('.bench-inst-*')), [])
         self.assertEqual((dst / 'vigilia-engine').read_bytes(), b'OLD-BIN')
         self.assertTrue((dst / 'room.vert.spv').is_symlink())
         self.assertEqual(os.readlink(dst / 'room.vert.spv'), str(ext_spv))
         self.assertEqual(ext_spv.read_bytes(), b'EXT-SPV')
-        self.assertFalse((dst / 'casa.vig').exists())
+        self.assertEqual((dst_pkg / 'casa.vig').read_bytes(), b'OLD-CASA')
 
     def test_install_refuses_when_editor_process_is_open(self):
         fake_editor = subprocess.Popen(
@@ -295,8 +321,12 @@ class TestBench(unittest.TestCase):
                 bdir.mkdir(parents=True, exist_ok=True)
                 (bdir / 'vigilia-engine').write_bytes(b'BIN')
                 (bdir / 'room.vert.spv').write_bytes(b'SPV')
+                return subprocess.CompletedProcess(cmd, 0, stdout='', stderr='')
+            if len(cmd) >= 3 and str(cmd[1]).endswith('pack.py'):
                 if 'make_casa' in _kwargs.get('env', {}).get('FAKE_MODE', ''):
-                    (bdir / 'casa.vig').write_bytes(b'CASA')
+                    umbra = Path(_kwargs['env']['UMBRA_PROJECT']) / '.umbra'
+                    umbra.mkdir(parents=True, exist_ok=True)
+                    (umbra / 'casa.vig').write_bytes(b'CASA')
                 return subprocess.CompletedProcess(cmd, 0, stdout='', stderr='')
             raise AssertionError(f'comando inesperado: {cmd}')
 
@@ -307,13 +337,15 @@ class TestBench(unittest.TestCase):
                 patch.object(bench, 'BUILD', empty_build), \
                 patch('bench.shutil.which', side_effect=lambda name, **kw: f'/usr/bin/{name}' if name in ('cmake', 'ninja', 'git') else real_which(name, **kw)), \
                 patch('bench.subprocess.run', side_effect=fake_run):
-            # Modo sem --commit sincroniza ENGINE e aplica --head.
+            # Modo sem --commit sincroniza ENGINE, aplica --head e gera pacotes em work/projeto/.umbra.
             out_side = self.root / 'side_out'
-            res_side = bench._cmd_build(type('A', (), {'commit': None, 'head': ['actors.cpp'], 'out': out_side})())
+            with patch('bench._sdk_env', return_value={'FAKE_MODE': 'make_casa', 'PATH': os.environ.get('PATH', '')}):
+                res_side = bench._cmd_build(type('A', (), {'commit': None, 'head': ['actors.cpp'], 'out': out_side})())
             self.assertTrue(res_side['ok'])
             self.assertEqual(res_side['mode'], 'side')
-            self.assertFalse(res_side['packages_built'])
-            self.assertEqual(res_side['packages'], [])
+            self.assertTrue(res_side['packages_built'])
+            self.assertEqual(res_side['packages'], ['casa.vig'])
+            self.assertEqual(res_side['packages_dir'], str(out_side / 'projeto' / '.umbra'))
             self.assertEqual((out_side / 'engine' / 'venn' / 'actors.cpp').read_bytes(), b'HEAD-CONTENT')
 
             # Modo --commit sem casa.vig falha.
@@ -350,14 +382,26 @@ class TestBench(unittest.TestCase):
             encoding='utf-8',
         )
 
-        fake_build = self.root / 'fake_build'
-        fake_build.mkdir()
+        fake_root = self.root / 'fake_root'
+        fake_build = fake_root / 'engine' / 'build'
+        fake_packages = fake_root / 'projeto' / '.umbra'
+        fake_build.mkdir(parents=True)
+        fake_packages.mkdir(parents=True)
         (fake_build / 'vigilia-engine').write_bytes(b'BIN')
         (fake_build / 'room.vert.spv').write_bytes(b'SPV')
-        (fake_build / 'casa.vig').write_bytes(b'CASA')
+        (fake_packages / 'casa.vig').write_bytes(b'CASA')
         package = Path('ocorrencias/vig-900/casa.vig')
-        (fake_build / package).parent.mkdir(parents=True)
-        (fake_build / package).write_bytes(b'DO JOGO')
+        (fake_packages / package).parent.mkdir(parents=True)
+        (fake_packages / package).write_bytes(b'DO JOGO')
+
+        # Montagem sem projeto/.umbra compatível é recusada.
+        incomplete_build = self.root / 'incomplete_build'
+        incomplete_build.mkdir()
+        (incomplete_build / 'vigilia-engine').write_bytes(b'BIN')
+        with self.assertRaises(Invalid):
+            bench._prepare_editor_sandbox(
+                self.root / 'sandbox_fail', district_file, '--district', incomplete_build
+            )
 
         # O cache real pesa gigabytes; a montagem falsa também faz o papel de engine/build.
         with patch('bench.BUILD', fake_build):
@@ -365,23 +409,34 @@ class TestBench(unittest.TestCase):
                 self.root / 'sandbox', district_file, '--district', fake_build
             )
         self.assertTrue(scene_copy.is_file() and not scene_copy.is_symlink())
-        copied_plan = repo_engine / 'scene' / 'plantas' / 'teste.json'
+        repo_project = repo_engine.parent / 'projeto'
+        repo_packages = repo_project / '.umbra'
+        copied_plan = repo_project / 'cenas' / 'plantas' / 'teste.json'
         self.assertTrue(copied_plan.is_file() and not copied_plan.is_symlink())
         self.assertEqual(copied_plan.read_bytes(), plan_bytes)
+        manifest_copy = repo_project / 'projeto.json'
+        self.assertTrue(manifest_copy.is_file() and not manifest_copy.is_symlink())
+        self.assertTrue((repo_project / 'cenas' / 'imports').is_dir() and not (repo_project / 'cenas' / 'imports').is_symlink())
+        self.assertTrue((repo_project / 'modelos').is_symlink())
+        import project
+        original_manifest = (project.ROOT / 'projeto.json').read_bytes()
+        manifest_copy.write_text('{"nome": "copia"}', encoding='utf-8')
+        self.assertEqual((project.ROOT / 'projeto.json').read_bytes(), original_manifest)
         self.assertTrue((repo_build / 'vigilia-engine').is_file() and not (repo_build / 'vigilia-engine').is_symlink())
-        # casa.vig é arquivo regular (hardlink quando no mesmo FS) e editor.py permanece sem remendo.
-        casa_copy = repo_build / 'casa.vig'
+        # casa.vig fica em projeto/.umbra (hardlink quando no mesmo FS) e editor.py permanece sem remendo.
+        casa_copy = repo_packages / 'casa.vig'
+        self.assertFalse((repo_build / 'casa.vig').exists())
         self.assertTrue(casa_copy.is_file() and not casa_copy.is_symlink())
-        if os.stat(fake_build / 'casa.vig').st_dev == os.stat(casa_copy).st_dev:
-            self.assertEqual(os.stat(fake_build / 'casa.vig').st_ino, os.stat(casa_copy).st_ino)
+        if os.stat(fake_packages / 'casa.vig').st_dev == os.stat(casa_copy).st_dev:
+            self.assertEqual(os.stat(fake_packages / 'casa.vig').st_ino, os.stat(casa_copy).st_ino)
         self.assertEqual(
             (repo_engine / 'scene' / 'editor.py').read_bytes(),
             (bench.ENGINE / 'scene' / 'editor.py').read_bytes(),
         )
 
         # Preparar uma ocorrência na sessão troca o pacote dela; o do jogo fica.
-        bench._safe_write_bytes(repo_build / package, b'DA SESSAO')
-        self.assertEqual((fake_build / package).read_bytes(), b'DO JOGO')
+        bench._safe_write_bytes(repo_packages / package, b'DA SESSAO')
+        self.assertEqual((fake_packages / package).read_bytes(), b'DO JOGO')
 
         # _cmd_editor_start deve travar apenas ('tela',).
         captured_locks = []

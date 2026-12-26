@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import fcntl
 from itertools import count
 import json
+import os
 from pathlib import Path
 import socket
 import struct
@@ -28,6 +29,9 @@ import life
 import models
 import neighborhood
 import occurrence
+import pack
+import project
+import projects
 import occurrence_editing
 import oven
 import pantry
@@ -40,6 +44,7 @@ import studio
 
 
 BUILD = Path(__file__).resolve().parents[1] / 'build'
+REOPEN_PROJECTS = 75
 # O que um arquivo ou modelo inválido provoca nos leitores; nada disso encerra a janela.
 FAILURES = (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, OverflowError, RuntimeError,
             FloatingPointError, struct.error, LinAlgError)
@@ -117,10 +122,10 @@ class Packages:
         self.directory, self.numbers = directory, count(1)
         # Preparar uma ocorrência pode trocar casa.vig; a janela segue no pacote com que abriu.
         path = directory / 'partida.vig'
-        path.hardlink_to(BUILD / 'casa.vig')
+        path.hardlink_to(project.BUILD / 'casa.vig')
         self.house = Package((index['layout'], ()), path, index)
         self.items = {self.house.key: self.house}
-        self.pantry = pantry.Pantry(BUILD / 'dev' / 'pacotes', BUILD / 'libdaylight.so')
+        self.pantry = pantry.Pantry(project.BUILD / 'dev' / 'pacotes', BUILD / 'libdaylight.so')
         self.oven = oven.Oven(self._make)
 
     def get(self, key):
@@ -476,7 +481,7 @@ class Session:
     def __init__(self, directory, index):
         self.packages = Packages(directory, index)
         self.desk = occurrence_editing.Desk(directory)
-        self.shelf = species.Shelf(species.SCENE, directory)
+        self.shelf = species.Shelf(project.CREATURES, project.SCENES, directory, project.BUILD / 'especies')
         self.loading = None  # Geração do próximo lugar.
         self.created = None  # Bairro criado por um `open` ainda em curso.
         self.view = None
@@ -613,31 +618,60 @@ class Session:
                 channel.sendall(response)
 
 
+def open_editor(place, validation, *, new_path=None):
+    pack.ensure()
+    index = house.read_json(project.BUILD / 'casa.edit.json')
+    if not {'lamps', 'sound'} <= index.keys() or index['bytes'] != (project.BUILD / 'casa.vig').stat().st_size:
+        raise ValueError('Índice de edição desatualizado. Execute ./engine/run project build.')
+    projects.mark_opened(project.ROOT)
+    if new_path:
+        district.start(new_path)
+    dev_dir = project.BUILD / 'dev'
+    dev_dir.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=dev_dir, prefix='planta-') as directory, Session(Path(directory), index) as session:
+        opening = session.enter(place)
+        if opening is None:
+            print('Gerando a cena do lugar; a janela abre em seguida.', file=sys.stderr, flush=True)
+            opening = session.enter(place, wait=True)
+        return launch(session, opening, validation)
+
+
 def main():
     parser = argparse.ArgumentParser(prog='./engine/run editor', description='Editar casas, bairros e ocorrências em 3D')
     source = parser.add_mutually_exclusive_group()
-    source.add_argument('--plan', type=Path, default=district.DEFAULT_PLAN)
+    source.add_argument('--plan', type=Path, default=None)
     source.add_argument('--district', type=Path)
     source.add_argument('--new', type=Path, metavar='ARQUIVO', help='Criar um bairro com uma casa jogável e abri-lo')
+    parser.add_argument('--projects', action='store_true', help='Abrir a tela de projetos')
     parser.add_argument('--house', help=authoring.OPTIONS['house'][1])
     parser.add_argument('--validation', action='store_true', help='Ativar validação Vulkan')
     args = parser.parse_args()
     try:
-        index = house.read_json(BUILD / 'casa.edit.json')
-        if not {'lamps', 'sound'} <= index.keys() or index['bytes'] != (BUILD / 'casa.vig').stat().st_size:
-            raise ValueError('Índice de edição desatualizado. Execute ./engine/run build.')
-        if args.new:
-            district.start(args.new)
-        place = dict(source=str((args.new or args.district or args.plan).resolve()))
-        if args.house:
-            place['casa'] = args.house
-        (BUILD / 'dev').mkdir(exist_ok=True)
-        with TemporaryDirectory(dir=BUILD / 'dev', prefix='planta-') as directory, Session(Path(directory), index) as session:
-            opening = session.enter(place)
-            if opening is None:
-                print('Gerando a cena do lugar; a janela abre em seguida.', file=sys.stderr, flush=True)
-                opening = session.enter(place, wait=True)
-            return launch(session, opening, args.validation)
+        direct = bool(args.plan or args.district or args.new or os.environ.get('UMBRA_PROJECT'))
+        if not args.projects and direct:
+            place = dict(source=str((args.new or args.district or args.plan or project.PLAN).resolve()))
+            if args.house:
+                place['casa'] = args.house
+            code = open_editor(place, args.validation, new_path=args.new)
+        else:
+            projects.seed_default()
+            chosen = None if args.projects else projects.last_opened()
+            if chosen is None:
+                chosen = projects.choose(tela='projetos', prepare=projects.prepare_project)
+                if chosen is None:
+                    return 0
+            os.environ['UMBRA_PROJECT'] = chosen
+            place = dict(source=str(project.PLAN.resolve()))
+            if args.house:
+                place['casa'] = args.house
+            code = open_editor(place, args.validation)
+        while code == REOPEN_PROJECTS:
+            chosen = projects.choose(tela='projetos', prepare=projects.prepare_project)
+            if chosen is None:
+                return 0
+            os.environ['UMBRA_PROJECT'] = chosen
+            code = open_editor(dict(source=str(project.PLAN.resolve())), args.validation)
+        return code
     except (OSError, ValueError, KeyError) as error:
         parser.exit(1, f'Editor: {error}\n')
 
@@ -646,7 +680,7 @@ def launch(session, opening, validation):
     parent, child = socket.socketpair()
     with parent, child:
         fd = child.fileno()
-        command = [BUILD / 'vigilia-engine', '--editor-fd', str(fd)]
+        command = [BUILD / 'vigilia-engine', '--packages', str(project.BUILD), '--editor-fd', str(fd)]
         if validation:
             command.append('--validation')
         with subprocess.Popen(command, pass_fds=(fd,)) as window:

@@ -28,8 +28,9 @@ glm::vec3 readVec3(const json& value, const char* name) {
     return result;
 }
 json readIndex(const std::filesystem::path& path) {
+    if (!std::filesystem::is_regular_file(path)) return json::array();
     std::ifstream file(path);
-    if (!file) throw std::runtime_error("Índice do pacote ausente: " + path.string());
+    if (!file) return json::array();
     return json::parse(file).at("objects");
 }
 glm::vec2 placed(const Room& room, const View& view, uint32_t i) {
@@ -40,6 +41,10 @@ glm::vec2 placed(const Room& room, const View& view, uint32_t i) {
 
 Live::Live(int socket, std::filesystem::path path)
     : listener(socket), indexPath(std::move(path)), index(readIndex(indexPath)) {}
+void Live::setIndex(std::filesystem::path path) {
+    indexPath = std::move(path);
+    index = readIndex(indexPath);
+}
 Live::~Live() {
     if (client >= 0) close(client);
     close(listener);
@@ -246,25 +251,27 @@ const View& Live::display(const View& player) {
     return detached;
 }
 
-void Live::presented(const Renderer& renderer, const View& view, const Exploration& player) {
+void Live::presented(const Renderer& renderer, const View& view, const Exploration* player) {
     if (!paused || step) ++ticks;
     step = reset = false;
-    if (examined != player.examined) {
-        examined = player.examined;
-        event("examined");
-        events.back()["mask"] = examined;
-    }
-    if (held != player.held) {
-        event(player.held < 0 ? "released" : "grabbed");
-        events.back()["body"] = player.held < 0 ? held : player.held;
-        held = player.held;
-    }
-    for (size_t i = 0; i < std::min<size_t>(player.doors.size(),32); ++i) {
-        const auto mask = uint32_t(1) << i;
-        if (bool(openDoors & mask) == player.doors[i].open) continue;
-        openDoors ^= mask;
-        event(player.doors[i].open ? "opening" : "closing");
-        events.back()["door"] = i;
+    if (player) {
+        if (examined != player->examined) {
+            examined = player->examined;
+            event("examined");
+            events.back()["mask"] = examined;
+        }
+        if (held != player->held) {
+            event(player->held < 0 ? "released" : "grabbed");
+            events.back()["body"] = player->held < 0 ? held : player->held;
+            held = player->held;
+        }
+        for (size_t i = 0; i < std::min<size_t>(player->doors.size(),32); ++i) {
+            const auto mask = uint32_t(1) << i;
+            if (bool(openDoors & mask) == player->doors[i].open) continue;
+            openDoors ^= mask;
+            event(player->doors[i].open ? "opening" : "closing");
+            events.back()["door"] = i;
+        }
     }
     if (!pending) return;
     if (extended) {
@@ -279,8 +286,8 @@ void Live::presented(const Renderer& renderer, const View& view, const Explorati
     const auto& m = renderer.metrics;
     result.update({{"pid",getpid()},{"tick",ticks},{"paused",paused},{"seconds",view.time},
         {"camera",xyz(camera.eye)},{"room",zone ? zone->name : "Exterior"},{"player",xyz(view.eye)},
-        {"forward",xyz(camera.forward)},{"player_forward",xyz(view.forward)},{"examined",examined},
-        {"held",held},{"open_doors",openDoors},{"action",player.action() ? player.action() : ""},
+        {"forward",xyz(camera.forward)},{"player_forward",xyz(view.forward)},{"examined",player ? examined : 0u},
+        {"held",player ? held : -1},{"open_doors",player ? openDoors : 0u},{"action",player && player->action() ? player->action() : ""},
         {"daylight",xyz(view.daylight)},{"rain",view.rain},{"lamp",view.lamp},{"flashlight",view.flashlight},
         {"graphics",{{"ao",view.ao},{"shadows",view.shadows},{"reflections",view.reflections},{"rays",view.rays},
         {"temporal",view.temporal},{"indirect",view.indirect},{"atmosphere",view.atmosphere},

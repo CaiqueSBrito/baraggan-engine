@@ -267,6 +267,7 @@ struct Renderer::State {
     Upscale upscale = Upscale::Off, requested = Upscale::Off; // Pedido ao DLSS; `upscale` cai se o SDK não puder.
     bool framed = false; // A cena vai para `screen` e o ImGui a mostra.
     Image screen;
+    Image mirrorDepth; // Só existe depois do primeiro espelho com corpo à vista.
     vk::DescriptorSet sceneSet{}; // Quinto conjunto do pool da interface, apontando para `screen`.
     bool edited = false; // A geometria mudou neste quadro.
     uint32_t serial = 0;
@@ -386,6 +387,7 @@ struct Renderer::State {
     float sectorScale() const { return active->studio.exterior.detail*active->studio.distances.facade/Distances{}.facade; }
     void prepareReaction();
     void react(vk::CommandBuffer cmd, const View& view);
+    void mirrorBodies(vk::CommandBuffer cmd, Frame& frame, const Uniforms& data, const View& view, vk::Extent2D vp);
 };
 
 vk::Extent2D Renderer::State::pixelSize() const {
@@ -490,6 +492,7 @@ void Renderer::State::retarget() {
         fog->resize(gpu,f.fog,inner);
     }
     if (rays) rays->resize(inner);
+    mirrorDepth.reset();
     for (size_t i = 0; i < frames.size(); ++i) fog->describe(gpu,frames[i].fog,frames[1-i].fog);
     describeFrames();
     historyReady = false;
@@ -948,6 +951,75 @@ void Renderer::State::reconstruct(Frame& frame, const View& view, const Uniforms
     bind();
 }
 
+// Sem raios, o espelho mostra a sonda do cômodo, onde quem joga não aparece. Aqui os corpos são desenhados de novo,
+// rebatidos no plano do vidro, por cima da imagem já iluminada.
+void Renderer::State::mirrorBodies(vk::CommandBuffer cmd, Frame& frame, const Uniforms& data, const View& view, vk::Extent2D vp) {
+    auto& scene = *active;
+    const auto* mesh = scene.worldMeshes[0];
+    if (!mesh || room.mirrors.empty()) return;
+    const Mirror* chosen = nullptr;
+    float nearest = FLT_MAX;
+    const Frustum frustum(data.viewProjection);
+    for (const auto& m : room.mirrors) {
+        const vec3 away = view.eye-m.center;
+        const float distance = glm::dot(away,away);
+        if (distance >= nearest || glm::dot(m.normal,away) <= 0 || !frustum.sees({m.center,glm::abs(m.side)+glm::abs(m.up)})) continue;
+        chosen = &m;
+        nearest = distance;
+    }
+    if (!chosen) return;
+    // O retângulo da tela que contém o vidro; um canto atrás do olho pede a tela toda.
+    glm::vec2 low(1), high(-1);
+    for (const float x : {-1.f,1.f})
+        for (const float y : {-1.f,1.f}) {
+            const glm::vec4 corner = data.viewProjection*glm::vec4(chosen->center+x*chosen->side+y*chosen->up,1);
+            const bool behind = corner.w < .05f;
+            low = behind ? glm::vec2(-1) : glm::min(low,glm::vec2(corner)/corner.w);
+            high = behind ? glm::vec2(1) : glm::max(high,glm::vec2(corner)/corner.w);
+        }
+    low = glm::clamp(low,-1.f,1.f);
+    high = glm::clamp(high,-1.f,1.f);
+    const glm::vec2 full(vp.width,vp.height), from = glm::floor((low*.5f+.5f)*full), to = glm::ceil((high*.5f+.5f)*full);
+    if (to.x <= from.x || to.y <= from.y) return;
+    const vk::Rect2D area{{int32_t(from.x),int32_t(from.y)},{uint32_t(to.x-from.x),uint32_t(to.y-from.y)}};
+    const vec3 n = glm::normalize(chosen->normal);
+    const glm::vec4 plane(n,-glm::dot(n,chosen->center));
+    glm::mat4 flip(1);
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) flip[i][j] -= 2*n[i]*n[j];
+    flip[3] = glm::vec4(-2*plane.w*n,1);
+    glm::mat4 seen = data.viewProjection*flip;
+    // A profundidade é a distância ao vidro: cresce com a do olho e corta quem está atrás dele.
+    for (int i = 0; i < 4; ++i) seen[i].z = .5f*plane[i];
+    glm::mat4 crop(1);
+    const glm::vec2 fit = 2.f/glm::max(high-low,glm::vec2(1e-4f));
+    crop[0][0] = fit.x;
+    crop[1][1] = fit.y;
+    crop[3] = glm::vec4(-(low+high)*.5f*fit,0,1);
+    const Frustum cropped(crop*seen);
+    // A parede não está neste passe: só entra quem está no mesmo cômodo, com folga no vão da porta.
+    const Bounds home{vec3(data.probeCenter),vec3(data.probeExtent)+.3f};
+    const Bounds* within = vec3(data.probeExtent) == vec3(0) ? nullptr : &home;
+    if (std::ranges::none_of(mesh->parts,[&](const auto& part) { return cropped.sees(part.bounds); })) return;
+    if (!mirrorDepth.handle) mirrorDepth.create(gpu,vp,depthFormat,Usage::eDepthStencilAttachment);
+    transition(cmd, mirrorDepth.handle, mirrorDepth.range, Layout::eUndefined, Layout::eDepthStencilAttachmentOptimal,
+               depthStages, Access::eDepthStencilAttachmentWrite, depthStages, Access::eDepthStencilAttachmentWrite);
+    vk::MemoryBarrier2 ready{.srcStageMask = render, .srcAccessMask = write,
+        .dstStageMask = render, .dstAccessMask = write | Access::eColorAttachmentRead};
+    cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &ready});
+    vk::RenderingAttachmentInfo color{.imageView = *frame.lit.view, .imageLayout = Layout::eColorAttachmentOptimal,
+        .loadOp = vk::AttachmentLoadOp::eLoad, .storeOp = vk::AttachmentStoreOp::eStore};
+    vk::RenderingAttachmentInfo depth{.imageView = *mirrorDepth.view, .imageLayout = Layout::eDepthStencilAttachmentOptimal,
+        .loadOp = vk::AttachmentLoadOp::eClear, .storeOp = vk::AttachmentStoreOp::eDontCare,
+        .clearValue = vk::ClearDepthStencilValue{1.f,0}};
+    cmd.beginRendering({.renderArea = area, .layerCount = 1, .colorAttachmentCount = 1,
+                        .pColorAttachments = &color, .pDepthAttachment = &depth});
+    viewport(cmd, vp);
+    cmd.setScissor(0,area);
+    scene.drawMirrored(cmd,seen,cropped,within);
+    cmd.endRendering();
+}
+
 void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targetView, const View& view,
                              bool panel, Buffer* capture, vk::Extent2D area, bool present, bool feedFrame) {
     auto& scene = *active;
@@ -1194,8 +1266,12 @@ void Renderer::State::encode(Frame& frame, vk::Image target, vk::ImageView targe
         else cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, scene.pipelines[Pass::Lighting]);
         cmd.draw(3,1,0,0);
     }
-    mark(Lighting);
     cmd.endRendering();
+    if (view.body && view.reflections && view.debug == 0 && !traced && !countOverdraw && !feedFrame) {
+        mirrorBodies(cmd,frame,data,view,vp);
+        cmd.pushConstants(*scene.layout,vk::ShaderStageFlagBits::eVertex,0,sizeof(placement),placement.data());
+    }
+    mark(Lighting);
     const bool televisionDrawn = view.debug == 0 && !countOverdraw && !view.televisions.empty();
     if (televisionDrawn) {
         vk::MemoryBarrier2 litReady{.srcStageMask = render, .srcAccessMask = write,
@@ -1702,6 +1778,7 @@ Resources Renderer::resources() const {
     r.indirect = bytes(scene.irradiance) + bytes(scene.bounce[0]) + bytes(scene.bounce[1]);
     r.shadows = bytes(scene.shadow) + bytes(scene.lampShadow) + bytes(scene.fixedShadow) + bytes(scene.farShadow);
     r.probes = bytes(scene.probe) + bytes(scene.probeDepth);
+    if (s.mirrorDepth.handle) r.probes += bytes(s.mirrorDepth);
     for (const auto& f : s.frames) {
         r.frames += bytes(f.depth) + bytes(f.radiance) + bytes(f.surfaces) + bytes(f.pigments)
                   + bytes(f.lit) + bytes(f.history) + bytes(f.fog.light) + bytes(f.fog.air) + bytes(f.fog.opaque)

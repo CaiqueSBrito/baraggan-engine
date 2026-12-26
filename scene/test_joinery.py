@@ -7,6 +7,7 @@ import architecture
 import damage
 import house
 import joinery
+import project
 
 
 def _box(size, center=(0, 0, 0), material='wainscot_frame', **fields):
@@ -77,7 +78,7 @@ class JoineryShapeTest(unittest.TestCase):
 
 class SalaAfterDamageTest(unittest.TestCase):
     def test_sala_pieces_stay_inside_their_limits_after_damage(self):
-        plan = house.load(Path('plan.json'))
+        plan = house.load(project.PLAN)
         # Rombo sobre a parede norte da Sala (linha z=-0.73), cruzando rodapé e almofada.
         damage.apply(plan, [dict(id='A/wall/sala/north', x=-2.1, z=-0.73, height=.25, pd=2, radius=.35, side=1)])
         checked = 0

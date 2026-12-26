@@ -7,6 +7,7 @@ import shutil
 
 import bake
 import editing
+import project
 import unity_finishes
 
 KEEP = 4
@@ -17,7 +18,7 @@ def _fingerprint(library):
     scene = bake.SCENE_DIR
     files = [library, scene / 'scene.json', *unity_finishes.source_files(),
              *(file for file in scene.glob('*.py') if not file.name.startswith('test_'))]
-    for folder, _, names in os.walk(bake.ASSET_DIR):
+    for folder, _, names in os.walk(project.MODELS):
         files += [Path(folder, name) for name in names]
     return sorted((str(file), status.st_size, status.st_mtime_ns) for file in files for status in [file.stat()])
 

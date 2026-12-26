@@ -81,8 +81,19 @@ static const float3 clothes[15] = {float3(.20,.30,.42), float3(.06,.09,.15), flo
     float3(.03,.05,.14), float3(.34,.16,.10), float3(.33,.27,.12), float3(.48,.26,.24), float3(.21,.27,.32),
     float3(.66,.64,.58)};
 
+#ifdef MIRROR
+[[vk::binding(6)]] Sampler2D<float4> mirrorSurface;
+[[vk::binding(7)]] Sampler2D<float4> mirrorPigment;
+#endif
+
 [shader("fragment")]
 Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
+#ifdef MIRROR
+    // Só onde a tela mostra metal liso: a moldura e o que está na frente do espelho ficam como estão.
+    float4 mirrorTint = mirrorPigment.Load(int3(int2(s.position.xy),0));
+    if (mirrorTint.a < .4 || mirrorSurface.Load(int3(int2(s.position.xy),0)).a > .16) discard;
+    frontFace = !frontFace; // A imagem rebatida inverte as faces.
+#endif
     Targets result;
 #ifndef BLEND
     // Transparentes apenas no passe BLEND, sobre o lit já formado.
@@ -405,6 +416,9 @@ Targets main(Surface s, bool frontFace : SV_IsFrontFace) {
 #ifdef BLEND
     result.color = float4(light, saturate(aux.a));
 #else
+#ifdef MIRROR
+    light *= mirrorTint.rgb * mirrorTint.rgb;
+#endif
     result.color = float4(light, 1.);
 #endif
     return result;

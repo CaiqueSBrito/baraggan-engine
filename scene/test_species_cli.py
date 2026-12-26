@@ -13,6 +13,7 @@ from unittest import mock
 
 import actors
 import dev
+import project
 import species
 from test_species import armed, note, part, sense, skill
 
@@ -29,9 +30,9 @@ class SpeciesCliTests(unittest.TestCase):
         self.cli_dir.mkdir()
         self.env = os.environ | {'PYTHONDONTWRITEBYTECODE': '1'}
         for module, attr, value in (
-            (species, 'SCENE', self.cli_dir),
-            (species, 'PACKAGES', self.cli_dir / 'pacotes'),
-            (actors, 'SCENE', self.cli_dir),
+            (project, 'CREATURES', self.cli_dir / 'criaturas'),
+            (project, 'SCENES', self.cli_dir / 'cenas'),
+            (project, 'BUILD', self.cli_dir),
         ):
             patcher = mock.patch.object(module, attr, value)
             patcher.start()
@@ -103,13 +104,13 @@ class SpeciesCliTests(unittest.TestCase):
 
         created = self.ok('new', 'Rastejador do porão')
         self.assertIsNone(created['token'])
-        self.assertFalse((self.cli_dir / 'species').exists())
+        self.assertFalse((self.cli_dir / 'criaturas').exists())
 
         glb = armed(self.root / 'corpo.glb')
         imported = self.ok('import', '--species', '-', '--target', 'modelo', '--file', str(glb),
                            stdin=json.dumps(created['especie'], ensure_ascii=False))
         resource = imported['especie']['corpo']['modelo']['recurso']
-        self.assertTrue((self.cli_dir / resource).is_file())
+        self.assertTrue((self.cli_dir / 'cenas' / resource).is_file())
 
         value = self.complete_species_steps(imported['especie'])
         ident = value['id']
@@ -136,7 +137,7 @@ class SpeciesCliTests(unittest.TestCase):
 
         published = self.ok('publish', ident, '--token', saved['token'])
         self.assertEqual(published['publicada'], ident)
-        package = self.cli_dir / 'pacotes' / f'{ident}.vig'
+        package = self.cli_dir / 'especies' / f'{ident}.vig'
         self.assertTrue(package.is_file())
         self.assertGreater(package.stat().st_size, 0)
         listed = self.ok('list')
@@ -145,19 +146,18 @@ class SpeciesCliTests(unittest.TestCase):
         # Mesmo fluxo direto em species.Shelf, para conferir paridade byte a byte.
         editor_dir = self.root / 'editor'
         editor_dir.mkdir()
-        shelf = species.Shelf(editor_dir, editor_dir / 'dev' / 'especies', editor_dir / 'pacotes')
+        shelf = species.Shelf(editor_dir / 'criaturas', editor_dir / 'cenas', editor_dir / 'dev' / 'especies', editor_dir / 'pacotes')
         ed_created = shelf.request({'op': 'new', 'nome': 'Rastejador do porão'})
         ed_imported = shelf.request({'op': 'import', 'especie': ed_created['especie'],
                                      'alvo': 'modelo', 'arquivo': str(glb)})
         ed_value = self.complete_species_steps(ed_imported['especie'])
         ed_saved = shelf.request({'op': 'save', 'especie': ed_value, 'token': None})
-        with mock.patch.object(actors, 'SCENE', editor_dir):
-            shelf.request({'op': 'publish', 'id': ident, 'token': ed_saved['token']})
+        shelf.request({'op': 'publish', 'id': ident, 'token': ed_saved['token']})
 
-        self.assertEqual((self.cli_dir / 'species' / f'{ident}.json').read_bytes(),
-                         (editor_dir / 'species' / f'{ident}.json').read_bytes())
-        self.assertEqual((self.cli_dir / resource).read_bytes(),
-                         (editor_dir / resource).read_bytes())
+        self.assertEqual((self.cli_dir / 'criaturas' / f'{ident}.json').read_bytes(),
+                         (editor_dir / 'criaturas' / f'{ident}.json').read_bytes())
+        self.assertEqual((self.cli_dir / 'cenas' / resource).read_bytes(),
+                         (editor_dir / 'cenas' / resource).read_bytes())
 
     def test_stale_or_missing_token_is_refused(self):
         value = self.ok('new', 'Velha')['especie']
@@ -168,7 +168,7 @@ class SpeciesCliTests(unittest.TestCase):
         value['nome'] = 'Nova'
         card = self.write_json('velha.json', value)
         self.ok('save', '--species', str(card), '--token', first)
-        disk_path = self.cli_dir / 'species' / f'{ident}.json'
+        disk_path = self.cli_dir / 'criaturas' / f'{ident}.json'
         before = disk_path.read_bytes()
 
         for expected_field, args in (
@@ -197,7 +197,7 @@ class SpeciesCliTests(unittest.TestCase):
         saved_value = self.ok('new', 'Intacta')['especie']
         saved_card = self.write_json('intacta.json', saved_value)
         self.ok('save', '--species', str(saved_card))
-        disk_path = self.cli_dir / 'species' / f'{saved_value["id"]}.json'
+        disk_path = self.cli_dir / 'criaturas' / f'{saved_value["id"]}.json'
         before = disk_path.read_bytes()
 
         broken = self.root / 'quebrado.json'
@@ -223,7 +223,7 @@ class SpeciesCliTests(unittest.TestCase):
         ident = value['id']
         card = self.write_json('erros.json', value)
         self.ok('save', '--species', str(card))
-        disk_path = self.cli_dir / 'species' / f'{ident}.json'
+        disk_path = self.cli_dir / 'criaturas' / f'{ident}.json'
         before = disk_path.read_bytes()
 
         def mutate_life(v):
@@ -256,8 +256,8 @@ class SpeciesCliTests(unittest.TestCase):
                            stdin=json.dumps(base_created, ensure_ascii=False))['especie']
         complete = self.complete_species_steps(imported)
         b_id = complete['id']
-        b_path = self.cli_dir / 'species' / f'{b_id}.json'
-        package = self.cli_dir / 'pacotes' / f'{b_id}.vig'
+        b_path = self.cli_dir / 'criaturas' / f'{b_id}.json'
+        package = self.cli_dir / 'especies' / f'{b_id}.vig'
 
         def bad_angle(v):
             v['mente']['sentidos'][0]['angulo'] = 400.0

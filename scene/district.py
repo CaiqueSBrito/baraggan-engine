@@ -10,6 +10,7 @@ from string import ascii_uppercase
 import grounds
 import house
 import polygons
+import project
 import scenery
 import streets
 from architecture import _WALL_DEPTH
@@ -17,9 +18,6 @@ from structure import Building, Invalid, bounds, intersects, key, vector
 
 
 FORMAT = 1
-DEFAULT_PLAN = Path(__file__).with_name('plan.json')
-# Dois ambientes: a planta não fica sem cômodo, então dá para refazer um de cada vez.
-EMPTY_PLAN = Path(__file__).with_name('plantas') / 'vazia.json'
 
 
 # Sem cor, frente ou luz na porta, a construção escolhe pela rua mais próxima e pelo ID.
@@ -167,7 +165,7 @@ def _relative(plan, folder):
 def start(path):
     """Grava um bairro novo com uma rua e uma casa jogável; o resto nasce no editor."""
     path = Path(path).resolve()
-    rows = (dict(id='A', classification='playable', position=[0, 0, 0], plan=_relative(DEFAULT_PLAN, path.parent)),
+    rows = (dict(id='A', classification='playable', position=[0, 0, 0], plan=_relative(project.PLAN, path.parent)),
             dict(id='R1', classification='street', position=[2.5, 0, _FRONT_ROAD], size=[72, 0, streets.WIDTH]))
     lines = ',\n'.join('    ' + json.dumps(row, ensure_ascii=False) for row in rows)
     try:
@@ -255,11 +253,12 @@ def _tidy(row):
         del row['kind']
 
 
-def edit(buildings, content, action, draft=None, folder=DEFAULT_PLAN.parent):
+def edit(buildings, content, action, draft=None, folder=None):
     """Aplica uma operação do editor a cópias da lista de lotes e do conteúdo de autoria.
 
     `draft` é o lote da casa aberta com o que ainda não foi salvo: a cópia dela nasce dele.
     `folder` é a pasta do arquivo do bairro, de onde sai o caminho da planta de uma casa nova."""
+    folder = project.SCENES if folder is None else folder
     buildings, content = deepcopy(buildings), deepcopy(content)
     rows = {row['id']: row for row in buildings}
     op = action['op']
@@ -285,7 +284,7 @@ def edit(buildings, content, action, draft=None, folder=DEFAULT_PLAN.parent):
         identifier = _free_id(rows)
         x, z = _measures(action.get('position'), 2, identifier, 'position')
         buildings.append(dict(id=identifier, classification='playable', position=[x, 0, z],
-                              plan=_relative(EMPTY_PLAN, folder)))
+                              plan=_relative(project.EMPTY_PLAN, folder)))
         return buildings, content
     target = action.get('id')
     row = rows.get(target)

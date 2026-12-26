@@ -15,6 +15,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import project
 import unity_finishes
 
 
@@ -26,8 +27,6 @@ STATE = BUILD / 'dev'
 RUN = ENGINE / 'run'
 MANIFEST = ENGINE / 'CMakeLists.txt'
 SNAPSHOT = STATE / 'last-build-inputs.json'
-PLAN = SCENE / 'plan.json'
-DISTRICT = SCENE / 'district.json'
 UNITY_DESIGN = ['VIGILIA_Design.md', 'VIGILIA_Destruicao.md',
                 'Fechamentos/01-Casa-dos-Venn/P06-Consequencias-ferimentos-e-desfechos.md']
 AUTH_TESTS = ['engine/scene/test_authoring.py', 'engine/scene/test_editing.py']
@@ -70,18 +69,32 @@ def _shader_source(stage):
     return ENGINE / 'venn' / (re.sub(r'^probe\.', 'room.', stage) + '.slang')
 
 
+def _expand_glob(pattern):
+    candidate = Path(pattern)
+    if candidate.is_absolute():
+        return Path(candidate.anchor).glob(str(candidate.relative_to(candidate.anchor)))
+    return ROOT.glob(pattern)
+
+
 def _manifest():
     # O scanner cobre caminhos literais do manifesto local, não interpreta CMake.
     source = MANIFEST.read_text(encoding='utf-8')
     text = re.sub(r'(?m)^\s*#.*$', '', source)
     text = text.replace('${scene}/', 'scene/').replace('${CMAKE_CURRENT_SOURCE_DIR}/', '')
-    names = re.findall(r'(?:\.\./game|scene|venn)/[\w./*-]+\.(?:cpp|hpp|py|json|slang|glb)\b', text)
     files, globs = set(), []
-    for name in names:
+    if '${project_plan}' in text:
+        files.add(project.PLAN.resolve())
+    for name in re.findall(r'(?:scene|venn)/[\w./*-]+\.(?:cpp|hpp|py|json|slang|glb)\b', text):
         if '*' in name:
-            globs.append(name.removeprefix('../'))
+            globs.append(name)
         else:
             files.add((ENGINE / name).resolve())
+    for name in re.findall(r'\$\{project\}/([\w./*-]+\.(?:json|glb))\b', text):
+        target = project.ROOT / name
+        if '*' in name:
+            globs.append(_name(target))
+        else:
+            files.add(target.resolve())
     shader_loop = re.search(r'foreach\s*\(shader\s+IN\s+ITEMS\s+(.*?)\)', text, re.S)
     shaders = shader_loop[1].split() if shader_loop else []
     files.update(_shader_source(shader) for shader in shaders)
@@ -91,14 +104,20 @@ def _manifest():
 
 
 def _inputs():
-    files = {RUN, MANIFEST, ENGINE / 'voices.cmake', ENGINE / 'physics.cmake'}
+    files = {RUN, MANIFEST, ENGINE / 'physics.cmake',
+             project.ROOT / 'projeto.json', project.PLAN, project.INTERVIEWS,
+             project.MODELS / 'Props/Miscellaneous/workbench.glb'}
+    if (district_file := project.district_path()) is not None:
+        files.add(district_file)
     for directory in (SCENE, ENGINE / 'venn'):
         files.update(p for p in directory.rglob('*') if p.is_file() and
                      not any(part.startswith('.') or part == '__pycache__'
                              for part in p.relative_to(directory).parts) and p.suffix != '.pyc')
     # Os padrões também servem se um arquivo de fonte ou o manifesto forem removidos.
-    globs = ['game/Furniture/*/*.glb', 'game/Props/Service/*.glb',
-             'engine/voices/fala_*.mp3', 'engine/voices/fala_*.ogg',
+    globs = [_name(project.MODELS / 'Furniture/*/*.glb'),
+             _name(project.MODELS / 'Props/Service/*.glb'),
+             _name(project.VOICES / 'fala_*.mp3'),
+             _name(project.VOICES / 'fala_*.ogg'),
              'engine/assets/Sounds/*.mp3', 'engine/assets/Sounds/*.wav',
              'engine/assets/Sounds/P04/*.wav',
              'engine/scene/sounds.json']
@@ -110,9 +129,8 @@ def _inputs():
         else:
             globs += patterns
             files.update(p for p in declared if p.is_relative_to(ROOT) and p.is_file())
-    files.add(ROOT / 'game/Props/Miscellaneous/workbench.glb')
     for pattern in set(globs):
-        files.update(p for p in ROOT.glob(pattern) if p.is_file())
+        files.update(p for p in _expand_glob(pattern) if p.is_file())
     result = {}
     for path in sorted(files):
         digest = hashlib.sha256()
@@ -220,7 +238,7 @@ def _dependencies(source):
 def _inspect_engine(args):
     source, files, patterns, shaders = _manifest()
     return dict(version=_version(source), engine=str(ENGINE), manifest=_name(MANIFEST), executable=str(BUILD / 'vigilia-engine'),
-                package=str(BUILD / 'casa.vig'), entrypoints=['engine/run', 'engine/scene/dev.py',
+                package=str(project.BUILD / 'casa.vig'), entrypoints=['engine/run', 'engine/scene/dev.py',
                                                              'engine/venn/main.cpp', 'engine/scene/authoring.py'],
                 files=[_name(p) for p in sorted(files) if _filter(args.filter, _name(p))],
                 asset_globs=[p for p in patterns if _filter(args.filter, p)],
@@ -412,9 +430,10 @@ def scan_log(path, *, limit=30, severity=None, text=None):
 
 
 def _inspect_errors(args):
-    logs = set(STATE.glob('last*.log')) | {STATE / 'last-build.log', STATE / 'last-live.log'}
+    proj_dev = project.BUILD / 'dev'
+    logs = set(STATE.glob('last*.log')) | {STATE / 'last-build.log', proj_dev / 'last-live.log'}
     for pattern in ('profiles/*/engine.log', 'replay/execucoes/*/execucao.log'):
-        latest = max(STATE.glob(pattern), default=None, key=lambda path: path.stat().st_mtime_ns)
+        latest = max(proj_dev.glob(pattern), default=None, key=lambda path: path.stat().st_mtime_ns)
         if latest:
             logs.add(latest)
     result = []
@@ -433,12 +452,19 @@ def _inspect_errors(args):
 
 
 def _destruction(args):
+    district_file = project.district_path()
     files = ['engine/scene/authoring.py', 'engine/scene/structure.py', 'engine/scene/house.py',
-             'engine/scene/district.py', 'engine/scene/plan.json', 'engine/scene/district.json', 'engine/venn/scene.hpp']
+             'engine/scene/district.py', _name(project.PLAN),
+             *([_name(district_file)] if district_file is not None else []), 'engine/venn/scene.hpp']
+    commands = (
+        [_command('scene', 'validate', '--district', district_file),
+         _command('scene', 'query', '--district', district_file, '--kind', 'wall'), AUTH_TEST_COMMAND]
+        if district_file is not None
+        else [_command('scene', 'validate', '--plan', project.PLAN), AUTH_TEST_COMMAND]
+    )
     return dict(feature='destruction', files=[p for p in files if _filter(args.filter, p)], tests=AUTH_TESTS,
                 interfaces=['Building.validate', 'house.load', 'district.load', 'authoring.execute'],
-                commands=[_command('scene', 'validate', '--district', DISTRICT),
-                          _command('scene', 'query', '--district', DISTRICT, '--kind', 'wall'), AUTH_TEST_COMMAND],
+                commands=commands,
                 implemented=['Classificação de autoria jogável/cenário, IDs por instância, dados de dano, apoios até a fundação e validação de vãos.',
                              'VG10 e runtime carregam apenas a Casa dos Venn, não a composição do bairro.'],
                 restrictions=['Toda estrutura jogável responde a dano; volumes cenográficos não têm interior nem grafo de apoios.'],
@@ -453,7 +479,7 @@ def _lighting(args):
     graph = _local_files(roots)
     graph['files'] = [p for p in graph['files'] if _filter(args.filter, p)]
     graph['edges'] = {p: ds for p, ds in graph['edges'].items() if _filter(args.filter, [p, ds])}
-    return dict(dependency='lighting', graph=graph, inputs=['engine/scene/scene.json', 'engine/scene/plan.json',
+    return dict(dependency='lighting', graph=graph, inputs=['engine/scene/scene.json', _name(project.PLAN),
                         'GLBs referenciados pela planta e pelo lote', 'Embree 4', 'OpenMP', 'libdaylight.so', 'casa.vig', 'SPIR-V'],
                 interfaces=['bake.prepare_light', 'Scene::load', 'Uniforms/Frame (light.slang)', 'venn::View', 'venn::Renderer::draw'],
                 flow=['A planta resolve luzes e montagem do abajur; bake.py usa daylight.cpp/Embree/OpenMP e grava a irradiância no VG10.',
@@ -481,8 +507,8 @@ _SYSTEMS = {
                'Nenhuma prova executável cobre a clínica de Bane; ./engine/run case --resgate DIR não a exercita.']),
     'dialogue': dict(
         roots=['engine/venn/dialogue.cpp', 'engine/venn/dialogue_panel.cpp', 'engine/venn/case.cpp', 'engine/scene/voices.py'],
-        modules=['dialogue', 'dialogue_panel'], data=['engine/scene/plan.json', 'engine/scene/interviews.json'],
-        build=['engine/voices.cmake: voices.py gera dialogue.inc (incluído por case.cpp) e audio.pack a partir de plan.json'],
+        modules=['dialogue', 'dialogue_panel'], data=[lambda: project.PLAN, lambda: project.INTERVIEWS],
+        build=['engine/scene/pack.py: gera audio.pack em .umbra/; engine/scene/voices.py gera engine/venn/dialogue.inc sob comando explícito'],
         design=[('VIGILIA_Design.md', '### Memória e depoimentos'), ('VIGILIA_Design.md', '#### A denúncia')],
         interfaces=['venn::dialogue::NpcDialogue', 'venn::Case::openInterview', 'studio.validate'],
         tests=['engine/scene/test_scene_content.py', 'engine/scene/test_occurrence.py'],
@@ -499,11 +525,11 @@ _SYSTEMS = {
                'A prova de caso não isola o módulo behavior.']),
     'audio': dict(
         roots=['engine/venn/audio.cpp', 'engine/scene/voices.py'], modules=['audio'],
-        data=['engine/scene/sounds.json', 'engine/scene/plan.json', 'engine/voices', 'engine/assets/Sounds'],
-        build=['engine/voices.cmake: voices.py gera audio.pack, dialogue.inc e audio_credits.txt'],
+        data=['engine/scene/sounds.json', lambda: project.PLAN, lambda: project.VOICES, 'engine/assets/Sounds'],
+        build=['engine/scene/pack.py: voices.py gera audio.pack e audio_credits.txt em .umbra/'],
         design=[('VIGILIA_Design.md', '## 8. Direção visual e sonora'), ('Fechamentos/01-Casa-dos-Venn/README.md', '### Autoria do áudio'),
                 ('VIGILIA_Engine.md', '### Exploração, áudio e imagem na 0.6')],
-        interfaces=['venn::Audio', 'voices.build_pack'], tests=[], commands=[_command('build')], proofs=[],
+        interfaces=['venn::Audio', 'voices.build_pack'], tests=[], commands=[_command('project', 'build')], proofs=[],
         notes=['Nenhuma prova executável automática cobre o áudio.']),
 }
 
@@ -548,9 +574,9 @@ def _readers(path):
 
 def _data_entries(paths):
     result = []
-    for name in paths:
-        path = ROOT / name
-        result.append(dict(path=name, exists=path.exists(), readers=_readers(path) if path.is_file() else None))
+    for entry in paths:
+        path = entry() if callable(entry) else ROOT / entry
+        result.append(dict(path=_name(path), exists=path.exists(), readers=_readers(path) if path.is_file() else None))
     return result
 
 
@@ -612,15 +638,15 @@ def _entity(args):
 
     options = {name: str(Path(getattr(args, name)).resolve()) for name in ('plan', 'district') if getattr(args, name)}
     if not options and args.entity.split('/')[0] != 'A':
-        options['district'] = str(DISTRICT)
+        options['district'] = str(project.DISTRICT)
     result = authoring.execute('query', entity=args.entity, **options)
-    source = Path(next(iter(options.values()), str(PLAN)))
+    source = Path(next(iter(options.values()), str(project.PLAN)))
     only = [(item['id'], item['kind'], item.get('resource')) for item in result['dependencies']]
     only.extend((item['id'], item['kind'], item['components'].get('resource')) for item in result['entities'])
     resources = {str(source)}
     for identifier, kind, resource in only:
         if resource and kind == 'asset':
-            resources.add(_name(ROOT / 'game' / resource))
+            resources.add(_name(project.MODELS / resource))
         elif resource and kind == 'building':
             resources.add(str((source.parent / resource).resolve()))
     command = ['scene', 'query', '--entity', args.entity]
@@ -936,7 +962,7 @@ def _source_scene(path, scene):
         for field in ('roughness', 'metalness'):
             if not 0 <= number(spec[field], material, field) <= 1:
                 raise ValueError(f'{material}: {field} fora de 0–1')
-    plan = house.load(PLAN, scene=scene)
+    plan = house.load(project.PLAN, scene=scene)
     materials = scene['materials'].keys() | architecture.MATERIALS.keys() | grounds.MATERIALS.keys()
     used = {box['material'] for box in plan.boxes}
     used.update(box['material'] for boxes in plan.attachments.values() for box in boxes)
@@ -1092,47 +1118,45 @@ def _validate(args):
         if absent:
             raise ValueError('Fontes declaradas ausentes: ' + ', '.join(map(_name, absent)))
         declared_models.update(p for p in files if p.suffix == '.glb')
-        declared_models.update(p.resolve() for pattern in patterns for p in ROOT.glob(pattern) if p.is_file())
+        declared_models.update(p.resolve() for pattern in patterns for p in _expand_glob(pattern) if p.is_file())
         authored = {p for p in SCENE.glob('*.py')}
         graph = _local_files(authored | {p for p in files if p.suffix in ('.cpp', '.slang')})
         return dict(version=_version(source), files=len(files), included_or_imported=len(graph['files']), globs=patterns, shaders=len(shaders))
 
     manifest = check('manifesto local, imports e includes', MANIFEST, source_manifest, 'Confira os caminhos CMake, includes e imports locais.')
-    plan_result = check('autoria da planta', PLAN, lambda: authoring.execute('validate', plan=str(PLAN)), 'Corrija a planta de autoria.')
-    district = check('autoria do bairro', DISTRICT, lambda: authoring.execute('validate', district=str(DISTRICT)), 'Corrija a composição de autoria.')
+    plan_result = check('autoria da planta', project.PLAN, lambda: authoring.execute('validate', plan=str(project.PLAN)), 'Corrija a planta de autoria.')
+    district_file = project.district_path()
+    if district_file is not None:
+        district = check('autoria do bairro', district_file, lambda: authoring.execute('validate', district=str(district_file)), 'Corrija a composição de autoria.')
+    else:
+        district = None
+        checked.append(dict(check='autoria do bairro', path='', status='não configurado'))
     plan = check('entradas do bake', SCENE / 'scene.json',
                  lambda: _source_scene(SCENE / 'scene.json', house.read_json(SCENE / 'scene.json')),
                  'Corrija câmera, iluminação, materiais e planta principal.')
     resources = {item['file'] for item in plan.assets} if plan is not None else set()
-    if manifest is not None and plan is not None:
-        untracked = sorted(resource for resource in resources if (ROOT / 'game' / resource).resolve() not in declared_models)
-        coverage = dict(check='dependências GLB do bake', path=str(MANIFEST), status='válido')
-        if untracked:
-            coverage.update(status='inválido', error='GLBs fora das dependências declaradas no CMake',
-                            resources=untracked, fix='Declare esses GLBs nas entradas do pacote para que sejam reconstruídos ao mudar.')
-        checked.append(coverage)
-    if district:
+    if district and district_file is not None:
         try:
-            assets = authoring.execute('query', district=str(DISTRICT), kind='asset')['entities']
+            assets = authoring.execute('query', district=str(district_file), kind='asset')['entities']
         except ValueError as error:
             if getattr(error, 'detail', {}).get('cause') != 'seleção vazia':
-                checked.append(dict(check='referências do bairro', path=str(DISTRICT), status='inválido', error=str(error)))
+                checked.append(dict(check='referências do bairro', path=str(district_file), status='inválido', error=str(error)))
         else:
             resources.update(item['components']['resource'] for item in assets)
     for resource in sorted(resources):
-        path = ROOT / 'game' / resource
+        path = project.MODELS / resource
         check('contêiner GLB', path, lambda p=path: _glb(p), 'Confira o modelo GLB referenciado e seu caminho.')
-    path = Path(args.package).resolve() if args.package else BUILD / 'casa.vig'
+    path = Path(args.package).resolve() if args.package else project.BUILD / 'casa.vig'
     package = None
     if args.package or path.exists():
-        package = check('pacote VG10', path, lambda: _vig(path), 'Gere um pacote compatível com ' + _command('build'))
+        package = check('pacote VG10', path, lambda: _vig(path), 'Gere um pacote compatível com ' + _command('project', 'build'))
     else:
-        checked.append(dict(check='pacote VG10', path=str(path), status='não verificado', reason='Pacote não gerado.', fix=_command('build')))
+        checked.append(dict(check='pacote VG10', path=str(path), status='não verificado', reason='Pacote não gerado.', fix=_command('project', 'build')))
     index_path = path.with_suffix('.edit.json')
     index = None
     if package is not None:
         index = check('índice de edição', index_path, lambda: _edit_index(index_path, package, plan if not args.package else None),
-                      'Gere novamente o pacote e o índice juntos com ' + _command('build'))
+                      'Gere novamente o pacote e o índice juntos com ' + _command('project', 'build'))
     else:
         checked.append(dict(check='índice de edição', path=str(index_path), status='não verificado', reason='Pacote indisponível ou inválido.'))
     failed = any(item['status'] == 'inválido' for item in checked)

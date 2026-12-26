@@ -13,6 +13,7 @@ import house
 import occurrence
 import occurrence_editing
 from occurrence_editing import Desk
+import project
 import studio
 from structure import Invalid
 
@@ -23,13 +24,14 @@ class DeskTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = root = Path(temp.name).resolve()
         self.path = root / 'district.json'
-        self.path.write_bytes(district.DEFAULT_PLAN.with_name('district.json').read_bytes())
-        self.path.with_name('plan.json').write_bytes(district.DEFAULT_PLAN.read_bytes())
-        self.cases = root / 'occurrences'
+        self.path.write_bytes(project.DISTRICT.read_bytes())
+        self.path.with_name('plan.json').write_bytes(project.PLAN.read_bytes())
+        self.cases = root / 'ocorrencias'
         self.cases.mkdir()
-        for name, value in (('SCENE_DIR', root), ('OCCURRENCES_DIR', self.cases), ('PACKAGE_ROOT', root / 'packages'),
-                            ('VIG_PLAN', root / 'plan.json'), ('VIG_PACKAGE', root / 'casa.vig')):
-            patch = mock.patch.object(occurrence, name, value)
+        for owner, name, value in ((project, 'SCENES', root), (project, 'OCCURRENCES', self.cases),
+                                   (project, 'PLAN', root / 'plan.json'),
+                                   (project, 'BUILD', root)):
+            patch = mock.patch.object(owner, name, value)
             patch.start()
             self.addCleanup(patch.stop)
         self.desk = Desk(root)
@@ -61,7 +63,7 @@ class DeskTests(unittest.TestCase):
 
     def prepare(self, identifier):
         """Deixa a ocorrência como o preparo a deixa, sem gerar geometria."""
-        package = occurrence.PACKAGE_ROOT / identifier / 'casa.vig'
+        package = occurrence.package_root() / identifier / 'casa.vig'
         package.parent.mkdir(parents=True, exist_ok=True)
         package.write_bytes(bake.MAGIC.ljust(bake.HEADER.size, b'\0'))
         package.with_suffix('.edit.json').write_text('{}')

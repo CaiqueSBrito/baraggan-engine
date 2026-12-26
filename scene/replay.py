@@ -6,15 +6,19 @@ import re
 import subprocess
 import tempfile
 
+import project
 import scenario
 
 ENGINE = Path(__file__).resolve().parents[1]
-ROOT = ENGINE / 'build' / 'dev' / 'replay'
 SCENARIOS = ('entrar_casa', 'subir_escada', 'examinar_pista', 'mover_poltrona', 'abrir_porta')
 
 
+def _root():
+    return project.BUILD / 'dev' / 'replay'
+
+
 def _output(prefix):
-    runs = ROOT / 'execucoes'
+    runs = _root() / 'execucoes'
     runs.mkdir(parents=True, exist_ok=True)
     return Path(tempfile.mkdtemp(prefix=f'{prefix}-', dir=runs))
 
@@ -95,7 +99,7 @@ def _scenario(args):
 def _replay(args):
     if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', args.nome) is None:
         raise ValueError('Use um nome de rota com 1 a 64 letras ASCII, números, hífens ou sublinhados, começando por letra ou número')
-    route = ROOT / 'rotas' / f'{args.nome}.jsonl'
+    route = _root() / 'rotas' / f'{args.nome}.jsonl'
     if args.replay_action != 'record' and not route.is_file():
         raise ValueError(f'Rota não encontrada: {route}')
     return _run(args.replay_action, args.nome, route)

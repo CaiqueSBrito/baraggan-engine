@@ -8,6 +8,7 @@ import unittest
 import construction
 import editing
 import house
+import project
 from structure import Invalid
 import stretch
 
@@ -98,7 +99,7 @@ class FurnitureTests(unittest.TestCase):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name) / 'plan.json'
-        data = house.read_json(Path(house.__file__).with_name('plan.json'))
+        data = house.read_json(project.PLAN)
         # GLB locais só existem na pasta da cena: sem imports, instâncias e aparelhos que dependem deles.
         data['studio'].update(imports={}, instances={}, devices={})
         self.path.write_text(json.dumps(data))

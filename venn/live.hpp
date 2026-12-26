@@ -25,7 +25,8 @@ public:
     void poll(Renderer&, View&, int& period, int& sky);
     const View& display(const View& player);
     const char* capture() const { return path.empty() ? nullptr : path.c_str(); }
-    void presented(const Renderer&, const View&, const Exploration&);
+    void presented(const Renderer&, const View&, const Exploration* player);
+    void setIndex(std::filesystem::path index);
     void failed(const char* error);
 private:
     int listener, client = -1;

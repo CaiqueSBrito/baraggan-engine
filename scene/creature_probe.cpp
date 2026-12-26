@@ -10,58 +10,6 @@ extern "C" void* __wrap__Znwm(size_t size) {
     return __real__Znwm(size);
 }
 
-#ifdef ONLY_FLOOR
-// Só as rotas de chão, com a navigation.hpp que vier no caminho de inclusão: compara duas versões dela.
-#include <navigation.hpp>
-#include <renderer.hpp>
-#include <cstdio>
-#include <random>
-
-int main() {
-    using namespace venn;
-    Room room;
-    room.doors = 1;
-    room.hasNavigation = true;
-    const auto box = [&](float x0, float z0, float x1, float z1, float bottom, float top) {
-        room.bodies.push_back({{(x0+x1)/2,(z0+z1)/2},{(x1-x0)/2,(z1-z0)/2},{1,0},bottom,top});
-    };
-    box(-.05f,1,.05f,1.9f,.015f,2.1f); // Porta.
-    box(2,-2.6f,3,-2,0,.8f);
-    box(-4.6f,-2.6f,-4.2f,-2.2f,0,.5f);
-    box(-1,-1,1,1,0,.01f);
-    box(4.4f,2.4f,4.8f,2.8f,0,.9f);
-    box(-.1f,-3,.1f,1,0,2.84f);
-    box(-.1f,1.9f,.1f,3,0,2.84f);
-    box(-5.2f,-3.2f,-5,7.2f,0,2.84f);
-    box(5,-3.2f,5.2f,7.2f,0,2.84f);
-    room.bodies.push_back({{-2.5f,.5f},{.8f,.3f},{.8f,.6f},0,.7f});
-    room.removed.assign(room.bodies.size(),0);
-    room.zones = {{{-5,-3},{5,7},0,"embaixo"},{{-5,-3},{5,7},3,"em cima"}};
-    room.flights = {{{3.6f,5,3,6.5f},0}};
-    room.slabs = {{{-5,-3},{5,7},-.12f,0},{{-5,-3},{3.6f,7},2.84f,3},{{3.6f,-3},{5,3},2.84f,3},{{3.6f,6.5f},{5,7},2.84f,3},
-                  {{-4,3.5f},{-3,4.5f},5.84f,5.94f}};
-    View view{{0,1.6f,0},{0,0,1}};
-    const Terrain terrain = surroundings(room,{});
-    Navigator navigation(terrain,terrain.low,terrain.high);
-    navigation.rebuild(room);
-    std::mt19937 random(3);
-    const auto pick = [&](float low, float high) { return low+(high-low)*float(random()>>8)*0x1p-24f; };
-    for (int i = 0; i < 240; ++i) {
-        if (i%40 == 0) view.motion[0] = room.swung(0,i%80 ? 1.4f : 0);
-        navigation.updateGeometry(view);
-        const Traveler traveler = i%2 ? Traveler{.052f,.095f,.012f,true} : Traveler{.2f,1.6f};
-        glm::vec3 feet{pick(-5,5),random()%2*3.f,pick(-3,7)};
-        const glm::vec3 goal{pick(-5,5),random()%2*3.f,pick(-3,7)};
-        Route route;
-        float yaw = 0;
-        for (int k = 0; k < 150; ++k) {
-            const auto step = navigation.follow(route,feet,yaw,goal,1/15.f,1.36f,traveler,.05f);
-            std::printf("%a %a %a %a %a %d %zu\n",feet.x,feet.y,feet.z,yaw,step.traveled,step.arrived,route.points.size());
-        }
-        for (const auto& p : route.points) std::printf("%a %a %a %d\n",p.p.x,p.p.y,p.p.z,p.climb);
-    }
-}
-#else
 #include "../venn/creature.hpp"
 #include "../venn/renderer.hpp"
 #include <nlohmann/json.hpp>
@@ -251,4 +199,3 @@ int main() try {
     std::cerr << e.what() << '\n';
     return 1;
 }
-#endif

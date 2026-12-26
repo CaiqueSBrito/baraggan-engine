@@ -1,0 +1,7 @@
+{
+  "formato": 1,
+  "nome": "Bairro inicial",
+  "descricao": "Uma casa jogável, uma rua e o terreno prontos para expandir.",
+  "planta": "plan.json",
+  "bairro": "district.json"
+}

@@ -12,7 +12,7 @@ constexpr Sources sources[] = {
     {"dust.vert.spv","dust.frag.spv"}, {"dust.vert.spv","dust.frag.spv"}, {"glass.vert.spv","glass.frag.spv"},
     {"meter.comp.spv",nullptr}, {"screen.vert.spv","resolve.frag.spv"},
     {"tv_program.vertex.spv","tv_program.fragment.spv"}, {"shadow.vert.spv", nullptr},
-    {"actor.vert.spv","actor.frag.spv"}, {"probe_actor.vert.spv","probe_actor.frag.spv"},
+    {"actor.vert.spv","actor.frag.spv"}, {"probe_actor.vert.spv","probe_actor.frag.spv"}, {"probe_actor.vert.spv","mirror.frag.spv"},
     {"glass.vert.spv","dust.frag.spv"}, {"glass.vert.spv","dust.frag.spv"},
     {"shadow_cutout.vert.spv","shadow_cutout.frag.spv"},
     {"screen.vert.spv","motion.frag.spv"}, {"moving.vert.spv","moving.frag.spv"},
@@ -23,14 +23,15 @@ static_assert(std::size(sources) == Pipelines::count);
 
 inline void Scene::compile(const GPU& gpu, Format output) {
     // Publicação conjunta; os modos de diagnóstico são criados sob demanda.
+    const fs::path shaders = SDL_GetBasePath();
     Pipelines next;
     std::array<size_t,Pipelines::count> pending;
     size_t missing = 0;
     for (size_t i = 0; i < size_t(Pass::LightingRays); ++i) {
         auto [first,fragment] = sources[i];
         auto& times = next.times[i];
-        times[0] = fs::last_write_time(base / first);
-        if (fragment) times[1] = fs::last_write_time(base / fragment);
+        times[0] = fs::last_write_time(shaders / first);
+        if (fragment) times[1] = fs::last_write_time(shaders / fragment);
         if (pipelines.values[i] && times == pipelines.times[i]) continue;
         if (i < size_t(Pass::Overdraw) || i == size_t(Pass::ShadowsCutout) || pipelines.values[i])
             pending[missing++] = i;
@@ -62,7 +63,7 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Forma
         return gpu.device->createComputePipelineUnique({}, info).value;
     }
     const bool surface = pass == Pass::Surfaces || pass == Pass::Actors, shadow = pass == Pass::Shadows,
-               cube = pass == Pass::Probe || pass == Pass::ProbeActors;
+               cube = pass == Pass::Probe || pass == Pass::ProbeActors || pass == Pass::Mirror;
     const bool prepass = pass == Pass::Depth;
     const bool shadowCutout = pass == Pass::ShadowsCutout;
     const bool pane = pass == Pass::Glass;
@@ -167,8 +168,9 @@ inline vk::UniquePipeline Scene::createPipeline(const GPU& gpu, Pass pass, Forma
     if (pane) formats[0] = materialFormat;
     uint32_t count = shadow || prepass || shadowCutout ? 0u : surface ? 3u : pane || pass == Pass::Resolve ? 2u : 1u;
     vk::PipelineColorBlendStateCreateInfo blend{.attachmentCount = count, .pAttachments = attachments};
-    vk::DynamicState states[] = {vk::DynamicState::eViewport, vk::DynamicState::eScissor};
-    vk::PipelineDynamicStateCreateInfo dynamic{.dynamicStateCount = 2, .pDynamicStates = states};
+    // Só o espelho troca o descarte de faces por faixa.
+    vk::DynamicState states[] = {vk::DynamicState::eViewport, vk::DynamicState::eScissor, vk::DynamicState::eCullMode};
+    vk::PipelineDynamicStateCreateInfo dynamic{.dynamicStateCount = pass == Pass::Mirror ? 3u : 2u, .pDynamicStates = states};
     vk::PipelineRenderingCreateInfo target{.colorAttachmentCount = count,
         .pColorAttachmentFormats = formats, .depthAttachmentFormat = depthTest ? depthFormat : Format::eUndefined};
     vk::GraphicsPipelineCreateInfo info{.pNext = &target, .stageCount = shadow || prepass ? 1u : 2u, .pStages = shaders,

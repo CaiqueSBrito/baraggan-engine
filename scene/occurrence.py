@@ -11,23 +11,32 @@ import case_pickup
 import construction
 import editing
 import house
+import project
 import species_schema
 import studio
 from structure import Invalid, bounds
 
 
-SCENE_DIR = Path(__file__).resolve().parent
-ENGINE_DIR = SCENE_DIR.parent
+ENGINE_DIR = Path(__file__).resolve().parents[1]
 BUILD_DIR = ENGINE_DIR / 'build'
-OCCURRENCES_DIR = SCENE_DIR / 'occurrences'
-PACKAGE_ROOT = BUILD_DIR / 'ocorrencias'
-DEFAULT_DISTRICT = SCENE_DIR / 'district.json'
 VIG_ID = 'vig-001'
-VIG_PLAN = SCENE_DIR / 'plan.json'
-VIG_PACKAGE = BUILD_DIR / 'casa.vig'
-VIG_INDEX = BUILD_DIR / 'casa.edit.json'
-VIG_STUDIO = BUILD_DIR / 'casa.studio'
 LIBRARY = BUILD_DIR / 'libdaylight.so'
+
+
+def package_root():
+    return project.BUILD / 'ocorrencias'
+
+
+def main_package():
+    return project.BUILD / 'casa.vig'
+
+
+def main_index():
+    return project.BUILD / 'casa.edit.json'
+
+
+def main_studio():
+    return project.BUILD / 'casa.studio'
 
 ID_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,31}$')
 TRACE_RE = re.compile(r'^[a-z0-9-]{1,32}$')
@@ -76,20 +85,20 @@ DEFAULT_DEPOSIT_STATS = {
 
 
 def _manifest_path(identifier):
-    return OCCURRENCES_DIR / f'{identifier}.json'
+    return project.OCCURRENCES / f'{identifier}.json'
 
 
 def _resolve_scene_path(value):
     candidate = Path(value)
     if not candidate.is_absolute():
-        candidate = SCENE_DIR / candidate
+        candidate = project.SCENES / candidate
     return candidate.resolve()
 
 
 def _relative_to_scene(path):
     resolved = Path(path).resolve()
     try:
-        return resolved.relative_to(SCENE_DIR.resolve()).as_posix()
+        return resolved.relative_to(project.SCENES.resolve()).as_posix()
     except ValueError:
         return str(resolved)
 
@@ -338,7 +347,7 @@ def _check_creatures(value, owner):
         species = item['especie']
         if not isinstance(species, str) or not species_schema.ID_RE.fullmatch(species):
             raise Invalid(owner, f'{field}.especie', 'identificador de espécie inválido',
-                          'Use o id de uma ficha em species/.')
+                          'Use o id de uma ficha em criaturas/.')
         if not isinstance(item['ferimentos'], dict):
             raise Invalid(owner, f'{field}.ferimentos', 'objeto inválido', 'Use {"parte": 0.3}.')
         wounds = {}
@@ -620,10 +629,11 @@ def resolve(identifier, manifest=None):
             'district_path': None,
             'casa': None,
             'plan_path': plan_path,
-            'package_dir': BUILD_DIR,
-            'package': VIG_PACKAGE,
-            'index': VIG_INDEX,
-            'studio': VIG_STUDIO,
+            'package_dir': project.BUILD,
+            'package': main_package(),
+            'index': main_index(),
+            'studio': main_studio(),
+            'structure': project.BUILD / 'casa.estrutura',
             'offset': (0.0, 0.0, 0.0),
         }
 
@@ -631,7 +641,7 @@ def resolve(identifier, manifest=None):
     _check_player_place(manifest, doc, f'occurrence/{occ_id}')
     casa = place['casa']
     plan_path, offset = _site(doc, casa, f'occurrence/{occ_id}')
-    package_dir = (PACKAGE_ROOT / occ_id).resolve()
+    package_dir = (package_root() / occ_id).resolve()
     return {
         'id': occ_id,
         'manifest': manifest,
@@ -644,20 +654,21 @@ def resolve(identifier, manifest=None):
         'package': package_dir / 'casa.vig',
         'index': package_dir / 'casa.edit.json',
         'studio': package_dir / 'casa.studio',
+        'structure': package_dir / 'casa.estrutura',
         'offset': offset,
     }
 
 
 def list_occurrences():
     items = []
-    if not OCCURRENCES_DIR.is_dir():
+    if not project.OCCURRENCES.is_dir():
         return items
-    for path in sorted(OCCURRENCES_DIR.glob('*.json')):
+    for path in sorted(project.OCCURRENCES.glob('*.json')):
         occ_id = path.stem
         resolved = resolve(occ_id)
         manifest = resolved['manifest']
         place = manifest['local']
-        prepared = all(p.is_file() for p in (resolved['package'], resolved['index'], resolved['studio']))
+        prepared = all(p.is_file() for p in (resolved['package'], resolved['index'], resolved['studio'], resolved['structure']))
         items.append({
             'id': manifest['id'],
             'rotulo': manifest['rotulo'],
@@ -682,7 +693,8 @@ def show(identifier):
         'pacote': str(resolved['package']),
         'indice': str(resolved['index']),
         'studio': str(resolved['studio']),
-        'preparada': all(p.is_file() for p in (resolved['package'], resolved['index'], resolved['studio'])),
+        'estrutura': str(resolved['structure']),
+        'preparada': all(p.is_file() for p in (resolved['package'], resolved['index'], resolved['studio'], resolved['structure'])),
     }
     return result
 
@@ -722,7 +734,7 @@ def create(
     vestigios=(),
     aviso=None,
     rotulo=None,
-    district=DEFAULT_DISTRICT,
+    district=None,
 ):
     occ_id = _check_id(identifier)
     owner = f'occurrence/{occ_id}'
@@ -734,9 +746,9 @@ def create(
     if disjuntor is not None and sem_disjuntor:
         raise Invalid(owner, 'disjuntor', 'opções conflitantes', 'Use apenas --disjuntor ou --sem-disjuntor.')
 
-    doc = _district(district, owner, 'district')
+    doc = _district(project.DISTRICT if district is None else district, owner, 'district')
     plan_path, offset = _site(doc, casa, owner)
-    same_plan = plan_path == VIG_PLAN.resolve()
+    same_plan = plan_path == project.PLAN.resolve()
     defaults = _base_defaults() if same_plan else None
 
     if olho is not None:
@@ -825,7 +837,7 @@ def create(
 
 
 def prepare(identifier, *, district=None):
-    """Prepara o bairro da ocorrência em engine/build/ocorrencias/<id>/ e grava revisao.
+    """Prepara o bairro da ocorrência em <projeto>/.umbra/ocorrencias/<id>/ e grava revisao.
 
     A casa da ocorrência, se houver, é a primária do pacote."""
     occ_id = _check_id(identifier)
@@ -835,7 +847,7 @@ def prepare(identifier, *, district=None):
     place = manifest['local']
     if 'planta' in place:
         raise Invalid(owner, 'local', 'esta ocorrência usa a planta principal',
-                      'Use ./engine/run build para preparar o pacote de vig-001.')
+                      'Use ./engine/run project build para preparar o pacote principal.')
     if not LIBRARY.is_file():
         raise Invalid(owner, 'libdaylight', f'biblioteca ausente: {LIBRARY}',
                       'Prepare a engine com ./engine/run build antes de preparar ocorrências.')
@@ -845,7 +857,7 @@ def prepare(identifier, *, district=None):
     casa = place['casa']
     _site(doc, casa, owner)
     token = studio.revision(doc)
-    package = (PACKAGE_ROOT / occ_id).resolve() / 'casa.vig'
+    package = (package_root() / occ_id).resolve() / 'casa.vig'
 
     import neighborhood
     neighborhood.build(doc.path, [], package, LIBRARY, primary=casa)
@@ -865,6 +877,7 @@ def prepare(identifier, *, district=None):
         'pacote': str(package),
         'indice': str(package.with_suffix('.edit.json')),
         'studio': str(package.with_suffix('.studio')),
+        'estrutura': str(package.with_suffix('.estrutura')),
         'relatorio': str(package.with_suffix('.report.json')),
         'manifesto': str(manifest_path.resolve()),
     }

@@ -14,6 +14,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 import bake
+import project
 
 
 _HEADER = struct.Struct('<4sII')
@@ -593,7 +594,7 @@ def _preview(directory, file, signature):
 def catalog(path, d, entities) -> dict:
     """Reúne recursos originais distintos e os imports, sem confundir modelo e instância."""
     records, originals = {}, {}
-    asset_dir, root = bake.ASSET_DIR.resolve(), path.resolve().parent
+    asset_dir, root = project.MODELS.resolve(), path.resolve().parent
     directory = bake.BUILD_DIR / _CACHE
     imports = d.get('imports', {})
 

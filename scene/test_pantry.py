@@ -7,6 +7,7 @@ from unittest import mock
 
 import bake
 import pantry
+import project
 
 
 class PantryTests(unittest.TestCase):
@@ -14,13 +15,13 @@ class PantryTests(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.assets = self.root / 'game'
+        self.assets = self.root / 'modelos'
         self.assets.mkdir()
         self.model = self.assets / 'cadeira.glb'
         self.model.write_bytes(b'modelo')
         self.library = self.root / 'luz.so'
         self.library.write_bytes(b'luz')
-        patch = mock.patch.object(bake, 'ASSET_DIR', self.assets)
+        patch = mock.patch.object(project, 'MODELS', self.assets)
         patch.start()
         self.addCleanup(patch.stop)
         self.pantry = pantry.Pantry(self.root / 'pacotes', self.library)

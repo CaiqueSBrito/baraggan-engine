@@ -7,6 +7,7 @@ import construction
 import district
 import editing
 import house
+import project
 import studio
 from structure import Invalid
 
@@ -16,9 +17,9 @@ class EditingTests(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name) / 'district.json'
-        self.path.write_bytes(district.DEFAULT_PLAN.with_name('district.json').read_bytes())
+        self.path.write_bytes(project.DISTRICT.read_bytes())
         self.plan = self.path.with_name('plan.json')
-        self.plan.write_bytes(district.DEFAULT_PLAN.read_bytes())
+        self.plan.write_bytes(project.PLAN.read_bytes())
 
     def scene(self, command, **options):
         return authoring.execute(command, district=self.path, **options)
@@ -51,7 +52,7 @@ class EditingTests(unittest.TestCase):
         self.scene('redo')
         self.assertEqual(self.fields(desk)['position'], [2, 3.15, 11.5])
         self.assertEqual(self.fields(lamp)['scale'], 1.1)
-        self.assertEqual(self.plan.read_bytes(), district.DEFAULT_PLAN.read_bytes())
+        self.assertEqual(self.plan.read_bytes(), project.PLAN.read_bytes())
 
     def test_conflict_on_last_target_leaves_first_target_and_history_untouched(self):
         table = 'B/room/sala/asset/coffee'
@@ -83,7 +84,7 @@ class EditingTests(unittest.TestCase):
         self.assertNotIn(lamp, items)
         self.assertNotIn(light, items)
         self.assertEqual(items['A/light/abajur'], original['A/light/abajur'])
-        self.assertEqual(self.plan.read_bytes(), district.DEFAULT_PLAN.read_bytes())
+        self.assertEqual(self.plan.read_bytes(), project.PLAN.read_bytes())
         copy, = studio.arrange(doc, saved, 'B', dict(op='instantiate', name='abajur',
                                                     position=original[lamp]['position']))
         restored = studio.validate(doc, saved)

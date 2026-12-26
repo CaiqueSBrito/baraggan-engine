@@ -320,7 +320,7 @@ OccurrenceSpec OccurrenceSpec::load(const fs::path& path) {
         });
     }
 
-    const auto shelf = path.parent_path() / ".." / "species";
+    const auto shelf = path.parent_path() / ".." / "criaturas";
     if (const auto creatures = data.find("criaturas"); creatures != data.end()) {
         if (!creatures->is_array()) fail("criaturas", "esperada uma lista de criaturas");
         for (std::size_t i = 0; i < creatures->size(); ++i) {

@@ -279,7 +279,7 @@ std::vector<Task> OccurrencePanel::tasks() const {
         const bool active = job.at("running") == true, failed = job.at("failed") == true;
         const auto name = words(job,"id").empty() ? std::string("ocorrência nova") : words(job,"id");
         Task task{active ? Task::State::Running : failed ? Task::State::Failed : Task::State::Done,"ocorrência/"+kind,
-                  (kind == "prepare" ? "Preparo de " : kind == "check" ? "Verificação de " : "Teste de ")+name,
+                  (kind == "prepare" ? "Preparo de " : kind == "export" ? "Exportação de " : kind == "check" ? "Verificação de " : "Teste de ")+name,
                   words(job,"message")};
         if (task.detail.empty()) {
             const auto found = field(job,"problems").size();
@@ -489,6 +489,7 @@ std::string OccurrencePanel::blocked(std::string_view operation, bool sceneDirty
     if (draft.is_null()) return "Escolha uma ocorrência na barra.";
     if (dirty() || sceneDirty) return "Salve as alterações primeiro.";
     if (running("prepare")) return "Há um preparo em andamento.";
+    if (exporting()) return "Há uma exportação em andamento.";
     if (operation == "play" && running("play")) return "A ocorrência já está aberta em outra janela.";
     const auto* row = entry();
     if (!row) return "Aguarde a leitura das ocorrências.";

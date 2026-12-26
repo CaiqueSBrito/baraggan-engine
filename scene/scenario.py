@@ -33,9 +33,9 @@ def actions():
 
 def lines():
     """IDs das falas da última compilação."""
-    table = ENGINE / 'build' / 'dialogue.inc'
+    table = ENGINE / 'venn' / 'dialogue.inc'
     if not table.is_file():
-        raise ValueError('Falas ausentes. Execute ./engine/run build')
+        raise ValueError('Falas ausentes em engine/venn/dialogue.inc.')
     return set(re.findall(r'^\s*\{"(\w+)", "[^"]*", ', table.read_text(encoding='utf-8'), re.MULTILINE))
 
 
@@ -112,7 +112,7 @@ def _step(value, owner, names, lines):
                 _number(value['seconds'], owner, 'seconds', positive=True)
         elif verb == 'say' and value['line'] not in lines:
             raise Invalid(owner, 'line', f'fala inexistente: {value["line"]}',
-                          'Consulte os IDs em engine/scene/interviews.json ou live state --section dialogue.')
+                          'Consulte os IDs em projeto/interviews.json ou live state --section dialogue.')
     if 'timeout' in value:
         _number(value['timeout'], owner, 'timeout', positive=True)
 

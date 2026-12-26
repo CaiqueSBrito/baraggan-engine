@@ -620,7 +620,9 @@ def load(path, identifier='A', position=(0, 0, 0), scene=None, *, data=None, ove
 
 if __name__ == '__main__':
     try:
-        path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).with_name('plan.json')
+        import project
+
+        path = Path(sys.argv[1]) if len(sys.argv) > 1 else project.PLAN
         plan = load(path)
         for name, x0, z0, x1, z1, y in plan.zones:
             print(f'{y//3}  {name}: {x1-x0:.2f} × {z1-z0:.2f} m')

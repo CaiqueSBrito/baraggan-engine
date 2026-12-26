@@ -247,6 +247,7 @@ struct Motion {
     float sink{}, footing{};
     Gesturing gesturing;
     std::array<vec3, 2> palms{}; // Onde cada mão toca, no mundo.
+    HandTarget embrace; // Onde a mão esquerda segura quem ele carrega, no espaço do corpo; peso 0 antes da primeira vez.
     bool rising{}; // Levanta do assento antes de fazer outra coisa.
     vec2 shift{};  // Quanto o tronco se deslocou para os olhos ficarem na câmera.
     bool seen{};
@@ -1517,6 +1518,32 @@ void roam(const Model& model, const motion::Library& library, const Motion& m, f
         local[j] = {inverse * (world[j].origin - world[parent].origin), glm::normalize(inverse * world[j].rotation)};
     }
 }
+// Braço que não alcança o punho G. Dentro do alcance é o IK rígido; além dele, o IK vai ao ponto S+(G-S)/k, ainda
+// ao alcance, e a afim A = I+(k-1)uuT em torno do ombro S leva o punho até G. A mão é rígida e só translada.
+// A afim vai na pele dos ossos do braço (drawLead), não no `world`, que fica rígido.
+struct ArmStretch {
+    vec3 shoulder{};
+    mat3 affine{1.f};
+    bool on = false;
+};
+ArmStretch stretchArm(const Limb& limb, std::span<Pose> world, const Pose& wanted, vec3 fold) {
+    const auto [top, middle, tip] = limb.joints;
+    const vec3 root = world[top].origin;
+    const float a = glm::length(world[middle].origin - root), b = glm::length(world[tip].origin - world[middle].origin);
+    const float reachable = .97f * (a + b);
+    const vec3 gap = wanted.origin - root;
+    const float length = glm::length(gap);
+    if (length <= reachable) {
+        reach(limb, world, wanted, fold);
+        return {};
+    }
+    const float k = length / reachable;
+    const vec3 u = gap / length;
+    reach(limb, world, {root + gap / k, wanted.rotation}, fold);
+    const vec3 slide = wanted.origin - world[tip].origin;
+    for (uint32_t j : limb.moves[2]) world[j].origin += slide;
+    return {root, mat3{1.f} + (k - 1.f) * glm::outerProduct(u, u), true};
+}
 vec2 flat(vec3 v) { return {v.x, v.z}; }
 // Perto da perna esticada, um nada de distância dobraria o joelho de repente: o fim do curso é gradual.
 Pose within(const Leg& leg, vec3 hip, Pose foot) {
@@ -2030,20 +2057,26 @@ void lean(const Model& model, Skeleton& world, const HandTargets& hands, const s
             world[j] = {pivot + back * (world[j].origin - pivot), glm::normalize(back * world[j].rotation)};
     }
 }
-// Fecha os braços nos alvos, por último, e guarda onde cada mão ficou.
-void grasp(const Model& model, Motion& m, Skeleton& world, const HandTargets& hands, const std::array<Pose, 2>& goal,
-           vec3 origin, const quat& facing) {
+// Fecha os braços nos alvos, por último, e guarda onde cada mão ficou. Com `first`, o braço que não alcança estica.
+std::array<ArmStretch, 2> grasp(const Model& model, Motion& m, Skeleton& world, const HandTargets& hands,
+                                const std::array<Pose, 2>& goal, vec3 origin, const quat& facing, bool first) {
     const vec3 front = frontOf(model, world);
+    std::array<ArmStretch, 2> stretch{};
     for (size_t i = 0; i < hands.size(); ++i) {
         const auto& palm = model.palms[i];
         if (palm.length <= 0.f) continue;
         const auto& arm = model.arms[i];
         const Pose& hand = world[arm.joints[2]];
         const vec3 out = i ? -Right : Right;
-        if (hands[i].weight > 0.f)
-            reach(arm, world, blendPose(hand, goal[i], std::min(hands[i].weight, 1.f)), -Up - .5f * front + .35f * out);
+        if (hands[i].weight > 0.f) {
+            const Pose wanted = blendPose(hand, goal[i], std::min(hands[i].weight, 1.f));
+            const vec3 fold = -Up - .5f * front + .35f * out;
+            if (first) stretch[i] = stretchArm(arm, world, wanted, fold);
+            else reach(arm, world, wanted, fold);
+        }
         m.palms[i] = origin + facing * (hand.origin + hand.rotation * glm::mix(palm.middle, palm.tip, hands[i].tip));
     }
+    return stretch;
 }
 
 // Os gestos que cada humor pede na fala, na ordem de Mood.
@@ -2144,7 +2177,7 @@ void gesticulate(const Model& model, Motion& m, const Cue& cue, Skeleton& world,
     }
     const auto goal = wrists(model, hold);
     lean(model, world, hold, goal, .55f);
-    grasp(model, m, world, hold, goal, origin, facing);
+    grasp(model, m, world, hold, goal, origin, facing, false);
 }
 // Um ponto na nuca, que gira com a cabeça, no mundo; a ponta solta do cabelo se prende a ele.
 vec3 napePoint(const Model& model, const Pose& head, const quat& facing, vec3 origin) {
@@ -2268,8 +2301,86 @@ void arm(const Model& model, const Motion& m, float ago, Skeleton& local, const 
         local[j].rotation = blend(local[j].rotation, pair.rotation, m.carryWeight);
     }
 }
+// Quem vai no ombro do jogador neste quadro: o modelo e, depois de `shoulderLoad`, cada junta dele no mundo.
+struct Burden {
+    const Model* model{};
+    std::array<ragdoll::Pose, MaxBones> pose;
+    bool ready{};
+};
+// Até onde a carne de uma junta passa dela, em repouso, na direção `axis`.
+float girth(const Model& model, uint32_t joint, vec3 axis) {
+    float far = 0.f;
+    for (const vec3 p : model.rig.flesh[joint]) far = std::max(far, glm::dot(p - model.rig.rest[joint].origin, axis));
+    return far;
+}
+// Dobra um corpo sobre um ombro: a pelve em cima, o tronco pelas costas de quem carrega e as pernas pelo peito.
+// `left` e `front` são as de quem carrega; `top`, quanto o ombro sobe além da junta. Nenhum membro muda de comprimento.
+void drape(const Model& victim, vec3 shoulder, vec3 left, vec3 front, float top, std::span<ragdoll::Pose> out) {
+    const auto& rest = victim.rig.rest;
+    const auto facing = [](vec3 up, vec3 ahead) {
+        const vec3 z = unit(ahead - glm::dot(ahead, up) * up, Forward);
+        return glm::normalize(glm::quat_cast(mat3{glm::cross(up, z), up, z}));
+    };
+    const quat pelvis = facing(-front, -Up), chest = facing(unit(-.5f * front - .85f * Up, -Up), .85f * front - .5f * Up),
+               head = facing(unit(-Up - .15f * front, -Up), front);
+    std::array<uint8_t, MaxBones> trunk{};
+    for (int32_t j = int32_t(victim.chest); j >= 0 && uint32_t(j) != victim.hips; j = victim.bones[size_t(j)].parent)
+        trunk[size_t(j)] = 1;
+    const float low = rest[victim.hips].origin.y, high = rest[victim.chest].origin.y;
+    std::array<quat, MaxBones> turned;
+    for (uint32_t j : victim.order) {
+        const int32_t parent = victim.bones[j].parent;
+        turned[j] = parent < 0 || j == victim.hips ? pelvis
+                  : j == victim.head               ? head
+                  : trunk[j] ? glm::slerp(pelvis, chest, smooth(low, high, rest[j].origin.y))
+                             : turned[size_t(parent)];
+        out[j].rotation = glm::normalize(turned[j] * rest[j].rotation);
+        out[j].origin = parent < 0 ? vec3{0.f}
+                                   : out[size_t(parent)].origin + turned[size_t(parent)] * (rest[j].origin - rest[size_t(parent)].origin);
+    }
+    const auto point = [&](const Limb& limb, size_t part, vec3 way) {
+        const vec3 pivot = out[limb.joints[part]].origin;
+        const quat delta = turn(out[limb.joints[part + 1]].origin - pivot, unit(way, -Up));
+        for (uint32_t j : limb.moves[part])
+            out[j] = {pivot + delta * (out[j].origin - pivot), glm::normalize(delta * out[j].rotation)};
+    };
+    for (size_t i = 0; i < 2; ++i) {
+        point(victim.legs[i].limb, 0, .15f * front - Up);
+        point(victim.legs[i].limb, 1, .35f * front - Up);
+        const vec3 side = turned[victim.chest] * (i ? -Right : Right);
+        point(victim.arms[i], 0, .12f * side - Up);
+        point(victim.arms[i], 1, .12f * front - Up);
+    }
+    const float depth = std::clamp(girth(victim, victim.hips, Forward), .06f, .16f);
+    const float wide = std::clamp(girth(victim, victim.hips, Right), .08f, .2f);
+    const vec3 slide = shoulder + Up * (top + depth) + .08f * front + .5f * wide * left - out[victim.hips].origin;
+    for (uint32_t j : victim.order) out[j].origin += slide;
+}
+// Põe a carga no ombro esquerdo já resolvido deste corpo e leva a mão esquerda às coxas dela.
+void shoulderLoad(const Model& model, Motion& m, const Skeleton& world, Burden& load, vec3 origin, const quat& orientation,
+                  HandTargets& hands, std::array<Pose, 2>& goal) {
+    if (load.model) {
+        const Model& victim = *load.model;
+        const uint32_t joint = model.arms[0].joints[0];
+        const vec3 left = orientation * Right, front = orientation * Forward;
+        drape(victim, origin + orientation * world[joint].origin, left, front,
+              std::clamp(girth(model, joint, Up), .03f, .09f), std::span{load.pose}.first(victim.joints));
+        load.ready = true;
+        const auto at = [&](size_t leg, size_t part) { return load.pose[victim.legs[leg].limb.joints[part]].origin; };
+        const size_t near = glm::dot(at(0, 0) - at(1, 0), left) > 0.f ? 0 : 1; // A perna de fora, a que a mão alcança.
+        const uint32_t thigh = victim.legs[near].limb.joints[0];
+        const vec3 hold = glm::mix(at(near, 0), at(near, 1), .6f) + std::clamp(girth(victim, thigh, Forward), .04f, .1f) * front;
+        const quat inverse = glm::conjugate(orientation);
+        m.embrace = {.point = inverse * (hold - origin), .palm = -Forward, .fingers = glm::normalize(.2f * Up - Right),
+                     .weight = 1.f, .close = .45f};
+    }
+    if (m.carryWeight <= 0.f || m.embrace.weight <= 0.f) return;
+    hands[0] = m.embrace;
+    hands[0].weight = smooth(0.f, 1.f, m.carryWeight);
+    goal = wrists(model, hands);
+}
 void drawBane(const Model& model, Motion& m, const BanePose& bane, const motion::Library& library, const Ground& ground,
-              const Lod& mesh, Crowd& out, float dt, bool snap) {
+              const Lod& mesh, Crowd& out, Burden& load, float dt, bool snap) {
     Skeleton local{}, world{};
     vec3 feet = bane.feet;
     float yaw = bane.yaw;
@@ -2313,7 +2424,7 @@ void drawBane(const Model& model, Motion& m, const BanePose& bane, const motion:
         hand.palm = inverse * hand.palm;
         hand.fingers = inverse * hand.fingers;
     }
-    const auto goal = wrists(model, hands);
+    auto goal = wrists(model, hands);
     lean(model, world, hands, goal, .85f);
     // As misturas afastam as mãos da arma; cada uma volta à pegada que os clipes dão a ela.
     const Pose weapon = world[model.weapon];
@@ -2325,7 +2436,8 @@ void drawBane(const Model& model, Motion& m, const BanePose& bane, const motion:
         const float hold = smooth(.5f, 1.f, m.armed) * (i ? 1.f : 1.f - m.carryWeight) * (1.f - hands[i].weight);
         if (hold > 0.f) reach(model.arms[i], world, blendPose(world[model.arms[i].joints[2]], held, hold), elbows);
     }
-    grasp(model, m, world, hands, goal, origin, orientation);
+    shoulderLoad(model, m, world, load, origin, orientation, hands, goal);
+    grasp(model, m, world, hands, goal, origin, orientation, false);
     const mat3 facing = glm::mat3_cast(orientation);
     const vec3 chest = facing * world[model.chest].origin;
     std::array<Transform, MaxBones> transforms{};
@@ -2349,6 +2461,7 @@ void advanceLead(const Model& model, Motion& m, const BanePose& pose, Captures& 
     m.blink = eyelid(m.lively.blinkAge);
     motion::Intent intent = measure(m, pose.feet, pose.yaw, dt, snap);
     intent.tag = m.strain > Lame ? motion::Tag::Limp : pose.crouched ? motion::Tag::Crouch : motion::Tag::Idle;
+    m.carryWeight = snap ? float(pose.carrying) : moveToward(m.carryWeight, float(pose.carrying), dt * 5.f);
     captures.advance(model, m, intent, model.id, dt, pose.crouched ? 0.f : stoopFor(model, pose.hands, pose.feet.y));
     m.half = Settle;
 }
@@ -2389,7 +2502,7 @@ void follow(const Model& model, Motion& m, Skeleton& world, vec3 eye, float pitc
     carry(model, world, {m.shift.x, std::clamp(gap.y, -.6f, .6f), m.shift.y});
 }
 void drawLead(const Model& model, Motion& m, const BanePose& pose, std::span<const Model* const> items,
-              const motion::Library& library, const Ground& ground, const Lod& mesh, Crowd& out, float dt, bool snap) {
+              const motion::Library& library, const Ground& ground, const Lod& mesh, Crowd& out, Burden& load, float dt, bool snap) {
     Skeleton local{}, world{};
     vec3 feet = pose.feet;
     float yaw = pose.yaw;
@@ -2422,14 +2535,15 @@ void drawLead(const Model& model, Motion& m, const BanePose& pose, std::span<con
         hand.palm = inverse * hand.palm;
         hand.fingers = inverse * hand.fingers;
     }
-    const auto goal = wrists(model, hands);
+    auto goal = wrists(model, hands);
     lean(model, world, hands, goal, pose.first ? .25f : .85f);
     if (pose.first) {
         // Curvado para alcançar, o tronco volta para baixo da câmera; os braços fecham no alvo depois.
         const vec3 gap = behindLens(model, world, inverse * (pose.eye - origin), pose.pitch);
         carry(model, world, {0.f, std::clamp(gap.y, -.2f, .2f), std::clamp(gap.z, -.4f, 0.f)});
     }
-    grasp(model, m, world, hands, goal, origin, facing);
+    shoulderLoad(model, m, world, load, origin, facing, hands, goal);
+    const auto stretched = grasp(model, m, world, hands, goal, origin, facing, pose.first);
     m.sight.reset();
     if (model.eyes) {
         const auto& head = world[model.head];
@@ -2438,6 +2552,17 @@ void drawLead(const Model& model, Motion& m, const BanePose& pose, std::span<con
     const mat3 turned = glm::mat3_cast(facing);
     std::array<Transform, MaxBones> transforms{};
     for (uint32_t j = 0; j < model.joints; ++j) transforms[j] = skinTransform(world[j], model.bones[j].bind, turned);
+    // Braço esticado: a afim em torno do ombro vai na pele dos ossos do braço, antes de facing; a mão só translada.
+    for (size_t i = 0; i < stretched.size(); ++i) {
+        if (!stretched[i].on) continue;
+        const auto& arm = model.arms[i];
+        const mat3 affine = turned * stretched[i].affine * glm::transpose(turned);
+        const vec3 shoulder = turned * stretched[i].shoulder;
+        for (uint32_t j : arm.moves[0]) {
+            if (std::ranges::find(arm.moves[2], j) != arm.moves[2].end()) continue;
+            transforms[j] = {affine * transforms[j].basis, shoulder + affine * (transforms[j].origin - shoulder)};
+        }
+    }
     Expression expression{};
     expression[size_t(Shape::Blink)] = m.blink;
     const vec3 sway = dangle(m.hair, napePoint(model, world[model.head], facing, origin), dt, snap);
@@ -2486,6 +2611,7 @@ struct Actors::Data {
     std::optional<Placed> lead; // O corpo comum jogado; vazio com o jogável do pacote.
     Ground ground;
     const ragdoll::Falls* falls{};
+    Burden load; // Quem vai no ombro do jogador neste quadro.
     std::vector<std::byte> meshes;
     std::vector<uint32_t> indices;
     Crowd crowd;
@@ -2805,13 +2931,19 @@ void Actors::Data::perform(const GameState& state, vec3 viewer, float dt) {
             m.seen = false;
             return;
         }
+        if (int(slot) == state.carried && !load.ready) {
+            m.seen = false;
+            return;
+        }
         const vec3 feet = finite(state.actors[slot].feet) ? state.actors[slot].feet : vec3{0.f};
         const float distance = lengthSquared(feet - viewer);
         const float threshold = simplifies(model) + (model.lod == 1 ? -.4f : .4f);
         model.lod = distance > threshold * threshold ? 1 : 0;
         const bool snap = appears(m, feet);
         const auto& geometry = model.lods[model.lod];
-        const auto fall = fallen(model.id, model);
+        // Quem vai no ombro cai pela pose que a carga calculou; os outros, pela queda.
+        const auto fall = int(slot) == state.carried ? std::span<const ragdoll::Pose>{load.pose}.first(model.joints)
+                                                     : fallen(model.id, model);
         if (!fall.empty()) {
             const float yaw = std::isfinite(state.actors[slot].yaw) ? state.actors[slot].yaw : 0.f;
             drawFallen(model, m, fall, {}, feet, glm::angleAxis(yaw, Up), yaw,
@@ -2851,6 +2983,9 @@ void Actors::animate(vec3 viewer, float dt, const BanePose& bane, std::span<cons
     dt = std::isfinite(dt) ? std::max(0.f, dt) : 0.f;
     data->posed.clear();
     data->crowd.clear();
+    data->load.ready = false;
+    data->load.model = cast && cast->carried >= 0 && size_t(cast->carried) < std::min(data->characterModels.size(), size_t(Parasite))
+        ? &data->models[data->characterModels[size_t(cast->carried)]] : nullptr;
     // Em terceira pessoa, quem olha para o jogador olha para o rosto dele, e não para a câmera.
     const auto asked = data->byId.find(bane.model);
     const bool common = asked != data->byId.end() && data->models[asked->second].kind == KindCharacter;
@@ -2874,7 +3009,7 @@ void Actors::animate(vec3 viewer, float dt, const BanePose& bane, std::span<cons
             const bool snap = appears(motion, bane.feet);
             advanceLead(model, motion, bane, *data->captures, dt, snap);
             drawLead(model, motion, bane, std::span{items}.first(count), data->captures->library, data->ground, model.lods[0],
-                     data->crowd, dt, snap);
+                     data->crowd, data->load, dt, snap);
             data->posed.push_back(&model.lods[0]);
             for (const auto* item : std::span{items}.first(count)) data->posed.push_back(&item->lods[0]);
         }
@@ -2888,8 +3023,8 @@ void Actors::animate(vec3 viewer, float dt, const BanePose& bane, std::span<cons
             if (!std::isfinite(pose.yaw)) pose.yaw = 0.f;
             const bool snap = appears(player.motion, pose.feet);
             advanceBane(player, player.motion, pose, *data->captures, dt, snap);
-            drawBane(player, player.motion, pose, data->captures->library, data->ground, player.lods[0], data->crowd, dt,
-                     snap);
+            drawBane(player, player.motion, pose, data->captures->library, data->ground, player.lods[0], data->crowd,
+                     data->load, dt, snap);
             data->posed.push_back(&player.lods[0]);
         }
     }

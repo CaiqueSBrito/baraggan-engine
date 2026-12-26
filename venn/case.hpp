@@ -86,10 +86,15 @@ public:
     // NPC que não obedece mais aos blueprints: é do elenco ou morreu.
     bool claims(std::string_view npc) const;
     // `reticle`: posição da mira na tela, de 0 a 1. Devolve o topo das legendas, em pixels.
-    float draw(glm::vec2 reticle = glm::vec2(.5f));
+    float draw(glm::vec2 reticle = glm::vec2(.5f), float subtitleScale = 1.f);
     // O que o corpo do jogador e a câmera precisam saber do caso neste quadro.
     Stance stance(const View&) const;
-    bool paused() const { return inventoryOpen_; }
+    bool paused() const { return inventoryOpen_ || externalPause_; }
+    void setExternalPause(bool paused) { externalPause_ = paused; }
+    void requestSave() { request_ = Request::Save; }
+    void requestLoad() { request_ = Request::Load; }
+    const std::string& feedback() const { return feedback_; }
+    uint64_t saveRevision() const { return saveRevision_; }
     bool finished() const { return outcome_ != Outcome::Open; }
     const char* speech() const { return state.speaking >= 0 ? subtitle_.c_str() : nullptr; }
     float speechRemaining() const { return talkRemaining_; }
@@ -322,6 +327,8 @@ private:
     float feedbackHold_ = 6.f;
     bool supplied_{}, watch_{}, braced_{};
     bool inventoryOpen_{}, cargoReach_{}; // painel Inventário (Tab); cargoReach_: junto à caçamba, atualizado a cada quadro
+    bool externalPause_{};
+    uint64_t saveRevision_{};
     bool breakerOn_ = true, weakWarned_{}, structureFailed_{};
     bool inCab_ = true;
     bool clinicOpen_{}, reportOpen_{}, guideOpen_{}; // painéis próprios: I, F6, F1

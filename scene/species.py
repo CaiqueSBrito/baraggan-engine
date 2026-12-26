@@ -1,4 +1,4 @@
-"""Prateleira de espécies: lista, abre, cria, confere, grava e publica fichas em `species/<id>.json`."""
+"""Prateleira de espécies: lista, abre, cria, confere, grava e publica fichas em `criaturas/<id>.json`."""
 import hashlib
 import json
 import os
@@ -7,13 +7,17 @@ import re
 import unicodedata
 
 import bake
+import project
 import species_analysis
 import species_mesh
 import species_schema as schema
 
 SCENE = Path(__file__).resolve().parent
-PACKAGES = SCENE.parent / 'build' / 'especies'
 MAX_ID = 32
+
+
+def packages_dir():
+    return project.BUILD / 'especies'
 
 
 def slug(name):
@@ -33,10 +37,12 @@ def _replace(path, raw):
 
 
 class Shelf:
-    """Pedidos do editor. `directory` guarda as fichas e resolve os recursos; `work` recebe as prévias."""
+    """Pedidos do editor. `creatures` guarda as fichas; `scenes` resolve os recursos e `imports/`; `work` recebe as prévias."""
 
-    def __init__(self, directory, work, packages=PACKAGES):
-        self.directory, self.work, self.packages = Path(directory), Path(work), Path(packages)
+    def __init__(self, creatures, scenes, work, packages=None):
+        self.creatures, self.scenes = Path(creatures), Path(scenes)
+        self.work = Path(work)
+        self.packages = packages_dir() if packages is None else Path(packages)
 
     def request(self, action):
         op = action['op']
@@ -62,7 +68,7 @@ class Shelf:
     def path(self, ident):
         if not schema.ID_RE.fullmatch(ident):
             raise ValueError(f'Identificador de espécie inválido: {ident!r}')
-        return self.directory / 'species' / f'{ident}.json'
+        return self.creatures / f'{ident}.json'
 
     def read(self, ident):
         path = self.path(ident)
@@ -84,11 +90,11 @@ class Shelf:
         return hashlib.sha256(raw).hexdigest()
 
     def analyse(self, value):
-        return species_analysis.analyse(value, self.directory)
+        return species_analysis.analyse(value, self.scenes)
 
     def list(self):
         items, errors = [], []
-        for path in sorted((self.directory / 'species').glob('*.json')):
+        for path in sorted(self.creatures.glob('*.json')):
             try:
                 value, _ = self.read(path.stem)
             except (OSError, ValueError) as error:
@@ -135,8 +141,8 @@ class Shelf:
                                                  else 'o arquivo não tem animação com nome.'))
         raw = file.read_bytes()
         resource = f'imports/{hashlib.sha256(raw).hexdigest()}.glb'
-        if not (self.directory / resource).is_file():
-            _replace(self.directory / resource, raw)
+        if not (self.scenes / resource).is_file():
+            _replace(self.scenes / resource, raw)
         if target == 'modelo':
             value['corpo']['modelo']['recurso'] = resource
         else:
@@ -146,8 +152,8 @@ class Shelf:
     def mesh(self, action):
         if not action['recurso']:
             raise ValueError('Importe um modelo na etapa 2.')
-        model = self.directory / action['recurso']
-        animations = self.directory / action['animacoes'] if action['animacoes'] else model
+        model = self.scenes / action['recurso']
+        animations = self.scenes / action['animacoes'] if action['animacoes'] else model
         return species_mesh.build(model, animations, self.work, z_up=action['eixo_z_para_cima'],
                                   scale=action['escala'], clip=action['clipe'])
 
@@ -160,7 +166,7 @@ class Shelf:
             raise ValueError('Não é possível publicar. ' + ' '.join(blockers))
         import actors
         self.packages.mkdir(parents=True, exist_ok=True)
-        actors.pack_species(value, self.packages / f'{ident}.vig')
+        actors.pack_species(value, self.packages / f'{ident}.vig', scenes=self.scenes)
         if self.read(ident)[1] != token:
             raise ValueError('A espécie mudou no disco durante a publicação. Publique de novo.')
         value['publicada'] = schema.digest(value)

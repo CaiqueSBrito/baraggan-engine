@@ -1,5 +1,6 @@
 #include "renderer.hpp"
 #include "exploration.hpp"
+#include "packages.hpp"
 #include <SDL3/SDL.h>
 #include <nlohmann/json.hpp>
 #include <cmath>
@@ -8,7 +9,7 @@
 
 namespace venn {
 Pose cameraIn(const Renderer& renderer, std::string_view room) {
-    std::ifstream index(std::filesystem::path(SDL_GetBasePath()) / "casa.edit.json");
+    std::ifstream index(packagesDir() / "casa.edit.json");
     const auto metadata = nlohmann::json::parse(index);
     const auto& names = metadata.at("rooms");
     const auto name = names.value(std::string(room),std::string(room));

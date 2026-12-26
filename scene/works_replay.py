@@ -10,8 +10,9 @@ import sys
 import construction
 import editing
 import house
+import project
 import studio
-from works import DEFAULT_DISTRICT, KITCHEN_BINDING, KITCHEN_HOUSE, KITCHEN_SCENARIO, KITCHEN_WALL, SCENE_DIR
+from works import KITCHEN_BINDING, KITCHEN_HOUSE, KITCHEN_SCENARIO, KITCHEN_WALL, SCENE_DIR
 
 
 ENGINE = SCENE_DIR.parent
@@ -64,11 +65,11 @@ def run(source, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument('--district', type=Path, default=DEFAULT_DISTRICT, help='Bairro com a proposta publicada')
+    parser.add_argument('--district', type=Path, default=None, help='Bairro com a proposta publicada')
     parser.add_argument('--output', type=Path, required=True, help='Diretório novo para o pacote, log e capturas')
     args = parser.parse_args()
     try:
-        return run(args.district, args.output)
+        return run(args.district or project.DISTRICT, args.output)
     except (OSError, ValueError, ImportError) as error:
         print(f'Prova da cozinha: {error}', file=sys.stderr)
         return 1

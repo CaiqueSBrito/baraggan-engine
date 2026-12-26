@@ -313,6 +313,10 @@ std::vector<Editor::Action> Editor::actions(View& view) {
     add("Arquivo","Novo bairro...","",[this] { dialogName.clear(); dialog = Dialog::District; });
     add("Arquivo","Nova criatura...","",[this] { createSpecies(); });
     add("Arquivo","Importar modelo...","",[this] { importModel(); });
+    add("Arquivo","Exportar jogo","",[this] {
+        if (request("occurrence",house,{{"op","export"}})) notify("Exportando o jogo. Acompanhe em Tarefas.");
+    },modified() ? "Salve antes de exportar." : occurrences.exporting() ? "Já está exportando." : "");
+    add("Arquivo","Projetos...","",[this] { visit({{"op","projects"}}); });
     add("Arquivo","Salvar","Ctrl+S",[this] { save(); },modified() ? "" : "Não há alterações.");
     add("Arquivo","Validar","",[this] { validate(); });
     add("Arquivo","Reabrir do disco","",[this] { reopen(); });

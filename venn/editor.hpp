@@ -59,7 +59,7 @@ class Editor {
 public:
     enum Mode { Editing, Playing, Paused } mode = Editing;
     EditMesh mesh;
-    bool closing = false, quit = false;
+    bool closing = false, quit = false, reopenProjects = false;
     Workspace workspace;
     std::array<ImFont*,3> fonts{}; // Texto a 100, 125 e 150%; main.cpp carrega.
     // Hora, clima, luzes acesas e portas abertas só para olhar a cena; não são gravados.

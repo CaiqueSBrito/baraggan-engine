@@ -14,10 +14,11 @@ from time import perf_counter
 # Os únicos arquivos gerados por esta CLI devem ficar em --output.
 sys.dont_write_bytecode = True
 
+import project
+
 SCENE = Path(__file__).resolve().parent
 ROOT = SCENE.parents[1]
 BUILD = SCENE.parent / 'build'
-DISTRICT = SCENE / 'district.json'
 IMPACT = dict(id='A/wall/sala/north', x=-1.73, z=-.73, height=1.58, pd=5, radius=.66, side=-1)
 RESOLUTION = (1920, 1080)
 ZONE = struct.Struct('<5f48s')
@@ -397,8 +398,9 @@ def run(output, validation):
     library = ready_library()
     output.mkdir(parents=True, exist_ok=True)
     require(not any(output.iterdir()), f'O diretório de saída deve estar vazio: {output}')
+    district_path = project.DISTRICT
     report_path = output / 'relatorio.json'
-    report = dict(ok=False, district=str(DISTRICT), impact=IMPACT, resolution=RESOLUTION, variants={},
+    report = dict(ok=False, district=str(district_path), impact=IMPACT, resolution=RESOLUTION, variants={},
                   runtime_rupture=dict(measured=False, frame_ms=None,
                                        reason='Dano e fragmentos foram preparados por neighborhood.build, antes do gameplay.'))
     command = ['python3', 'engine/scene/neighborhood_check.py', '--output', str(output)]
@@ -411,18 +413,18 @@ def run(output, validation):
         import neighborhood
 
         bake.CACHE_DIR = output / 'cache'
-        buildings = {row['id']: row for row in load(DISTRICT)['buildings']}
+        buildings = {row['id']: row for row in load(district_path)['buildings']}
         require(set(buildings) == set('ABCDEFGH') and
                 all(item['classification'] == ('playable' if name in 'AB' else 'scenery')
                     for name, item in buildings.items()), 'O bairro oficial requer A/B jogáveis e C–H cenário')
-        sources = {DISTRICT, SCENE/'scene.json', *(SCENE/item['plan'] for item in buildings.values() if 'plan' in item)}
+        sources = {district_path, SCENE/'scene.json', *(district_path.parent/item['plan'] for item in buildings.values() if 'plan' in item)}
         original = source_digests(sorted(sources))
         inspected = {}
         for name, impacts in (('intacto', []), ('ruptura', [IMPACT])):
             package = output/name/'bairro.vig'
             entry = report['variants'][name] = dict(package=str(package), commands=[])
             start = perf_counter()
-            neighborhood.build(DISTRICT, impacts, package, library)
+            neighborhood.build(district_path, impacts, package, library)
             entry['preparation_seconds'] = perf_counter() - start
             info = inspected[name] = inspect_package(package, buildings)
             entry['vig8'], entry['bake_report'] = info['vig8'], info['bake_report']

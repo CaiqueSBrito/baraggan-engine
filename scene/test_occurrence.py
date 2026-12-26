@@ -9,11 +9,12 @@ import editing
 import house
 import occurrence
 import occurrence_check
+import project
 
 
 SCENE = Path(__file__).resolve().parent
-SOURCE_PLAN = SCENE / 'plan.json'
-DISTRICT = SCENE / 'district.json'
+SOURCE_PLAN = project.PLAN
+DISTRICT = project.DISTRICT
 DISTRICT_HOUSE = 'B'
 DAREN = 'A/npc/daren'
 ESTUDIO = 'estúdio'
@@ -54,10 +55,10 @@ class OccurrenceCheckTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.occurrences = self.root / 'occurrences'
         self.occurrences.mkdir()
-        self.manifest = json.loads(occurrence.OCCURRENCES_DIR.joinpath('vig-001.json').read_text(encoding='utf-8'))
+        self.manifest = json.loads((project.OCCURRENCES / 'vig-001.json').read_text(encoding='utf-8'))
         self.plan = json.loads(SOURCE_PLAN.read_text(encoding='utf-8'))
         (self.occurrences / 'vig-001.json').write_text(json.dumps(self.manifest, ensure_ascii=False), encoding='utf-8')
-        patch = mock.patch.object(occurrence, 'OCCURRENCES_DIR', self.occurrences)
+        patch = mock.patch.object(project, 'OCCURRENCES', self.occurrences)
         patch.start()
         self.addCleanup(patch.stop)
 

@@ -100,7 +100,7 @@ class RenderCameraTests(unittest.TestCase):
         self.commands = []
 
         self.build_patch = mock.patch.object(render, 'BUILD', self.build)
-        self.dev_patch = mock.patch.object(render, 'DEV', self.dev)
+        self.dev_patch = mock.patch.object(render, '_dev', return_value=self.dev)
         self.run_patch = mock.patch.object(render.subprocess, 'run', side_effect=self._fake_run)
         self.build_patch.start()
         self.dev_patch.start()
