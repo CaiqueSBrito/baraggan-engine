@@ -6,7 +6,7 @@ namespace {
 constexpr const char* names[] = {
     "estrutura", "colisores", "jolt", "navegacao", "comportamento", "deformacao", "geometria", "texturas",
     "comandos", "envio", "cerca", "aquisicao", "ociosa", "apresentacao", "cameras", "captura_png", "audio",
-    "interface", "ocorrencia", "roteiro", "outros"
+    "interface", "ocorrencia", "blueprints", "roteiro", "outros"
 };
 static_assert(std::size(names) == size_t(Slice::Count));
 }

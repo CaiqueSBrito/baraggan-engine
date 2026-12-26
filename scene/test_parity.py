@@ -171,7 +171,7 @@ def _incident_has_flag(read, flag):
 
 
 def _discover_arrange(read):
-    discovered = _extract_ops(read('studio.py'), 'arrange', {'op'})
+    discovered = _extract_ops(read('studio.py'), '_arrange', {'op'})
     covered = set(change.CONTENT_SPECS)
     catalog_ops = set(change._catalog()['sections']['content']['operations'])
     assert covered == catalog_ops, f'CONTENT_SPECS diverge do catálogo: {sorted(covered ^ catalog_ops)}'

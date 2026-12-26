@@ -702,6 +702,9 @@ def table(doc, d, entities, index, primary=None, previous=None, *, ready=True, f
     for name, entity in entities.items():
         if name in lost:
             continue
+        if entity['kind'] == 'regra':  # Não tem lugar no mundo.
+            world[name] = entity
+            continue
         root = name.partition('/')[0]
         item = dict(entity, position=_point(entity['position'], positions[root]))
         if item.get('role') in ('table', 'chair', 'rug', 'radiogram') and root != primary:
@@ -747,8 +750,9 @@ def table(doc, d, entities, index, primary=None, previous=None, *, ready=True, f
     root = primary or ''
     studio_data = dict(instances=instances, graphs=d['graphs'], bindings=bindings, finishes=finishes,
                        npcs=npcs, motion=d.get('motion', {}))
-    if d.get('players'):
-        studio_data['players'] = d['players']
+    for section in ('players', 'rules', 'properties'):
+        if d.get(section):
+            studio_data[section] = d[section]
     if paved := streets.pavement(outdoors.plan):
         studio_data['pavement'] = paved
     data = dict(entities=world, names=names, removed=removed, layers=index['layers'],

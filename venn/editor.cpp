@@ -371,6 +371,7 @@ void Editor::resources(bool reset) {
     if (data.contains("catalog")) catalog = std::move(data.at("catalog"));
     entities = std::move(data.at("entities"));
     draft = std::move(data.at("studio"));
+    if (!entry(draft,"rules",rule)) rule.clear();
     if (reset) {
         checkpoint = saved = draft;
         studioDirty = false;
@@ -532,6 +533,7 @@ void Editor::resources(bool reset) {
         std::erase_if(selection,nonGroupable);
         reveal = true;
         filter[0] = 0;
+        if (selected < 0) choose(data.at("created").front()); // Uma regra não é peça da cena.
     }
     applyHidden();
     checkBlueprints();
@@ -588,6 +590,7 @@ void Editor::construct(const Json& action) {
 
 bool Editor::arrange(Json action, vec3 p) {
     const auto& op = action.at("op").get_ref<const std::string&>();
+    const bool ruled = op == "remove" && entry(draft,"rules",action.at("id"));
     if (op == "place" || op == "instantiate")
         action["position"] = {p.x,p.y,p.z};
     if (!request("arrange",house,action)) return false;
@@ -607,6 +610,16 @@ bool Editor::arrange(Json action, vec3 p) {
         notify("Som criado. Escolha o som, o volume e o alcance no inspetor.");
     } else if (op == "category") {
         notify("Categoria atualizada. Ctrl+Z para desfazer; Ctrl+S publica.");
+    } else if (op == "create_rule") {
+        notify("Regra criada. Escolha o blueprint dela.");
+    } else if (op == "rule") {
+        notify(action.contains("name") ? "Regra renomeada. Ctrl+Z desfaz; Ctrl+S publica." :
+               action.at("auto") == true ? "Regra sempre ligada. Ctrl+Z desfaz; Ctrl+S publica." :
+                                           "Regra desligada: só vale na ocorrência que a citar.");
+    } else if (op == "property") {
+        notify(action.at("value") == 0 ? "Propriedade apagada. Ctrl+Z desfaz." : "Propriedade gravada. Ctrl+Z desfaz; Ctrl+S publica.");
+    } else if (ruled) {
+        notify("Regra apagada. Ctrl+Z para desfazer.");
     } else {
         notify(op == "remove" ? "Objeto apagado do mapa. Ctrl+Z para desfazer." :
                                 "Biblioteca atualizada. Salve para publicar na cena.");
@@ -700,6 +713,8 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
             }
         } else for (size_t i = 0; i < objects.size(); ++i)
             if (entities.contains(objects[i].id) && cited(objects[i].id)) object = int(i);
+        if (action != "species" && draft.contains("rules"))
+            for (const auto& [id,item] : draft.at("rules").items()) if (cited(id)) object = -1;
         if (action != "species" && sheet.is_object()) for (const char* group : {"rooms","walls","members","stairs"})
             for (const auto& item : sheet.at(group)) if (cited(item.at("id"))) object = -1;
         const bool imported = action == "arrange" && (operation.at("op") == "import" || operation.at("op") == "reimport");
@@ -1029,6 +1044,7 @@ bool Editor::step(bool redo) {
 
 void Editor::select(int index, bool extend) {
     library.release();
+    rule.clear();
     element.clear();
     surface = {};
     decal = -1;
@@ -1083,6 +1099,12 @@ bool Editor::goTo(std::string_view target, View& view) {
         return false;
     }
     if (area()) return false;
+    if (const std::string id(target); entry(draft,"rules",id)) {
+        workspace.space = Space::Scene;
+        workspace.inspectorOpen = true;
+        choose(id);
+        return true;
+    }
     chooseElement(std::string(target));
     if (!elementBounds()) {
         select(-1);

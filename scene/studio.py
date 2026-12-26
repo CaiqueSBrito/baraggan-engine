@@ -1,9 +1,11 @@
 """Autoria da biblioteca e dos circuitos, na própria planta ou bairro."""
 from copy import deepcopy
+from itertools import count
 import json
 from math import cos, isfinite, radians, sin
 from pathlib import Path
 import re
+import unicodedata
 
 import acoustics
 import blueprint
@@ -295,6 +297,37 @@ def _validate_sounds(doc, sounds):
             raise ValueError(f'{root}: máximo de 32 sons por residência')
         result[name] = dict(sound, kind='sound')
     return result
+
+
+def _validate_rules(doc, rules):
+    """Regras da cena: um blueprint sem objeto. São entidades sem lugar na casa."""
+    result = {}
+    for name, rule in rules.items():
+        root, sep, local = name.partition('/regra/')
+        if (not sep or root not in doc.buildings or
+                doc.buildings[root].entities[root].components['classification'] != 'playable'):
+            raise ValueError(f'{name}: regra fora de casa jogável')
+        key(local, name)
+        _finish_object(rule, name, 'rules', ('name', 'auto'), required=True)
+        if not _is_valid_text(rule['name']):
+            raise ValueError(f'{name}: nome de regra inválido')
+        if not isinstance(rule['auto'], bool):
+            raise ValueError(f'{name}: auto inválido (esperado verdadeiro ou falso)')
+        result[name] = dict(kind='regra', name=rule['name'])
+    return result
+
+
+def _validate_properties(properties, items):
+    """Números com nome em qualquer entidade; zero é o mesmo que não ter."""
+    for owner, values in properties.items():
+        if owner not in items:
+            raise ValueError(f'{owner}: propriedade em entidade inexistente')
+        _finish_object(values, owner, 'properties')
+        for name, value in values.items():
+            if not _is_valid_text(name):
+                raise ValueError(f'{owner}: propriedade sem nome')
+            if type(value) not in (int, float) or not isfinite(value) or not value:
+                raise ValueError(f'{owner}: propriedade {name!r} precisa de um número finito e diferente de zero')
 
 
 def _validate_ambients(doc, table):
@@ -618,7 +651,8 @@ def _validate_position_yaw(action, owner):
 def entities(doc, d):
     if (not isinstance(d, dict) or
             set(d) - {'removed', 'finishes', 'npcs', 'devices', 'objects',
-                      'lights', 'sounds', 'acoustics', 'exterior', 'motion', 'ambients', 'players', 'life', 'origins'} != set(SECTIONS) or
+                      'lights', 'sounds', 'acoustics', 'exterior', 'motion', 'ambients', 'players', 'life', 'origins',
+                      'rules', 'properties'} != set(SECTIONS) or
             not all(isinstance(v, dict) for k, v in d.items() if k != 'finishes')):
         raise ValueError('Estrutura de biblioteca inválida')
     result = originals(doc)
@@ -664,6 +698,8 @@ def entities(doc, d):
         result.update(_validate_npcs(doc, d['npcs']))
     if 'objects' in d:
         result.update(_validate_objects(doc, d['objects']))
+    if 'rules' in d:
+        result.update(_validate_rules(doc, d['rules']))
     if 'exterior' in d:
         _finish_controls(d['exterior'], 'exterior', 'exterior',
                          {name: limits for name, (_, *limits) in EXTERIOR_RANGE.items()})
@@ -765,6 +801,7 @@ def validate_finishes(doc, d, items, *, layers=None, root=None):
 def validate(doc, d, *, layers=None):
     items = entities(doc, d)
     _validate_devices(doc, d, items)
+    _validate_properties(d.get('properties', {}), items)
     _validate_acoustics(d.get('acoustics', {}), items)
     _validate_motion(d.get('motion', {}), d.get('npcs', {}))
     _validate_players(d.get('players', {}))
@@ -822,6 +859,8 @@ def affected(old, new):
     targets.update(changed('motion'))
     targets.update(changed('ambients'))
     targets.update(changed('players'))
+    targets.update(changed('rules'))
+    targets.update(changed('properties'))
     if old.get('life') != new.get('life'):
         targets.add('life')
     for d in (old, new):
@@ -866,8 +905,72 @@ def _release_lights(doc, d, root, items, lights, owner):
             overrides.pop(name, None)
 
 
+def _rule_id(root, rules, name):
+    """`<casa>/regra/<nome sem acento>`, com número se já existir."""
+    plain = unicodedata.normalize('NFKD', name).encode('ascii', 'ignore').decode().lower()
+    stem = f'{root}/regra/{re.sub("[^a-z0-9]+", "-", plain).strip("-") or "regra"}'
+    return next(owner for number in count(1) if (owner := stem if number == 1 else f'{stem}-{number}') not in rules)
+
+
 def arrange(doc, d, root, action):
+    """Aplica uma operação ao rascunho `d` e devolve os IDs criados; as propriedades seguem a entidade."""
+    created = _arrange(doc, d, root, action)
+    op, owner, properties = action['op'], action.get('id'), d.get('properties')
+    if not properties:
+        return created
+    if op == 'remove':
+        # Um modelo leva junto a luz dele.
+        items = entities(doc, d)
+        for name in [name for name in properties if name not in items]:
+            _remove_entry(d, 'properties', name)
+    elif op == 'duplicate' and owner in properties:
+        properties[created[0]] = dict(properties[owner])
+    elif op == 'category' and created and owner in properties:
+        properties[created[0]] = properties.pop(owner)
+    return created
+
+
+def _arrange(doc, d, root, action):
     op = action['op']
+    if op == 'create_rule':
+        rules = d.get('rules', {})
+        name = action.get('name')
+        if name is None:
+            name = f"Regra {next(n for n in count(1) if f'{root}/regra/regra-{n}' not in rules)}"
+        if not _is_valid_text(name):
+            raise ValueError(f'{root}/regra: informe o nome da regra')
+        owner = _rule_id(root, rules, name)
+        d['rules'] = rules | {owner: dict(name=name.strip(), auto=True)}
+        return [owner]
+    if op == 'rule':
+        owner = action.get('id')
+        rule = d.get('rules', {}).get(owner)
+        if rule is None or not owner.startswith(root + '/'):
+            raise ValueError(f'{owner}: escolha uma regra da casa atual')
+        if 'name' in action:
+            if not _is_valid_text(action['name']):
+                raise ValueError(f'{owner}: informe o nome da regra')
+            rule['name'] = action['name'].strip()
+        if 'auto' in action:
+            if not isinstance(action['auto'], bool):
+                raise ValueError(f'{owner}: auto inválido (esperado verdadeiro ou falso)')
+            rule['auto'] = action['auto']
+        return []
+    if op == 'property':
+        owner, name = action.get('id'), action.get('name')
+        if not isinstance(owner, str) or not owner.startswith(root + '/') or owner not in entities(doc, d):
+            raise ValueError(f'{owner}: escolha uma entidade da casa atual')
+        if not _is_valid_text(name):
+            raise ValueError(f'{owner}: informe o nome da propriedade')
+        value = float(_finite_number(action.get('value'), owner, name))
+        values = d.get('properties', {}).get(owner, {}) | {name: value}
+        if not value:
+            del values[name]
+        if values:
+            d.setdefault('properties', {})[owner] = values
+        else:
+            _remove_entry(d, 'properties', owner)
+        return []
     if op == 'blueprint':
         owner = action['owner']
         if not isinstance(owner, str) or not owner.startswith(root + '/'):
@@ -979,6 +1082,12 @@ def arrange(doc, d, root, action):
             if not owner.startswith(root + '/'):
                 raise ValueError(f'{owner}: escolha um som da casa atual')
             _remove_entry(d, 'sounds', owner)
+            return []
+        if owner in d.get('rules', {}):
+            if not owner.startswith(root + '/'):
+                raise ValueError(f'{owner}: escolha uma regra da casa atual')
+            _remove_entry(d, 'rules', owner)
+            d['bindings'].pop(owner, None)
             return []
         items = entities(doc, d)
         if owner.startswith(root+'/') and items.get(owner, {}).get('kind') == 'light':

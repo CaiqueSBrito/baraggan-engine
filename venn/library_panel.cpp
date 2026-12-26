@@ -45,7 +45,7 @@ const Json& readyEntry(const Json& ready, const std::string& id) {
 }
 const char* readyOwner(const Json& entry) {
     const auto& kind = text(entry,"dono");
-    return kind == "switch" ? "Interruptor" : kind == "npc" ? "NPC" : "Objeto";
+    return kind == "switch" ? "Interruptor" : kind == "npc" ? "NPC" : kind == "regra" ? "Regra da cena" : "Objeto";
 }
 
 void pushKey(Text key) {
@@ -424,7 +424,8 @@ Json LibraryPanel::items(const Contents& contents) {
     const char* help = blocked ? blocked :
         open == Species ? "Duplo clique abre a espécie. Arraste a publicada para a cena." :
         open == Materials ? "Arraste até a superfície, ou Enter para a superfície escolhida." :
-        open == Blueprints || open == Ready ? "Arraste até o objeto, ou Enter para o objeto selecionado." :
+        open == Blueprints ? "Arraste até o objeto, ou Enter para o objeto ou a regra em edição." :
+        open == Ready ? "Arraste até o objeto, ou Enter para o objeto selecionado. O que é de regra cria a regra." :
                              "Arraste para a cena, ou Enter para pôr na mira.";
     const auto at = ImGui::GetCursorScreenPos();
     const float room = ImGui::GetContentRegionAvail().x;

@@ -1,0 +1,29 @@
+{
+  "formato": 1,
+  "id": "luz-do-interruptor",
+  "versao": 1,
+  "titulo": "Luz do interruptor",
+  "grupo": "Casa",
+  "descricao": "Acende e apaga uma luz da casa quando o jogador aciona o interruptor.",
+  "dono": "switch",
+  "refs": {
+    "luz": {
+      "titulo": "Luz",
+      "descricao": "A luz que o interruptor acende e apaga."
+    }
+  },
+  "dados": {},
+  "ajustes": {},
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "acionado", "type": "interruptor.acionado", "values": {}, "x": 12, "y": 12},
+      {"id": "alternar", "type": "luz.alternar", "values": {"luz": "luz"}, "x": 292, "y": 12}
+    ],
+    "edges": [
+      ["acionado.saida", "alternar.entrada"]
+    ],
+    "parameters": {"luz": "light"},
+    "variables": {}
+  }
+}

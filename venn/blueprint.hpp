@@ -2,6 +2,8 @@
 
 #include "lights.hpp"
 #include "mark.hpp"
+#include "nodes/node.hpp"
+#include "systems.hpp"
 #include <nlohmann/json.hpp>
 #include <glm/vec3.hpp>
 
@@ -18,12 +20,11 @@
 
 namespace venn {
 // Tipos de valor e de pino do catálogo; `variavel` assume o tipo da variável escolhida no nó.
-enum class PinType : std::uint8_t { Exec, Number, Bool, Text, Variable, Light, Asset, Npc, Lugar };
+enum class PinType : std::uint8_t { Exec, Number, Bool, Text, Variable, Light, Asset, Npc, Lugar, Target };
 
 enum class LightAction : std::uint8_t { Off, On, Toggle };
 
 class Navigator;
-struct Systems;
 // Leitura do estado de um NPC controlado, para desenho e fala.
 struct NpcState {
     std::string id, pose, mood; // `mood` vazio: a expressão configurada no NPC.
@@ -72,7 +73,8 @@ public:
     static constexpr std::uint32_t kNoInstance = ~std::uint32_t{0};
 
     Machine();
-    Machine(const nlohmann::json& data, std::span<const std::string> lights);
+    // `cited`: regras com "auto": false que esta partida usa.
+    Machine(const nlohmann::json& data, std::span<const std::string> lights, std::span<const std::string> cited = {});
     ~Machine();
     Machine(Machine&&) noexcept;
     Machine& operator=(Machine&&) noexcept;
@@ -86,19 +88,40 @@ public:
     bool playable(std::uint32_t instance) const;
     bool playable(std::string_view object) const;
     LightMask controlled() const;
+    // Luzes que só um alvo escolhido na partida alcança: começam acesas, como as que ninguém controla.
+    LightMask wired() const;
     std::span<const NpcState> npcs() const;
     // Põe o NPC onde o corpo dele está. Só marca o NPC como controlado se o quadril mudou de fato.
     void lay(std::string_view npc, glm::vec3 feet);
-    // Onde o primeiro erro do último avanço ou gatilho parou: nó vazio se não for conhecido.
+    // Onde parou o primeiro erro devolvido pelo último avanço ou gatilho: nó vazio se não for conhecido.
     struct Halt { std::string graph, node, object; };
     const Halt& lastHalt() const;
 
+    // Nada daqui é chamado de dentro de um nó, de um sistema ou de um Host que a máquina chamou: ela recusa com
+    // std::logic_error. De lá, avise por Systems::signals.
+
     // Avança um quadro (tempo do jogo) e devolve o primeiro erro; a instância que falhou para.
+    // Erros de `emit`, `request` e `resume` saem no próximo avanço ou gatilho.
     std::optional<std::string> advance(double gameSeconds, Host& host);
     std::optional<std::string> trigger(std::uint32_t instance, Host& host);
     std::optional<std::string> trigger(std::string_view object, Host& host);
 
-    void save(nlohmann::json& out) const;
+    // Entrega um fato já e diz se alguém o recebeu.
+    bool emit(const Signal& signal, Host& host);
+    // Oferece a ação às regras, da maior prioridade à menor, e diz se alguma ficou com ela.
+    // `early`: só as acima de 100, que vêm antes do uso normal da casa; senão, só as outras.
+    bool request(ActionId action, const Aim& aim, Host& host, bool early);
+    // Continua o nó que esperava, pela saída `exec` de número `exit`, com `out` nas saídas de valor dele.
+    // Falso se o fio não espera mais por este bilhete.
+    bool resume(const Ticket& ticket, std::size_t exit, Host& host, std::span<const Value> out = {});
+
+    // Número gravado no alvo de ID `id`; zero se não há nada.
+    double property(std::string_view id, std::string_view name) const;
+    bool in(const Target& target, std::string_view group, const Targets& targets) const;
+
+    // Sem `targets`, os alvos guardados nos fios saem vazios.
+    void save(nlohmann::json& out, const Targets* targets) const;
+    // Valida tudo antes de trocar. Nulo é a partida anterior aos blueprints: tudo começa do zero e as regras já iniciadas.
     void restore(const nlohmann::json& in);
 
 private:

@@ -190,6 +190,85 @@ class BlueprintNpcTest(unittest.TestCase):
             blueprint.validate(self.with_graph(graph), self.entities())
 
 
+class BlueprintTargets(unittest.TestCase):
+    """Tipo alvo, regras da cena, faixas, opções e variáveis de partida, só no validador."""
+    ENTITIES = {'casa/npc/ana': {'kind': 'npc'}, 'casa/asset/movel': {'kind': 'asset'}, 'casa/light/luz': {'kind': 'light'},
+                'casa/sound/chuva': {'kind': 'sound'}, 'casa/regra/a': {'kind': 'regra'}, 'casa/regra/b': {'kind': 'regra'}}
+
+    def check(self, nodes, edges=(), refs=None, owner='casa/regra/a', **extra):
+        """Valida um grafo de {id: (tipo, valores[, campos])} vinculado a `owner`, com `refs` = {nome: (tipo, ID)}."""
+        refs = refs or {}
+        graph = {'formato': 2, 'edges': [edge.split() for edge in edges],
+                 'nodes': [{'id': key, 'type': node[0], 'values': node[1], **(node[2] if len(node) > 2 else {})}
+                           for key, node in nodes.items()],
+                 'parameters': {name: kind for name, (kind, _) in refs.items()}, 'variables': extra.pop('variables', {})}
+        blueprint.validate({'graphs': {'g': graph, **extra.pop('graphs', {})}, 'npcs': {},
+                            'bindings': {owner: {'graph': 'g', 'refs': {name: item for name, (_, item) in refs.items()}}}},
+                           self.ENTITIES)
+
+    def test_target_wire_enters_any_reference_pin(self):
+        asked = ('acao.pedida', {'acao': 'interact'})
+        self.check({'e': asked, 'parar': ('npc.parar', {}), 'luz': ('luz.acender', {}), 'ligar': ('objeto.ligar', {})},
+                   ['e.saida parar.entrada', 'e.alvo parar.npc', 'parar.saida luz.entrada', 'e.alvo luz.luz',
+                    'luz.saida ligar.entrada', 'e.alvo ligar.objeto'])
+        with self.assertRaisesRegex(ValueError, 'tipos incompatíveis: alvo não liga a text'):
+            self.check({'e': asked, 'dica': ('tela.dica', {})}, ['e.saida dica.entrada', 'e.alvo dica.texto'])
+
+    def test_target_pin_takes_a_parameter_of_any_type(self):
+        nodes = {'e': ('evento.inicio', {}), 'esconder': ('alvo.mostrar', {'alvo': 'quem', 'visivel': False})}
+        for kind, item in (('npc', 'casa/npc/ana'), ('light', 'casa/light/luz'), ('alvo', 'casa/sound/chuva'),
+                           ('alvo', 'casa/regra/b')):
+            self.check(nodes, ['e.saida esconder.entrada'], {'quem': (kind, item)})
+        with self.assertRaisesRegex(ValueError, 'parâmetro inexistente ou de tipo errado: quem'):
+            self.check({'e': ('evento.inicio', {}), 'parar': ('npc.parar', {'npc': 'quem'})}, ['e.saida parar.entrada'],
+                       {'quem': ('alvo', 'casa/npc/ana')})
+
+    def test_ranges_options_and_operations(self):
+        def deadline(seconds):
+            self.check({'e': ('acao.pedida', {'acao': 'interact'}), 'prazo': ('alvo.prazo', {'nome': 'x', 'segundos': seconds})},
+                       ['e.saida prazo.entrada', 'e.alvo prazo.alvo'])
+        deadline(0)
+        with self.assertRaisesRegex(ValueError, r'nó prazo: segundos fora de 0 a 3.1536e\+07'):
+            deadline(-1)
+        with self.assertRaisesRegex(ValueError, 'nó e: acao não aceita "voar"; veja as opções em blueprint catalog'):
+            self.check({'e': ('acao.pedida', {'acao': 'voar'})})
+        self.check({'e': ('evento.inicio', {}), 'c': ('valor.calcular', {'a': 1, 'b': 2}, {'operacao': 'vezes'})})
+        with self.assertRaisesRegex(ValueError, 'operação inválida: esperado uma de menos vezes dividido menor maior'):
+            self.check({'e': ('evento.inicio', {}), 'c': ('valor.calcular', {'a': 1, 'b': 2}, {'operacao': 'mais'})})
+
+    def test_rule_only_takes_events_without_owner(self):
+        self.check({'e': ('acao.pedida', {'acao': 'interact'})})
+        with self.assertRaisesRegex(ValueError, 'uma regra da cena só aceita eventos sem dono; o grafo tem objeto.acionado'):
+            self.check({'e': ('objeto.acionado', {})})
+
+    def test_shared_variable_must_be_equal_in_every_graph(self):
+        def shared(value, **more):
+            return {'total': {'tipo': 'number', 'valor': value, 'ajustavel': False, 'escopo': 'partida', **more}}
+        def other(value):
+            return {'h': {'formato': 2, 'nodes': [], 'edges': [], 'parameters': {}, 'variables': shared(value)}}
+        nodes = {'e': ('evento.inicio', {})}
+        self.check(nodes, variables=shared(1), graphs=other(1))
+        with self.assertRaisesRegex(ValueError, 'Blueprint h: a variável de partida total difere da de g'):
+            self.check(nodes, variables=shared(1), graphs=other(2))
+        with self.assertRaisesRegex(ValueError, 'variável de partida não pode ser ajustável'):
+            self.check(nodes, variables=shared(1, ajustavel=True))
+
+    def test_loop_output_feeds_its_own_body(self):
+        self.check({'e': ('evento.inicio', {}), 'cada': ('fluxo.para_cada', {'grupo': 'x'}),
+                    'mudar': ('alvo.mover', {'para': 'la'})},
+                   ['e.saida cada.entrada', 'cada.corpo mudar.entrada', 'cada.alvo mudar.alvo'],
+                   {'la': ('lugar', 'casa/asset/movel')})
+        with self.assertRaisesRegex(ValueError, 'ciclo de valores: a → b → a'):
+            self.check({'e': ('evento.inicio', {}), 'a': ('valor.somar', {'b': 1}), 'b': ('valor.somar', {'b': 1})},
+                       ['a.resultado b.a', 'b.resultado a.a'])
+
+    def test_every_domain_is_listed_for_both_languages(self):
+        venn = ENGINE / 'venn'
+        listed = {line.split('"')[1].removeprefix('nodes/') for line in (venn / 'nodes.inc').read_text(encoding='utf-8').splitlines()
+                  if line.startswith('#include')}
+        self.assertEqual(listed, {path.name for path in (venn / 'nodes').glob('*.inc')})
+
+
 # Banco de prova compilado com a mesma base do footing, trocando só a sonda.
 SOURCES = tuple(s for s in test_footing.SOURCES if s != 'scene/footing_probe.cpp') + ('scene/blueprint_probe.cpp',)
 NPC = 'casa/npc/ana'

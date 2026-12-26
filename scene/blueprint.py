@@ -18,9 +18,12 @@ _NODE = re.compile(
     r'\s*VENN_BLUEPRINT_NODE\("([^"]+)",\s*"([^"]+)",\s*"([^"]+)",\s*(event|action|flow|value),'
     r'\s*"([^"]*)",\s*"([^"]*)",\s*"([^"]+)"\)'
 )
-_PIN = re.compile(r'([a-z_0-9]+):(exec|number|bool|text|variavel|light|asset|npc|lugar)(!?)')
+_RULE = re.compile(r'\s*VENN_BLUEPRINT_PIN\("([^"]+)",\s*"([^"]+)",\s*"([^"]+)"\)')
+_RANGE = re.compile(r'(-?\d+(?:\.\d+)?)\.\.(-?\d+(?:\.\d+)?)')
+_ACTION = re.compile(r'\s*\{"([^"]+)", SDL_SCANCODE_')
+_PIN = re.compile(r'([a-z_0-9]+):(exec|number|bool|text|variavel|light|asset|npc|lugar|alvo)(!?)')
 _VARIABLE_TYPES = ('number', 'bool', 'text')
-_REFERENCES = ('light', 'asset', 'npc', 'lugar')
+_REFERENCES = ('light', 'asset', 'npc', 'lugar', 'alvo')
 _LUGAR_KINDS = ('asset', 'object', 'npc', 'switch')
 _OPERATIONS = ('=', '≠', '<', '≤', '>', '≥')
 _NODE_FIELDS = ('x', 'y', 'variavel', 'operacao')
@@ -107,14 +110,52 @@ def body_sides():
 
 
 @cache
+def action_ids():
+    """IDs das ações do jogador, na ordem da tabela única."""
+    lines = _CATALOG.with_name('case_actions.hpp').read_text(encoding='utf-8').splitlines()
+    result = tuple(match[1] for match in map(_ACTION.match, lines) if match)
+    if not result:
+        raise ValueError('case_actions.hpp: nenhuma ação encontrada')
+    return result
+
+
+def _apply_rule(result, node, pin, rule):
+    """Opções ou faixa que VENN_BLUEPRINT_PIN dá a um pino, ou ao campo `operacao`."""
+    where = f'Catálogo de blueprints: {node}.{pin}'
+    spec = result.get(node)
+    if spec is None:
+        raise ValueError(f'Catálogo de blueprints: nó inexistente: {node}')
+    options = rule.removeprefix('opções: ').split(', ') if rule.startswith('opções: ') else None
+    if pin == 'operacao':
+        if options is None:
+            raise ValueError(f'{where}: esperada a lista de opções')
+        spec['operations'] = options
+        return
+    if pin not in spec['inputs']:
+        raise ValueError(f'{where}: pino inexistente')
+    if options is not None or rule == 'ações':
+        spec['inputs'][pin]['options'] = options or list(action_ids())
+    elif match := _RANGE.fullmatch(rule):
+        spec['inputs'][pin].update(min=float(match[1]), max=float(match[2]))
+    else:
+        raise ValueError(f'{where}: regra malformada: {rule}')
+
+
+@cache
 def catalog():
-    """Todos os tipos de nós, com título, grupo, pinos e descrição; o resultado é compartilhado."""
+    """Todos os tipos de nós, com título, grupo, pinos e descrição; o resultado é compartilhado.
+
+    O pino com escolha fechada traz `options`; o de número com faixa, `min` e `max`; o nó com campo `operacao`, `operations`."""
     result = {}
     for path in [_CATALOG, *sorted((_CATALOG.parent / 'nodes').glob('*.inc'))]:
         end = 0
         text = '\n'.join('' if line.startswith('//') else line
                          for line in path.read_text(encoding='utf-8').splitlines()).rstrip()
         while end < len(text):
+            if match := _RULE.match(text, end):
+                end = match.end()
+                _apply_rule(result, *match.groups())
+                continue
             match = _NODE.match(text, end)
             if match is None:
                 line = text.count('\n', 0, len(text) - len(text[end:].lstrip())) + 1
@@ -126,8 +167,11 @@ def catalog():
             if (kind in ('flow', 'value') and target) or (kind == 'action' and not target):
                 raise ValueError(f'Catálogo de blueprints: alvo inválido em {name}')
             inputs, outputs = _pins(pins, name)
+            if sum(pin['type'] == 'exec' for pin in outputs.values()) > 2:
+                raise ValueError(f'Catálogo de blueprints: mais de duas saídas de execução em {name}')
             result[name] = dict(title=title, group=group, kind=kind, target=target, inputs=inputs, outputs=outputs,
                                 description=description)
+    result['valor.comparar']['operations'] = list(_OPERATIONS)
     return result
 
 
@@ -166,6 +210,18 @@ def _literal(value, kind, where):
     if kind == 'text' and isinstance(value, str):
         return value
     raise ValueError(f'{where}: valor incompatível com o tipo {kind}')
+
+
+def _allowed(spec, value, where):
+    """Confere o valor contra a faixa ou as opções do pino."""
+    if 'min' in spec and not spec['min'] <= value <= spec['max']:
+        raise ValueError(f'{where} fora de {spec["min"]:g} a {spec["max"]:g}')
+    options = spec.get('options')
+    if options is None or value in options:
+        return
+    if len(options) > 12:
+        raise ValueError(f'{where} não aceita "{value}"; veja as opções em blueprint catalog')
+    raise ValueError(f'{where} não aceita "{value}"; use {", ".join(options[:-1])} ou {options[-1]}')
 
 
 def _entity_kind(entities, value, where):
@@ -255,12 +311,16 @@ def _graph(graph, where):
     for name, variable in variables.items():
         _id(name, f'{where}.variables')
         location = f'{where}.variables.{name}'
-        _shape(variable, location, ('tipo', 'valor', 'ajustavel'))
+        _shape(variable, location, ('tipo', 'valor', 'ajustavel'), ('escopo',))
         if variable['tipo'] not in _VARIABLE_TYPES:
             raise ValueError(f'{location}: tipo desconhecido: {variable["tipo"]!r}')
         _literal(variable['valor'], variable['tipo'], f'{location}.valor')
         if not isinstance(variable['ajustavel'], bool):
             raise ValueError(f'{location}.ajustavel: esperado verdadeiro ou falso')
+        if variable.get('escopo', 'partida') != 'partida':
+            raise ValueError(f'{location}.escopo: esperado "partida"')
+        if 'escopo' in variable and variable['ajustavel']:
+            raise ValueError(f'{location}: variável de partida não pode ser ajustável')
 
     nodes = {}
     for index, node in enumerate(graph['nodes']):
@@ -283,9 +343,9 @@ def _graph(graph, where):
                 raise ValueError(f'{here}: variável inexistente: {variable}')
         elif 'variavel' in node:
             raise ValueError(f'{here}: {name} não usa variável')
-        if name == 'valor.comparar':
-            if node.get('operacao') not in _OPERATIONS:
-                raise ValueError(f'{here}: operação inválida: esperado uma de {" ".join(_OPERATIONS)}')
+        if operations := spec.get('operations'):
+            if node.get('operacao') not in operations:
+                raise ValueError(f'{here}: operação inválida: esperado uma de {" ".join(operations)}')
         elif 'operacao' in node:
             raise ValueError(f'{here}: {name} não tem operação')
         pins = spec['inputs']
@@ -296,10 +356,12 @@ def _graph(graph, where):
             if kind in ('exec', 'variavel'):
                 raise ValueError(f'{here}.values.{pin}: pino {kind} não recebe valor')
             if kind in _REFERENCES:
-                if not isinstance(value, str) or parameters.get(value) != kind:
+                # Um alvo é qualquer coisa da cena, então aceita parâmetro de qualquer tipo.
+                if not isinstance(value, str) or value not in parameters or kind not in ('alvo', parameters[value]):
                     raise ValueError(f'{here}.values.{pin}: parâmetro inexistente ou de tipo errado: {value}')
                 continue
             _literal(value, kind, f'{here}.values.{pin}')
+            _allowed(pins[pin], value, f'{here}: {pin}')
             if name == 'npc.animar' and pin == 'pose' and value not in poses():
                 raise ValueError(f'{here}: pose inexistente: {value}')
             if name == 'npc.expressao' and pin == 'humor' and value not in moods():
@@ -322,7 +384,7 @@ def _graph(graph, where):
                 low, high = MARK_RANGE[_MARK_PINS[pin]]
                 if not low <= value <= high:
                     raise ValueError(f'{here}: {pin} fora de {low:g} a {high:g}')
-            if name == 'evento.intervalo' and value <= 0:
+            if name == 'evento.intervalo' and pin == 'segundos' and value <= 0:
                 raise ValueError(f'{here}: intervalo ≤ 0')
         nodes[identifier] = dict(spec=spec, node=node)
 
@@ -349,7 +411,7 @@ def _graph(graph, where):
         if 'exec' in (source_type, target_type):
             if source_type != target_type:
                 raise ValueError(f'{where}, nó {source}: exec não liga a valor')
-        elif source_type != target_type:
+        elif source_type != target_type and (source_type != 'alvo' or target_type not in _REFERENCES):
             raise ValueError(f'{where}, nó {target}: tipos incompatíveis: {source_type} não liga a {target_type}')
         key = (source, source_pin, target, target_pin)
         if key in pairs:
@@ -359,7 +421,9 @@ def _graph(graph, where):
             if (target, target_pin) in links:
                 raise ValueError(f'{where}, nó {target}: segunda ligação na entrada de valor {target_pin}')
             links[(target, target_pin)] = source
-            value_sources.setdefault(target, []).append(source)
+            # O que sai de evento, ação ou fluxo fica guardado: só nó de valor pode dar a volta.
+            if nodes[source]['spec']['kind'] == 'value' or source == target:
+                value_sources.setdefault(target, []).append(source)
 
     for identifier, entry in nodes.items():
         for pin, spec in entry['spec']['inputs'].items():
@@ -402,7 +466,8 @@ def _connections(graphs, bindings):
                     reached[key] = None
                     pending.append(key)
         return list(dict.fromkeys(refs[nodes[key]['values']['objeto']]
-                                  for key in reached if nodes[key]['type'] == _CONNECT))
+                                  for key in reached if nodes[key]['type'] == _CONNECT
+                                  and 'objeto' in nodes[key]['values']))  # Por fio, só se sabe durante a partida.
 
     def follow(identifier, received, path):
         for target in targets(identifier, received):
@@ -430,6 +495,13 @@ def validate(d, entities):
     for identifier, graph in graphs.items():
         _id(identifier, 'graphs')
         canonical[identifier] = _graph(graph, f'Blueprint {identifier}')
+    shared = {}
+    for identifier, graph in canonical.items():
+        for name, variable in graph['variables'].items():
+            if 'escopo' in variable:
+                first, known = shared.setdefault(name, (identifier, variable))
+                if (known['tipo'], known['valor']) != (variable['tipo'], variable['valor']):
+                    raise ValueError(f'Blueprint {identifier}: a variável de partida {name} difere da de {first}')
 
     for identifier, binding in bindings.items():
         where = f'bindings.{identifier}'
@@ -441,6 +513,10 @@ def validate(d, entities):
         trigger = _entity_kind(entities, identifier, where)
         kinds = [types[node['type']] for node in graph['nodes']]
         targets = {spec['target'] for spec in kinds if spec['kind'] == 'event' and spec['target']}
+        if trigger == 'regra' and targets:
+            bound = sorted({node['type'] for node, spec in zip(graph['nodes'], kinds)
+                            if spec['kind'] == 'event' and spec['target']})
+            raise ValueError(f'{where}: uma regra da cena só aceita eventos sem dono; o grafo tem {", ".join(bound)}')
         if not any(spec['kind'] == 'event' for spec in kinds) or (targets and targets != {trigger}):
             raise ValueError(f'{where}: o grafo deve ter eventos e todos devem aceitar {trigger}')
         refs = _object(binding['refs'], f'{where}.refs')
@@ -450,7 +526,7 @@ def validate(d, entities):
         for parameter, target in parameters.items():
             location = f'{where}.refs.{parameter}'
             kind = _entity_kind(entities, refs[parameter], location)
-            valid = kind in _LUGAR_KINDS if target == 'lugar' else kind == target
+            valid = target == 'alvo' or (kind in _LUGAR_KINDS if target == 'lugar' else kind == target)
             if not valid:
                 raise ValueError(f'{location}: a referência deve apontar para uma entidade do tipo {target}')
             if refs[parameter].partition('/')[0] != identifier.partition('/')[0]:

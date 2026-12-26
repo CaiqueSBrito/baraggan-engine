@@ -787,6 +787,7 @@ void Editor::pieceInspector(View& view, std::function<void()>& after) {
     }
 
     if (!o.isEmpty && !o.point() && section("Blueprint")) blueprintSection(id);
+    propertyFields(id);
 
     if (problems.about(id) && section("Problemas desta peça")) {
         ImGui::PushStyleColor(ImGuiCol_Text,warning);
@@ -1243,6 +1244,7 @@ void Editor::houseInspector(View& view) {
         previewSection();
         return;
     }
+    if (ruleInspector()) return;
     ImGui::TextColored(amber,"Casa %s",houses[house].c_str());
     ImGui::PushTextWrapPos();
     ImGui::TextDisabled("Clique numa peça ou superfície para ver os campos dela.");
@@ -1264,6 +1266,7 @@ void Editor::houseInspector(View& view) {
             return;
         }
     }
+    rulesSection();
     ambientSection(view);
     bool changed = false;
     if (section("Exterior")) changed |= Finishes::exterior(draft,houses[house]);

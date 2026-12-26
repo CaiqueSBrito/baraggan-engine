@@ -11,7 +11,7 @@ namespace venn {
 // Etapas de CPU de um quadro; a ordem é a das colunas do CSV.
 enum class Slice {
     Structure, Colliders, Physics, Navigation, Behavior, Skinning, Geometry, Streaming, Encode, Submit,
-    Fence, Acquire, Idle, Present, Feed, Screenshot, Audio, Interface, Game, Harness, Other, Count
+    Fence, Acquire, Idle, Present, Feed, Screenshot, Audio, Interface, Game, Blueprint, Harness, Other, Count
 };
 
 // Tempos por quadro, gravados em CSV ao final. A cada instante só o trecho mais

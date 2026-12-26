@@ -3,6 +3,7 @@
 #include "navigation.hpp"
 #include "audio.hpp"
 #include "renderer.hpp"
+#include "trace.hpp"
 #include <glm/gtc/quaternion.hpp>
 #include <algorithm>
 #include <cmath>
@@ -212,6 +213,11 @@ Exploration::Exploration(const Room& scene, const View& start, Playable playable
     // Vincular a luminária principal a um blueprint não muda como ela começa.
     if (scene.mainLight >= 0) states[scene.mainLight] = start.lamp;
     restart();
+    if (machine) {
+        const LightMask wired = machine->wired();
+        for (size_t i = 0; i < states.size(); ++i)
+            if (wired[i] && int(i) != scene.mainLight) states[i] = 1;
+    }
     aim(start);
 }
 
@@ -407,7 +413,10 @@ void Exploration::circuits(View& view, float dt) {
     if (!machine) return;
     if (navigation) navigation->updateGeometry(view);
     Lights host(states,feet(),navigation.get(),reserved,sound,*this,systems);
-    report(machine->advance(dt,host));
+    {
+        Span span(Slice::Blueprint);
+        report(machine->advance(dt,host));
+    }
     if (room.controlled.none()) return;
     view.circuits.reset();
     for (size_t i = 0; i < room.lights.size(); ++i) view.circuits[i] = states[i];

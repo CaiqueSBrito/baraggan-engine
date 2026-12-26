@@ -58,6 +58,10 @@ CONTENT_SPECS = {
     'instantiate':   dict(required=('house', 'name', 'position'), optional=(), house='required',
                           texts=('name',), vec3=('position',),
                           exists=('prefabs', 'prefab não encontrado', 'Use um ID presente em studio.prefabs')),
+    'create_rule':   dict(required=('house',), optional=('name',), house='required'),
+    'rule':          dict(required=(), optional=('id', 'entity', 'house', 'name', 'auto'), house='optional', target=True),
+    'property':      dict(required=('name', 'value'), optional=('id', 'entity', 'house'), house='optional', target=True,
+                          texts=('name',)),
     'blueprint':     dict(required=('library', 'owner'), optional=('house', 'refs', 'values'), house='optional',
                           texts=('library', 'owner')),
 }
@@ -65,7 +69,7 @@ CONTENT_OPS = tuple(CONTENT_SPECS)
 STUDIO_SECTIONS = (
     'finishes', 'ambients', 'exterior', 'acoustics', 'motion',
     'npcs', 'lights', 'sounds', 'objects', 'instances', 'devices',
-    'players', 'life',
+    'players', 'life', 'rules', 'properties',
 )
 
 
@@ -282,6 +286,8 @@ def _content(doc, data, items):
                     action['category'] = authoring.category_value(target, options)
                 elif command == 'device':
                     action['kind'] = options.get('kind')
+                elif command in ('rule', 'property'):
+                    action |= {k: options[k] for k in ('name', 'auto', 'value') if k in options}
                 result = authoring._arrange(doc, data, root, action, target, 'entity')
             else:
                 if command == 'blueprint':
@@ -553,6 +559,8 @@ def _studio_catalog():
             ),
         ),
         devices=dict(values=list(studio.DEVICE_KINDS)),
+        rules=dict(fields=dict(name=dict(type='string'), auto=dict(type='bool', default=True))),
+        properties=dict(values=dict(type='number')),
         players=dict(
             trimmed_defaults=True,
             id_pattern=studio.PLAYER_ID.pattern,

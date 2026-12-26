@@ -6,6 +6,7 @@
 #include "nearby.hpp"
 #include "placement.hpp"
 #include "playable.hpp"
+#include "systems.hpp"
 #include "utterance.hpp"
 #include "fallen.hpp"
 #include "footing.hpp"
@@ -23,7 +24,6 @@
 
 namespace venn {
 class Audio;
-struct Systems;
 struct View;
 class Machine;
 class Navigator;
@@ -207,6 +207,7 @@ public:
     void attach(const Audio* audio) { sound = audio; }
     // Sistemas da cena para os blueprints; nulo: nenhum.
     void join(Systems* sys) { systems = sys; }
+    const Targets* targets() const { return systems ? systems->targets : nullptr; }
     void advance(View& view, Movement input, float dt, Audio& audio);
     void interact();
     bool focused() const { return inspecting() || focus > 0; }

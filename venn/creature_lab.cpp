@@ -9,7 +9,7 @@
 namespace venn {
 namespace {
 using Json = nlohmann::json;
-using Clock = std::chrono::steady_clock;
+using Stopwatch = std::chrono::steady_clock;
 using glm::vec2;
 using glm::vec3;
 using Kind = CreatureLab::Entry::Kind;
@@ -152,11 +152,11 @@ void CreatureLab::note(Entry::Kind kind, std::string text) {
 
 void CreatureLab::update(float elapsed, double budget) {
     if (pending_) {
-        const auto until = Clock::now()+std::chrono::duration<double,std::milli>(budget);
+        const auto until = Stopwatch::now()+std::chrono::duration<double,std::milli>(budget);
         do {
             advance();
             --pending_;
-        } while (pending_ && Clock::now() < until);
+        } while (pending_ && Stopwatch::now() < until);
         debt_ = 0;
         return;
     }
@@ -409,14 +409,14 @@ float CoherenceProof::progress() const {
 }
 
 bool CoherenceProof::advance(double budget) {
-    const auto until = Clock::now()+std::chrono::duration<double,std::milli>(budget);
+    const auto until = Stopwatch::now()+std::chrono::duration<double,std::milli>(budget);
     if (!lab_ && run_ <= int(senses_.size())) begin();
     while (lab_) {
         for (const auto& beat : script) if (int(beat.at/CreatureLab::step+.5f) == step_) beat.act(*lab_);
         lab_->advance();
         trial_->record(lab_->creature());
         if (++step_ == scriptSteps) finish();
-        if (Clock::now() >= until) break;
+        if (Stopwatch::now() >= until) break;
     }
     return run_ > int(senses_.size());
 }

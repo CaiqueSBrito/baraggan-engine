@@ -277,7 +277,7 @@ void Editor::editSelection(Edit edit) {
             transform(o,o.saved);
             finishEdit();
         }
-        for (const char* section : {"instances","npcs","objects","lights","sounds","devices","acoustics","motion","bindings"})
+        for (const char* section : {"instances","npcs","objects","lights","sounds","devices","acoustics","motion","bindings","properties"})
             if (entry(draft,section,id) || entry(saved,section,id)) restoreLink(section,id);
         if (o.isLight) {
             const auto fixed = Json::json_pointer("/finishes")/houses[house]/"lights"/id;
@@ -342,6 +342,11 @@ std::vector<Editor::Action> Editor::actions(View& view) {
     make("Objeto vazio","create_object",closed);
     make("Luz","create_light",closed);
     make("Som","create_sound",closed);
+    add("Criar","Regra da cena","",[this] {
+        if (workspace.space != Space::Blueprint) workspace.space = Space::Scene;
+        recordStudio();
+        arrange({{"op","create_rule"},{"house",houses[house]}},{});
+    },closed);
     const char* stain = *closed ? closed : Finishes::decalCount(draft,houses[house]) >= Finishes::decalLimit ?
         "Esta casa já tem 8 decalques." : "";
     make("Decalque","create_decal",stain);
@@ -746,7 +751,8 @@ void Editor::statusBar() {
         } else if (selected >= 0 && locked.contains(objects[selected].id)) text = "Peça travada  ·  ";
         if (lots.chosenBounds()) text = "Arraste para mover  ·  Puxe os cantos para mudar o tamanho  ·  ";
         if (selected >= 0 || lots.chosenBounds()) text += "F: enquadrar  ·  ";
-        if (selected >= 0 || decal >= 0 || !element.empty() || surface.layer >= 0 || !occurrences.selection().empty() || lots.active())
+        if (selected >= 0 || !rule.empty() || decal >= 0 || !element.empty() || surface.layer >= 0 ||
+            !occurrences.selection().empty() || lots.active())
             text += "Esc: soltar a seleção  ·  ";
         else text = area() ? "Clique numa casa, construção ou rua  ·  F: ver o bairro todo  ·  " : "Clique numa peça ou superfície  ·  ";
         text += "Botão direito: olhar  ·  WASD, Q e E: voar";
@@ -833,6 +839,11 @@ void Editor::dialogs() {
         if (ask(text.c_str(),"Salvar",!named(dialogName) ? "Informe um nome sem barras nem espaços nas pontas." :
                 prefabs != draft.end() && prefabs->contains(dialogName) ? "Já existe um prefab com este nome." : ""))
             arrange({{"op","prefab"},{"name",dialogName},{"selection",selection}},{});
+    });
+    modal("Criar regra da cena",dialog == Dialog::Rule,[&] {
+        if (ask("Este blueprint pertence a uma regra da cena, não a um objeto.","Criar regra",
+                dialogName.find_first_not_of(" \t") == dialogName.npos ? "Informe o nome da regra." : ""))
+            createRule(dialogName,offered);
     });
     modal("Confirmar troca de categoria",dialog == Dialog::Category,[&] {
         ImGui::TextUnformatted("Este NPC possui falas cadastradas.");
@@ -1017,7 +1028,8 @@ void Editor::draw(View& view) {
             else if (workspace.compact && (workspace.outlineOpen || workspace.drawerOpen))
                 workspace.outlineOpen = workspace.drawerOpen = false;
             else if (workspace.space != Space::Scene) workspace.space = Space::Scene;
-            else if (selected >= 0 || decal >= 0 || !element.empty() || surface.layer >= 0 || !occurrences.selection().empty())
+            else if (selected >= 0 || !rule.empty() || decal >= 0 || !element.empty() || surface.layer >= 0 ||
+                     !occurrences.selection().empty())
                 select(-1);
             else if (lots.active()) lots.release();
             else {
@@ -1025,6 +1037,7 @@ void Editor::draw(View& view) {
                 workspace.clean = false;
             }
         }
+        if (!occurrences.selection().empty()) rule.clear(); // Um ponto da ocorrência toma o inspetor.
         switching(view);
         arrivalBanner();
         followCreatures();

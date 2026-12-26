@@ -90,8 +90,9 @@ def build(source, output, root='A', neighborhood=False):
         data['studio']['finishes'] = d['finishes']
     if 'motion' in d:
         data['studio']['motion'] = d['motion']
-    if d.get('players'):
-        data['studio']['players'] = d['players']
+    for section in ('players', 'rules', 'properties'):
+        if d.get(section):
+            data['studio'][section] = d[section]
     if 'npcs' in d:
         npcs = {k: v for k, v in d['npcs'].items() if k.startswith(root+'/npc/')}
         if npcs:

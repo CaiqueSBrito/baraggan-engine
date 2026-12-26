@@ -1,11 +1,14 @@
-// Catálogo único de nós: lido por scene/blueprint.py e por blueprint.cpp.
+// Catálogo único de nós: lido por scene/blueprint.py e por blueprint_program.cpp.
 // VENN_BLUEPRINT_NODE(id, título, grupo, tipo, alvo, pinos,
 //     descrição)
 // tipo: event, action, flow ou value. Alvo: entidade que dispara o evento ou recebe a ação.
 // Pinos: "entradas|saídas"; cada pino é "nome:tipo", com "!" quando obrigatório.
 // Descrição: o que o nó faz, em uma ou duas frases, para quem monta o quadro.
-// Tipos de pino: exec, number, bool, text, variavel, light, asset, npc, lugar.
-// Nós de cada domínio ficam em nodes/<domínio>.inc, no mesmo formato, com a função registrada no .cpp ao lado.
+// Tipos de pino: exec, number, bool, text, variavel, light, asset, npc, lugar, alvo. Até duas saídas exec por nó.
+// VENN_BLUEPRINT_PIN(nó, pino, regra), ao lado do nó: "opções: a, b", "0..300" ou "ações" (os IDs das ações do jogador).
+//     O pino `operacao` vale para o campo `operacao` do nó.
+// Nós de cada domínio ficam em nodes/<domínio>.inc, no mesmo formato, com a função registrada no .cpp ao lado e o
+// domínio listado em nodes.inc e nodes/all.hpp.
 VENN_BLUEPRINT_NODE("interruptor.acionado", "Interruptor acionado", "Eventos", event, "switch", "|saida:exec",
     "Começa quando o jogador aciona o interruptor que usa este blueprint.")
 VENN_BLUEPRINT_NODE("objeto.acionado", "Objeto acionado", "Eventos", event, "asset", "|saida:exec",
@@ -14,16 +17,17 @@ VENN_BLUEPRINT_NODE("objeto.ligado", "Objeto ligado", "Eventos", event, "asset",
     "Começa quando outro objeto liga este com o nó Ligar objeto.")
 VENN_BLUEPRINT_NODE("evento.inicio", "Ao iniciar", "Eventos", event, "", "|saida:exec",
     "Começa uma só vez, assim que a casa abre no jogo.")
-VENN_BLUEPRINT_NODE("evento.intervalo", "A cada intervalo", "Eventos", event, "", "segundos:number!|saida:exec",
-    "Começa de novo a cada intervalo, em segundos do jogo. Se a vez anterior ainda estiver esperando, esta é pulada.")
+VENN_BLUEPRINT_NODE("evento.intervalo", "A cada intervalo", "Eventos", event, "", "segundos:number!,pelo_relogio:bool|saida:exec",
+    "Começa de novo a cada intervalo, em segundos. Pelo relógio, conta o tempo do jogo, que pode correr mais rápido. Se a vez anterior ainda estiver esperando, esta é pulada.")
 VENN_BLUEPRINT_NODE("npc.acionado", "NPC acionado", "NPCs", event, "npc", "|saida:exec",
     "Começa quando o jogador aciona o NPC que usa este blueprint.")
 VENN_BLUEPRINT_NODE("npc.perto", "Jogador perto do NPC", "NPCs", event, "npc", "distancia:number!|saida:exec",
     "Começa quando o jogador entra na distância, em metros. Só repete depois que ele sai e volta.")
 VENN_BLUEPRINT_NODE("npc.chegou", "NPC chegou", "NPCs", event, "npc", "|saida:exec",
     "Começa quando o NPC que usa este blueprint chega ao destino de NPC andar até.")
-VENN_BLUEPRINT_NODE("npc.andar", "NPC andar até", "NPCs", action, "npc", "entrada:exec,npc:npc!,destino:lugar!|saida:exec",
-    "Põe o NPC a caminho do lugar e segue sem esperar a chegada. Se não houver caminho, o blueprint para com erro.")
+VENN_BLUEPRINT_NODE("npc.andar", "NPC andar até", "NPCs", action, "npc", "entrada:exec,npc:npc!,destino:lugar!,ritmo:number|saida:exec",
+    "Põe o NPC a caminho do lugar e segue sem esperar a chegada. O ritmo multiplica a velocidade dele, de 0,25 a 3. Se não houver caminho, o blueprint para com erro.")
+VENN_BLUEPRINT_PIN("npc.andar", "ritmo", "0.25..3")
 VENN_BLUEPRINT_NODE("npc.parar", "Parar NPC", "NPCs", action, "npc", "entrada:exec,npc:npc!|saida:exec",
     "Interrompe a caminhada do NPC onde ele está.")
 VENN_BLUEPRINT_NODE("npc.olhar", "NPC olhar para", "NPCs", action, "npc", "entrada:exec,npc:npc!,alvo:lugar!|saida:exec",
@@ -60,8 +64,8 @@ VENN_BLUEPRINT_NODE("fluxo.condicao", "Se", "Fluxo", flow, "", "entrada:exec,tes
     "Segue por verdadeiro ou por falso, conforme o teste.")
 VENN_BLUEPRINT_NODE("fluxo.sequencia", "Sequência", "Fluxo", flow, "", "entrada:exec|1:exec,2:exec",
     "Executa a saída 1 até o fim e depois a saída 2.")
-VENN_BLUEPRINT_NODE("fluxo.esperar", "Esperar", "Fluxo", flow, "", "entrada:exec,segundos:number!|saida:exec",
-    "Espera os segundos do jogo e depois segue. Enquanto espera, o evento que começou não recomeça.")
+VENN_BLUEPRINT_NODE("fluxo.esperar", "Esperar", "Fluxo", flow, "", "entrada:exec,segundos:number!,pelo_relogio:bool|saida:exec",
+    "Espera os segundos e depois segue. Pelo relógio, conta o tempo do jogo, que pode correr mais rápido. Enquanto espera, o evento que começou não recomeça.")
 VENN_BLUEPRINT_NODE("fluxo.enquanto", "Enquanto", "Fluxo", flow, "", "entrada:exec,teste:bool!|corpo:exec,fim:exec",
     "Repete o corpo enquanto o teste for verdadeiro e depois segue por fim. Sem Esperar no corpo, repetir demais para o blueprint com erro.")
 VENN_BLUEPRINT_NODE("fluxo.uma_vez", "Uma vez", "Fluxo", flow, "", "entrada:exec|saida:exec",

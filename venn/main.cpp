@@ -622,15 +622,20 @@ struct Place final : Power, Screen {
         if (game) game->notice(t,seconds);
         else { text = t; left = seconds; }
     }
+    void hint(std::string_view t) override { tip = t; }
+    void clear() {
+        left = 0;
+        tip.clear();
+    }
     Case*& game;
     View& view;
-    std::string text;
+    std::string text, tip; // Aviso, por `left` segundos, e dica de uso, até a próxima.
     float left = 0;
-    Systems systems{this,this};
+    Systems systems{.power = this, .screen = this};
 };
 
 bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Monitor& stats,
-               bool show, const Exploration* player, std::string_view notice, Editor* editor, Case* game, glm::vec2 reticle, Gamepad& gamepad,
+               bool show, const Exploration* player, std::string_view notice, const std::string& tip, Editor* editor, Case* game, glm::vec2 reticle, Gamepad& gamepad,
                TitleMenu& menu, Settings& active, Settings& persisted, bool usePrefs, bool& panelDirty,
                const TitleMenu::MenuCaps& menuCaps) {
     if (menu.open()) {
@@ -650,7 +655,7 @@ bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Moni
     if (player) if (const Machine* blueprint = player->blueprintMachine())
         for (const auto& npc : blueprint->npcs())
             if (npc.speechRemaining > 0.f && npc.speech) { speaking = &npc; break; }
-    if (!show && !action && !editor && !game && !failed && !speaking && !gamepad.visible() && notice.empty()) return false;
+    if (!show && !action && !editor && !game && !failed && !speaking && !gamepad.visible() && notice.empty() && tip.empty()) return false;
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     gamepad.point();
@@ -694,6 +699,18 @@ bool interface(Renderer& renderer, FrameLimit& limit, Camera& camera, const Moni
             ImGui::PopTextWrapPos();
         }
         ImGui::TextColored({.95f,.74f,.47f,1},"%s",padHint(action));
+        bottom = ImGui::GetWindowPos().y-8.f;
+        ImGui::End();
+    }
+    if (!tip.empty() && (!game || !game->paused())) {
+        const auto size = ImGui::GetIO().DisplaySize;
+        ImGui::SetNextWindowPos({size.x*.5f,bottom}, ImGuiCond_Always, {.5f,1.f});
+        ImGui::SetNextWindowBgAlpha(.93f);
+        ImGui::Begin("##dica",nullptr,ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                     ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoFocusOnAppearing);
+        ImGui::PushTextWrapPos(std::min(480.f,size.x*.7f));
+        ImGui::TextColored({.95f,.74f,.47f,1},"%s",padHint(tip.c_str()));
+        ImGui::PopTextWrapPos();
         bottom = ImGui::GetWindowPos().y-8.f;
         ImGui::End();
     }
@@ -1151,7 +1168,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
     auto clearSession = [&] {
         camera.look(window, false);
         if (game) game->setExternalPause(false);
-        place.left = 0.f;
+        place.clear();
 #ifdef VIGILIA_DEVELOPMENT
         control.reset();
         if (live) live->incident.clear();
@@ -1596,7 +1613,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
         }
         if (game && game->pointerOpen()) controls.movement = {};
         if (controls.reset && !menu.open()) {
-            place.left = 0.f;
+            place.clear();
             camera.look(window,false);
             if (editor) begin();
             else {
@@ -1747,8 +1764,8 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
         bool overlay = [&] {
             Span span(Slice::Interface);
             return interface(renderer,limit,camera,monitor,show,
-                             player && !opts.benchmark && (opts.panel || show || game || speaking || place.left > 0) ? &*player : nullptr,
-                             place.left > 0 ? std::string_view(place.text) : std::string_view{},editor,game,
+                             player && !opts.benchmark && (opts.panel || show || game || speaking || place.left > 0 || !place.tip.empty()) ? &*player : nullptr,
+                             place.left > 0 ? std::string_view(place.text) : std::string_view{},place.tip,editor,game,
                              reticle,gamepad,menu,active,persisted,usePrefs,panelDirty,menuCaps);
         }();
         if (menu.open()) {
@@ -1770,7 +1787,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
             if (previousMode != editor->mode) camera.look(window,false);
             if (editor->mode == Editor::Editing && player) {
                 player.reset();
-                place.left = 0.f;
+                place.clear();
                 population.reset();
                 avatar.reset();
                 audio.reset();

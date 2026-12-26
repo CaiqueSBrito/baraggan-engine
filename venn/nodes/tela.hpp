@@ -11,6 +11,7 @@ namespace venn {
 struct Screen {
     virtual ~Screen() = default;
     virtual void notice(std::string_view text, float seconds) = 0;
+    virtual void hint(std::string_view text) = 0; // Fica até a próxima; vazia tira.
 };
 
 std::span<const NodeEntry> screenNodes();

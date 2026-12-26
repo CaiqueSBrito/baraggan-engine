@@ -497,7 +497,7 @@ void Case::save(const Exploration& player, const View& view, const Rubble* rubbl
         document["aparelhos"] = electronics_.save();
         if (!creatures.empty()) saveCreatures(document["criaturas"]);
         if (fallen_ && !fallen_->empty()) document["quedas"] = fallen_->save();
-        if (player.machine) player.machine->save(document["blueprints"]);
+        if (player.machine) player.machine->save(document["blueprints"],player.targets());
         if (auto surveillance = cameras_.save(); !surveillance.is_null())
             document["cameras"] = std::move(surveillance);
         if (rubble) {
@@ -729,6 +729,7 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         Commit explorationCommit{restored};
         explorationSnapshot(explorationCommit, player);
         player.machine = std::move(restored.machine);
+        if (player.systems) player.systems->signals.clear();
         player.become(who_);
         player.halted.clear();
         view = camera;

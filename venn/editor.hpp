@@ -315,11 +315,21 @@ private:
     int speciesDelay = 0;
     // Blueprints (editor_blueprint.cpp).
     void graphSpace(View& view);
-    void blueprintSection(const std::string& id); // Vínculo do objeto, dentro da janela do inspetor.
-    void openBlueprint(const std::string& id);    // O blueprint do objeto `id`, com ele escolhido.
+    void answer(const GraphEditor::Reply& reply); // O que o quadro e o inspetor pedem em comum.
+    void blueprintSection(const std::string& id); // Vínculo do objeto ou da regra, dentro da janela do inspetor.
+    void openBlueprint(const std::string& id);    // O blueprint do objeto ou da regra `id`, com ele escolhido.
+    void choose(std::string id);                  // Objeto ou regra; nada muda se já é o escolhido ou se não existe.
+    void rulesSection();                          // Regras da cena, no inspetor da casa.
+    bool ruleInspector();                         // Regra escolhida na janela atual; falso se não houver.
+    void propertyFields(const std::string& id);   // Números com nome de qualquer entidade.
+    bool offerRule(const std::string& name);      // Pronto `name` feito para regra: pede o nome dela; falso se é de outro dono.
+    void createRule(const std::string& name, const std::string& library); // Regra já com o pronto, num passo só.
+    std::string rule;         // Regra da cena escolhida; vazia com um objeto escolhido.
+    std::string offered;      // Pronto à espera do nome da regra.
+    std::string propertyName; // Propriedade nova, ainda sem gravar.
     bool openNode(std::string_view target);       // `blueprint:<grafo>/<nó>`; falso se o alvo é de outro tipo.
     bool bindBlueprint(const std::string& id, const std::string& name); // Um passo do histórico; recusa com aviso.
-    bool useReady(std::string id, std::string name); // Copia o pronto `name` para o projeto e o põe no objeto; recusa com aviso.
+    bool useReady(std::string id, std::string name); // Copia o pronto `name` para o projeto e o põe em `id`; recusa com aviso.
     void showGraph(const std::string& name, std::string_view node = {});
     void checkBlueprints();
     int graphFrame = -2;      // Último quadro desenhado no espaço Blueprint.
@@ -396,7 +406,7 @@ private:
     std::map<std::string,bool,std::less<>> folds; // Grupos que o autor abriu ou fechou.
     std::string line; // Linha em que as setas estão.
     bool listed = false; // `rows` corresponde aos objetos, ao filtro e aos grupos abertos.
-    enum class Dialog { None, Shortcuts, About, District, Prefab, Category } dialog = Dialog::None;
+    enum class Dialog { None, Shortcuts, About, District, Prefab, Category, Rule } dialog = Dialog::None;
     std::string dialogName;
     Space resume = Space::Scene; // Espaço para onde o fim do teste volta.
     bool renaming = false;

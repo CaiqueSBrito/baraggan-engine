@@ -1,6 +1,7 @@
 #include "editor.hpp"
 #include "editor_ui.hpp"
 #include "renderer.hpp"
+#include "text_input.hpp"
 #include <imgui_internal.h> // Campo ativo, para gravar o que foi digitado quando ele muda.
 #include <algorithm>
 #include <cmath>
@@ -12,49 +13,146 @@ using namespace ui;
 
 void Editor::graphSpace(View& view) {
     const int frame = ImGui::GetFrameCount();
-    const std::string object = selected < 0 ? "" : objects[selected].id;
+    const std::string object = selected < 0 ? rule : objects[selected].id;
     if (frame > graphFrame+1) {
         framing.id.clear(); // A casa pode ter mudado fora daqui.
         const auto bound = draft.at("bindings").find(object);
         if (!area() && bound != draft.at("bindings").end()) graph.open(bound->at("graph"));
     }
     graphFrame = frame;
-    const auto reply = graph.draw(draft,types,workspace,entities,area() ? std::string_view{} : houses[house],object);
+    const auto reply = graph.draw(draft,types,workspace,entities,ready,area() ? std::string_view{} : houses[house],object);
     // Tab leva de um campo a outro sem soltar o mouse nem usar Enter.
     const auto field = ImGui::GetActiveID();
     if (reply.record || field != graphField) recordStudio();
     graphField = field;
     using Kind = GraphEditor::Reply::Kind;
-    switch (reply.kind) {
-    case Kind::None: break;
-    case Kind::Ready: break; // Só o inspetor do objeto oferece.
-    case Kind::Bind:
-        if (!bindBlueprint(reply.object,reply.graph)) break;
-        graph.open(reply.graph);
-        [[fallthrough]];
-    case Kind::Select:
-        if (const auto at = std::ranges::find(objects,reply.object,&Object::id); reply.object != object && at != objects.end())
-            select(int(at-objects.begin()));
-        break;
-    case Kind::Open: // Só aparece sem uma casa aberta: o Bairro abre ou cria uma.
+    if (reply.kind == Kind::Open && reply.object.empty()) { // Sem uma casa aberta: o Bairro abre ou cria uma.
         workspace.space = Space::Plan;
         districtMap = true;
-        break;
-    case Kind::Show:
+    } else if (reply.kind == Kind::Show) {
         workspace.space = Space::Scene;
         workspace.clean = false;
         focus(view);
+    } else if (reply.kind == Kind::Test) play();
+    else answer(reply);
+}
+
+void Editor::answer(const GraphEditor::Reply& reply) {
+    if (reply.record) recordStudio();
+    using Kind = GraphEditor::Reply::Kind;
+    switch (reply.kind) {
+    case Kind::Bind:
+        if (!bindBlueprint(reply.object,reply.graph)) break;
+        graph.open(reply.graph);
+        choose(reply.object);
         break;
-    case Kind::Test: play(); break;
+    case Kind::Ready:
+        if (useReady(reply.object,reply.graph)) graph.open(draft.at("bindings").at(reply.object).at("graph"));
+        break;
+    case Kind::Select: choose(reply.object); break;
+    case Kind::Open: openBlueprint(reply.object); break;
+    case Kind::Arrange:
+        recordStudio(); // O que estava em edição é outro passo.
+        arrange(reply.action,{});
+        break;
+    default: break;
     }
 }
 
-void Editor::blueprintSection(const std::string& id) {
-    const auto reply = graph.section(draft,types,entities,ready,id);
-    if (reply.record) recordStudio();
-    if (reply.kind == GraphEditor::Reply::Bind) bindBlueprint(reply.object,reply.graph);
-    else if (reply.kind == GraphEditor::Reply::Ready) useReady(reply.object,reply.graph);
-    else if (reply.kind == GraphEditor::Reply::Open) openBlueprint(reply.object);
+void Editor::blueprintSection(const std::string& id) { answer(graph.section(draft,types,entities,ready,id)); }
+
+void Editor::choose(std::string id) {
+    if (entry(draft,"rules",id)) {
+        if (rule == id) return;
+        select(-1);
+        lots.release();
+        rule = std::move(id);
+    } else if (const auto at = std::ranges::find(objects,id,&Object::id); at != objects.end() && selected != int(at-objects.begin()))
+        select(int(at-objects.begin()));
+}
+
+void Editor::rulesSection() {
+    if (section("Regras da cena")) answer(graph.rules(draft,houses[house],rule));
+}
+
+bool Editor::ruleInspector() {
+    if (rule.empty()) return false;
+    const std::string id = rule; // Apagar a regra tira a escolha.
+    ImGui::PushID(id.c_str());
+    ImGui::TextColored(amber,"Regra da cena");
+    if (ImGui::Button("Voltar à casa")) rule.clear();
+    else answer(graph.rule(draft,id));
+    if (rule == id) {
+        if (section("Blueprint")) blueprintSection(id);
+        propertyFields(id);
+        if (problems.about(id) && section("Problemas desta regra")) {
+            ImGui::PushStyleColor(ImGuiCol_Text,warning);
+            for (const auto& problem : problems.all()) if (problem.target == id) ImGui::TextWrapped("! %s",problem.text.c_str());
+            ImGui::PopStyleColor();
+        }
+    }
+    ImGui::PopID();
+    return true;
+}
+
+void Editor::propertyFields(const std::string& id) {
+    if (!section("Propriedades")) return;
+    static const Json none = Json::object();
+    const auto* own = entry(draft,"properties",id);
+    const auto& values = own ? *own : none;
+    const auto blank = [](const std::string& name) { return name.find_first_not_of(" \t") == name.npos; };
+    const float gap = ImGui::GetStyle().ItemSpacing.x, full = ImGui::GetContentRegionAvail().x, number = px(72);
+    std::vector<Json> changes; // Aplicadas depois do laço: cada uma refaz o rascunho.
+    const auto put = [&](const std::string& name, double value) {
+        changes.push_back({{"op","property"},{"id",id},{"name",name},{"value",value}});
+    };
+    ImGui::PushID("propriedades");
+    ImGui::PushTextWrapPos();
+    ImGui::TextDisabled("Um número com nome, que os blueprints leem e gravam. O nome também serve de grupo neles.");
+    ImGui::PopTextWrapPos();
+    for (const auto& [key,stored] : values.items()) {
+        ImGui::PushID(int(std::hash<std::string>{}(key))); // O nome pode conter "###".
+        auto name = key;
+        inputText("##nome","Nome",name,std::max(px(60),full-number-buttonWidth("Apagar")-2*gap));
+        if (ImGui::IsItemDeactivatedAfterEdit() && name != key) {
+            if (blank(name)) notify("A propriedade precisa de um nome.");
+            else if (values.contains(name)) notify("Já existe uma propriedade com este nome aqui.");
+            else {
+                put(name,stored.get<double>());
+                put(key,0);
+            }
+        }
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(number);
+        auto value = stored.get<double>();
+        ImGui::InputDouble("##valor",&value,0,0,"%.6g");
+        if (ImGui::IsItemDeactivatedAfterEdit() && std::isfinite(value) && value != stored.get<double>()) put(key,value);
+        ImGui::SetItemTooltip("Zero apaga a propriedade.");
+        ImGui::SameLine();
+        if (ImGui::Button("Apagar")) put(key,0);
+        ImGui::PopID();
+    }
+    const bool enter = inputText("##nova","Nome da nova propriedade",propertyName,
+                                 std::max(px(60),full-buttonWidth("Acrescentar")-gap),ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SameLine();
+    const char* why = blank(propertyName) ? "Escreva o nome antes." : values.contains(propertyName) ? "Já existe aqui." : nullptr;
+    ImGui::BeginDisabled(why);
+    const bool add = ImGui::Button("Acrescentar") || (enter && !why);
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s",why ? why : "Começa valendo 1.");
+    if (add) put(std::exchange(propertyName,{}),1);
+    ImGui::PopID();
+    if (changes.empty()) return;
+
+    recordStudio(); // O que estava em edição é outro passo.
+    if (changes.size() == 1) {
+        arrange(std::move(changes.front()),{});
+        return;
+    }
+    // Trocar o nome é gravar o novo e apagar o antigo, num passo só.
+    if (std::ranges::all_of(changes,[&](const Json& change) { return request("arrange",house,change); }))
+        notify("Propriedade renomeada. Ctrl+Z desfaz; Ctrl+S publica.");
+    recordStudio();
 }
 
 void Editor::showGraph(const std::string& name, std::string_view node) {
@@ -67,8 +165,7 @@ void Editor::showGraph(const std::string& name, std::string_view node) {
 void Editor::openBlueprint(const std::string& id) {
     const auto bound = draft.at("bindings").find(id);
     if (bound == draft.at("bindings").end()) return;
-    if (const auto at = std::ranges::find(objects,id,&Object::id); at != objects.end() && selected != int(at-objects.begin()))
-        select(int(at-objects.begin()));
+    choose(id);
     showGraph(bound->at("graph"));
 }
 
@@ -93,7 +190,7 @@ bool Editor::openNode(std::string_view target) {
 
 bool Editor::bindBlueprint(const std::string& id, const std::string& name) {
     if (const auto why = GraphEditor::refusal(draft,types,entities,id,name); !why.empty()) {
-        notify("O blueprint "+name+" não serve a este objeto: "+why+".");
+        notify("O blueprint "+name+" não serve aqui: "+why+".");
         return false;
     }
     const auto bound = draft.at("bindings").find(id);
@@ -102,7 +199,7 @@ bool Editor::bindBlueprint(const std::string& id, const std::string& name) {
     GraphEditor::bind(draft,id,name);
     recordStudio();
     notify(draft.at("graphs").at(name).at("parameters").empty() ? "Blueprint "+name+" vinculado." :
-           "Blueprint "+name+" vinculado. Escolha as referências deste objeto.");
+           "Blueprint "+name+" vinculado. Escolha as referências dele.");
     return true;
 }
 
@@ -110,23 +207,42 @@ bool Editor::useReady(std::string id, std::string name) {
     const auto found = std::ranges::find_if(ready,[&](const Json& entry) { return entry.at("id") == name; });
     if (found == ready.end()) return false;
     const std::string title = found->at("titulo");
-    if (const auto why = GraphEditor::refusal(found->at("graph"),types,entities,id); !why.empty()) {
-        notify("O blueprint pronto \""+title+"\" não serve a este objeto: "+why+".");
+    if (const auto why = GraphEditor::refusal(*found,types,entities,id); !why.empty()) {
+        notify("O blueprint pronto \""+title+"\" não serve aqui: "+why+".");
         return false;
     }
     recordStudio(); // O que estava em edição é outro passo.
     if (!arrange({{"op","blueprint"},{"library",name},{"owner",id}},{})) return false;
-    if (const auto at = std::ranges::find(objects,id,&Object::id); at != objects.end() && selected != int(at-objects.begin()))
-        select(int(at-objects.begin()));
-    notify("\""+title+"\" posto neste objeto. "+(found->at("graph").at("parameters").empty() ?
+    choose(id);
+    notify("\""+title+"\" posto em uso. "+(found->at("graph").at("parameters").empty() ?
            "Ajuste no inspetor; Ctrl+S publica." : "Escolha as referências no inspetor."));
     return true;
+}
+
+bool Editor::offerRule(const std::string& name) {
+    const auto found = std::ranges::find_if(ready,[&](const Json& entry) { return entry.at("id") == name; });
+    if (found == ready.end() || found->at("dono") != "regra") return false;
+    offered = name;
+    dialogName = found->at("titulo");
+    dialog = Dialog::Rule;
+    return true;
+}
+
+void Editor::createRule(const std::string& name, const std::string& library) {
+    recordStudio(); // O que estava em edição é outro passo.
+    if (!request("arrange",house,{{"op","create_rule"},{"house",houses[house]},{"name",name}})) return;
+    const bool bound = request("arrange",house,{{"op","blueprint"},{"library",library},{"owner",rule}});
+    recordStudio(); // Recusado o blueprint, a regra criada vale; o motivo está em Problemas.
+    if (!bound) return;
+    notify("Regra \""+name+"\" criada com o blueprint. Ctrl+Z desfaz; Ctrl+S publica.");
+    if (workspace.space == Space::Blueprint) openBlueprint(rule);
 }
 
 void Editor::checkBlueprints() {
     problems.report("blueprints",graph.problems(draft,types,entities,area() ? std::string_view{} : houses[house]));
 }
 
+// Uma regra não tem lugar: a vista fica onde está.
 View Editor::sceneView(const View& view) const {
     if (workspace.space != Space::Blueprint || selected < 0) return view;
     const auto& o = objects[selected];

@@ -10,20 +10,25 @@
 #include <vector>
 
 namespace venn {
-// Quadro de blueprints e os vínculos deles com os objetos da casa aberta.
+// Quadro de blueprints e os vínculos deles com os objetos e as regras da casa aberta.
 class GraphEditor {
 public:
     using Json = nlohmann::json;
     // O que o quadro pede ao editor, dono da seleção, do histórico e da cena.
     struct Reply {
-        enum Kind { None, Select, Bind, Ready, Open, Show, Test } kind = None;
-        std::string object, graph;
+        enum Kind { None, Select, Bind, Ready, Open, Show, Test, Arrange } kind = None;
+        std::string object, graph; // Em Open, `object` vazio pede uma casa.
         bool record = false; // Fecha um passo do desfazer agora, sem esperar o mouse.
+        Json action;         // De Arrange: a operação de studio.arrange.
     };
 
-    // `chosen` é o objeto selecionado no editor, ou vazio.
-    Reply draw(Json& d, const Json& types, const Workspace& workspace, const Json& entities,
+    // `chosen` é o objeto ou a regra em edição, ou vazio.
+    Reply draw(Json& d, const Json& types, const Workspace& workspace, const Json& entities, const Json& ready,
                std::string_view house, const std::string& chosen);
+    // Regras da casa, com o estado e o blueprint de cada uma, e o botão que cria outra.
+    static Reply rules(const Json& d, std::string_view house, const std::string& chosen);
+    // Nome, estado e remoção de uma regra; o vínculo dela é o de `section`.
+    static Reply rule(const Json& d, const std::string& id);
     // Vínculo de um objeto, dentro da janela de quem chama.
     Reply section(Json& d, const Json& types, const Json& entities, const Json& ready, const std::string& id);
     void open(const std::string& graph, std::string_view node = {});
@@ -36,8 +41,8 @@ public:
     // Por que o objeto não aceita o blueprint; vazio se aceita. Mesma regra do validador.
     static std::string refusal(const Json& d, const Json& types, const Json& entities, const std::string& id,
                                const std::string& graph);
-    // O mesmo, para um grafo que ainda não está no projeto.
-    static std::string refusal(const Json& graph, const Json& types, const Json& entities, const std::string& id);
+    // O mesmo, para um blueprint pronto, que só serve ao tipo de dono dele.
+    static std::string refusal(const Json& ready, const Json& types, const Json& entities, const std::string& id);
     static void bind(Json& d, const std::string& id, const std::string& graph);
 
 private:
@@ -93,9 +98,14 @@ private:
     float spawnX = 0, spawnY = 0;       // Onde nasce o próximo nó, em coordenadas do quadro.
     bool framing = false, centering = false, picking = false, panning = false;
     bool holdingPin = false, cancelMove = false;
+    bool placed = false; // `object` tem lugar na cena; uma regra não tem.
 
     void dialogs(Json& d, const Area& center);
-    void list(Json& d, const Json& types, const Json& entities, std::string_view house, Reply& reply);
+    void list(Json& d, const Json& types, const Json& entities, const Json& ready, std::string_view house,
+              const std::string& chosen, Reply& reply);
+    // Botão com a escolha atual, que abre a lista com busca feita por `fill`; nulo se nada foi escolhido agora.
+    template<class Fill>
+    const search::Entry* pick(const std::string& label, const char* hint, Fill&& fill);
     void parameters(Json& d, const Json& types);
     void variables(Json& d);
     void binding(Json& d, const Json& types, const Json& entities, const std::string& id, bool openable, Reply& reply);

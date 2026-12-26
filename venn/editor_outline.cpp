@@ -55,7 +55,7 @@ const Editor::Json* Editor::entry(const Json& d, const char* section, const std:
 
 bool Editor::unsaved(const Object& o) const {
     if (o.pose != o.saved) return true;
-    for (const char* section : {"instances","npcs","objects","sounds","devices","acoustics","motion","bindings"})
+    for (const char* section : {"instances","npcs","objects","sounds","devices","acoustics","motion","bindings","properties"})
         if (differs(entry(draft,section,o.id),entry(saved,section,o.id))) return true;
     if (!o.isLight) return false;
     if (differs(lightRecord(draft,o.id),lightRecord(saved,o.id))) return true;
@@ -233,7 +233,7 @@ void Editor::outline(View& view) {
         return row.first < row.last && std::ranges::all_of(std::span(members).subspan(row.first,row.last-row.first),
                                                            [&](int k) { return set.contains(objects[k].id); });
     };
-    const bool nothing = selected < 0 && decal < 0 && element.empty() && surface.layer < 0 && occurrences.selection().empty();
+    const bool nothing = selected < 0 && rule.empty() && decal < 0 && element.empty() && surface.layer < 0 && occurrences.selection().empty();
     const Row* change = nullptr;
     std::set<std::string,std::less<>>* changing = nullptr;
     bool changeFrom = false;

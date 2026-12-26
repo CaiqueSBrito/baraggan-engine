@@ -80,7 +80,14 @@ Json blueprints(const Json& studio, const Json& entities) {
             else if (name == "lugar") placeIds.insert(ref.get<std::string>());
         }
     }
+    Json rules = Json::object(), properties = Json::object();
+    if (const auto table = studio.find("rules"); table != studio.end())
+        for (const auto& [id,rule] : table->items()) if (bindings.contains(id)) rules[id] = {{"auto",rule.at("auto")}};
+    if (const auto table = studio.find("properties"); table != studio.end())
+        for (const auto& [id,values] : table->items()) if (entities.contains(id)) properties[id] = values;
     Json out = {{"graphs",std::move(graphs)},{"bindings",std::move(bindings)}};
+    if (!rules.empty()) out["rules"] = std::move(rules);
+    if (!properties.empty()) out["properties"] = std::move(properties);
     const auto table = studio.find("npcs");
     if (table != studio.end() && table->is_object() && !npcIds.empty()) {
         Json npcs = Json::object();
@@ -328,7 +335,7 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         room.city = city;
     }
     for (const auto& [id,item] : entities.items()) {
-        if (item.at("kind") == "light") continue;
+        if (item.at("kind") == "light" || item.at("kind") == "regra") continue;
         vec3 p = xyz(item.at("position"));
         if (item.at("kind") == "sound") {
             if (room.sounds.size() >= Room::maxSounds) throw std::runtime_error("Limite de sons excedido");

@@ -8,7 +8,7 @@ import blueprint
 FOLDER = Path(__file__).resolve().parents[1] / 'blueprints'
 _FIELDS = ('formato', 'id', 'versao', 'titulo', 'grupo', 'descricao', 'dono', 'refs', 'dados', 'ajustes', 'graph')
 _ORIGIN_FIELDS = ('blueprint', 'versao', 'impressao', 'titulo', 'refs', 'ajustes')
-_OWNER_NAMES = {'asset': 'Objeto', 'switch': 'Interruptor', 'npc': 'NPC'}
+_OWNER_NAMES = {'asset': 'Objeto', 'switch': 'Interruptor', 'npc': 'NPC', 'regra': 'Regra da cena'}
 _AJUSTE_OPTIONAL = ('descricao', 'min', 'max', 'unidade')
 # Campos que só posicionam o nó na tela; ficam fora da impressão e da comparação.
 _POSITION = ('x', 'y')
@@ -88,7 +88,7 @@ def load(identifier):
     for field in ('titulo', 'grupo', 'descricao'):
         _text(entry[field], f'{where}.{field}')
     if entry['dono'] not in _OWNER_NAMES:
-        raise ValueError(f'{where}.dono: esperado asset, switch ou npc')
+        raise ValueError(f'{where}.dono: esperado asset, switch, npc ou regra')
     if blueprint._object(entry['dados'], f'{where}.dados') != {}:
         raise ValueError(f'{where}.dados: vazio por enquanto')
 
@@ -148,7 +148,7 @@ def insert(d, items, library, owner, refs, values):
     entity = items.get(owner)
     kind = entity.get('kind') if isinstance(entity, dict) else None
     if kind is None:
-        raise ValueError(f'{owner}: objeto não encontrado')
+        raise ValueError(f'{owner}: objeto ou regra não encontrado')
     if kind != entry['dono']:
         raise ValueError(f'{owner}: o blueprint pronto "{entry["titulo"]}" reage a {_OWNER_NAMES[entry["dono"]]}')
     for name in refs:

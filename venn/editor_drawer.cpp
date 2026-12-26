@@ -136,9 +136,13 @@ void Editor::useLibrary(Json action, const View& view) {
         return;
     }
     if (op == "blueprint" || op == "ready") {
-        if (selected < 0) notify("Selecione antes o objeto que vai receber o blueprint.");
-        else if (op == "ready") useReady(objects[selected].id,action.at("name"));
-        else bindBlueprint(objects[selected].id,action.at("name"));
+        const std::string owner = selected < 0 ? rule : objects[selected].id, name = action.at("name");
+        // Um pronto de regra entra na regra escolhida só se ela ainda não tem blueprint; senão, pede uma nova.
+        const bool vacant = !rule.empty() && !entry(draft,"bindings",rule);
+        if (op == "ready" && !vacant && offerRule(name)) return;
+        if (owner.empty()) notify("Selecione antes o objeto ou a regra que vai receber o blueprint.");
+        else if (op == "ready") useReady(owner,name);
+        else bindBlueprint(owner,name);
         return;
     }
     float depth = 80;
@@ -216,6 +220,7 @@ void Editor::problemList(View& view) {
                 creatures.describe(name.substr(slash)) : std::string(name.substr(mark.size()));
             name = place;
         } else if (object != objects.end()) name = object->loose() ? std::string_view(object->resource) : object->name();
+        else if (const auto* own = entry(draft,"rules",e.target)) name = own->at("name").get_ref<const std::string&>();
         else if (!name.starts_with('/')) name.remove_prefix(name.rfind('/')+1);
         ImGui::PushID(int(i));
         const auto at = ImGui::GetCursorScreenPos();

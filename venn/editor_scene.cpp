@@ -211,6 +211,7 @@ void Editor::drop(const ImGuiPayload& payload, const View& view, vec3 ray) {
         if (surface == found.end() || surface->object >= 0) notify("O material se solta em parede, piso ou teto.");
         else paint(surface->batch,view.eye,ray,surface->depth,name);
     } else if (payload.IsDataType("VENN_BLUEPRINT") || payload.IsDataType("VENN_READY")) {
+        if (payload.IsDataType("VENN_READY") && offerRule(name)) return;
         if (found.empty() || found.front().object < 0) notify("Solte o blueprint sobre um objeto.");
         else if (payload.IsDataType("VENN_READY")) useReady(objects[found.front().object].id,name);
         else bindBlueprint(objects[found.front().object].id,name);

@@ -214,7 +214,7 @@ struct Frame {
         gpu.device->updateDescriptorSets(writes, {});
     }
 };
-struct Target {
+struct Surface {
     vk::Image image;
     vk::UniqueImageView view;
     // O semáforo de apresentação só retorna ao adquirir a mesma imagem.
@@ -258,7 +258,7 @@ struct Renderer::State {
     std::array<Frame, 2> frames;
     vk::UniqueSwapchainKHR chain;
     std::array<Image, 2> offscreen; // Sem superfície, substitui a swapchain: um alvo por quadro em voo.
-    std::vector<Target> targets;
+    std::vector<Surface> targets;
     vk::SurfaceFormatKHR format;
     vk::PresentModeKHR mode = vk::PresentModeKHR::eFifo, unlocked = vk::PresentModeKHR::eFifo;
     vk::Extent2D extent{}, windowSize{};
