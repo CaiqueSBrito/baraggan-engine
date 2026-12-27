@@ -77,7 +77,9 @@ bool Editor::over(ImVec2 mouse) const { return canvas.contains(mouse); }
 Area Editor::sceneArea() const {
     Area area{{0,0},ImGui::GetIO().DisplaySize};
     switch (workspace.space) {
-    case Space::Scene: area = workspace.center; break;
+    case Space::Scene:
+    case Space::Occurrences:
+    case Space::Test: area = workspace.center; break;
     case Space::Creatures: area = {}; break; // O modelo é desenhado pelo painel.
     case Space::Plan: area = districtMap ? Area{} : plan.preview(workspace); break;
     case Space::Blueprint: area = graph.preview(workspace); break;
@@ -323,17 +325,18 @@ void Editor::viewport(View& view) {
     auto& io = ImGui::GetIO();
     if (canvas.size.x < 1 || canvas.size.y < 1) return;
     fly(view);
+    if (workspace.space == Space::Test) return; // Aqui só se olha a cena.
     const Overlay overlay(view.eye,view.forward,mesh.fov,canvas);
     // Marcador da ocorrência pego: não testa móveis nem soltura, e não apaga a seleção dele.
-    const bool marker = workspace.space == Space::Scene && occurrences.viewport(overlay,view.eye);
+    const bool marker = workspace.scenic() && occurrences.viewport(overlay,view.eye);
     const vec3 ray = overlay.ray(io.MousePos);
     // Mesma seleção nos dois espaços: caixa do elemento, ou anel pequeno na superfície escolhida.
     const auto showSurface = [&] {
-        if (const auto box = elementBounds()) return overlay.box(*box,ImGui::GetColorU32(amber),1.8f);
+        if (const auto box = elementBounds()) return overlay.box(*box,ImGui::GetColorU32(accent),1.8f);
         if (surface.layer < 0) return;
         const vec3 n = glm::length(surface.normal) > 1e-4f ? normalize(surface.normal) : vec3(0,1,0);
         const vec3 u = normalize(cross(n,std::abs(n.y) > .9f ? vec3(1,0,0) : vec3(0,1,0))), v = cross(n,u);
-        overlay.ring(surface.point,.12f*u,.12f*v,ImGui::GetColorU32(amber));
+        overlay.ring(surface.point,.12f*u,.12f*v,ImGui::GetColorU32(accent));
     };
     if (workspace.space == Space::Plan) {
         showSurface();
@@ -390,7 +393,7 @@ void Editor::viewport(View& view) {
         const bool isSelected = int(i) == selected;
         if (obj.isSound) {
             const vec3 p(obj.pose[0],obj.pose[1],obj.pose[2]);
-            const ImU32 line = isSelected ? ImGui::GetColorU32(problems.about(obj.id) ? warning : amber) : IM_COL32(150,200,240,220);
+            const ImU32 line = isSelected ? ImGui::GetColorU32(problems.about(obj.id) ? warning : accent) : IM_COL32(150,200,240,220);
             ImVec2 at;
             if (overlay.project(p,at)) {
                 draw->AddCircleFilled(at,isSelected ? 11.f : 9.f,IM_COL32(8,16,23,190));
@@ -410,7 +413,7 @@ void Editor::viewport(View& view) {
             const vec3 p(obj.pose[0],obj.pose[1],obj.pose[2]);
             const auto tone = room.lightColors[obj.light];
             const auto cone = room.lightCones[obj.light];
-            const ImU32 line = isSelected ? ImGui::GetColorU32(problems.about(obj.id) ? warning : amber) : IM_COL32(235,225,200,200);
+            const ImU32 line = isSelected ? ImGui::GetColorU32(problems.about(obj.id) ? warning : accent) : IM_COL32(235,225,200,200);
             ImVec2 at;
             if (overlay.project(p,at)) {
                 const auto shine = glm::pow(vec3(tone),vec3(1.f/2.2f));
@@ -434,7 +437,7 @@ void Editor::viewport(View& view) {
         const float angle = glm::radians(obj.pose[3]);
         const vec3 facing(std::sin(angle),0.f,std::cos(angle));
         if (obj.isEmpty) {
-            const ImU32 color = isSelected ? ImGui::GetColorU32(problems.about(obj.id) ? warning : amber) : IM_COL32(150,210,165,220);
+            const ImU32 color = isSelected ? ImGui::GetColorU32(problems.about(obj.id) ? warning : accent) : IM_COL32(150,210,165,220);
             const vec3 p(obj.pose[0],obj.pose[1],obj.pose[2]);
             const vec3 center(p.x,p.y+.35f,p.z);
             const vec3 axes[3] = {{.22f,0,0},{0,.22f,0},{0,0,.22f}};
@@ -446,7 +449,7 @@ void Editor::viewport(View& view) {
             continue;
         }
         const bool hasModel = actors && !obj.npcModel.empty() && actors->findCharacter(obj.npcModel) != nullptr;
-        const ImU32 color = isSelected ? ImGui::GetColorU32(problems.about(obj.id) ? warning : amber) : IM_COL32(115,212,218,220);
+        const ImU32 color = isSelected ? ImGui::GetColorU32(problems.about(obj.id) ? warning : accent) : IM_COL32(115,212,218,220);
         if (!hasModel) {
             overlay.box(extent(obj),color,isSelected ? 1.8f : 1.2f);
             overlay.arrow({obj.pose[0],obj.pose[1]+obj.npcHeight*.65f,obj.pose[2]},facing,obj.npcRadius+.45f,color);
@@ -460,6 +463,6 @@ void Editor::viewport(View& view) {
     if (selected < 0) return showSurface();
     const Object& o = objects[selected];
     drawGrips(overlay);
-    if (!o.loose()) overlay.box(extent(o),ImGui::GetColorU32(problems.about(o.id) ? warning : amber),1.4f);
+    if (!o.loose()) overlay.box(extent(o),ImGui::GetColorU32(problems.about(o.id) ? warning : accent),1.4f);
 }
 } // namespace venn

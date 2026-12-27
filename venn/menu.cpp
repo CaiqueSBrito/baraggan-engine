@@ -1,5 +1,5 @@
 #include "text_input.hpp"
-#include "theme.hpp"
+#include "editor_ui.hpp"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -86,6 +86,7 @@ struct CoverTexture {
 };
 
 enum class Screen { Projects, New };
+enum class Tab { Recent, Favorites };
 enum class SortMode { Recent, Name };
 enum class DialogKind { None, AddFolder, LocateProject, PickNewBase };
 
@@ -104,10 +105,7 @@ struct DialogRequest {
 };
 
 struct Fonts {
-    ImFont* body = nullptr;
-    ImFont* title = nullptr;
-    ImFont* small = nullptr;
-    ImFont* initials = nullptr;
+    ImFont *body = nullptr, *title = nullptr, *small = nullptr, *initials = nullptr;
     float uiScale = 1.f;
     float density = 1.f;
 };
@@ -508,6 +506,19 @@ private:
 
 // ---------------- Estado e recursos do menu ----------------
 
+std::string brandFile(const char* name) {
+    const char* base = SDL_GetBasePath();
+    return (std::filesystem::path(base ? base : ".") / "../assets/Marca" / name).string();
+}
+
+// O manual que acompanha a engine; vazio quando não está ao lado desta instalação.
+std::string manualFile() {
+    const char* base = SDL_GetBasePath();
+    std::error_code failure;
+    const auto file = std::filesystem::weakly_canonical(std::filesystem::path(base ? base : ".") / "../../VIGILIA_Engine.md", failure);
+    return !failure && std::filesystem::exists(file, failure) ? file.string() : std::string{};
+}
+
 struct MenuApp {
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
@@ -519,6 +530,7 @@ struct MenuApp {
 
     Screen screen = Screen::Projects;
     SortMode sortMode = SortMode::Recent;
+    Tab tab = Tab::Recent;
     bool openLast = false;
 
     std::vector<Project> projects;
@@ -539,6 +551,8 @@ struct MenuApp {
     bool focusSearch = false;
     bool focusNewName = false;
     bool openForgetModal = false;
+    bool openAbout = false;
+    const std::string art = brandFile("eclipse.png"); // Ilustração da identidade.
     bool waitingForOpen = false;
     bool dialogInFlight = false;
 
@@ -581,7 +595,7 @@ struct MenuApp {
     }
 
     void pruneCovers() {
-        std::unordered_set<std::string> active;
+        std::unordered_set<std::string> active{art};
         for (const auto& p : projects) {
             if (!p.cover.empty()) active.insert(p.cover);
         }
@@ -696,6 +710,8 @@ struct MenuApp {
         }
         if (!newlyAddedId.empty()) selectedId = newlyAddedId;
         else if (!selectedExists) selectedId.clear();
+        if (selectedId.empty()) // Começa no projeto usado por último.
+            if (const auto list = filteredProjects(); !list.empty()) selectedId = list.front()->id;
 
         bool tplExists = false;
         for (const auto& t : templates) {
@@ -766,6 +782,7 @@ struct MenuApp {
         std::vector<const Project*> list;
         list.reserve(projects.size());
         for (const auto& p : projects) {
+            if (tab == Tab::Favorites && !p.favorite) continue;
             if (!needle.empty()) {
                 const bool match = foldForSearch(p.name).find(needle) != std::string::npos ||
                                    foldForSearch(p.description).find(needle) != std::string::npos ||
@@ -775,7 +792,6 @@ struct MenuApp {
             list.push_back(&p);
         }
         std::stable_sort(list.begin(), list.end(), [this](const Project* a, const Project* b) {
-            if (a->favorite != b->favorite) return a->favorite;
             if (sortMode == SortMode::Recent) {
                 const bool aHas = !a->lastOpened.empty();
                 const bool bHas = !b->lastOpened.empty();
@@ -798,39 +814,19 @@ bool loadFonts(MenuApp& app, float uiScale, float density) {
     density = std::max(1.f, density);
     auto& io = ImGui::GetIO();
     io.Fonts->Clear();
-    static constexpr ImWchar ranges[] = {0x20, 0xff, 0x2013, 0x2014, 0x2018, 0x201d, 0x2022, 0x2022, 0x2026, 0x2026, 0};
-    const char* basePath = SDL_GetBasePath();
-    std::string fontFile;
-    if (basePath) fontFile = (std::filesystem::path(basePath) / "../assets/Fonts/NotoSans-Regular.ttf").string();
     const float factor = uiScale * density;
-    auto add = [&](float baseSize) -> ImFont* {
-        ImFontConfig cfg;
-        cfg.OversampleH = 2;
-        cfg.OversampleV = 2;
-        if (!fontFile.empty() && std::filesystem::exists(fontFile)) {
-            if (ImFont* f = io.Fonts->AddFontFromFileTTF(fontFile.c_str(), std::round(baseSize * factor), &cfg, ranges))
-                return f;
-        }
-        cfg.SizePixels = std::round(baseSize * factor);
-        return io.Fonts->AddFontDefault(&cfg);
-    };
-    app.fonts.body = add(15.f);
-    app.fonts.title = add(20.f);
-    app.fonts.small = add(13.f);
-    app.fonts.initials = add(28.f);
+    ui::type = {skin::load("IBMPlexSans-Regular.ttf", 15.f * factor, true), skin::load("IBMPlexSans-SemiBold.ttf", 15.f * factor, true),
+                skin::load("IBMPlexMono-Regular.ttf", 13.f * factor), skin::symbol(52.f * factor),
+                skin::load("Oxanium-Bold.ttf", 44.f * factor)};
+    app.fonts.body = ui::type.text;
+    app.fonts.title = skin::load("IBMPlexSans-SemiBold.ttf", 27.f * factor);
+    app.fonts.small = skin::load("IBMPlexSans-Regular.ttf", 13.f * factor, true);
+    app.fonts.initials = app.fonts.title;
     app.fonts.uiScale = uiScale;
     app.fonts.density = density;
     io.FontDefault = app.fonts.body;
     io.FontGlobalScale = 1.f / density;
-
-    auto& style = ImGui::GetStyle();
-    theme::applyMenu(style);
-    style.WindowPadding = {std::round(16.f * uiScale), std::round(12.f * uiScale)};
-    style.ItemSpacing = {std::round(8.f * uiScale), std::round(5.f * uiScale)};
-    style.FramePadding = {std::round(10.f * uiScale), std::round(7.f * uiScale)};
-    style.FrameRounding = std::round(4.f * uiScale);
-    style.ChildRounding = std::round(6.f * uiScale);
-    style.PopupRounding = std::round(6.f * uiScale);
+    skin::apply(ImGui::GetStyle(), uiScale);
     return io.Fonts->Build();
 }
 
@@ -838,49 +834,13 @@ bool loadFonts(MenuApp& app, float uiScale, float density) {
 
 ImU32 toU32(const ImVec4& c) { return ImGui::ColorConvertFloat4ToU32(c); }
 
-bool amberButton(const char* label, const ImVec2& size) {
-    ImGui::PushStyleColor(ImGuiCol_Button, theme::amber);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::amberHovered);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::amberActive);
-    ImGui::PushStyleColor(ImGuiCol_Text, theme::amberInk);
-    const bool clicked = ImGui::Button(label, size);
-    ImGui::PopStyleColor(4);
-    return clicked;
-}
-
-bool sidebarNavButton(const char* label, bool selected, const ImVec2& size) {
-    ImGui::PushStyleColor(ImGuiCol_Button, selected ? theme::frameActive : theme::surface);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::frameHovered);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::frameActive);
-    ImGui::PushStyleColor(ImGuiCol_Text, theme::text);
-    ImGui::PushStyleColor(ImGuiCol_Border, theme::border);
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.f);
-    const bool clicked = ImGui::Button(label, size);
-    if (selected) {
-        const ImVec2 min = ImGui::GetItemRectMin();
-        const ImVec2 max = ImGui::GetItemRectMax();
-        ImGui::GetWindowDrawList()->AddRectFilled(min, {min.x + 3.f, max.y}, toU32(theme::amber), 2.f);
-    }
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor(5);
-    return clicked;
-}
-
-bool sortTabButton(const char* label, bool active, const ImVec2& size) {
-    ImGui::PushStyleColor(ImGuiCol_Button, active ? theme::frameActive : theme::surface);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::frameHovered);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::frameActive);
-    ImGui::PushStyleColor(ImGuiCol_Border, theme::border);
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.f);
-    const bool clicked = ImGui::Button(label, size);
-    if (active) {
-        const ImVec2 min = ImGui::GetItemRectMin();
-        const ImVec2 max = ImGui::GetItemRectMax();
-        ImGui::GetWindowDrawList()->AddRectFilled({min.x, max.y - 2.f}, max, toU32(theme::amber));
-    }
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor(4);
-    return clicked;
+// Texto numa linha, cortado na largura; o texto inteiro aparece na dica.
+void cutText(MenuApp& app, ImFont* font, float size, ImVec2 at, float width, const ImVec4& color, const std::string& text, bool middle = false) {
+    const float real = app.px(size);
+    const auto shown = middle ? truncateMiddle(font, real, text, width) : truncateEnd(font, real, text, width);
+    ImGui::GetWindowDrawList()->AddText(font, real, at, toU32(color), shown.c_str());
+    if (shown != text && ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(at, {at.x + width, at.y + real * 1.3f}))
+        ImGui::SetTooltip("%s", text.c_str());
 }
 
 void drawCoverBox(ImDrawList* draw, MenuApp& app, const std::string& coverPath, const std::string& title,
@@ -904,33 +864,16 @@ void drawCoverBox(ImDrawList* draw, MenuApp& app, const std::string& coverPath, 
         }
         draw->AddImageRounded(static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(cover.texture)),
                               min, max, uv0, uv1, muted ? IM_COL32(150, 150, 155, 255) : IM_COL32_WHITE,
-                              rounding, ImDrawFlags_RoundCornersTop);
+                              rounding);
     } else {
-        draw->AddRectFilled(min, max, toU32({.10f, .15f, .19f, 1.f}), rounding, ImDrawFlags_RoundCornersTop);
-        const float pad = app.px(10.f);
-        draw->AddRect({min.x + pad, min.y + pad}, {max.x - pad, max.y - pad}, toU32(theme::border), app.px(4.f), 0, 1.f);
+        draw->AddRectFilled(min, max, toU32(skin::field), rounding);
         const std::string initials = utf8Initials(title);
-        const float initSize = app.px(28.f);
+        const float initSize = std::min(app.px(27.f), (max.y - min.y) * .5f);
         const ImVec2 tsz = app.fonts.initials->CalcTextSizeA(initSize, FLT_MAX, 0.f, initials.c_str());
         const ImVec2 pos{std::round(min.x + (max.x - min.x - tsz.x) * 0.5f),
                          std::round(min.y + (max.y - min.y - tsz.y) * 0.5f)};
-        draw->AddText(app.fonts.initials, initSize, pos, toU32(theme::textMuted), initials.c_str());
+        draw->AddText(app.fonts.initials, initSize, pos, toU32(skin::soft), initials.c_str());
     }
-    // Linha sutil separando a capa do corpo do card (1 px sólido para nitidez no software renderer).
-    const float lineY = std::round(max.y);
-    draw->AddRectFilled({std::round(min.x), lineY}, {std::round(max.x), lineY + 1.f}, toU32(theme::border));
-}
-
-void drawBadge(ImDrawList* draw, MenuApp& app, const char* label, const ImVec2& pos,
-               const ImVec4& bg, const ImVec4& borderColor, const ImVec4& textColor) {
-    const float fontSize = app.px(12.f);
-    const ImVec2 tsz = app.fonts.small->CalcTextSizeA(fontSize, FLT_MAX, 0.f, label);
-    const float padX = app.px(8.f);
-    const float padY = app.px(3.f);
-    const ImVec2 max{pos.x + tsz.x + padX * 2.f, pos.y + tsz.y + padY * 2.f};
-    draw->AddRectFilled(pos, max, toU32(bg), app.px(4.f));
-    draw->AddRect(pos, max, toU32(borderColor), app.px(4.f), 0, 1.f);
-    draw->AddText(app.fonts.small, fontSize, {pos.x + padX, pos.y + padY}, toU32(textColor), label);
 }
 
 void drawErrorBanner(MenuApp& app, const ErrorInfo& err, bool dismissible, float width) {
@@ -951,104 +894,82 @@ void drawErrorBanner(MenuApp& app, const ErrorInfo& err, bool dismissible, float
     const ImVec2 min = ImGui::GetCursorScreenPos();
     const ImVec2 max{min.x + width, min.y + bannerH};
     auto* draw = ImGui::GetWindowDrawList();
-    draw->AddRectFilled(min, max, toU32(theme::warningBg), app.px(5.f));
-    draw->AddRectFilled(min, {min.x + app.px(3.f), max.y}, toU32(theme::warning), app.px(2.f));
-    draw->AddRect(min, max, toU32({theme::warning.x, theme::warning.y, theme::warning.z, 0.45f}), app.px(5.f), 0, 1.f);
+    draw->AddRectFilled(min, max, toU32(skin::rgb(0x33211f)), app.px(5.f));
+    draw->AddRectFilled(min, {min.x + app.px(3.f), max.y}, toU32(skin::error), app.px(2.f));
+    draw->AddRect(min, max, toU32({skin::error.x, skin::error.y, skin::error.z, 0.45f}), app.px(5.f), 0, 1.f);
     draw->AddText(app.fonts.body, fontSize, {min.x + pad, min.y + (bannerH - textSz.y) * 0.5f},
-                  toU32(theme::warning), message.c_str(), nullptr, textW);
+                  toU32(skin::error), message.c_str(), nullptr, textW);
 
     if (dismissible) {
         ImGui::SetCursorScreenPos({max.x - btnW - app.px(8.f), min.y + (bannerH - app.px(32.f)) * 0.5f});
-        ImGui::PushStyleColor(ImGuiCol_Button, theme::surface);
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::frameHovered);
-        ImGui::PushStyleColor(ImGuiCol_Text, theme::text);
+        ImGui::PushStyleColor(ImGuiCol_Button, skin::button);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, skin::hover);
+        ImGui::PushStyleColor(ImGuiCol_Text, skin::text);
         if (ImGui::Button("Fechar##err_close", {btnW, app.px(32.f)})) app.error.reset();
         ImGui::PopStyleColor(3);
     }
     ImGui::SetCursorScreenPos({min.x, max.y + app.px(12.f)});
 }
 
-// ---------------- Faixa lateral ----------------
+// ---------------- Identidade e faixa lateral ----------------
+
+constexpr ImVec4 night = skin::rgb(0x051516), ground = skin::rgb(0x1a1f23);
+
+// A ilustração, na largura dada, com as bordas fundidas no fundo escuro.
+void drawArt(MenuApp& app, ImDrawList* draw, ImVec2 at, float width, ImVec2 low, ImVec2 high, bool sideways) {
+    const auto image = app.getCover(app.art);
+    if (!image.texture || image.width <= 0) return;
+    const float height = width * float(image.height) / float(image.width);
+    // Só a parte à vista, para as faixas de sombra começarem na borda dela.
+    const ImVec2 from{std::max(at.x, low.x), std::max(at.y, low.y)}, to{std::min(at.x + width, high.x), std::min(at.y + height, high.y)};
+    if (from.x >= to.x || from.y >= to.y) return;
+    // Em blocos: o desenho por software perde triângulos muito grandes.
+    constexpr int blocks = 6;
+    const auto part = [&](int i, float first, float last) { return std::round(first + (last - first) * float(i) / blocks); };
+    const auto texture = static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(image.texture));
+    for (int row = 0; row < blocks; ++row) for (int column = 0; column < blocks; ++column) {
+        const ImVec2 a{part(column, from.x, to.x), part(row, from.y, to.y)}, b{part(column + 1, from.x, to.x), part(row + 1, from.y, to.y)};
+        draw->AddImage(texture, a, b, {(a.x - at.x) / width, (a.y - at.y) / height}, {(b.x - at.x) / width, (b.y - at.y) / height});
+    }
+    const ImU32 full = toU32(night), none = toU32({night.x, night.y, night.z, 0.f});
+    const float reach = (to.y - from.y) * .3f;
+    draw->AddRectFilledMultiColor(from, {to.x, from.y + reach}, full, full, none, none);
+    draw->AddRectFilledMultiColor({from.x, to.y - reach}, to, none, none, full, full);
+    if (sideways) draw->AddRectFilledMultiColor(from, {from.x + (to.x - from.x) * .45f, to.y}, full, none, none, full);
+}
 
 void renderSidebar(MenuApp& app, float sideW) {
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::sidebar);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {app.px(16.f), app.px(18.f)});
-    ImGui::BeginChild("##sidebar", {sideW, 0.f}, ImGuiChildFlags_AlwaysUseWindowPadding,
-                      ImGuiWindowFlags_NoScrollbar);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, night);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.f, 0.f});
+    ImGui::BeginChild("##sidebar", {sideW, 0.f}, ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     auto* draw = ImGui::GetWindowDrawList();
-    const ImVec2 winPos = ImGui::GetWindowPos();
-    const ImVec2 winSize = ImGui::GetWindowSize();
-    const float borderX = std::round(winPos.x + winSize.x - 1.f);
-    draw->AddRectFilled({borderX, std::round(winPos.y)}, {borderX + 1.f, std::round(winPos.y + winSize.y)},
-                        toU32(theme::border));
+    const ImVec2 low = ImGui::GetWindowPos(), size = ImGui::GetWindowSize(), high{low.x + size.x, low.y + size.y};
+    const float width = std::max(sideW * 1.42f, size.y * .72f), height = width * .79f;
+    drawArt(app, draw, {low.x + (sideW - width) * .45f, low.y + (size.y - height) * .51f}, width, low, high, false);
+    const float inset = app.px(28.f);
+    ui::signature(*draw, {low.x + inset, low.y + app.px(32.f)}, app.px(30.f));
 
-    // Identidade
-    ImGui::PushFont(app.fonts.title);
-    ImGui::TextColored(theme::text, "UmbraCore");
-    ImGui::PopFont();
-    ImGui::PushFont(app.fonts.small);
-    ImGui::TextColored(theme::textMuted, "Engine %s", VIGILIA_VERSION);
-    ImGui::PopFont();
-
-    ImGui::Dummy({0.f, app.px(10.f)});
-    ImGui::Separator();
-    ImGui::Dummy({0.f, app.px(12.f)});
-
-    const float btnW = ImGui::GetContentRegionAvail().x;
-    const float btnH = app.px(38.f);
+    // Embaixo: reabrir o último, versão e ajuda.
+    const float row = ImGui::GetFrameHeight();
+    float y = size.y - app.px(20.f) - row;
+    const auto manual = manualFile();
+    ImGui::SetCursorPos({inset - app.px(8.f), y});
+    if (!manual.empty()) {
+        if (ui::choice(ICON_BOOK_OPEN "  Primeiros passos")) SDL_OpenURL(("file://" + urlEncodePath(manual)).c_str());
+        ImGui::SameLine(0.f, app.px(4.f));
+    }
+    if (ui::choice(ICON_INFO "  Sobre a engine")) app.openAbout = true;
+    y -= app.px(10.f);
+    draw->AddRectFilled({low.x + inset, low.y + y}, {high.x - inset, low.y + y + 1.f}, toU32(skin::rgb(0x1d3b38)));
+    y -= row + app.px(8.f);
+    ImGui::SetCursorPos({inset, y});
     ImGui::BeginDisabled(app.busy());
-    if (app.screen == Screen::Projects) {
-        if (amberButton("Novo projeto", {btnW, btnH})) app.goToNewScreen();
-    } else {
-        if (sidebarNavButton("Novo projeto", true, {btnW, btnH})) app.focusNewName = true;
-    }
-    ImGui::Dummy({0.f, app.px(4.f)});
-    if (sidebarNavButton("Abrir pasta...", false, {btnW, btnH})) app.openFolderDialog(DialogKind::AddFolder);
-    if (app.screen == Screen::New) {
-        ImGui::Dummy({0.f, app.px(4.f)});
-        if (sidebarNavButton("Voltar aos projetos", false, {btnW, btnH})) {
-            app.screen = Screen::Projects;
-            app.error.reset();
-        }
-    }
+    if (ui::checkbox("Reabrir o último", &app.openLast)) app.client.send({{"op", "preferencia"}, {"abrir_ultimo", app.openLast}});
+    ImGui::SetItemTooltip("Abre direto no último projeto ao iniciar");
     ImGui::EndDisabled();
-
-    // Rodapé ancorado embaixo com alvo >= 32 px sem cortar o rótulo em 960x580.
-    const float footerH = app.px(56.f);
-    const float targetY = winSize.y - footerH - app.px(14.f);
-    if (ImGui::GetCursorPosY() < targetY) ImGui::SetCursorPosY(targetY);
-    ImGui::Separator();
-    ImGui::Dummy({0.f, app.px(6.f)});
-
-    ImGui::BeginDisabled(app.busy());
-    const ImVec2 checkOrigin = ImGui::GetCursorScreenPos();
-    const float checkH = app.px(40.f);
-    ImGui::SetNextItemAllowOverlap();
-    const bool toggled = ImGui::InvisibleButton("##open_last_pref", {btnW, checkH});
-    const bool hovered = ImGui::IsItemHovered();
-    const float boxSz = app.px(18.f);
-    const ImVec2 boxMin{checkOrigin.x, checkOrigin.y + (checkH - boxSz) * 0.5f};
-    const ImVec2 boxMax{boxMin.x + boxSz, boxMin.y + boxSz};
-    draw->AddRectFilled(boxMin, boxMax, toU32(hovered ? theme::frameHovered : theme::frame), app.px(3.f));
-    draw->AddRect(boxMin, boxMax, toU32(app.openLast ? theme::amber : theme::border), app.px(3.f), 0, 1.f);
-    if (app.openLast) {
-        const float m = app.px(4.f);
-        draw->AddLine({boxMin.x + m, boxMin.y + boxSz * 0.52f}, {boxMin.x + boxSz * 0.43f, boxMax.y - m},
-                      toU32(theme::amber), 2.f);
-        draw->AddLine({boxMin.x + boxSz * 0.43f, boxMax.y - m}, {boxMax.x - m, boxMin.y + m},
-                      toU32(theme::amber), 2.f);
-    }
-    const char* labelText = "Abrir o último projeto\nao iniciar";
-    const float smallSz = app.px(13.f);
-    const ImVec2 lblSz = app.fonts.small->CalcTextSizeA(smallSz, FLT_MAX, 0.f, labelText);
-    draw->AddText(app.fonts.small, smallSz, {boxMax.x + app.px(10.f), checkOrigin.y + (checkH - lblSz.y) * 0.5f},
-                  toU32(hovered ? theme::text : theme::textMuted), labelText);
-    if (toggled) {
-        app.openLast = !app.openLast;
-        app.client.send({{"op", "preferencia"}, {"abrir_ultimo", app.openLast}});
-    }
-    ImGui::EndDisabled();
-
+    const std::string version = "Versão " VIGILIA_VERSION;
+    const float span = textWidth(app.fonts.small, app.px(13.f), version);
+    draw->AddText(app.fonts.small, app.px(13.f), {high.x - inset - span, low.y + y + app.px(4.f)}, toU32(skin::soft), version.c_str());
     ImGui::EndChild();
     ImGui::PopStyleVar();
     ImGui::PopStyleColor();
@@ -1056,346 +977,238 @@ void renderSidebar(MenuApp& app, float sideW) {
 
 // ---------------- Tela de projetos ----------------
 
-void drawProjectCard(MenuApp& app, const Project& p, float cardW, float coverH, float cardH) {
+void openProject(MenuApp& app, const Project& p) {
+    app.selectedId = p.id;
+    app.waitingForOpen = true;
+    app.client.send({{"op", "abrir"}, {"id", p.id}});
+}
+
+void askForget(MenuApp& app, const Project& p) {
+    app.pendingForgetId = p.id;
+    app.pendingForgetName = p.name;
+    app.openForgetModal = true;
+}
+
+constexpr float projectRowHeight = 68.f;
+
+void drawProjectRow(MenuApp& app, const Project& p, float width) {
     ImGui::PushID(p.id.c_str());
-    const ImVec2 min = ImGui::GetCursorScreenPos();
-    const ImVec2 max{min.x + cardW, min.y + cardH};
-    const float rounding = app.px(6.f);
-    const bool ok = (p.state == "ok");
-    const bool selected = (p.id == app.selectedId);
+    const bool ok = p.state == "ok", selected = p.id == app.selectedId;
+    const ImVec2 min = ImGui::GetCursorScreenPos(), max{min.x + width, min.y + app.px(projectRowHeight)};
     auto* draw = ImGui::GetWindowDrawList();
-
-    // Área clicável principal (permite botões sobrepostos por cima).
     ImGui::SetNextItemAllowOverlap();
-    ImGui::InvisibleButton("##card_hit", {cardW, cardH});
-    const bool cardHovered = ImGui::IsItemHovered();
-    const bool cardClicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
-    const bool cardDoubleClicked = cardHovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
-
-    if (cardClicked) app.selectedId = p.id;
-    if (cardDoubleClicked && ok && !app.busy()) {
-        app.selectedId = p.id;
-        app.waitingForOpen = true;
-        app.client.send({{"op", "abrir"}, {"id", p.id}});
-    }
+    ImGui::InvisibleButton("##linha", {width, max.y - min.y});
+    const bool hovered = ImGui::IsItemHovered();
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) app.selectedId = p.id;
+    if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && ok && !app.busy()) openProject(app, p);
     if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
         app.selectedId = p.id;
-        ImGui::OpenPopup("##card_menu");
+        ImGui::OpenPopup("##menu");
     }
+    if (selected || hovered) draw->AddRectFilled(min, max, toU32(selected ? skin::selection : skin::panel));
+    if (selected) draw->AddRectFilled(min, {min.x + app.px(2.f), max.y}, toU32(skin::accent));
+    draw->AddRectFilled({min.x, max.y - 1.f}, max, toU32(skin::line));
 
-    const ImVec4 bgColor = ok ? theme::surface : theme::surfaceMuted;
-    draw->AddRectFilled(min, max, toU32(bgColor), rounding);
+    const float pad = app.px(10.f), coverH = app.px(48.f), coverW = app.px(82.f);
+    const ImVec2 cover{min.x + pad, min.y + (max.y - min.y - coverH) * .5f};
+    drawCoverBox(draw, app, p.cover, p.name, cover, {cover.x + coverW, cover.y + coverH}, 0.f, !ok);
 
-    // Capa 16:9 (imagem com center-crop ou placeholder sóbrio com iniciais).
-    drawCoverBox(draw, app, p.cover, p.name, min, {max.x, min.y + coverH}, rounding, !ok);
-
-    // Selos sobre a capa.
-    float badgeY = min.y + app.px(8.f);
-    if (p.favorite) {
-        drawBadge(draw, app, "Favorito", {min.x + app.px(8.f), badgeY},
-                  {.03f, .06f, .09f, .86f}, theme::amber, theme::amber);
-    }
-    if (!ok) {
-        const char* statusText = (p.state == "sumido") ? "Sumido" : "Inválido";
-        const float fontSize = app.px(12.f);
-        const ImVec2 tsz = app.fonts.small->CalcTextSizeA(fontSize, FLT_MAX, 0.f, statusText);
-        const float bw = tsz.x + app.px(16.f);
-        drawBadge(draw, app, statusText, {max.x - bw - app.px(8.f), badgeY},
-                  theme::warningBg, theme::warning, theme::warning);
-    }
-
-    // Corpo do card.
-    const float pad = app.px(12.f);
-    const float innerW = cardW - pad * 2.f;
-    float y = min.y + coverH + pad;
-    const float moreSz = app.px(32.f);
-
-    // Linha 1: nome truncado + botão "..." (32 x 32 px).
-    const float titleMaxW = innerW - moreSz - app.px(6.f);
-    const float titleFontSize = app.px(17.f);
-    const std::string displayTitle = truncateEnd(app.fonts.title, titleFontSize, p.name, titleMaxW);
-    const ImVec2 titleSz = app.fonts.title->CalcTextSizeA(titleFontSize, FLT_MAX, 0.f, displayTitle.c_str());
-    const ImVec2 titlePos{min.x + pad, y + (moreSz - titleSz.y) * 0.5f};
-    draw->AddText(app.fonts.title, titleFontSize, titlePos, toU32(ok ? theme::text : theme::textMuted),
-                  displayTitle.c_str());
-    if (displayTitle != p.name && ImGui::IsMouseHoveringRect({titlePos.x, y}, {titlePos.x + titleMaxW, y + moreSz})) {
-        ImGui::SetTooltip("%s", p.name.c_str());
-    }
-
-    ImGui::SetCursorScreenPos({max.x - pad - moreSz, y});
-    ImGui::PushStyleColor(ImGuiCol_Button, theme::surface);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::frameHovered);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, theme::frameActive);
-    ImGui::PushStyleColor(ImGuiCol_Border, theme::border);
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.f);
-    if (ImGui::Button("...##more", {moreSz, moreSz})) {
+    // Da direita para a esquerda: mais, favorito, ação e quando foi aberto.
+    const float side = ImGui::GetFrameHeight(), gap = app.px(4.f), top = min.y + (max.y - min.y - side) * .5f;
+    float right = max.x - pad - side;
+    ImGui::SetCursorScreenPos({right, top});
+    if (ui::choice(ICON_ELLIPSIS "##mais", false, {side, 0.f})) {
         app.selectedId = p.id;
-        ImGui::OpenPopup("##card_menu");
+        ImGui::OpenPopup("##menu");
     }
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor(4);
-
-    y += moreSz + app.px(4.f);
-
-    if (ok) {
-        const float bodyFontSize = app.px(14.f);
-        const float smallFontSize = app.px(12.5f);
-
-        // Descrição (1 linha fixa para manter alinhamento entre cards).
-        if (!p.description.empty()) {
-            const std::string desc = truncateEnd(app.fonts.body, bodyFontSize, p.description, innerW);
-            draw->AddText(app.fonts.body, bodyFontSize, {min.x + pad, y}, toU32(theme::text), desc.c_str());
-            if (desc != p.description && ImGui::IsMouseHoveringRect({min.x + pad, y}, {max.x - pad, y + app.px(19.f)})) {
-                ImGui::SetTooltip("%s", p.description.c_str());
-            }
-        }
-        y += app.px(21.f) + app.px(3.f);
-
-        // Pasta encurtada no meio em fronteira UTF-8.
-        const std::string shortPath = truncateMiddle(app.fonts.small, smallFontSize, p.folder, innerW);
-        draw->AddText(app.fonts.small, smallFontSize, {min.x + pad, y}, toU32(theme::textMuted), shortPath.c_str());
-        if (ImGui::IsMouseHoveringRect({min.x + pad, y}, {max.x - pad, y + app.px(17.f)})) {
-            ImGui::SetTooltip("%s", p.folder.c_str());
-        }
-        y += app.px(18.f) + app.px(10.f);
-
-        // Divisor e rodapé em duas linhas limpas (nunca sobrepõem).
-        const float divY = std::round(y);
-        draw->AddRectFilled({std::round(min.x + pad), divY}, {std::round(max.x - pad), divY + 1.f},
-                            toU32(theme::border));
-        y += app.px(8.f);
-
-        const std::string counts = truncateEnd(app.fonts.small, smallFontSize, formatCounts(p), innerW);
-        draw->AddText(app.fonts.small, smallFontSize, {min.x + pad, y}, toU32(theme::textMuted), counts.c_str());
-        y += app.px(18.f);
-
-        const std::string opened = truncateEnd(app.fonts.small, smallFontSize, p.lastOpenedText, innerW);
-        draw->AddText(app.fonts.small, smallFontSize, {min.x + pad, y}, toU32(theme::text), opened.c_str());
-    } else {
-        const float smallFontSize = app.px(12.5f);
-        const std::string reason = p.reason.empty()
-                                       ? (p.state == "sumido" ? "Pasta não encontrada no disco." : "Projeto incompatível.")
-                                       : p.reason;
-        const float reasonH = app.px(36.f);
-        draw->PushClipRect({min.x + pad, y}, {max.x - pad, y + reasonH}, true);
-        draw->AddText(app.fonts.small, smallFontSize, {min.x + pad, y}, toU32(theme::warning),
-                      reason.c_str(), nullptr, innerW);
-        draw->PopClipRect();
-        const ImVec2 fullReasonSz = app.fonts.small->CalcTextSizeA(smallFontSize, FLT_MAX, innerW, reason.c_str());
-        if (fullReasonSz.y > reasonH && ImGui::IsMouseHoveringRect({min.x + pad, y}, {max.x - pad, y + reasonH})) {
-            ImGui::SetTooltip("%s", reason.c_str());
-        }
-        y += reasonH + app.px(5.f);
-
-        const std::string shortPath = truncateMiddle(app.fonts.small, smallFontSize, p.folder, innerW);
-        draw->AddText(app.fonts.small, smallFontSize, {min.x + pad, y}, toU32(theme::textMuted), shortPath.c_str());
-        if (ImGui::IsMouseHoveringRect({min.x + pad, y}, {max.x - pad, y + app.px(17.f)})) {
-            ImGui::SetTooltip("%s", p.folder.c_str());
-        }
-
-        // Botões sempre no rodapé alinhado do card, com altura >= 32 px.
-        const float actionH = app.px(32.f);
-        const float actionY = max.y - pad - actionH;
-        const float gap = app.px(8.f);
-        const float btnW = (innerW - gap) * 0.5f;
-        ImGui::BeginDisabled(app.busy());
-        ImGui::SetCursorScreenPos({min.x + pad, actionY});
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.f);
-        if (ImGui::Button("Localizar...", {btnW, actionH}))
-            app.openFolderDialog(DialogKind::LocateProject, p.id);
-        ImGui::SetCursorScreenPos({min.x + pad + btnW + gap, actionY});
-        if (ImGui::Button("Tirar da lista", {btnW, actionH})) {
-            app.pendingForgetId = p.id;
-            app.pendingForgetName = p.name;
-            app.openForgetModal = true;
-        }
-        ImGui::PopStyleVar();
-        ImGui::EndDisabled();
+    ImGui::BeginDisabled(app.busy());
+    right -= side + gap;
+    ImGui::SetCursorScreenPos({right, top});
+    if (ui::choice("##favorito", false, {side, 0.f})) app.client.send({{"op", "favorito"}, {"id", p.id}, {"valor", !p.favorite}});
+    ImGui::SetItemTooltip("%s", p.favorite ? "Tirar dos favoritos" : "Pôr nos favoritos");
+    draw->AddText({right + (side - ImGui::CalcTextSize(ICON_STAR).x) * .5f, top + ImGui::GetStyle().FramePadding.y},
+                  toU32(p.favorite ? skin::notice : skin::rgb(0x5a656d)), ICON_STAR);
+    const float actionW = app.px(118.f);
+    right -= actionW + app.px(10.f);
+    ImGui::SetCursorScreenPos({right, top});
+    if (!ok) {
+        if (ImGui::Button(ICON_FOLDER_SEARCH "  Localizar", {actionW, 0.f})) app.openFolderDialog(DialogKind::LocateProject, p.id);
+    } else if (selected ? ui::primary(ICON_ARROW_RIGHT "  Continuar", {actionW, 0.f}) : ImGui::Button(ICON_ARROW_UP_RIGHT "  Abrir", {actionW, 0.f})) {
+        openProject(app, p);
     }
+    ImGui::EndDisabled();
+    const float whenW = app.px(150.f), textX = cover.x + coverW + app.px(12.f);
+    if (right - whenW - textX > app.px(170.f)) {
+        right -= whenW;
+        cutText(app, app.fonts.small, 13.f, {right, min.y + (max.y - min.y - app.px(16.f)) * .5f}, whenW - app.px(12.f), skin::soft, p.lastOpenedText);
+    }
+    const float space = right - textX - app.px(12.f);
+    cutText(app, ui::type.bold, 15.f, {textX, min.y + app.px(14.f)}, space, ok ? selected ? skin::chosen : skin::text : skin::soft, p.name);
+    const std::string reason = !p.reason.empty() ? p.reason : p.state == "sumido" ? "Pasta não encontrada" : "Projeto incompatível";
+    cutText(app, app.fonts.small, 13.f, {textX, min.y + app.px(36.f)}, space, ok ? skin::soft : skin::notice, ok ? formatCounts(p) : reason);
 
-    // Borda externa (2 px âmbar quando selecionado; 1 px sutil nos demais).
-    const ImVec4 borderColor = selected ? theme::amber : (cardHovered ? theme::frameHovered : theme::border);
-    draw->AddRect(min, max, toU32(borderColor), rounding, 0, selected ? 2.f : 1.f);
-
-    // Menu de contexto compartilhado pelo botão "..." e clique direito.
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {app.px(10.f), app.px(8.f)});
-    if (ImGui::BeginPopup("##card_menu")) {
+    if (ImGui::BeginPopup("##menu")) {
         ImGui::BeginDisabled(app.busy());
         if (ok) {
-            if (ImGui::MenuItem("Abrir")) {
-                app.waitingForOpen = true;
-                app.client.send({{"op", "abrir"}, {"id", p.id}});
-            }
-            if (ImGui::MenuItem("Mostrar na pasta")) {
-                const std::string uri = "file://" + urlEncodePath(p.folder);
-                SDL_OpenURL(uri.c_str());
-            }
-        } else {
-            if (ImGui::MenuItem("Localizar..."))
-                app.openFolderDialog(DialogKind::LocateProject, p.id);
-        }
-        if (ImGui::MenuItem(p.favorite ? "Remover favorito" : "Favoritar")) {
+            if (ImGui::MenuItem(ICON_ARROW_RIGHT "  Abrir")) openProject(app, p);
+            if (ImGui::MenuItem(ICON_FOLDER_OPEN "  Mostrar na pasta")) SDL_OpenURL(("file://" + urlEncodePath(p.folder)).c_str());
+        } else if (ImGui::MenuItem(ICON_FOLDER_SEARCH "  Localizar...")) app.openFolderDialog(DialogKind::LocateProject, p.id);
+        if (ImGui::MenuItem(p.favorite ? ICON_STAR "  Tirar dos favoritos" : ICON_STAR "  Pôr nos favoritos"))
             app.client.send({{"op", "favorito"}, {"id", p.id}, {"valor", !p.favorite}});
-        }
         ImGui::Separator();
-        if (ImGui::MenuItem("Tirar da lista")) {
-            app.pendingForgetId = p.id;
-            app.pendingForgetName = p.name;
-            app.openForgetModal = true;
-        }
-        ImGui::PushFont(app.fonts.small);
-        ImGui::TextColored(theme::textMuted, "Os arquivos continuam na pasta.");
-        ImGui::PopFont();
+        if (ImGui::MenuItem(ICON_X "  Tirar da lista...")) askForget(app, p);
         ImGui::EndDisabled();
         ImGui::EndPopup();
     }
-    ImGui::PopStyleVar();
-
     ImGui::SetCursorScreenPos(min);
-    ImGui::Dummy({cardW, cardH});
+    ImGui::Dummy({width, max.y - min.y});
     ImGui::PopID();
 }
 
+// O projeto escolhido, com a capa inteira, a pasta e o botão de abrir.
+void drawPreview(MenuApp& app, const Project& p, float width, float height) {
+    const ImVec2 min = ImGui::GetCursorScreenPos(), max{min.x + width, min.y + height};
+    auto* draw = ImGui::GetWindowDrawList();
+    const bool ok = p.state == "ok";
+    drawCoverBox(draw, app, p.cover, p.name, min, max, 0.f, !ok);
+    const ImU32 none = IM_COL32(8, 14, 20, 0), shade = IM_COL32(8, 14, 20, 225);
+    draw->AddRectFilledMultiColor({min.x, min.y + height * .34f}, max, none, none, shade, shade);
+    const float pad = app.px(18.f), button = app.px(118.f), side = ImGui::GetFrameHeight();
+    const float space = width - 3 * pad - button;
+    cutText(app, app.fonts.title, 20.f, {min.x + pad, max.y - pad - app.px(62.f)}, space, skin::text, p.name);
+    if (!p.description.empty()) cutText(app, app.fonts.body, 14.f, {min.x + pad, max.y - pad - app.px(36.f)}, space, skin::soft, p.description);
+    cutText(app, app.fonts.small, 13.f, {min.x + pad, max.y - pad - app.px(15.f)}, space, skin::soft, p.folder, true);
+    ImGui::SetCursorScreenPos({max.x - pad - button, max.y - pad - side});
+    ImGui::BeginDisabled(app.busy());
+    if (ok ? ImGui::Button("Abrir projeto", {button, 0.f}) : ImGui::Button("Localizar...", {button, 0.f}))
+        ok ? openProject(app, p) : app.openFolderDialog(DialogKind::LocateProject, p.id);
+    ImGui::EndDisabled();
+    ImGui::SetCursorScreenPos(min);
+    ImGui::Dummy({width, height});
+}
+
+// Sem projeto na lista: criar ou abrir, sem passar por uma lista vazia.
+void renderFirstProject(MenuApp& app) {
+    const float width = std::min(ImGui::GetContentRegionAvail().x, app.px(420.f));
+    if (app.error) drawErrorBanner(app, *app.error, true, ImGui::GetContentRegionAvail().x);
+    ImGui::Dummy({0.f, std::max(app.px(20.f), ImGui::GetContentRegionAvail().y * .5f - app.px(90.f))});
+    ImGui::PushFont(app.fonts.title);
+    ImGui::TextUnformatted("Seu primeiro projeto");
+    ImGui::PopFont();
+    ImGui::Dummy({0.f, app.px(4.f)});
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+    ImGui::TextColored(skin::soft, "Comece com uma investigação pronta para jogar ou abra um projeto que já existe no computador.");
+    ImGui::PopTextWrapPos();
+    ImGui::Dummy({0.f, app.px(6.f)});
+    ImGui::BeginDisabled(app.busy());
+    if (ui::primary(ICON_PLUS "  Criar projeto")) app.goToNewScreen();
+    ImGui::SameLine();
+    if (ImGui::Button(ICON_FOLDER_OPEN "  Abrir pasta")) app.openFolderDialog(DialogKind::AddFolder);
+    ImGui::EndDisabled();
+}
+
 void renderProjectsScreen(MenuApp& app) {
-    const float availW = ImGui::GetContentRegionAvail().x;
+    if (app.projects.empty() && app.firstStateReceived) return renderFirstProject(app);
+    const float width = ImGui::GetContentRegionAvail().x, startX = ImGui::GetCursorPosX(), gap = app.px(6.f);
     const auto list = app.filteredProjects();
 
-    // Cabeçalho: título + contagem à esquerda; estado de espera discreto à direita.
     ImGui::PushFont(app.fonts.title);
-    ImGui::TextColored(theme::text, "Projetos");
+    ImGui::TextUnformatted("Projetos");
+    const float titleH = ImGui::GetItemRectSize().y;
     ImGui::PopFont();
-    ImGui::SameLine(0.f, app.px(10.f));
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + app.px(4.f));
-    ImGui::PushFont(app.fonts.small);
-    if (app.projects.size() == 1) ImGui::TextColored(theme::textMuted, "1 projeto");
-    else ImGui::TextColored(theme::textMuted, "%zu projetos", app.projects.size());
-    if (app.busy()) {
-        ImGui::SameLine(0.f, app.px(12.f));
-        ImGui::TextColored(theme::amber, app.waitingForOpen ? "Abrindo projeto..." : "Carregando...");
+    constexpr const char *folder = ICON_FOLDER_OPEN "  Abrir pasta", *fresh = ICON_PLUS "  Novo projeto";
+    const float freshW = ui::buttonWidth(fresh) + app.px(8.f), folderW = ui::buttonWidth(folder);
+    ImGui::SameLine(startX + width - freshW - folderW - gap);
+    const float actionsY = ImGui::GetCursorPosY() + (titleH - ImGui::GetFrameHeight()) * .5f;
+    ImGui::SetCursorPosY(actionsY);
+    ImGui::BeginDisabled(app.busy());
+    if (ui::choice(folder)) app.openFolderDialog(DialogKind::AddFolder);
+    ImGui::SetItemTooltip("Ctrl+O");
+    ImGui::SameLine(0.f, gap);
+    ImGui::SetCursorPosY(actionsY);
+    if (ui::primary(fresh, {freshW, 0.f})) app.goToNewScreen();
+    ImGui::SetItemTooltip("Ctrl+N");
+    ImGui::EndDisabled();
+    ImGui::Dummy({0.f, app.px(14.f)});
+
+    // Abas, busca e ordem na mesma linha, sobre o traço da lista.
+    const float side = ImGui::GetFrameHeight(), rowY = ImGui::GetCursorScreenPos().y;
+    auto* draw = ImGui::GetWindowDrawList();
+    for (const auto [tab, name] : {std::pair{Tab::Recent, "Recentes"}, std::pair{Tab::Favorites, "Favoritos"}}) {
+        const bool on = app.tab == tab;
+        ImGui::PushStyleColor(ImGuiCol_Text, on ? skin::chosen : skin::soft);
+        if (ImGui::InvisibleButton(name, {ui::buttonWidth(name) + app.px(6.f), side + app.px(6.f)})) app.tab = tab;
+        const ImVec2 low = ImGui::GetItemRectMin(), high = ImGui::GetItemRectMax();
+        draw->AddText({low.x + (high.x - low.x - ImGui::CalcTextSize(name).x) * .5f, low.y + ImGui::GetStyle().FramePadding.y},
+                      ImGui::GetColorU32(on || ImGui::IsItemHovered() ? skin::text : skin::soft), name);
+        if (on) draw->AddRectFilled({low.x, high.y - app.px(2.f)}, high, toU32(skin::accent));
+        ImGui::PopStyleColor();
+        ImGui::SameLine(0.f, 0.f);
     }
-    ImGui::PopFont();
-
-    ImGui::Dummy({0.f, app.px(8.f)});
-
-    // Barra de busca e seletor de ordem (altura 34 px).
-    const float barH = app.px(34.f);
-    const float sortBtnW = app.px(92.f);
-    const float clearBtnW = app.search.empty() ? 0.f : app.px(74.f) + app.px(6.f);
-    const float searchW = std::max(app.px(160.f), availW - sortBtnW * 2.f - app.px(18.f) - clearBtnW);
-    const float rowStartX = ImGui::GetCursorPosX();
-
+    const float searchW = std::clamp(width * .36f, app.px(150.f), app.px(230.f));
+    ImGui::SameLine(startX + width - searchW - side - gap);
     if (app.focusSearch) {
         ImGui::SetKeyboardFocusHere();
         app.focusSearch = false;
     }
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {app.px(10.f), (barH - app.px(15.f)) * 0.5f});
-    inputText("##search_projects", "Buscar projetos...", app.search, searchW);
-    ImGui::PopStyleVar();
-
-    if (!app.search.empty()) {
-        ImGui::SameLine(0.f, app.px(6.f));
-        if (ImGui::Button("Limpar##clear_search", {app.px(74.f), barH})) app.search.clear();
+    inputText("##search_projects", ICON_SEARCH "  Buscar projeto", app.search, searchW);
+    ImGui::SetItemTooltip("Ctrl+F");
+    ImGui::SameLine(0.f, gap);
+    if (ui::choice(ICON_ARROW_DOWN_A_Z "##ordem", app.sortMode == SortMode::Name, {side, 0.f}))
+        app.sortMode = app.sortMode == SortMode::Name ? SortMode::Recent : SortMode::Name;
+    ImGui::SetItemTooltip("%s", app.sortMode == SortMode::Name ? "Em ordem de nome" : "Ordenar por nome");
+    const float lineY = rowY + side + app.px(6.f), left = ImGui::GetWindowPos().x + startX;
+    draw->AddRectFilled({left, lineY - 1.f}, {left + width, lineY}, toU32(skin::outline));
+    ImGui::SetCursorScreenPos({left, lineY});
+    if (app.busy()) {
+        const float part = width * .22f, at = float(std::fmod(ImGui::GetTime() * .7, 1.)) * (width - part);
+        draw->AddRectFilled({left + at, lineY - app.px(2.f)}, {left + at + part, lineY}, toU32(skin::accent));
+    }
+    if (app.error) {
+        ImGui::Dummy({0.f, app.px(8.f)});
+        drawErrorBanner(app, *app.error, true, width);
     }
 
-    ImGui::SameLine(rowStartX + availW - sortBtnW * 2.f - app.px(4.f));
-    if (sortTabButton("Recentes", app.sortMode == SortMode::Recent, {sortBtnW, barH}))
-        app.sortMode = SortMode::Recent;
-    ImGui::SameLine(0.f, app.px(4.f));
-    if (sortTabButton("Nome", app.sortMode == SortMode::Name, {sortBtnW, barH}))
-        app.sortMode = SortMode::Name;
-
-    ImGui::Dummy({0.f, app.px(12.f)});
-
-    if (app.error) drawErrorBanner(app, *app.error, true, availW);
-
-    // Estado vazio da lista inteira.
-    if (app.projects.empty()) {
-        const float boxH = app.px(220.f);
-        const float topOffset = std::max(app.px(24.f), (ImGui::GetContentRegionAvail().y - boxH) * 0.38f);
-        ImGui::Dummy({0.f, topOffset});
-        const char* heading = "Nenhum projeto na lista";
-        const char* subtitle = "Crie um projeto novo ou abra uma pasta existente para começar.";
-        const float hW = textWidth(app.fonts.title, app.px(20.f), heading);
-        const float sW = textWidth(app.fonts.body, app.px(15.f), subtitle);
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.f, (availW - hW) * 0.5f));
-        ImGui::PushFont(app.fonts.title);
-        ImGui::TextColored(theme::text, "%s", heading);
-        ImGui::PopFont();
-        ImGui::Dummy({0.f, app.px(6.f)});
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.f, (availW - sW) * 0.5f));
-        ImGui::TextColored(theme::textMuted, "%s", subtitle);
-        ImGui::Dummy({0.f, app.px(18.f)});
-        const float bw = app.px(150.f);
-        const float bh = app.px(36.f);
-        const float gap = app.px(10.f);
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.f, (availW - (bw * 2.f + gap)) * 0.5f));
-        ImGui::BeginDisabled(app.busy());
-        if (ImGui::Button("Novo projeto##empty_new", {bw, bh})) app.goToNewScreen();
-        ImGui::SameLine(0.f, gap);
-        if (ImGui::Button("Abrir pasta...##empty_open", {bw, bh})) app.openFolderDialog(DialogKind::AddFolder);
-        ImGui::EndDisabled();
-        return;
-    }
-
-    // Busca sem resultado.
     if (list.empty()) {
-        ImGui::Dummy({0.f, app.px(36.f)});
-        const std::string msg = "Nenhum projeto encontrado para \"" + trim(app.search) + "\".";
-        const float msgW = textWidth(app.fonts.body, app.px(15.f), msg);
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.f, (availW - msgW) * 0.5f));
-        ImGui::TextColored(theme::textMuted, "%s", msg.c_str());
-        ImGui::Dummy({0.f, app.px(14.f)});
-        const float bw = app.px(146.f);
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.f, (availW - bw) * 0.5f));
-        if (ImGui::Button("Limpar busca", {bw, app.px(36.f)})) app.search.clear();
+        ImGui::Dummy({0.f, app.px(20.f)});
+        const bool searching = !trim(app.search).empty();
+        ImGui::TextColored(skin::soft, "%s", searching ? ("Nenhum projeto encontrado para \"" + trim(app.search) + "\".").c_str() :
+            app.firstStateReceived ? "Nenhum favorito. Marque a estrela de um projeto para achá-lo aqui." : "Lendo os projetos...");
+        if (searching && ImGui::Button("Limpar busca")) app.search.clear();
         return;
     }
 
-    // Grade responsiva de cards (3 col >= 900 px, 2 col >= 560 px, senão 1).
-    const int cols = availW >= app.px(900.f) ? 3 : (availW >= app.px(560.f) ? 2 : 1);
-    const float gap = app.px(16.f);
-    const float cardW = std::floor((availW - gap * static_cast<float>(cols - 1)) / static_cast<float>(cols));
-    const float coverH = std::round(cardW * 9.f / 16.f);
-    const float bodyH = app.px(160.f);
-    const float cardH = coverH + bodyH;
-
-    // Navegação por setas e Enter fora dos campos de texto.
+    // Setas e Enter fora dos campos de texto.
     if (!ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
-        int idx = -1;
-        for (int i = 0; i < static_cast<int>(list.size()); ++i) {
-            if (list[i]->id == app.selectedId) {
-                idx = i;
-                break;
-            }
-        }
-        int nextIdx = idx;
-        if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) nextIdx = (idx < 0 ? 0 : std::min(idx + 1, static_cast<int>(list.size()) - 1));
-        if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) nextIdx = (idx < 0 ? 0 : std::max(idx - 1, 0));
-        if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) nextIdx = (idx < 0 ? 0 : std::min(idx + cols, static_cast<int>(list.size()) - 1));
-        if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) nextIdx = (idx < 0 ? 0 : std::max(idx - cols, 0));
-        if (nextIdx != idx && nextIdx >= 0) app.selectedId = list[static_cast<std::size_t>(nextIdx)]->id;
-
-        if (ImGui::IsKeyPressed(ImGuiKey_Enter) && idx >= 0 && !app.busy()) {
-            const Project* sel = list[static_cast<std::size_t>(idx)];
-            if (sel->state == "ok") {
-                app.waitingForOpen = true;
-                app.client.send({{"op", "abrir"}, {"id", sel->id}});
-            }
-        }
+        const auto at = std::ranges::find(list, app.selectedId, [](const Project* p) -> const std::string& { return p->id; });
+        const int index = at == list.end() ? -1 : int(at - list.begin()), last = int(list.size()) - 1;
+        int next = index;
+        if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) next = std::min(index + 1, last);
+        if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) next = std::max(index - 1, 0);
+        if (next != index) app.selectedId = list[std::size_t(next)]->id;
+        else if (index >= 0 && ImGui::IsKeyPressed(ImGuiKey_Enter, false) && !app.busy() && list[std::size_t(index)]->state == "ok")
+            openProject(app, *list[std::size_t(index)]);
     }
 
-    const float startX = ImGui::GetCursorPosX();
-    for (std::size_t i = 0; i < list.size(); ++i) {
-        const int col = static_cast<int>(i % static_cast<std::size_t>(cols));
-        if (col == 0) {
-            if (i > 0) ImGui::Dummy({0.f, gap});
-            ImGui::SetCursorPosX(startX);
-        } else {
-            ImGui::SameLine(0.f, gap);
-        }
-        drawProjectCard(app, *list[i], cardW, coverH, cardH);
+    // A capa grande só aparece quando sobra altura para pelo menos três linhas.
+    const float room = ImGui::GetContentRegionAvail().y, rowH = app.px(projectRowHeight), apart = app.px(24.f);
+    const float preview = std::clamp(room * .42f, app.px(150.f), app.px(260.f));
+    const auto chosen = std::ranges::find(list, app.selectedId, [](const Project* p) -> const std::string& { return p->id; });
+    const bool wide = chosen != list.end() && room - preview - apart >= rowH * float(std::min<std::size_t>(3, list.size()));
+    const float listH = std::min(rowH * float(list.size()), wide ? room - preview - apart : room);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.f, 0.f});
+    ImGui::BeginChild("##projetos", {width, listH});
+    const float rowW = ImGui::GetContentRegionAvail().x;
+    for (const auto* p : list) {
+        drawProjectRow(app, *p, rowW);
+        if (p->id == app.selectedId && (ImGui::IsKeyPressed(ImGuiKey_DownArrow) || ImGui::IsKeyPressed(ImGuiKey_UpArrow)) &&
+            !ImGui::IsItemVisible()) ImGui::SetScrollHereY();
     }
-    ImGui::Dummy({0.f, app.px(12.f)});
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+    if (!wide) return;
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + std::max(0.f, ImGui::GetContentRegionAvail().y - preview));
+    drawPreview(app, **chosen, width, preview);
 }
 
 // ---------------- Tela Novo projeto ----------------
@@ -1409,193 +1222,120 @@ void drawFieldError(MenuApp& app, const ErrorInfo& err, float maxWidth) {
     }
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + maxWidth);
     ImGui::PushFont(app.fonts.small);
-    ImGui::TextColored(theme::warning, "%s", msg.c_str());
+    ImGui::TextColored(skin::error, "%s", msg.c_str());
     ImGui::PopFont();
     ImGui::PopTextWrapPos();
 }
 
 void renderNewScreen(MenuApp& app) {
-    const float availW = ImGui::GetContentRegionAvail().x;
-    const float availH = ImGui::GetWindowHeight();
-    const float formW = std::min(availW, app.px(680.f));
-    const bool compact = availH < app.px(650.f);
+    const float formW = std::min(ImGui::GetContentRegionAvail().x, app.px(820.f)), high = ImGui::GetWindowHeight();
+    const bool compact = high < app.px(680.f);
+    const float startX = ImGui::GetCursorPosX(), gap = app.px(12.f);
+    const auto errorAt = [&](const char* field) { return app.error && app.error->field == field; };
 
+    ImGui::SetCursorPosX(startX - ImGui::GetStyle().FramePadding.x);
+    if (ui::choice(ICON_ARROW_LEFT "  Projetos")) {
+        app.screen = Screen::Projects;
+        app.error.reset();
+        return;
+    }
     ImGui::PushFont(app.fonts.title);
-    ImGui::TextColored(theme::text, "Novo projeto");
+    ImGui::TextUnformatted("Novo projeto");
     ImGui::PopFont();
-    if (app.busy()) {
-        ImGui::SameLine(0.f, app.px(12.f));
-        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + app.px(4.f));
-        ImGui::PushFont(app.fonts.small);
-        ImGui::TextColored(theme::amber, "Processando...");
-        ImGui::PopFont();
-    }
-    ImGui::PushFont(app.fonts.small);
-    ImGui::TextColored(theme::textMuted, "Escolha um modelo, dê um nome e defina onde salvar.");
-    ImGui::PopFont();
-    ImGui::Dummy({0.f, app.px(compact ? 8.f : 14.f)});
+    ImGui::TextColored(skin::soft, "Escolha o ponto de partida. Você pode alterar a cena depois.");
+    ImGui::Dummy({0.f, app.px(compact ? 4.f : 12.f)});
+    ui::title("Modelo inicial");
 
-    // Modelos lado a lado (2 colunas). Em janelas baixas, reduz mantendo 16:9 para caber sem rolagem.
-    ImGui::TextColored(theme::text, "Modelo");
-    ImGui::Dummy({0.f, app.px(4.f)});
-
-    const int tplCount = static_cast<int>(app.templates.size());
-    if (!ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive() && tplCount > 1) {
-        int idx = 0;
-        for (int i = 0; i < tplCount; ++i) {
-            if (app.templates[static_cast<std::size_t>(i)].id == app.selectedTemplateId) idx = i;
-        }
-        if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) idx = std::min(idx + 1, tplCount - 1);
-        if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) idx = std::max(idx - 1, 0);
-        app.selectedTemplateId = app.templates[static_cast<std::size_t>(idx)].id;
+    const int count = static_cast<int>(app.templates.size());
+    if (!ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive() && count > 1) {
+        int index = 0;
+        for (int i = 0; i < count; ++i)
+            if (app.templates[std::size_t(i)].id == app.selectedTemplateId) index = i;
+        if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) index = std::min(index + 1, count - 1);
+        if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) index = std::max(index - 1, 0);
+        app.selectedTemplateId = app.templates[std::size_t(index)].id;
     }
-
-    const int cols = 2;
-    const float gap = app.px(16.f);
-    float cardW = std::floor((formW - gap) / static_cast<float>(cols));
-    if (compact) {
-        const float maxCoverH = std::max(app.px(108.f), availH - app.px(465.f));
-        const float maxCardW = std::floor(maxCoverH * 16.f / 9.f);
-        cardW = std::min(cardW, maxCardW);
-    }
-    const float coverH = std::round(cardW * 9.f / 16.f);
-    const float cardH = coverH + app.px(compact ? 68.f : 74.f);
-    const float rounding = app.px(6.f);
+    // Uma linha com até três modelos; na janela baixa a capa encolhe para o formulário caber sem rolar.
+    const int columns = std::clamp(count, 1, 3);
+    const float cardW = std::floor((formW - gap * float(columns - 1)) / float(columns));
+    const float coverH = std::min(std::round(cardW * 9.f / 16.f), std::max(app.px(76.f), high - app.px(520.f)));
+    const float cardH = coverH + app.px(76.f);
     auto* draw = ImGui::GetWindowDrawList();
-    const float startX = ImGui::GetCursorPosX();
-
-    for (std::size_t i = 0; i < app.templates.size(); ++i) {
-        const auto& tpl = app.templates[i];
-        const bool selected = (tpl.id == app.selectedTemplateId);
-        if ((i % 2) == 0) {
-            if (i > 0) ImGui::Dummy({0.f, gap});
-            ImGui::SetCursorPosX(startX);
-        } else {
-            ImGui::SameLine(0.f, gap);
-        }
-        ImGui::PushID(tpl.id.c_str());
-        const ImVec2 min = ImGui::GetCursorScreenPos();
-        const ImVec2 max{min.x + cardW, min.y + cardH};
-        if (ImGui::InvisibleButton("##tpl_card", {cardW, cardH})) {
-            app.selectedTemplateId = tpl.id;
-            if (app.error && app.error->field == "modelo") app.error.reset();
+    for (int i = 0; i < count; ++i) {
+        const auto& item = app.templates[std::size_t(i)];
+        const bool selected = item.id == app.selectedTemplateId;
+        if (i % columns) ImGui::SameLine(0.f, gap);
+        ImGui::PushID(item.id.c_str());
+        const ImVec2 min = ImGui::GetCursorScreenPos(), max{min.x + cardW, min.y + cardH};
+        if (ImGui::InvisibleButton("##modelo", {cardW, cardH})) {
+            app.selectedTemplateId = item.id;
+            if (errorAt("modelo")) app.error.reset();
         }
         const bool hovered = ImGui::IsItemHovered();
-        draw->AddRectFilled(min, max, toU32(theme::surface), rounding);
-        drawCoverBox(draw, app, tpl.cover, tpl.name, min, {max.x, min.y + coverH}, rounding);
-        const float pad = app.px(10.f);
-        const float innerW = cardW - pad * 2.f;
-        const std::string tName = truncateEnd(app.fonts.body, app.px(15.f), tpl.name, innerW);
-        draw->AddText(app.fonts.body, app.px(15.f), {min.x + pad, min.y + coverH + pad}, toU32(theme::text), tName.c_str());
-        const float descY = min.y + coverH + pad + app.px(21.f);
-        const float descH = app.px(36.f);
-        draw->PushClipRect({min.x + pad, descY}, {max.x - pad, descY + descH}, true);
-        draw->AddText(app.fonts.small, app.px(12.5f), {min.x + pad, descY}, toU32(theme::textMuted),
-                      tpl.description.c_str(), nullptr, innerW);
-        draw->PopClipRect();
-        const ImVec4 borderCol = selected ? theme::amber : (hovered ? theme::frameHovered : theme::border);
-        draw->AddRect(min, max, toU32(borderCol), rounding, 0, selected ? 2.f : 1.f);
+        draw->AddRectFilled(min, max, toU32(selected ? skin::selection : hovered ? skin::strip : skin::panel));
+        drawCoverBox(draw, app, item.cover, item.name, min, {max.x, min.y + coverH}, 0.f);
+        const float pad = app.px(10.f), inner = cardW - 2 * pad;
+        cutText(app, ui::type.bold, 14.f, {min.x + pad, min.y + coverH + app.px(9.f)}, inner, selected ? skin::chosen : skin::text, item.name);
+        const ImVec4 clip{min.x, min.y, max.x, max.y};
+        draw->AddText(app.fonts.small, app.px(13.f), {min.x + pad, min.y + coverH + app.px(31.f)}, toU32(skin::soft),
+                      item.description.c_str(), nullptr, inner, &clip);
+        if (hovered) ImGui::SetItemTooltip("%s", item.description.c_str());
+        draw->AddRect(min, max, toU32(selected ? skin::accent : skin::outline), 0.f, 0, selected ? 1.5f : 1.f);
         ImGui::PopID();
     }
+    if (errorAt("modelo")) drawFieldError(app, *app.error, formW);
+    ImGui::Dummy({0.f, app.px(compact ? 4.f : 12.f)});
 
-    if (app.error && app.error->field == "modelo") {
-        ImGui::Dummy({0.f, app.px(4.f)});
-        drawFieldError(app, *app.error, formW);
-    }
-
-    ImGui::Dummy({0.f, app.px(compact ? 8.f : 14.f)});
-
-    // Campo Nome.
-    const float fieldH = app.px(34.f);
-    const bool nameErr = (app.error && app.error->field == "nome");
-    ImGui::TextColored(theme::text, "Nome");
+    // Campo com rótulo em cima; o erro dele fica embaixo.
+    const float padY = app.px(8.f);
+    const auto entry = [&](const char* title, const char* field, const char* id, const char* hint, std::string& value, float width) {
+        ImGui::TextColored(skin::soft, "%s", title);
+        const bool wrong = errorAt(field);
+        const std::string before = value;
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {app.px(10.f), padY});
+        if (wrong) ImGui::PushStyleColor(ImGuiCol_Border, skin::error);
+        const bool enter = inputText(id, hint, value, width, ImGuiInputTextFlags_EnterReturnsTrue);
+        if (wrong) ImGui::PopStyleColor();
+        ImGui::PopStyleVar();
+        if (wrong && value != before) app.error.reset();
+        return enter;
+    };
     if (app.focusNewName) {
         ImGui::SetKeyboardFocusHere();
         app.focusNewName = false;
     }
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {app.px(10.f), (fieldH - app.px(15.f)) * 0.5f});
-    if (nameErr) {
-        ImGui::PushStyleColor(ImGuiCol_Border, theme::warning);
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.5f);
-    }
-    const std::string prevName = app.newName;
-    const bool enterName = inputText("##new_name", "Ex.: Casa da Colina", app.newName, formW,
-                                     ImGuiInputTextFlags_EnterReturnsTrue);
-    if (app.newName != prevName && app.error && app.error->field == "nome") app.error.reset();
-    if (nameErr) {
-        ImGui::PopStyleVar();
-        ImGui::PopStyleColor();
-        if (app.error && app.error->field == "nome") {
-            ImGui::Dummy({0.f, app.px(2.f)});
-            drawFieldError(app, *app.error, formW);
-        }
-    }
-    ImGui::PopStyleVar();
-
-    ImGui::Dummy({0.f, app.px(10.f)});
-
-    // Campo Pasta + Escolher...
-    const bool folderErr = (app.error && app.error->field == "pasta");
-    ImGui::TextColored(theme::text, "Pasta");
-    const float chooseW = app.px(112.f);
-    const float folderW = std::max(app.px(140.f), formW - chooseW - app.px(8.f));
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {app.px(10.f), (fieldH - app.px(15.f)) * 0.5f});
-    if (folderErr) {
-        ImGui::PushStyleColor(ImGuiCol_Border, theme::warning);
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.5f);
-    }
-    const std::string prevBase = app.newBaseDir;
-    const bool enterFolder = inputText("##new_folder", "Pasta onde o projeto será criado", app.newBaseDir, folderW,
-                                       ImGuiInputTextFlags_EnterReturnsTrue);
-    if (app.newBaseDir != prevBase && app.error && app.error->field == "pasta") app.error.reset();
-    if (folderErr) {
-        ImGui::PopStyleVar();
-        ImGui::PopStyleColor();
-    }
-    ImGui::PopStyleVar();
-
-    ImGui::SameLine(0.f, app.px(8.f));
+    bool enter = entry("Nome do projeto", "nome", "##new_name", "Ex.: Casa da Colina", app.newName, formW);
+    if (errorAt("nome")) drawFieldError(app, *app.error, formW);
+    ImGui::Dummy({0.f, app.px(4.f)});
+    const float chooseW = app.px(126.f);
+    enter |= entry("Pasta de destino", "pasta", "##new_folder", "Pasta onde o projeto será criado", app.newBaseDir, formW - chooseW - gap);
+    ImGui::SameLine(0.f, gap);
     ImGui::BeginDisabled(app.busy());
-    if (ImGui::Button("Escolher...", {chooseW, fieldH})) app.openFolderDialog(DialogKind::PickNewBase);
+    if (ImGui::Button("Escolher outra", {chooseW, ImGui::GetFontSize() + 2 * padY})) app.openFolderDialog(DialogKind::PickNewBase);
     ImGui::EndDisabled();
+    if (errorAt("pasta")) drawFieldError(app, *app.error, formW);
 
-    // Caminho final calculado.
-    const std::string finalPath = computeFinalPath(app.newBaseDir, app.newName);
-    const std::string finalLabel = finalPath.empty() ? "Caminho final: (defina uma pasta)" : ("Caminho final: " + finalPath);
-    const std::string shownFinal = truncateMiddle(app.fonts.small, app.px(13.f), finalLabel, formW);
-    ImGui::PushFont(app.fonts.small);
-    ImGui::TextColored(theme::textMuted, "%s", shownFinal.c_str());
-    if (!finalPath.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", finalPath.c_str());
-    ImGui::PopFont();
+    const std::string path = computeFinalPath(app.newBaseDir, app.newName);
+    const ImVec2 note = ImGui::GetCursorScreenPos();
+    const float noteH = app.px(34.f);
+    draw->AddRectFilled(note, {note.x + formW, note.y + noteH}, toU32(skin::panel));
+    cutText(app, app.fonts.small, 13.f, {note.x + app.px(10.f), note.y + app.px(9.f)}, formW - app.px(20.f), skin::soft,
+            path.empty() ? "Escolha uma pasta de destino." : trim(app.newName).empty() ? "Dê um nome ao projeto." : "Será criada a pasta " + path, true);
+    ImGui::Dummy({formW, noteH});
+    if (app.error && !errorAt("modelo") && !errorAt("nome") && !errorAt("pasta")) drawErrorBanner(app, *app.error, false, formW);
+    ImGui::Dummy({0.f, app.px(4.f)});
 
-    if (folderErr && app.error && app.error->field == "pasta") {
-        ImGui::Dummy({0.f, app.px(2.f)});
-        drawFieldError(app, *app.error, formW);
-    }
-
-    // Erro sem campo específico.
-    if (app.error && app.error->field != "modelo" && app.error->field != "nome" && app.error->field != "pasta") {
-        ImGui::Dummy({0.f, app.px(10.f)});
-        drawErrorBanner(app, *app.error, false, formW);
-    }
-
-    ImGui::Dummy({0.f, app.px(compact ? 10.f : 16.f)});
-
-    // Botões finais (único âmbar cheio da tela: Criar e abrir).
-    const float btnH = app.px(38.f);
-    const float cancelW = app.px(116.f);
-    const float createW = app.px(148.f);
-    ImGui::SetCursorPosX(startX + std::max(0.f, formW - cancelW - createW - app.px(10.f)));
+    constexpr const char *cancel = "Cancelar", *create = ICON_ARROW_RIGHT "  Criar e abrir";
+    const float createW = ui::buttonWidth(create) + app.px(16.f), cancelW = ui::buttonWidth(cancel) + app.px(8.f);
+    ImGui::SetCursorPosX(startX + formW - createW - cancelW - gap);
     ImGui::BeginDisabled(app.busy());
-    if (ImGui::Button("Cancelar", {cancelW, btnH})) {
+    if (ui::choice(cancel, false, {cancelW, 0.f})) {
         app.screen = Screen::Projects;
         app.error.reset();
     }
-    ImGui::SameLine(0.f, app.px(10.f));
-    if (amberButton("Criar e abrir", {createW, btnH}) || enterName || enterFolder)
-        app.submitCreate();
+    ImGui::SameLine(0.f, gap);
+    if (ui::primary(create, {createW, 0.f}) || enter) app.submitCreate();
     ImGui::EndDisabled();
-    ImGui::Dummy({0.f, app.px(12.f)});
 }
 
 // ---------------- Tela Preparando ----------------
@@ -1603,93 +1343,35 @@ void renderNewScreen(MenuApp& app) {
 void renderPreparingScreen(MenuApp& app) {
     if (!app.preparing) return;
     const Preparing& p = *app.preparing;
-    const float availW = ImGui::GetContentRegionAvail().x;
-    const float availH = ImGui::GetContentRegionAvail().y;
-    const float cardW = std::min(std::max(app.px(280.f), availW - app.px(24.f)), app.px(540.f));
-    const float pad = app.px(24.f);
-    const float innerW = cardW - pad * 2.f;
-
-    const std::string heading = "Preparando " + (p.name.empty() ? std::string("projeto") : p.name);
-    const std::string stage = p.stage.empty() ? "Verificando pacotes..." : p.stage;
-    const std::string note = "Os pacotes ficam em .umbra/ dentro do projeto. Fechar a janela cancela sem deixar arquivos pela metade.";
-
-    const float cardH = app.px(236.f);
-    const float topOffset = std::max(app.px(20.f), (availH - cardH) * 0.40f);
-    const float leftOffset = std::max(0.f, (availW - cardW) * 0.5f);
-    ImGui::Dummy({0.f, topOffset});
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + leftOffset);
-
-    const ImVec2 min = ImGui::GetCursorScreenPos();
-    const ImVec2 max{min.x + cardW, min.y + cardH};
-    const float rounding = app.px(6.f);
     auto* draw = ImGui::GetWindowDrawList();
-    draw->AddRectFilled(min, max, toU32(theme::surface), rounding);
-    draw->AddRect(min, max, toU32(theme::border), rounding, 0, 1.f);
+    const ImVec2 low = ImGui::GetWindowPos(), size = ImGui::GetWindowSize(), high{low.x + size.x, low.y + size.y};
+    draw->AddRectFilled(low, high, toU32(night));
+    const float artW = std::max(size.x * .65f, size.y * 1.27f), artH = artW * .79f;
+    drawArt(app, draw, {high.x - artW, low.y + (size.y - artH) * .5f}, artW, low, high, true);
+    const float left = low.x + size.x * .08f, width = std::min(size.x * .42f, app.px(520.f));
+    ui::signature(*draw, {left, low.y + size.y * .43f}, app.px(size.x < app.px(1100.f) ? 40.f : 52.f));
 
-    float y = min.y + pad;
-    const float x = min.x + pad;
-
-    const float titleSize = app.px(20.f);
-    const std::string shownTitle = truncateEnd(app.fonts.title, titleSize, heading, innerW);
-    draw->AddText(app.fonts.title, titleSize, {x, y}, toU32(theme::text), shownTitle.c_str());
-    y += app.px(30.f);
-
-    const float bodySize = app.px(15.f);
-    const std::string shownStage = truncateEnd(app.fonts.body, bodySize, stage, innerW);
-    draw->AddText(app.fonts.body, bodySize, {x, y}, toU32(theme::textMuted), shownStage.c_str());
+    float y = high.y - app.px(150.f);
+    const bool known = p.progress >= 0.f;
+    const std::string percent = known ? std::to_string(int(std::round(p.progress * 100.f))) + " %" : "";
+    cutText(app, app.fonts.body, 15.f, {left, y}, width - app.px(60.f), skin::text, "Preparando " + (p.name.empty() ? std::string("o projeto") : p.name));
+    draw->AddText(ui::type.text, app.px(15.f), {left + width - textWidth(ui::type.text, app.px(15.f), percent), y}, toU32(skin::accent), percent.c_str());
     y += app.px(28.f);
-
-    // Barra de progresso ou indicador animado indeterminado.
-    const float barH = app.px(8.f);
-    const bool determinate = (p.progress >= 0.f);
-    const float pctW = determinate ? app.px(44.f) : 0.f;
-    const float barW = std::max(app.px(120.f), innerW - pctW);
-    const ImVec2 barMin{x, y + app.px(4.f)};
-    const ImVec2 barMax{x + barW, barMin.y + barH};
-    draw->AddRectFilled(barMin, barMax, toU32(theme::frame), barH * 0.5f);
-    draw->AddRect(barMin, barMax, toU32(theme::border), barH * 0.5f, 0, 1.f);
-    if (determinate) {
-        const float fillW = std::round(barW * p.progress);
-        if (fillW > 0.f)
-            draw->AddRectFilled(barMin, {barMin.x + fillW, barMax.y}, toU32(theme::amber), barH * 0.5f);
-        char pctBuf[16];
-        std::snprintf(pctBuf, sizeof(pctBuf), "%d%%", static_cast<int>(std::round(p.progress * 100.f)));
-        const float smallSize = app.px(13.f);
-        const ImVec2 pctSz = app.fonts.small->CalcTextSizeA(smallSize, FLT_MAX, 0.f, pctBuf);
-        draw->AddText(app.fonts.small, smallSize,
-                      {x + innerW - pctSz.x, barMin.y + (barH - pctSz.y) * 0.5f},
-                      toU32(theme::textMuted), pctBuf);
-    } else {
-        const float segW = std::max(app.px(48.f), barW * 0.28f);
-        const float phase = static_cast<float>(std::fmod(ImGui::GetTime() * 0.65, 1.0));
-        const float slide = 0.5f - 0.5f * std::cos(phase * 6.2831853f);
-        const float segX = barMin.x + slide * (barW - segW);
-        draw->AddRectFilled({segX, barMin.y}, {segX + segW, barMax.y}, toU32(theme::amber), barH * 0.5f);
+    draw->AddRectFilled({left, y}, {left + width, y + app.px(2.f)}, toU32(skin::rgb(0x1d3b38)));
+    if (known) draw->AddRectFilled({left, y}, {left + width * p.progress, y + app.px(2.f)}, toU32(skin::accent));
+    else {
+        const float part = width * .28f, at = float(.5 - .5 * std::cos(ImGui::GetTime() * 2.6)) * (width - part);
+        draw->AddRectFilled({left + at, y}, {left + at + part, y + app.px(2.f)}, toU32(skin::accent));
     }
-    y += app.px(24.f);
-
-    if (!p.folder.empty()) {
-        const float smallSize = app.px(13.f);
-        const std::string shortPath = truncateMiddle(app.fonts.small, smallSize, p.folder, innerW);
-        draw->AddText(app.fonts.small, smallSize, {x, y}, toU32(theme::textMuted), shortPath.c_str());
-        if (ImGui::IsMouseHoveringRect({x, y}, {x + innerW, y + app.px(18.f)}))
-            ImGui::SetTooltip("%s", p.folder.c_str());
-    }
-    y += app.px(26.f);
-
-    const float noteSize = app.px(12.5f);
-    draw->AddText(app.fonts.small, noteSize, {x, y}, toU32(theme::textMuted), note.c_str(), nullptr, innerW);
-
-    const float btnW = app.px(116.f);
-    const float btnH = app.px(34.f);
-    ImGui::SetCursorScreenPos({max.x - pad - btnW, max.y - pad - btnH});
+    y += app.px(16.f);
+    const float button = ui::buttonWidth("Cancelar");
+    cutText(app, app.fonts.small, 13.f, {left, y}, width - button - app.px(12.f), skin::soft, p.stage.empty() ? "Verificando os pacotes" : p.stage);
+    cutText(app, app.fonts.small, 13.f, {left, y + app.px(22.f)}, width - button - app.px(12.f), skin::dim, p.folder, true);
+    ImGui::SetCursorScreenPos({left + width - button, y - app.px(4.f)});
     ImGui::BeginDisabled(app.client.waiting());
-    if (ImGui::Button("Cancelar##preparing_cancel", {btnW, btnH}))
-        app.client.send({{"op", "cancelar"}});
+    if (ui::choice("Cancelar")) app.client.send({{"op", "cancelar"}});
+    ImGui::SetItemTooltip("Nada fica pela metade: os pacotes prontos continuam em .umbra/, dentro do projeto.");
     ImGui::EndDisabled();
-
-    ImGui::SetCursorScreenPos(min);
-    ImGui::Dummy({cardW, cardH});
 }
 
 // ---------------- Quadro completo e atalhos ----------------
@@ -1719,37 +1401,32 @@ void handleShortcuts(MenuApp& app) {
 }
 
 void renderForgetModal(MenuApp& app) {
-    if (app.openForgetModal) {
-        ImGui::OpenPopup("Tirar da lista?##confirm_forget");
-        app.openForgetModal = false;
-    }
-    ImGui::SetNextWindowSize({app.px(420.f), 0.f}, ImGuiCond_Always);
-    if (ImGui::BeginPopupModal("Tirar da lista?##confirm_forget", nullptr,
-                               ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
-        ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x);
-        ImGui::TextColored(theme::text, "Tirar \"%s\" da lista de projetos?", app.pendingForgetName.c_str());
-        ImGui::Dummy({0.f, app.px(4.f)});
-        ImGui::TextColored(theme::textMuted, "Os arquivos continuam na pasta.");
+    constexpr const char* window = "Tirar da lista?###tirar";
+    if (std::exchange(app.openForgetModal, false)) ImGui::OpenPopup(window);
+    const auto& screen = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos({screen.x * .5f, screen.y * .5f}, ImGuiCond_Always, {.5f, .5f});
+    ImGui::SetNextWindowSize({app.px(430.f), 0.f}, ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {app.px(16.f), app.px(14.f)});
+    if (ImGui::BeginPopupModal(window, nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+        ImGui::TextWrapped("%s", app.pendingForgetName.c_str());
+        ImGui::PushTextWrapPos();
+        ImGui::TextColored(skin::soft, "A pasta e os arquivos ficam no disco. Para voltar a ver o projeto, use Abrir pasta.");
         ImGui::PopTextWrapPos();
-        ImGui::Dummy({0.f, app.px(14.f)});
-        const float btnW = app.px(124.f);
-        const float btnH = app.px(34.f);
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - btnW * 2.f - app.px(8.f));
-        if (ImGui::Button("Cancelar##forget_cancel", {btnW, btnH})) ImGui::CloseCurrentPopup();
-        ImGui::SameLine(0.f, app.px(8.f));
-        ImGui::PushStyleColor(ImGuiCol_Button, theme::warningBg);
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, {.28f, .13f, .13f, 1.f});
-        ImGui::PushStyleColor(ImGuiCol_Text, theme::warning);
-        ImGui::PushStyleColor(ImGuiCol_Border, theme::warning);
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.f);
-        if (ImGui::Button("Tirar da lista##forget_confirm", {btnW, btnH})) {
+        ImGui::Dummy({0.f, app.px(6.f)});
+        constexpr const char *keep = "Cancelar", *drop = "Tirar da lista";
+        const float gap = app.px(8.f);
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - ui::buttonWidth(keep) - ui::buttonWidth(drop) - gap);
+        if (ui::choice(keep)) ImGui::CloseCurrentPopup();
+        ImGui::SameLine(0.f, gap);
+        ui::redButton();
+        if (ImGui::Button(drop)) {
             app.client.send({{"op", "esquecer"}, {"id", app.pendingForgetId}});
             ImGui::CloseCurrentPopup();
         }
-        ImGui::PopStyleVar();
         ImGui::PopStyleColor(4);
         ImGui::EndPopup();
     }
+    ImGui::PopStyleVar();
 }
 
 void drawFrame(MenuApp& app) {
@@ -1764,35 +1441,34 @@ void drawFrame(MenuApp& app) {
     ImGui::SetNextWindowSize(viewport);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.f, 0.f});
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.f, 0.f});
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ground);
     ImGui::Begin("##menu_root", nullptr,
                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
                      ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar);
+    ImGui::PopStyleColor();
     ImGui::PopStyleVar(2);
 
-    const float sideW = std::clamp(std::round(viewport.x * 0.21f), app.px(216.f), app.px(252.f));
-    renderSidebar(app, sideW);
-
-    ImGui::SameLine(0.f, 0.f);
-    const float padX = viewport.x < app.px(1100.f) ? app.px(20.f) : app.px(24.f);
-    const float padY = viewport.y < app.px(650.f) ? app.px(16.f) : app.px(20.f);
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::background);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {padX, padY});
-    ImGui::BeginChild("##content", {0.f, 0.f}, ImGuiChildFlags_AlwaysUseWindowPadding, 0);
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {app.px(8.f), app.px(5.f)});
     if (app.preparing.has_value()) renderPreparingScreen(app);
-    else if (app.screen == Screen::Projects) renderProjectsScreen(app);
-    else renderNewScreen(app);
-    ImGui::PopStyleVar();
-    ImGui::EndChild();
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor();
-
+    else {
+        renderSidebar(app, std::round(std::clamp(viewport.x * .36f, app.px(330.f), app.px(520.f))));
+        ImGui::SameLine(0.f, 0.f);
+        const float side = app.px(viewport.x < app.px(1100.f) ? 26.f : 44.f), top = app.px(viewport.y < app.px(700.f) ? 22.f : 42.f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {side, top});
+        ImGui::BeginChild("##content", {0.f, 0.f}, ImGuiChildFlags_AlwaysUseWindowPadding, 0);
+        ImGui::PopStyleVar();
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {app.px(8.f), app.px(6.f)});
+        if (app.screen == Screen::Projects) renderProjectsScreen(app);
+        else renderNewScreen(app);
+        ImGui::PopStyleVar();
+        ImGui::EndChild();
+    }
     renderForgetModal(app);
+    ui::about(app.openAbout, VIGILIA_VERSION, SDL_GetRendererName(app.renderer));
     ImGui::End();
 
     ImGui::Render();
-    SDL_SetRenderDrawColorFloat(app.renderer, theme::background.x, theme::background.y, theme::background.z, 1.f);
+    SDL_SetRenderDrawColorFloat(app.renderer, ground.x, ground.y, ground.z, 1.f);
     SDL_RenderClear(app.renderer);
     ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), app.renderer);
 }
@@ -1824,10 +1500,10 @@ int main(int argc, char** argv) {
         if (!SDL_Init(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
 
         if (capture) {
-            window = SDL_CreateWindow("UmbraCore Engine " VIGILIA_VERSION " | Projetos",
+            window = SDL_CreateWindow("Baraggan Engine " VIGILIA_VERSION " | Projetos",
                                       opts.width, opts.height, SDL_WINDOW_BORDERLESS);
         } else {
-            window = SDL_CreateWindow("UmbraCore Engine " VIGILIA_VERSION " | Projetos",
+            window = SDL_CreateWindow("Baraggan Engine " VIGILIA_VERSION " | Projetos",
                                       opts.width, opts.height,
                                       SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
         }
@@ -1913,7 +1589,7 @@ int main(int argc, char** argv) {
             }
         }
     } catch (const std::exception& err) {
-        std::fprintf(stderr, "UmbraCore Menu: %s\n", err.what());
+        std::fprintf(stderr, "Baraggan Engine: %s\n", err.what());
         exitCode = 1;
     }
 

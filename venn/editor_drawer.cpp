@@ -172,42 +172,20 @@ void Editor::drawer(View& view) {
     if (area.size.x <= 0 || area.size.y <= 0) return;
     ImGui::SetNextWindowPos(area.at);
     ImGui::SetNextWindowSize(area.size);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{px(8),px(3)});
     ImGui::Begin("##gaveta",nullptr,fixed | ImGuiWindowFlags_NoScrollWithMouse);
-    ImGui::PopStyleVar();
+    // A aba escolhida está no rodapé; aqui vai o nome dela e o que fecha a gaveta.
+    const char* names[] = {"Biblioteca","Problemas","Tarefas"};
+    title(names[int(shelf)]);
+    const float square = ImGui::GetFrameHeight();
+    ImGui::SameLine(area.size.x-ImGui::GetStyle().WindowPadding.x-square);
+    if (choice(ICON_X "##fechar",false,{square,0})) workspace.drawerOpen = false;
+    ImGui::SetItemTooltip("Fechar   Ctrl+B");
 
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{px(10),px(4)});
-    const auto tab = [&](Shelf which, const std::string& name, bool alert) {
-        const bool current = workspace.drawerOpen && shelf == which;
-        if (alert) ImGui::PushStyleColor(ImGuiCol_Text,warning);
-        ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(current ? ImGuiCol_Header : ImGuiCol_WindowBg));
-        if (ImGui::Button(name.c_str())) {
-            shelf = which;
-            workspace.drawerOpen = true;
-        }
-        ImGui::PopStyleColor(alert ? 2 : 1);
-        ImGui::SameLine(0,px(4));
-    };
-    const bool errors = std::ranges::any_of(problems.all(),[](const Problem& p) { return p.level == Problem::Level::Error; });
-    const auto count = problems.all().size();
-    const bool working = tasks.working();
-    tab(Shelf::Library,"Biblioteca",false);
-    tab(Shelf::Problems,(errors ? "! Problemas" : "Problemas")+(count ? " ("+std::to_string(count)+")" : std::string())+
-        "###problemas",errors);
-    tab(Shelf::Tasks,std::string(working ? "Tarefas (em andamento)" : "Tarefas")+"###tarefas",false);
-    const char* toggle = workspace.drawerOpen ? "Recolher  Ctrl+B" : "Abrir  Ctrl+B";
-    const float width = ImGui::CalcTextSize(toggle).x+2*ImGui::GetStyle().FramePadding.x;
-    ImGui::SameLine(std::max(ImGui::GetCursorPosX(),ImGui::GetWindowWidth()-width-px(8)));
-    if (ImGui::Button(toggle)) workspace.drawerOpen = !workspace.drawerOpen;
-    ImGui::PopStyleVar();
-
-    // Ao abrir, a área nova só vale no quadro seguinte.
-    if (workspace.drawerOpen && ImGui::GetContentRegionAvail().y > px(40)) {
-        ImGui::Spacing();
+    if (ImGui::GetContentRegionAvail().y > px(40)) {
         if (ImGui::BeginChild("##conteudo")) {
             if (shelf == Shelf::Library) {
                 auto action = library.draw({catalog,draft,layers,clips,ready,insertBlocked(),&creatures.listing(),
-                                            occurrences.active() ? nullptr : "Abra uma ocorrência na barra para pôr uma criatura na cena.",
+                                            occurrences.active() ? nullptr : "Abra uma ocorrência na aba Ocorrências para pôr uma criatura na cena.",
                                             &castPanel});
                 if (!action.is_null()) useLibrary(std::move(action),view);
             } else if (shelf == Shelf::Problems) problemList(view);
@@ -221,7 +199,7 @@ void Editor::drawer(View& view) {
 void Editor::problemList(View& view) {
     const auto& all = problems.all();
     if (all.empty()) return ImGui::TextDisabled("Nenhum problema. O que impedir salvar ou precisar de atenção aparece aqui.");
-    const float level = px(76), piece = px(190), pad = px(5);
+    const float level = px(86), piece = px(190), pad = px(5);
     int chosen = -1, dismissed = -1;
     for (size_t i = 0; i < all.size(); ++i) {
         const auto& e = all[i];
@@ -244,10 +222,10 @@ void Editor::problemList(View& view) {
         const bool error = e.level == Problem::Level::Error;
         if (ImGui::Selectable("##linha",false,ImGuiSelectableFlags_AllowOverlap,{0,tall})) chosen = int(i);
         if (!e.target.empty()) ImGui::SetItemTooltip("Clique para ir aonde se resolve.");
-        column({at.x+pad,at.y+pad},level,ImGui::GetColorU32(error ? warning : amber),error ? "! Erro" : "! Aviso");
+        column({at.x+pad,at.y+pad},level,ImGui::GetColorU32(error ? warning : skin::notice),error ? ICON_CIRCLE_ALERT "  Erro" : ICON_TRIANGLE_ALERT "  Aviso");
         column({at.x+level,at.y+pad},piece-pad,ImGui::GetColorU32(ImGuiCol_Text),name);
         column({at.x+level+piece,at.y+pad},phrase,ImGui::GetColorU32(ImGuiCol_Text),e.text);
-        if (!fix.empty()) column({at.x+level+piece,at.y+pad+told},phrase,ImGui::GetColorU32(amber),fix);
+        if (!fix.empty()) column({at.x+level+piece,at.y+pad+told},phrase,ImGui::GetColorU32(accent),fix);
         if (e.refusal) {
             ImGui::SameLine(ImGui::GetContentRegionMax().x-button+px(8));
             if (ImGui::SmallButton("Dispensar")) dismissed = int(i);
@@ -264,14 +242,14 @@ void Editor::problemList(View& view) {
 void Editor::taskList() {
     const auto& all = tasks.all();
     if (all.empty()) return ImGui::TextDisabled("Nenhuma tarefa nesta sessão. Luz, importação e preparo aparecem aqui.");
-    const float state = px(110), title = px(240), pad = px(5);
+    const float state = px(130), title = px(240), pad = px(5);
     for (const auto& t : all) {
         const bool failed = t.state == Task::State::Failed, running = t.state == Task::State::Running;
         const auto at = ImGui::GetCursorScreenPos();
         const float detail = std::max(px(80),ImGui::GetContentRegionAvail().x-state-title-pad);
         ImGui::Dummy({ImGui::GetContentRegionAvail().x,std::max(height(t.title,title-pad),height(t.detail,detail))+2*pad});
-        column({at.x+pad,at.y+pad},state,ImGui::GetColorU32(failed ? warning : running ? amber : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled)),
-               failed ? "! Falhou" : running ? "Em andamento" : "Concluída");
+        column({at.x+pad,at.y+pad},state,ImGui::GetColorU32(failed ? warning : running ? accent : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled)),
+               failed ? ICON_CIRCLE_X "  Falhou" : running ? ICON_LOADER_CIRCLE "  Em andamento" : ICON_CHECK "  Concluída");
         column({at.x+state,at.y+pad},title-pad,ImGui::GetColorU32(ImGuiCol_Text),t.title);
         column({at.x+state+title,at.y+pad},detail,ImGui::GetColorU32(ImGuiCol_Text),t.detail);
     }

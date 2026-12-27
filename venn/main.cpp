@@ -1056,7 +1056,7 @@ ImFont* textFont(float size) {
 }
 
 // Texto do editor a 100, 125 e 150%.
-std::array<ImFont*,3> editorFonts() { return {textFont(15.f),textFont(18.75f),textFont(22.5f)}; }
+std::array<skin::Type,3> editorFonts() { return {skin::type(1),skin::type(1.25f),skin::type(1.5f)}; }
 
 // A primeira fonte continua sendo a padrão, usada pelo resto da interface do jogo.
 TitleMenu::Fonts menuFonts() {
@@ -2212,7 +2212,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
                 camera.period = camera.destination = preview.period;
                 camera.progress = 1;
                 camera.sky = preview.sky;
-                view.upscale = editor->workspace.space == Space::Scene ? Upscale(preview.upscale) : Upscale::Off;
+                view.upscale = editor->workspace.scenic() ? Upscale(preview.upscale) : Upscale::Off;
                 view.gauge = preview.aperture > 0;
                 lens.follow(view,m.centre > 0 ? std::optional(m.centre) : std::nullopt,preview.aperture*blur(),float(dt));
                 view.daylight = glm::vec3(0);
@@ -2333,13 +2333,13 @@ int main(int argc, char** argv) {
         const bool fixed = opts.capture || opts.benchmark || opts.routeMode == "scenario" || opts.rescue;
         const int winW = opts.width ? opts.width : fixed ? 1920 : 1280;
         const int winH = opts.height ? opts.height : fixed ? 1080 : 720;
-        window = SDL_CreateWindow("UmbraCore Engine " VIGILIA_VERSION, winW, winH,
+        window = SDL_CreateWindow("Baraggan Engine " VIGILIA_VERSION, winW, winH,
                                   (opts.headless ? 0 : SDL_WINDOW_VULKAN) |
                                   (fixed ? SDL_WINDOW_BORDERLESS : SDL_WINDOW_RESIZABLE));
         if (!window) throw std::runtime_error(SDL_GetError());
         if (gameSpec) SDL_SetWindowTitle(window, gameSpec->name.c_str());
         if (opts.editorFd >= 0) {
-            SDL_SetWindowTitle(window,"UmbraCore Engine " VIGILIA_VERSION " | Editor 3D");
+            SDL_SetWindowTitle(window,"Baraggan Engine " VIGILIA_VERSION);
             SDL_SetWindowMinimumSize(window,960,580);
         }
         IMGUI_CHECKVERSION();

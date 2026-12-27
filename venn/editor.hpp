@@ -21,6 +21,7 @@
 #include "creature_panel.hpp"
 #include "problems.hpp"
 #include "search.hpp"
+#include "skin.hpp"
 #include "workspace.hpp"
 #include <nlohmann/json.hpp>
 #include "../scene/vertex.hpp"
@@ -35,8 +36,6 @@
 #include <string>
 #include <string_view>
 #include <vector>
-
-struct ImFont;
 
 namespace venn {
 class Actors;
@@ -68,7 +67,7 @@ public:
     EditMesh mesh;
     bool closing = false, quit = false, reopenProjects = false;
     Workspace workspace;
-    std::array<ImFont*,3> fonts{}; // Texto a 100, 125 e 150%; main.cpp carrega.
+    std::array<skin::Type,3> fonts{}; // Texto a 100, 125 e 150%; main.cpp carrega.
     // Hora, clima, luzes acesas e portas abertas só para olhar a cena; não são gravados.
     struct Preview {
         int period = 0, sky = 1, upscale = 0;
@@ -393,7 +392,18 @@ private:
     };
     std::vector<Action> actions(View& view); // Só com um menu ou a busca abertos.
     void bar(View& view);
+    void menuEntries(std::string_view menu, View& view, std::function<void()>& run); // Itens e submenus de `menu`.
+    template<class Body> void popup(const char* id, const Area& under, Body&& body);
+    void headers(View& view); // O lugar aberto e o título do inspetor.
+    void lines() const;
     void outline(View& view);
+    // Espaços Ocorrências e Teste (editor_stages.cpp).
+    enum class Launch { Scene, Camera, Occurrence } launch = Launch::Scene; // De onde o teste começa.
+    void roomMap(View& view);      // Planta pequena do pavimento em que a câmera está.
+    void canvasWidgets(View& view); // Ferramentas e legenda sobre a cena.
+    void occurrenceList(View& view);
+    void testList(View& view);
+    void testInspector(View& view);
     void inspector(View& view);
     void drawer(View& view);
     void statusBar();
@@ -411,6 +421,7 @@ private:
     const char* refusal(Edit edit) const; // Motivo para não agir; vazio se pode.
     void editSelection(Edit edit);
     void arrangeAll(const char* op); // Cada peça da seleção, num passo só do histórico.
+    static const char* iconOf(const Object& object);
     static const Json* entry(const Json& d, const char* section, const std::string& id); // Nulo se não existe.
     bool linkChanged(const char* section, const std::string& id) const;
     void restoreLink(const char* section, const std::string& id);

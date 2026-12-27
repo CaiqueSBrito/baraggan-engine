@@ -14,7 +14,7 @@ using namespace ui;
 bool TreatmentsPanel::draw(Json& treatments, bool& ended) {
     const auto& factory = Clinic::usualCare();
     label("Procedimento");
-    if (ImGui::BeginCombo("##procedimento",factory[chosen].name.c_str())) {
+    if (ui::beginCombo("##procedimento",factory[chosen].name.c_str())) {
         for (std::size_t i = 0; i < factory.size(); ++i)
             if (ImGui::Selectable(factory[i].name.c_str(),i == chosen)) chosen = i;
         ImGui::EndCombo();

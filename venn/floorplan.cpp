@@ -8,8 +8,8 @@
 namespace venn {
 namespace {
 using namespace mapview;
-constexpr ImVec4 warning{1,.59f,.46f,1};
-constexpr ImU32 support = IM_COL32(147,206,199,255);
+constexpr ImVec4 warning = skin::error;
+constexpr ImU32 support = IM_COL32(104,190,214,255);
 constexpr int topFloor = 4;
 constexpr double minSegment = .10, minRoom = .65, minStairs = 3.;
 constexpr double minThickness = .04, maxThickness = 1., minHeight = .15, maxHeight = 3.;
@@ -44,14 +44,16 @@ int choice(std::span<const Choice> choices, std::string_view key, int fallback =
     return fallback;
 }
 void combo(const char* label, std::span<const Choice> choices, int& index) {
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * .49f);
-    if (ImGui::BeginCombo(label,choices[index].label)) {
+    ui::label(label);
+    ImGui::PushID(label);
+    if (ui::beginCombo("##escolha",choices[index].label)) {
         for (std::size_t i = 0; i < choices.size(); ++i) {
             if (ImGui::Selectable(choices[i].label,index == int(i))) index = int(i);
             if (index == int(i)) ImGui::SetItemDefaultFocus();
         }
         ImGui::EndCombo();
     }
+    ImGui::PopID();
 }
 int dominantAxis(Point a, Point b) { return std::abs(b.x-a.x) >= std::abs(b.y-a.y) ? 0 : 1; }
 int varying(Point a, Point b) { return a.x == b.x ? 1 : 0; }
@@ -262,22 +264,19 @@ FloorPlan::Point FloorPlan::snap(Point p, bool guides, const Element* ignored) c
 }
 
 void FloorPlan::toolbar() {
-    // Índices 0 e 1: escolher e arrastar; 2–7: demais ferramentas; 8: enquadrar; 9–11: opções de tela (caixas de seleção).
-    constexpr const char* labels[]{"Deformar","Mover","Cômodo","Parede","Pilar","Viga","Escada","Teste de dano","Enquadrar","Encaixe","Apoios","Prévia 3D"};
+    // 0 e 1: escolher e arrastar; 2 a 7: demais ferramentas; 8: enquadrar; 9 a 11: o que o quadro mostra.
+    constexpr const char* labels[]{ICON_MOUSE_POINTER_2 "  Deformar",ICON_MOVE "  Mover",ICON_SQUARE "  Cômodo",ICON_MINUS "  Parede",
+        ICON_COLUMNS_3 "  Pilar",ICON_RULER "  Viga",ICON_LIST "  Escada",ICON_HAMMER "  Teste de dano",ICON_SCAN "  Enquadrar",
+        ICON_MAGNET "  Encaixe",ICON_LINK "  Apoios",ICON_BOX "  Prévia 3D"};
     constexpr int count = int(std::size(labels));
-    const ImGuiStyle& style = ImGui::GetStyle();
-    const auto width = [&](int i) {
-        const float text = ImGui::CalcTextSize(labels[i]).x;
-        return i >= 9 ? text+ImGui::GetFrameHeight()+style.ItemInnerSpacing.x : text+style.FramePadding.x*2;
-    };
+    const float gap = ui::px(2);
     const auto item = [&](int i) {
         if (i < 8) {
             const Tool own = i < 2 ? Tool::Select : Tool(i-1);
             const bool active = i < 2 ? (tool == Tool::Select || tool == Tool::Opening) && deform == (i == 0) : tool == own;
             const bool blocked = (floor > highest && i >= 2 && own != Tool::Room) || (floor == topFloor && own == Tool::Stairs);
-            if (active) ImGui::PushStyleColor(ImGuiCol_Button,{.42f,.31f,.21f,1});
             ImGui::BeginDisabled(blocked);
-            if (ImGui::Button(labels[i])) {
+            if (ui::choice(labels[i],active)) {
                 gesture = Gesture::None;
                 tool = own;
                 if (i < 2) deform = i == 0;
@@ -285,38 +284,37 @@ void FloorPlan::toolbar() {
             ImGui::EndDisabled();
             if (i < 2) ImGui::SetItemTooltip("%s",i ? "Arrastar leva a peça inteira. O cômodo não muda." :
                 "Arrastar uma parede aumenta ou diminui o cômodo.\nEscadas, vigas e paredes soltas mudam pela ponta mais perto.");
-            if (active) ImGui::PopStyleColor();
         } else if (i == 8) {
-            if (ImGui::Button(labels[i])) {
+            if (ui::choice(labels[i])) {
                 gesture = Gesture::None;
                 fit = true;
             }
         } else {
             bool& value = i == 9 ? snapping : i == 10 ? showSupports : showPreview;
-            ImGui::Checkbox(labels[i],&value);
-            if (i == 9 && ImGui::IsItemHovered()) ImGui::SetTooltip("Grade de 0,25 m e alinhamento aos eixos existentes.");
+            if (ui::choice(labels[i],value)) value = !value;
+            ImGui::SetItemTooltip("%s",i == 9 ? "Grade de 0,25 m e alinhamento aos eixos existentes." :
+                i == 10 ? "Liga a peça escolhida ao que a sustenta." : "A cena ao lado da planta.");
         }
     };
     // Itens que não cabem na linha vão para o menu "Mais", sempre com uma linha só.
-    float full = 0.f;
-    for (int i = 0; i < count; ++i) full += width(i)+(i ? style.ItemSpacing.x : 0.f);
+    constexpr const char* more = ICON_ELLIPSIS "##mais";
+    float full = -gap;
+    for (const char* label : labels) full += ui::buttonWidth(label)+gap;
     const float available = ImGui::GetContentRegionAvail().x;
-    const float more = ImGui::CalcTextSize("Mais").x+style.FramePadding.x*2;
-    const float limit = full <= available ? available : available-more-style.ItemSpacing.x;
-    float used = 0.f;
+    const float limit = full <= available ? available : available-ui::buttonWidth(more)-gap;
     int inlined = 0;
-    for (; inlined < count; ++inlined) {
-        const float next = used+(inlined ? style.ItemSpacing.x : 0.f)+width(inlined);
-        if (next > limit) break;
-        used = next;
+    for (float used = -gap; inlined < count; ++inlined) {
+        used += gap+ui::buttonWidth(labels[inlined]);
+        if (used > limit) break;
     }
     for (int i = 0; i < inlined; ++i) {
-        if (i) ImGui::SameLine();
+        if (i) ImGui::SameLine(0,gap);
         item(i);
     }
     if (inlined < count) {
-        ImGui::SameLine();
-        if (ImGui::Button("Mais")) ImGui::OpenPopup("##planta_mais");
+        ImGui::SameLine(0,gap);
+        if (ui::choice(more)) ImGui::OpenPopup("##planta_mais");
+        ImGui::SetItemTooltip("Mais ferramentas");
         if (ImGui::BeginPopup("##planta_mais")) {
             for (int i = inlined; i < count; ++i) item(i);
             ImGui::EndPopup();
@@ -376,6 +374,51 @@ FloorPlan::Json FloorPlan::drawShape(Point a, Point b) const {
     }
 }
 
+// Cotas do contorno do pavimento: os cômodos da frente e da direita, e a medida inteira do outro lado.
+void FloorPlan::outerSizes(const Canvas& map) const {
+    Point low{std::numeric_limits<double>::infinity()}, high{-std::numeric_limits<double>::infinity()};
+    const auto here = [&](const Element& e) { return e.floor == floor && e.kind == Kind::Room; };
+    for (const auto& e : elements) if (here(e)) { low = minPoint(low,e.a); high = maxPoint(high,e.b); }
+    if (!finite(low)) return;
+    auto& list = map.list;
+    auto& font = *ui::type.mono;
+    const ImU32 trace = ImGui::GetColorU32(skin::outline), written = ImGui::GetColorU32(skin::soft);
+    const float away = ui::px(28), tick = ui::px(4);
+    const auto chain = [&](std::vector<double>& cuts, int axis, double line, float side) {
+        std::ranges::sort(cuts);
+        cuts.erase(std::unique(cuts.begin(),cuts.end(),[](double a, double b) { return b-a < .01; }),cuts.end());
+        ImVec2 last{};
+        for (std::size_t i = 0; i < cuts.size(); ++i) {
+            auto at = map.pixel(atAxis(axis,cuts[i],line));
+            (axis ? at.x : at.y) += side*away;
+            list.AddLine({at.x-tick,at.y+tick},{at.x+tick,at.y-tick},written);
+            if (i) {
+                list.AddLine(last,at,trace);
+                const auto size = meters(cuts[i]-cuts[i-1]);
+                const ImVec2 box = font.CalcTextSizeA(font.FontSize,FLT_MAX,0,size.c_str());
+                const ImVec2 middle{(last.x+at.x)*.5f,(last.y+at.y)*.5f};
+                if ((axis ? at.y-last.y-box.y : at.x-last.x-box.x) > ui::px(6)) {
+                    const ImVec2 corner = axis ? ImVec2{side > 0 ? middle.x+ui::px(7) : middle.x-ui::px(7)-box.x,middle.y-box.y*.5f} :
+                        ImVec2{middle.x-box.x*.5f,side > 0 ? middle.y+ui::px(4) : middle.y-ui::px(4)-box.y};
+                    list.AddText(&font,font.FontSize,corner,written,size.c_str());
+                }
+            }
+            last = at;
+        }
+    };
+    for (int axis = 0; axis < 2; ++axis) {
+        std::vector<double> cuts, whole{low[axis],high[axis]};
+        const int normal = 1-axis; // Em cima, a fileira do norte; à direita, a do leste.
+        for (const auto& e : elements) {
+            if (!here(e) || std::abs(axis ? e.b[normal]-high[normal] : e.a[normal]-low[normal]) > .3) continue;
+            cuts.push_back(e.a[axis]);
+            cuts.push_back(e.b[axis]);
+        }
+        chain(cuts,axis,axis ? high[normal] : low[normal],axis ? 1.f : -1.f);
+        chain(whole,axis,axis ? low[normal] : high[normal],axis ? -1.f : 1.f);
+    }
+}
+
 void FloorPlan::canvas(const Canvas& map, const Json& damage, const Element* chosen, std::string& element, Json& action) {
     auto& list = map.list;
     if (fit) {
@@ -385,7 +428,7 @@ void FloorPlan::canvas(const Canvas& map, const Json& damage, const Element* cho
             b = maxPoint(b,e.b);
         }
         if (!finite(a)) { a = {-5,-5}; b = {5,5}; }
-        map.frame(a,b,8.,160.);
+        map.frame(a,b,8.,160.,ui::px(150));
         fit = false;
     }
     const auto& io = ImGui::GetIO();
@@ -516,14 +559,21 @@ void FloorPlan::canvas(const Canvas& map, const Json& damage, const Element* cho
         const auto a = map.pixel(e.a), b = map.pixel(e.b);
         switch (e.kind) {
         case Kind::Room: {
-            map.fill(e.a,e.b,&e == chosen ? IM_COL32(102,80,53,110) : IM_COL32(42,59,59,191));
+            map.fill(e.a,e.b,&e == chosen ? IM_COL32(36,136,119,120) : IM_COL32(38,44,49,200));
             map.rect(e.a,e.b,color);
             const auto name = text(field(*e.row,"name"));
-            if (!name.empty() && b.x-a.x > 30.f && b.y-a.y > ImGui::GetFontSize()+10) {
-                list.PushClipRect({a.x+5,a.y+4},{b.x-5,b.y-4},true);
-                list.AddText({a.x+8,a.y+7},&e == chosen ? selected : ink,name.data(),name.data()+name.size());
-                list.PopClipRect();
-            }
+            const float high = ImGui::GetFontSize();
+            if (name.empty() || b.x-a.x < 30.f || b.y-a.y < high+10) break;
+            const std::string size = meters((e.b.x-e.a.x)*(e.b.y-e.a.y),1," m²");
+            const float wide = ui::type.bold->CalcTextSizeA(high,FLT_MAX,0,name.data(),name.data()+name.size()).x;
+            const bool both = b.y-a.y > 2*high+ui::px(16);
+            const float x = (a.x+b.x)*.5f, y = (a.y+b.y)*.5f-(both ? high+ui::px(1) : high*.5f);
+            list.PushClipRect({a.x+5,a.y+4},{b.x-5,b.y-4},true);
+            list.AddText(ui::type.bold,high,{std::max(a.x+ui::px(8),x-wide*.5f),y},&e == chosen ? selected : IM_COL32(228,233,235,255),
+                         name.data(),name.data()+name.size());
+            if (both) list.AddText({std::max(a.x+ui::px(8),x-ImGui::CalcTextSize(size.c_str()).x*.5f),y+high+ui::px(3)},
+                                   ImGui::GetColorU32(skin::dim),size.c_str());
+            list.PopClipRect();
             break;
         }
         case Kind::Stairs:
@@ -558,14 +608,21 @@ void FloorPlan::canvas(const Canvas& map, const Json& damage, const Element* cho
                     const auto hinge = reverse ? right : left;
                     const double length = right[axis]-left[axis];
                     const auto open = atAxis(axis,hinge[axis],normal+(reverse ? -length : length));
-                    map.line(hinge,open,wallColor);
-                    map.dashed(open,reverse ? left : right,wallColor);
+                    // A folha aberta e o arco que ela percorre.
+                    const auto pin = map.pixel(hinge), leaf = map.pixel(open), shut = map.pixel(reverse ? left : right);
+                    const float from = std::atan2(shut.y-pin.y,shut.x-pin.x), turn = std::remainder(
+                        std::atan2(leaf.y-pin.y,leaf.x-pin.x)-from,2*float(M_PI));
+                    list.PathArcTo(pin,float(length*scale),from,from+turn);
+                    list.PathLineTo(pin);
+                    list.PathStroke(&e == chosen || &e == under ? color : support,0,1.5f);
                 }
             }
             break;
         }
         }
     }
+
+    outerSizes(map);
 
     if (showSupports && chosen) {
         const Point from = (chosen->a+chosen->b)*.5;
@@ -644,7 +701,7 @@ void FloorPlan::canvas(const Canvas& map, const Json& damage, const Element* cho
         const auto box = [&](Point a, Point b, bool stairs) {
             const bool fits = b.x-a.x >= minRoom && b.y-a.y >= (stairs ? minStairs : minRoom);
             const ImU32 color = fits ? selected : damageColor;
-            map.fill(a,b,IM_COL32(242,189,120,38));
+            map.fill(a,b,IM_COL32(120,245,203,38));
             if (stairs) map.stairs(a,b,color,false);
             else map.rect(a,b,color,2.f);
             map.dimensions(a,b,color);
@@ -670,15 +727,16 @@ void FloorPlan::canvas(const Canvas& map, const Json& damage, const Element* cho
         list.AddLine({m.x-6,m.y},{m.x+6,m.y},support,1.5f);
         list.AddLine({m.x,m.y-6},{m.x,m.y+6},support,1.5f);
     }
-    const float footerY = map.hi.y-ImGui::GetFontSize()-12.f;
-    list.AddRectFilled({map.lo.x,footerY},{map.hi.x,map.hi.y},mapBg);
-    char coordinates[100];
+    const float inset = ui::px(10);
+    char level[40];
+    floorLabel(level,floor,floor > highest);
+    ui::chip(list,{map.lo.x+inset,map.lo.y+inset},ICON_LAYERS,level);
+    std::string place = "Grade "+meters(spacing)+" m";
     if (hovered || (drawing && left)) {
         const Point cursor = drawing && left ? tip : hoverPoint;
-        std::snprintf(coordinates,sizeof(coordinates),"X %.2f m  /  Z %.2f m    |    grade %g m",cursor.x,cursor.y,spacing);
-    } else std::snprintf(coordinates,sizeof(coordinates),"X para a direita  /  Z para baixo    |    grade %g m",spacing);
-    list.AddText({map.lo.x+9,footerY+6},ink,coordinates);
-    list.AddRect(map.lo,map.hi,outline);
+        place = "X "+meters(cursor.x)+"   Z "+meters(cursor.y)+"   ·   "+place;
+    }
+    ui::chip(list,{map.lo.x+inset,map.hi.y-inset-ImGui::GetFrameHeight()},snapping ? ICON_MAGNET : ICON_RULER,place.c_str());
     list.PopClipRect();
 }
 
@@ -744,10 +802,10 @@ void FloorPlan::inspector(const Json& damage, const Element* chosen, std::string
         combo("Núcleo",cores,value.core);
         meters("Espessura",value.thickness);
         meters("Altura",value.height);
-        ImGui::Checkbox("Portante",&value.bearing);
+        ui::checkbox("Portante",&value.bearing);
     };
     if (tool == Tool::Hit) {
-        ImGui::TextColored(warning,"TESTE DE DANO");
+        ui::headline(ICON_HAMMER,"Teste de dano");
         ImGui::TextWrapped("Clique em uma parede ou no piso para marcar o alvo. O teste não é gravado na planta.");
         const auto* aimed = find(hit.target);
         ImGui::Spacing();
@@ -781,7 +839,7 @@ void FloorPlan::inspector(const Json& damage, const Element* chosen, std::string
                       {"pd",hit.pd},{"radius",hit.radius},{"side",wallTarget ? hit.side : 1}};
         }
     } else if (tool >= Tool::Room && tool <= Tool::Stairs) {
-        ImGui::TextColored(amber,"DESENHO");
+        ui::title("Desenho");
         switch (tool) {
         case Tool::Room:
             ImGui::TextWrapped("Dê um nome e arraste entre cantos opostos do cômodo (mín. 0,65 m por lado).");
@@ -812,22 +870,18 @@ void FloorPlan::inspector(const Json& damage, const Element* chosen, std::string
     } else if (chosen) {
         const char* name = nullptr;
         switch (chosen->kind) {
-        case Kind::Room: name = "CÔMODO"; break;
-        case Kind::Wall: name = "PAREDE"; break;
-        case Kind::Pillar: name = "PILAR"; break;
-        case Kind::Beam: name = "VIGA"; break;
-        case Kind::Stairs: name = "ESCADA"; break;
+        case Kind::Room: name = "Cômodo"; break;
+        case Kind::Wall: name = "Parede"; break;
+        case Kind::Pillar: name = "Pilar"; break;
+        case Kind::Beam: name = "Viga"; break;
+        case Kind::Stairs: name = "Escada"; break;
         }
-        ImGui::TextColored(amber,"%s",name);
-        if (chosen->kind == Kind::Room) {
-            const auto title = text(field(*chosen->row,"name"));
-            ImGui::TextWrapped("%.*s",int(title.size()),title.empty() ? "" : title.data());
-        }
-        ImGui::TextWrapped("%.*s",int(chosen->id.size()),chosen->id.data());
+        ui::headline(ICON_PANELS_TOP_LEFT,nameOf(*chosen).c_str(),name);
+        ImGui::TextDisabled("%.*s",int(chosen->id.size()),chosen->id.data());
         if (chosen->kind == Kind::Room || chosen->kind == Kind::Stairs) ImGui::Text("%.2f × %.2f m",chosen->b.x-chosen->a.x,chosen->b.y-chosen->a.y);
         else if (chosen->kind == Kind::Pillar) ImGui::Text("X %.2f m   Z %.2f m",chosen->a.x,chosen->a.y);
         else ImGui::Text("Comprimento: %.2f m",distance(chosen->a,chosen->b));
-        if (commit("Mostrar na Cena",true) && action.is_null()) action = focus((chosen->a+chosen->b)*.5,floor);
+        if (ui::primary(ICON_BOX "  Ver em 3D",{-1,0}) && action.is_null()) action = focus((chosen->a+chosen->b)*.5,floor);
         if (commit("Remover da planta",true) && action.is_null()) action = {{"op","remove"},{"id",chosen->id}};
         if (chosen->kind == Kind::Room && ImGui::IsItemHovered()) ImGui::SetTooltip("Somente cômodos novos sem ativos podem ser removidos.");
         if (chosen->kind == Kind::Wall) {
@@ -867,7 +921,7 @@ void FloorPlan::inspector(const Json& damage, const Element* chosen, std::string
             if (partial) {
                 meters(axis == 0 ? "Centro X" : "Centro Z",gap.center);
                 meters("Largura",gap.width);
-                if (gap.kind == 1) ImGui::Checkbox("Inverter porta",&gap.reverse);
+                if (gap.kind == 1) ui::checkbox("Inverter porta",&gap.reverse);
                 if (commit(tool == Tool::Opening ? "Cancelar marcação" : "Marcar centro na planta",true))
                     tool = tool == Tool::Opening ? Tool::Select : Tool::Opening;
                 if (tool == Tool::Opening) ImGui::TextWrapped("Clique sobre o trecho para marcar o novo centro.");
@@ -892,7 +946,7 @@ void FloorPlan::inspector(const Json& damage, const Element* chosen, std::string
             ImGui::Text("Núcleo: %s",cores[choice(cores,text(field(*chosen->row,"core")))].label);
         }
     } else {
-        ImGui::TextColored(amber,"INSPETOR");
+        ui::headline(ICON_PANELS_TOP_LEFT,"Planta da casa");
         ImGui::TextWrapped("Selecione um elemento na planta ou escolha uma ferramenta de desenho.");
         ImGui::TextWrapped("Em Deformar, arrastar uma parede muda o tamanho do cômodo; em Mover, só a parede anda.");
         if (floor > highest) ImGui::TextWrapped("Pavimento novo: desenhe o primeiro cômodo para criá-lo. O contorno inferior serve de referência.");
@@ -925,66 +979,87 @@ Area FloorPlan::preview(const Workspace& workspace) const {
     return {{center.at.x,center.at.y+center.size.y-height},{center.size.x,height}};
 }
 
+// Nome para ler: o do cômodo ou, nas demais peças, os cômodos e o lado que o ID cita.
+std::string FloorPlan::nameOf(const Element& e) const {
+    if (e.kind == Kind::Room) {
+        const auto name = text(field(*e.row,"name"));
+        return std::string(name.empty() ? e.id : name);
+    }
+    constexpr std::pair<std::string_view,std::string_view> words[]{{"north","norte"},{"south","sul"},{"west","oeste"},{"east","leste"},
+        {"back","fundo"},{"front","frente"},{"side","lado"},{"stairs","Escada"}};
+    std::string result;
+    auto rest = e.id.substr(std::min(e.id.size(),e.id.find('/')+1));
+    for (const std::string_view kind : {"wall/","pillar/","beam/"}) if (rest.starts_with(kind)) rest.remove_prefix(kind.size());
+    while (!rest.empty()) {
+        const auto part = rest.substr(0,rest.find('/'));
+        rest.remove_prefix(std::min(rest.size(),part.size()+1));
+        const auto* room = find(house+"/room/"+std::string(part));
+        const auto* word = std::ranges::find(words,part,&std::pair<std::string_view,std::string_view>::first);
+        if (!result.empty()) result += " · ";
+        if (room) result += nameOf(*room);
+        else result += word == std::end(words) ? part : word->second;
+    }
+    return result;
+}
+
 // Lista de pavimentos e elementos do pavimento atual; `reveal` rola até a escolha vinda de fora.
 void FloorPlan::elementList(std::string& element, bool reveal) {
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(amber,"PAVIMENTOS");
+    ui::group("Pavimentos");
     const int last = std::min(highest+1,topFloor);
-    for (int i = 0; i <= last; ++i) {
+    for (int i = last; i >= 0; --i) {
         char level[40];
         floorLabel(level,i,i > highest);
-        if (ImGui::Selectable(level,i == floor) && i != floor) {
+        const auto rooms = std::ranges::count_if(elements,[&](const Element& e) { return e.kind == Kind::Room && e.floor == i; });
+        const std::string note = rooms ? std::to_string(rooms) : "";
+        if (ui::row(level,i == floor,{.icon = i > highest ? ICON_PLUS : ICON_LAYERS,.note = note.c_str()}) && i != floor) {
             chooseFloor(i);
             element.clear();
         }
     }
-    ImGui::Separator();
-    struct Group { Kind kind; const char* heading; };
-    constexpr Group groups[]{{Kind::Room,"Cômodos"},{Kind::Wall,"Paredes"},{Kind::Pillar,"Pilares"},{Kind::Beam,"Vigas"},{Kind::Stairs,"Escadas"}};
-    struct Row { const Element* item; const char* heading; };
+    ui::group("Estrutura");
+    struct Group { Kind kind; const char *heading, *icon; };
+    constexpr Group groups[]{{Kind::Room,"Cômodos",ICON_PANELS_TOP_LEFT},{Kind::Wall,"Paredes e vãos",ICON_DOOR_OPEN},
+        {Kind::Pillar,"Pilares",ICON_COLUMNS_3},{Kind::Beam,"Vigas",ICON_RULER},{Kind::Stairs,"Escadas",ICON_LIST}};
+    // Uma linha por grupo e, com ele aberto, uma por peça.
+    struct Row { const Element* item; const Group* group; std::size_t count; };
     std::vector<Row> rows;
     for (const auto& group : groups) {
-        bool first = true;
-        for (const auto& e : elements) {
-            if (e.floor != floor || e.kind != group.kind) continue;
-            if (first) {
-                rows.push_back({nullptr,group.heading});
-                first = false;
-            }
-            rows.push_back({&e,nullptr});
-        }
+        const auto own = [&](const Element& e) { return e.floor == floor && e.kind == group.kind; };
+        const auto count = std::size_t(std::ranges::count_if(elements,own));
+        if (!count) continue;
+        rows.push_back({nullptr,&group,count});
+        bool& open = unfolded[std::size_t(group.kind)];
+        if (reveal) open |= std::ranges::any_of(elements,[&](const Element& e) { return own(e) && e.id == element; });
+        if (open) for (const auto& e : elements) if (own(e)) rows.push_back({&e,&group,0});
     }
-    const float rowHeight = ImGui::GetFrameHeightWithSpacing();
+    const float height = std::round(ImGui::GetTextLineHeight()+ui::px(7));
     if (reveal) {
-        for (std::size_t i = 0; i < rows.size(); ++i) {
-            if (!rows[i].item || rows[i].item->id != element) continue;
-            const float top = ImGui::GetCursorPosY()+float(i)*rowHeight;
-            ImGui::SetScrollY(std::max(0.f,top-(ImGui::GetContentRegionAvail().y-rowHeight)*.5f));
-            break;
+        const auto at = std::ranges::find_if(rows,[&](const Row& row) { return row.item && row.item->id == element; });
+        if (at != rows.end()) {
+            const float top = ImGui::GetCursorPosY()+float(at-rows.begin())*height;
+            ImGui::SetScrollY(std::max(0.f,top-(ImGui::GetContentRegionAvail().y-height)*.5f));
         }
     }
+    ImGui::PushStyleVarY(ImGuiStyleVar_ItemSpacing,0);
     ImGuiListClipper clipper;
-    clipper.Begin(int(rows.size()),rowHeight);
+    clipper.Begin(int(rows.size()),height);
     while (clipper.Step()) {
         for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
-            const Row& row = rows[std::size_t(i)];
-            if (row.heading) {
-                ImGui::AlignTextToFramePadding();
-                ImGui::TextColored(amber,"%s",row.heading);
-                continue;
-            }
-            const Element& e = *row.item;
-            // Cômodo com nome aparece pelo nome; os demais pelo ID.
-            const auto name = e.kind == Kind::Room ? text(field(*e.row,"name")) : std::string_view{};
-            const auto label = name.empty() ? e.id : name;
-            char title[160];
-            std::snprintf(title,sizeof(title),"%.*s",int(label.size()),label.data());
+            const auto& [item,group,count] = rows[std::size_t(i)];
             ImGui::PushID(i);
-            if (ImGui::Selectable(title,e.id == element,0,ImVec2{0.f,ImGui::GetFrameHeight()}))
-                element.assign(e.id.data(),e.id.size());
+            if (item) {
+                if (ui::row(nameOf(*item).c_str(),item->id == element,{.icon = group->icon,.indent = ui::px(16)}))
+                    element.assign(item->id.data(),item->id.size());
+                ImGui::SetItemTooltip("%.*s",int(item->id.size()),item->id.data());
+            } else {
+                bool& open = unfolded[std::size_t(group->kind)];
+                if (ui::row(group->heading,false,{.icon = open ? ICON_CHEVRON_DOWN : ICON_CHEVRON_RIGHT,
+                                                  .note = std::to_string(count).c_str()})) open = !open;
+            }
             ImGui::PopID();
         }
     }
+    ImGui::PopStyleVar();
 }
 
 FloorPlan::Json FloorPlan::draw(const Json& sheet, View&, const Workspace& workspace, std::string& element) {
@@ -1024,7 +1099,8 @@ FloorPlan::Json FloorPlan::draw(const Json& sheet, View&, const Workspace& works
     }
     region(workspace.tools,"##planta_ferramentas",ui::fixed | ImGuiWindowFlags_NoScrollWithMouse,
         ImVec2{ui::px(8),std::max(0.f,(workspace.tools.size.y-ImGui::GetFrameHeight())*.5f)},[&] { toolbar(); });
-    region(map,"##planta_mapa",ui::fixed | ImGuiWindowFlags_NoScrollWithMouse,ImVec2{},[&] {
+    // Clicar no mapa não o põe na frente da aproximação.
+    region(map,"##planta_mapa",ui::fixed | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBringToFrontOnFocus,ImVec2{},[&] {
         const auto size = ImGui::GetContentRegionAvail();
         if (size.x <= 0.f || size.y <= 0.f) return;
         ImGui::InvisibleButton("##mapa_xz",size,ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonMiddle);
@@ -1032,6 +1108,9 @@ FloorPlan::Json FloorPlan::draw(const Json& sheet, View&, const Workspace& works
         const Canvas mapView{{*ImGui::GetWindowDrawList(),ImGui::GetItemRectMin(),ImGui::GetItemRectMax(),center,scale}};
         canvas(mapView,damage,chosen,element,action);
     });
+    constexpr double normal = 48.; // Pixels por metro a 100%.
+    if (map.size.x > ui::px(260))
+        if (const float wanted = ui::zoomer("##planta_zoom",map,float(scale/normal))) scale = std::clamp(wanted*normal,8.,480.);
     chosen = find(element);
     syncInspector(chosen);
     region(workspace.inspector,"##planta_inspetor",scrolling,style.WindowPadding,[&] {

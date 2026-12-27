@@ -128,7 +128,7 @@ bool LifePanel::bars(const char* text, const char* key, Json& life, const Json& 
     }
     ImDrawList* list = ImGui::GetWindowDrawList();
     list->AddRectFilled(low,high,ImGui::GetColorU32(ImGuiCol_FrameBg));
-    const ImU32 ink = ImGui::GetColorU32(amber);
+    const ImU32 ink = ImGui::GetColorU32(accent);
     for (int i = 0; i < kHours; ++i)
         list->AddRectFilled({low.x+i*column+px(1),high.y-height*float(values[i])},{low.x+(i+1)*column-px(1),high.y},ink);
     if (ImGui::IsItemHovered())
@@ -187,7 +187,7 @@ bool LifePanel::street(Json& life, const Json& saved, const Json& options, const
     }
     const auto chosen = std::ranges::find_if(flows,[&](const Json& item) { return item.at(0).get<std::string>() == now; });
     const char* preview = chosen != flows.end() ? chosen->at(1).get_ref<const std::string&>().c_str() : now.c_str();
-    if (ImGui::BeginCombo("##mao",preview)) {
+    if (ui::beginCombo("##mao",preview)) {
         for (const auto& item : flows) {
             const std::string& code = item.at(0).get_ref<const std::string&>();
             if (ImGui::Selectable(item.at(1).get_ref<const std::string&>().c_str(),code == now)) {

@@ -16,6 +16,9 @@ O código da engine usa a licença MIT (`LICENSE`). Os componentes abaixo mantê
 | [Vulkan-Loader](https://github.com/KhronosGroup/Vulkan-Loader) e [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | Vulkan | Apache 2.0 |
 | [libstdc++ e libgcc](https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html), quando a engine foi compilada na sua máquina | Biblioteca do compilador | GPL 3 com a exceção de tempo de execução do GCC |
 | [Noto Sans](https://fonts.google.com/noto) | Fonte | SIL OFL 1.1 (`assets/Fonts/OFL.txt`) |
+| [IBM Plex](https://github.com/IBM/plex) Sans e Mono | Fontes do editor | SIL OFL 1.1 (`assets/Fonts/IBMPlex.txt`) |
+| [Oxanium](https://github.com/sevmeyer/oxanium) | Fonte da assinatura | SIL OFL 1.1 (`assets/Fonts/Oxanium.txt`) |
+| [Lucide](https://lucide.dev) | Ícones do editor (`assets/Fonts/Icones.ttf`) | ISC (`assets/Fonts/Lucide.txt`) |
 | [DejaVu](https://dejavu-fonts.github.io) | Fonte de rótulos de objetos | Bitstream Vera (`assets/Fonts/DejaVu.txt`) |
 | [100STYLE](https://zenodo.org/records/8127870) | Movimento de pessoas | CC BY 4.0 (`assets/Motion/Creditos-Movimento.txt`) |
 | Corpo livre da personagem jogável, feito com MPFB (MakeHuman Plugin for Blender) | Corpo e roupa | CC0 (`assets/Elenco/Corpo/Creditos.txt`) |

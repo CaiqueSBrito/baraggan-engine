@@ -87,7 +87,7 @@ void Editor::drawGrips(const Overlay& overlay) const {
     const vec3 origin(o.pose[0],o.pose[1],o.pose[2]);
     float length = 0;
     if (!gizmo(overlay,origin,length)) return;
-    const ImU32 hot = ImGui::GetColorU32(amber);
+    const ImU32 hot = ImGui::GetColorU32(accent);
     const ImU32 colors[3] = {IM_COL32(235,90,90,235),IM_COL32(120,220,120,235),IM_COL32(100,160,245,235)};
     const char* names[3] = {"X","Y","Z"};
     if (handle == Handle::Move) {

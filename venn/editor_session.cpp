@@ -124,9 +124,9 @@ void Editor::arrivalBanner() {
     ImGui::SetNextWindowPos({center.at.x+center.size.x*.5f,center.at.y+ui::px(14)},ImGuiCond_Always,{.5f,0});
     ImGui::SetNextWindowSize({width,0});
     ImGui::SetNextWindowBgAlpha(.94f);
-    ImGui::PushStyleColor(ImGuiCol_PlotHistogram,ui::amber);
+    ImGui::PushStyleColor(ImGuiCol_PlotHistogram,ui::accent);
     ImGui::Begin("##chegada",nullptr,ui::fixed);
-    ImGui::TextColored(ui::amber,"Abrindo %s",title(destination).c_str());
+    ImGui::TextColored(ui::accent,"Abrindo %s",title(destination).c_str());
     ImGui::ProgressBar(arriving.share,{-FLT_MIN,ui::px(6)},"");
     ImGui::AlignTextToFramePadding();
     ImGui::TextDisabled("%s · %d%%",arriving.stage.c_str(),arriving.percent());
@@ -173,6 +173,7 @@ void Editor::switching(View& view) {
     }
     const ImVec2 size = ImGui::GetIO().DisplaySize;
     ImGui::SetNextWindowPos({size.x*.5f,size.y*.5f},ImGuiCond_Appearing,{.5f,.5f});
+    ImGui::SetNextWindowSizeConstraints({ui::px(420),0},{FLT_MAX,FLT_MAX});
     if (ImGui::BeginPopupModal(question,nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
         const bool toProjects = destination.value("op","") == "projects";
         const bool stays = staying(), scene = !stays && dirty(), creature = toProjects && creatures.dirty();
@@ -183,23 +184,23 @@ void Editor::switching(View& view) {
         ImGui::Text("Há alterações não salvas %s.",where.c_str());
         if (!stays) ImGui::TextDisabled(destination.value("op","") == "reopen" ? "Reabrir do disco: %s" : "Destino: %s",
                                         title(destination).c_str());
-        ImGui::Spacing();
-        if (ImGui::Button("Cancelar")) {
+        ui::foot({"Cancelar","Descartar","Salvar"});
+        if (ui::choice("Cancelar")) {
             ImGui::CloseCurrentPopup();
             abandon();
         }
         ImGui::SameLine();
-        if (ImGui::Button("Descartar")) {
+        ui::redButton();
+        const bool discard = ImGui::Button("Descartar");
+        ImGui::PopStyleColor(4);
+        if (discard) {
             ImGui::CloseCurrentPopup();
             consent = revision;
             asking = false;
             nextOpen = 0;
         }
         ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Button,ui::amber);
-        ImGui::PushStyleColor(ImGuiCol_Text,{.06f,.09f,.1f,1});
-        const bool write = ImGui::Button("Salvar");
-        ImGui::PopStyleColor(2);
+        const bool write = ui::primary("Salvar");
         if (write) {
             ImGui::CloseCurrentPopup();
             // O destino continua marcado durante a gravação: salvar em outro local não muda para onde se vai.

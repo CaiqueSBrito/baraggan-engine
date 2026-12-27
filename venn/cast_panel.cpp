@@ -289,13 +289,13 @@ Json CastPanel::draw(const char* blocked) {
     const float room = ImGui::GetContentRegionAvail().x;
     ImGui::Dummy({std::max(1.f, room), ImGui::GetFrameHeight()});
     line(*ImGui::GetWindowDrawList(), {at.x, at.y + ImGui::GetStyle().FramePadding.y}, at.x + room,
-         ImGui::GetColorU32(blocked ? amber : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled)), help);
+         ImGui::GetColorU32(blocked ? notice : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled)), help);
     ImGui::SetItemTooltip("%s", help);
 
     if (rebuilding) {
         char overlay[128];
         std::snprintf(overlay, sizeof(overlay), "%s (%d%%)", stage.empty() ? "Preparando elenco..." : stage.c_str(), int(share * 100.f));
-        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, amber);
+        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, accent);
         ImGui::ProgressBar(share, {-FLT_MIN, 0}, overlay);
         ImGui::PopStyleColor();
     }
@@ -358,7 +358,7 @@ Json CastPanel::draw(const char* blocked) {
                     float y = pos.y + px(6);
                     const std::string title = isFree ? (cname + " [Livre]") : cname;
                     line(drawList, {pos.x + inset, y}, right,
-                         ImGui::GetColorU32(isSelected ? amber : ImGui::GetStyleColorVec4(ImGuiCol_Text)), title);
+                         ImGui::GetColorU32(isSelected ? accent : ImGui::GetStyleColorVec4(ImGuiCol_Text)), title);
                     y += lh;
                     const std::string meta = formatMeters(field(row, "height")) + "  ·  " + formatUses(row);
                     line(drawList, {pos.x + inset, y}, right, ImGui::GetColorU32(ImGuiCol_TextDisabled), meta);
@@ -371,7 +371,7 @@ Json CastPanel::draw(const char* blocked) {
                         line(drawList, {pos.x + inset, y}, right, ImGui::GetColorU32(warning), w);
                     }
                     drawList.AddRect(pos, {pos.x + width, pos.y + height},
-                                     isSelected ? ImGui::GetColorU32(amber) : ImGui::GetColorU32(ImGuiCol_Border), 3);
+                                     isSelected ? ImGui::GetColorU32(accent) : ImGui::GetColorU32(ImGuiCol_Border), 3);
                 }
                 if (!blocked && ImGui::BeginDragDropSource()) {
                     selected = cid;
@@ -380,7 +380,7 @@ Json CastPanel::draw(const char* blocked) {
                     ImGui::EndDragDropSource();
                 } else if (ImGui::BeginItemTooltip()) {
                     ImGui::PushTextWrapPos(ImGui::GetFontSize() * 26);
-                    ImGui::TextColored(amber, "%s", cname.c_str());
+                    ImGui::TextColored(accent, "%s", cname.c_str());
                     ImGui::Text("ID: %s", cid.c_str());
                     ImGui::Text("Altura: %s", formatMeters(field(row, "height")).c_str());
                     ImGui::TextWrapped("Clipes: %s", formatClips(row).c_str());
@@ -491,7 +491,7 @@ Json CastPanel::importForm() {
         } else {
             const auto& found = field(report, "ossos_achados");
             const int tris = report.value("triangulos", 0);
-            ImGui::TextColored(amber, "Modelo aprovado");
+            ImGui::TextColored(accent, "Modelo aprovado");
             ImGui::Text("Altura: %s  ·  Triângulos: %d  ·  Ossos achados: %zu",
                         formatMeters(field(report, "altura")).c_str(), tris, found.is_array() ? found.size() : size_t(0));
             const auto& warnings = field(report, "avisos");
@@ -527,7 +527,7 @@ Json CastPanel::importForm() {
 
         label("Movimento como");
         const char* preview = formMovesLike.empty() ? "Nenhum" : formMovesLike.c_str();
-        if (ImGui::BeginCombo("##moves_like", preview)) {
+        if (ui::beginCombo("##moves_like", preview)) {
             if (ImGui::Selectable("Nenhum", formMovesLike.empty())) formMovesLike.clear();
             const auto& chars = field(listing, "personagens");
             if (chars.is_array()) {
@@ -600,7 +600,7 @@ Json CastPanel::importForm() {
                         }
                         ImGui::PushID(roleKey.c_str());
                         ImGui::SetNextItemWidth(-FLT_MIN);
-                        if (ImGui::BeginCombo("##clipe", currentLabel.c_str())) {
+                        if (ui::beginCombo("##clipe", currentLabel.c_str())) {
                             for (const auto& opt : options) {
                                 if (ImGui::Selectable(opt.label.c_str(), opt.value == currentVal)) {
                                     if (opt.value.empty()) clipBindings.erase(roleKey);
@@ -623,7 +623,7 @@ Json CastPanel::importForm() {
     const bool nameEmpty = formName.find_first_not_of(" \t\r\n") == std::string::npos;
     const bool canImport = valid && validId(formId) && !idTaken(formId) && !nameEmpty;
     ImGui::BeginDisabled(!canImport);
-    ImGui::PushStyleColor(ImGuiCol_Button, amber);
+    ImGui::PushStyleColor(ImGuiCol_Button, accent);
     ImGui::PushStyleColor(ImGuiCol_Text, {.06f, .09f, .1f, 1});
     if (ImGui::Button("Importar")) {
         Json clipsJson = Json::object();
@@ -662,7 +662,7 @@ bool CastPanel::inspector(const char* blocked, Json& action) {
     }
 
     ImGui::PushID("personagem_selecionado");
-    ImGui::PushStyleColor(ImGuiCol_Text, amber);
+    ImGui::PushStyleColor(ImGuiCol_Text, accent);
     ImGui::TextWrapped("%s", cname.c_str());
     ImGui::PopStyleColor();
     muted(entry->value("livre", false) ? "Personagem livre da engine" : "Personagem do projeto");

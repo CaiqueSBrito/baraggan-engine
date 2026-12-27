@@ -14,24 +14,26 @@ namespace venn {
 using glm::vec3;
 using namespace ui;
 namespace {
-struct Tool { const char *name, *key, *what; };
-constexpr Tool tools[] = { // Mesma ordem de Editor::Handle.
-    {"Selecionar","","Escolhe a peça e a arrasta pelo piso"},
-    {"Mover","1","Setas nos eixos X, Y e Z"},
-    {"Girar","2","Anel em volta da peça"},
-    {"Escala","3","Alça que aumenta e diminui a peça por igual"},
-};
-constexpr const char *magnetText = "Ímã", *settleText = "Apoiar no piso", *lightsText = "Luzes", *doorsText = "Portas",
-                     *viewText = "Vista";
+constexpr const char *magnetText = ICON_MAGNET "  Ímã", *settleText = ICON_ARROW_DOWN_TO_LINE "  Apoiar no piso",
+                     *lightsText = ICON_LIGHTBULB "  Luzes", *doorsText = ICON_DOOR_OPEN "  Portas", *viewText = "Vista",
+                     *aimText = ICON_CROSSHAIR "  Colocar na mira", *prepareText = ICON_HOURGLASS "  Preparar", *testText = ICON_PLAY "  Testar";
+constexpr const char *periodIcons[] = {ICON_SUN,ICON_SUNSET,ICON_MOON}, *skyIcons[] = {ICON_CLOUD,ICON_CLOUD_RAIN,ICON_CLOUD_LIGHTNING};
 
-float comboWidth(std::span<const char* const> names) {
+// Escolha com o ícone do valor atual; a lista abre embaixo.
+float pickWidth(std::span<const char* const> names) {
     float widest = 0;
     for (const char* name : names) widest = std::max(widest,ImGui::CalcTextSize(name).x);
-    return widest+2*ImGui::GetStyle().FramePadding.x+ImGui::GetFrameHeight();
+    return widest+px(20)+2*ImGui::GetStyle().FramePadding.x;
 }
-
-float checkWidth(const char* text) {
-    return ImGui::GetFrameHeight()+ImGui::GetStyle().ItemInnerSpacing.x+ImGui::CalcTextSize(text).x;
+void pick(const char* id, int& value, std::span<const char* const> icons, std::span<const char* const> names, float bottom) {
+    const std::string text = std::string(icons[size_t(value)])+"  "+names[size_t(value)]+id;
+    if (choice(text.c_str())) ImGui::OpenPopup(id);
+    if (!ImGui::IsPopupOpen(id)) return;
+    ImGui::SetNextWindowPos({ImGui::GetItemRectMin().x,bottom});
+    if (!ImGui::BeginPopup(id)) return;
+    for (int i = 0; i < int(names.size()); ++i)
+        if (ImGui::MenuItem((std::string(icons[size_t(i)])+"  "+names[size_t(i)]).c_str(),nullptr,value == i)) value = i;
+    ImGui::EndPopup();
 }
 
 // Dica do último item, também quando ele está apagado.
@@ -44,17 +46,18 @@ void Editor::sceneTools(View& view) {
     const Area& area = workspace.tools;
     if (area.size.x <= 0 || area.size.y <= 0) return;
     panel(area,"##ferramentas",centered(area));
-    const float gap = px(12), tight = px(2);
+    const float gap = px(2), bottom = area.at.y+area.size.y;
+    const bool scene = workspace.space == Space::Scene, occurring = workspace.space == Space::Occurrences;
+    const std::string shownAs = std::string("Perspectiva  ·  ")+debugViews[view.debug];
 
-    // O que não couber passa para dentro de Vista, nesta ordem. As ferramentas viram um menu só no fim.
-    enum { Doors, Lights, Sky, Period, Settle, Magnet, Tools, Items };
-    float buttons = -tight, menu = 0;
-    for (const auto& tool : tools) {
-        buttons += buttonWidth(tool.name)+tight;
-        menu = std::max(menu,menuWidth(tool.name));
-    }
-    const std::array<float,Items> widths{checkWidth(doorsText),checkWidth(lightsText),comboWidth(skies),comboWidth(periods),
-                                         buttonWidth(settleText),checkWidth(magnetText),buttons};
+    // O que não couber passa para dentro de Vista, nesta ordem.
+    enum { Doors, Lights, Sky, Period, Third, Second, First, Items };
+    const char* const lead[] = {occurring ? aimText : scene ? shownAs.c_str() : "Prévia da partida",
+                                occurring ? prepareText : scene ? magnetText : nullptr,
+                                occurring ? testText : scene ? settleText : nullptr};
+    std::array<float,Items> widths{buttonWidth(doorsText),buttonWidth(lightsText),pickWidth(skies),pickWidth(periods),
+                                   lead[2] ? buttonWidth(lead[2]) : 0,lead[1] ? buttonWidth(lead[1]) : 0,
+                                   scene ? menuWidth(lead[0]) : buttonWidth(lead[0])};
     std::array<bool,Items> shown;
     shown.fill(true);
     auto needed = [&](int from, int to) { // Largura do trecho [from,to), com o espaço depois de cada item.
@@ -62,9 +65,9 @@ void Editor::sceneTools(View& view) {
         for (int i = from; i < to; ++i) if (shown[i]) w += widths[i]+gap;
         return w;
     };
-    const float room = area.size.x-2*px(12), last = menuWidth(viewText);
+    const float room = area.size.x-2*px(8)-px(12), last = menuWidth(viewText);
     for (bool& item : shown) {
-        if (needed(0,Items)+(shown[Tools] ? 0 : menu+gap)+last <= room) break;
+        if (needed(0,Items)+last <= room) break;
         item = false;
     }
 
@@ -75,71 +78,90 @@ void Editor::sceneTools(View& view) {
     else if (locked.contains(objects[selected].id)) fixedPiece = "A peça está travada na lista.";
     bool settle = false;
     auto magnetControl = [&] {
-        ImGui::Checkbox(magnetText,&snap);
+        if (choice(magnetText,snap)) snap = !snap;
         hint("Prende o arraste a 10 cm, 15° e 0,1×. Alt ignora.");
     };
     auto settleControl = [&] {
         ImGui::BeginDisabled(*fixedPiece);
-        settle |= ImGui::Button(settleText);
+        settle |= choice(settleText);
         ImGui::EndDisabled();
         hint(*fixedPiece ? fixedPiece : "Põe a base da peça no piso do cômodo ou no que houver logo abaixo.");
     };
     auto periodControl = [&] {
-        ImGui::Combo("##hora",&preview.period,periods,IM_ARRAYSIZE(periods));
-        hint("Hora da cena e do começo do teste");
+        pick("##hora",preview.period,periodIcons,periods,bottom);
+        if (!ImGui::IsPopupOpen("##hora")) hint("Hora da cena e do começo do teste");
     };
     auto skyControl = [&] {
-        ImGui::Combo("##clima",&preview.sky,skies,IM_ARRAYSIZE(skies));
-        hint("Clima da cena e do começo do teste");
+        pick("##clima",preview.sky,skyIcons,skies,bottom);
+        if (!ImGui::IsPopupOpen("##clima")) hint("Clima da cena e do começo do teste");
     };
     auto lightsControl = [&] {
-        ImGui::Checkbox(lightsText,&preview.lights);
+        if (choice(lightsText,preview.lights)) preview.lights = !preview.lights;
         hint("Só para olhar a cena. Desligado, mostra as luzes como o jogo começa.");
     };
     auto doorsControl = [&] {
-        ImGui::Checkbox(doorsText,&preview.doors);
+        if (choice(doorsText,preview.doors)) preview.doors = !preview.doors;
         hint("Só para olhar a cena e a luz que passa. O jogo começa com as portas fechadas.");
     };
 
     ImGui::BeginDisabled(dragging || occurrences.interacting());
-    if (shown[Tools]) for (int i = 0; i < int(std::size(tools)); ++i) {
-        const auto& tool = tools[i];
-        const bool active = int(handle) == i;
-        if (i) ImGui::SameLine(0,tight);
-        ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(active ? ImGuiCol_Header : ImGuiCol_Button));
-        ImGui::PushStyleColor(ImGuiCol_Text,active ? amber : ImGui::GetStyleColorVec4(ImGuiCol_Text));
-        if (ImGui::Button(tool.name)) handle = Handle(i);
-        ImGui::PopStyleColor(2);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip(*tool.key ? "%s   %s" : "%s",tool.what,tool.key);
-    } else {
-        if (menuArrow(tools[int(handle)].name,menu)) ImGui::OpenPopup("##ferramenta");
-        hint(tools[int(handle)].what);
-        if (ImGui::IsPopupOpen("##ferramenta")) {
-            ImGui::SetNextWindowPos({ImGui::GetItemRectMin().x,area.at.y+area.size.y});
-            if (ImGui::BeginPopup("##ferramenta")) {
-                for (int i = 0; i < int(std::size(tools)); ++i)
-                    if (ImGui::MenuItem(tools[i].name,tools[i].key,int(handle) == i)) handle = Handle(i);
-                ImGui::EndPopup();
-            }
+    if (scene) {
+        if (shown[First]) {
+            // Numa vista de diagnóstico a cena não mostra as cores do jogo: o botão avisa.
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize,0);
+            ImGui::PushStyleColor(ImGuiCol_Button,{});
+            ImGui::PushStyleColor(ImGuiCol_Text,view.debug ? accent : skin::soft);
+            if (menuArrow(shownAs.c_str(),0,true)) ImGui::OpenPopup("##imagem");
+            ImGui::PopStyleColor(2);
+            ImGui::PopStyleVar();
+            if (ImGui::IsPopupOpen("##imagem")) {
+                ImGui::SetNextWindowPos({ImGui::GetItemRectMin().x,bottom});
+                if (ImGui::BeginPopup("##imagem")) {
+                    for (int i = 0; i < int(std::size(debugViews)); ++i)
+                        if (ImGui::MenuItem(debugViews[i],nullptr,view.debug == i)) view.debug = i;
+                    ImGui::EndPopup();
+                }
+            } else hint("O que a vista mostra; só no editor");
+            ImGui::SameLine(0,gap);
         }
-    }
-    if (shown[Magnet]) {
+        if (shown[Second]) {
+            magnetControl();
+            ImGui::SameLine(0,gap);
+        }
+        if (shown[Third]) {
+            settleControl();
+            ImGui::SameLine(0,gap);
+        }
+    } else if (occurring) {
+        if (shown[First]) {
+            ImGui::BeginDisabled(!occurrences.canAim());
+            if (choice(aimText)) occurrences.aim(camera(view));
+            ImGui::EndDisabled();
+            hint(occurrences.canAim() ? "Põe o ponto escolhido na superfície do centro da vista." : "Escolha na lista um item que tem lugar na cena.");
+            ImGui::SameLine(0,gap);
+        }
+        const auto operate = [&](const char* text, const char* operation, const char* what) {
+            const auto why = occurrences.blocked(operation,dirty());
+            ImGui::BeginDisabled(!why.empty());
+            if (choice(text)) perform(occurrences.operate(operation));
+            ImGui::EndDisabled();
+            hint(why.empty() ? what : why.c_str());
+            ImGui::SameLine(0,gap);
+        };
+        if (shown[Second]) operate(prepareText,"prepare","Gera a cena da ocorrência, com a luz dela");
+        if (shown[Third]) operate(testText,"play","Joga a ocorrência em outra janela");
+    } else if (shown[First]) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(skin::soft,"%s",lead[0]);
         ImGui::SameLine(0,gap);
-        magnetControl();
-    }
-    if (shown[Settle]) {
-        ImGui::SameLine(0,gap);
-        settleControl();
     }
 
-    ImGui::SameLine(area.size.x-px(12)-last-needed(0,Settle));
+    ImGui::SameLine(area.size.x-px(8)-last-needed(0,Third));
     if (shown[Period]) {
-        ImGui::SetNextItemWidth(widths[Period]);
         periodControl();
         ImGui::SameLine(0,gap);
     }
     if (shown[Sky]) {
-        ImGui::SetNextItemWidth(widths[Sky]);
         skyControl();
         ImGui::SameLine(0,gap);
     }
@@ -151,11 +173,8 @@ void Editor::sceneTools(View& view) {
         doorsControl();
         ImGui::SameLine(0,gap);
     }
-    // Numa vista de diagnóstico a cena não mostra as cores do jogo: o botão avisa.
-    ImGui::PushStyleColor(ImGuiCol_Text,view.debug ? amber : ImGui::GetStyleColorVec4(ImGuiCol_Text));
-    if (menuArrow(viewText)) ImGui::OpenPopup("##vista");
-    ImGui::PopStyleColor();
-    hint(view.debug ? debugViews[view.debug] : "Imagem, símbolos e diagnóstico, só na vista do editor");
+    if (menuArrow(viewText,0,true)) ImGui::OpenPopup("##vista");
+    hint("Imagem, símbolos e diagnóstico, só na vista do editor");
     ImGui::EndDisabled();
 
     if (ImGui::IsPopupOpen("##vista")) {
@@ -168,22 +187,22 @@ void Editor::sceneTools(View& view) {
         const float column = px(172);
         if (!shown[Period]) {
             label("Hora");
-            periodControl();
+            ui::combo("##hora",&preview.period,periods);
         }
         if (!shown[Sky]) {
             label("Clima");
-            skyControl();
+            ui::combo("##clima",&preview.sky,skies);
         }
         if (!shown[Lights]) {
             lightsControl();
             if (!shown[Doors]) ImGui::SameLine(column);
         }
         if (!shown[Doors]) doorsControl();
-        if (!shown[Magnet]) {
+        if (scene && !shown[Second]) {
             magnetControl();
             ImGui::SameLine(column);
         }
-        if (!shown[Settle]) settleControl();
+        if (scene && !shown[Third]) settleControl();
         if (!shown[Doors]) ImGui::Separator(); // Portas é o primeiro a sair da barra.
 
         const auto& unavailable = renderer->upscaleUnavailable();
@@ -191,7 +210,7 @@ void Editor::sceneTools(View& view) {
         int upscale = rebuilt ? preview.upscale : 0;
         label("DLSS");
         ImGui::BeginDisabled(!unavailable.empty());
-        if (ImGui::Combo("##dlss",&upscale,upscaleNames.data(),int(upscaleNames.size()))) preview.upscale = upscale;
+        if (ui::combo("##dlss",&upscale,upscaleNames)) preview.upscale = upscale;
         ImGui::EndDisabled();
         if (unavailable.empty()) hint(upscaleCredit);
         else {
@@ -200,12 +219,12 @@ void Editor::sceneTools(View& view) {
             ImGui::PopTextWrapPos();
         }
         label("Diagnóstico");
-        ImGui::Combo("##diagnostico",&view.debug,debugViews,IM_ARRAYSIZE(debugViews));
-        ImGui::Checkbox("Símbolos",&symbols);
+        ui::combo("##diagnostico",&view.debug,debugViews);
+        ui::checkbox("Símbolos",&symbols);
         hint("Luzes, sons, NPCs e objetos vazios sobre a cena");
 
         ImGui::Separator();
-        ImGui::Checkbox("Adaptação ocular",&view.autoExposure);
+        ui::checkbox("Adaptação ocular",&view.autoExposure);
         label(view.autoExposure ? "Compensação" : "Exposição");
         ImGui::SliderFloat("##exposicao",&view.exposure,.15f,3.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
         const bool lamp = mesh.room->mainLight >= 0;
@@ -217,16 +236,16 @@ void Editor::sceneTools(View& view) {
              !view.lamp ? "A lâmpada principal está apagada. Marque Luzes para acendê-la." : "Altura da lâmpada principal");
 
         ImGui::Separator();
-        ImGui::Checkbox("Sombras",&view.shadows);
+        ui::checkbox("Sombras",&view.shadows);
         ImGui::SameLine(column);
-        ImGui::Checkbox("Luz indireta",&view.indirect);
-        ImGui::Checkbox("Reflexos",&view.reflections);
+        ui::checkbox("Luz indireta",&view.indirect);
+        ui::checkbox("Reflexos",&view.reflections);
         ImGui::SameLine(column);
-        ImGui::Checkbox("Oclusão",&view.ao);
+        ui::checkbox("Oclusão",&view.ao);
         const auto& flat = renderer->raysUnavailable();
         bool rays = view.rays && flat.empty();
         ImGui::BeginDisabled(!flat.empty() || !view.reflections);
-        if (ImGui::Checkbox("Reflexos por raios",&rays)) view.rays = rays;
+        if (ui::checkbox("Reflexos por raios",&rays)) view.rays = rays;
         ImGui::EndDisabled();
         if (flat.empty()) hint("O reflexo mostra o que está fora da tela: gente, portas e móveis. Usa mais a placa de vídeo.");
         else {
@@ -234,15 +253,15 @@ void Editor::sceneTools(View& view) {
             ImGui::TextDisabled("%s",flat.c_str());
             ImGui::PopTextWrapPos();
         }
-        ImGui::Checkbox("Atmosfera",&view.atmosphere);
+        ui::checkbox("Atmosfera",&view.atmosphere);
         ImGui::SameLine(column);
-        ImGui::Checkbox("Bloom",&view.bloom);
+        ui::checkbox("Bloom",&view.bloom);
         ImGui::BeginDisabled(rebuilt);
-        ImGui::Checkbox("TAA",&view.temporal);
+        ui::checkbox("TAA",&view.temporal);
         ImGui::EndDisabled();
         if (rebuilt) hint("O DLSS já suaviza a imagem.");
         bool focusing = preview.aperture > 0;
-        if (ImGui::Checkbox("Profundidade de campo",&focusing)) preview.aperture = focusing ? Lens::talk : 0;
+        if (ui::checkbox("Profundidade de campo",&focusing)) preview.aperture = focusing ? Lens::talk : 0;
         if (focusing) {
             label("Abertura");
             float width = preview.aperture*1000;

@@ -175,7 +175,7 @@ file(GLOB domain_headers CONFIGURE_DEPENDS venn/domains/*.hpp)
 set_source_files_properties(venn/blueprint_program.cpp PROPERTIES OBJECT_DEPENDS "${node_headers}")
 set_source_files_properties(venn/main.cpp PROPERTIES OBJECT_DEPENDS "${domain_headers}")
 add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/editor_frame.cpp venn/editor_scene.cpp venn/editor_handles.cpp venn/editor_surface.cpp
-                              venn/editor_inspector.cpp venn/editor_outline.cpp venn/editor_session.cpp venn/editor_drawer.cpp venn/editor_blueprint.cpp venn/editor_creatures.cpp venn/editor_cast.cpp venn/editor_tools.cpp venn/palette.cpp venn/workspace.cpp venn/exploration.cpp venn/scene_targets.cpp venn/player_actions.cpp venn/playable.cpp venn/footing.cpp venn/devices.cpp
+                              venn/editor_inspector.cpp venn/editor_outline.cpp venn/editor_session.cpp venn/editor_drawer.cpp venn/editor_blueprint.cpp venn/editor_creatures.cpp venn/editor_cast.cpp venn/editor_tools.cpp venn/editor_stages.cpp venn/palette.cpp venn/workspace.cpp venn/exploration.cpp venn/scene_targets.cpp venn/player_actions.cpp venn/playable.cpp venn/footing.cpp venn/devices.cpp
                               venn/devices_camera.cpp venn/audio.cpp venn/weather.cpp venn/dust.cpp venn/city.cpp venn/traffic.cpp venn/passersby.cpp venn/population.cpp venn/life_panel.cpp venn/treatments_panel.cpp venn/actions_panel.cpp
                               venn/bloom.cpp venn/defocus.cpp venn/bounce.cpp venn/deform.cpp venn/fog.cpp venn/rays.cpp venn/acoustics.cpp venn/renderer.cpp venn/upscale.cpp venn/memory.cpp venn/trace.cpp
                               venn/camera.cpp venn/replay.cpp venn/profile.cpp venn/studio.cpp venn/simplify.cpp venn/sectors.cpp venn/screen_lights.cpp
@@ -226,6 +226,11 @@ install(DIRECTORY "${livre}/" DESTINATION engine/build/livre)
 install(DIRECTORY "${assets}/Elenco" "${assets}/Sounds" "${assets}/Motion" DESTINATION engine/assets)
 install(FILES "${assets}/Motion/Creditos-Movimento.txt" DESTINATION engine/build)
 install(FILES "${assets}/Fonts/NotoSans-Regular.ttf" "${assets}/Fonts/OFL.txt" DESTINATION engine/assets/Fonts)
+# Identidade do editor e do lançador; o jogo exportado (scene/export.py) não a leva.
+foreach(font IBMPlexSans-Regular.ttf IBMPlexSans-SemiBold.ttf IBMPlexMono-Regular.ttf Oxanium-Bold.ttf Icones.ttf IBMPlex.txt Oxanium.txt Lucide.txt)
+    install(FILES "${assets}/Fonts/${font}" DESTINATION engine/assets/Fonts)
+endforeach()
+install(FILES "${assets}/Marca/eclipse.png" DESTINATION engine/assets/Marca)
 install(DIRECTORY scene/ DESTINATION engine/scene
     FILES_MATCHING PATTERN "*.py" PATTERN "*.json" PATTERN "test_*" EXCLUDE
     PATTERN "__pycache__" EXCLUDE)

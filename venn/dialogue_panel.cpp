@@ -167,7 +167,7 @@ bool DialoguePanel::drawCategories(Json& categories) {
         ImGui::Spacing();
     }
 
-    ImGui::TextColored(amber, "Categorias");
+    group("Categorias");
     const bool enterNew = inputText("##nova_categoria", "Nova categoria", newCategory,
                                     std::max(px(80), ImGui::GetContentRegionAvail().x - px(66)),
                                     ImGuiInputTextFlags_EnterReturnsTrue);
@@ -286,7 +286,7 @@ bool DialoguePanel::drawLines(Json& categories) {
         category["lines"] = Json::array();
 
     const std::string currentName = category.value("name", "");
-    ImGui::TextColored(amber, "Falas · %s", currentName.c_str());
+    group(("Falas · "+currentName).c_str());
     if (ImGui::Button("+ Nova fala", {-1.f, 0.f})) {
         category.at("lines").push_back({{"text", "Nova fala"}});
         error.clear();

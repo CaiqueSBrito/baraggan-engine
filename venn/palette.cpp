@@ -160,7 +160,7 @@ const Entry* Box::draw(const char* hint) {
                     const ImVec2 at = ImGui::GetCursorScreenPos();
                     const float y = at.y+(row-ImGui::GetTextLineHeight())*.5f;
                     ImGui::GetWindowDrawList()->AddText({at.x+inset+(rows[line].minor ? indent*.5f : 0),y},
-                        ImGui::GetColorU32(rows[line].minor ? ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled) : amber),title->c_str());
+                        ImGui::GetColorU32(rows[line].minor ? ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled) : accent),title->c_str());
                     ImGui::Dummy({0,row});
                     continue;
                 }
@@ -181,7 +181,7 @@ const Entry* Box::draw(const char* hint) {
                     return x+ImGui::CalcTextSize(value.c_str(),value.c_str()+value.size()).x;
                 };
                 const float end = text(low.x+inset+indent,limit,e.why.empty() ? ImGui::GetColorU32(ImGuiCol_Text) : dim,e.label);
-                const float full = detail.empty() ? end : text(end+px(12),limit,e.why.empty() ? dim : ImGui::GetColorU32(warning),detail);
+                const float full = detail.empty() ? end : text(end+px(12),limit,dim,detail);
                 if (!e.note.empty()) text(side,high.x-inset,dim,e.note);
                 if (full > limit && ImGui::BeginItemTooltip()) {
                     ImGui::PushTextWrapPos(px(420));
@@ -201,7 +201,7 @@ const Entry* Box::draw(const char* hint) {
             ImGui::PushID(found[cursor]); // Cada texto começa do alto.
             if (ImGui::BeginChild("##sobre",{0,height})) {
                 ImGui::PushTextWrapPos();
-                ImGui::TextColored(amber,"%s",e.label.c_str());
+                ImGui::TextColored(accent,"%s",e.label.c_str());
                 ImGui::Spacing();
                 ImGui::TextUnformatted(e.about.c_str());
                 ImGui::PopTextWrapPos();

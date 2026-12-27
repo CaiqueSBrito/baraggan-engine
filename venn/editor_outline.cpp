@@ -27,23 +27,6 @@ int differences(const nlohmann::json& a, const nlohmann::json& b, int depth) {
     for (const auto& [key,value] : b.items()) if (!a.contains(key)) count += differences(none,value,depth-1);
     return count;
 }
-
-void eye(ImDrawList& list, ImVec2 c, float r, ImU32 color, bool closed) {
-    const ImVec2 left{c.x-r,c.y}, right{c.x+r,c.y};
-    list.PathLineTo(left);
-    list.PathBezierQuadraticCurveTo({c.x,c.y-r*1.3f},right,8);
-    list.PathBezierQuadraticCurveTo({c.x,c.y+r*1.3f},left,8);
-    list.PathStroke(color,0,px(1.2f));
-    list.AddCircleFilled(c,r*.32f,color);
-    if (closed) list.AddLine({c.x-r*.8f,c.y+r*.8f},{c.x+r*.8f,c.y-r*.8f},color,px(1.5f));
-}
-
-void padlock(ImDrawList& list, ImVec2 c, float r, ImU32 color, bool closed) {
-    list.AddRectFilled({c.x-r*.7f,c.y-r*.05f},{c.x+r*.7f,c.y+r*.9f},color,px(1));
-    const float shift = closed ? 0 : r*.55f;
-    list.PathArcTo({c.x+shift,c.y-r*.15f},r*.45f,-3.1416f,0,8);
-    list.PathStroke(color,0,px(1.3f));
-}
 } // namespace
 
 const Editor::Json* Editor::entry(const Json& d, const char* section, const std::string& id) {
@@ -75,6 +58,11 @@ int Editor::countUnsaved() const {
     }
     for (const auto& [section,value] : saved.items()) if (!draft.contains(section)) ++count;
     return count;
+}
+
+const char* Editor::iconOf(const Object& o) {
+    return o.isNpc ? ICON_USER : o.isLight ? ICON_LIGHTBULB : o.isSound ? ICON_AUDIO_LINES : o.isSwitch ? ICON_TOGGLE_RIGHT :
+        o.isEmpty ? ICON_TARGET : ICON_BOX;
 }
 
 bool Editor::listable(const Object& o, std::string_view query) {
@@ -155,20 +143,14 @@ void Editor::outline(View& view) {
     ImGui::SetNextWindowPos(workspace.outline.at);
     ImGui::SetNextWindowSize(workspace.outline.size);
     ImGui::Begin("##lista",nullptr,fixed);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(amber,"CENA");
-    constexpr const char* more = "+ Criar";
-    ImGui::SameLine(ImGui::GetWindowWidth()-ImGui::GetStyle().WindowPadding.x-menuWidth(more));
+    const float edge = ImGui::GetStyle().WindowPadding.x, square = ImGui::GetFrameHeight();
+    title("Hierarquia");
+    ImGui::SameLine(workspace.outline.size.x-edge-square);
     std::function<void()> run;
-    if (menuArrow(more)) ImGui::OpenPopup("##criar");
+    if (choice(ICON_PLUS "##mais",false,{square,0})) ImGui::OpenPopup("##criar");
+    ImGui::SetItemTooltip("Criar na cena");
     if (ImGui::BeginPopup("##criar")) {
-        for (const auto& action : actions(view)) {
-            if (std::string_view(action.menu) != "Criar") continue;
-            if (ImGui::MenuItem(action.text.c_str(),nullptr,false,action.enabled)) run = action.run;
-            if (*action.why && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s",action.why);
-        }
-        ImGui::Separator();
-        perform(occurrences.createMenu(camera(view)));
+        menuEntries("Criar",view,run);
         ImGui::EndPopup();
     }
 
@@ -185,14 +167,19 @@ void Editor::outline(View& view) {
     reveal = false;
     if (!area()) {
         ImGui::SetNextItemWidth(-FLT_MIN);
-        if (ImGui::InputTextWithHint("##filtro","Filtrar por nome",filter,sizeof(filter))) listed = false;
+        if (ImGui::InputTextWithHint("##filtro",ICON_SEARCH "  Buscar na cena",filter,sizeof(filter))) listed = false;
     }
     if (!listed) listRows();
 
+    // As linhas vão de borda a borda do painel; as margens ficam dentro delas.
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{px(4),0});
-    ImGui::BeginChild("##linhas",{0,0},ImGuiChildFlags_None);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{edge,px(2)});
+    ImGui::SetCursorPosX(0);
+    const float map = !area() && sheet.is_object() && workspace.outline.size.y > px(560) ? px(176) : 0;
+    ImGui::BeginChild("##linhas",{workspace.outline.size.x,workspace.outline.size.y-ImGui::GetCursorPosY()-map},ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PopStyleVar();
     if (area()) lots.items(district);
-    const float height = ImGui::GetTextLineHeight()+px(6), indent = px(13), full = ImGui::GetContentRegionAvail().x;
+    const float height = std::round(ImGui::GetTextLineHeight()+px(7)), indent = px(13), full = ImGui::GetContentRegionAvail().x;
     auto& list = *ImGui::GetWindowDrawList();
     int go = -1;    // Linha escolhida neste quadro.
     int fold = -1;  // Linha a abrir ou fechar.
@@ -247,8 +234,8 @@ void Editor::outline(View& view) {
             row.kind == Row::Kind::Decal ? row.index == decal : row.kind == Row::Kind::House && nothing;
         ImGui::PushID(i);
         const ImVec2 low = ImGui::GetCursorScreenPos();
-        if (ImGui::Selectable("##linha",chosen,ImGuiSelectableFlags_AllowDoubleClick | ImGuiSelectableFlags_AllowOverlap,
-                              {full,height})) {
+        ImGui::SetNextItemAllowOverlap();
+        if (ImGui::InvisibleButton("##linha",{full,height})) {
             if (row.kind == Row::Kind::Group) fold = i;
             else {
                 go = i;
@@ -259,19 +246,16 @@ void Editor::outline(View& view) {
         }
         // O botão de ocultar, por cima da linha, também conta como estar sobre ela.
         const bool over = ImGui::IsWindowHovered() && io.MousePos.y >= low.y && io.MousePos.y < low.y+height;
-        const float x = low.x+px(4)+indent*float(row.depth), y = low.y+px(3), middle = low.y+height*.5f;
+        if (chosen || over) bleed(low.y,low.y+height,chosen ? skin::selection : skin::rgb(0x2a3136),chosen);
+        const float x = low.x+indent*float(std::max(0,row.depth-1)), y = low.y+std::floor((height-ImGui::GetFontSize())*.5f), middle = low.y+height*.5f;
         const bool dim = all(hidden,row), held = all(locked,row);
-        const ImU32 ink = ImGui::GetColorU32(dim ? ImGuiCol_TextDisabled : ImGuiCol_Text), faint = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+        const ImU32 ink = ImGui::GetColorU32(dim ? skin::dim : chosen ? skin::chosen : skin::text), faint = ImGui::GetColorU32(skin::dim);
         const int count = row.kind == Row::Kind::Group ? row.key == decalGroup ? row.index : row.last-row.first : 0;
-        if (count) {
-            const float r = px(3.5f), cx = x+px(3);
-            row.open ? list.AddTriangleFilled({cx-r,middle-r*.5f},{cx+r,middle-r*.5f},{cx,middle+r*.7f},faint) :
-                       list.AddTriangleFilled({cx-r*.5f,middle-r},{cx-r*.5f,middle+r},{cx+r*.7f,middle},faint);
-        }
+        if (count) list.AddText({x-px(5),y},faint,row.open ? ICON_CHEVRON_DOWN : ICON_CHEVRON_RIGHT);
 
         // Da direita para a esquerda: ocultar e travar, contagem, problema, alteração e blueprint.
-        float right = low.x+full-px(4);
-        const float cell = px(18);
+        float right = low.x+full;
+        const float cell = px(19);
         const bool switches = (o || row.last > row.first) && row.kind != Row::Kind::Decal;
         for (const bool lock : {true,false}) {
             const bool on = lock ? held : dim;
@@ -285,27 +269,33 @@ void Editor::outline(View& view) {
             }
             ImGui::SetItemTooltip("%s",lock ? on ? "Destravar" : "Travar: a cena não seleciona nem arrasta" :
                                                on ? "Mostrar" : "Ocultar só no editor");
-            const ImU32 tint = ImGui::IsItemHovered() ? IM_COL32_WHITE : on ? ImGui::GetColorU32(amber) : faint;
-            (lock ? padlock : eye)(list,{right+cell*.5f,middle},px(5.5f),tint,on);
+            list.AddText({right+px(2),y},ImGui::GetColorU32(ImGui::IsItemHovered() ? skin::chosen : on ? accent : skin::dim),
+                         lock ? on ? ICON_LOCK : ICON_LOCK_OPEN : on ? ICON_EYE_OFF : ICON_EYE);
         }
         auto mark = [&](const char* text, ImU32 color) {
             right -= ImGui::CalcTextSize(text).x+px(5);
             list.AddText({right,y},color,text);
         };
-        if (row.kind == Row::Kind::Group) mark(std::to_string(count).c_str(),faint);
+        if (row.kind == Row::Kind::Group) if (count) mark(std::to_string(count).c_str(),faint);
         if (o) {
-            if (problems.about(o->id)) mark("!",ImGui::GetColorU32(warning));
+            if (problems.about(o->id)) mark(ICON_TRIANGLE_ALERT,ImGui::GetColorU32(warning));
             if (unsaved(*o)) {
                 right -= px(11);
-                list.AddCircleFilled({right+px(4),middle},px(3.2f),ImGui::GetColorU32(amber));
+                list.AddCircleFilled({right+px(4),middle},px(3.2f),ImGui::GetColorU32(skin::notice));
             }
-            if (entry(draft,"bindings",o->id)) mark("blueprint",faint);
+            if (entry(draft,"bindings",o->id)) mark(ICON_WORKFLOW,faint);
         }
         list.PushClipRect({x,low.y},{std::max(x,right-px(4)),low.y+height},true);
-        list.AddText({x+px(row.kind == Row::Kind::House ? 0 : 11),y},ink,row.label.c_str());
+        const char* icon = o ? iconOf(*o) : row.kind == Row::Kind::House ? ICON_HOUSE : row.kind == Row::Kind::Decal ? ICON_DROPLET :
+            row.key == "NPCs" ? ICON_USERS : row.key == "Luzes" ? ICON_LIGHTBULB : row.key == "Sons" ? ICON_AUDIO_LINES :
+            row.key == "Interruptores" ? ICON_TOGGLE_RIGHT : row.key == decalGroup ? ICON_DROPLET : row.key == "Objetos" ? ICON_TARGET :
+            row.key == "Instâncias" ? ICON_BOXES : row.depth == 1 ? ICON_LAYERS : ICON_DOOR_OPEN;
+        const float from = row.kind == Row::Kind::House ? x : x+px(13);
+        list.AddText({from,y},ImGui::GetColorU32(chosen ? accent : skin::dim),icon);
+        list.AddText({from+px(20),y},ink,row.label.c_str());
         list.PopClipRect();
         if (row.key == line && ImGui::IsWindowFocused())
-            list.AddRect(low,{low.x+full,low.y+height},ImGui::GetColorU32(amber),0,0,px(1));
+            list.AddRect({low.x-px(4),low.y},{low.x+full+px(4),low.y+height},ImGui::GetColorU32(skin::jade),0,0,px(1));
         if (o && over && !ImGui::IsAnyItemActive() && io.MousePos.x < right && ImGui::IsMouseHoveringRect(low,{right,low.y+height}))
             ImGui::SetTooltip("%s\n%s",o->id.c_str(),o->resource.c_str());
         ImGui::SetCursorScreenPos({low.x,low.y+height});
@@ -332,12 +322,25 @@ void Editor::outline(View& view) {
         }
         reveal = false;
     }
+    // O que não é peça: cada linha leva ao lugar em que se edita.
+    group("Projeto");
+    const auto lead = [&](const char* name, const char* icon, const char* place, const char* note = "") {
+        if (!row(name,false,{.icon = icon,.note = note})) return;
+        select(-1);
+        workspace.inspectorOpen = true;
+        landing = place;
+    };
+    const std::string opened = occurrences.opened();
+    if (row("Ocorrência",false,{.icon = ICON_FLAG,.note = opened.c_str()})) run = [this] { Editor::go(Space::Occurrences); };
+    if (!area()) {
+        lead("Ambiente",ICON_CLOUD_MOON,"Ambiente");
+        lead("Personagens",ICON_USERS,"Personagens jogáveis");
+        lead("Regras da cena",ICON_WORKFLOW,"Regras da cena");
+        lead("Itens e ações",ICON_GAMEPAD_2,"Itens do jogo");
+    }
     ImGui::PopStyleVar();
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::TextColored(amber,"OCORRÊNCIA");
-    perform(occurrences.outline());
     ImGui::EndChild();
+    if (map > 0) roomMap(view);
     ImGui::End();
     if (run) run();
 }

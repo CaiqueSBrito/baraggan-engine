@@ -11,10 +11,11 @@
 
 namespace venn {
 namespace {
-constexpr float listLow = 220, listHigh = 420, sideLow = 300, sideHigh = 740, shelfLow = 150;
+constexpr float listLow = 206, listHigh = 420, sideLow = 262, sideHigh = 740, shelfLow = 150;
+constexpr int frame = 2; // Versão da moldura a que as larguras gravadas pertencem.
 constexpr float shelfShare = .6f; // Parte da altura que a gaveta pode ocupar.
 constexpr float middleLow = 480;  // O centro nunca fica mais estreito que isto numa janela larga.
-constexpr float divider = 5, stripWidth = 30;
+constexpr float divider = 4, stripWidth = 30, line = 1; // Entre faixas e painéis passa uma linha escura.
 
 std::filesystem::path preferences() {
     if (const char* base = std::getenv("XDG_CONFIG_HOME"); base && *base == '/')
@@ -28,7 +29,7 @@ std::filesystem::path preferences() {
 void Workspace::arrange(ImVec2 window, float scale) {
     unit = scale;
     const float width = window.x/scale, height = std::max(0.f,window.y/scale-barHeight-statusHeight);
-    const Band next = width >= 1600 ? Band::Wide : width >= 1280 ? Band::Medium : Band::Compact;
+    const Band next = width >= 1240 ? Band::Wide : width >= 1000 ? Band::Medium : Band::Compact;
     // Sair da janela larga fecha a gaveta; estreitar mais fecha a lista. Voltar devolve os dois.
     if (band == Band::Wide && next != Band::Wide) {
         dockedDrawer = drawerOpen;
@@ -50,30 +51,31 @@ void Workspace::arrange(ImVec2 window, float scale) {
     const float listEdge = wide && list > 0 ? divider : 0;
     const float sideEdge = side > 0 && (wide || (space == Space::Creatures && !compact)) ? divider : 0;
     const float middle = std::max(0.f,width-list-side), head = whole ? 0 : toolsHeight;
-    const float shelf = whole ? 0 : drawerOpen ? std::clamp(drawerHeight,std::min(shelfLow,height*shelfShare),
-                                                            height*shelfShare) : drawerTab;
-    // Aberta por cima, a gaveta não encolhe o centro.
-    const float reserved = compact && !whole ? drawerTab : shelf;
-    const float bottom = barHeight+height;
+    // A gaveta vai de borda a borda; aberta por cima, na janela estreita, não encolhe nada.
+    const float shelf = whole || !drawerOpen ? 0 : std::clamp(drawerHeight,std::min(shelfLow,height*shelfShare),height*shelfShare);
+    const float reserved = compact ? 0 : shelf, bottom = barHeight+height, body = height-reserved;
 
-    auto place = [&](float x, float y, float w, float h) {
+    auto cut = [&](float x, float y, float w, float h) {
         const ImVec2 low{std::round(x*scale),std::round(y*scale)};
         return Area{low,{std::round((x+std::max(0.f,w))*scale)-low.x,std::round((y+std::max(0.f,h))*scale)-low.y}};
     };
-    bar = place(0,0,width,barHeight);
-    status = place(0,bottom,width,statusHeight);
-    strip = compact && !whole ? place(0,barHeight,stripWidth,height) : Area{};
-    outline = compact ? place(stripWidth,barHeight,outlineOpen && !whole ? std::min(outlineWidth,middle) : 0,height) :
-                        place(0,barHeight,list-listEdge,height);
-    inspector = place(width-side+sideEdge,barHeight,side-sideEdge,height);
-    tools = place(list,barHeight,middle,head);
-    center = place(list,barHeight+head,middle,height-head-reserved);
-    const bool shelved = !whole && !compact && drawerOpen;
-    drawer = place(list,bottom-shelf+(shelved ? divider : 0),middle,shelf-(shelved ? divider : 0));
+    bar = cut(0,0,width,barHeight-line);
+    status = cut(0,bottom+line,width,statusHeight-line);
+    strip = compact && !whole ? cut(0,barHeight,stripWidth,height) : Area{};
+    const float left = compact ? stripWidth : 0;
+    const float listed = whole ? 0 : !compact ? list-listEdge : outlineOpen ? std::min(outlineWidth,middle) : 0;
+    place = listed > 0 ? cut(left,barHeight,listed,head-line) : Area{};
+    outline = listed > 0 ? cut(left,barHeight+head,listed,body-head) : Area{};
+    heading = side > 0 ? cut(width-side+sideEdge,barHeight,side-sideEdge,head-line) : Area{};
+    inspector = side > 0 ? cut(width-side+sideEdge,barHeight+head,side-sideEdge,body-head) : Area{};
+    tools = cut(list,barHeight,middle,std::max(0.f,head-line));
+    center = cut(list,barHeight+head,middle,body-head);
+    const bool shelved = shelf > 0 && !compact;
+    drawer = shelf > 0 ? cut(0,bottom-shelf+(shelved ? divider : 0),width,shelf-(shelved ? divider : 0)) : Area{};
 
-    dividers[OutlineEdge] = {listEdge > 0 ? place(list-listEdge,barHeight,listEdge,height) : Area{},true};
-    dividers[InspectorEdge] = {sideEdge > 0 ? place(width-side,barHeight,sideEdge,height) : Area{},true};
-    dividers[DrawerEdge] = {shelved ? place(list,bottom-shelf,middle,divider) : Area{},false};
+    dividers[OutlineEdge] = {listEdge > 0 ? cut(list-listEdge,barHeight,listEdge,body) : Area{},true};
+    dividers[InspectorEdge] = {sideEdge > 0 ? cut(width-side,barHeight,sideEdge,body) : Area{},true};
+    dividers[DrawerEdge] = {shelved ? cut(0,bottom-shelf,width,divider) : Area{},false};
 }
 
 void Workspace::drag(Edge edge, float pointer) {
@@ -112,9 +114,12 @@ void Workspace::load() {
     std::ifstream file(path);
     if (file) try {
         const auto data = nlohmann::json::parse(file);
+        // As medidas de antes da moldura atual não valem; o que está aberto e o texto continuam.
+        const bool current = data.value("moldura",0) == frame;
         Arrangement read;
         for (auto [key,value] : {std::pair{"lista",&read.outlineWidth},{"inspetor",&read.inspectorWidth},
                                  {"criaturas",&read.creatureWidth},{"gaveta",&read.drawerHeight}}) {
+            if (!current) continue;
             data.at(key).get_to(*value);
             if (!std::isfinite(*value)) throw std::domain_error(key);
         }
@@ -135,7 +140,7 @@ bool Workspace::remember() {
     const auto path = preferences();
     if (path.empty()) return true;
     const nlohmann::ordered_json data{
-        {"lista",current.outlineWidth},{"inspetor",current.inspectorWidth},{"criaturas",current.creatureWidth},
+        {"moldura",frame},{"lista",current.outlineWidth},{"inspetor",current.inspectorWidth},{"criaturas",current.creatureWidth},
         {"gaveta",current.drawerHeight},{"lista_aberta",current.outlineOpen},{"inspetor_aberto",current.inspectorOpen},
         {"gaveta_aberta",current.drawerOpen},{"texto",current.textSize}};
     std::error_code failure;

@@ -73,6 +73,7 @@ void Editor::choose(std::string id) {
 }
 
 void Editor::rulesSection() {
+    arrive("Regras da cena");
     if (section("Regras da cena")) answer(graph.rules(draft,houses[house],rule));
 }
 
@@ -80,7 +81,7 @@ bool Editor::ruleInspector() {
     if (rule.empty()) return false;
     const std::string id = rule; // Apagar a regra tira a escolha.
     ImGui::PushID(id.c_str());
-    ImGui::TextColored(amber,"Regra da cena");
+    headline(ICON_WORKFLOW,"Regra da cena");
     if (ImGui::Button("Voltar à casa")) rule.clear();
     else answer(graph.rule(draft,id));
     if (rule == id) {

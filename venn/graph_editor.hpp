@@ -93,6 +93,7 @@ private:
     } board;
     // `pendingOutput` é "nó.pino", como nas ligações do grafo.
     std::string graphId, nodeId, object, pendingOutput, draftName, filter;
+    std::string owner; // Nome de `object` neste quadro.
     const char* connectionMessage = nullptr;
     enum class Dialog { None, Create, Rename, Remove } dialog = Dialog::None;
     search::Box box; // Só uma lista de escolha fica aberta por vez.

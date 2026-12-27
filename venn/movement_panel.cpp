@@ -201,7 +201,7 @@ MovementPanel::Reply MovementPanel::draw(Json& draft, const std::string& owner, 
 
     // 1. Movimento
     label("Movimento");
-    if (ImGui::BeginCombo("##movimento", chosenName.c_str())) {
+    if (ui::beginCombo("##movimento", chosenName.c_str())) {
         if (ImGui::Selectable("Básico", chosenId.empty() && !lost) && (lost || !chosenId.empty())) {
             clearOwnerMovement(draft, owner);
             reply.sceneChanged = true;
@@ -251,16 +251,17 @@ MovementPanel::Reply MovementPanel::draw(Json& draft, const std::string& owner, 
     }
     const auto displaySize = ImGui::GetIO().DisplaySize;
     ImGui::SetNextWindowPos({displaySize.x * .5f, displaySize.y * .5f}, ImGuiCond_Appearing, {.5f, .5f});
+    ImGui::SetNextWindowSizeConstraints({ui::px(420),0},{FLT_MAX,FLT_MAX});
     if (ImGui::BeginPopupModal(newModalTitle, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        const bool enter = inputText("##nome_mov", "Ex.: Idoso cansado", newMovementName, px(240),
+        const bool enter = inputText("##nome_mov", "Ex.: Idoso cansado", newMovementName, -FLT_MIN,
                                      ImGuiInputTextFlags_EnterReturnsTrue);
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere(-1);
         const std::string trimmed = trimCopy(newMovementName);
-        ImGui::Spacing();
-        if (ImGui::Button("Cancelar")) ImGui::CloseCurrentPopup();
+        ui::foot({"Cancelar","Criar"});
+        if (ui::choice("Cancelar")) ImGui::CloseCurrentPopup();
         ImGui::SameLine();
         ImGui::BeginDisabled(trimmed.empty());
-        if (ImGui::Button("Criar") || (enter && !trimmed.empty())) {
+        if (ui::primary("Criar") || (enter && !trimmed.empty())) {
             const std::string newId = uniqueSlug(trimmed, projectMovements);
             draft["motion"][owner]["movement"] = newId;
             reply.sceneChanged = true;
@@ -334,7 +335,7 @@ MovementPanel::Reply MovementPanel::draw(Json& draft, const std::string& owner, 
             reply.rehearsalState.clear();
         }
     }
-    ImGui::PopStyleColor(3);
+    ImGui::PopStyleColor(4);
 
     // Modal "Renomear movimento"
     constexpr const char* renameModalTitle = "Renomear movimento";
@@ -343,17 +344,18 @@ MovementPanel::Reply MovementPanel::draw(Json& draft, const std::string& owner, 
         openRenameModal = false;
     }
     ImGui::SetNextWindowPos({displaySize.x * .5f, displaySize.y * .5f}, ImGuiCond_Appearing, {.5f, .5f});
+    ImGui::SetNextWindowSizeConstraints({ui::px(420),0},{FLT_MAX,FLT_MAX});
     if (ImGui::BeginPopupModal(renameModalTitle, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        const bool enter = inputText("##renomear_mov", "Nome do movimento", renameBuffer, px(240),
+        const bool enter = inputText("##renomear_mov", "Nome do movimento", renameBuffer, -FLT_MIN,
                                      ImGuiInputTextFlags_EnterReturnsTrue);
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere(-1);
         const std::string trimmed = trimCopy(renameBuffer);
         const bool canSave = !trimmed.empty() && trimmed != chosenName;
-        ImGui::Spacing();
-        if (ImGui::Button("Cancelar")) ImGui::CloseCurrentPopup();
+        ui::foot({"Cancelar","Salvar"});
+        if (ui::choice("Cancelar")) ImGui::CloseCurrentPopup();
         ImGui::SameLine();
         ImGui::BeginDisabled(!canSave);
-        if (ImGui::Button("Salvar") || (enter && canSave)) {
+        if (ui::primary("Salvar") || (enter && canSave)) {
             reply.castAction = {{"op", "movement_set"}, {"id", chosenId}, {"name", trimmed}};
             ImGui::CloseCurrentPopup();
         }
@@ -422,7 +424,7 @@ MovementPanel::Reply MovementPanel::draw(Json& draft, const std::string& owner, 
             for (const auto& style : styles)
                 if (usesStyle(style.id)) shownStyles += (shownStyles.empty() ? "" : ", ") + style.label;
             if (shownStyles.empty()) shownStyles = "Nenhum";
-            if (ImGui::BeginCombo("##estilos", shownStyles.c_str(), ImGuiComboFlags_HeightLarge)) {
+            if (ui::beginCombo("##estilos", shownStyles.c_str(), ImGuiComboFlags_HeightLarge)) {
                 const bool several = ImGui::GetIO().KeyCtrl;
                 for (const auto& style : styles) {
                     const bool used = usesStyle(style.id);
@@ -449,7 +451,7 @@ MovementPanel::Reply MovementPanel::draw(Json& draft, const std::string& owner, 
             // Usar quando
             label("Usar quando");
             const char* whenPreview = wLabel[0] ? wLabel : "Só por blueprint";
-            if (ImGui::BeginCombo("##quando", whenPreview)) {
+            if (ui::beginCombo("##quando", whenPreview)) {
                 for (const auto& opt : WhenOptions) {
                     const bool isCurrent = whenKey == opt.key;
                     bool usedByOther = false;
@@ -495,7 +497,7 @@ MovementPanel::Reply MovementPanel::draw(Json& draft, const std::string& owner, 
                     reply.rehearsalState.clear();
                 }
             }
-            ImGui::PopStyleColor(3);
+            ImGui::PopStyleColor(4);
             ImGui::TreePop();
         }
         ImGui::PopID();
@@ -658,7 +660,7 @@ MovementPanel::Reply MovementPanel::draw(Json& draft, const std::string& owner, 
     ImGui::Spacing();
     label("Estado");
     const char* statePreview = activeState.empty() ? NormalState : activeState.c_str();
-    if (ImGui::BeginCombo("##estado", statePreview)) {
+    if (ui::beginCombo("##estado", statePreview)) {
         if (ImGui::Selectable(NormalState, activeState.empty()) && !activeState.empty()) {
             reply.stateChanged = true;
             reply.rehearsalState.clear();

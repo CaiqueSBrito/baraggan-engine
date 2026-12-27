@@ -37,7 +37,7 @@ bool choose(const char* label, const Json& options, const Json& current, const c
     std::string shown = automatic ? automatic : "";
     for (const auto& pair : options) if (pair.at(0) == current) shown = pair.at(1);
     ImGui::PushID(label);
-    if (ImGui::BeginCombo("##opção",shown.c_str())) {
+    if (ui::beginCombo("##opção",shown.c_str())) {
         if (automatic && ImGui::Selectable(automatic,current.is_null()) && !current.is_null()) { chosen = nullptr; changed = true; }
         for (const auto& pair : options)
             if (ImGui::Selectable(pair.at(1).get_ref<const std::string&>().c_str(),pair.at(0) == current) && pair.at(0) != current) {
@@ -326,7 +326,7 @@ DistrictPanel::Point DistrictPanel::aligned(Point from, Point to) const {
 DistrictPanel::Point DistrictPanel::snap(Point p) const { return snapping ? snapped(p) : p; }
 
 void DistrictPanel::list(std::string_view open, const Json& options) {
-    constexpr std::pair<Type,const char*> groups[]{{Type::House,"CASAS"},{Type::Street,"RUAS"},{Type::Scenery,"CONSTRUÇÕES"}};
+    constexpr std::pair<Type,const char*> groups[]{{Type::House,"Casas"},{Type::Street,"Ruas"},{Type::Scenery,"Construções"}};
     for (const auto& [type,title] : groups) {
         const auto amount = std::ranges::count(lots,type,&Lot::type);
         if (!amount || !ui::section((std::string(title)+"  "+std::to_string(amount)).append("###").append(title).c_str())) continue;
@@ -340,41 +340,36 @@ void DistrictPanel::list(std::string_view open, const Json& options) {
                 const auto named = text(field(values,"name"));
                 kind = std::string(named.empty() ? option(options.at("street").at("kinds"),text(field(values,"kind"))) : named);
             } else kind = std::string(option(options.at("kinds"),text(lot.row->at("kind"))));
-            const float right = ImGui::GetCursorPosX()+ImGui::GetContentRegionAvail().x;
-            if (ImGui::Selectable(std::string(lot.id).c_str(),lot.id == selection)) selection = lot.id;
+            if (ui::row(std::string(lot.id).c_str(),lot.id == selection,{.icon = type == Type::House ? ICON_HOUSE :
+                    type == Type::Street ? ICON_ROUTE : ICON_BLOCKS,.note = kind.c_str()})) selection = lot.id;
             if (reveal && lot.id == selection) { ImGui::SetScrollHereY(); reveal = false; }
-            ImGui::SameLine(right-ImGui::CalcTextSize(kind.c_str()).x);
-            ImGui::TextDisabled("%s",kind.c_str());
             ImGui::PopID();
         }
     }
 }
 
 void DistrictPanel::toolbar(bool editable) {
-    constexpr const char *select = "Selecionar", *home = "Nova casa", *create = "Construção", *road = "Rua", *grid = "Encaixe 0,25 m",
-                         *frame = "Enquadrar", *more = "Mais";
-    const auto& style = ImGui::GetStyle();
-    const auto width = [](const char* name) { return ImGui::CalcTextSize(name).x; };
-    const float mark = ImGui::GetFrameHeight()+style.ItemInnerSpacing.x;
-    const bool whole = 5*mark+width(select)+width(home)+width(create)+width(road)+width(grid)+width(frame)+
-                       2*style.FramePadding.x+5*style.ItemSpacing.x <= ImGui::GetContentRegionAvail().x;
-    const auto choice = [&](const char* name, Tool next) {
-        if (ImGui::RadioButton(name,tool == next)) { tool = next; gesture = Gesture::None; }
-        ImGui::SameLine();
-    };
+    constexpr struct { const char* name; Tool tool; } tools[]{{ICON_MOUSE_POINTER_2 "  Selecionar",Tool::Select},
+        {ICON_HOUSE "  Nova casa",Tool::House},{ICON_BLOCKS "  Construção",Tool::Create},{ICON_ROUTE "  Rua",Tool::Street}};
+    constexpr const char *grid = ICON_MAGNET "  Encaixe", *frame = ICON_SCAN "  Enquadrar", *more = ICON_ELLIPSIS "##mais";
+    const float gap = ui::px(2);
+    float needed = ui::buttonWidth(grid)+ui::buttonWidth(frame)+5*gap;
+    for (const auto& item : tools) needed += ui::buttonWidth(item.name);
+    const bool whole = needed <= ImGui::GetContentRegionAvail().x;
     ImGui::BeginDisabled(!editable);
-    choice(select,Tool::Select);
-    choice(home,Tool::House);
-    choice(create,Tool::Create);
-    choice(road,Tool::Street);
+    for (const auto& item : tools) {
+        if (ui::choice(item.name,tool == item.tool)) { tool = item.tool; gesture = Gesture::None; }
+        ImGui::SameLine(0,gap);
+    }
     ImGui::EndDisabled();
     if (whole) {
-        ImGui::Checkbox(grid,&snapping);
-        ImGui::SameLine();
-        if (ImGui::Button(frame)) fit = true;
+        if (ui::choice(grid,snapping)) snapping = !snapping;
+        ImGui::SetItemTooltip("Grade de 0,25 m");
+        ImGui::SameLine(0,gap);
+        if (ui::choice(frame)) fit = true;
         return;
     }
-    if (ui::menuArrow(more)) ImGui::OpenPopup("##mais");
+    if (ui::choice(more)) ImGui::OpenPopup("##mais");
     if (ImGui::BeginPopup("##mais")) {
         ImGui::MenuItem(grid,nullptr,&snapping);
         if (ImGui::MenuItem(frame)) fit = true;
@@ -769,7 +764,7 @@ void DistrictPanel::canvas(const Canvas& map, const Json& district, bool editabl
     for (const auto& lot : lots) {
         if (lot.type != Type::Street) continue;
         const bool on = &lot == chosen;
-        if (on || &lot == under) ribbon(pointsOf(*lot.line),lot.width,on ? IM_COL32(102,80,53,130) : 0,
+        if (on || &lot == under) ribbon(pointsOf(*lot.line),lot.width,on ? IM_COL32(32,72,63,190) : 0,
                                         on ? selected : ink,on ? 2.f : 1.f);
         dots(lot.row->at("trees"),1.3,IM_COL32(74,104,72,230));
         dots(lot.row->at("cars"),.9,IM_COL32(120,128,132,255));
@@ -787,7 +782,7 @@ void DistrictPanel::canvas(const Canvas& map, const Json& district, bool editabl
         const bool on = &lot == chosen, playable = lot.type == Type::House;
         const ImU32 color = on ? selected : &lot == under ? ink : outline;
         const auto plan = footprint((lot.a+lot.b)*.5,(lot.b-lot.a)*.5,lot.angle);
-        map.fillConvex(plan.data(),4,on ? IM_COL32(102,80,53,130) : playable ? IM_COL32(42,59,59,191) :
+        map.fillConvex(plan.data(),4,on ? IM_COL32(32,72,63,190) : playable ? IM_COL32(20,42,40,220) :
                        text(lot.row->at("kind")) == "praca" ? IM_COL32(48,62,46,220) : IM_COL32(58,54,50,220));
         if (playable) for (const auto& room : lot.row->at("rooms")) map.rect(low(room),high(room),axes);
         drawPlan(plan,color,on ? 2.f : 1.f);
@@ -817,11 +812,11 @@ void DistrictPanel::canvas(const Canvas& map, const Json& district, bool editabl
         }
     }
     if (ghost.visible && !ghost.trace.empty()) {
-        ribbon(ghost.trace,ghost.width,IM_COL32(242,189,120,45),selected,2.f);
+        ribbon(ghost.trace,ghost.width,IM_COL32(120,245,203,45),selected,2.f);
         for (const auto& joint : ghost.joints) list.AddCircle(map.pixel(joint),6,selected,0,2);
     } else if (ghost.visible) {
         const auto plan = footprint((ghost.a+ghost.b)*.5,(ghost.b-ghost.a)*.5,ghost.angle);
-        map.fillConvex(plan.data(),4,IM_COL32(242,189,120,45));
+        map.fillConvex(plan.data(),4,IM_COL32(120,245,203,45));
         drawPlan(plan,selected,2.f);
         map.dimensions(ghost.a,ghost.b,selected);
     }
@@ -906,7 +901,7 @@ void DistrictPanel::street(const Lot& lot, const Json& options, Json& action) {
     const auto toggle = [&](const char* key, const char* help) {
         const std::string label(option(streetOptions.at("toggles"),key));
         bool on = values.at(key).get<bool>();
-        if (ImGui::Checkbox(label.c_str(),&on)) action = fields(lot.id,key,Json(on));
+        if (ui::checkbox(label.c_str(),&on)) action = fields(lot.id,key,Json(on));
         ImGui::SetItemTooltip("%s",help);
     };
     Json next;
@@ -974,13 +969,13 @@ void DistrictPanel::inspector(const Lot* chosen, const Json& district, std::stri
         return;
     }
     if (tool == Tool::House) {
-        ImGui::TextColored(amber,"NOVA CASA");
+        ui::headline(ICON_HOUSE,"Nova casa");
         ImGui::TextWrapped("Clique no chão para colocar o terreno. A casa nasce sem móveis nem luzes, com portas, "
                            "janelas e dois ambientes para refazer na Planta.");
         return;
     }
     if (tool == Tool::Create) {
-        ImGui::TextColored(amber,"NOVA CONSTRUÇÃO");
+        ui::headline(ICON_BOXES,"Nova construção");
         ImGui::TextWrapped("Arraste no chão para desenhar a base. A frente se vira para a rua mais próxima.");
         Json kind;
         if (choose("Tipo",options.at("kinds"),newKind,nullptr,kind)) newKind = kind;
@@ -989,7 +984,7 @@ void DistrictPanel::inspector(const Lot* chosen, const Json& district, std::stri
         return;
     }
     if (tool == Tool::Street) {
-        ImGui::TextColored(amber,"NOVA RUA");
+        ui::headline(ICON_ROUTE,"Nova rua");
         ImGui::TextWrapped("Arraste no chão do começo ao fim da rua. Calçadas, postes, árvores e carros nascem com ela, "
                            "e os cruzamentos se abrem sozinhos.");
         Json kind;
@@ -1002,14 +997,15 @@ void DistrictPanel::inspector(const Lot* chosen, const Json& district, std::stri
         return;
     }
     if (!chosen) {
-        ImGui::TextColored(amber,"BAIRRO");
+        ui::headline(ICON_MAP,"Planta do bairro");
         ImGui::TextWrapped("Arraste uma casa, construção ou rua para mudar de lugar. Puxe os cantos para mudar o tamanho.");
         distances(district,action);
         return;
     }
     const bool playable = chosen->type == Type::House;
-    ImGui::TextColored(amber,playable ? "CASA  %.*s" : chosen->type == Type::Street ? "RUA  %.*s" : "CONSTRUÇÃO  %.*s",
-                       int(chosen->id.size()),chosen->id.data());
+    const bool road = chosen->type == Type::Street;
+    ui::headline(playable ? ICON_HOUSE : road ? ICON_ROUTE : ICON_BLOCKS,std::string(chosen->id).c_str(),
+                 playable ? "Casa" : road ? "Rua" : "Construção");
     if (playable) {
         const auto plan = text(chosen->row->at("plan"));
         ImGui::TextWrapped("Planta: %.*s",int(plan.size()),plan.data());

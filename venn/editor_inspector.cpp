@@ -85,9 +85,7 @@ void Editor::restoreLink(const char* section, const std::string& id) {
 
 void Editor::nameField(Object& o) {
     if (*refusal(Edit::Rename)) {
-        ImGui::PushStyleColor(ImGuiCol_Text,amber);
-        ImGui::TextWrapped("%s",o.isSwitch || o.isLight ? o.path.c_str() : o.name());
-        ImGui::PopStyleColor();
+        headline(iconOf(o),o.isSwitch || o.isLight ? o.path.c_str() : o.name());
         return;
     }
     if (renameTargetId != o.id || renameSyncedName != o.resource) {
@@ -162,7 +160,7 @@ void Editor::characterFields(Object& o, std::function<void()>& after) {
         modelLabel = info ? info->name.c_str() : o.npcModel.c_str();
     }
     if (label("Modelo 3D",stored.changed("model"))) back({"model","height","radius"});
-    if (ImGui::BeginCombo("##modelo_3d",modelLabel)) {
+    if (ui::beginCombo("##modelo_3d",modelLabel)) {
         if (ImGui::Selectable("Nenhum",o.npcModel.empty()) && !o.npcModel.empty()) {
             o.npcModel.clear();
             npc["model"] = "";
@@ -188,7 +186,7 @@ void Editor::characterFields(Object& o, std::function<void()>& after) {
     };
     const auto pose = npc.value("pose",std::string{});
     if (label("Pose",stored.changed("pose"))) back({"pose"});
-    if (ImGui::BeginCombo("##pose_inicial",pose.empty() ? "Automática" : pose.c_str(),ImGuiComboFlags_HeightLarge)) {
+    if (ui::beginCombo("##pose_inicial",pose.empty() ? "Automática" : pose.c_str(),ImGuiComboFlags_HeightLarge)) {
         if (ImGui::Selectable("Automática",pose.empty()) && !pose.empty()) {
             npc.erase("pose");
             npc.erase("push_yaw");
@@ -249,7 +247,7 @@ void Editor::characterFields(Object& o, std::function<void()>& after) {
         return "Voz "+std::to_string(index+1)+(voices.contains(index) ? " · "+voices.at(index) : std::string{});
     };
     if (label("Voz",stored.changed("voice_actor"))) back({"voice_actor"});
-    if (ImGui::BeginCombo("##voz",voice < 0 ? "Sem voz" : voiceLabel(voice).c_str())) {
+    if (ui::beginCombo("##voz",voice < 0 ? "Sem voz" : voiceLabel(voice).c_str())) {
         auto use = [&](int index) {
             if (index < 0) npc.erase("voice_actor");
             else npc["voice_actor"] = index;
@@ -282,7 +280,7 @@ void Editor::faceFields(Object& o, std::function<void()>& after) {
     };
     const auto mood = npc.value("mood",std::string(moodNames[0]));
     row("Expressão","mood");
-    if (ImGui::BeginCombo("##humor",mood.c_str())) {
+    if (ui::beginCombo("##humor",mood.c_str())) {
         for (const char* name : moodNames) {
             if (!ImGui::Selectable(name,mood == name) || mood == name) continue;
             if (name == moodNames[0]) npc.erase("mood");
@@ -299,7 +297,7 @@ void Editor::faceFields(Object& o, std::function<void()>& after) {
     };
     const auto gesture = npc.value("gesture",std::string(gestureNames[0]));
     row("Gesto","gesture");
-    if (ImGui::BeginCombo("##gesto",gesture.c_str())) {
+    if (ui::beginCombo("##gesto",gesture.c_str())) {
         for (const char* name : gestureNames) {
             if (!ImGui::Selectable(name,gesture == name) || gesture == name) continue;
             if (name == gestureNames[0]) npc.erase("gesture");
@@ -325,7 +323,7 @@ void Editor::faceFields(Object& o, std::function<void()>& after) {
     static constexpr const char* gazes[] = {"","jogador","frente"};
     int gaze = int(std::ranges::find(gazes,npc.value("gaze",std::string{}))-std::begin(gazes)) % 3;
     row("Olhar","gaze");
-    if (ImGui::Combo("##olhar",&gaze,"Quem chega perto\0Segue o jogador\0Só à frente\0")) {
+    if (ui::combo("##olhar",&gaze,std::array{"Quem chega perto","Segue o jogador","Só à frente"})) {
         if (gaze) npc["gaze"] = gazes[gaze];
         else npc.erase("gaze");
         recordStudio();
@@ -362,7 +360,7 @@ void Editor::markFields(Object& o, std::function<void()>& after) {
         const std::string title = std::to_string(i+1)+" · "+kind+" · "+part;
         if (ImGui::TreeNodeEx("marca",ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth,"%s",title.c_str())) {
             label("Tipo");
-            if (ImGui::BeginCombo("##tipo",kind.c_str())) {
+            if (ui::beginCombo("##tipo",kind.c_str())) {
                 for (const char* name : markKindNames)
                     if (ImGui::Selectable(name,kind == name) && kind != name) {
                         item["kind"] = name;
@@ -372,7 +370,7 @@ void Editor::markFields(Object& o, std::function<void()>& after) {
             }
             ImGui::SetItemTooltip("Ferida, sangue, curativo ou sujeira: cada um tem o seu desenho.");
             label("Parte");
-            if (ImGui::BeginCombo("##parte",part.c_str())) {
+            if (ui::beginCombo("##parte",part.c_str())) {
                 for (const char* name : bodyPartNames)
                     if (ImGui::Selectable(name,part == name) && part != name) {
                         item["part"] = name;
@@ -383,7 +381,7 @@ void Editor::markFields(Object& o, std::function<void()>& after) {
             ImGui::SetItemTooltip("Onde no corpo a marca cai.");
             if (kind != "Curativo") {
                 label("Lado");
-                if (ImGui::BeginCombo("##lado",side.c_str())) {
+                if (ui::beginCombo("##lado",side.c_str())) {
                     for (const char* name : bodySideNames)
                         if (ImGui::Selectable(name,side == name) && side != name) {
                             item["side"] = name;
@@ -498,7 +496,7 @@ void Editor::pieceInspector(View& view, std::function<void()>& after) {
     if (act(removeText,refusal(Edit::Remove),model ? "Tira esta peça da cena; a Biblioteca mantém o modelo   Delete" :
                                                      "Tira esta peça da cena   Delete",width))
         after = [this] { editSelection(Edit::Remove); };
-    ImGui::PopStyleColor(3);
+    ImGui::PopStyleColor(4);
 
     if (section("Posição")) {
         if (o.isSwitch) {
@@ -521,7 +519,7 @@ void Editor::pieceInspector(View& view, std::function<void()>& after) {
             restoreLink("devices",id);
             after = rebuild;
         }
-        if (ImGui::BeginCombo("##categoria",shown == std::end(categories) ? current.c_str() : shown->label)) {
+        if (ui::beginCombo("##categoria",shown == std::end(categories) ? current.c_str() : shown->label)) {
             for (const auto& [key,text] : categories) {
                 const bool chosen = current == key;
                 // Um modelo com malha não vira NPC.
@@ -569,7 +567,7 @@ void Editor::pieceInspector(View& view, std::function<void()>& after) {
                 stored.restore("solid");
                 after = rebuild;
             }
-            if (ImGui::Checkbox("##colisao",&solid)) {
+            if (ui::checkbox("##colisao",&solid)) {
                 item["solid"] = solid;
                 recordStudio();
             }
@@ -579,7 +577,7 @@ void Editor::pieceInspector(View& view, std::function<void()>& after) {
                 after = rebuild;
             }
             bool gripped = item.contains("grip");
-            if (ImGui::Checkbox("Definir##gancho",&gripped)) {
+            if (ui::checkbox("Definir##gancho",&gripped)) {
                 if (gripped) {
                     const auto& shape = mesh.studio->models[mesh.studio->instances[o.instance].model];
                     const auto centre = (shape.low+shape.high)*.5f;
@@ -600,7 +598,7 @@ void Editor::pieceInspector(View& view, std::function<void()>& after) {
                 stored.restore("light");
                 after = rebuild;
             }
-            if (ImGui::Checkbox("##luz",&light)) {
+            if (ui::checkbox("##luz",&light)) {
                 if (light) item["light"] = {{"offset",{0,1,0}},{"power",1.2}};
                 else item.erase("light");
                 after = rebuild;
@@ -635,7 +633,7 @@ void Editor::pieceInspector(View& view, std::function<void()>& after) {
         };
         const auto current = item.at("clip").get<std::string>();
         back("clip","Som");
-        if (ImGui::BeginCombo("##clipe",clips.value(current,current).c_str())) {
+        if (ui::beginCombo("##clipe",clips.value(current,current).c_str())) {
             for (const auto& [clip,text] : clips.items())
                 if (ImGui::Selectable(text.get_ref<const std::string&>().c_str(),clip == current) && clip != current) {
                     item["clip"] = clip;
@@ -694,7 +692,7 @@ void Editor::pieceInspector(View& view, std::function<void()>& after) {
 }
 
 void Editor::groupInspector(View& view, std::function<void()>& after) {
-    ImGui::TextColored(amber,"%zu peças",selection.size());
+    headline(ICON_BOXES,(std::to_string(selection.size())+" peças").c_str());
     ImGui::TextDisabled("Ctrl + clique soma ou tira uma peça.");
     bool single = false;
     constexpr const char *focusText = "Focar", *copyText = "Duplicar", *removeText = "Apagar";
@@ -705,7 +703,7 @@ void Editor::groupInspector(View& view, std::function<void()>& after) {
     if (single) ImGui::SameLine();
     redButton();
     if (act(removeText,"","Tira todas da cena   Delete",width)) after = [this] { arrangeAll("remove"); };
-    ImGui::PopStyleColor(3);
+    ImGui::PopStyleColor(4);
 
     if (section("Posição")) {
         std::vector<int> pieces;
@@ -768,7 +766,7 @@ void Editor::groupInspector(View& view, std::function<void()>& after) {
 }
 
 void Editor::decalInspector(View& view, std::function<void()>& after) {
-    ImGui::TextColored(amber,"Decalque %d",decal+1);
+    headline(ICON_DROPLET,("Decalque "+std::to_string(decal+1)).c_str());
     ImGui::TextDisabled("Mancha projetada sobre as superfícies");
     bool single = false;
     constexpr const char *focusText = "Focar", *copyText = "Duplicar", *backText = "Restaurar", *removeText = "Apagar";
@@ -786,13 +784,14 @@ void Editor::decalInspector(View& view, std::function<void()>& after) {
     ImGui::SameLine();
     redButton();
     if (act(removeText,"","Delete",width)) after = [this] { editSelection(Edit::Remove); };
-    ImGui::PopStyleColor(3);
+    ImGui::PopStyleColor(4);
     if (section("Decalque") && Finishes::decal(draft,houses[house],size_t(decal)))
         after = [this] { request("show",house); };
 }
 
 // Névoa e eco de um cômodo. O que fica igual ao padrão sai do rascunho no preparo.
 void Editor::ambientSection(const View& view) {
+    arrive("Ambiente");
     if (rooms.empty() || !section("Ambiente")) return;
     auto find = [&](const char* key, std::string_view value) -> const Json* {
         for (const auto& row : rooms) if (row.at(key).get_ref<const std::string&>() == value) return &row;
@@ -810,7 +809,7 @@ void Editor::ambientSection(const View& view) {
     }
     const Json* room = find("id",ambience.chosen);
     label("Cômodo");
-    if (ImGui::BeginCombo("##comodo",room ? room->at("name").get_ref<const std::string&>().c_str() : "Escolha um cômodo",
+    if (ui::beginCombo("##comodo",room ? room->at("name").get_ref<const std::string&>().c_str() : "Escolha um cômodo",
                           ImGuiComboFlags_HeightLarge)) {
         for (const auto& row : rooms) {
             const bool chosen = &row == room;
@@ -865,6 +864,7 @@ void Editor::ambientSection(const View& view) {
 }
 
 void Editor::startSection(View& view) {
+    arrive("Começo da partida");
     if (!section("Começo da partida",false)) return;
     const std::string id = houses[house];
     const auto* now = entry(draft,"start",id);
@@ -949,7 +949,7 @@ void Editor::previewSection() {
         ImGui::TextDisabled("Dê vida ao bairro para ver gente e carros.");
         return;
     }
-    ImGui::Checkbox("Ver em movimento",&motionPreview.on);
+    ui::checkbox("Ver em movimento",&motionPreview.on);
     ImGui::SetItemTooltip("Pessoas e carros do bairro andam na cena. Só a prévia; nada é gravado.");
     ImGui::BeginDisabled(!motionPreview.on);
     label("Hora");
@@ -960,6 +960,7 @@ void Editor::previewSection() {
 
 // Itens do jogo: edita `draft["items"]` e refaz o Studio como a vida e os personagens.
 void Editor::itemFields() {
+    arrive("Itens do jogo");
     if (!section("Itens do jogo",false)) return;
     static const Json nobody = Json::object();
     Json items = draft.value("items",nobody);
@@ -973,6 +974,7 @@ void Editor::itemFields() {
 
 // Ações do projeto: edita `draft["actions"]` e refaz o Studio.
 void Editor::actionFields() {
+    arrive("Ações do jogador");
     if (!section("Ações do jogador",false)) return;
     static const Json nobody = Json::object();
     Json actions = draft.value("actions",nobody);
@@ -986,6 +988,7 @@ void Editor::actionFields() {
 
 // Personagens que se pode jogar nesta cena, por cima do de sempre.
 void Editor::playerFields() {
+    arrive("Personagens jogáveis");
     if (!section("Personagens jogáveis",false)) return;
     constexpr struct { const char *id, *text; bool counted; } gears[] = {
 #define VENN_GEAR(id, text, gear) {id, text, Gear::gear >= Gear::Camera && Gear::gear <= Gear::SampleKit},
@@ -1010,7 +1013,7 @@ void Editor::playerFields() {
     };
     const Playable& always = usualPlayable();
     label("Quem joga");
-    if (ImGui::BeginCombo("##quem_joga",lead.empty() ? always.name.c_str() : named(lead).c_str())) {
+    if (ui::beginCombo("##quem_joga",lead.empty() ? always.name.c_str() : named(lead).c_str())) {
         if (ImGui::Selectable(always.name.c_str(),lead.empty()) && !lead.empty()) play({});
         for (const auto& [id, row] : cast.items()) {
             ImGui::PushID(id.c_str());
@@ -1024,7 +1027,7 @@ void Editor::playerFields() {
     if (!cast.contains(player)) player = lead.empty() && !cast.empty() ? cast.begin().key() : lead;
     if (!cast.empty()) {
         label("Editar");
-        if (ImGui::BeginCombo("##personagem_editado",named(player).c_str())) {
+        if (ui::beginCombo("##personagem_editado",named(player).c_str())) {
             for (const auto& [id, row] : cast.items()) {
                 ImGui::PushID(id.c_str());
                 if (ImGui::Selectable(named(id).c_str(),id == player)) player = id;
@@ -1116,7 +1119,7 @@ void Editor::playerFields() {
         put("starts",starts == Json::array({"kit_amostras"}) ? Json{} : starts);
     };
     back("Corpo","model");
-    if (ImGui::BeginCombo("##corpo",usual ? always.name.c_str() : info ? info->name.c_str() : model.c_str())) {
+    if (ui::beginCombo("##corpo",usual ? always.name.c_str() : info ? info->name.c_str() : model.c_str())) {
         if (ImGui::Selectable(always.name.c_str(),usual) && !usual) {
             put("model",{});
             if (always.model.empty()) put("view",{}); // Esse corpo só tem vista em terceira pessoa.
@@ -1135,7 +1138,7 @@ void Editor::playerFields() {
     back("Vista","view");
     int view = row.value("view",std::string{}) == "primeira";
     ImGui::BeginDisabled(armed);
-    if (ImGui::Combo("##vista",&view,"Terceira pessoa\0Primeira pessoa\0")) {
+    if (ui::combo("##vista",&view,std::array{"Terceira pessoa","Primeira pessoa"})) {
         put("view",view ? Json("primeira") : Json{});
         done();
     }
@@ -1177,7 +1180,7 @@ void Editor::playerFields() {
         if (shown++ % 2 && pairs) ImGui::SameLine(half);
         bool on = carried(gear.id) && !armless;
         ImGui::BeginDisabled(armless);
-        if (ImGui::Checkbox(gear.text,&on)) {
+        if (ui::checkbox(gear.text,&on)) {
             carry([&](std::string_view other) { return other == gear.id ? on : carried(other); });
             done();
         }
@@ -1193,7 +1196,7 @@ void Editor::playerFields() {
         if (shown++ % 2 && pairs) ImGui::SameLine(half);
         bool on = inHand(gear.id);
         ImGui::PushID("mao");
-        if (ImGui::Checkbox(gear.text,&on)) {
+        if (ui::checkbox(gear.text,&on)) {
             Json starts = Json::array();
             for (const auto& other : gears)
                 if (other.counted && carried(other.id) && (std::string_view(other.id) == gear.id ? on : inHand(other.id))) starts.push_back(other.id);
@@ -1208,6 +1211,7 @@ void Editor::playerFields() {
 
 // Procedimentos de socorro: só o que a cena muda fica no rascunho.
 void Editor::treatmentFields() {
+    arrive("Socorro ao jogador");
     if (!section("Socorro ao jogador",false)) return;
     Json own = draft.value("treatments",Json::object());
     bool ended = false;
@@ -1237,7 +1241,7 @@ void Editor::houseInspector(View& view) {
         return;
     }
     if (ruleInspector()) return;
-    ImGui::TextColored(amber,"Casa %s",houses[house].c_str());
+    headline(ICON_HOUSE,("Casa "+houses[house]).c_str());
     ImGui::PushTextWrapPos();
     ImGui::TextDisabled("Clique numa peça ou superfície para ver os campos dela.");
     ImGui::PopTextWrapPos();
@@ -1276,7 +1280,7 @@ void Editor::houseInspector(View& view) {
         if (body == bodies.end()) body = bodies.begin();
         if (body == bodies.end()) return;
         label("Personagem");
-        if (ImGui::BeginCombo("##personagem",body->name.data())) {
+        if (ui::beginCombo("##personagem",body->name.data())) {
             for (auto other = bodies.begin(); other != bodies.end(); ++other)
                 if (ImGui::Selectable(other->name.data(),other == body)) mover = other->id;
             ImGui::EndCombo();
@@ -1315,6 +1319,13 @@ void Editor::inspector(View& view) {
     else if (lots.active()) {
         reshape(lots.properties(district));
         lifeSection(true);
+    }
+    else if (workspace.space == Space::Occurrences) {
+        headline(ICON_FLAG,occurrences.active() ? occurrences.title().c_str() : "Nenhuma ocorrência aberta");
+        ImGui::PushTextWrapPos();
+        ImGui::TextColored(skin::soft,occurrences.active() ? "Escolha um item da lista ou um marcador na cena." :
+            "Uma ocorrência reúne o contrato, a abertura, os vestígios e as criaturas de uma missão. Escolha uma na lista ou crie outra no lugar aberto.");
+        ImGui::PopTextWrapPos();
     }
     else if (!itemInspector()) houseInspector(view);
     ImGui::EndDisabled();

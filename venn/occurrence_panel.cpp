@@ -15,7 +15,7 @@ using Json = nlohmann::json;
 using glm::dvec3;
 using glm::vec3;
 using mapview::field;
-using ui::amber;
+using ui::accent;
 using ui::warning;
 
 Json::json_pointer at(const std::string& path) { return Json::json_pointer(path); }
@@ -458,7 +458,7 @@ bool OccurrencePanel::viewport(const Overlay& overlay, vec3& eye) {
             dvec3(overlay.eye+ray*glm::dot(anchor-overlay.eye,overlay.forward)-anchor));
     for (const auto& marker : list) {
         const bool chosen = marker.path == selected;
-        const ImU32 color = chosen ? ImGui::GetColorU32(amber) : IM_COL32(190,220,205,230);
+        const ImU32 color = chosen ? ImGui::GetColorU32(accent) : IM_COL32(190,220,205,230);
         const vec3 p = chosen ? position(marker.path) : marker.position;
         if (chosen && marker.reach > 0)
             overlay.ring(p,vec3(marker.reach,0,0),vec3(0,0,marker.reach),color);
@@ -488,7 +488,7 @@ bool OccurrencePanel::viewport(const Overlay& overlay, vec3& eye) {
 }
 
 std::string OccurrencePanel::blocked(std::string_view operation, bool sceneDirty) const {
-    if (draft.is_null()) return "Escolha uma ocorrência na barra.";
+    if (draft.is_null()) return "Escolha uma ocorrência na aba Ocorrências.";
     if (dirty() || sceneDirty) return "Salve as alterações primeiro.";
     if (running("prepare")) return "Há um preparo em andamento.";
     if (exporting()) return "Há uma exportação em andamento.";
@@ -513,7 +513,7 @@ Json OccurrencePanel::selector(float space) {
     width += 2*style.WindowPadding.x+style.ScrollbarSize;
     ImGui::SetNextItemWidth(space);
     ImGui::SetNextWindowSizeConstraints({width,0},{width,ui::px(460)});
-    if (!ImGui::BeginCombo("##ocorrencia",current.c_str(),ImGuiComboFlags_HeightLargest)) {
+    if (!ui::beginCombo("##ocorrencia",current.c_str(),ImGuiComboFlags_HeightLargest)) {
         if (!draft.is_null()) hint(describe(draft.at("local")).c_str());
         return action;
     }
@@ -541,7 +541,7 @@ Json OccurrencePanel::selector(float space) {
     if (rows.empty() && listing.at("errors").empty()) ImGui::TextDisabled("Nenhuma ocorrência ainda.");
     ImGui::Separator();
     if (command("Nova ocorrência aqui",{})) action = {{"op","new"}};
-    if (command("Preparar a cena",blocked("prepare",unsavedScene))) action = {{"op","prepare"},{"id",saved.at("id")}};
+    if (command("Preparar a cena",blocked("prepare",unsavedScene))) action = operate("prepare");
     if (command(!draft.is_null() && token.is_null() ? "Descartar a ocorrência nova" : "Descartar alterações",
                 dirty() ? "" : "Não há alterações na ocorrência.")) discard();
     ImGui::EndCombo();
@@ -551,13 +551,13 @@ Json OccurrencePanel::selector(float space) {
 Json OccurrencePanel::playMenu(bool sceneDirty) {
     Json action;
     const auto name = token.is_null() ? std::string("a ocorrência") : words(saved,"id");
-    if (command(("Preparar "+name).c_str(),blocked("prepare",sceneDirty))) action = {{"op","prepare"},{"id",saved.at("id")}};
-    if (command(("Jogar "+name).c_str(),blocked("play",sceneDirty))) action = {{"op","play"},{"id",saved.at("id")}};
+    if (command(("Preparar "+name).c_str(),blocked("prepare",sceneDirty))) action = operate("prepare");
+    if (command(("Jogar "+name).c_str(),blocked("play",sceneDirty))) action = operate("play");
     return action;
 }
 
 Json OccurrencePanel::createMenu(const Camera& camera) {
-    const std::string closed = draft.is_null() ? "Escolha uma ocorrência na barra." : "";
+    const std::string closed = draft.is_null() ? "Escolha uma ocorrência na aba Ocorrências." : "";
     auto once = [&](bool present, const char* reason) { return !closed.empty() ? closed : present ? std::string(reason) : closed; };
     if (command("Vestígio",closed)) add("/vestigios",camera);
     if (command("Ponto de vigília",closed)) add("/vigilia",camera);
@@ -595,13 +595,12 @@ void OccurrencePanel::add(const std::string& kind, const Camera& camera) {
     reveal = true;
 }
 
-void OccurrencePanel::row(const std::string& path, const char* label) {
+void OccurrencePanel::row(const std::string& path, const char* icon, const std::string& label, const char* note, float indent) {
     const bool chosen = selected == path;
     const bool troubled = std::ranges::any_of(notes,[&](const Problem& note) { return item(note.target) == path; });
     ImGui::PushID(path.c_str());
-    if (troubled) ImGui::PushStyleColor(ImGuiCol_Text,warning);
-    if (ImGui::Selectable(label,chosen)) selected = path;
-    if (troubled) ImGui::PopStyleColor();
+    if (ui::row(label.c_str(),chosen,{.icon = icon,.note = troubled ? "!" : note,.indent = indent,
+                                      .tint = troubled ? warning : skin::dim,.ink = troubled ? warning : skin::text})) selected = path;
     if (chosen && reveal) {
         ImGui::SetScrollHereY();
         reveal = false;
@@ -609,52 +608,83 @@ void OccurrencePanel::row(const std::string& path, const char* label) {
     ImGui::PopID();
 }
 
-void OccurrencePanel::missing(const char* kind, const char* label) {
-    ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    if (ImGui::Selectable((std::string("+  ")+label+"##"+kind).c_str())) wanted = kind;
-    ImGui::PopStyleColor();
+void OccurrencePanel::missing(const char* kind, const char* label, float indent) {
+    ImGui::PushID(kind);
+    if (ui::row(label,false,{.icon = ICON_PLUS,.indent = indent,.ink = skin::dim})) wanted = kind;
+    ImGui::PopID();
     hint(std::string_view(kind) == "/vigilia" ? "Põe um ponto onde está a câmera." : "Põe no ponto que está no centro da vista 3D.");
 }
 
 Json OccurrencePanel::outline() {
     if (draft.is_null()) {
+        ImGui::Dummy({0,ui::px(4)});
         ImGui::PushTextWrapPos();
-        ImGui::TextDisabled("Nenhuma ocorrência aberta. Escolha uma na barra ou crie uma nova.");
+        ImGui::TextColored(skin::soft,"Nenhuma ocorrência aberta. Escolha uma acima ou crie outra no lugar aberto.");
         ImGui::PopTextWrapPos();
         return nullptr;
     }
-    row("/contrato","Contrato");
-    row("/local",("Local: "+describe(draft.at("local"))).c_str());
-    row("/abertura/olho","Abertura");
+    const float inside = ui::px(14);
+    const auto count = [](size_t n) { return n ? std::to_string(n) : std::string(); };
+    ui::group("Configuração");
+    row("/contrato",ICON_FILE_TEXT,"Contrato");
+    row("/local",ICON_MAP_PIN,"Local e elenco",describe(draft.at("local")).c_str());
+    row("/abertura/olho",ICON_VIDEO,"Abertura");
     if (field(draft.at("abertura"),"degrau").is_null()) missing("/abertura/degrau","Degrau");
-    else row("/abertura/degrau","Degrau");
-    const auto& traces = draft.at("vestigios");
-    ImGui::TextDisabled("Vestígios");
-    ImGui::Indent();
-    for (size_t i = 0; i < traces.size(); ++i)
-        row("/vestigios/"+std::to_string(i)+"/posicao",traceName(traces[i],i).c_str());
-    missing("/vestigios","Vestígio");
-    ImGui::Unindent();
-    ImGui::TextDisabled("Vigília");
-    ImGui::Indent();
-    for (size_t i = 0; i < draft.at("vigilia").size(); ++i)
-        row("/vigilia/"+std::to_string(i),("Ponto "+std::to_string(i+1)).c_str());
-    missing("/vigilia","Ponto de vigília");
-    ImGui::Unindent();
+    else row("/abertura/degrau",ICON_FOOTPRINTS,"Degrau");
     if (draft.at("deposito").is_null()) missing("/deposito","Depósito");
-    else row("/deposito/posicao","Depósito");
-    if (!draft.at("disjuntor").is_null()) row("/disjuntor","Quadro de luz");
+    else row("/deposito/posicao",ICON_PACKAGE,"Depósito");
+    if (!draft.at("disjuntor").is_null()) row("/disjuntor",ICON_ZAP,"Quadro de luz");
     else if (housed()) missing("/disjuntor","Quadro de luz");
-    ImGui::TextDisabled("Criaturas");
-    ImGui::Indent();
-    if (const auto found = draft.find("criaturas"); found != draft.end()) for (size_t i = 0; i < found->size(); ++i)
-        row("/criaturas/"+std::to_string(i)+"/posicao",creatureName((*found)[i]).c_str());
+    const auto& traces = draft.at("vestigios");
+    ui::group(("Vestígios  "+count(traces.size())).c_str());
+    for (size_t i = 0; i < traces.size(); ++i)
+        row("/vestigios/"+std::to_string(i)+"/posicao",ICON_FINGERPRINT,traceName(traces[i],i),"",inside);
+    missing("/vestigios","Vestígio",inside);
+    ui::group(("Pontos de vigília  "+count(draft.at("vigilia").size())).c_str());
+    for (size_t i = 0; i < draft.at("vigilia").size(); ++i)
+        row("/vigilia/"+std::to_string(i),ICON_EYE,"Ponto "+std::to_string(i+1),"",inside);
+    missing("/vigilia","Ponto de vigília",inside);
+    const auto found = draft.find("criaturas");
+    const size_t living = found == draft.end() ? 0 : found->size();
+    ui::group(("Criaturas  "+count(living)).c_str());
+    for (size_t i = 0; i < living; ++i)
+        row("/criaturas/"+std::to_string(i)+"/posicao",ICON_BUG,creatureName((*found)[i]),"",inside);
     ImGui::PushTextWrapPos();
     ImGui::TextDisabled("Arraste da Biblioteca uma espécie publicada.");
     ImGui::PopTextWrapPos();
-    ImGui::Unindent();
     return nullptr;
 }
+
+std::string OccurrencePanel::title() const {
+    if (draft.is_null()) return {};
+    const auto& name = words(draft,"titulo");
+    const auto label = token.is_null() ? std::string("Ocorrência nova") : words(saved,"id");
+    return name.empty() ? label : label+"  ·  "+name;
+}
+
+Json OccurrencePanel::playButtons(bool sceneDirty) {
+    Json action;
+    const auto button = [&](const char* text, const char* operation, bool main) {
+        const auto why = blocked(operation,sceneDirty);
+        ImGui::BeginDisabled(!why.empty());
+        const bool pressed = main ? ui::primary(text,{-FLT_MIN,0}) : ImGui::Button(text,{-FLT_MIN,0});
+        ImGui::EndDisabled();
+        if (!why.empty()) hint(why.c_str());
+        if (pressed) action = operate(operation);
+        return why;
+    };
+    const auto why = button(ICON_PLAY "  Jogar a ocorrência","play",true);
+    button(ICON_HOURGLASS "  Preparar a cena","prepare",false);
+    if (!why.empty()) {
+        ImGui::PushTextWrapPos();
+        ImGui::TextColored(skin::notice,"%s",why.c_str());
+        ImGui::PopTextWrapPos();
+    }
+    return action;
+}
+
+bool OccurrencePanel::canAim() const { return !draft.is_null() && pinned(selected); }
+void OccurrencePanel::aim(const Camera& camera) { place(selected,camera.aim()); }
 
 void OccurrencePanel::point(const std::string& path, Camera& camera) {
     const auto p = position(path);
@@ -683,7 +713,7 @@ void OccurrencePanel::local() {
     };
     bool moved = false;
     ui::label("Arquivo");
-    if (ImGui::BeginCombo("##arquivo",source.c_str())) {
+    if (ui::beginCombo("##arquivo",source.c_str())) {
         for (const auto& file : files)
             if (ImGui::Selectable(file.source.c_str(),file.source == source) && file.source != source) {
                 if (file.neighborhood) local = {{"bairro",file.source},{"casa",nullptr},{"revisao",""}};
@@ -697,7 +727,7 @@ void OccurrencePanel::local() {
     if (neighborhood && !moved) {
         const Json casa = local.at("casa");
         ui::label("Casa");
-        if (ImGui::BeginCombo("##casa",casa.is_null() ? "Sem casa" : casa.get_ref<const std::string&>().c_str())) {
+        if (ui::beginCombo("##casa",casa.is_null() ? "Sem casa" : casa.get_ref<const std::string&>().c_str())) {
             Json next = casa;
             if (ImGui::Selectable("Sem casa",casa.is_null())) next = nullptr;
             const auto file = std::ranges::find(files,source,&Place::source);
@@ -717,7 +747,7 @@ void OccurrencePanel::local() {
     std::string label = cast;
     for (const auto& row : listing.at("casts")) if (row.at("id") == cast) label = words(row,"label");
     ui::label("Elenco");
-    if (ImGui::BeginCombo("##elenco",label.c_str())) {
+    if (ui::beginCombo("##elenco",label.c_str())) {
         for (const auto& row : listing.at("casts"))
             if (ImGui::Selectable(words(row,"label").c_str(),row.at("id") == cast)) chosen = words(row,"id");
         ImGui::EndCombo();
@@ -745,7 +775,7 @@ void OccurrencePanel::player() {
     const auto known = std::ranges::find(cast,current,&std::pair<std::string,std::string>::first);
     const std::string shown = inherited ? "O da cena" : usual ? usualPlayable().name + " (de sempre)" : known == cast.end() ? current : known->second;
     ui::label("Personagem");
-    if (ImGui::BeginCombo("##personagem",shown.c_str())) {
+    if (ui::beginCombo("##personagem",shown.c_str())) {
         if (ImGui::Selectable("O da cena",inherited)) draft.erase("jogador");
         if (ImGui::Selectable((usualPlayable().name + " (de sempre)").c_str(),usual)) draft["jogador"] = Playable::usual;
         for (const auto& [id, name] : cast) if (ImGui::Selectable(name.c_str(),current == id)) draft["jogador"] = id;
@@ -785,7 +815,7 @@ void OccurrencePanel::citations() {
         any = true;
         ImGui::PushID(rule.id.c_str());
         ImGui::BeginDisabled(!rule.bound && !on); // Citada, ela ainda pode ser desmarcada.
-        if (ImGui::Checkbox(rule.name.c_str(),&on)) turned = rule.id;
+        if (ui::checkbox(rule.name.c_str(),&on)) turned = rule.id;
         ImGui::EndDisabled();
         hint(!rule.bound ? "Sem blueprint, esta regra não faz nada. Escolha um para ela em Regras da cena." :
              rule.automatic ? "Esta regra está sempre ligada: vale com ou sem esta marca." : rule.id.c_str());
@@ -844,7 +874,7 @@ void OccurrencePanel::opening(Camera& camera) {
     paragraph(row,"aviso","Aviso");
     if (housed()) {
         bool cab = row.at("cabine").get<bool>();
-        if (ImGui::Checkbox("Começa dentro da picape",&cab)) row["cabine"] = cab;
+        if (ui::checkbox("Começa dentro da picape",&cab)) row["cabine"] = cab;
         hint("Precisa de um elenco com picape e do degrau por onde o jogador desce.");
     }
     if (ImGui::Button("Usar a câmera atual",{-1,0})) {
@@ -922,7 +952,7 @@ void OccurrencePanel::creature(size_t index, Camera& camera) {
         auto label = [&](const Json& entry) { return words(entry,nameKey).empty() ? words(entry,idKey) : words(entry,nameKey); };
         std::string shown = now.empty() ? "Escolher" : now;
         for (const auto& entry : list) if (entry.at(idKey) == now) shown = label(entry);
-        if (!ImGui::BeginCombo(key,shown.c_str())) return;
+        if (!ui::beginCombo(key,shown.c_str())) return;
         const Json before = value;
         for (size_t i = 0; i < list.size(); ++i) {
             ImGui::PushID(int(i));
@@ -980,7 +1010,7 @@ void OccurrencePanel::creature(size_t index, Camera& camera) {
             const auto found = std::ranges::find(traumas,Json(id));
             bool has = found != traumas.end();
             ImGui::PushID(id.c_str());
-            if (ImGui::Checkbox(label.c_str(),&has)) {
+            if (ui::checkbox(label.c_str(),&has)) {
                 if (has) traumas.push_back(id);
                 else traumas.erase(found);
             }
@@ -1012,7 +1042,7 @@ void OccurrencePanel::creature(size_t index, Camera& camera) {
     if (ui::section("Território e hospedeiro")) {
         auto& land = row.at("territorio");
         bool has = !land.is_null();
-        if (ImGui::Checkbox("Tem território",&has)) land = has ? Json{{"centro",row.at("posicao")},{"raio",5.}} : Json();
+        if (ui::checkbox("Tem território",&has)) land = has ? Json{{"centro",row.at("posicao")},{"raio",5.}} : Json();
         if (!land.is_null()) {
             ImGui::PushID("territorio");
             point("/criaturas/"+std::to_string(index)+"/territorio/centro",camera);
@@ -1031,9 +1061,13 @@ void OccurrencePanel::creature(size_t index, Camera& camera) {
 Json OccurrencePanel::inspector(Camera camera) {
     if (draft.is_null() || selected.empty()) return nullptr;
     const std::string path = selected;
-    auto title = [](const std::string& text) {
-        ImGui::TextColored(amber,"%s",text.c_str());
-        ImGui::Spacing();
+    auto title = [this](const std::string& text) {
+        const char* icon = selected == "/contrato" ? ICON_FILE_TEXT : selected == "/local" ? ICON_MAP_PIN :
+            selected.starts_with("/abertura/olho") ? ICON_VIDEO : selected.starts_with("/abertura") ? ICON_FOOTPRINTS :
+            selected.starts_with("/vestigios/") ? ICON_FINGERPRINT : selected.starts_with("/criaturas/") ? ICON_BUG :
+            selected.starts_with("/vigilia/") ? ICON_EYE : selected == "/disjuntor" ? ICON_ZAP : ICON_PACKAGE;
+        ui::headline(icon,text.c_str(),this->title().c_str());
+        ImGui::Dummy({0,ui::px(4)});
     };
     // Mudar de item não pode levar o campo em edição para o item novo.
     ImGui::PushID(path.c_str());
@@ -1070,7 +1104,10 @@ Json OccurrencePanel::inspector(Camera camera) {
             point(path,camera);
         }
         ImGui::Spacing();
-        if (ImGui::Button("Remover",{-1,0})) {
+        ui::redButton();
+        const bool removed = ImGui::Button(ICON_TRASH_2 "  Remover",{-FLT_MIN,0});
+        ImGui::PopStyleColor(4);
+        if (removed) {
             if (listed) {
                 auto& list = draft.at(slot.parent_pointer());
                 list.erase(index);

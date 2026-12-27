@@ -41,10 +41,16 @@ public:
     void create(const Camera& camera);  // Ocorrência nova no lugar aberto, com o início na câmera.
     bool begin(glm::vec3& eye, glm::vec3& forward) const; // Leva a câmera ao início; falso se não há ocorrência.
 
-    Json selector(float width);         // Combo da barra: todas, Nova, Preparar, Descartar.
+    Json selector(float width);         // Combo: todas, Nova, Preparar, Descartar.
     Json outline();                     // Itens na lista.
     Json inspector(Camera camera);      // Campos do item escolhido.
     Json playMenu(bool sceneDirty);     // Preparar e Jogar a ocorrência.
+    Json playButtons(bool sceneDirty);  // Os mesmos, como botões, com o que falta para jogar.
+    std::string blocked(std::string_view operation, bool sceneDirty) const; // "play" ou "prepare": por que não se pode; vazio se pode.
+    Json operate(const char* operation) const { return {{"op",operation},{"id",saved.at("id")}}; }
+    std::string title() const;          // Identificador e título do rascunho; vazio se não há ocorrência.
+    bool canAim() const;                // O item escolhido tem um ponto na cena.
+    void aim(const Camera& camera);     // Leva esse ponto para a superfície do centro da vista.
     Json createMenu(const Camera& camera); // Vestígio, vigília, depósito e quadro.
     // Criaturas: o indivíduo fica no manifesto; a espécie é lida para saber partes, sentidos e contramedidas.
     bool active() const { return !draft.is_null(); }
@@ -114,13 +120,12 @@ private:
     bool here(const Json& local) const;
     bool housed() const; // O local tem uma casa, e com ela o quadro de luz e a picape.
     bool running(const char* kind) const;
-    std::string blocked(std::string_view operation, bool sceneDirty) const; // Por que não se pode; vazio se pode.
     std::vector<Marker> markers() const;
     glm::vec3 position(const std::string& path) const; // Na vista.
     void place(const std::string& path, glm::vec3 point);
     void add(const std::string& kind, const Camera& camera);
-    void row(const std::string& path, const char* label);
-    void missing(const char* kind, const char* label);
+    void row(const std::string& path, const char* icon, const std::string& label, const char* note = "", float indent = 0);
+    void missing(const char* kind, const char* label, float indent = 0);
     void point(const std::string& path, Camera& camera);
     void local();
     void contract();

@@ -24,8 +24,8 @@ namespace {
 constexpr float opening = .32f;  // Tangente de meia abertura vertical.
 constexpr float upright = 1.5707f;
 constexpr float cell = 2;        // Pixels por casa da máscara do contorno.
-constexpr ImU32 background = IM_COL32(15,22,25,255), gridInk = IM_COL32(38,50,53,255), axisInk = IM_COL32(58,75,78,255);
-constexpr ImU32 amberInk = IM_COL32(242,176,96,255), lethalInk = IM_COL32(232,88,76,255);
+constexpr ImU32 background = IM_COL32(23,28,32,255), gridInk = IM_COL32(38,50,53,255), axisInk = IM_COL32(58,75,78,255);
+constexpr ImU32 accentInk = IM_COL32(120,245,203,255), lethalInk = IM_COL32(232,88,76,255);
 constexpr ImU32 bloodInk = IM_COL32(112,16,12,255); // Ferida na sala de teste.
 
 ImU32 shade(ImU32 color, float light, CreatureView::Tone tone) {
@@ -33,7 +33,7 @@ ImU32 shade(ImU32 color, float light, CreatureView::Tone tone) {
     float c[3];
     for (int i = 0; i < 3; ++i) c[i] = float((color >> (8*i)) & 0xff);
     if (tone == Tone::Marked || tone == Tone::Lethal) {
-        const ImU32 ink = tone == Tone::Lethal ? lethalInk : amberInk;
+        const ImU32 ink = tone == Tone::Lethal ? lethalInk : accentInk;
         for (int i = 0; i < 3; ++i) c[i] += (float((ink >> (8*i)) & 0xff)-c[i])*.34f;
         light *= 1.12f;
     } else if (tone == Tone::Faded) {
@@ -416,7 +416,7 @@ CreatureView::Pointed CreatureView::draw(const Area& area, std::span<const Tone>
     pour(list,soup.size(),[&](std::size_t from, std::size_t count, ImDrawVert* out) {
         std::memcpy(out,soup.data()+from,count*sizeof(ImDrawVert));
     });
-    for (const auto& s : strokes) list.AddLine(s.from,s.to,s.tone == Tone::Lethal ? lethalInk : amberInk,px(2));
+    for (const auto& s : strokes) list.AddLine(s.from,s.to,s.tone == Tone::Lethal ? lethalInk : accentInk,px(2));
     if (volume.height > 0 && volume.radius > 0) {
         cylinder(list,camera.lens(),{},{1,0,0,0},volume,IM_COL32(120,190,200,190),px(1.4f));
     }
@@ -584,7 +584,7 @@ void LabView::body(ImDrawList& list, const Orbit::Lens& lens, const CreatureLab&
     if (!model.ready() || worn.size() != ranges.size()) {
         const auto& size = c.species().model;
         return cylinder(list,lens,feet,turn,{std::max(.05f,size.height),std::max(.03f,size.radius)},
-                        c.alive() ? amberInk : IM_COL32(130,130,126,255),px(1.6f));
+                        c.alive() ? accentInk : IM_COL32(130,130,126,255),px(1.6f));
     }
     const auto source = model.vertices();
     projected.resize(source.size());
@@ -713,7 +713,7 @@ std::optional<vec3> LabView::draw(const Area& area, const CreatureLab& lab, cons
     const vec3 feet = c.feet(), up = c.up();
     // Uma criatura pequena some na sala inteira: o anel tem um tamanho mínimo na tela.
     const float depth = std::max(lens.near,lens.local(center).z);
-    if (!chasing) ring(list,lens,feet,std::max(form.radius*1.5f,px(9)*depth/lens.focal),faded(amberInk,there ? 230 : 110),px(1.5f));
+    if (!chasing) ring(list,lens,feet,std::max(form.radius*1.5f,px(9)*depth/lens.focal),faded(accentInk,there ? 230 : 110),px(1.5f));
     if (there) body(list,lens,lab,model,worn);
     place(true);
     list.Flags = smooth;
@@ -722,18 +722,18 @@ std::optional<vec3> LabView::draw(const Area& area, const CreatureLab& lab, cons
         const vec3 front = c.orientation()*vec3(0,0,1), side = glm::cross(up,front);
         const float reach = std::max(px(34)*depth/lens.focal,form.radius*3), head = reach*.28f;
         const vec3 tip = center+front*reach;
-        const ImU32 ink = c.speed() > .01f ? amberInk : faded(amberInk,130);
+        const ImU32 ink = c.speed() > .01f ? accentInk : faded(accentInk,130);
         lens.line(list,center+front*(reach*.35f),tip,ink,px(2.4f));
         lens.line(list,tip,tip-front*head+side*(head*.7f),ink,px(2.4f));
         lens.line(list,tip,tip-front*head-side*(head*.7f),ink,px(2.4f));
     }
     if (const auto& d = c.decision(); c.alive() && (d.act == Decision::Act::Conduct || d.act == Decision::Act::Attack) &&
                                       glm::distance(d.point,feet) > .15f) {
-        dashes(list,lens,center,d.point,faded(amberInk,150),px(1.2f));
+        dashes(list,lens,center,d.point,faded(accentInk,150),px(1.2f));
         if (const vec3 p = lens.local(d.point); p.z > lens.near) {
             const ImVec2 at = lens.screen(p);
             const float r = px(5);
-            list.AddQuad({at.x,at.y-r},{at.x+r,at.y},{at.x,at.y+r},{at.x-r,at.y},amberInk,px(1.6f));
+            list.AddQuad({at.x,at.y-r},{at.x+r,at.y},{at.x,at.y+r},{at.x-r,at.y},accentInk,px(1.6f));
         }
     }
 

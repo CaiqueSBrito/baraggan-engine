@@ -352,11 +352,13 @@ bool readMaterials(const std::string& path, std::vector<std::string>& names, boo
 
 bool confirm(const char* button, const char* problem, bool enter) {
     if (problem) warn(problem);
-    ImGui::BeginDisabled(problem != nullptr);
-    const bool submit = ImGui::Button(button) || (enter && !problem);
-    ImGui::EndDisabled();
+    ui::foot({"Cancelar",button});
+    const bool cancel = ui::choice("Cancelar");
     ImGui::SameLine();
-    if (ImGui::Button("Cancelar") || submit) ImGui::CloseCurrentPopup();
+    ImGui::BeginDisabled(problem != nullptr);
+    const bool submit = ui::primary(button) || (enter && !problem);
+    ImGui::EndDisabled();
+    if (cancel || submit) ImGui::CloseCurrentPopup();
     return submit;
 }
 } // namespace
@@ -365,11 +367,12 @@ Json LibraryPanel::draw(const Contents& contents) {
     constexpr const char* names[Categories] = {"Modelos","Prefabs","Materiais","Sons","Blueprints","Prontos","Criaturas","Personagens"};
     Json action;
     ImGui::PushID("biblioteca");
-    if (ImGui::BeginChild("##categorias",{px(118),0}))
+    constexpr const char* icons[Categories] = {ICON_BOX,ICON_BOXES,ICON_PALETTE,ICON_AUDIO_LINES,ICON_WORKFLOW,"",ICON_BUG,ICON_USERS};
+    if (ImGui::BeginChild("##categorias",{px(136),0}))
         for (int i = 0; i < Categories; ++i) {
             if (i == Ready) continue; // É a segunda aba de Blueprints.
             const bool current = open == i || (i == Blueprints && open == Ready);
-            if (ImGui::Selectable(names[i],current) && !current) open = i;
+            if (ui::row(names[i],current,{.icon = icons[i]}) && !current) open = i;
         }
     ImGui::EndChild();
     ImGui::SameLine();
@@ -403,7 +406,7 @@ Json LibraryPanel::items(const Contents& contents) {
         ImGui::SetItemTooltip("Buscar pelo nome, ID ou categoria do modelo.");
         ImGui::SameLine();
         ImGui::SetNextItemWidth(std::min(px(170),ImGui::GetContentRegionAvail().x*.4f));
-        if (ImGui::BeginCombo("##categoria",filter.empty() ? "Todas as categorias" : filter.c_str(),ImGuiComboFlags_HeightLarge)) {
+        if (ui::beginCombo("##categoria",filter.empty() ? "Todas as categorias" : filter.c_str(),ImGuiComboFlags_HeightLarge)) {
             if (ImGui::Selectable("Todas as categorias",filter.empty())) {
                 changed |= !filter.empty();
                 filter.clear();
@@ -433,7 +436,7 @@ Json LibraryPanel::items(const Contents& contents) {
     const float room = ImGui::GetContentRegionAvail().x;
     ImGui::Dummy({std::max(1.f,room),ImGui::GetFrameHeight()});
     line(*ImGui::GetWindowDrawList(),{at.x,at.y+ImGui::GetStyle().FramePadding.y},at.x+room,
-         ImGui::GetColorU32(blocked ? amber : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled)),help);
+         ImGui::GetColorU32(blocked ? notice : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled)),help);
     ImGui::SetItemTooltip("%s",help);
 
     if (changed) ImGui::SetNextWindowScroll({-1,0});
@@ -568,13 +571,13 @@ bool LibraryPanel::card(const Contents& contents, const std::string& id, float w
                           open == Models ? thumbnail(entry) : partThumbnail(entry,contents.catalog));
             y += side+px(3);
         }
-        line(draw,{pos.x+inset,y},pos.x+width-inset,ImGui::GetColorU32(selected ? amber : ImGui::GetStyleColorVec4(ImGuiCol_Text)),title);
+        line(draw,{pos.x+inset,y},pos.x+width-inset,ImGui::GetColorU32(selected ? accent : ImGui::GetStyleColorVec4(ImGuiCol_Text)),title);
         if (open == Species) line(draw,{pos.x+inset,y+ImGui::GetTextLineHeight()},pos.x+width-inset,ImGui::GetColorU32(ImGuiCol_TextDisabled),text(entry,"estado"));
         if (open == Ready) {
             const std::string owner = text(entry,"grupo")+" · Para: "+readyOwner(entry);
             line(draw,{pos.x+inset,y+ImGui::GetTextLineHeight()},pos.x+width-inset,ImGui::GetColorU32(ImGuiCol_TextDisabled),owner);
         }
-        draw.AddRect(pos,{pos.x+width,pos.y+height},selected ? ImGui::GetColorU32(amber) : ImGui::GetColorU32(ImGuiCol_Border),3);
+        draw.AddRect(pos,{pos.x+width,pos.y+height},selected ? ImGui::GetColorU32(accent) : ImGui::GetColorU32(ImGuiCol_Border),3);
     }
     // Uma criatura pode ser arrastada sempre: ao soltar, o editor diz por que ela não entra.
     if ((open == Species || !contents.blocked) && ImGui::BeginDragDropSource()) {
@@ -627,7 +630,7 @@ bool LibraryPanel::inspector(const Contents& contents, Json& action) {
     if (!item.is_object()) return false;
     const auto& name = text(item,"name");
     ImGui::PushID("item_da_biblioteca");
-    ImGui::PushStyleColor(ImGuiCol_Text,amber);
+    ImGui::PushStyleColor(ImGuiCol_Text,accent);
     wrapped("",shownPrefab || name.empty() ? shown : name);
     ImGui::PopStyleColor();
     state(shownPrefab ? "Prefab da Biblioteca" : "Modelo da Biblioteca");
@@ -647,7 +650,7 @@ bool LibraryPanel::inspector(const Contents& contents, Json& action) {
     wrapped("ID: ",shown);
     wrapped("Categoria: ",text(item,"category"));
     if (const auto& duplicate = text(item,"duplicate"); !duplicate.empty()) {
-        ImGui::PushStyleColor(ImGuiCol_Text,amber);
+        ImGui::PushStyleColor(ImGuiCol_Text,accent);
         wrapped("Duplicata de: ",duplicate);
         ImGui::PopStyleColor();
     }

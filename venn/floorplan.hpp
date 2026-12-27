@@ -76,6 +76,7 @@ private:
     std::string house, inspected;
     std::string shown; // Escolha vista no quadro anterior; diferença = escolha vinda de fora.
     int floor = 0, highest = 0, frame = -1;
+    std::array<bool, 5> unfolded{true}; // Grupos abertos na lista, na ordem de Kind.
     Tool tool = Tool::Select;
     bool deform = true; // Arrastar muda o tamanho; senão, leva a peça inteira.
     Gesture gesture = Gesture::None;
@@ -94,10 +95,12 @@ private:
 
     void describe(const Json& sheet);
     void chooseFloor(int level);
+    std::string nameOf(const Element& e) const;
     void toolbar();
     void elementList(std::string& element, bool reveal);
     void syncInspector(const Element* chosen);
     void canvas(const Canvas& map, const Json& damage, const Element* chosen, std::string& element, Json& action);
+    void outerSizes(const Canvas& map) const;
     void inspector(const Json& damage, const Element* chosen, std::string& element, Json& action);
     void diagnose(const Json& damage, const Element* chosen, std::string& element);
     const Element* find(std::string_view id) const;

@@ -39,6 +39,8 @@ public:
     void hush();                      // Solta o som da sala de teste; ele volta com a sala na tela.
 
     const Json& listing() const { return shelf; } // Resposta de `list`; nula antes dela.
+    // Título do painel dos campos: a etapa aberta.
+    std::string heading() const { return draft.is_null() ? "Ficha da espécie" : "Etapa 0"+std::to_string(step)+" / 07"; }
     std::string opened() const { return draft.is_null() ? std::string{} : draft.at("id").get<std::string>(); }
     const std::string& selection() const { return item; }
     int currentStep() const { return step; }

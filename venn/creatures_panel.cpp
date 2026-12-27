@@ -73,7 +73,7 @@ bool creaturesPanel(Json& draft, const Json& saved, const Json& shelf, const Vie
         return id + (casa.empty() ? "  ·  Fora das casas" : "  ·  Casa " + casa);
     };
     const std::string preview = selected.empty() ? "Nenhuma" : shown(selected);
-    if (ImGui::BeginCombo("##selecionada", preview.c_str())) {
+    if (ui::beginCombo("##selecionada", preview.c_str())) {
         for (const auto& id : ids) {
             const bool chosen = id == selected;
             if (ImGui::Selectable(shown(id).c_str(), chosen)) selected = id;
@@ -129,7 +129,7 @@ bool creaturesPanel(Json& draft, const Json& saved, const Json& shelf, const Vie
                 break;
             }
         }
-        if (ImGui::BeginCombo("##especie", specLabel.c_str())) {
+        if (ui::beginCombo("##especie", specLabel.c_str())) {
             for (const auto& [id, name] : published) {
                 const bool chosen = id == currentSpec;
                 if (ImGui::Selectable(name.c_str(), chosen) && !chosen) {

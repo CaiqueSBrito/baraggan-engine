@@ -17,10 +17,11 @@ using namespace ui;
 namespace {
 constexpr const char* sizes[] = {"100%","125%","150%"};
 
-struct Tab { Space space; const char *name, *shortcut; };
+struct Tab { Space space; const char *icon, *name, *shortcut; };
 constexpr Tab tabs[] = {
-    {Space::Scene,"Cena","Ctrl+1"},{Space::Plan,"Planta","Ctrl+2"},{Space::Blueprint,"Blueprint","Ctrl+3"},
-    {Space::Creatures,"Criaturas","Ctrl+4"},{Space::Play,"Teste","Ctrl+5"},
+    {Space::Scene,ICON_BOX,"Cena","Ctrl+1"},{Space::Plan,ICON_PANELS_TOP_LEFT,"Planta","Ctrl+2"},
+    {Space::Blueprint,ICON_WORKFLOW,"Blueprint","Ctrl+3"},{Space::Creatures,ICON_BUG,"Criaturas","Ctrl+4"},
+    {Space::Test,ICON_PLAY,"Teste","Ctrl+5"},{Space::Occurrences,ICON_FLAG,"Ocorrências","Ctrl+6"},
 };
 
 struct Key { const char *keys, *what; };
@@ -36,7 +37,7 @@ constexpr Key keys[] = {
     {"Alt + clique","Escolher a peça que está atrás"},
     {"1   /   2   /   3","Mover, girar e escala; repetir a tecla solta a ferramenta"},
     {"Alt no arraste","Ignorar o ímã"},
-    {"Ctrl+1   /   2   /   3   /   4   /   5","Cena, Planta, Blueprint, Criaturas e Teste"},
+    {"Ctrl+1   a   6","Cena, Planta, Blueprint, Criaturas, Teste e Ocorrências"},
     {"Ctrl+B","Abrir ou recolher a gaveta"},
     {"Ctrl+Espaço","Só a cena, sem painéis"},
     {"F5   /   Shift+F5","Jogar do início ou daqui"},
@@ -89,7 +90,30 @@ bool textLine(const char* id, const std::string& text, const ImVec4& color, floa
     }
     return button && pressed;
 }
+
+// Aba do rodapé que chama atenção: a cor do texto vem de quem a desenha.
+bool tintedChoice(const char* text) {
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize,0);
+    ImGui::PushStyleColor(ImGuiCol_Button,{});
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,skin::hover);
+    const bool pressed = ImGui::Button(text);
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar();
+    return pressed;
+}
 } // namespace
+
+// O que não é painel nem cena: as linhas escuras entre as áreas.
+void Editor::lines() const {
+    const auto& at = workspace.center.at;
+    const ImVec2 low{0,0}, high = ImGui::GetIO().DisplaySize, end{at.x+workspace.center.size.x,at.y+workspace.center.size.y};
+    auto& list = *ImGui::GetBackgroundDrawList();
+    const ImU32 ink = ImGui::GetColorU32(skin::edge);
+    list.AddRectFilled(low,{high.x,at.y},ink);
+    list.AddRectFilled({low.x,end.y},high,ink);
+    list.AddRectFilled({low.x,at.y},{at.x,end.y},ink);
+    list.AddRectFilled({end.x,at.y},{high.x,end.y},ink);
+}
 
 OccurrencePanel::Camera Editor::camera(View& view) {
     auto stand = [&] {
@@ -108,8 +132,10 @@ OccurrencePanel::Camera Editor::camera(View& view) {
 }
 
 void Editor::go(Space space) {
-    if (space == Space::Play) play();
-    else workspace.space = space;
+    workspace.space = space;
+    if (space != Space::Occurrences || !occurrences.selection().empty()) return;
+    select(-1);
+    occurrences.select("/contrato");
 }
 
 void Editor::play(const View* here) {
@@ -330,7 +356,7 @@ std::vector<Editor::Action> Editor::actions(View& view) {
 
     add("Editar","Desfazer","Ctrl+Z",[this] { history(false); },canUndo() ? "" : "Nada a desfazer.");
     add("Editar","Refazer","Ctrl+Y",[this] { history(true); },canRedo() ? "" : "Nada a refazer.");
-    const bool scene = workspace.space == Space::Scene;
+    const bool scene = workspace.scenic();
     auto edit = [&](const char* text, const char* shortcut, Edit what) {
         add("Editar",text,shortcut,[this,what] { editSelection(what); },
             scene ? refusal(what) : "Volte ao espaço Cena para mexer na peça.");
@@ -370,7 +396,7 @@ std::vector<Editor::Action> Editor::actions(View& view) {
     found("Construção de cenário",DistrictPanel::Start::Scenery);
     found("Rua",DistrictPanel::Start::Street);
 
-    for (const auto& tab : tabs) if (tab.space != Space::Play)
+    for (const auto& tab : tabs)
         add("Ver",tab.name,tab.shortcut,[this,space = tab.space] { go(space); },"",workspace.space == tab.space);
     auto& shown = workspace;
     add("Ver","Lista","",[&shown] { shown.outlineOpen = shown.clean || !shown.outlineOpen; shown.clean = false; },"",
@@ -398,7 +424,7 @@ std::vector<Editor::Action> Editor::actions(View& view) {
         const auto file = std::filesystem::weakly_canonical(manual());
         if (!SDL_OpenURL(("file://"+file.string()).c_str())) notify(std::string("Não foi possível abrir o manual: ")+SDL_GetError());
     },std::filesystem::exists(manual(),missing) ? "" : "O manual não está ao lado desta instalação.");
-    add("Ajuda","Sobre","",[this] { dialog = Dialog::About; });
+    add("Ajuda","Sobre a engine","",[this] { dialog = Dialog::About; });
     return list;
 }
 
@@ -417,7 +443,7 @@ void Editor::shortcuts(const View& view) {
         const bool forward = ImGui::IsKeyPressed(ImGuiKey_Y) || (ImGui::IsKeyPressed(ImGuiKey_Z) && io.KeyShift);
         if (back && canUndo()) history(false);
         if (forward && canRedo()) history(true);
-        if (pressed(ImGuiKey_D) && workspace.space == Space::Scene) editSelection(Edit::Duplicate);
+        if (pressed(ImGuiKey_D) && workspace.scenic()) editSelection(Edit::Duplicate);
         for (const auto& tab : tabs)
             if (pressed(ImGuiKey(ImGuiKey_0+(tab.shortcut[5]-'0')))) go(tab.space);
         return;
@@ -427,148 +453,153 @@ void Editor::shortcuts(const View& view) {
 #ifdef VIGILIA_DEVELOPMENT
     if (pressed(ImGuiKey_F8)) request("shaders",house);
 #endif
-    if (workspace.space != Space::Scene) return;
+    if (!workspace.scenic()) return;
     if (pressed(ImGuiKey_F2)) editSelection(Edit::Rename);
     if (pressed(ImGuiKey_Delete) && (selected >= 0 || decal >= 0 || lots.chosenBounds())) editSelection(Edit::Remove);
     for (const auto& [key,tool] : {std::pair{ImGuiKey_1,Handle::Move},{ImGuiKey_2,Handle::Turn},{ImGuiKey_3,Handle::Scale}})
         if (pressed(key)) handle = handle == tool ? Handle::None : tool;
 }
 
+// Item de menu, ou submenu quando `menu` traz mais um nível.
+void Editor::menuEntries(std::string_view menu, View& view, std::function<void()>& run) {
+    const auto table = actions(view);
+    auto entry = [&](const Action& action) {
+        if (ImGui::MenuItem(action.text.c_str(),*action.shortcut ? action.shortcut : nullptr,action.checked,action.enabled))
+            run = action.run;
+        if (*action.why && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s",action.why);
+    };
+    for (size_t i = 0; i < table.size(); ++i) {
+        const std::string_view place = table[i].menu;
+        if (place == menu) entry(table[i]);
+        else if (place.size() > menu.size() && place.starts_with(menu) && place[menu.size()] == '/') {
+            const bool shown = ImGui::BeginMenu(table[i].menu+menu.size()+1);
+            for (; i < table.size() && table[i].menu == place; ++i) if (shown) entry(table[i]);
+            --i;
+            if (shown) ImGui::EndMenu();
+        }
+    }
+}
+
+// O menu nasce logo abaixo do botão que o abriu.
+template<class Body> void Editor::popup(const char* id, const Area& under, Body&& body) {
+    if (!ImGui::IsPopupOpen(id)) return;
+    const float room = ImGui::GetIO().DisplaySize.x;
+    const bool right = ImGui::GetItemRectMin().x > room*.6f;
+    ImGui::SetNextWindowPos({right ? ImGui::GetItemRectMax().x : ImGui::GetItemRectMin().x,under.at.y+under.size.y},
+                            ImGuiCond_Always,{right ? 1.f : 0.f,0});
+    if (!ImGui::BeginPopup(id)) return;
+    body();
+    ImGui::EndPopup();
+}
+
 void Editor::bar(View& view) {
-    panel(workspace.bar,"##barra",centered(workspace.bar));
+    panel(workspace.bar,"##barra",centered(workspace.bar),skin::bar);
     const auto& style = ImGui::GetStyle();
-    const float gap = style.ItemSpacing.x, logical = workspace.bar.size.x/px(1);
-    const bool pendingWork = modified();
+    const float gap = style.ItemSpacing.x, height = workspace.bar.size.y;
     constexpr const char* menus[] = {"Arquivo","Editar","Ver","Ajuda"};
-    constexpr const char *brand = "UMBRA", *more = "Mais", *hint = "Buscar ou executar", *searchKey = "Ctrl+K",
-                         *saveLabel = "Salvar";
-    const std::string home = area() ? "Bairro inteiro" : "Casa "+houses[house];
+    constexpr const char *more = "Menu", *hint = "Comandos", *searchKey = "Ctrl K", *saveLabel = ICON_SAVE "  Salvar",
+                         *playText = ICON_PLAY "  Jogar", *playKey = "F5";
     const float square = ImGui::GetFrameHeight();
+    auto& mono = *type.mono;
+    const auto monoWidth = [&](const char* text) { return mono.CalcTextSizeA(mono.FontSize,FLT_MAX,0,text).x; };
 
     // Do que cede lugar primeiro ao que cede por último, até caber na largura da janela.
-    bool showValidate = logical >= 1600, showSearch = logical >= 1280, showBrand = true, showSteps = true,
-         wideOccurrence = true, showKey = true, showTabs = true, showMenus = true;
-    const float dot = pendingWork ? px(14) : 0;
-    auto homeWidth = [&] { return std::min(menuWidth(home.c_str()),px(showMenus ? 150 : 90)); };
-    auto playLabel = [&] { return showKey ? "Jogar  F5" : "Jogar"; };
+    bool showSearch = true, showKey = true, showSave = true, showSteps = true, showIcons = true, showMenus = true, showTabs = true;
+    const float logo = px(22);
     auto left = [&] {
-        float w = showBrand ? ImGui::CalcTextSize(brand).x+gap*2 : 0;
-        if (showMenus) for (const char* name : menus) w += buttonWidth(name)+px(2);
+        float w = logo+gap*2;
+        if (showMenus) for (const char* name : menus) w += buttonWidth(name);
         else w += menuWidth(more);
-        return w+gap+px(wideOccurrence ? 230 : 120)+gap+homeWidth();
+        return w;
+    };
+    const auto tabWidth = [&](const Tab& tab) {
+        return ImGui::CalcTextSize(tab.name).x+px(20)+(showIcons ? px(20) : 0);
     };
     float tabMenu = 0; // As abas num menu só: cabe o nome mais longo.
     for (const auto& tab : tabs) tabMenu = std::max(tabMenu,menuWidth(tab.name));
     auto middle = [&] {
         if (!showTabs) return tabMenu;
         float w = 0;
-        for (const auto& tab : tabs) w += buttonWidth(tab.name)+px(2);
+        for (const auto& tab : tabs) w += tabWidth(tab);
         return w;
     };
+    const float searchWidth = px(28)+ImGui::CalcTextSize(hint).x+px(18)+monoWidth(searchKey)+px(8);
+    auto playWidth = [&] {
+        ImGui::PushFont(type.bold);
+        const float w = buttonWidth(playText);
+        ImGui::PopFont();
+        return w+(showKey ? monoWidth(playKey)+px(8) : 0);
+    };
     auto right = [&] {
-        float w = showSearch ? px(210) : square;
-        if (showSteps) w += 2*(square+gap);
-        if (showValidate) w += buttonWidth("Validar")+gap;
-        return w+gap+buttonWidth(saveLabel)+dot+gap+buttonWidth(playLabel())+px(1)+square;
+        return (showSearch ? searchWidth : square)+(showSteps ? 2*square+gap : 0)+gap+(showSave ? buttonWidth(saveLabel) : square)+gap+
+               playWidth()+px(1)+square;
     };
     const float room = workspace.bar.size.x-2*style.WindowPadding.x;
-    for (bool* item : {&showValidate,&showBrand,&wideOccurrence,&showSearch,&showSteps,&showKey,&showMenus,&showTabs}) {
+    for (bool* item : {&showKey,&showSearch,&showSave,&showIcons,&showSteps,&showMenus,&showTabs}) {
         if (left()+middle()+right()+4*gap <= room) break;
         *item = false;
     }
 
     std::function<void()> run;
-    std::vector<Action> table;
-    auto entry = [&](const Action& action) {
-        if (ImGui::MenuItem(action.text.c_str(),*action.shortcut ? action.shortcut : nullptr,action.checked,action.enabled))
-            run = action.run;
-        if (*action.why && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s",action.why);
-    };
-    auto entries = [&](std::string_view menu) {
-        if (table.empty()) table = actions(view);
-        for (size_t i = 0; i < table.size(); ++i) {
-            const std::string_view place = table[i].menu;
-            if (place == menu) entry(table[i]);
-            else if (place.size() > menu.size() && place.starts_with(menu) && place[menu.size()] == '/') {
-                const bool shown = ImGui::BeginMenu(table[i].menu+menu.size()+1);
-                for (; i < table.size() && table[i].menu == place; ++i) if (shown) entry(table[i]);
-                --i;
-                if (shown) ImGui::EndMenu();
-            }
-        }
-    };
-    // O menu nasce logo abaixo do botão que o abriu.
-    auto popup = [&](const char* id, auto&& body) {
-        if (!ImGui::IsPopupOpen(id)) return;
-        ImGui::SetNextWindowPos({ImGui::GetItemRectMin().x,workspace.bar.size.y});
-        if (!ImGui::BeginPopup(id)) return;
-        body();
-        ImGui::EndPopup();
-    };
-    const ImVec4 clear(0,0,0,0);
-
+    auto& list = *ImGui::GetWindowDrawList();
     ImGui::BeginDisabled(dragging || occurrences.interacting());
-    ImGui::AlignTextToFramePadding();
-    if (showBrand) {
-        ImGui::TextColored(amber,"%s",brand);
-        ImGui::SameLine(0,gap*2);
+    if (ImGui::InvisibleButton("##projetos",{logo,square})) visit({{"op","projects"}});
+    ImGui::SetItemTooltip("Baraggan Engine   Voltar aos projetos");
+    {
+        const ImVec2 low = ImGui::GetItemRectMin();
+        list.AddText(type.mark,type.mark->FontSize,{low.x,low.y+(square-type.mark->FontSize)*.5f},ImGui::GetColorU32(accent),ICON_BRAND);
+        const float x = low.x+logo+gap;
+        list.AddLine({x,low.y+px(4)},{x,low.y+square-px(4)},ImGui::GetColorU32(skin::line));
     }
+    ImGui::SameLine(0,gap*2);
     if (showMenus) {
         const bool browsing = std::ranges::any_of(menus,[](const char* name) { return ImGui::IsPopupOpen(name); });
         for (const char* name : menus) {
-            ImGui::PushStyleColor(ImGuiCol_Button,clear);
-            const bool click = ImGui::Button(name);
-            ImGui::PopStyleColor();
-            if (click || (browsing && !ImGui::IsPopupOpen(name) &&
-                          ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByPopup))) ImGui::OpenPopup(name);
-            popup(name,[&] { entries(name); });
-            ImGui::SameLine(0,px(2));
+            if (choice(name,ImGui::IsPopupOpen(name)) || (browsing && !ImGui::IsPopupOpen(name) &&
+                    ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByPopup))) ImGui::OpenPopup(name);
+            popup(name,workspace.bar,[&] { menuEntries(name,view,run); });
+            ImGui::SameLine(0,0);
         }
     } else {
-        if (menuArrow(more)) ImGui::OpenPopup("##mais");
-        popup("##mais",[&] {
+        if (menuArrow(more,0,true)) ImGui::OpenPopup("##mais");
+        popup("##mais",workspace.bar,[&] {
             for (const char* name : menus) if (ImGui::BeginMenu(name)) {
-                entries(name);
+                menuEntries(name,view,run);
                 ImGui::EndMenu();
             }
         });
-        ImGui::SameLine(0,px(2));
+        ImGui::SameLine(0,0);
     }
-    ImGui::SameLine(0,gap);
-    perform(occurrences.selector(px(wideOccurrence ? 230 : 120)));
-    ImGui::SameLine();
-    if (menuArrow(home.c_str(),homeWidth())) ImGui::OpenPopup("##casas");
-    ImGui::SetItemTooltip("%s",source.c_str());
-    popup("##casas",[&] {
-        if (!district.empty() && ImGui::MenuItem("Bairro inteiro",nullptr,area()) && !area())
-            visit({{"source",source},{"casa",nullptr}});
-        for (uint32_t i = 0; i < houses.size(); ++i)
-            if (ImGui::MenuItem(("Casa "+houses[i]).c_str(),nullptr,house == i) && house != i)
-                visit({{"source",source},{"casa",houses[i]}});
-        ImGui::SeparatorText("Outros arquivos");
-        for (const auto& place : occurrences.places()) {
-            if (place.source != source && ImGui::MenuItem(place.source.c_str())) visit({{"source",place.source}});
-        }
-    });
-    ImGui::EndDisabled();
 
     // As abas ficam no meio da janela enquanto os vizinhos deixam.
-    ImGui::SameLine();
-    const float from = ImGui::GetCursorPosX(), rightAt = workspace.bar.size.x-style.WindowPadding.x-right();
+    const float from = ImGui::GetCursorPosX()+gap, rightAt = workspace.bar.size.x-style.WindowPadding.x-right();
     ImGui::SetCursorPosX(std::max(from,std::min((workspace.bar.size.x-middle())*.5f,rightAt-middle()-gap)));
-    ImGui::BeginDisabled(dragging || occurrences.interacting());
     if (showTabs) for (const auto& tab : tabs) {
         const bool chosen = workspace.space == tab.space;
-        ImGui::PushStyleColor(ImGuiCol_Button,chosen ? ImGui::GetStyleColorVec4(ImGuiCol_Header) : clear);
-        ImGui::PushStyleColor(ImGuiCol_Text,chosen ? amber : ImGui::GetStyleColorVec4(ImGuiCol_Text));
-        if (ImGui::Button(tab.name)) go(tab.space);
-        ImGui::PopStyleColor(2);
+        const float y = ImGui::GetCursorPosY(), width = tabWidth(tab);
+        ImGui::SetCursorPosY(0);
+        if (ImGui::InvisibleButton(tab.name,{width,height})) go(tab.space);
         ImGui::SetItemTooltip("%s",tab.shortcut);
-        ImGui::SameLine(0,px(2));
+        const ImVec2 low = ImGui::GetItemRectMin();
+        const bool over = ImGui::IsItemHovered();
+        // De alto a baixo: a faixa da aba passa do recuo da barra.
+        list.PushClipRect(low,{low.x+width,low.y+height});
+        if (chosen || over) list.AddRectFilled(low,{low.x+width,low.y+height},ImGui::GetColorU32(chosen ? skin::strip : skin::rgb(0x1f2428)));
+        if (chosen) list.AddRectFilled(low,{low.x+width,low.y+px(2)},ImGui::GetColorU32(accent));
+        const float top = low.y+std::floor((height-ImGui::GetFontSize())*.5f);
+        float x = low.x+px(10);
+        if (showIcons) {
+            list.AddText({x,top},ImGui::GetColorU32(chosen ? accent : skin::soft),tab.icon);
+            x += px(20);
+        }
+        list.AddText({x,top},ImGui::GetColorU32(chosen || over ? skin::text : skin::soft),tab.name);
+        list.PopClipRect();
+        ImGui::SameLine(0,0);
+        ImGui::SetCursorPosY(y);
     } else {
         const auto now = std::ranges::find(tabs,workspace.space,&Tab::space);
         if (menuArrow(now->name,tabMenu)) ImGui::OpenPopup("##espacos");
-        popup("##espacos",[&] {
+        popup("##espacos",workspace.bar,[&] {
             for (const auto& tab : tabs)
                 if (ImGui::MenuItem(tab.name,tab.shortcut,workspace.space == tab.space)) go(tab.space);
         });
@@ -576,103 +607,147 @@ void Editor::bar(View& view) {
     }
 
     ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(),rightAt));
-    auto& list = *ImGui::GetWindowDrawList();
-    const ImU32 ink = ImGui::GetColorU32(ImGuiCol_Text);
     if (showSearch) {
-        ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign,{0,.5f});
-        ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
-        ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-        if (ImGui::Button("##buscar",{px(210),0})) openPalette();
+        ImGui::PushStyleColor(ImGuiCol_Button,skin::rgb(0x20252a));
+        if (ImGui::Button("##buscar",{searchWidth,0})) openPalette();
+        ImGui::PopStyleColor();
         const ImVec2 low = ImGui::GetItemRectMin(), high = ImGui::GetItemRectMax();
-        const float key = high.x-style.FramePadding.x-ImGui::CalcTextSize(searchKey).x, y = low.y+style.FramePadding.y;
-        const ImU32 faint = ImGui::GetColorU32(ImGuiCol_Text);
-        list.PushClipRect(low,{key-px(4),high.y},true);
-        list.AddText({low.x+style.FramePadding.x,y},faint,hint);
-        list.PopClipRect();
-        list.AddText({key,y},faint,searchKey);
-        ImGui::PopStyleColor(2);
-        ImGui::PopStyleVar();
-    } else {
-        if (ImGui::Button("##buscar",{square,0})) openPalette();
-        const ImVec2 low = ImGui::GetItemRectMin();
-        const float r = square*.2f;
-        const ImVec2 lens{low.x+square*.44f,low.y+square*.44f};
-        list.AddCircle(lens,r,ink,0,px(1.6f));
-        list.AddLine({lens.x+r*.75f,lens.y+r*.75f},{lens.x+r*2.f,lens.y+r*2.f},ink,px(2));
-        ImGui::SetItemTooltip("%s   %s",hint,searchKey);
-    }
+        const float y = low.y+style.FramePadding.y;
+        const ImU32 faint = ImGui::GetColorU32(skin::dim);
+        list.AddText({low.x+px(7),y},faint,ICON_SEARCH);
+        list.AddText({low.x+px(27),y},faint,hint);
+        list.AddText(&mono,mono.FontSize,{high.x-px(8)-monoWidth(searchKey),y+px(1)},faint,searchKey);
+    } else if (choice(ICON_SEARCH "##buscar",false,{square,0})) openPalette();
+    ImGui::SetItemTooltip("Buscar uma peça ou executar um comando   Ctrl+K");
     ImGui::SameLine();
     if (showSteps) for (const bool forward : {false,true}) {
         ImGui::BeginDisabled(forward ? !canRedo() : !canUndo());
-        if (ImGui::Button(forward ? "##refazer" : "##desfazer",{square,0})) history(forward);
-        const ImVec2 low = ImGui::GetItemRectMin();
-        turnIcon(list,{low.x+square*.5f,low.y+square*.54f},square*.22f,ImGui::GetColorU32(ImGuiCol_Text),forward);
+        if (choice(forward ? ICON_REDO_2 "##refazer" : ICON_UNDO_2 "##desfazer",false,{square,0})) history(forward);
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip(forward ? "Refazer   Ctrl+Y" : "Desfazer   Ctrl+Z");
-        ImGui::SameLine();
+        ImGui::SameLine(0,forward ? gap : 0);
     }
+    const bool pendingWork = modified();
     ImGui::BeginDisabled(!pendingWork);
-    if (ImGui::Button("##salvar",{buttonWidth(saveLabel)+dot,0})) save();
-    {
-        const ImVec2 low = ImGui::GetItemRectMin();
-        const float x = low.x+style.FramePadding.x;
-        if (pendingWork) list.AddCircleFilled({x+px(3),low.y+square*.5f},px(3.5f),ImGui::GetColorU32(amber));
-        list.AddText({x+dot,low.y+style.FramePadding.y},ImGui::GetColorU32(ImGuiCol_Text),saveLabel);
+    if (showSave ? choice(saveLabel) : choice(ICON_SAVE "##salvar",false,{square,0})) save();
+    if (pendingWork) {
+        const ImVec2 low = ImGui::GetItemRectMin(), high = ImGui::GetItemRectMax();
+        list.AddCircleFilled({showSave ? low.x+px(21) : high.x-px(4),low.y+px(6)},px(3),ImGui::GetColorU32(skin::notice));
     }
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip(pendingWork ? "Ctrl+S" : "Tudo está salvo.");
-    ImGui::SameLine();
-    if (showValidate) {
-        if (ImGui::Button("Validar")) validate();
-        ImGui::SetItemTooltip("Confere a cena e a ocorrência aberta. O resultado sai em Problemas.");
-        ImGui::SameLine();
+        ImGui::SetTooltip(pendingWork ? "Salvar   Ctrl+S" : "Tudo está salvo.");
+    ImGui::SameLine(0,gap);
+
+    ImGui::PushStyleColor(ImGuiCol_Button,skin::rgb(0x263932));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,skin::primary);
+    ImGui::PushStyleColor(ImGuiCol_Border,skin::rgb(0x385348));
+    ImGui::PushStyleColor(ImGuiCol_Text,skin::rgb(0xcaf4e5));
+    ImGui::PushFont(type.bold);
+    ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign,{0,.5f});
+    if (ImGui::Button(playText,{playWidth(),0})) play();
+    ImGui::PopStyleVar();
+    ImGui::PopFont();
+    if (showKey) {
+        const ImVec2 low = ImGui::GetItemRectMin(), high = ImGui::GetItemRectMax();
+        list.AddText(&mono,mono.FontSize,{high.x-px(8)-monoWidth(playKey),low.y+style.FramePadding.y+px(1)},ImGui::GetColorU32(skin::dim),playKey);
     }
-    ImGui::PushStyleColor(ImGuiCol_Button,amber);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,{1,.83f,.57f,1});
-    ImGui::PushStyleColor(ImGuiCol_Text,{.06f,.09f,.1f,1});
-    if (ImGui::Button(playLabel())) play();
     ImGui::SetItemTooltip("Testa %s, inclusive o que não foi salvo   F5",area() ? "o bairro" : "a casa");
     ImGui::SameLine(0,px(1));
-    const bool choices = ImGui::ArrowButtonEx("##jogar",ImGuiDir_Down,{square,square});
-    ImGui::PopStyleColor(3);
-    if (choices) ImGui::OpenPopup("##formas");
-    if (ImGui::IsPopupOpen("##formas")) {
-        ImGui::SetNextWindowPos({workspace.bar.size.x,workspace.bar.size.y},ImGuiCond_Always,{1,0});
-        if (ImGui::BeginPopup("##formas")) {
-            entries("Jogar");
-            ImGui::Separator();
-            perform(occurrences.playMenu(dirty()));
-            ImGui::EndPopup();
-        }
-    }
+    if (ImGui::Button(ICON_CHEVRON_DOWN "##jogar",{square,0})) ImGui::OpenPopup("##formas");
+    ImGui::PopStyleColor(4);
+    popup("##formas",workspace.bar,[&] {
+        menuEntries("Jogar",view,run);
+        ImGui::Separator();
+        perform(occurrences.playMenu(dirty()));
+    });
     ImGui::EndDisabled();
     ImGui::End();
     if (run) run();
 }
 
+// O lugar aberto, no alto da lista, e o título do inspetor.
+void Editor::headers(View& view) {
+    std::function<void()> run;
+    if (workspace.place.size.x > 0) {
+        panel(workspace.place,"##lugar",centered(workspace.place));
+        const std::string home = area() ? "Bairro inteiro" : "Casa "+houses[house];
+        const std::string file = std::filesystem::path(source).stem().string();
+        ImGui::BeginDisabled(dragging || occurrences.interacting());
+        const ImVec2 low = ImGui::GetCursorScreenPos();
+        const float width = std::max(1.f,ImGui::GetContentRegionAvail().x), height = ImGui::GetFrameHeight();
+        if (choice("##casas_abrir",ImGui::IsPopupOpen("##casas"),{width,0})) ImGui::OpenPopup("##casas");
+        ImGui::SetItemTooltip("%s",source.c_str());
+        popup("##casas",workspace.place,[&] {
+            if (!district.empty() && ImGui::MenuItem("Bairro inteiro",nullptr,area()) && !area())
+                visit({{"source",source},{"casa",nullptr}});
+            for (uint32_t i = 0; i < houses.size(); ++i)
+                if (ImGui::MenuItem(("Casa "+houses[i]).c_str(),nullptr,house == i) && house != i)
+                    visit({{"source",source},{"casa",houses[i]}});
+            ImGui::SeparatorText("Outros arquivos");
+            for (const auto& place : occurrences.places()) {
+                if (place.source != source && ImGui::MenuItem(place.source.c_str())) visit({{"source",place.source}});
+            }
+        });
+        auto& list = *ImGui::GetWindowDrawList();
+        const float y = low.y+std::floor((height-ImGui::GetFontSize())*.5f), end = low.x+width-px(22);
+        list.AddText({low.x+px(2),y},ImGui::GetColorU32(skin::rgb(0xdcc39a)),ICON_FOLDER_OPEN);
+        list.AddText({low.x+width-px(18),y},ImGui::GetColorU32(skin::soft),ICON_CHEVRON_DOWN);
+        const std::string shown = home+"   "+file;
+        ImGui::RenderTextEllipsis(&list,{low.x+px(24),y},{end,low.y+height},end,end,shown.c_str(),nullptr,nullptr);
+        ImGui::EndDisabled();
+        ImGui::End();
+    }
+    if (workspace.heading.size.x > 0) {
+        panel(workspace.heading,"##titulo do inspetor",centered(workspace.heading));
+        title(workspace.space == Space::Creatures ? creatures.heading().c_str() : "Inspetor");
+        const float side = ImGui::GetFrameHeight();
+        ImGui::SameLine(workspace.heading.size.x-ImGui::GetStyle().WindowPadding.x-side);
+        if (choice(ICON_SLIDERS_HORIZONTAL "##disposicao",false,{side,0})) ImGui::OpenPopup("##disposicao");
+        ImGui::SetItemTooltip("Painéis e tamanho do texto");
+        popup("##disposicao",workspace.heading,[&] {
+            for (const auto& action : actions(view)) {
+                const std::string_view menu = action.menu;
+                const bool layout = menu == "Ver" && (action.text == "Lista" || action.text == "Inspetor" ||
+                                                      action.text == "Tela limpa" || action.text == "Restaurar disposição");
+                if (!layout && menu != "Ver/Tamanho do texto") continue;
+                if (ImGui::MenuItem(action.text.c_str(),*action.shortcut ? action.shortcut : nullptr,action.checked)) run = action.run;
+            }
+        });
+        ImGui::End();
+    }
+    if (run) run();
+}
+
 void Editor::playBar() {
-    panel(workspace.bar,"##barra do teste",centered(workspace.bar));
+    panel(workspace.bar,"##barra do teste",centered(workspace.bar),skin::bar);
     const auto& style = ImGui::GetStyle();
     const bool paused = mode == Paused;
-    constexpr const char *pause = "Pausar  F6", *proceed = "Retomar  F6", *stop = "Parar  Esc", *numbers = "Desempenho";
+    constexpr const char *back = ICON_ARROW_LEFT "  Voltar ao editor", *pause = ICON_PAUSE "  Pausar  F6", *proceed = ICON_PLAY "  Retomar  F6",
+                         *stop = ICON_SQUARE "  Parar  Esc", *numbers = ICON_CHART_NO_AXES_COMBINED "  Estatísticas";
     const float wide = std::max(buttonWidth(pause),buttonWidth(proceed));
     const float at = workspace.bar.size.x-style.WindowPadding.x-buttonWidth(numbers)-wide-buttonWidth(stop)-2*style.ItemSpacing.x;
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(amber,paused ? "PAUSA" : "EM JOGO");
-    ImGui::SameLine(0,px(16));
-    const std::string where = (area() ? std::string("Bairro inteiro") : "Casa "+houses[house])+"  /  Teste sem gravação";
-    textLine("##onde",where,ImGui::GetStyleColorVec4(ImGuiCol_Text),std::max(px(20),at-ImGui::GetCursorPosX()-px(8)),false);
+    auto& list = *ImGui::GetWindowDrawList();
+    list.AddRectFilled(workspace.bar.at,{workspace.bar.at.x+workspace.bar.size.x,workspace.bar.at.y+px(2)},ImGui::GetColorU32(paused ? skin::notice : skin::jade));
+    const ImVec2 low = ImGui::GetCursorScreenPos();
+    list.AddText(type.mark,type.mark->FontSize,{low.x,low.y+(ImGui::GetFrameHeight()-type.mark->FontSize)*.5f},ImGui::GetColorU32(accent),ICON_BRAND);
+    ImGui::Dummy({px(26),ImGui::GetFrameHeight()});
+    ImGui::SameLine();
+    const bool leave = choice(back);
+    ImGui::SameLine(0,px(12));
+    const std::string where = std::string(paused ? "Pausado" : "Teste no editor")+"  ·  "+
+        (area() ? std::string("Bairro inteiro") : "Casa "+houses[house])+"  ·  Nada do que acontece aqui é gravado";
+    textLine("##onde",where,paused ? skin::notice : skin::soft,std::max(px(20),at-ImGui::GetCursorPosX()-px(8)),false);
     ImGui::SameLine(at);
-    ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(statistics ? ImGuiCol_Header : ImGuiCol_Button));
-    if (ImGui::Button(numbers)) statistics = !statistics;
-    ImGui::PopStyleColor();
+    if (choice(numbers,statistics)) statistics = !statistics;
     ImGui::SameLine();
     if (ImGui::Button(paused ? proceed : pause,{wide,0}) || ImGui::IsKeyPressed(ImGuiKey_F6,false))
         mode = paused ? Playing : Paused;
     ImGui::SameLine();
-    if (ImGui::Button(stop) || closing) mode = Editing;
+    redButton();
+    if (ImGui::Button(stop) || leave || closing) mode = Editing;
+    ImGui::PopStyleColor(4);
     ImGui::End();
 }
 
@@ -682,13 +757,13 @@ void Editor::dividers() {
     for (int i = 0; i < Workspace::Edges; ++i) {
         const auto [area,vertical] = workspace.dividers[i];
         if (area.size.x <= 0 || area.size.y <= 0) continue;
-        panel(area,names[i],{0,0});
+        panel(area,names[i],{0,0},skin::edge);
         ImGui::InvisibleButton("##arrastar",area.size);
         const bool active = ImGui::IsItemActive(), over = active || ImGui::IsItemHovered();
         if (over) {
             ImGui::SetMouseCursor(vertical ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_ResizeNS);
             ImGui::GetWindowDrawList()->AddRectFilled(area.at,{area.at.x+area.size.x,area.at.y+area.size.y},
-                                                      ImGui::GetColorU32(active ? amber : ImGui::GetStyleColorVec4(ImGuiCol_ButtonHovered)));
+                                                      ImGui::GetColorU32(active ? accent : skin::jade));
         }
         if (active) {
             const auto mouse = ImGui::GetIO().MousePos;
@@ -701,43 +776,59 @@ void Editor::dividers() {
 }
 
 void Editor::statusBar() {
-    panel(workspace.status,"##estado",centered(workspace.status));
+    panel(workspace.status,"##estado",centered(workspace.status),skin::foot);
     const bool pendingWork = modified();
     if (const double now = ImGui::GetTime(); !pendingWork) unsavedItems = 0;
     else if (unsavedItems == 0 || now >= counted+.3) {
         counted = now;
         unsavedItems = std::max(1,countUnsaved()+int(occurrences.dirty())+int(creatures.dirty()));
     }
-    const float gap = px(18);
-    ImGui::AlignTextToFramePadding();
-    if (pendingWork) {
+    const float gap = px(12), end = workspace.status.size.x-ImGui::GetStyle().WindowPadding.x;
+    const auto divide = [&] {
         const ImVec2 at = ImGui::GetCursorScreenPos();
-        ImGui::GetWindowDrawList()->AddCircleFilled({at.x+px(4),at.y+ImGui::GetFrameHeight()*.5f},px(3.5f),ImGui::GetColorU32(amber));
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX()+px(13));
-        ImGui::TextColored(amber,unsavedItems == 1 ? "%d alteração não salva" : "%d alterações não salvas",unsavedItems);
-    } else ImGui::TextDisabled("Em disco");
-    ImGui::SameLine(0,gap);
+        ImGui::GetWindowDrawList()->AddLine({at.x,at.y+px(4)},{at.x,at.y+ImGui::GetFrameHeight()-px(4)},ImGui::GetColorU32(skin::line));
+        ImGui::Dummy({px(1),ImGui::GetFrameHeight()});
+        ImGui::SameLine(0,gap);
+    };
 
-    const Problem* problem = nullptr;
-    size_t errors = 0, notices = 0;
-    for (const auto& entry : problems.all()) {
-        const bool error = entry.level == Problem::Level::Error;
-        ++(error ? errors : notices);
-        if (error || !errors) problem = &entry; // O erro mais recente vale mais que um aviso.
-    }
+    // As gavetas: a mesma aba fecha a que está aberta.
+    size_t errors = 0;
+    for (const auto& entry : problems.all()) errors += entry.level == Problem::Level::Error;
+    const size_t amount = problems.all().size();
     const Task* task = nullptr;
     for (const auto& entry : tasks.all()) if (entry.state == Task::State::Running) task = &entry;
-    const float room = ImGui::GetContentRegionAvail().x;
-    auto width = [&](const std::string& text, float share) {
-        return std::min(room*share,ImGui::CalcTextSize(text.c_str()).x+px(13));
+    const auto tab = [&](Shelf which, const std::string& text, const ImVec4* tint) {
+        const bool open = workspace.drawerOpen && !workspace.clean && shelf == which;
+        if (tint) ImGui::PushStyleColor(ImGuiCol_Text,*tint);
+        const bool pressed = tint && !open ? tintedChoice(text.c_str()) : choice(text.c_str(),open);
+        if (tint) ImGui::PopStyleColor();
+        ImGui::SameLine(0,px(2));
+        if (!pressed) return;
+        shelf = which;
+        workspace.drawerOpen = !open;
+        workspace.clean = false;
     };
-    std::string alert, work;
-    if (problem) alert = errors ? "! "+problem->text+(errors > 1 ? "  (+"+std::to_string(errors-1)+")" : "") :
-                                  std::to_string(notices)+(notices == 1 ? " aviso" : " avisos");
-    if (task) work = task->title;
-    const float alertWidth = problem ? width(alert,.38f) : 0, workWidth = task ? width(work,.26f) : 0;
+    tab(Shelf::Library,ICON_LIBRARY "  Biblioteca###biblioteca",nullptr);
+    tab(Shelf::Problems,ICON_TRIANGLE_ALERT "  Problemas"+(amount ? "  "+std::to_string(amount) : std::string())+"###problemas",
+        errors ? &warning : amount ? &skin::notice : nullptr);
+    if (problems.all().size()) {
+        const auto worst = std::ranges::find(problems.all(),errors ? Problem::Level::Error : Problem::Level::Notice,&Problem::level);
+        ImGui::SetItemTooltip("%s%s%s",worst->text.c_str(),worst->fix.empty() ? "" : "\n\nComo resolver: ",worst->fix.c_str());
+    }
+    tab(Shelf::Tasks,ICON_LIST_CHECKS "  Tarefas"+(task ? "  "+task->title : std::string())+"###tarefas",task ? &accent : nullptr);
+    ImGui::SameLine(0,gap);
+    divide();
 
-    const auto& now = notice();
+    // Da direita para a esquerda: gravação, atalhos, ocorrência e projeto.
+    const std::string saving = !pendingWork ? ICON_CHECK "  Em disco" : unsavedItems == 1 ? "1 alteração não salva" :
+        std::to_string(unsavedItems)+" alterações não salvas";
+    constexpr const char* keysText = ICON_KEYBOARD "  Atalhos";
+    const std::string file = std::filesystem::path(source).stem().string(), open = occurrences.opened();
+    const std::string where = open.empty() ? file : file+"   /   "+open;
+    const float stateWidth = ImGui::CalcTextSize(saving.c_str()).x, whereWidth = ImGui::CalcTextSize(where.c_str()).x;
+    const float tail = whereWidth+buttonWidth(keysText)+stateWidth+4*gap;
+
+    const std::string& now = Editor::notice();
     std::string text = now;
     if (text.empty()) switch (workspace.space) {
     case Space::Plan: text = districtMap ? "Roda: zoom  ·  Botão do meio: deslocar  ·  Esc: cancelar ou voltar à Cena" :
@@ -763,22 +854,25 @@ void Editor::statusBar() {
         else text = area() ? "Clique numa casa, construção ou rua  ·  F: ver o bairro todo  ·  " : "Clique numa peça ou superfície  ·  ";
         text += "Botão direito: olhar  ·  WASD, Q e E: voar";
     }
-    const float free = room-alertWidth-workWidth-(problem ? gap : 0)-(task ? gap : 0);
-    if (free > px(40)) {
-        textLine("##aviso",text,ImGui::GetStyleColorVec4(now.empty() ? ImGuiCol_TextDisabled : ImGuiCol_Text),free,false);
+    const float free = end-ImGui::GetCursorPosX()-gap;
+    const bool full = free-tail > px(160);
+    const float space = free-(full ? tail : stateWidth+gap);
+    if (space > px(40)) {
+        textLine("##aviso",text,now.empty() ? skin::dim : skin::text,space,false);
         ImGui::SameLine(0,gap);
     }
-    auto reveal = [&](Shelf which) {
-        shelf = which;
-        workspace.drawerOpen = true;
-        workspace.clean = false;
-    };
-    if (problem) {
-        const auto tip = problem->text+(problem->fix.empty() ? "" : "\n\nComo resolver: "+problem->fix);
-        if (textLine("##problema",alert,errors ? warning : amber,alertWidth,true,tip)) reveal(Shelf::Problems);
+    if (full) {
+        ImGui::SetCursorPosX(end-tail+gap);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(skin::soft,"%s",where.c_str());
         ImGui::SameLine(0,gap);
+        divide();
+        if (choice(keysText)) dialog = Dialog::Shortcuts;
+        ImGui::SetItemTooltip("F1");
     }
-    if (task && textLine("##tarefa",work,amber,workWidth,true)) reveal(Shelf::Tasks);
+    ImGui::SameLine(end-stateWidth);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(pendingWork ? skin::notice : skin::rgb(0x9abfb0),"%s",saving.c_str());
     ImGui::End();
 }
 
@@ -787,27 +881,29 @@ void Editor::dialogs() {
     auto modal = [&](const char* title, bool now, auto&& body) {
         if (now) ImGui::OpenPopup(title);
         ImGui::SetNextWindowPos({size.x*.5f,size.y*.5f},ImGuiCond_Always,{.5f,.5f});
-        ImGui::SetNextWindowSizeConstraints({0,0},{size.x*.94f,size.y*.92f});
-        if (!ImGui::BeginPopupModal(title,nullptr,ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) return;
+        ImGui::SetNextWindowSizeConstraints({px(420),0},{size.x*.94f,size.y*.92f});
+        bool open = true; // O X do título também fecha.
+        if (!ImGui::BeginPopupModal(title,&open,ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) return;
         body();
         ImGui::EndPopup();
     };
     auto danger = [](const char* text) {
-        ImGui::PushStyleColor(ImGuiCol_Button,{.45f,.18f,.14f,1});
+        redButton();
         const bool pressed = ImGui::Button(text);
-        ImGui::PopStyleColor();
+        ImGui::PopStyleColor(4);
         return pressed;
     };
     // Nome digitado, com o motivo visível enquanto não serve.
     auto ask = [&](const char* text, const char* confirm, const char* problem) {
         ImGui::TextUnformatted(text);
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-        const bool enter = inputText("##nome","Nome",dialogName,px(340),ImGuiInputTextFlags_EnterReturnsTrue);
+        const bool enter = inputText("##nome","Nome",dialogName,-FLT_MIN,ImGuiInputTextFlags_EnterReturnsTrue);
         ImGui::TextDisabled("%s",*problem ? problem : " ");
-        if (ImGui::Button("Cancelar")) ImGui::CloseCurrentPopup();
+        foot({"Cancelar",confirm});
+        if (choice("Cancelar")) ImGui::CloseCurrentPopup();
         ImGui::SameLine();
         ImGui::BeginDisabled(*problem);
-        const bool accepted = (ImGui::Button(confirm) || enter) && !*problem;
+        const bool accepted = (primary(confirm) || enter) && !*problem;
         ImGui::EndDisabled();
         if (accepted) ImGui::CloseCurrentPopup();
         return accepted;
@@ -817,22 +913,19 @@ void Editor::dialogs() {
         if (ImGui::BeginTable("##teclas",2,ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg)) {
             for (const auto& [combination,what] : keys) {
                 ImGui::TableNextColumn();
-                ImGui::TextColored(amber,"%s",combination);
+                ImGui::PushFont(type.mono);
+                ImGui::TextColored(accent,"%s",combination);
+                ImGui::PopFont();
                 ImGui::TableNextColumn();
                 ImGui::TextUnformatted(what);
             }
             ImGui::EndTable();
         }
-        ImGui::Spacing();
-        if (ImGui::Button("Fechar")) ImGui::CloseCurrentPopup();
+        foot({"Fechar"});
+        if (primary("Fechar")) ImGui::CloseCurrentPopup();
     });
-    modal("Sobre",dialog == Dialog::About,[&] {
-        ImGui::TextColored(amber,"UmbraCore Engine " VIGILIA_VERSION);
-        ImGui::TextUnformatted("Editor de casas, ocorrências, blueprints e criaturas de VIGÍLIA.");
-        ImGui::TextDisabled("Interface com Dear ImGui %s.",ImGui::GetVersion());
-        ImGui::Spacing();
-        if (ImGui::Button("Fechar")) ImGui::CloseCurrentPopup();
-    });
+    bool asked = dialog == Dialog::About;
+    ui::about(asked,VIGILIA_VERSION,"Vulkan");
     modal("Novo bairro",dialog == Dialog::District,[&] {
         const std::string file = dialogName+".json";
         const bool taken = std::ranges::any_of(occurrences.places(),[&](const auto& place) { return place.source == file; });
@@ -855,8 +948,8 @@ void Editor::dialogs() {
     modal("Confirmar troca de categoria",dialog == Dialog::Category,[&] {
         ImGui::TextUnformatted("Este NPC possui falas cadastradas.");
         ImGui::TextUnformatted("Trocar de categoria vai apagar as falas deste objeto.");
-        ImGui::Spacing();
-        if (ImGui::Button("Cancelar")) ImGui::CloseCurrentPopup();
+        foot({"Cancelar","Trocar e apagar falas"});
+        if (choice("Cancelar")) ImGui::CloseCurrentPopup();
         ImGui::SameLine();
         if (danger("Trocar e apagar falas")) {
             arrange({{"op","category"},{"id",pendingCatId},{"category",pendingCatTarget}},{});
@@ -874,15 +967,15 @@ void Editor::dialogs() {
         for (const auto& [unsaved,name] : {std::pair{dirty(),"na cena"},{occurrences.dirty(),"na ocorrência"},{creatures.dirty(),"na criatura"}})
             if (unsaved) where += std::string(where.empty() ? "" : left == 1 ? " e " : ", ")+name, --left;
         ImGui::Text("Há alterações não salvas %s.",where.c_str());
-        ImGui::Spacing();
-        if (ImGui::Button("Cancelar")) ImGui::CloseCurrentPopup();
+        foot({"Cancelar","Descartar","Salvar e sair"});
+        if (choice("Cancelar")) ImGui::CloseCurrentPopup();
         ImGui::SameLine();
         if (danger("Descartar")) {
             ImGui::CloseCurrentPopup();
             quit = true;
         }
         ImGui::SameLine();
-        if (ImGui::Button("Salvar e sair")) {
+        if (primary("Salvar e sair")) {
             ImGui::CloseCurrentPopup();
             quit = save();
         }
@@ -904,7 +997,10 @@ void Editor::draw(View& view) {
     }
     if (area()) districtMap = true;
     else if (district.empty()) districtMap = false;
-    ImGui::PushFont(fonts[workspace.textSize]);
+    type = fonts[size_t(workspace.textSize)];
+    ImGui::PushFont(type.text);
+    const ImGuiStyle game = ImGui::GetStyle(); // O jogo desenha a interface dele com outro estilo.
+    skin::apply(ImGui::GetStyle(),px(1));
     workspace.arrange(io.DisplaySize,px(1));
     frameScene(view);
 
@@ -937,17 +1033,6 @@ void Editor::draw(View& view) {
         }
     }
 
-    const float scale = px(1);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{8*scale,5*scale});
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{12*scale,10*scale});
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{8*scale,6*scale});
-    ImGui::PushStyleColor(ImGuiCol_Button,{.16f,.24f,.26f,1});
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,{.29f,.38f,.39f,1});
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive,{.42f,.31f,.21f,1});
-    ImGui::PushStyleColor(ImGuiCol_Header,{.35f,.25f,.17f,1});
-    ImGui::PushStyleColor(ImGuiCol_HeaderHovered,{.24f,.32f,.33f,1});
-    ImGui::PushStyleColor(ImGuiCol_HeaderActive,{.39f,.29f,.2f,1});
-
     if (mode != Editing) {
         playBar();
         if (escape) mode = Editing;
@@ -958,38 +1043,34 @@ void Editor::draw(View& view) {
         bar(view);
     }
     if (mode == Editing && workspace.space != Space::Play) {
+        lines();
+        headers(view);
         if (workspace.strip.size.x > 0) {
-            panel(workspace.strip,"##faixa",{px(4),px(6)});
-            const float side = workspace.strip.size.x-px(8);
-            if (ImGui::Button("##lista",{side,side})) workspace.outlineOpen = !workspace.outlineOpen;
-            const ImVec2 low = ImGui::GetItemRectMin();
-            for (int i = 0; i < 3; ++i) {
-                const float y = low.y+side*(.3f+.2f*float(i));
-                ImGui::GetWindowDrawList()->AddLine({low.x+side*.25f,y},{low.x+side*.75f,y},ImGui::GetColorU32(ImGuiCol_Text),px(1.6f));
-            }
+            panel(workspace.strip,"##faixa",{px(3),px(4)});
+            const float side = workspace.strip.size.x-px(6);
+            if (choice(ICON_LIST "##lista",workspace.outlineOpen,{side,side})) workspace.outlineOpen = !workspace.outlineOpen;
             ImGui::SetItemTooltip("Lista");
             ImGui::End();
         }
         if (workspace.space == Space::Plan) {
             Workspace drawing = workspace;
-            if (!district.empty() && workspace.tools.size.x > 0) {
-                constexpr const char* maps[] = {"Casa","Bairro"};
-                Area corner = workspace.tools;
-                corner.size.x = px(24)+buttonWidth(maps[0])+px(2)+buttonWidth(maps[1]);
-                panel(corner,"##mapa",centered(corner));
-                for (const bool all : {false,true}) {
+            if (workspace.outline.size.x > 0) { // O título e o que a planta mostra ficam no alto da lista.
+                Area top = workspace.outline;
+                const auto& style = ImGui::GetStyle();
+                top.size.y = std::min(top.size.y,style.WindowPadding.y+ImGui::GetFrameHeight()*(district.empty() ? 1.f : 2.f)+style.ItemSpacing.y);
+                panel(top,"##mapa",style.WindowPadding,skin::panel);
+                title("Planta");
+                if (!district.empty()) for (const bool all : {false,true}) {
                     ImGui::BeginDisabled(!all && area());
-                    ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(districtMap == all ? ImGuiCol_Header : ImGuiCol_Button));
-                    if (ImGui::Button(maps[all])) districtMap = all;
-                    ImGui::PopStyleColor();
+                    if (choice(all ? ICON_MAP "  Bairro" : ICON_HOUSE "  Casa",districtMap == all)) districtMap = all;
                     ImGui::EndDisabled();
                     if (!all && area() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                         ImGui::SetTooltip("Abra uma casa para ver a planta dela.");
                     ImGui::SameLine(0,px(2));
                 }
                 ImGui::End();
-                drawing.tools.at.x += corner.size.x;
-                drawing.tools.size.x = std::max(0.f,drawing.tools.size.x-corner.size.x);
+                drawing.outline.at.y += top.size.y;
+                drawing.outline.size.y -= top.size.y;
             }
             if (districtMap) {
                 reshape(lots.draw(district,true,drawing));
@@ -1011,12 +1092,19 @@ void Editor::draw(View& view) {
         else {
             sceneTools(view);
             viewport(view);
-            outline(view);
-            inspector(view);
+            canvasWidgets(view);
+            if (workspace.space == Space::Test) {
+                testList(view);
+                testInspector(view);
+            } else {
+                if (workspace.space == Space::Occurrences) occurrenceList(view);
+                else outline(view);
+                inspector(view);
+            }
         }
         drawer(view);
         if (workspace.compact && !ImGui::IsPopupOpen("",ImGuiPopupFlags_AnyPopup))
-            for (const auto* area : {&workspace.outline,&workspace.drawer}) front(*area);
+            for (const auto* area : {&workspace.place,&workspace.outline,&workspace.drawer}) front(*area);
         palette(view);
         if (dialoguePanel.expanded(draft)) recordStudio();
         if (ImGui::IsMouseReleased(0) || ImGui::IsKeyPressed(ImGuiKey_Enter,false)) recordStudio();
@@ -1051,8 +1139,7 @@ void Editor::draw(View& view) {
         followCast(view);
     }
     dialogs();
-    ImGui::PopStyleColor(6);
-    ImGui::PopStyleVar(3);
+    ImGui::GetStyle() = game;
     ImGui::PopFont();
 }
 } // namespace venn

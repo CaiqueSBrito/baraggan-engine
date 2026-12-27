@@ -1,5 +1,6 @@
 #include "finishes.hpp"
 #include "acoustics.hpp"
+#include "editor_ui.hpp"
 #include <imgui.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -175,7 +176,7 @@ void inheritedScalar(const Fields& fields, const char* key, const char* label, d
     const auto current = number(field(fields.data(),key),0,1);
     bool enabled = current.has_value();
     ImGui::PushID(key);
-    if (ImGui::Checkbox(label,&enabled)) {
+    if (ui::checkbox(label,&enabled)) {
         if (enabled) fields.set(key,start);
         else fields.reset(key);
     }
@@ -443,7 +444,7 @@ bool Finishes::light(Json& settings, const Json& base, bool shaped) {
         const bool inherited = !field(base,"angle").is_null();
         bool spot = inherited || settings.contains("angle");
         ImGui::BeginDisabled(inherited);
-        if (ImGui::Checkbox("Facho dirigido",&spot)) {
+        if (ui::checkbox("Facho dirigido",&spot)) {
             if (spot) settings["angle"] = 60.;
             else for (const char* key : {"angle","direction"}) settings.erase(key);
             changed = true;

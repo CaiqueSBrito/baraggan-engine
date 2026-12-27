@@ -87,7 +87,7 @@ bool ItemsPanel::draw(Json& items, const Actors* actors, bool& ended) {
 
     const std::string model = row.value("modelo",std::string{});
     label("Aparência");
-    if (ImGui::BeginCombo("##aparencia",appearance(model).c_str())) {
+    if (ui::beginCombo("##aparencia",appearance(model).c_str())) {
         if (ImGui::Selectable("Nenhuma",model.empty()) && !model.empty()) {
             row.erase("modelo");
             changed = ended = true;
@@ -119,7 +119,7 @@ bool ItemsPanel::draw(Json& items, const Actors* actors, bool& ended) {
 
     bool visible = row.value("visivel",true);
     label("Aparece na cena");
-    if (ImGui::Checkbox("##visivel",&visible)) {
+    if (ui::checkbox("##visivel",&visible)) {
         if (visible) row.erase("visivel");
         else row["visivel"] = false;
         changed = ended = true;

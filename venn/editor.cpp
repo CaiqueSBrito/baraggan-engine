@@ -1105,7 +1105,7 @@ bool Editor::goTo(std::string_view target, View& view) {
         select(-1);
         occurrences.select(target);
         if (occurrences.selection().empty()) return false;
-        workspace.space = Space::Scene;
+        workspace.space = Space::Occurrences;
         workspace.inspectorOpen = true;
         occurrences.look(view.eye,view.forward);
         return true;

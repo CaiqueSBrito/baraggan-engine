@@ -78,7 +78,7 @@ bool ActionsPanel::draw(Json& actions, bool& ended) {
     ImGui::EndDisabled();
 
     ImGui::SetNextItemWidth(-FLT_MIN);
-    if (ImGui::BeginCombo("##trocar","Trocar uma de fábrica")) {
+    if (ui::beginCombo("##trocar","Trocar uma de fábrica")) {
         for (const auto& one : caseActions) {
             if (PlayerActions::native(one.id) || actions.contains(one.id)) continue;
             const std::string key = PlayerActions::keyName(one.key), name = factoryName(one);
@@ -129,7 +129,7 @@ bool ActionsPanel::draw(Json& actions, bool& ended) {
     const std::string key = row.value("tecla",std::string{});
     bool shift = row.value("shift",false);
     label("Tecla");
-    if (ImGui::BeginCombo("##tecla",key.c_str())) {
+    if (ui::beginCombo("##tecla",key.c_str())) {
         for (const auto* one : PlayerActions::keys) {
             ImGui::BeginDisabled(used(actions,one,shift,chosen));
             if (ImGui::Selectable(one,key == one) && key != one) {
@@ -144,7 +144,7 @@ bool ActionsPanel::draw(Json& actions, bool& ended) {
 
     const std::string button = row.value("controle",std::string{});
     label("No controle");
-    if (ImGui::BeginCombo("##controle",button.empty() ? "Roda de ações" : button.c_str())) {
+    if (ui::beginCombo("##controle",button.empty() ? "Roda de ações" : button.c_str())) {
         if (!shift && ImGui::Selectable("Roda de ações",button.empty()) && !button.empty()) {
             row.erase("controle");
             done();
@@ -163,7 +163,7 @@ bool ActionsPanel::draw(Json& actions, bool& ended) {
 
     label("Com Shift");
     ImGui::BeginDisabled(button.empty() || used(actions,key,!shift,chosen));
-    if (ImGui::Checkbox("##shift",&shift)) {
+    if (ui::checkbox("##shift",&shift)) {
         if (shift) row["shift"] = true;
         else row.erase("shift");
         done();
@@ -173,7 +173,7 @@ bool ActionsPanel::draw(Json& actions, bool& ended) {
 
     bool hold = row.value("segurar",false);
     label("Segurar");
-    if (ImGui::Checkbox("##segurar",&hold)) {
+    if (ui::checkbox("##segurar",&hold)) {
         if (hold) row["segurar"] = true;
         else row.erase("segurar");
         done();

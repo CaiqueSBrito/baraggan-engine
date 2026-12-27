@@ -1,5 +1,6 @@
 #pragma once
 
+#include "editor_ui.hpp"
 #include <glm/vec2.hpp>
 #include <imgui.h>
 #include <nlohmann/json.hpp>
@@ -15,10 +16,9 @@ namespace venn::mapview {
 using Json = nlohmann::json;
 using Point = glm::dvec2;
 
-inline constexpr ImVec4 amber{.95f,.74f,.47f,1};
-inline constexpr ImU32 mapBg = IM_COL32(19,25,27,255), grid = IM_COL32(45,54,56,255);
-inline constexpr ImU32 axes = IM_COL32(73,89,90,255), outline = IM_COL32(103,125,125,255);
-inline constexpr ImU32 ink = IM_COL32(222,229,222,255), selected = IM_COL32(242,189,120,255);
+inline constexpr ImU32 mapBg = IM_COL32(23,28,32,255), grid = IM_COL32(35,42,47,255);
+inline constexpr ImU32 axes = IM_COL32(52,62,68,255), outline = IM_COL32(120,134,142,255);
+inline constexpr ImU32 ink = IM_COL32(200,207,211,255), selected = IM_COL32(120,245,203,255);
 inline constexpr ImU32 damageColor = IM_COL32(255,150,117,255);
 inline constexpr double step = .25;
 
@@ -36,12 +36,13 @@ inline double number(const Json& row, const char* key) {
     return value.is_number() ? value.get<double>() : 0.;
 }
 inline void meters(const char* label, double& value) {
-    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * .49f);
-    ImGui::InputDouble(label,&value,0.,0.,"%.3f m");
+    ui::label(label);
+    ImGui::PushID(label);
+    ImGui::InputDouble("##metros",&value,0.,0.,"%.3f m");
+    ImGui::PopID();
 }
 inline void heading(const char* label) {
-    ImGui::Spacing();
-    ImGui::SeparatorText(label);
+    ui::band(label);
 }
 inline bool commit(const char* label, bool valid, const char* help = nullptr) {
     ImGui::BeginDisabled(!valid);
@@ -79,6 +80,14 @@ inline void dash(ImDrawList& list, ImVec2 a, ImVec2 b, ImU32 color, float width 
     for (double d = std::floor(first/10.)*10.; d < last && d+10. > d; d += 10.)
         list.AddLine(point(d),point(std::min(d+5.,length)),color,width);
 }
+// Medida para ler, com vírgula decimal.
+inline std::string meters(double value, int digits = 2, const char* unit = "") {
+    char text[32];
+    std::snprintf(text,sizeof(text),"%.*f",digits,value);
+    std::string result = text;
+    std::ranges::replace(result,'.',',');
+    return result+unit;
+}
 inline void label(ImDrawList& list, ImVec2 middle, ImU32 color, const char* message) {
     const ImVec2 size = ImGui::CalcTextSize(message);
     const ImVec2 p{middle.x-size.x*.5f,middle.y-size.y*.5f};
@@ -99,10 +108,10 @@ struct Canvas {
         return {lo.x+float(relative.x),lo.y+float(relative.y)};
     }
     // Enquadra o retângulo com folga para as cotas.
-    void frame(Point a, Point b, double least, double most) const {
+    void frame(Point a, Point b, double least, double most, double margin = 100.) const {
         center = (a+b)*.5;
-        scale = std::clamp(std::min((hi.x-lo.x-86.)/std::max(.5,b.x-a.x),
-                                    (hi.y-lo.y-110.)/std::max(.5,b.y-a.y)),least,most);
+        scale = std::clamp(std::min((hi.x-lo.x-margin)/std::max(.5,b.x-a.x),
+                                    (hi.y-lo.y-margin)/std::max(.5,b.y-a.y)),least,most);
     }
     // Aproxima mantendo o ponto sob o cursor.
     void zoom(const ImGuiIO& io, double least, double most) const {
@@ -154,9 +163,7 @@ struct Canvas {
         list.AddLine(l,r,color);
         list.AddLine({l.x-n.x*.35f,l.y-n.y*.35f},{l.x+n.x*.35f,l.y+n.y*.35f},color);
         list.AddLine({r.x-n.x*.35f,r.y-n.y*.35f},{r.x+n.x*.35f,r.y+n.y*.35f},color);
-        char dimension[32];
-        std::snprintf(dimension,sizeof(dimension),"%.2f m",distance(a,b));
-        label(list,{(l.x+r.x)*.5f,(l.y+r.y)*.5f},color,dimension);
+        label(list,{(l.x+r.x)*.5f,(l.y+r.y)*.5f},color,meters(distance(a,b),2," m").c_str());
     }
     void dimensions(Point a, Point b, ImU32 color) const {
         measure({a.x,b.y},b,color);

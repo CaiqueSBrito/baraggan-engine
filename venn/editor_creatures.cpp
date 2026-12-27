@@ -41,7 +41,7 @@ void Editor::createSpecies() {
 }
 
 std::string Editor::placementBlocked(const std::string& id) const {
-    if (!occurrences.active()) return "Abra uma ocorrência na barra antes de pôr uma criatura na cena.";
+    if (!occurrences.active()) return "Abra uma ocorrência na aba Ocorrências antes de pôr uma criatura na cena.";
     const auto& shelf = creatures.listing();
     if (!shelf.is_object()) return "Aguarde a leitura das espécies.";
     const auto& rows = shelf.at("itens");
@@ -114,17 +114,17 @@ void Editor::followCreatures() {
     }
     const ImVec2 size = ImGui::GetIO().DisplaySize;
     ImGui::SetNextWindowPos({size.x*.5f,size.y*.5f},ImGuiCond_Appearing,{.5f,.5f});
+    ImGui::SetNextWindowSizeConstraints({ui::px(420),0},{FLT_MAX,FLT_MAX});
     if (ImGui::BeginPopupModal(question,nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::Text("Há alterações não salvas em %s.",creatures.opened().c_str());
-        ImGui::Spacing();
-        const bool cancel = ImGui::Button("Cancelar");
+        ui::foot({"Cancelar","Descartar","Salvar"});
+        const bool cancel = ui::choice("Cancelar");
         ImGui::SameLine();
+        ui::redButton();
         const bool discard = ImGui::Button("Descartar");
+        ImGui::PopStyleColor(4);
         ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Button,ui::amber);
-        ImGui::PushStyleColor(ImGuiCol_Text,{.06f,.09f,.1f,1});
-        const bool write = ImGui::Button("Salvar");
-        ImGui::PopStyleColor(2);
+        const bool write = ui::primary("Salvar");
         if (cancel || discard || write) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
         if (discard || (write && request("species",house,creatures.save()))) return open();

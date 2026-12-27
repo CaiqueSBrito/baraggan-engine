@@ -15,7 +15,9 @@
 
 namespace venn {
 using Json = nlohmann::json;
-using ui::amber;
+using ui::accent;
+using ui::notice;
+using ui::clipped;
 using ui::px;
 using ui::warning;
 using Tone = CreatureView::Tone;
@@ -28,21 +30,21 @@ struct CreaturePanel::Group {
 };
 
 const CreaturePanel::Group CreaturePanel::groups[] = {
-    {2,"/corpo/partes","PARTES","Parte","+ Nova","Marque no modelo ou crie aqui.",Kind::Part,true},
-    {2,"/corpo/estagios","ESTÁGIOS","Estágio","+ Novo","Ocupam o lugar das partes numa criatura sem corpo.",Kind::Stage,true},
-    {2,"/corpo/formas","FORMAS","Forma","+ Nova","Quais partes existem em cada forma de um metamórfico.",Kind::Form,true},
-    {2,"/corpo/mutacoes","MUTAÇÕES","Mutação","+ Nova","O que muda por perda, tempo, alimentação ou exposição.",Kind::Mutation,true},
-    {4,"/mente/sentidos","SENTIDOS","Sentido","+ Novo","Sem sentidos, a criatura não percebe nada.",Kind::Part,false},
-    {4,"/mente/comportamentos","COMPORTAMENTOS","Comportamento","+ Novo","O primeiro da lista que servir é o que vale.",Kind::Part,false},
-    {5,"/habilidades","HABILIDADES","Habilidade","+ Nova","Comece pela mecânica exclusiva da espécie.",Kind::Skill,true},
-    {6,"/mundo/contramedidas","CONTRAMEDIDAS","Contramedida","+ Nova","O que o jogador faz para explorar a fraqueza.",Kind::Counter,true},
+    {2,"/corpo/partes","Partes","Parte","+ Nova","Marque no modelo ou crie aqui.",Kind::Part,true},
+    {2,"/corpo/estagios","Estágios","Estágio","+ Novo","Ocupam o lugar das partes numa criatura sem corpo.",Kind::Stage,true},
+    {2,"/corpo/formas","Formas","Forma","+ Nova","Quais partes existem em cada forma de um metamórfico.",Kind::Form,true},
+    {2,"/corpo/mutacoes","Mutações","Mutação","+ Nova","O que muda por perda, tempo, alimentação ou exposição.",Kind::Mutation,true},
+    {4,"/mente/sentidos","Sentidos","Sentido","+ Novo","Sem sentidos, a criatura não percebe nada.",Kind::Part,false},
+    {4,"/mente/comportamentos","Comportamentos","Comportamento","+ Novo","O primeiro da lista que servir é o que vale.",Kind::Part,false},
+    {5,"/habilidades","Habilidades","Habilidade","+ Nova","Comece pela mecânica exclusiva da espécie.",Kind::Skill,true},
+    {6,"/mundo/contramedidas","Contramedidas","Contramedida","+ Nova","O que o jogador faz para explorar a fraqueza.",Kind::Counter,true},
 };
 const Json CreaturePanel::blank = "";
 
 namespace {
 constexpr std::string_view scheme = "especie:";
 constexpr const char* homes[] = {"/base","/corpo","/movimento","/mente","/habilidades","/mundo","/teste"};
-constexpr ImVec4 good{.55f,.8f,.66f,1};
+constexpr ImVec4 good = skin::rgb(0x65bfa8);
 constexpr struct { const char *key, *label; } answers[] = {
     {"aquisicao","Aquisição"},{"processamento","Processamento"},{"execucao","Execução"},{"custo","Custo"},
     {"limitacao","Limitação"},{"evidencia","Evidência"},{"contramedida","Contramedida"},
@@ -95,13 +97,6 @@ void faint(const char* text) { wrapped(ImGui::GetStyleColorVec4(ImGuiCol_TextDis
 void toRight(float width) {
     ImGui::SameLine();
     ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(),ImGui::GetCursorPosX()+ImGui::GetContentRegionAvail().x-width));
-}
-
-// Texto cortado na largura, com o que não coube na dica.
-void clipped(ImVec2 from, float right, ImU32 color, const std::string& text) {
-    auto& list = *ImGui::GetWindowDrawList();
-    const ImVec4 clip{from.x,from.y,right,from.y+ImGui::GetTextLineHeight()+1};
-    list.AddText(nullptr,0,from,color,text.data(),text.data()+text.size(),0,&clip);
 }
 
 // Rótulo na coluna antes do campo; o nome dado pelo autor pode não caber e aparece inteiro na dica.
@@ -518,7 +513,7 @@ void CreaturePanel::remarks(const std::string& path) const {
 }
 
 void CreaturePanel::gate(const std::string& path) const {
-    if (const auto* closed = lock(path)) wrapped(amber,closed->second.c_str());
+    if (const auto* closed = lock(path)) wrapped(notice,closed->second.c_str());
 }
 
 // Campos.
@@ -591,7 +586,7 @@ void CreaturePanel::toggle(Json& row, const std::string& path, const char* key, 
     const auto field = path+"/"+key;
     begin(field,title);
     bool value = row.at(key).get<bool>();
-    if (ImGui::Checkbox("##sim",&value)) row[key] = value;
+    if (ui::checkbox("##sim",&value)) row[key] = value;
     ImGui::SameLine();
     ImGui::TextDisabled(value ? "Sim" : "Não");
     end(field,help);
@@ -603,9 +598,9 @@ void CreaturePanel::picker(Json& value, const std::string& path, const char* emp
     // Só o próprio campo travado mostra o motivo no lugar do valor; numa seção travada ele aparece uma vez, no alto.
     const bool named = closed && closed->first == bare(path);
     const std::string shown = !vacant ? label(path,value) : named ? closed->second : empty;
-    if (vacant) ImGui::PushStyleColor(ImGuiCol_Text,named ? amber : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    if (vacant) ImGui::PushStyleColor(ImGuiCol_Text,named ? accent : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
     ImGui::SetNextItemWidth(width);
-    const bool opened = ImGui::BeginCombo("##escolha",shown.c_str(),ImGuiComboFlags_HeightLarge);
+    const bool opened = ui::beginCombo("##escolha",shown.c_str(),ImGuiComboFlags_HeightLarge);
     if (vacant) ImGui::PopStyleColor();
     if (!opened) return;
     int index = 0;
@@ -644,7 +639,7 @@ void CreaturePanel::many(Json& row, const std::string& path, const char* key, co
     const bool overflow = ImGui::CalcTextSize(shown.c_str()).x > room;
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (chosen.empty()) ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    const bool opened = ImGui::BeginCombo("##escolhas",chosen.empty() ? empty : shown.c_str(),ImGuiComboFlags_HeightLarge);
+    const bool opened = ui::beginCombo("##escolhas",chosen.empty() ? empty : shown.c_str(),ImGuiComboFlags_HeightLarge);
     if (chosen.empty()) ImGui::PopStyleColor();
     if (opened) {
         const auto& list = choices(field);
@@ -828,10 +823,12 @@ Json CreaturePanel::outline(const Area& area) {
     ImGui::SetNextWindowPos(area.at);
     ImGui::SetNextWindowSize(area.size);
     ImGui::Begin("##criatura_lista",nullptr,ui::fixed & ~ImGuiWindowFlags_NoScrollbar);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(amber,"CRIATURA");
-    toRight(ui::menuWidth("Trocar"));
-    if (ui::menuArrow("Trocar")) ImGui::OpenPopup("##especies");
+    ui::title("Criaturas");
+    toRight(ImGui::GetFrameHeight());
+    if (ui::choice(ICON_PLUS "##nova",false,{ImGui::GetFrameHeight(),0})) naming = true;
+    hint("Nova criatura");
+    const auto called = draft.is_null() ? std::string{} : words(draft,"nome").empty() ? opened() : words(draft,"nome");
+    if (ui::menuArrow(draft.is_null() ? "Escolher espécie" : called.c_str(),ImGui::GetContentRegionAvail().x)) ImGui::OpenPopup("##especies");
     const auto species = [&](bool state) {
         if (!shelf.is_object()) return ImGui::TextDisabled("Lendo as espécies...");
         for (const auto& row : shelf.at("itens")) {
@@ -840,13 +837,10 @@ Json CreaturePanel::outline(const Area& area) {
             const auto& given = words(row,"nome").empty() ? id : words(row,"nome");
             const auto& note = words(row,"estado");
             const bool current = !token.is_null() && id == opened();
-            if (ImGui::Selectable("##especie",current) && !current) action = {{"op","open"},{"id",id}};
-            const ImVec2 low = ImGui::GetItemRectMin(), high = ImGui::GetItemRectMax(), gap = ImGui::GetStyle().ItemSpacing;
-            const float x = low.x+gap.x*.5f, y = low.y+gap.y*.5f;
-            const float right = high.x-px(4)-(state ? ImGui::CalcTextSize(note.c_str()).x : 0), end = right-(state ? px(10) : 0);
-            clipped({x,y},end,ImGui::GetColorU32(ImGuiCol_Text),given);
-            if (x+ImGui::CalcTextSize(given.c_str()).x > end) hint(given.c_str());
-            if (state) ImGui::GetWindowDrawList()->AddText({right,y},ImGui::GetColorU32(ImGuiCol_TextDisabled),note.c_str());
+            if (ui::row(given.c_str(),current,{.icon = ICON_BUG,.note = state ? note.c_str() : ""}) && !current) {
+                action = {{"op","open"},{"id",id}};
+                ImGui::CloseCurrentPopup();
+            }
             ImGui::PopID();
         }
         if (shelf.at("itens").empty()) ImGui::TextDisabled("Nenhuma espécie ainda.");
@@ -870,22 +864,16 @@ Json CreaturePanel::outline(const Area& area) {
         ImGui::EndPopup();
     }
     if (draft.is_null()) {
-        ImGui::Spacing();
-        faint("Nenhuma espécie aberta. Escolha uma ou crie outra.");
-        ImGui::Spacing();
+        ui::group("Espécies do projeto");
         species(true);
-        ImGui::Spacing();
-        if (ImGui::Button("Nova criatura",{-FLT_MIN,0})) naming = true;
         ImGui::End();
         return action;
     }
     const auto& core = draft.at("base");
-    const auto& given = words(draft,"nome");
-    ImGui::TextWrapped("%s",given.empty() ? opened().c_str() : given.c_str());
     std::string kind = core.at("classe") == "" ? "Sem classe" : label("/base/classe",core.at("classe"));
     kind += "\n"+(core.at("inteligencia").is_null() ? std::string("Sem inteligência") : label("/base/inteligencia",core.at("inteligencia")));
     faint(kind.c_str());
-    ImGui::Spacing();
+    ui::group("Ficha da espécie");
     stepList();
     bool first = true;
     for (const auto& group : groups) if (group.step == step) {
@@ -896,46 +884,32 @@ Json CreaturePanel::outline(const Area& area) {
         if (std::exchange(first,false) && step != 5) {
             ImGui::Separator();
             const bool open = item == homes[step-1];
-            if (ImGui::Selectable(step == 2 ? "Corpo e modelo" : step == 4 ? "Memória e rotina" : "Mundo",open)) choose(homes[step-1]);
+            if (ui::row(step == 2 ? "Corpo e modelo" : step == 4 ? "Memória e rotina" : "Mundo",open,{.icon = ICON_FILE_TEXT})) choose(homes[step-1]);
         }
         groupList(group);
     }
-    ImGui::Spacing();
-    ImGui::Separator();
+    ImGui::Dummy({0,px(4)});
     faint("As etapas abrem em qualquer ordem.");
-    const float line = ImGui::GetTextLineHeight();
-    const ImVec2 from = ImGui::GetCursorScreenPos();
-    tick(*ImGui::GetWindowDrawList(),{from.x+px(5),from.y+line*.5f},px(10),ImGui::GetColorU32(good));
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX()+px(16));
-    ImGui::TextDisabled("completa");
-    ImGui::SameLine(0,px(12));
-    ImGui::TextColored(amber,"!");
-    ImGui::SameLine(0,px(5));
-    ImGui::TextDisabled("falta revisar");
     ImGui::End();
     return action;
 }
 
 void CreaturePanel::stepList() {
+    constexpr const char* icons[] = {ICON_DNA,ICON_BONE,ICON_FOOTPRINTS,ICON_BRAIN,ICON_ZAP,ICON_GLOBE,ICON_FLASK_CONICAL};
     auto& list = *ImGui::GetWindowDrawList();
-    const float height = ImGui::GetFrameHeight();
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{ImGui::GetStyle().ItemSpacing.x,px(2)});
-    ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign,{0,.5f});
     for (int i = 0; i < int(steps.size()); ++i) {
         const auto& entry = steps[std::size_t(i)];
-        if (ImGui::Selectable((std::to_string(i+1)+". "+entry.name).c_str(),step == i+1,0,{0,height})) go(i+1);
+        if (ui::row(("0"+std::to_string(i+1)+"  "+entry.name).c_str(),step == i+1,{.icon = icons[i]})) go(i+1);
         const ImVec2 low = ImGui::GetItemRectMin(), high = ImGui::GetItemRectMax();
-        const ImVec2 middle{high.x-px(12),(low.y+high.y)*.5f};
+        const float y = low.y+std::floor((high.y-low.y-ImGui::GetFontSize())*.5f), x = high.x-px(16);
         if (entry.state == "completa") {
-            tick(list,middle,px(11),ImGui::GetColorU32(good));
+            list.AddText({x,y},ImGui::GetColorU32(good),ICON_CHECK);
             hint("Completa");
         } else if (entry.state == "revisar") {
-            const auto size = ImGui::CalcTextSize("!");
-            list.AddText({middle.x-size.x*.5f,middle.y-size.y*.5f},ImGui::GetColorU32(amber),"!");
+            list.AddText({x,y},ImGui::GetColorU32(notice),ICON_CIRCLE_ALERT);
             hint("Falta algo ou há uma escolha a revisar");
         } else hint("Vazia");
     }
-    ImGui::PopStyleVar(2);
 }
 
 void CreaturePanel::groupList(const Group& group) {
@@ -944,7 +918,7 @@ void CreaturePanel::groupList(const Group& group) {
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(amber,"%s",group.title);
+    ui::group(group.title);
     const auto* closed = lock(group.path);
     toRight(ui::buttonWidth(group.fresh));
     ImGui::BeginDisabled(closed);
@@ -970,7 +944,7 @@ void CreaturePanel::groupList(const Group& group) {
             ImGui::GetWindowDrawList()->AddText({x,y},ImGui::GetColorU32(warning),"!");
             x += px(10);
         }
-        clipped({x,y},right,ImGui::GetColorU32(chosen ? amber : ImGui::GetStyleColorVec4(ImGuiCol_Text)),name);
+        clipped({x,y},right,ImGui::GetColorU32(chosen ? accent : ImGui::GetStyleColorVec4(ImGuiCol_Text)),name);
         if (x+ImGui::CalcTextSize(name.c_str()).x > right) hint(name.c_str());
         if (chosen) {
             if (std::exchange(reveal,false)) ImGui::SetScrollHereY();
@@ -1006,16 +980,17 @@ void CreaturePanel::dialogs(Json& action) {
     }
     const auto& screen = ImGui::GetIO().DisplaySize;
     ImGui::SetNextWindowPos({screen.x*.5f,screen.y*.5f},ImGuiCond_Always,{.5f,.5f});
+    ImGui::SetNextWindowSizeConstraints({ui::px(420),0},{FLT_MAX,FLT_MAX});
     if (!ImGui::BeginPopupModal(window,nullptr,ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) return;
     ImGui::TextUnformatted("A espécie nasce vazia, com um identificador tirado do nome.");
     if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-    const bool enter = inputText("##nome","Nome da espécie",name,px(380),ImGuiInputTextFlags_EnterReturnsTrue);
+    const bool enter = inputText("##nome","Nome da espécie",name,-FLT_MIN,ImGuiInputTextFlags_EnterReturnsTrue);
     const bool usable = name.find_first_not_of(' ') != name.npos;
-    ImGui::Spacing();
-    if (ImGui::Button("Cancelar")) ImGui::CloseCurrentPopup();
+    ui::foot({"Cancelar","Criar"});
+    if (ui::choice("Cancelar")) ImGui::CloseCurrentPopup();
     ImGui::SameLine();
     ImGui::BeginDisabled(!usable);
-    if ((ImGui::Button("Criar") || enter) && usable) {
+    if ((ui::primary("Criar") || enter) && usable) {
         action = {{"op","new"},{"nome",name}};
         ImGui::CloseCurrentPopup();
     }
@@ -1039,9 +1014,7 @@ Json CreaturePanel::inspector(const Area& area) {
     // Mudar de item não pode levar o campo em edição para o item novo.
     const std::string path = item;
     ImGui::PushID(path.c_str());
-    std::string head = "ETAPA "+std::to_string(step)+" · "+steps[std::size_t(step-1)].name;
-    for (std::size_t i = head.find(" · "); i < head.size(); ++i) head[i] = char(std::toupper(static_cast<unsigned char>(head[i])));
-    ImGui::TextColored(amber,"%s",head.c_str());
+    ui::headline(ICON_FILE_TEXT,steps[std::size_t(step-1)].name.c_str());
     const auto* group = groupOf(path);
     gate(group ? group->path : path);
     if (group) {
@@ -1082,40 +1055,21 @@ void CreaturePanel::footer() {
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
-    const auto button = [&](int number, bool forward) {
-        const std::string text = std::to_string(number)+". "+steps[std::size_t(number-1)].name;
-        const auto& style = ImGui::GetStyle();
-        const float mark = px(14), width = ImGui::CalcTextSize(text.c_str()).x+2*style.FramePadding.x+mark;
-        ImGui::PushID(number);
-        const bool pressed = ImGui::Button("##etapa",{width,0});
-        ImGui::PopID();
-        const ImVec2 low = ImGui::GetItemRectMin(), high = ImGui::GetItemRectMax();
-        auto& list = *ImGui::GetWindowDrawList();
-        const ImU32 ink = ImGui::GetColorU32(ImGuiCol_Text);
-        const float r = px(4), y = (low.y+high.y)*.5f, x = forward ? high.x-style.FramePadding.x-r : low.x+style.FramePadding.x+r;
-        const float s = forward ? 1.f : -1.f;
-        const ImVec2 top{x-s*r*.6f,y-r}, bottom{x-s*r*.6f,y+r}, tip{x+s*r*.8f,y};
-        forward ? list.AddTriangleFilled(top,tip,bottom,ink) : list.AddTriangleFilled(top,bottom,tip,ink);
-        list.AddText({low.x+style.FramePadding.x+(forward ? 0 : mark),low.y+style.FramePadding.y},ink,text.c_str());
-        return pressed;
-    };
     int next = 0;
-    if (step > 1 && button(step-1,false)) next = step-1;
-    if (step > 1 && step < 7) ImGui::SameLine();
-    if (step < 7 && button(step+1,true)) next = step+1;
+    const float gap = ImGui::GetStyle().ItemSpacing.x, all = ImGui::GetContentRegionAvail().x;
+    if (step > 1) {
+        const std::string back = ICON_ARROW_LEFT "  "+steps[std::size_t(step-2)].name;
+        if (ImGui::Button(back.c_str(),{step < 7 ? std::floor((all-gap)*.5f) : all,0})) next = step-1;
+        if (step < 7) ImGui::SameLine();
+    }
     if (step < 7) {
-        constexpr const char* text = "Soltar na sala de teste";
-        const float width = ui::buttonWidth(text);
-        ImGui::SameLine();
-        if (ImGui::GetContentRegionAvail().x >= width) toRight(width);
-        else ImGui::NewLine();
-        ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_Header));
-        if (ImGui::Button(text)) {
+        if (ImGui::Button(ICON_FLASK_CONICAL "  Soltar na sala de teste",{-FLT_MIN,0})) {
             release();
             next = 7;
         }
-        ImGui::PopStyleColor();
         hint("Põe a criatura desta ficha para viver na etapa 7, com as regras do jogo.");
+        const std::string onward = ICON_ARROW_RIGHT "  Avançar: "+steps[std::size_t(step)].name;
+        if (ui::primary(onward.c_str(),{-FLT_MIN,0})) next = step+1;
     }
     if (next) go(next);
 }
@@ -1142,7 +1096,7 @@ void CreaturePanel::base() {
         ImGui::PushID(key);
         ImGui::Spacing();
         ImGui::AlignTextToFramePadding();
-        ImGui::TextColored(amber,"%s",name);
+        ImGui::TextColored(accent,"%s",name);
         toRight(ui::buttonWidth(present ? "Remover" : create));
         if (ImGui::Button(present ? "Remover" : create)) value = present ? Json() : std::move(fresh);
         for (const auto& note : notes) if (note.path == field) faint(note.whole().c_str());
@@ -1353,7 +1307,7 @@ void CreaturePanel::movement(Json& action) {
         const auto& name = words(row,"rotulo");
         begin(field,name.c_str());
         bool has = owned.contains(id);
-        const bool changed = ImGui::Checkbox("##tem",&has);
+        const bool changed = ui::checkbox("##tem",&has);
         ImGui::SameLine();
         ImGui::TextDisabled(has ? "Sim" : "Não");
         end(field);
@@ -1388,7 +1342,7 @@ void CreaturePanel::movement(Json& action) {
         const ImVec2 low = ImGui::GetItemRectMin();
         const float r = side*.2f;
         const ImVec2 middle{low.x+side*.5f,low.y+side*.5f};
-        const ImU32 ink = ImGui::GetColorU32(playing ? amber : ImGui::GetStyleColorVec4(ImGuiCol_Text));
+        const ImU32 ink = ImGui::GetColorU32(playing ? accent : ImGui::GetStyleColorVec4(ImGuiCol_Text));
         auto& list = *ImGui::GetWindowDrawList();
         if (playing) list.AddRectFilled({middle.x-r,middle.y-r},{middle.x+r,middle.y+r},ink);
         else list.AddTriangleFilled({middle.x-r*.8f,middle.y-r*1.2f},{middle.x+r*1.2f,middle.y},{middle.x-r*.8f,middle.y+r*1.2f},ink);
@@ -1602,7 +1556,7 @@ void CreaturePanel::labNow() {
         ImGui::SameLine(px(142));
     };
     row("Decidiu");
-    ImGui::TextColored(amber,"%s",venn::label(now));
+    ImGui::TextColored(accent,"%s",venn::label(now));
     row("Por quê");
     ImGui::TextWrapped("%s",reason(now).c_str());
     row("Fazendo");
@@ -1641,7 +1595,7 @@ void CreaturePanel::labBody() {
     const auto named = [](const auto& item) { return (item.name.empty() ? item.id : item.name).c_str(); };
     const auto inner = lab->inner();
     const auto bar = [](float share, float width, const std::string& text) {
-        ImGui::PushStyleColor(ImGuiCol_PlotHistogram,{.35f,.46f,.44f,1});
+        ImGui::PushStyleColor(ImGuiCol_PlotHistogram,skin::jade);
         ImGui::ProgressBar(std::clamp(share,0.f,1.f),{width,0},text.c_str());
         ImGui::PopStyleColor();
     };
@@ -1755,7 +1709,7 @@ void CreaturePanel::labSenses() {
     for (const auto& organ : senses) {
         bool works = !lab->muted(organ.sense);
         ImGui::PushID(int(organ.sense));
-        if (ImGui::Checkbox(label("/mente/sentidos/*/id",idOf(organ.sense)).c_str(),&works)) lab->mute(organ.sense,!works);
+        if (ui::checkbox(label("/mente/sentidos/*/id",idOf(organ.sense)).c_str(),&works)) lab->mute(organ.sense,!works);
         ImGui::SameLine();
         const float acuity = lab->creature().acuity(organ.sense);
         ImGui::TextDisabled("%s",!works ? "retirado" : acuity <= 0 ? "não funciona agora" : ("funciona a "+percent(acuity)).c_str());
@@ -1772,7 +1726,7 @@ void CreaturePanel::labTimeline() {
             ImGui::TextDisabled("%s",clock(entry->time).c_str());
             ImGui::SameLine(px(76));
             const auto text = entry->count > 1 ? entry->text+"  (× "+std::to_string(entry->count)+")" : entry->text;
-            wrapped(entry->kind == Kind::Event ? amber : ImGui::GetStyleColorVec4(entry->kind == Kind::Author ? ImGuiCol_TextDisabled : ImGuiCol_Text),
+            wrapped(entry->kind == Kind::Event ? accent : ImGui::GetStyleColorVec4(entry->kind == Kind::Author ? ImGuiCol_TextDisabled : ImGuiCol_Text),
                     text.c_str());
         }
     }
@@ -1980,7 +1934,7 @@ void CreaturePanel::labCenter(const Area& area) {
     auto& list = *ImGui::GetWindowDrawList();
     const ImVec2 size = ImGui::CalcTextSize(text.c_str(),nullptr,false,std::min(px(330),scene.size.x-px(36))), from{area.at.x+px(10),area.at.y+px(10)};
     list.AddRectFilled(from,{from.x+size.x+2*pad,from.y+size.y+2*pad},IM_COL32(20,26,29,230),px(3));
-    list.AddText(nullptr,0,{from.x+pad,from.y+pad},ImGui::GetColorU32(outdated ? amber : ImGui::GetStyleColorVec4(ImGuiCol_Text)),
+    list.AddText(nullptr,0,{from.x+pad,from.y+pad},ImGui::GetColorU32(outdated ? notice : ImGui::GetStyleColorVec4(ImGuiCol_Text)),
                  text.c_str(),nullptr,std::min(px(330),scene.size.x-px(36)));
     ImGui::SetCursorScreenPos({area.at.x+pad,scene.at.y+scene.size.y+pad});
     ImGui::BeginGroup();
@@ -1990,7 +1944,7 @@ void CreaturePanel::labCenter(const Area& area) {
 
 void CreaturePanel::test(Json& action) {
     if (lab) {
-        if (outdated) wrapped(amber,"A ficha mudou depois de soltar esta criatura. Reinicie para testar a nova.");
+        if (outdated) wrapped(notice,"A ficha mudou depois de soltar esta criatura. Reinicie para testar a nova.");
         labNow();
         labBody();
         labProvoke();
@@ -2100,29 +2054,27 @@ void CreaturePanel::toolbar(const Area& area) {
     const bool stages = staged(), both = draft.at("corpo").at("tipo") == "manifestacao" && draft.at("corpo").at("modelo").at("recurso") != "";
     const bool shown = !stages && view.ready();
     const float room = area.size.x-2*ImGui::GetStyle().WindowPadding.x-px(24);
-    const float swap = both ? ui::buttonWidth("Ver estágios")+gap : 0, marks = shown ? ui::buttonWidth("Marcar parte")+gap : 0;
-    const float views = shown ? ui::menuWidth("Vista")+gap : 0, frame = shown ? ui::buttonWidth("Enquadrar")+gap : 0;
+    const float swap = both ? ui::buttonWidth("Ver estágios")+gap : 0, marks = shown ? ui::buttonWidth(ICON_CROSSHAIR "  Marcar parte")+gap : 0;
+    const float views = shown ? ui::menuWidth("Vista")+gap : 0, frame = shown ? ui::buttonWidth(ICON_SCAN "  Enquadrar")+gap : 0;
     const float filters = ui::menuWidth("Partes")+ui::menuWidth("Sentidos")+ui::menuWidth("Dano")+3*gap;
     // Cede lugar primeiro o botão que também está no menu Vista; depois os três filtros viram um.
     const bool wide = swap+marks+views+frame+filters <= room, split = swap+marks+views+filters <= room;
     if (both) {
-        if (ImGui::Button(stages ? "Ver modelo" : "Ver estágios")) modelView = stages;
+        if (ui::choice(stages ? "Ver modelo" : "Ver estágios")) modelView = stages;
         ImGui::SameLine();
     }
     if (shown) {
-        ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(marking ? ImGuiCol_Header : ImGuiCol_Button));
-        if (ImGui::Button("Marcar parte")) {
+        if (ui::choice(ICON_CROSSHAIR "  Marcar parte",marking)) {
             marking = !marking;
             said.clear();
             if (marking && step != 2) go(2);
         }
-        ImGui::PopStyleColor();
         hint("Clique numa malha ou num osso livre para acrescentar à parte aberta ou criar uma parte.");
         ImGui::SameLine();
     }
     const auto menu = [&](const char* text, auto&& body) {
         ImGui::PushID(text);
-        if (ui::menuArrow(text)) ImGui::OpenPopup("##itens");
+        if (ui::menuArrow(text,0,true)) ImGui::OpenPopup("##itens");
         if (ImGui::BeginPopup("##itens")) {
             body();
             ImGui::EndPopup();
@@ -2142,7 +2094,7 @@ void CreaturePanel::toolbar(const Area& area) {
     if (shown) {
         toRight(ui::menuWidth("Vista")+(wide ? frame : 0));
         if (wide) {
-            if (ImGui::Button("Enquadrar")) view.frame();
+            if (ui::choice(ICON_SCAN "  Enquadrar")) view.frame();
             hint("F");
             ImGui::SameLine();
         }
@@ -2162,8 +2114,10 @@ void CreaturePanel::center(const Area& area, Json& action) {
     ImGui::SetNextWindowPos(area.at);
     ImGui::SetNextWindowSize(area.size);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{0,0});
+    ImGui::PushStyleColor(ImGuiCol_WindowBg,skin::center);
     // A lista aberta por cima do centro não some quando se clica nele.
     ImGui::Begin("##criatura_centro",nullptr,ui::fixed | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBringToFrontOnFocus);
+    ImGui::PopStyleColor();
     ImGui::PopStyleVar();
     const auto invite = [&](const char* text, const char* button) {
         const float width = std::min(area.size.x-px(32),px(380));
@@ -2175,7 +2129,7 @@ void CreaturePanel::center(const Area& area, Json& action) {
         ImGui::PopTextWrapPos();
         if (!button) return false;
         ImGui::SetCursorPos({x,ImGui::GetCursorPosY()+px(8)});
-        return ImGui::Button(button);
+        return ui::primary(button);
     };
     if (draft.is_null()) {
         if (invite("Crie uma espécie ou escolha uma na lista. O jogo usa os mesmos dados que você edita aqui.","Nova criatura")) naming = true;
@@ -2243,7 +2197,7 @@ void CreaturePanel::highlight(std::vector<CreatureView::Label>& labels) {
     for (std::size_t i = 0; i < parts.size(); ++i) {
         const bool lethal = parts[i].at("letal") == true;
         if (!lit[i] && !lethal) continue;
-        CreatureView::Label label{title(groups[0],parts[i],i)+(lethal ? " · letal" : ""),ImGui::GetColorU32(lethal ? ImVec4(.96f,.5f,.45f,1) : amber),{}};
+        CreatureView::Label label{title(groups[0],parts[i],i)+(lethal ? " · letal" : ""),ImGui::GetColorU32(lethal ? ImVec4(.96f,.5f,.45f,1) : accent),{}};
         for (std::size_t r = 0; r < ranges.size(); ++r) if (owner[r] == int(i)) label.ranges.push_back(int(r));
         labels.push_back(std::move(label));
     }
@@ -2382,9 +2336,9 @@ void CreaturePanel::sequence(const Area& area) {
             const bool over = ImGui::IsItemHovered();
             ImGui::PopID();
             list.AddRectFilled(from,to,ImGui::GetColorU32(over ? ImGuiCol_HeaderHovered : ImGuiCol_FrameBg),px(4));
-            list.AddRect(from,to,ImGui::GetColorU32(lit ? amber : ImGui::GetStyleColorVec4(ImGuiCol_Border)),px(4),0,px(lit ? 2.f : 1.f));
+            list.AddRect(from,to,ImGui::GetColorU32(lit ? accent : ImGui::GetStyleColorVec4(ImGuiCol_Border)),px(4),0,px(lit ? 2.f : 1.f));
             float y = from.y+pad;
-            list.AddText({from.x+pad,y},ImGui::GetColorU32(amber),(std::to_string(i+1)+". "+title(groups[1],stage,i)).c_str());
+            list.AddText({from.x+pad,y},ImGui::GetColorU32(accent),(std::to_string(i+1)+". "+title(groups[1],stage,i)).c_str());
             y += row+px(6);
             for (const auto& [name,text] : lines) {
                 list.AddText({from.x+pad,y},ImGui::GetColorU32(ImGuiCol_TextDisabled),name);
