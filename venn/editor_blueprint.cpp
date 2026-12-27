@@ -47,7 +47,8 @@ void Editor::answer(const GraphEditor::Reply& reply) {
         choose(reply.object);
         break;
     case Kind::Ready:
-        if (useReady(reply.object,reply.graph)) graph.open(draft.at("bindings").at(reply.object).at("graph"));
+        if (reply.object.empty()) offerRule(reply.graph);
+        else if (useReady(reply.object,reply.graph)) graph.open(draft.at("bindings").at(reply.object).at("graph"));
         break;
     case Kind::Select: choose(reply.object); break;
     case Kind::Open: openBlueprint(reply.object); break;

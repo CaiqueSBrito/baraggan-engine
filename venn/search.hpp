@@ -15,6 +15,8 @@ struct Entry {
     std::string extra;                   // Só para a busca.
     std::string why;                     // Motivo de não poder ser escolhido; vazio quando pode.
     bool listed = true;                  // Aparece antes de haver texto.
+    std::string group, topic;            // Títulos acima da linha; quem abre a lista já entrega as entradas juntas.
+    std::string about;                   // Texto inteiro, num painel ao lado da lista, com a entrada apontada.
 };
 
 // Campo com lista para usar dentro de um popup aberto: setas, PageUp, PageDown, Enter ou clique
@@ -27,13 +29,15 @@ public:
 
 private:
     struct Key { std::string name, all; };
+    struct Row { int found; const std::string* title; bool minor; }; // `title` nulo: a própria entrada.
     std::vector<Entry> entries;
     std::vector<Key> keys;
     std::vector<int> found;
+    std::vector<Row> rows;
     std::string words;
     char query[128]{};
     int cursor = 0;
-    bool reveal = false, focus = false;
+    bool reveal = false, focus = false, grouped = false, explained = false;
     void filter();
 };
 } // namespace venn::search

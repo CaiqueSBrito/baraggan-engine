@@ -64,7 +64,10 @@ void Box::open(std::vector<Entry> items) {
     entries = std::move(items);
     keys.clear();
     keys.reserve(entries.size());
-    for (const auto& e : entries) keys.push_back({fold(e.label),fold(e.label+' '+e.detail+' '+e.note+' '+e.extra)});
+    for (const auto& e : entries)
+        keys.push_back({fold(e.label),fold(e.label+' '+e.detail+' '+e.note+' '+e.extra+' '+e.topic+' '+e.about)});
+    grouped = std::ranges::any_of(entries,[](const Entry& e) { return !e.group.empty(); });
+    explained = std::ranges::any_of(entries,[](const Entry& e) { return !e.about.empty(); });
     query[0] = 0;
     filter();
 }
@@ -93,9 +96,22 @@ void Box::filter() {
             })) continue;
         ranked.push_back({(least == 2 && first ? 3 : least)*2+named,int(i)});
     }
-    if (empty) return;
     std::ranges::stable_sort(ranked,std::ranges::greater{},&std::pair<int,int>::first);
     for (const auto& [rank,index] : ranked) found.push_back(index);
+    if (grouped && !ranked.empty()) { // Os grupos ficam no lugar; o cursor vai ao melhor resultado.
+        std::ranges::sort(found);
+        cursor = int(std::ranges::find(found,ranked.front().second)-found.begin());
+    }
+    rows.clear();
+    const Entry* last = nullptr;
+    for (size_t i = 0; i < found.size(); ++i) {
+        const auto& e = entries[found[i]];
+        const bool group = !last || last->group != e.group;
+        if (group && !e.group.empty()) rows.push_back({int(i),&e.group,false});
+        if ((group || last->topic != e.topic) && !e.topic.empty()) rows.push_back({int(i),&e.topic,true});
+        rows.push_back({int(i),nullptr,false});
+        last = &e;
+    }
 }
 
 const Entry* Box::draw(const char* hint) {
@@ -107,7 +123,7 @@ const Entry* Box::draw(const char* hint) {
         ImGui::CloseCurrentPopup();
         return nullptr;
     }
-    constexpr int page = 10;
+    constexpr int page = 10, panelRows = 16;
     const int count = int(found.size()), last = std::max(0,count-1);
     const auto pressed = [](ImGuiKey key) { return int(ImGui::IsKeyPressed(key)); };
     if (const int step = pressed(ImGuiKey_DownArrow)-pressed(ImGuiKey_UpArrow); step && count) {
@@ -121,17 +137,33 @@ const Entry* Box::draw(const char* hint) {
     int chosen = enter && count ? cursor : -1;
     if (!count) ImGui::TextDisabled("%s",entries.empty() ? "Nada para escolher aqui." : "Nada encontrado.");
     else {
-        const float row = std::round(ImGui::GetTextLineHeight()+px(8)), inset = px(6);
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{ImGui::GetStyle().ItemSpacing.x,0});
-        if (ImGui::BeginChild("##lista",{0,row*float(std::min(count,page+2))})) {
+        const float row = std::round(ImGui::GetTextLineHeight()+px(8)), inset = px(6), indent = grouped ? px(20) : 0;
+        const auto spacing = ImGui::GetStyle().ItemSpacing;
+        // Com o painel, a altura não muda com a busca: o texto dele precisa caber.
+        const float height = row*float(explained ? panelRows : std::min(int(rows.size()),page+2));
+        const float width = explained ? std::round(ImGui::GetContentRegionAvail().x*.44f) : 0;
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{spacing.x,0});
+        if (ImGui::BeginChild("##lista",{width,height})) {
             if (reveal) {
-                const float top = row*float(cursor), low = ImGui::GetScrollY(), high = low+ImGui::GetWindowHeight()-row;
-                if (top < low || top > high) ImGui::SetScrollY(top < low ? top : top-high+low);
+                const auto at = std::ranges::find_if(rows,[&](const Row& r) { return r.found == cursor; }); // Leva os títulos junto.
+                const auto own = std::find_if(at,rows.end(),[](const Row& r) { return !r.title; });
+                const float top = row*float(at-rows.begin()), bottom = row*float(own-rows.begin()+1);
+                const float low = ImGui::GetScrollY(), high = low+ImGui::GetWindowHeight();
+                if (top < low || bottom > high) ImGui::SetScrollY(top < low ? top : bottom-high+low);
                 reveal = false;
             }
             ImGuiListClipper clipper;
-            clipper.Begin(count,row);
-            while (clipper.Step()) for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+            clipper.Begin(int(rows.size()),row);
+            while (clipper.Step()) for (int line = clipper.DisplayStart; line < clipper.DisplayEnd; ++line) {
+                const int i = rows[line].found;
+                if (const auto* title = rows[line].title) {
+                    const ImVec2 at = ImGui::GetCursorScreenPos();
+                    const float y = at.y+(row-ImGui::GetTextLineHeight())*.5f;
+                    ImGui::GetWindowDrawList()->AddText({at.x+inset+(rows[line].minor ? indent*.5f : 0),y},
+                        ImGui::GetColorU32(rows[line].minor ? ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled) : amber),title->c_str());
+                    ImGui::Dummy({0,row});
+                    continue;
+                }
                 const auto& e = entries[found[i]];
                 const auto& detail = e.why.empty() ? e.detail : e.why;
                 ImGui::PushID(i);
@@ -148,7 +180,7 @@ const Entry* Box::draw(const char* hint) {
                     list->AddText(nullptr,0,{x,y},color,value.c_str(),value.c_str()+value.size(),0,&clip);
                     return x+ImGui::CalcTextSize(value.c_str(),value.c_str()+value.size()).x;
                 };
-                const float end = text(low.x+inset,limit,e.why.empty() ? ImGui::GetColorU32(ImGuiCol_Text) : dim,e.label);
+                const float end = text(low.x+inset+indent,limit,e.why.empty() ? ImGui::GetColorU32(ImGuiCol_Text) : dim,e.label);
                 const float full = detail.empty() ? end : text(end+px(12),limit,e.why.empty() ? dim : ImGui::GetColorU32(warning),detail);
                 if (!e.note.empty()) text(side,high.x-inset,dim,e.note);
                 if (full > limit && ImGui::BeginItemTooltip()) {
@@ -163,6 +195,20 @@ const Entry* Box::draw(const char* hint) {
         }
         ImGui::EndChild();
         ImGui::PopStyleVar();
+        if (explained) {
+            ImGui::SameLine(0,px(12));
+            const auto& e = entries[found[cursor]];
+            ImGui::PushID(found[cursor]); // Cada texto começa do alto.
+            if (ImGui::BeginChild("##sobre",{0,height})) {
+                ImGui::PushTextWrapPos();
+                ImGui::TextColored(amber,"%s",e.label.c_str());
+                ImGui::Spacing();
+                ImGui::TextUnformatted(e.about.c_str());
+                ImGui::PopTextWrapPos();
+            }
+            ImGui::EndChild();
+            ImGui::PopID();
+        }
     }
     focus = enter || chosen >= 0; // Enter e clique tiram o foco do campo.
     if (chosen < 0) return nullptr;

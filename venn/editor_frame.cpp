@@ -841,7 +841,7 @@ void Editor::dialogs() {
             arrange({{"op","prefab"},{"name",dialogName},{"selection",selection}},{});
     });
     modal("Criar regra da cena",dialog == Dialog::Rule,[&] {
-        if (ask("Este blueprint pertence a uma regra da cena, não a um objeto.","Criar regra",
+        if (ask("Este pronto vale para a cena inteira. Ele entra numa regra nova da casa.","Criar regra",
                 dialogName.find_first_not_of(" \t") == dialogName.npos ? "Informe o nome da regra." : ""))
             createRule(dialogName,offered);
     });

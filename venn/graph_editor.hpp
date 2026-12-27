@@ -17,7 +17,7 @@ public:
     // O que o quadro pede ao editor, dono da seleção, do histórico e da cena.
     struct Reply {
         enum Kind { None, Select, Bind, Ready, Open, Show, Test, Arrange } kind = None;
-        std::string object, graph; // Em Open, `object` vazio pede uma casa.
+        std::string object, graph; // Vazio, `object` pede uma casa em Open e uma regra nova em Ready.
         bool record = false; // Fecha um passo do desfazer agora, sem esperar o mouse.
         Json action;         // De Arrange: a operação de studio.arrange.
     };

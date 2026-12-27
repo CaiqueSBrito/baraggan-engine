@@ -631,6 +631,40 @@ bool listPopup(const char* id, float width) {
     ImGui::SetNextWindowSize({ui::px(width),0});
     return ImGui::BeginPopup(id);
 }
+
+constexpr const char* wholeScene = "Para a cena inteira";
+
+// Prontos que servem ao dono `id`, seguidos dos que viram uma regra da casa dele. Os de outro tipo de dono ficam de fora.
+std::vector<search::Entry> readyFor(const Json& d, const Json& ready, const std::string& id, std::string_view kind) {
+    std::map<std::string_view,std::string> placed; // Pronto e a regra desta casa que já o usa.
+    for (const auto& [owner,binding] : d.at("bindings").items()) {
+        const auto& rule = field(field(d,"rules"),owner);
+        if (!rule.is_object() || houseOf(owner) != houseOf(id)) continue;
+        const auto& origin = field(field(d,"origins"),text(binding,"graph"));
+        if (origin.is_object()) placed.try_emplace(text(origin,"blueprint"),entityName(rule,owner));
+    }
+    const bool ruled = kind == "regra";
+    const std::string own = ruled ? "Para esta regra" : kind == "npc" ? "Para este NPC" :
+                            kind == "switch" ? "Para este interruptor" : "Para este objeto";
+    std::vector<search::Entry> entries;
+    for (const auto& entry : ready) {
+        const auto& owner = text(entry,"dono");
+        if (owner != kind && owner != "regra") continue;
+        const bool rule = owner == "regra";
+        search::Entry item{.id=text(entry,"id"),.label=text(entry,"titulo"),.group=rule && !ruled ? wholeScene : own,
+                           .topic=rule ? text(entry,"grupo") : "",.about=text(entry,"descricao")};
+        std::string asked;
+        for (const auto& reference : field(entry,"refs")) asked += (asked.empty() ? "" : ", ")+text(reference,"titulo");
+        if (!asked.empty()) item.about += "\n\nDepois de pôr, escolha: "+asked+".";
+        if (const auto found = placed.find(item.id); rule && found != placed.end()) {
+            item.note = "já na casa";
+            item.about += "\n\nA regra \""+found->second+"\" desta casa já usa este pronto.";
+        } else if (rule && !ruled) item.about += "\n\nVira uma regra da casa e vale para a cena inteira.";
+        entries.push_back(std::move(item));
+    }
+    std::ranges::stable_sort(entries,{},[&](const search::Entry& e) { return std::pair(e.group == wholeScene,search::fold(e.topic)); });
+    return entries;
+}
 } // namespace
 
 void GraphEditor::Board::clear() {
@@ -2228,16 +2262,12 @@ GraphEditor::Reply GraphEditor::section(Json& d, const Json& types, const Json& 
         ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button("Usar pronto")) {
-            std::vector<search::Entry> entries;
-            for (const auto& entry : ready) if (text(entry,"dono") != "conjunto")
-                entries.push_back({.id=text(entry,"id"),.label=text(entry,"titulo"),.detail=text(entry,"descricao"),
-                                   .note=text(entry,"grupo"),.why=refusal(entry,types,entities,id)});
-            std::ranges::stable_partition(entries,[](const search::Entry& e) { return e.why.empty(); });
-            box.open(std::move(entries));
+            box.open(readyFor(d,ready,id,kind));
             ImGui::OpenPopup("##escolher_pronto");
         }
-        if (listPopup("##escolher_pronto",460)) {
-            if (const auto* entry = box.draw("Buscar blueprint pronto")) reply = {Reply::Ready,id,entry->id,false};
+        if (listPopup("##escolher_pronto",760)) {
+            if (const auto* entry = box.draw("Buscar blueprint pronto"))
+                reply = {Reply::Ready,!ruled && entry->group == wholeScene ? std::string{} : id,entry->id,false};
             ImGui::EndPopup();
         }
         if (graphs.empty()) explain("Nenhum blueprint ainda.");
