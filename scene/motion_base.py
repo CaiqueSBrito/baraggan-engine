@@ -63,6 +63,16 @@ LABELS = {
     'Tiptoe': ('Ponta dos pés', 'Andar nas pontas, calcanhares levantados.'),
     'InTheDark': ('No escuro', 'Apalpando o caminho, como no escuro.'),
     'Rushed': ('Apressado', 'Passo rápido, com os braços ajudando.'),
+    'Drunk': ('Bêbado', 'Tropeça ao acaso, com passos de vários tamanhos.'),
+    'Zombie': ('Zumbi', 'Braços estendidos à frente.'),
+    'WalkingStickRight': ('Bengala', 'Apoiado numa bengala, na mão direita.'),
+    'DragLeftLeg': ('Arrastando a perna', 'Pé esquerdo arrastado pelo chão.'),
+    'BentForward': ('Tronco inclinado', 'Tronco dobrado para a frente.'),
+    'HandsInPockets': ('Mãos nos bolsos', 'Passo normal, com as mãos nos bolsos.'),
+    'ArmsFolded': ('Braços cruzados', 'Passo normal, com os braços cruzados.'),
+    'Angry': ('Irritado', 'Punhos fechados, braços agressivos.'),
+    'March': ('Marcha', 'Joelhos altos e braços marcando o passo.'),
+    'Stiff': ('Rígido', 'Pernas e braços esticados.'),
 }
 
 JUMP_ANGLE = 0.6  # rad entre quadros de 30 Hz, em qualquer junta
@@ -513,9 +523,26 @@ def _read_arrays(path):
     return arrays
 
 
+def _ankle(contact, feat, mean, dev):
+    """Altura do tornozelo com o pé no chão, em metros: a captura não a informa."""
+    height = np.stack([feat[:, k] * dev[k] + mean[k] for k in (1, 4)], axis=1)[contact == 255]
+    return np.partition(height, len(height) // 2)[len(height) // 2]
+
+
 def import_dataset(origin=DATASET, out_dir=MOTION_DIR):
+    """Põe na base os estilos de LABELS que faltam nela.
+
+    Os que já estão ficam como estão, com as medidas que normalizam a busca e assentam os corpos: um estilo novo
+    não muda o movimento de quem não o usa.
+    """
     origin, out_dir = Path(origin), Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    old = _read_arrays(out_dir / BASE.name) if (out_dir / BASE.name).exists() else None
+    styles = json.loads((out_dir / INDEX.name).read_text(encoding='utf-8'))['styles'] if old else []
+    known = {style['id'] for style in styles}
+    if known >= LABELS.keys():
+        print('A base já tem todos os estilos.')
+        return
     cuts = _read_cuts(origin / 'Frame_Cuts.csv')
     symmetric = _read_symmetric(origin / 'Dataset_List.csv')
     _, _, offsets = read_bvh(origin / 'Neutral' / 'Neutral_FW.bvh')
@@ -523,9 +550,11 @@ def import_dataset(origin=DATASET, out_dir=MOTION_DIR):
     started = time.perf_counter()
 
     acc = {k: [] for k in ('rot', 'feat', 'hips', 'root', 'contact', 'gait')}
-    clips, styles = [], []
-    frames = read = 0
+    clips = old['clips'].tolist() if old else []
+    frames, read = len(old['gait']) if old else 0, 0
     for style, (label, description) in LABELS.items():
+        if style in known:
+            continue
         index = len(styles)
         pieces = []
         for cat in CATEGORIES:
@@ -558,26 +587,30 @@ def import_dataset(origin=DATASET, out_dir=MOTION_DIR):
     feat = np.concatenate(acc['feat'])
     hips = np.concatenate(acc['hips'])
     root = np.concatenate(acc['root'])
-    mean = _symmetric_mean(feat.mean(axis=0))
-    dev = _group_dev(feat, mean)
+    contact = np.concatenate(acc['contact'])
+    mean = old['mean'] if old else _symmetric_mean(feat.mean(axis=0)).astype('<f4')
+    dev = old['dev'] if old else _group_dev(feat, mean).astype('<f4')
     normalized = (feat - mean) / dev
     saturated = int(np.sum(np.abs(normalized) * FEAT_SCALE > 32767))
     feat_q = _quantize(normalized, FEAT_SCALE)
-    hips_q = _quantize(hips, HIPS_SCALE)
-    root_q = _quantize(root, ROOT_SCALE)
+
+    def grown(name, new):
+        """O que já estava na base, desfeito das diferenças, e o novo depois."""
+        return _delta(np.concatenate([_undelta(old[name]), new]) if old else new)
 
     _write_arrays(out_dir / BASE.name, {
         'parents': np.array(PARENTS, '<i4'),
-        'offsets': offsets.astype('<f4'),
-        'mean': mean.astype('<f4'),
-        'dev': dev.astype('<f4'),
+        'offsets': old['offsets'] if old else offsets.astype('<f4'),
+        'mean': mean,
+        'dev': dev,
+        'ankle': old['ankle'] if old else np.array([_ankle(contact, feat_q.astype(np.float32) / FEAT_SCALE, mean, dev)], '<f4'),
         'clips': np.array(clips, '<u4'),
-        'rot': _delta(rot),
-        'feat': _delta(feat_q.view(np.uint16)),
-        'hips': _delta(hips_q.view(np.uint16)),
-        'root': _delta(root_q.view(np.uint16)),
-        'contact': np.concatenate(acc['contact']),
-        'gait': np.concatenate(acc['gait']),
+        'rot': grown('rot', rot),
+        'feat': grown('feat', feat_q.view(np.uint16)),
+        'hips': grown('hips', _quantize(hips, HIPS_SCALE).view(np.uint16)),
+        'root': grown('root', _quantize(root, ROOT_SCALE).view(np.uint16)),
+        'contact': np.concatenate([old['contact'], contact]) if old else contact,
+        'gait': np.concatenate([old['gait'], *acc['gait']] if old else acc['gait']),
     })
     index = {'format': 1,
              'source': {'doi': '10.1145/3522618', 'authors': 'Ian Mason, Sebastian Starke, Taku Komura',
@@ -589,7 +622,7 @@ def import_dataset(origin=DATASET, out_dir=MOTION_DIR):
         'DOI: 10.1145/3522618\n'
         'Licença: CC BY 4.0, https://creativecommons.org/licenses/by/4.0/\n'
         'Fonte: https://zenodo.org/records/8127870\n'
-        'Modificações: seleção de 12 estilos e corte de trechos repetidos; 30 quadros por segundo; proporções de '
+        f'Modificações: seleção de {len(styles)} estilos e corte de trechos repetidos; 30 quadros por segundo; proporções de '
         'um só corpo; pescoço e cabeça erguidos; medidas de busca, apoio dos pés e tipo de andar calculados; '
         'transferência para o esqueleto dos personagens; compactação.\n')
     (out_dir / CREDITS.name).write_text(credits, encoding='utf-8')
@@ -623,11 +656,12 @@ def pack(output, catalog=None):
     tmp = output.with_name(output.name + '.tmp')
     with open(tmp, 'wb') as f:
         f.write(b'VMOT')
-        f.write(struct.pack('<IfIIIII', 1, FPS, len(JOINTS), len(known), len(clips), len(rot), FEATURES))
+        f.write(struct.pack('<IfIIIII', 2, FPS, len(JOINTS), len(known), len(clips), len(rot), FEATURES))
         f.write(a['parents'].astype('<i4').tobytes())
         f.write(offsets.tobytes())
         f.write(a['mean'].astype('<f4').tobytes())
         f.write(a['dev'].astype('<f4').tobytes())
+        f.write(a['ankle'].astype('<f4').tobytes())
         for s in known:
             f.write(_text(s['id']) + _text(s['label']) + _text(s['description']))
             f.write(struct.pack('<B', int(s['symmetric'])))

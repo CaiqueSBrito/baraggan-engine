@@ -19,10 +19,11 @@ class Package:
     def __init__(self, path):
         self.raw, self.at = Path(path).read_bytes(), 0
         magic, version, self.rate, joints, styles, clips, frames, features = self.take('4sIf5I')
-        assert (magic, version, joints, features) == (b'VMOT', 1, len(JOINTS), 27)
+        assert (magic, version, joints, features) == (b'VMOT', 2, len(JOINTS), 27)
         self.parents = self.block('<i4', joints)
         self.offsets = self.block('<f4', joints, 3)
         self.mean, self.deviation = self.block('<f4', 27), self.block('<f4', 27)
+        self.ankle, = self.take('f')
         self.styles = [(self.text(), self.text(), self.text(), self.take('B')[0]) for _ in range(styles)]
         self.clips = self.block('<u4', clips, 3)
         self.features = self.block('<f4', frames, 27)

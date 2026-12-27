@@ -121,7 +121,7 @@ Library::Library(const std::filesystem::path& path) {
     Reader in(path);
     const auto magic = in.get<std::array<char, 4>>();
     const auto version = in.get<uint32_t>();
-    in.require(magic == std::array{'V', 'M', 'O', 'T'} && version == 1, "cabeçalho ou versão incompatível");
+    in.require(magic == std::array{'V', 'M', 'O', 'T'} && version == 2, "cabeçalho ou versão incompatível");
     const auto rate = in.get<float>();
     const auto [joints, styleCount, clipCount, frames, featureCount] = in.get<std::array<uint32_t, 5>>();
     in.require(rate == FramesPerSecond && joints == Joints && featureCount == FeatureCount && frames > 0,
@@ -133,6 +133,8 @@ Library::Library(const std::filesystem::path& path) {
     mean_ = in.get<Features>();
     deviation_ = in.get<Features>();
     in.require(std::ranges::all_of(deviation_, [](float d) { return std::isfinite(d) && d > 0.f; }), "desvio inválido");
+    build_ = {glm::length(offsets_[LeftKnee]) + glm::length(offsets_[LeftAnkle]), -offsets_[LeftHip].y, in.get<float>()};
+    in.require(std::isfinite(build_.ankle) && build_.ankle > 0.f, "altura do tornozelo inválida");
     for (uint32_t s = 0; s < styleCount; ++s) {
         auto& style = styles_.emplace_back();
         for (auto* text : {&style.id, &style.label, &style.description}) *text = in.text(in.get<uint16_t>());
@@ -152,17 +154,6 @@ Library::Library(const std::filesystem::path& path) {
                std::ranges::all_of(gait_, [](uint8_t g) { return g < 3; }), "quadro inválido");
     profiles_ = Json::parse(in.text(in.get<uint32_t>()));
     in.require(in.remaining() == 0, "sobra no fim do arquivo");
-
-    // A captura não diz a que altura fica o tornozelo com o pé no chão.
-    std::vector<float> ankles;
-    for (uint32_t f = 0; f < frames; ++f)
-        for (uint32_t foot = 0; foot < 2; ++foot)
-            if (contact_[f * 2 + foot] == 255)
-                ankles.push_back(features(f)[foot * 3 + 1] * deviation_[foot * 3 + 1] + mean_[foot * 3 + 1]);
-    in.require(!ankles.empty(), "nenhum pé apoiado");
-    std::ranges::nth_element(ankles, ankles.begin() + ptrdiff_t(ankles.size() / 2));
-    build_ = {glm::length(offsets_[LeftKnee]) + glm::length(offsets_[LeftAnkle]), -offsets_[LeftHip].y,
-              ankles[ankles.size() / 2]};
 
     pace_.resize(frames);
     for (uint32_t c = 0; c < clipCount; ++c) {

@@ -2,4 +2,4 @@
 DOI: 10.1145/3522618
 Licença: CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
 Fonte: https://zenodo.org/records/8127870
-Modificações: seleção de 12 estilos e corte de trechos repetidos; 30 quadros por segundo; proporções de um só corpo; pescoço e cabeça erguidos; medidas de busca, apoio dos pés e tipo de andar calculados; transferência para o esqueleto dos personagens; compactação.
+Modificações: seleção de 22 estilos e corte de trechos repetidos; 30 quadros por segundo; proporções de um só corpo; pescoço e cabeça erguidos; medidas de busca, apoio dos pés e tipo de andar calculados; transferência para o esqueleto dos personagens; compactação.

@@ -234,6 +234,196 @@
      "speed": 1.455
     }
    }
+  },
+  {
+   "id": "Drunk",
+   "label": "Bêbado",
+   "description": "Tropeça ao acaso, com passos de vários tamanhos.",
+   "symmetric": true,
+   "gaits": {
+    "idle": {
+     "seconds": 6.73
+    },
+    "walk": {
+     "seconds": 245.4,
+     "speed": 0.775
+    },
+    "run": {
+     "seconds": 334.43,
+     "speed": 1.095
+    }
+   }
+  },
+  {
+   "id": "Zombie",
+   "label": "Zumbi",
+   "description": "Braços estendidos à frente.",
+   "symmetric": true,
+   "gaits": {
+    "idle": {
+     "seconds": 21.73
+    },
+    "walk": {
+     "seconds": 107.87,
+     "speed": 0.516
+    },
+    "run": {
+     "seconds": 150.97,
+     "speed": 0.918
+    }
+   }
+  },
+  {
+   "id": "WalkingStickRight",
+   "label": "Bengala",
+   "description": "Apoiado numa bengala, na mão direita.",
+   "symmetric": false,
+   "gaits": {
+    "idle": {
+     "seconds": 25.7
+    },
+    "walk": {
+     "seconds": 205.43,
+     "speed": 0.656
+    },
+    "run": {
+     "seconds": 215.2,
+     "speed": 1.161
+    }
+   }
+  },
+  {
+   "id": "DragLeftLeg",
+   "label": "Arrastando a perna",
+   "description": "Pé esquerdo arrastado pelo chão.",
+   "symmetric": false,
+   "gaits": {
+    "idle": {
+     "seconds": 17.07
+    },
+    "walk": {
+     "seconds": 116.97,
+     "speed": 0.537
+    },
+    "run": {
+     "seconds": 198.0,
+     "speed": 0.988
+    }
+   }
+  },
+  {
+   "id": "BentForward",
+   "label": "Tronco inclinado",
+   "description": "Tronco dobrado para a frente.",
+   "symmetric": true,
+   "gaits": {
+    "idle": {
+     "seconds": 13.13
+    },
+    "walk": {
+     "seconds": 152.83,
+     "speed": 0.763
+    },
+    "run": {
+     "seconds": 170.3,
+     "speed": 1.044
+    }
+   }
+  },
+  {
+   "id": "HandsInPockets",
+   "label": "Mãos nos bolsos",
+   "description": "Passo normal, com as mãos nos bolsos.",
+   "symmetric": true,
+   "gaits": {
+    "idle": {
+     "seconds": 20.3
+    },
+    "walk": {
+     "seconds": 144.6,
+     "speed": 0.79
+    },
+    "run": {
+     "seconds": 207.43,
+     "speed": 1.206
+    }
+   }
+  },
+  {
+   "id": "ArmsFolded",
+   "label": "Braços cruzados",
+   "description": "Passo normal, com os braços cruzados.",
+   "symmetric": false,
+   "gaits": {
+    "idle": {
+     "seconds": 18.6
+    },
+    "walk": {
+     "seconds": 131.7,
+     "speed": 0.744
+    },
+    "run": {
+     "seconds": 175.3,
+     "speed": 1.047
+    }
+   }
+  },
+  {
+   "id": "Angry",
+   "label": "Irritado",
+   "description": "Punhos fechados, braços agressivos.",
+   "symmetric": true,
+   "gaits": {
+    "idle": {
+     "seconds": 15.3
+    },
+    "walk": {
+     "seconds": 124.3,
+     "speed": 0.933
+    },
+    "run": {
+     "seconds": 201.27,
+     "speed": 1.401
+    }
+   }
+  },
+  {
+   "id": "March",
+   "label": "Marcha",
+   "description": "Joelhos altos e braços marcando o passo.",
+   "symmetric": true,
+   "gaits": {
+    "idle": {
+     "seconds": 14.8
+    },
+    "walk": {
+     "seconds": 83.63,
+     "speed": 0.43
+    },
+    "run": {
+     "seconds": 182.47,
+     "speed": 0.74
+    }
+   }
+  },
+  {
+   "id": "Stiff",
+   "label": "Rígido",
+   "description": "Pernas e braços esticados.",
+   "symmetric": true,
+   "gaits": {
+    "idle": {
+     "seconds": 26.47
+    },
+    "walk": {
+     "seconds": 117.2,
+     "speed": 0.44
+    },
+    "run": {
+     "seconds": 184.2,
+     "speed": 0.855
+    }
+   }
   }
  ]
 }
