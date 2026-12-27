@@ -267,6 +267,7 @@ class Outdoors:
             p = polygons.rect(*rect)
             self.plots[key] = polygons.turned(p, x, z, self.angles[key]) if self.angles[key] else p
         self.plan = streets.layout(self.streets)
+        self.streets = self.plan.streets
 
     @cached_property
     def outer(self):

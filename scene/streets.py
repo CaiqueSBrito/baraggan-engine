@@ -5,7 +5,7 @@ lado maior é o comprimento; a traçada traz em `path` os pontos por onde a linh
 `position`. No quadro da rua, `s` corre ao longo da linha, com zero no meio, e `t` a atravessa.
 Tudo aqui está em coordenadas do bairro."""
 from collections import defaultdict
-from functools import cached_property
+from functools import cached_property, lru_cache
 from math import atan2, cos, hypot, pi, sin, tau
 from random import Random
 from typing import NamedTuple
@@ -163,6 +163,14 @@ class Street:
         u, v = self.line.ways[0]
         self.straight = len(points) == 2 and (u == 0 or v == 0)
         self.point, self.heading = self.line.point, self.line.heading
+        self._key = repr((identifier, self.path, self.values))
+
+    # Ruas de mesmo nome e ajustes são a mesma: `layout` reaproveita a malha delas.
+    def __eq__(self, other):
+        return isinstance(other, Street) and self._key == other._key
+
+    def __hash__(self):
+        return hash(self._key)
 
 
 def street(identifier, fields):
@@ -410,14 +418,15 @@ class Layout:
     def _edges(self, road, other, reach_a, reach_b):
         """Cruzamentos das bordas a ±reach: ponto, borda de cada rua que sai dele e (bissetriz, ângulo) da quina."""
         one, two = self.lines[road.id][0], self.lines[other.id][0]
+        edges = {side: [two.joint(j, side*reach_b) for j in range(len(two.points))] for side in (-1, 1)}
         for side_a in (-1, 1):
             t_a = side_a*reach_a
-            for i in range(len(one.ways)):
-                p, q = one.joint(i, t_a), one.joint(i+1, t_a)
+            edge = [one.joint(i, t_a) for i in range(len(one.points))]
+            for i, (p, q) in enumerate(zip(edge, edge[1:])):
                 for side_b in (-1, 1):
                     t_b = side_b*reach_b
-                    for j in range(len(two.ways)):
-                        c, d = two.joint(j, t_b), two.joint(j+1, t_b)
+                    facing = edges[side_b]
+                    for j, (c, d) in enumerate(zip(facing, facing[1:])):
                         if min(p[0], q[0]) > max(c[0], d[0]) or min(c[0], d[0]) > max(p[0], q[0]) or \
                                 min(p[1], q[1]) > max(c[1], d[1]) or min(c[1], d[1]) > max(p[1], q[1]):
                             continue
@@ -507,8 +516,14 @@ class Layout:
         return result
 
 
-def layout(streets):
+@lru_cache(maxsize=4)
+def _layout(streets):
     return Layout(streets)
+
+
+def layout(streets):
+    """Malha das ruas, só para leitura: é a mesma enquanto nenhuma rua muda."""
+    return _layout(tuple(streets))
 
 
 def network(plan):

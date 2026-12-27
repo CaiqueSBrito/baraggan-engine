@@ -35,7 +35,12 @@ def bounds(box):
 
 
 def intersects(a, b, axes=(0, 1, 2)):
-    return all(min(a[i][1], b[i][1]) - max(a[i][0], b[i][0]) > 1e-6 for i in axes)
+    # Laço aberto: um bairro compara milhões de pares, e quase todos se separam no primeiro eixo.
+    for i in axes:
+        (low, high), (start, end) = a[i], b[i]
+        if (high if high < end else end) - (low if low > start else start) <= 1e-6:
+            return False
+    return True
 
 
 def _subtract(rect, hole):

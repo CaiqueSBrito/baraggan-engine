@@ -7,6 +7,8 @@ import subprocess
 import tempfile
 import unittest
 
+import probes
+
 ENGINE = Path(__file__).resolve().parents[1]
 VENN = ENGINE / 'venn'
 SCENE = Path(__file__).resolve().parent
@@ -43,10 +45,11 @@ class Pedestres(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp())
         exe = cls.tmp / 'passersby_probe'
-        subprocess.run(['g++', '-std=c++23', '-O2',
-                        '-I', str(VENN), '-I', str(JSON_HEADERS), '-I', str(SDK_HEADERS),
-                        str(SCENE / 'passersby_probe.cpp'), str(VENN / 'passersby.cpp'),
-                        str(VENN / 'city.cpp'), str(VENN / 'traffic.cpp'), '-o', str(exe)], check=True)
+        env = probes.environment()
+        command = ['g++', '-std=c++23', '-O2', '-I', VENN, '-I', JSON_HEADERS, '-I', SDK_HEADERS]
+        sources = ('scene/passersby_probe.cpp', 'venn/passersby.cpp', 'venn/city.cpp', 'venn/traffic.cpp')
+        objects = probes.compile_all(cls.tmp, [(command, source) for source in sources], env)
+        subprocess.run(['g++', *objects, '-o', exe], env=env, check=True)
         payload = {'city': town(45), 'models': [{'id': 'a', 'name': 'a', 'height': 1.7, 'radius': 0.25}],
                    'bodies': [], 'player': [7.75, -11.8],
                    'car': {'base': [0, -11.8], 'axis': [1, 0], 'half': [2.2, 0.9], 'speed': 8, 'lo': -60, 'hi': 60}}

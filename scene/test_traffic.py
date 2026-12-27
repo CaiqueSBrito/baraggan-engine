@@ -7,6 +7,8 @@ import subprocess
 import tempfile
 import unittest
 
+import probes
+
 ENGINE = Path(__file__).resolve().parents[1]
 VENN = ENGINE / 'venn'
 SCENE = Path(__file__).resolve().parent
@@ -51,10 +53,11 @@ class Transito(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp())
         exe = cls.tmp / 'traffic_probe'
-        subprocess.run(['g++', '-std=c++23', '-O2',
-                        '-I', str(VENN), '-I', str(JSON_HEADERS), '-I', str(SDK_HEADERS),
-                        str(SCENE / 'traffic_probe.cpp'), str(VENN / 'passersby.cpp'),
-                        str(VENN / 'city.cpp'), str(VENN / 'traffic.cpp'), '-o', str(exe)], check=True)
+        env = probes.environment()
+        command = ['g++', '-std=c++23', '-O2', '-I', VENN, '-I', JSON_HEADERS, '-I', SDK_HEADERS]
+        sources = ('scene/traffic_probe.cpp', 'venn/passersby.cpp', 'venn/city.cpp', 'venn/traffic.cpp')
+        objects = probes.compile_all(cls.tmp, [(command, source) for source in sources], env)
+        subprocess.run(['g++', *objects, '-o', exe], env=env, check=True)
         cls.exe = exe
         cls.r = {}
         for hour in (8, 12, 18):

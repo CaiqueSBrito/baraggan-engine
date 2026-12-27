@@ -6,21 +6,17 @@ atravessa a sala e que a pose parada fica parada.
 """
 import json
 import math
-import os
-import shlex
-import shutil
 import subprocess
 import tempfile
 import unittest
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import probes
 import project
 
 SCENE = Path(__file__).resolve().parent
 ENGINE = SCENE.parent
 BUILD = ENGINE / 'build'
-SDK = Path.home() / '.local/share/vigilia-sdk'
 JOLT = BUILD / '_deps/jolt-build/libJolt.a'
 MESHOPT = BUILD / '_deps/meshoptimizer-build/libmeshoptimizer.a'
 # Fontes que a sonda usa. ragdoll.cpp e solids.cpp usam Jolt, então compilam com as flags de venn_rubble.
@@ -69,45 +65,17 @@ GENTE = [c for c in CASES if 'bicho' not in c and c['modelo'] != 'vig-001']
 CRIATURAS = [c for c in CASES if 'bicho' in c or c['modelo'] == 'vig-001']
 
 
-def environment():
-    path = f'{SDK}/usr/bin:{SDK}/tool/cmake/data/bin:{os.environ["PATH"]}'
-    return os.environ | dict(PATH=path, LD_LIBRARY_PATH=f'{SDK}/usr/lib/x86_64-linux-gnu')
-
-
-def command_template(target, env):
-    """Comando que o ninja usa para `target`, sem as saídas de dependência, fonte e saída."""
-    found = subprocess.run(['ninja', '-t', 'commands', target], cwd=BUILD, env=env, capture_output=True, text=True)
-    if found.returncode:
-        raise unittest.SkipTest(f'build não descreve {target}: {found.stderr.strip()}')
-    command = shlex.split(found.stdout.splitlines()[-1])
-    for flag, extra in (('-MT', 1), ('-MF', 1), ('-o', 1), ('-c', 1), ('-MD', 0)):
-        if flag in command:
-            at = command.index(flag)
-            del command[at:at + 1 + extra]
-    return command
-
-
 def compile_probe(folder, sources=SOURCES, physics=RAGDOLL_SOURCES, flags=()):
     """Compila a sonda em `folder`, as fontes de `physics` com as opções do Jolt, e liga com ele e o meshoptimizer.
     Devolve o executável."""
-    env = environment()
-    if not (BUILD / 'build.ninja').exists() or not shutil.which('ninja', path=env['PATH']):
-        raise unittest.SkipTest('engine/build sem build.ninja ou ninja: sem comando de compilação')
+    env = probes.environment()
     missing = [source for source in sources if not (ENGINE / source).exists()]
     if missing:
         raise unittest.SkipTest(f'fontes ainda não existem: {", ".join(missing)}')
-    main = command_template('CMakeFiles/vigilia-engine.dir/venn/main.cpp.o', env)
-    rubble = command_template('CMakeFiles/venn_rubble.dir/venn/rubble.cpp.o', env)
-
-    def build(source):
-        command = rubble if source in physics else main
-        target = folder / (str(source).replace('/', '_') + '.o')  # nodes/ e domains/ repetem nomes.
-        subprocess.run([*command, *map(str, flags), '-ffunction-sections', '-fdata-sections', '-w', '-c', str(ENGINE / source),
-                        '-o', str(target)], cwd=BUILD, env=env, check=True)
-        return target
-
-    with ThreadPoolExecutor() as pool:
-        objects = list(pool.map(build, sources))
+    extra = [*map(str, flags), '-ffunction-sections', '-fdata-sections', '-w']
+    main = probes.template('CMakeFiles/vigilia-engine.dir/venn/main.cpp.o', env) + extra
+    rubble = probes.template('CMakeFiles/venn_rubble.dir/venn/rubble.cpp.o', env) + extra
+    objects = probes.compile_all(folder, [(rubble if source in physics else main, source) for source in sources], env)
     probe = folder / 'probe'
     subprocess.run([main[0], '-pthread', '-Wl,--gc-sections', *map(str, flags), *map(str, objects), str(JOLT), str(MESHOPT),
                     '-o', str(probe)],

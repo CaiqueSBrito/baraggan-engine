@@ -79,7 +79,12 @@ class _Builder:
         faces = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
         # O sentido sai da própria normal: nenhuma orientação de parede precisa de caso à parte.
         a, b, c = (points[faces[:, i]] for i in range(3))
-        back = np.einsum('ij,ij->i', np.cross(b - a, c - a), normals[faces].sum(axis=1)) < 0
+        e, f = b - a, c - a
+        # O mesmo que np.cross, que custa mais que a conta em peças tão pequenas.
+        cross = np.empty_like(e)
+        for i, j, k in ((0, 1, 2), (1, 2, 0), (2, 0, 1)):
+            cross[:, i] = e[:, j] * f[:, k] - e[:, k] * f[:, j]
+        back = np.einsum('ij,ij->i', cross, normals[faces].sum(axis=1)) < 0
         faces = np.where(back[:, None], faces[:, ::-1], faces)
         self.parts.append((points, normals, uv, np.full(len(points), worn), faces + self.count))
         self.count += len(points)

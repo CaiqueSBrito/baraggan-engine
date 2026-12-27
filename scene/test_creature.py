@@ -2,25 +2,21 @@
 
 Compila `creature_probe.cpp` em pasta temporária com o compilador e as opções da build existente.
 """
-from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 import os
 from pathlib import Path
 import re
-import shlex
-import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
+import probes
 import project
 import species_schema as schema
 
 SCENE = Path(__file__).resolve().parent
 ENGINE = SCENE.parent
-BUILD = ENGINE / 'build'
-SDK = Path.home() / '.local/share/vigilia-sdk'
 SOURCES = ('venn/creature.cpp', 'venn/creature_species.cpp', 'venn/navigation.cpp', 'venn/acoustics.cpp',
            'venn/exploration.cpp', 'venn/playable.cpp', 'venn/footing.cpp', 'scene/creature_probe.cpp')
 # Fontes do blueprint: venn/blueprint*.cpp e os nós venn/nodes/*.cpp, em ordem e relativas à engine.
@@ -29,33 +25,13 @@ BLUEPRINT = tuple(sorted(
      *(p.relative_to(ENGINE).as_posix() for p in (ENGINE / 'venn' / 'nodes').glob('*.cpp'))]))
 
 
-def environment():
-    path = f'{SDK}/usr/bin:{SDK}/tool/cmake/data/bin:{os.environ["PATH"]}'
-    return os.environ | dict(PATH=path, LD_LIBRARY_PATH=f'{SDK}/usr/lib/x86_64-linux-gnu')
-
-
 def compile_probe(folder, sources=SOURCES, flags=()):
     """Compila o banco de prova; pula se não há build de onde tirar o comando."""
-    folder.mkdir(exist_ok=True)
-    env = environment()
-    if not (BUILD / 'build.ninja').exists() or not shutil.which('ninja', path=env['PATH']):
-        raise unittest.SkipTest('engine/build não existe ou falta o ninja: sem comando de compilação')
-    found = subprocess.run(['ninja', '-t', 'commands', 'CMakeFiles/vigilia-engine.dir/venn/main.cpp.o'],
-                           cwd=BUILD, env=env, capture_output=True, text=True)
-    if found.returncode:
-        raise unittest.SkipTest(f'a build não descreve a engine: {found.stderr.strip()}')
-    command = shlex.split(found.stdout.splitlines()[-1])
-    for flag, extra in (('-MT', 1), ('-MF', 1), ('-o', 1), ('-c', 1), ('-MD', 0), ('-O3', 0)):
-        at = command.index(flag)
-        del command[at:at + 1 + extra]
-
-    def build(source):
-        target = folder / (str(source).replace('/', '_') + '.o')  # nodes/ e domains/ repetem nomes.
-        subprocess.run([*command, *flags, '-O1', '-ffunction-sections', '-fdata-sections', '-o', target, '-c', ENGINE / source],
-                       cwd=BUILD, env=env, check=True)
-        return target
-    with ThreadPoolExecutor() as pool:
-        objects = list(pool.map(build, sources))
+    env = probes.environment()
+    command = probes.template('CMakeFiles/vigilia-engine.dir/venn/main.cpp.o', env)
+    command.remove('-O3')
+    command += [*flags, '-O1', '-ffunction-sections', '-fdata-sections']
+    objects = probes.compile_all(folder, [(command, source) for source in sources], env)
     # Da exploração só entra a consulta de cômodo: o ligador descarta o resto e o que ele pediria.
     subprocess.run([command[0], '-Wl,--gc-sections', '-Wl,--wrap=_Znwm', *objects, '-o', folder / 'probe'],
                    env=env, check=True)

@@ -1,10 +1,12 @@
 """Composição de casas jogáveis, construções de cenário e ruas. Coordenadas Y para cima."""
 from copy import deepcopy
+from hashlib import sha256
 from itertools import count
 import json
 import math
 import os
 from pathlib import Path
+import pickle
 from string import ascii_uppercase
 
 import grounds
@@ -22,6 +24,31 @@ FORMAT = 1
 
 # Sem cor, frente ou luz na porta, a construção escolhe pela rua mais próxima e pelo ID.
 _SCENERY = 'kind', 'color', 'turn', 'lamp', 'angle'
+
+
+_HOUSES = {}  # Casas montadas há pouco, por conteúdo: uma edição do bairro costuma mudar uma só.
+
+
+def _house(identifier, spec, path, position, overrides):
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        raw = None  # `house.load` explica a falta.
+    known = identifier, str(path), raw and sha256(raw).digest(), repr(spec)
+    if packed := _HOUSES.get(known):
+        return pickle.loads(packed)  # Cópia: quem recebe pode alterar.
+    data = None
+    if 'construction' in spec:
+        import construction
+        data = house.read_json(path)
+        construction.replace(data, spec['construction'])
+    building = house.load(path, identifier, position, data=data, overrides=overrides).building
+    building.entities[identifier].components['resource'] = spec['plan']
+    if path.read_bytes() == raw:
+        if len(_HOUSES) >= 32:
+            _HOUSES.pop(next(iter(list(_HOUSES))), None)
+        _HOUSES[known] = pickle.dumps(building, pickle.HIGHEST_PROTOCOL)
+    return building
 
 
 def _instance(identifier, spec, directory):
@@ -47,14 +74,7 @@ def _instance(identifier, spec, directory):
         overrides = spec.get('overrides', {})
         if not isinstance(overrides, dict):
             raise Invalid(identifier, 'overrides', 'mapa inválido', 'Use caminhos locais de modelos')
-        data = None
-        if 'construction' in spec:
-            import construction
-            data = house.read_json(directory / plan)
-            construction.replace(data, spec['construction'])
-        building = house.load(directory / plan, identifier, position, data=data, overrides=overrides).building
-        building.entities[identifier].components['resource'] = plan
-        return building
+        return _house(identifier, spec, directory / plan, position, overrides)
     if classification not in ('scenery', 'street'):
         raise Invalid(identifier, 'classification', 'classificação ausente ou desconhecida',
                       'Use playable, scenery ou street')

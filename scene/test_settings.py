@@ -1,15 +1,13 @@
 """Testes de carregamento, persistência e validação de preferências (settings.cpp)."""
-import os
 from pathlib import Path
-import shlex
-import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
+import probes
+
 SCENE = Path(__file__).resolve().parent
 ENGINE = SCENE.parent
-BUILD = ENGINE / 'build'
 
 PROBE_CPP = r'''
 #include "venn/settings.hpp"
@@ -174,43 +172,16 @@ int main(int argc, char** argv) {
 '''
 
 
-def _find_settings_target(env):
-    found = subprocess.run(['ninja', '-t', 'targets', 'all'], cwd=BUILD, env=env, capture_output=True, text=True)
-    if found.returncode != 0:
-        return None
-    for line in found.stdout.splitlines():
-        target = line.split(':', 1)[0].strip()
-        if target.endswith('venn/settings.cpp.o'):
-            return target
-    return None
-
-
 def _compile_probe(folder):
-    env = os.environ.copy()
-    if not (BUILD / 'build.ninja').exists() or not shutil.which('ninja', path=env.get('PATH')):
-        raise unittest.SkipTest('pasta de build ou ninja ausente')
-    target = _find_settings_target(env)
-    if not target:
-        raise unittest.SkipTest('alvo settings.cpp.o não encontrado no build')
-    found = subprocess.run(['ninja', '-t', 'commands', target], cwd=BUILD, env=env, capture_output=True, text=True)
-    if found.returncode != 0 or not found.stdout.strip():
-        raise unittest.SkipTest('ninja não retornou comando para settings.cpp.o')
-    command = shlex.split(found.stdout.splitlines()[-1])
-    for flag, extra in (('-MT', 1), ('-MF', 1), ('-o', 1), ('-c', 1), ('-MD', 0), ('-O3', 0)):
-        if flag in command:
-            at = command.index(flag)
-            del command[at:at + 1 + extra]
-
-    probe_src = folder / 'settings_probe.cpp'
-    probe_src.write_text(PROBE_CPP, encoding='utf-8')
-    settings_obj = folder / 'settings.o'
-    probe_obj = folder / 'settings_probe.o'
+    env = probes.environment()
+    command = probes.template('CMakeFiles/vigilia-engine.dir/venn/settings.cpp.o', env)
+    command.remove('-O3')
+    command += ['-O1', '-I', str(ENGINE)]
+    probe = folder / 'settings_probe.cpp'
+    probe.write_text(PROBE_CPP, encoding='utf-8')
+    objects = probes.compile_all(folder, [(command, 'venn/settings.cpp'), (command, probe)], env)
     exe = folder / 'settings_probe'
-    subprocess.run([*command, '-O1', '-I', str(ENGINE), '-o', str(settings_obj), '-c',
-                    str(ENGINE / 'venn' / 'settings.cpp')], cwd=BUILD, env=env, check=True)
-    subprocess.run([*command, '-O1', '-I', str(ENGINE), '-o', str(probe_obj), '-c',
-                    str(probe_src)], cwd=BUILD, env=env, check=True)
-    subprocess.run([command[0], str(settings_obj), str(probe_obj), '-o', str(exe)], env=env, check=True)
+    subprocess.run([command[0], *objects, '-o', exe], env=env, check=True)
     return exe
 
 
