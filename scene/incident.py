@@ -84,7 +84,7 @@ def main():
                 )
             doc = editing.Document(resolved['district_path'], neighborhood=True)
             expected_rev = resolved['manifest']['local']['revisao']
-            if not expected_rev or studio.revision(doc) != expected_rev:
+            if not expected_rev or studio.package_revision(doc) != expected_rev:
                 raise ValueError(
                     f'O bairro mudou após o preparo de "{occ_id}". '
                     f'Execute ./engine/run works occurrence prepare {occ_id}'

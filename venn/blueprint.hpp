@@ -35,6 +35,7 @@ struct NpcState {
     std::optional<std::string> speech;
     bool walking = false;
     std::string gesture; // Vazio: o gesto configurado no NPC.
+    std::string movement; // Vazio: automático (Normal).
     int door = -1;       // Porta que ele está abrindo agora; -1: nenhuma.
     float rising{};      // Tempo que falta para levantar antes de andar.
     std::optional<int> voice;

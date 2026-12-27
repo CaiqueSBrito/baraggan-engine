@@ -77,6 +77,17 @@ def revision(doc):
     return editing.digest([doc.data, [e.describe() for b in doc.buildings.values() for e in b.entities.values()]])
 
 
+def package_revision(doc):
+    """Revisão do que o pacote embute: a cena e os movimentos do elenco que ela usa.
+    À parte de `revision`, para mudar um movimento não invalidar o histórico da cena."""
+    token = revision(doc)
+    motion = doc.data.get('studio', {}).get('motion', {})
+    used = {f'@{mid}' for mid in ((entry or {}).get('movement') for entry in motion.values()) if mid}
+    if not used:
+        return token
+    return editing.digest([token, {key: value for key, value in cast.bundle_motion(motion).items() if key in used}])
+
+
 def originals(doc):
     result = {}
     for building in doc.buildings.values():
@@ -551,8 +562,13 @@ def _validate_motion(table, npcs):
         return
     # Importado aqui para manter `studio` carregável sem numpy: só a validação de movimento pede a base.
     import motion_base
-    motion_base.validate(table)
     catalog = cast.read()
+    movements = catalog['movements']
+    for owner in table:
+        if isinstance(owner, str) and owner.startswith('@'):
+            raise Invalid(owner, 'motion', 'dono de movimento não pode começar com "@"',
+                          'Use o ID de um NPC desta cena, de um personagem ou de uma espécie.')
+    motion_base.validate(table, movements=movements)
     known = {entry.get('id', entry.get('species')) for entry in (*catalog['characters'], *catalog.get('extras', ()))}
     known |= {'*', *catalog['motion'], *(path.stem for path in project.CREATURES.glob('*.json'))}
     for owner in table:
@@ -561,8 +577,8 @@ def _validate_motion(table, npcs):
                           'Use o ID de um NPC desta cena, de um personagem ou de uma espécie')
     # O NPC herda do personagem dele: cada perfil pode servir sozinho e os dois juntos não.
     whole = motion_base.overlay(motion_base.catalog(), table)
-    motion_base.validate({owner: motion_base.effective(whole, owner, npcs[owner].get('model', ''))
-                          for owner in table if owner in npcs})
+    motion_base.validate({owner: motion_base.effective(whole, owner, npcs[owner].get('model', ''), movements=movements)
+                          for owner in table if owner in npcs}, movements=movements)
 
 
 def _player_defaults():

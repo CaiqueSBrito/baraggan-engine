@@ -94,13 +94,26 @@ void Editor::setActors(Actors* target) {
     fallWaiting.clear();
     if (target) fallen.emplace(*target);
 }
+void Editor::setMovements(Json movements) {
+    projectMovements = std::move(movements);
+    movementsChanged = true;
+}
+
 void Editor::poseActors(const View& view, float dt) {
     if (!actors) return;
     // Arrastar, desfazer e recarregar passam todos por aqui.
-    if (const auto now = draft.find("motion"); now == draft.end() ? !profiles.empty() : *now != profiles) {
-        profiles = now == draft.end() ? Json::object() : *now;
-        try { actors->setMotion(profiles); }
-        catch (const motion::ProfilesError& error) { notify(error.what()); }
+    static const Json none = Json::object();
+    const auto motion = draft.find("motion");
+    if (const Json& chosen = motion == draft.end() ? none : *motion; movementsChanged || chosen != profiles) {
+        movementsChanged = false;
+        profiles = chosen;
+        Json table = chosen;
+        for (const auto& [id,movement] : projectMovements.items()) {
+            auto& definition = table["@"+id] = movement;
+            definition.erase("uses");
+        }
+        try { actors->setMotion(table); }
+        catch (const venn::motion::ProfilesError& error) { notify(error.what()); }
     }
     auto& show = rehearsal;
     if (show.running && ImGui::GetFrameCount()-show.frame > 1) {
@@ -121,7 +134,7 @@ void Editor::poseActors(const View& view, float dt) {
             present = true;
             if (cut) continue;
             if (show.running) {
-                placed.push_back(rehearse(o.id,o.npcModel,at,show.posture,show.seconds));
+                placed.push_back(rehearse(o.id,o.npcModel,at,Posture::Normal,show.seconds,show.state));
                 placed.back().marks = npcMarks.back();
                 continue;
             }
@@ -140,17 +153,14 @@ void Editor::poseActors(const View& view, float dt) {
     }
     BanePose player;
     if (show.running && !present && !cut) {
-        auto actor = rehearse("ensaio",show.model,show.center,show.posture,show.seconds);
+        auto actor = rehearse("ensaio",show.model,show.center,Posture::Normal,show.seconds,show.state);
         const auto bodies = actors->motionBodies();
         const auto body = std::ranges::find(bodies,show.model,&MotionBody::id);
         if (body != bodies.end() && body->player) {
             player.feet = actor.feet;
             player.yaw = actor.yaw;
             player.visible = true;
-            player.crouched = show.posture == Posture::Crouched;
-            player.aiming = show.posture == Posture::Armed;
-            player.aimTime = player.aiming ? show.seconds : 0.f;
-            player.hurt = show.posture == Posture::Limping;
+            player.state = show.state;
         } else placed.push_back(std::move(actor));
     }
     if (show.running && !cut) show.seconds += dt;
@@ -372,6 +382,7 @@ void Editor::resources(bool reset) {
     if (data.contains("catalog")) catalog = std::move(data.at("catalog"));
     entities = std::move(data.at("entities"));
     draft = std::move(data.at("studio"));
+    setMovements(std::move(data.at("movements")));
     if (!entry(draft,"rules",rule)) rule.clear();
     if (reset) {
         checkpoint = saved = draft;

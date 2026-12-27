@@ -337,7 +337,7 @@ class View:
             data['poses'] = [[i, pose(doc.buildings[root].entities[item['id']].components)]
                              for i, item in enumerate(self.objects) if item['id'] in moved]
         data.update(studio=draft, clips=acoustics.clips(), created=created, playable=playable, pending=not ready,
-                    source=self.source)
+                    source=self.source, movements=cast.movements())
         response = stage.block(data) + struct.pack('<I', len(payload)) + payload
         # Só avançar os caches do protocolo quando a resposta toda estiver pronta.
         self.models, self.catalog, self.package, self.hits = model_key, d['imports'], package, hits

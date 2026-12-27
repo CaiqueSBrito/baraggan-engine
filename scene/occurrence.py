@@ -912,13 +912,13 @@ def prepare(identifier, *, district=None):
         raise Invalid(owner, 'regras', 'faltam regras desta ocorrência', waiting)
     casa = place['casa']
     _site(doc, casa, owner)
-    token = studio.revision(doc)
+    token = studio.package_revision(doc)
     package = (package_root() / occ_id).resolve() / 'casa.vig'
 
     import neighborhood
     neighborhood.build(doc.path, [], package, LIBRARY, primary=casa)
 
-    token_after = studio.revision(editing.Document(doc.path, neighborhood=True))
+    token_after = studio.package_revision(editing.Document(doc.path, neighborhood=True))
     if token_after != token:
         raise Invalid(owner, 'local.revisao', 'o bairro mudou durante a preparação',
                       f'Execute novamente ./engine/run works occurrence prepare {occ_id}.')

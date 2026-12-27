@@ -114,7 +114,7 @@ class DeskTests(unittest.TestCase):
         package.with_suffix('.studio').write_bytes(b'')
         manifest = occurrence.load(identifier)
         path = occurrence._resolve_scene_path(manifest['local']['bairro'])
-        manifest['local']['revisao'] = studio.revision(editing.Document(path, neighborhood=True))
+        manifest['local']['revisao'] = studio.package_revision(editing.Document(path, neighborhood=True))
         self.store(manifest)
 
     def test_points_are_stored_and_listed_in_world_coordinates(self):

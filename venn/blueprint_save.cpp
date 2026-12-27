@@ -356,6 +356,7 @@ void Machine::save(nlohmann::json& out, const Targets* targets) const {
         if (view.push != glm::vec3{}) saved["empurrao"] = {view.push.x, view.push.y, view.push.z};
         if (!view.mood.empty()) saved["humor"] = view.mood;
         if (!view.gesture.empty()) saved["gesto"] = view.gesture;
+        if (!view.movement.empty()) saved["movimento"] = view.movement;
         if (!(view.marks == impl_->npcDefs[index].marks)) saved["marcas"] = jsonOf(view.marks);
         if (view.speech) {
             saved["fala"] = *view.speech;
@@ -463,7 +464,7 @@ void Machine::restore(const nlohmann::json& in) {
             const std::string where = root + ".npcs." + id;
             if (index == static_cast<std::size_t>(-1)) fail(where + ": NPC desconhecido: " + id);
             checkFields(saved, where, {"pes", "giro", "andando", "pose", "pose_segundos"},
-                        {"humor", "gesto", "fala", "fala_restante", "lugar", "destino", "dono", "rota", "empurrao", "marcas", "ritmo"});
+                        {"humor", "gesto", "movimento", "fala", "fala_restante", "lugar", "destino", "dono", "rota", "empurrao", "marcas", "ritmo"});
             NpcState& view = stagedViews[index];
             NpcRuntime& runtime = stagedRuntime[index];
             runtime.controlled = true;
@@ -488,6 +489,13 @@ void Machine::restore(const nlohmann::json& in) {
                 if (!saved["gesto"].is_string() || !validGesture(saved["gesto"].get_ref<const std::string&>()))
                     fail(where + ".gesto: gesto inexistente");
                 view.gesture = saved["gesto"].get<std::string>();
+            }
+            if (saved.contains("movimento")) {
+                if (!saved["movimento"].is_string()) fail(where + ".movimento: esperado texto");
+                const auto& state = saved["movimento"].get_ref<const std::string&>();
+                if (!state.empty() && !impl_->npcDefs[index].hasMovement(state))
+                    fail(where + ".movimento: " + impl_->npcDefs[index].displayName() + " não tem o movimento " + state + ".");
+                view.movement = state;
             }
             if (saved.contains("fala") != saved.contains("fala_restante"))
                 fail(where + ": fala e fala_restante devem vir juntas");

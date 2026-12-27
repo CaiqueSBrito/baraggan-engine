@@ -7,6 +7,7 @@
 #include "graph_editor.hpp"
 #include "library_panel.hpp"
 #include "cast_panel.hpp"
+#include "movement_panel.hpp"
 #include "dialogue_panel.hpp"
 #include "fallen.hpp"
 #include "floorplan.hpp"
@@ -189,12 +190,16 @@ private:
     Json catalog, types, entities, draft, saved, checkpoint;
     Json ready; // Blueprints prontos da engine, por título; chegam depois de types.
     Json profiles; // draft/motion como o elenco o recebeu.
+    Json projectMovements = Json::object(); // Por ID, com quem usa cada um nas cenas gravadas.
+    bool movementsChanged = true; // O elenco ainda não recebeu projectMovements.
+    void setMovements(Json movements);
+    MovementPanel movementPanel;
     // Alguém percorrendo o circuito que mostra o movimento dele: um NPC, em torno de onde está, ou um personagem.
     struct Rehearsal {
         std::string id;      // Chave do perfil; vazia, ninguém.
         std::string model;
         glm::vec3 center{};
-        Posture posture{};
+        std::string state;   // Estado livre em ensaio; vazio: automático (Normal).
         float seconds = 0;
         int frame = -1;      // Último em que os campos dele estavam à vista: sem eles, o ensaio acaba.
         bool running = false;
@@ -415,8 +420,8 @@ private:
     void characterFields(Object& object, std::function<void()>& after);
     void faceFields(Object& object, std::function<void()>& after);
     void markFields(Object& object, std::function<void()>& after);
-    // Perfil de movimento de `key`, NPC ou personagem; `heir` diz de onde vem o que ele não muda.
-    void motionFields(const std::string& key, const std::string& model, const char* heir, const View& view);
+    // Movimento nomeado de `key` (NPC ou corpo da casa), usando `MovementPanel`.
+    void drawMovement(const std::string& key, const std::string& model, const View& view);
     void groupInspector(View& view, std::function<void()>& after);
     void decalInspector(View& view, std::function<void()>& after);
     void houseInspector(View& view);

@@ -1,5 +1,6 @@
 """Catálogo do elenco (elenco.json): o do projeto somado ao livre, sem NumPy no import."""
 import copy
+from functools import lru_cache
 import hashlib
 import json
 import math
@@ -19,7 +20,7 @@ import project
 from structure import Invalid
 
 _LISTS = ('characters', 'extras', 'held')
-_TABLES = ('motion', 'finishes')
+_TABLES = ('motion', 'finishes', 'movements')
 _ID_RE = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$')
 _SUPPORTED_FORMATS = ('.glb', '.gltf', '.fbx')
 _INSPECT_CACHE = {}
@@ -54,7 +55,54 @@ def read(path=None):
     result['held'] = data.get('held', base.get('held', []))
     result['motion'] = {**base.get('motion', {}), **data.get('motion', {})}
     result['finishes'] = data.get('finishes', {})
+    result['movements'] = {**base.get('movements', {}), **data.get('movements', {})}
     return result
+
+
+def bundle_motion(table: dict, movements: dict | None = None) -> dict:
+    """Embute em `table` as definições `@id` dos movimentos referenciados por `movement`."""
+    if not isinstance(table, dict):
+        return table
+    used = {
+        entry['movement']
+        for entry in table.values()
+        if isinstance(entry, dict) and isinstance(entry.get('movement'), str) and entry['movement']
+    }
+    if not used:
+        return table
+    defs = read()['movements'] if movements is None else movements
+    return {**table, **{f'@{mid}': defs[mid] for mid in sorted(used) if mid in defs}}
+
+
+@lru_cache(maxsize=None)
+def _scene_movements(path, _stamp):
+    """(movimento, dono) de cada escolha de uma cena; `_stamp` faz reler só o arquivo que mudou."""
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return ()
+    studio_data = data.get('studio') if isinstance(data, dict) else None
+    motion = studio_data.get('motion') if isinstance(studio_data, dict) else None
+    if not isinstance(motion, dict):
+        return ()
+    return tuple((entry['movement'], owner) for owner, entry in sorted(motion.items())
+                 if isinstance(entry, dict) and isinstance(entry.get('movement'), str))
+
+
+def movements() -> dict:
+    """Movimentos do projeto por ID, cada um com `uses`: quem o usa nas cenas gravadas."""
+    table = {mid: {**spec, 'uses': []} for mid, spec in sorted(read()['movements'].items())}
+    if not table or not project.SCENES.is_dir():
+        return table
+    for path in sorted(project.SCENES.rglob('*.json')):
+        if '.vigilia-history' in path.parts:
+            continue
+        status = path.stat()
+        for mid, owner in _scene_movements(path, (status.st_mtime_ns, status.st_size)):
+            if mid in table:
+                table[mid]['uses'].append({'tipo': 'npc' if '/npc/' in owner else 'modelo',
+                                           'cena': path.relative_to(project.ROOT).as_posix(), 'peca': owner})
+    return table
 
 
 def locate(file, path=None):
@@ -311,7 +359,7 @@ def find_uses(char_id: str) -> list[dict]:
     return uses
 
 
-def _record_undo(created_files, replaced_files, catalog_existed, catalog_bytes, written):
+def _record_undo(created_files, replaced_files, catalog_existed, catalog_bytes, written, rebuild=True):
     undo_root = _undo_dir()
     undo_root.mkdir(parents=True, exist_ok=True)
     index_path = undo_root / 'index.json'
@@ -342,6 +390,7 @@ def _record_undo(created_files, replaced_files, catalog_existed, catalog_bytes, 
         'written': hashlib.sha256(written).hexdigest(),
         'created_files': list(created_files),
         'replaced_files': backed_up,
+        'rebuild': bool(rebuild),
     })
     _write_atomic(index_path, (json.dumps(stack, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
 
@@ -369,6 +418,12 @@ def undo_cast() -> dict:
                       'Desfaça à mão: voltar agora apagaria essa mudança.')
     step_dir = undo_root / f"step-{entry['step']:03d}"
     elenco_dir = project_catalog_path().parent
+    old = _load_json(step_dir / entry['catalog_backup']) if entry.get('catalog_existed') else {}
+    for mid, movement in movements().items():
+        if movement['uses'] and mid not in old.get('movements', {}):
+            raise Invalid('cast', 'undo', f'desfazer tiraria o movimento {movement["name"]}, usado em '
+                          + '; '.join(f'{use["cena"]} ({use["peca"]})' for use in movement['uses']),
+                          'Troque o movimento dessas cenas e peças para Básico e salve antes de desfazer.')
 
     # Remove arquivos criados na operação desfeita.
     for rel in entry.get('created_files', ()):
@@ -404,7 +459,7 @@ def undo_cast() -> dict:
     shutil.rmtree(step_dir, ignore_errors=True)
     _write_atomic(index_path, (json.dumps(stack, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
     _refresh_project_state()
-    return {'ok': True, 'desfeito': True, 'pode_desfazer': bool(stack)}
+    return {'ok': True, 'desfeito': True, 'pode_desfazer': bool(stack), 'reconstruir': bool(entry.get('rebuild', True))}
 
 
 def check_character(file_path, *, clips_file=None) -> dict:
@@ -551,6 +606,7 @@ def list_characters() -> dict:
         'pode_desfazer': _has_undo(),
         'personagens': items,
         'papeis': roles_info,
+        'movements': movements(),
     }
 
 
@@ -742,7 +798,7 @@ def _validate_catalog_data(data: dict, catalog_path: Path, staged_files: list, t
 
 
 def _commit_files(catalog_path: Path, existed: bool, old_bytes: bytes | None, data: dict,
-                  staged_files: list, remove_rels: list = ()):
+                  staged_files: list, remove_rels: list = (), rebuild=True):
     elenco_dir = catalog_path.parent
     created_files = []
     replaced_files = []
@@ -757,7 +813,7 @@ def _commit_files(catalog_path: Path, existed: bool, old_bytes: bytes | None, da
         if target.is_file():
             replaced_files.append((rel, target.read_bytes()))
     new_bytes = (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
-    _record_undo(created_files, replaced_files, existed, old_bytes, new_bytes)
+    _record_undo(created_files, replaced_files, existed, old_bytes, new_bytes, rebuild=rebuild)
     for rel, raw in staged_files:
         _write_atomic(elenco_dir / rel, raw)
     for rel in remove_rels:
@@ -963,6 +1019,162 @@ def remove_character(char_id) -> dict:
     return {'ok': True, 'id': char_id, 'removido': True}
 
 
+def set_movement(mov_id, *, name=None, states=None, add_states=None, remove_states=None,
+                 run_from=_UNSET, speeds=_UNSET, rate=_UNSET, depth=_UNSET, weights=None, reset=None) -> dict:
+    """Cria ou altera um movimento nomeado em elenco/elenco.json sem refazer elenco.vig nem movimento.vig."""
+    entity = f'movement/{mov_id}'
+    _validate_id(mov_id, entity)
+    catalog_path, existed, old_bytes, data = _load_mutable_catalog()
+    existing = (data.get('movements') or {}).get(mov_id)
+    if existing is None:
+        if name is None or not isinstance(name, str) or not name.strip():
+            raise Invalid(entity, 'name', 'nome obrigatório ao criar um movimento', 'Informe --name NOME.')
+        entry = {'name': name.strip(), 'states': []}
+    else:
+        entry = copy.deepcopy(existing)
+        if name is not None:
+            if not isinstance(name, str) or not name.strip():
+                raise Invalid(entity, 'name', 'nome vazio', 'Informe um nome não vazio.')
+            entry['name'] = name.strip()
+
+    if reset:
+        for field in reset:
+            if field not in ('speeds', 'rate', 'depth', 'weights'):
+                raise Invalid(entity, 'reset', f'campo desconhecido para reset: "{field}"',
+                              'Use speeds, rate, depth ou weights.')
+            entry.pop(field, None)
+
+    if states is not None:
+        entry['states'] = copy.deepcopy(states)
+
+    if remove_states:
+        for sname in remove_states:
+            idx = next((i for i, s in enumerate(entry['states']) if isinstance(s, dict) and s.get('name') == sname), None)
+            if idx is None:
+                raise Invalid(entity, 'remove_state', f'estado "{sname}" não encontrado no movimento "{mov_id}"',
+                              'Consulte os estados existentes com ./engine/run cast list.')
+            entry['states'].pop(idx)
+
+    if add_states:
+        seen_in_call = set()
+        for item in add_states:
+            if isinstance(item, str):
+                if '=' not in item:
+                    raise Invalid(entity, 'state', f'estado malformado: {item!r}',
+                                  'Use NOME=ESTILO[,ESTILO][@QUANDO].')
+                sname, rest = item.split('=', 1)
+                if '@' in rest:
+                    styles_part, when = rest.rsplit('@', 1)
+                else:
+                    styles_part, when = rest, None
+                sstyles = [s.strip() for s in styles_part.split(',') if s.strip()]
+                st = {'name': sname, 'styles': sstyles}
+                if when is not None:
+                    st['when'] = when
+            elif isinstance(item, dict):
+                st = copy.deepcopy(item)
+                sname = st.get('name')
+            else:
+                raise Invalid(entity, 'state', f'estado inválido: {item!r}',
+                              'Use NOME=ESTILO[,ESTILO][@QUANDO] ou objeto de estado.')
+            if sname in seen_in_call:
+                raise Invalid(entity, 'state', f'nome de estado repetido: "{sname}"',
+                              'Informe cada estado uma única vez.')
+            seen_in_call.add(sname)
+            idx = next((i for i, s in enumerate(entry['states']) if isinstance(s, dict) and s.get('name') == sname), None)
+            if idx is not None:
+                entry['states'][idx] = st
+            else:
+                entry['states'].append(st)
+
+    if speeds is not _UNSET:
+        if speeds is None:
+            entry.pop('speeds', None)
+        else:
+            if not isinstance(speeds, dict):
+                raise Invalid(entity, 'speeds', 'velocidades inválidas', 'Informe um objeto com walk e/ou run.')
+            target_speeds = entry.setdefault('speeds', {})
+            for k, v in speeds.items():
+                if v is None:
+                    target_speeds.pop(k, None)
+                else:
+                    target_speeds[k] = v
+    if run_from is not _UNSET:
+        entry.setdefault('speeds', {})['run'] = run_from
+    if rate is not _UNSET:
+        if rate is None:
+            entry.pop('rate', None)
+        else:
+            entry['rate'] = list(rate)
+    if depth is not _UNSET:
+        if depth is None:
+            entry.pop('depth', None)
+        else:
+            entry['depth'] = depth
+    if weights is not None:
+        if isinstance(weights, dict):
+            target_weights = entry.setdefault('weights', {})
+            for group_name, val in weights.items():
+                if val is None:
+                    target_weights.pop(group_name, None)
+                    continue
+                if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+                    raise Invalid(entity, 'weights', f'peso inválido: {group_name}={val!r}',
+                                  'Use GRUPO=VALOR com número finito.')
+                target_weights[group_name] = float(val)
+        elif isinstance(weights, (list, tuple)):
+            target_weights = entry.setdefault('weights', {})
+            for item in weights:
+                if not isinstance(item, str) or '=' not in item:
+                    raise Invalid(entity, 'weights', f'peso inválido: {item!r}',
+                                  'Use GRUPO=VALOR com número finito.')
+                group_name, raw_val = item.split('=', 1)
+                try:
+                    val = float(raw_val.strip())
+                except ValueError as error:
+                    raise Invalid(entity, 'weights', f'peso inválido: {item!r}',
+                                  'Use GRUPO=VALOR com número finito.') from error
+                if not math.isfinite(val):
+                    raise Invalid(entity, 'weights', f'peso inválido: {item!r}',
+                                  'Use GRUPO=VALOR com número finito.')
+                target_weights[group_name.strip()] = val
+        else:
+            raise Invalid(entity, 'weights', f'pesos inválidos: {weights!r}',
+                          'Use um objeto ou lista de GRUPO=VALOR.')
+
+    if entry.get('speeds') == {}:
+        entry.pop('speeds', None)
+    if entry.get('weights') == {}:
+        entry.pop('weights', None)
+
+    import motion_base
+
+    motion_base.validate_movement(mov_id, entry)
+    data.setdefault('movements', {})[mov_id] = entry
+    _commit_files(catalog_path, existed, old_bytes, data, [], rebuild=False)
+    return {'ok': True, 'id': mov_id, 'movement': entry}
+
+
+def remove_movement(mov_id) -> dict:
+    """Remove um movimento nomeado sem uso de elenco/elenco.json."""
+    entity = f'movement/{mov_id}'
+    catalog_path, existed, old_bytes, data = _load_mutable_catalog()
+    table = data.get('movements') or {}
+    if mov_id not in table:
+        raise Invalid(entity, 'id', f'movimento "{mov_id}" não encontrado no projeto',
+                      'Consulte os IDs existentes com ./engine/run cast list.')
+    uses = movements()[mov_id]['uses']
+    if uses:
+        where = '; '.join(f'{u["cena"]} ({u["peca"]})' for u in uses)
+        raise Invalid(entity, 'id', f'movimento em uso: {where}',
+                      'Troque o movimento dessas cenas e peças para Básico antes de apagar.')
+    table.pop(mov_id)
+    if not table:
+        data.pop('movements', None)
+    _commit_files(catalog_path, existed, old_bytes, data, [], rebuild=False)
+    return {'ok': True, 'id': mov_id, 'removido': True}
+
+
 def _rebuild_packages(project_root, progress):
     """Recompila pacotes em processo isolado para o forno (oven.Oven)."""
     os.environ['UMBRA_PROJECT'] = str(project_root)
@@ -1080,9 +1292,20 @@ class Shelf:
             result = remove_character(action['id'])
             self._trigger_rebuild()
             return result
+        if op == 'movement_set':
+            kwargs = {
+                k: action[k]
+                for k in ('name', 'states', 'add_states', 'remove_states', 'run_from',
+                          'speeds', 'rate', 'depth', 'weights', 'reset')
+                if k in action
+            }
+            return set_movement(action['id'], **kwargs)
+        if op == 'movement_remove':
+            return remove_movement(action['id'])
         if op == 'undo':
             result = undo_cast()
-            self._trigger_rebuild()
+            if result.get('reconstruir', True):
+                self._trigger_rebuild()
             return result
         if op == 'status':
             return self.status()

@@ -287,6 +287,12 @@ class Document:
             data['studio'] = studio
         candidate = self._candidate(data)
         items = library.validate(candidate, studio)
+        if not restore and studio != before:
+            import blueprint
+            known = blueprint.lost_states(before)
+            for place, reason in blueprint.lost_states(studio).items():
+                if place not in known:
+                    raise ValueError(reason)
         if buildings is not None:
             import neighborhood
             neighborhood.check(candidate, items)

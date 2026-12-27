@@ -24,7 +24,7 @@ public:
 
     // `chosen` é o objeto ou a regra em edição, ou vazio.
     Reply draw(Json& d, const Json& types, const Workspace& workspace, const Json& entities, const Json& ready,
-               std::string_view house, const std::string& chosen);
+               std::string_view house, const std::string& chosen, const Json& movements);
     // Regras da casa, com o estado e o blueprint de cada uma, e o botão que cria outra.
     static Reply rules(const Json& d, std::string_view house, const std::string& chosen);
     // Nome, estado e remoção de uma regra; o vínculo dela é o de `section`.
@@ -37,7 +37,8 @@ public:
     // Desfaz o gesto em andamento: mover um cartão ou ligar dois pinos.
     bool cancelConnection();
     // Erros de todos os grafos e dos vínculos de `house`, com o que fazer em cada um.
-    std::vector<Problem> problems(const Json& d, const Json& types, const Json& entities, std::string_view house) const;
+    std::vector<Problem> problems(const Json& d, const Json& types, const Json& entities, std::string_view house,
+                                  const Json& movements) const;
     struct Refusal {
         std::string why, fix;
         bool empty() const { return why.empty(); }
@@ -120,7 +121,7 @@ private:
     void canvas(const Area& area, const Area& hole, Json& graph, const Json& types, Reply& reply);
     void paint(const Area& area, const Json& items) const;
     void header(const Area& area, const Area& hole, const Json& entities, Reply& reply);
-    void inspector(Json& d, Json& graph, const Json& types, Reply& reply);
+    void inspector(Json& d, Json& graph, const Json& types, const Json& movements, Reply& reply);
     bool brokenLinks(Json& graph, std::string_view node);
     void addNode(Json& graph, const Json& types, const std::string& type);
     void removeNode(Json& graph);

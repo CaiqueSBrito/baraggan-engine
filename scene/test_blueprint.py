@@ -4,8 +4,10 @@ import subprocess
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 import blueprint
+import cast
 import test_footing
 from test_creature import ENGINE, compile_probe
 
@@ -101,6 +103,23 @@ class BlueprintNpcTest(unittest.TestCase):
             blueprint.validate(d, self.entities())
         graph['nodes'][-1]['values']['gesto'] = 'Acenar'
         blueprint.validate(d, self.entities())
+
+    def test_lost_movement_state_is_told_without_closing_the_scene(self):
+        graph = npc_graph('npc.movimento', {'npc': 'npc', 'estado': 'Normal'}, {'npc': 'npc'})
+        d = self.base(graph=graph, binding={'graph': 'casa/grafo/npc', 'refs': {'npc': 'casa/npc/ana'}})
+        d['npcs']['casa/npc/ana']['name'] = 'Celina'
+        d['motion'] = {'casa/npc/ana': {'movement': 'm1'}}
+        node = graph['nodes'][-1]
+        table = dict(cast.read(), movements={'m1': {'name': 'M', 'states': [{'name': 'Cansado', 'styles': ['Old']}]}})
+        with mock.patch.object(cast, 'read', return_value=table):
+            for state, lost in (('Normal', 0), ('Cansado', 0), ('Bêbado', 1)):
+                node['values']['estado'] = state
+                blueprint.validate(d, self.entities())
+                self.assertEqual(len(blueprint.lost_states(d)), lost, state)
+            self.assertIn('Celina não tem o movimento Bêbado', *blueprint.lost_states(d).values())
+        node['values']['estado'] = '   '
+        with self.assertRaisesRegex(ValueError, 'estado de movimento vazio'):
+            blueprint.validate(d, self.entities())
 
     def test_unknown_speech_is_rejected(self):
         graph = npc_graph(

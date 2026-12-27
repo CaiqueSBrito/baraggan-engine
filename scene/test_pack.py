@@ -191,6 +191,40 @@ class PackTests(unittest.TestCase):
             fake_stage.build.assert_not_called()
             fake_voices.build_pack.assert_called_once()
 
+    def test_changing_movements_rebuilds_only_studio(self):
+        import cast
+
+        patcher, _, fake_stage, _ = self._patch_generators()
+        with patcher:
+            first = pack.build(quiet=True)
+            self.assertEqual(first['reconstruidos'], ['casa', 'studio', 'audio', 'elenco', 'movimento'])
+
+        # Projeto que usava elenco livre cria elenco/elenco.json só com movements (fora do mock de `bake`).
+        cast.set_movement('m1', name='Mov 1', add_states=['Cansado=Old'])
+        with patcher:
+            fake_stage.build.reset_mock()
+            second = pack.build(quiet=True)
+            self.assertEqual(second['reconstruidos'], ['studio'])
+            self.assertEqual(second['reaproveitados'], ['casa', 'audio', 'elenco', 'movimento'])
+            fake_stage.build.assert_called_once()
+
+        # Alterar movimento num elenco/elenco.json já existente também refaz só studio.
+        cast.set_movement('m1', add_states=['Tonto=InTheDark'])
+        with patcher:
+            fake_stage.build.reset_mock()
+            third = pack.build(quiet=True)
+            self.assertEqual(third['reconstruidos'], ['studio'])
+            self.assertEqual(third['reaproveitados'], ['casa', 'audio', 'elenco', 'movimento'])
+            fake_stage.build.assert_called_once()
+
+        # bundle_motion deixa cena sem movement intocada e embute @id quando há movement.
+        plain = {'A/npc/1': {'depth': 0.1}}
+        self.assertEqual(cast.bundle_motion(plain), plain)
+        with_mov = {'A/npc/1': {'movement': 'm1'}}
+        bundled = cast.bundle_motion(with_mov)
+        self.assertIn('@m1', bundled)
+        self.assertEqual(bundled['@m1']['name'], 'Mov 1')
+
     def test_live_address_changes_per_project(self):
         other = self.root / 'OutroProjeto'
         with mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': str(self.cfg)}):

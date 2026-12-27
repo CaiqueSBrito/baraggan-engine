@@ -901,6 +901,23 @@ void Machine::Impl::runNode(Instance& instance, std::uint32_t wireIndex, std::ui
         if (!pushOut(instance, wire, node, 0)) return;
         break;
     }
+    case Op::NpcMovement: {
+        std::uint32_t npc = 0;
+        if (!reference(instance, nodeIndex, 0, npc) || !npcCommand(instance, npc, host)) return;
+        const std::string state(read(instance, nodeIndex, 1).text);
+        if (instance.halted) return;
+        if (state == "Normal") {
+            npcViews[npc].movement.clear();
+        } else if (!npcDefs[npc].hasMovement(state)) {
+            halt(instance, npcDefs[npc].displayName() + " não tem o movimento " + state + ".", true);
+            return;
+        } else {
+            npcViews[npc].movement = state;
+        }
+        npcRuntime[npc].controlled = true;
+        if (!pushOut(instance, wire, node, 0)) return;
+        break;
+    }
     case Op::NpcMark: {
         std::uint32_t npc = 0;
         if (!reference(instance, nodeIndex, 0, npc) || !npcCommand(instance, npc, host)) return;

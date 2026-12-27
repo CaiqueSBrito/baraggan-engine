@@ -75,6 +75,7 @@ struct BanePose {
     glm::vec3 eye{};       // Os olhos, no mundo, com `first`.
     std::string_view held; // Aparelho na mão dele; vazio: nada.
     std::string_view light; // Lanterna na mão dele; vazia: nada.
+    std::string_view state; // Estado livre do movimento; vazio: automático.
 };
 
 // Pega de um aparelho na mão: a palma e os dedos da mão, no referencial do aparelho. `close` negativo: não há.
@@ -112,10 +113,12 @@ struct PlacedActor {
     uint8_t cloth = 0; // Cor da roupa: 1 a 15, da paleta de room.frag.slang; zero deixa a do modelo.
     bool crowd = false; // Figurante: de longe pode usar o corpo mais barato.
     std::optional<Perch> seat; // Móvel de assento perto do ponto; vazio: o chão diante dele.
+    std::string state; // Estado de movimento pedido; vazio usa o automático.
 };
 // Quem percorre em torno de `center` o circuito que mostra um perfil de movimento: parado, andar, curva, correr,
 // recuar, lateral e virar. Só depende do tempo, em segundos, e recomeça a cada volta.
-PlacedActor rehearse(std::string id, std::string modelId, glm::vec3 center, Posture, float seconds);
+PlacedActor rehearse(std::string id, std::string modelId, glm::vec3 center, Posture, float seconds,
+                     std::string state = {});
 // Uma criatura neste quadro. Os textos só precisam durar a chamada.
 struct CreaturePose {
     std::string_view id, species;       // O exemplar e o modelo dele; espécie sem modelo não aparece.

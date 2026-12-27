@@ -31,7 +31,7 @@ enum class Op : std::uint8_t {
     Compare, CompareText, And, Or, Not, Add,
     ReadVariable, WriteVariable,
     NpcActivated, NpcNear, NpcArrived, NpcWalk, NpcStop, NpcFace, NpcFacePlayer,
-    NpcAnimate, NpcFall, NpcMood, NpcGesture, NpcSpeak, NpcDistance, NpcWalking, NpcMark, NpcUnmark,
+    NpcAnimate, NpcFall, NpcMood, NpcGesture, NpcMovement, NpcSpeak, NpcDistance, NpcWalking, NpcMark, NpcUnmark,
     Fact, // Evento que chega por Signal: o nó ouve o que o sistema dele avisa.
     ActionAsked, ActionPass, ActionHold, Entered, AimChanged, ForEach,
     TargetValue, TargetStore, TargetDeadline, TargetPick, Calculate,
@@ -147,6 +147,7 @@ struct NpcLine {
 
 struct NpcDef {
     std::string id;
+    std::string name;
     glm::vec3 feet{};
     float yaw = 0, height = 1.7f, radius = .25f;
     float speed = NpcState::defaultSpeed;
@@ -154,7 +155,15 @@ struct NpcDef {
     float pushYaw = 0, pushForce = 0; // Golpe de quem começa caído: giro em graus a partir da frente e N·s.
     std::optional<int> voice;
     std::vector<NpcLine> lines;
+    std::vector<std::string> movements; // Estados livres do movimento configurado para este NPC.
     MarkList marks; // Marcas da planta; a máquina parte delas.
+
+    const std::string& displayName() const { return name.empty() ? id : name; }
+    bool hasMovement(std::string_view state) const {
+        for (const auto& item : movements)
+            if (item == state) return true;
+        return false;
+    }
 
     NpcState initial() const {
         NpcState state;

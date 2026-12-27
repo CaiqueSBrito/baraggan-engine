@@ -39,6 +39,16 @@ void Editor::offerCastFile(const std::string& target, std::string path) {
 void Editor::receiveCast(const Json& operation, const Json& reply) {
     castPanel.receive(operation, reply);
     const std::string op = operation.at("op");
+    if (op == "list") {
+        setMovements(reply.at("movements"));
+        checkBlueprints();
+        return;
+    }
+    // Um movimento não está no pacote do elenco: nada a refazer.
+    if (op == "movement_set" || op == "movement_remove" || (op == "undo" && !reply.at("reconstruir"))) {
+        request("cast", house, {{"op", "list"}});
+        return;
+    }
     if (op == "add" || op == "set" || op == "remove" || op == "undo") {
         castRebuilding = true;
         nextCastCheck = 0;
@@ -84,7 +94,7 @@ void Editor::reloadCast(const std::string& packagePath) {
     actors->reload(packagePath);
     fallen.emplace(*actors);
     setUsualPlayable(actors->usual());
-    profiles.clear();
+    movementsChanged = true;
     if (renderer) renderer->reloadActors();
 }
 

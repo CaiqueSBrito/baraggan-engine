@@ -178,6 +178,12 @@ Json marksOf(const Machine& machine) {
     return out;
 }
 
+Json movementsOf(const Machine& machine) {
+    Json out = Json::object();
+    for (const auto& npc : machine.npcs()) out[npc.id] = npc.movement;
+    return out;
+}
+
 constexpr double dt = 1. / 60;
 } // namespace
 
@@ -291,6 +297,7 @@ int main() try {
     // Passa pelo texto, como no arquivo: o que volta é o que foi escrito.
     const Json written = Json::parse(saved.dump());
     Json out = {{"antes", before}, {"depois", marksOf(machine)}, {"salvo", written},
+                {"movimentos", movementsOf(machine)},
                 {"erro", error ? Json(*error) : Json(nullptr)},
                 {"energia", host.grid ? Json(host.grid->on()) : Json(nullptr)},
                 {"parada", error ? Json{{"grafo", halt.graph}, {"no", halt.node}, {"objeto", halt.object}} : Json(nullptr)}};
@@ -300,6 +307,7 @@ int main() try {
         next.restore(in.value("restaurar", written));
         out["recarregadas"] = marksOf(next);
         const auto late = play(next, host, in.value("passos_depois", Json::array()), asked);
+        out["movimentos_depois"] = movementsOf(next);
         out["erro_depois"] = late ? Json(*late) : Json(nullptr);
     } catch (const std::exception& e) {
         out["erro_restauracao"] = e.what();

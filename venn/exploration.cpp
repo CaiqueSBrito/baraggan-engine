@@ -438,6 +438,7 @@ std::span<const PlacedActor> Exploration::npcs() {
             actor.seconds = -1;
         }
         if (!state->gesture.empty()) actor.gesture = gestureNamed(state->gesture).value_or(Gesture::Auto);
+        if (!state->movement.empty()) actor.state = state->movement;
         if (state->door >= 0) actor.reach = knob(state->door,state->feet+glm::vec3{0,1,0});
         if (const auto mood = moodNamed(state->mood)) actor.face.mood = *mood;
     }

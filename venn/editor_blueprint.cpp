@@ -20,7 +20,7 @@ void Editor::graphSpace(View& view) {
         if (!area() && bound != draft.at("bindings").end()) graph.open(bound->at("graph"));
     }
     graphFrame = frame;
-    const auto reply = graph.draw(draft,types,workspace,entities,ready,area() ? std::string_view{} : houses[house],object);
+    const auto reply = graph.draw(draft,types,workspace,entities,ready,area() ? std::string_view{} : houses[house],object,projectMovements);
     // Tab leva de um campo a outro sem soltar o mouse nem usar Enter.
     const auto field = ImGui::GetActiveID();
     if (reply.record || field != graphField) recordStudio();
@@ -279,7 +279,7 @@ void Editor::createRule(const std::string& name, const std::string& library) {
 }
 
 void Editor::checkBlueprints() {
-    problems.report("blueprints",graph.problems(draft,types,entities,area() ? std::string_view{} : houses[house]));
+    problems.report("blueprints",graph.problems(draft,types,entities,area() ? std::string_view{} : houses[house],projectMovements));
 }
 
 // Uma regra não tem lugar: a vista fica onde está.

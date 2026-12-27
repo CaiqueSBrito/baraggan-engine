@@ -42,6 +42,8 @@ VENN_BLUEPRINT_NODE("npc.expressao", "Expressão do NPC", "NPCs", action, "npc",
     "Muda a expressão do rosto do NPC. Ela vale até outra expressão.")
 VENN_BLUEPRINT_NODE("npc.gesto", "Gesto do NPC", "NPCs", action, "npc", "entrada:exec,npc:npc!,gesto:text!|saida:exec",
     "Põe o gesto das mãos do NPC. Ele vale até outro gesto. Automático gesticula só ao falar, conforme a expressão.")
+VENN_BLUEPRINT_NODE("npc.movimento", "Mudar movimento do NPC", "NPCs", action, "npc", "entrada:exec,npc:npc!,estado:text!|saida:exec",
+    "Põe o NPC num estado do movimento dele, como os que você criou no painel Movimento. Vale até outro estado; Normal volta ao automático.")
 VENN_BLUEPRINT_NODE("npc.marcar", "Marcar NPC", "NPCs", action, "npc", "entrada:exec,npc:npc!,tipo:text!,parte:text!,lado:text,altura:number,raio:number,forca:number,idade:number|saida:exec",
 "Põe uma ferida, sangue, curativo ou sujeira no corpo do NPC. No mesmo lugar, troca a do mesmo tipo.")
 VENN_BLUEPRINT_NODE("npc.limpar_marcas", "Limpar marcas do NPC", "NPCs", action, "npc", "entrada:exec,npc:npc!,tipo:text|saida:exec",

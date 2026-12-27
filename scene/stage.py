@@ -8,6 +8,7 @@ import sys
 import acoustics
 import bake
 import blueprint
+import cast
 import editing
 import library
 import mirrors
@@ -172,7 +173,7 @@ def build(source, output, root='A', neighborhood=False):
     if d.get('treatments'):
         data['studio']['treatments'] = d['treatments']
     if 'motion' in d:
-        data['studio']['motion'] = d['motion']
+        data['studio']['motion'] = cast.bundle_motion(d['motion'])
     for section in ('players', 'rules', 'properties', 'items', 'actions'):
         if d.get(section):
             data['studio'][section] = d[section]

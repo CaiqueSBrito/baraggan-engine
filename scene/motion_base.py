@@ -26,6 +26,7 @@ import numpy as np
 
 import cast
 from actor_motion import JOINTS, PARENTS
+from structure import Invalid
 
 ROOT = Path(__file__).resolve().parents[1]
 MOTION_DIR = ROOT / 'assets' / 'Motion'
@@ -45,6 +46,12 @@ MIRROR_SIGN = [-1, 1, 1, -1, 1, 1, -1, 1, 1, -1, 1, 1, -1, 1, 1] + [-1, 1] * 6
 WEIGHTS = ('feet', 'steps', 'hips', 'path', 'facing')
 GAITS = ('idle', 'walk', 'run')
 STATES = ('limp', 'crouch', 'armed')  # trocam a lista de estilos; sem estilo, valem os do andar
+WHEN_TAGS = GAITS + STATES
+MOVEMENT_PROFILE_FIELDS = ('speeds', 'rate', 'depth', 'weights')
+MOVEMENT_FIELDS = ('name', 'states', *MOVEMENT_PROFILE_FIELDS)
+STATE_FIELDS = ('name', 'styles', 'when')
+STATE_MAX_LEN = 40
+NORMAL_STATE = 'Normal'
 FIELDS = ('styles', 'speeds', 'rate', 'depth', 'weights')
 MAX_DEPTH = 0.5  # m
 
@@ -701,14 +708,159 @@ def overlay(base, draft):
     return result
 
 
-def effective(table, *keys):
-    """Perfil completo: "*" e, por cima, os de `keys` que estão na tabela. A mais específica vem primeiro
-    (instância, modelo) e vence."""
-    result = deepcopy(table['*'])
-    for key in reversed(keys):
-        if key in table:
-            result = overlay(result, table[key])
+def _without_movement(entry):
+    return {k: v for k, v in entry.items() if k != 'movement'}
+
+
+def _apply_movement(profile, movement):
+    patch = {k: movement[k] for k in MOVEMENT_PROFILE_FIELDS if k in movement}
+    result = overlay(profile, patch) if patch else deepcopy(profile)
+    for state in movement.get('states', ()):
+        when = state.get('when')
+        if when is not None:
+            result.setdefault('styles', {})[when] = list(state['styles'])
     return result
+
+
+def _collect_movements(table, movements):
+    if movements is not None:
+        return movements
+    return {k[1:]: v for k, v in table.items() if isinstance(k, str) and k.startswith('@') and isinstance(v, dict)}
+
+
+def _chosen_movement(table, keys):
+    if not keys:
+        return None
+    if len(keys) == 1:
+        entry = table.get(keys[0])
+        if isinstance(entry, dict) and isinstance(entry.get('movement'), str):
+            return entry['movement']
+        return None
+    inst_key, model_key = keys[0], keys[1]
+    model_entry = table.get(model_key) if model_key and isinstance(table.get(model_key), dict) else None
+    inst_entry = table.get(inst_key) if inst_key and inst_key != model_key and isinstance(table.get(inst_key), dict) else None
+    mov_id = (inst_entry or {}).get('movement') or (model_entry or {}).get('movement')
+    return mov_id if isinstance(mov_id, str) and mov_id else None
+
+
+def validate_movement(mov_id, spec, *, base_profile=None, known=None):
+    """Confere a definição de um movimento nomeado (nome, estados livres, `when` e ajustes de perfil)."""
+    entity = f'movement/{mov_id}'
+    if not isinstance(spec, dict):
+        raise Invalid(entity, 'movement', 'a definição do movimento precisa ser um objeto',
+                      'Informe um objeto JSON com name e states.')
+    for field in spec:
+        if field not in MOVEMENT_FIELDS:
+            raise Invalid(entity, field, f'campo desconhecido "{field}"',
+                          f'Use apenas {", ".join(MOVEMENT_FIELDS)}.')
+    name = spec.get('name')
+    if not isinstance(name, str) or '\x00' in name or not name.strip() or name != name.strip():
+        raise Invalid(entity, 'name', 'nome de movimento ausente ou inválido',
+                      'Informe um nome não vazio sem espaços nas pontas.')
+    state_list = spec.get('states')
+    if not isinstance(state_list, list):
+        raise Invalid(entity, 'states', 'lista de estados ausente ou inválida',
+                      'Informe uma lista de estados (pode ser vazia).')
+    if known is None:
+        known = {style['id']: style['gaits'] for style in styles()}
+    seen_names = set()
+    seen_when = set()
+    when_styles = {}
+    for index, state in enumerate(state_list):
+        where = f'states[{index}]'
+        if not isinstance(state, dict):
+            raise Invalid(entity, where, 'cada estado precisa ser um objeto',
+                          'Informe name e styles para cada estado.')
+        for field in state:
+            if field not in STATE_FIELDS:
+                raise Invalid(entity, f'{where}.{field}', f'campo desconhecido "{field}"',
+                              f'Use apenas {", ".join(STATE_FIELDS)}.')
+        if 'name' not in state or 'styles' not in state:
+            raise Invalid(entity, where, 'estado sem "name" ou "styles"',
+                          'Informe name e styles para cada estado.')
+        sname = state.get('name')
+        if (not isinstance(sname, str) or '\x00' in sname or sname != sname.strip()
+                or not (1 <= len(sname) <= STATE_MAX_LEN)):
+            raise Invalid(entity, f'{where}.name', 'nome de estado ausente ou inválido',
+                          f'Informe um nome sem espaços nas pontas, de 1 a {STATE_MAX_LEN} caracteres.')
+        if sname == NORMAL_STATE:
+            raise Invalid(entity, f'{where}.name', '"Normal" é reservado e volta ao automático',
+                          'Escolha outro nome para o estado.')
+        if sname in seen_names:
+            raise Invalid(entity, f'{where}.name', f'nome de estado repetido: "{sname}"',
+                          'Dê um nome único a cada estado deste movimento.')
+        seen_names.add(sname)
+        sstyles = state.get('styles')
+        if not isinstance(sstyles, list) or not sstyles:
+            raise Invalid(entity, f'{where}.styles', 'lista de estilos vazia ou inválida',
+                          'Escolha ao menos um estilo da base para o estado.')
+        for style in sstyles:
+            if not isinstance(style, str) or style not in known:
+                raise Invalid(entity, f'{where}.styles', f'o estilo "{style}" não existe na base',
+                              'Escolha apenas estilos existentes na base.')
+        when = state.get('when')
+        if 'when' in state and when is not None:
+            if not isinstance(when, str) or when not in WHEN_TAGS:
+                raise Invalid(entity, f'{where}.when', f'etiqueta desconhecida "{when}"',
+                              f'Use uma de: {", ".join(WHEN_TAGS)}.')
+            if when in seen_when:
+                raise Invalid(entity, f'{where}.when', f'a etiqueta "{when}" já foi usada em outro estado',
+                              'Use cada etiqueta no máximo uma vez por movimento.')
+            seen_when.add(when)
+        seconds = {g: sum(known[s][g]['seconds'] for s in sstyles) for g in GAITS}
+        if when in GAITS:
+            if seconds[when] <= 0:
+                raise Invalid(entity, f'{where}.styles', f'nenhum dos estilos tem o andar "{when}"',
+                              'Escolha estilos que tenham trechos para esse andar.')
+        elif not (seconds['idle'] > 0 and seconds['walk'] + seconds['run'] > 0):
+            raise Invalid(entity, f'{where}.styles', 'os estilos precisam ter trechos parados e em movimento',
+                          'Escolha estilos com trechos parados e de caminhada ou corrida.')
+        if when is not None:
+            when_styles[when] = list(sstyles)
+    base = deepcopy(catalog()['*']) if base_profile is None else deepcopy(base_profile)
+    patch = {k: spec[k] for k in MOVEMENT_PROFILE_FIELDS if k in spec}
+    if when_styles:
+        patch['styles'] = when_styles
+    _check(mov_id, overlay(base, patch), known)
+
+
+def effective(table, *keys, movements=None):
+    """Perfil completo: "*" e, por cima, modelo, movimento escolhido e instância.
+    A chave mais específica vem primeiro (instância, modelo) e vence."""
+    defs = _collect_movements(table, movements)
+    result = deepcopy(table['*'])
+    if not keys:
+        return result
+    if len(keys) == 1:
+        entry = table.get(keys[0]) if isinstance(table.get(keys[0]), dict) else None
+        if entry is not None:
+            mov_id = entry.get('movement')
+            if isinstance(mov_id, str) and mov_id:
+                result = _apply_movement(result, defs[mov_id])
+            result = overlay(result, _without_movement(entry))
+        return result
+    inst_key, model_key = keys[0], keys[1]
+    model_entry = table.get(model_key) if model_key and model_key in table and isinstance(table[model_key], dict) else None
+    inst_entry = (table.get(inst_key)
+                  if inst_key and inst_key != model_key and inst_key in table and isinstance(table[inst_key], dict)
+                  else None)
+    if model_entry is not None:
+        result = overlay(result, _without_movement(model_entry))
+    mov_id = (inst_entry or {}).get('movement') or (model_entry or {}).get('movement')
+    if isinstance(mov_id, str) and mov_id:
+        result = _apply_movement(result, defs[mov_id])
+    if inst_entry is not None:
+        result = overlay(result, _without_movement(inst_entry))
+    return result
+
+
+def states_of(table, instance, model='', *, movements=None):
+    """Nomes dos estados livres do movimento escolhido para (instance, model), ou [] se nenhum."""
+    defs = _collect_movements(table, movements)
+    mov_id = _chosen_movement(table, (instance, model))
+    if not mov_id or mov_id not in defs:
+        return []
+    return [s['name'] for s in defs[mov_id].get('states', ()) if isinstance(s, dict) and isinstance(s.get('name'), str)]
 
 
 def change(table, key, field, value):
@@ -766,20 +918,48 @@ def _check(key, profile, known):
     require(min(weights) >= 0 and sum(weights) > 0, 'weights', 'nenhum pode ser negativo, nem todos zero')
 
 
-def validate(table, path=None):
+def validate(table, path=None, *, movements=None):
     """Confere uma tabela, inteira ou só com o que mudou: o que falta em "*" vem do catálogo.
     O erro diz, em português, o perfil e o campo."""
     if not isinstance(table, dict):
         raise ValueError('A tabela de movimento precisa ser um objeto.')
     for key, profile in table.items():
+        if movements is None and isinstance(key, str) and key.startswith('@'):
+            raise Invalid(key, 'movement', 'elenco.json.motion não aceita chaves começando com "@"',
+                          'Remova esta chave de elenco.json.motion.')
         if profile is not None and not isinstance(profile, dict):
             raise ValueError(f'Perfil de movimento "{key}": precisa ser um objeto.')
+        if isinstance(profile, dict) and 'movement' in profile and profile['movement'] is not None:
+            if movements is None:
+                raise Invalid(key, 'movement', 'elenco.json.motion não aceita "movement"',
+                              'Remova "movement" de elenco.json.motion e use-o na cena.')
+            if key == '*':
+                raise Invalid('*', 'movement', 'o perfil padrão "*" não aceita "movement"',
+                              'Remova "movement" de "*".')
+            mov_id = profile['movement']
+            if not isinstance(mov_id, str) or mov_id not in movements:
+                raise Invalid(key, 'movement', f'movimento "{mov_id}" não encontrado no projeto',
+                              'Escolha um movimento existente ou crie este no painel Movimento.')
     whole = overlay({'*': catalog(path).get('*', {})}, table)
     if '*' not in whole:
         raise ValueError('O perfil de movimento padrão, "*", não pode ser apagado.')
+    if 'movement' in whole['*']:
+        raise Invalid('*', 'movement', 'o perfil padrão "*" não aceita "movement"',
+                      'Remova "movement" de "*".')
     known = {style['id']: style['gaits'] for style in styles()}
+    if movements is not None:
+        referenced = {
+            profile['movement']
+            for key, profile in whole.items()
+            if not (isinstance(key, str) and key.startswith('@'))
+            and isinstance(profile, dict) and isinstance(profile.get('movement'), str)
+        }
+        for mov_id in sorted(referenced):
+            validate_movement(mov_id, movements[mov_id], base_profile=whole['*'], known=known)
     for key in whole:
-        _check(key, effective(whole, key), known)
+        if isinstance(key, str) and key.startswith('@'):
+            continue
+        _check(key, effective(whole, key, movements=movements), known)
 
 
 def mirror_features(features):

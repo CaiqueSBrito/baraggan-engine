@@ -346,6 +346,7 @@ Op opFor(const NodeSpec& spec) {
     if (name == "npc.derrubar") return Op::NpcFall;
     if (name == "npc.expressao") return Op::NpcMood;
     if (name == "npc.gesto") return Op::NpcGesture;
+    if (name == "npc.movimento") return Op::NpcMovement;
     if (name == "npc.falar") return Op::NpcSpeak;
     if (name == "npc.distancia") return Op::NpcDistance;
     if (name == "npc.andando") return Op::NpcWalking;
@@ -796,6 +797,8 @@ Program parseGraph(const nlohmann::json& graph, const std::string& name) {
                     fail(nodeWhere + ": expressão inexistente: " + std::string(input.literal.text));
                 if (node.op == Op::NpcGesture && pinName == "gesto" && !validGesture(input.literal.text))
                     fail(nodeWhere + ": gesto inexistente: " + std::string(input.literal.text));
+                if (node.op == Op::NpcMovement && pinName == "estado" && input.literal.text.empty())
+                    fail(nodeWhere + ": estado de movimento vazio");
                 if (node.op == Op::NpcFall && pinName == "forca" && !validForce(input.literal.number))
                     fail(nodeWhere + ": força de queda fora de 0 a 300 N·s");
                 if (node.op == Op::NpcMark || node.op == Op::NpcUnmark) {
@@ -983,9 +986,21 @@ void parseNpcs(const nlohmann::json& data, std::vector<NpcDef>& out) {
         if (id.empty()) fail("Blueprints.npcs: esperado um ID não vazio");
         checkObject(item, where);
         checkFields(item, where, {"position"},
-                    {"yaw", "height", "radius", "voice_actor", "pose", "speed", "push_yaw", "push_force", "falas", "marks"});
+                    {"name", "yaw", "height", "radius", "voice_actor", "pose", "speed", "push_yaw", "push_force",
+                     "falas", "marks", "movimentos"});
         NpcDef def;
         def.id = id;
+        if (item.contains("name")) {
+            if (!item["name"].is_string()) fail(where + ".name: esperado texto");
+            def.name = item["name"].get<std::string>();
+        }
+        if (item.contains("movimentos")) {
+            if (!item["movimentos"].is_array()) fail(where + ".movimentos: esperado uma lista");
+            for (const auto& state : item["movimentos"]) {
+                if (!state.is_string()) fail(where + ".movimentos: esperado texto");
+                def.movements.push_back(state.get<std::string>());
+            }
+        }
         def.feet = readPoint(item["position"], where + ".position");
         if (item.contains("yaw")) def.yaw = static_cast<float>(numberLiteral(item["yaw"], where + ".yaw"));
         if (item.contains("height")) def.height = static_cast<float>(numberLiteral(item["height"], where + ".height"));

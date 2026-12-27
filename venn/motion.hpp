@@ -99,13 +99,21 @@ private:
 // Troca esquerda e direita e nega x.
 void mirror(Features&);
 
+struct State {
+    std::string name;
+    std::vector<uint32_t> clips;    // Trechos do estado livre, ordenados.
+    std::vector<uint32_t> mirrored; // Os que também valem espelhados.
+};
+
 struct Profile {
     std::array<std::vector<uint32_t>, TagCount> clips;    // Trechos de cada etiqueta; vazio: sem lista própria.
     std::array<std::vector<uint32_t>, TagCount> mirrored; // Os que também valem espelhados.
+    std::vector<State> states;                            // Estados livres do movimento nomeado escolhido.
     float walk{}, run{};                                  // m/s em que começa cada andar.
     glm::vec2 rate{1.f};                                  // Quanto a passada pode mudar de ritmo.
     float depth{};                                        // Metros que o agachado desce além da captura, no corpo da base.
     Features weights{};
+    uint32_t findState(std::string_view name) const;      // Índice em `states` ou None.
 };
 // A mensagem é para quem edita os perfis.
 struct ProfilesError : std::runtime_error { using std::runtime_error::runtime_error; };
@@ -125,7 +133,7 @@ public:
     bool owns(std::string_view instance, std::string_view model) const; // Se há perfil além do padrão.
 
 private:
-    Profile build(const nlohmann::json&) const;
+    Profile build(const nlohmann::json&, const nlohmann::json* movement = nullptr) const;
     nlohmann::json merge(const nlohmann::json& table) const;
 
     const Library& library_;
@@ -138,6 +146,7 @@ struct Intent {
     glm::vec2 velocity{}; // m/s no plano do corpo: x para a direita, y para a frente.
     float turn{};         // rad/s, positivo para a esquerda.
     Tag tag = Tag::Idle;
+    uint32_t state = None;
 };
 
 // Onde um corpo está na base.

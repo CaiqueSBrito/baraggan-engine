@@ -5,6 +5,7 @@ from pathlib import Path
 import struct
 import subprocess
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -14,6 +15,7 @@ import actor_motion
 import actors
 import cast
 import project
+import studio
 from test_actors import BODY, Package, person
 from test_species import Glb
 
@@ -351,6 +353,119 @@ class CastCliTests(unittest.TestCase):
         )
         self.assertEqual(res_add.returncode, 0, res_add.stderr)
         self.assertTrue(json.loads(res_add.stdout)['ok'])
+
+    def test_movements_lifecycle_and_cli(self):
+        # Criar sem --name é recusado.
+        with self.assertRaises(cast.Invalid) as no_name:
+            cast.set_movement('andar-1')
+        self.assertEqual(no_name.exception.detail['field'], 'name')
+
+        # Cria, adiciona/edita/remove estados e ajusta parâmetros.
+        created = cast.set_movement(
+            'andar-1',
+            name='Andar calmo',
+            add_states=['Bêbado=InTheDark', 'Cansado=Old@walk'],
+            run_from=3.3,
+            rate=[0.7, 1.5],
+            depth=0.2,
+            weights=['feet=2.5'],
+        )
+        self.assertTrue(created['ok'])
+        self.assertEqual(created['movement']['speeds'], {'run': 3.3})
+        self.assertEqual(created['movement']['rate'], [0.7, 1.5])
+        self.assertEqual(created['movement']['depth'], 0.2)
+        self.assertEqual(created['movement']['weights'], {'feet': 2.5})
+
+        # Recusas: nome duplicado, "Normal", estilo inexistente, when repetido.
+        for bad in (
+            dict(add_states=['A=Old', 'A=Neutral']),
+            dict(add_states=['Normal=Neutral']),
+            dict(add_states=['Ruim=Zumbi']),
+            dict(add_states=['Outro=Depressed@walk']),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(cast.Invalid):
+                cast.set_movement('andar-1', **bad)
+
+        # Reset e remove_state.
+        updated = cast.set_movement('andar-1', remove_states=['Cansado'], reset=['depth', 'weights'])
+        self.assertEqual([s['name'] for s in updated['movement']['states']], ['Bêbado'])
+        self.assertNotIn('depth', updated['movement'])
+        self.assertNotIn('weights', updated['movement'])
+
+        # Shelf.request para movement_set e movement_remove (e undo deles) não dispara reconstrução do Oven.
+        shelf = cast.Shelf(oven_rebuild=False)
+        with mock.patch.object(shelf, '_trigger_rebuild') as rebuild:
+            shelf.request({'op': 'movement_set', 'id': 'andar-1', 'add_states': ['Manco=LimpLeft@limp']})
+            rebuild.assert_not_called()
+
+        # list diz quem usa cada movimento.
+        scene_path = self.proj / 'cenas' / 'casa.json'
+        scene_data = json.loads(scene_path.read_text(encoding='utf-8'))
+        scene_data['studio']['motion'] = {'A/npc/npc-001': {'movement': 'andar-1'}}
+        scene_path.write_text(json.dumps(scene_data), encoding='utf-8')
+        listed = shelf.request({'op': 'list'})
+        self.assertEqual([use['peca'] for use in listed['movements']['andar-1']['uses']], ['A/npc/npc-001'])
+
+        # Mudar o movimento pede outro pacote, mas não invalida o desfazer do que a cena já gravou.
+        document = SimpleNamespace(data=scene_data, buildings={})
+        before = studio.revision(document), studio.package_revision(document)
+        cast.set_movement('andar-1', run_from=3.6)
+        self.assertEqual(studio.revision(document), before[0])
+        self.assertNotEqual(studio.package_revision(document), before[1])
+
+        # Remove em uso é recusado citando cena e NPC.
+        with self.assertRaises(cast.Invalid) as in_use:
+            shelf.request({'op': 'movement_remove', 'id': 'andar-1'})
+        self.assertIn('casa.json', str(in_use.exception))
+        self.assertIn('A/npc/npc-001', str(in_use.exception))
+
+        # Libera uso, remove e desfaz restaurando bytes exatos com reconstruir: False.
+        scene_data['studio']['motion'] = {}
+        scene_path.write_text(json.dumps(scene_data), encoding='utf-8')
+        catalog_path = self.proj / 'elenco' / 'elenco.json'
+        before_rm = catalog_path.read_bytes()
+        with mock.patch.object(shelf, '_trigger_rebuild') as rebuild:
+            shelf.request({'op': 'movement_remove', 'id': 'andar-1'})
+            rebuild.assert_not_called()
+            undone = shelf.request({'op': 'undo'})
+            self.assertFalse(undone['reconstruir'])
+            rebuild.assert_not_called()
+        self.assertEqual(catalog_path.read_bytes(), before_rm)
+
+        # Desfazer a criação de um movimento em uso deixaria a cena sem ele.
+        cast.set_movement('novo', name='Novo')
+        scene_data['studio']['motion'] = {'A/npc/npc-001': {'movement': 'novo'}}
+        scene_path.write_text(json.dumps(scene_data), encoding='utf-8')
+        with self.assertRaisesRegex(cast.Invalid, 'casa.json'):
+            shelf.request({'op': 'undo'})
+        scene_data['studio']['motion'] = {}
+        scene_path.write_text(json.dumps(scene_data), encoding='utf-8')
+        shelf.request({'op': 'undo'})
+        self.assertNotIn('novo', cast.read()['movements'])
+
+        # CLI subprocess com XDG temporários.
+        xdg = self.root / 'xdg-mov'
+        env = {**os.environ, 'XDG_CONFIG_HOME': str(xdg / 'config'), 'XDG_DATA_HOME': str(xdg / 'data')}
+        def cli(*args):
+            return subprocess.run(
+                [str(ENGINE_RUN), '--project', str(self.proj), 'cast', *args, '--json'],
+                env=env, capture_output=True, text=True, check=False,
+            )
+        r_set = cli('movement-set', 'cli-mov', '--name', 'CLI Mov', '--state', 'Tonto=InTheDark',
+                    '--run-from', '3.1', '--rate', '0.8', '1.4', '--crouch-depth', '0.1', '--weight', 'feet=2')
+        self.assertEqual(r_set.returncode, 0, r_set.stderr)
+        r_bad_style = cli('movement-set', 'cli-mov', '--state', 'X=Inexistente')
+        self.assertEqual(r_bad_style.returncode, 1)
+        r_bad_normal = cli('movement-set', 'cli-mov', '--state', 'Normal=Neutral')
+        self.assertEqual(r_bad_normal.returncode, 1)
+        r_list = cli('list')
+        self.assertEqual(r_list.returncode, 0, r_list.stderr)
+        self.assertIn('cli-mov', json.loads(r_list.stdout)['movements'])
+        r_rm = cli('movement-remove', 'cli-mov')
+        self.assertEqual(r_rm.returncode, 0, r_rm.stderr)
+        r_undo = cli('undo')
+        self.assertEqual(r_undo.returncode, 0, r_undo.stderr)
+        self.assertFalse(json.loads(r_undo.stdout)['reconstruir'])
 
 
 if __name__ == '__main__':

@@ -1217,6 +1217,7 @@ struct Cue {
     bool speaking{}; // Tem a palavra, mesmo nas pausas da voz.
     float scale = 1.f; // Altura relativa de figurante; 1 é o modelo.
     uint32_t cloth = 0; // Cor da roupa do figurante, de 1 a 15; zero deixa a do modelo.
+    std::string_view state;
 };
 // O corpo surge pronto quando entra em cena ou é posto em outro lugar.
 bool appears(const Motion& m, vec3 feet) { return !m.seen || lengthSquared(feet - m.feet) > Leap * Leap; }
@@ -1250,14 +1251,16 @@ struct Captures {
     explicit Captures(const std::filesystem::path& path) : library(path), profiles(library) {}
 
     void advance(const Model& model, Motion& m, const motion::Intent& intent, std::string_view instance, float dt,
-                 float stoop = 0.f) { // `stoop`: metros que o corpo ainda desce para alcançar algo.
+                 float stoop = 0.f, std::string_view state = {}) { // `stoop`: metros que o corpo ainda desce para alcançar algo.
         if (m.profileRevision != profiles.revision()) {
             m.profile = &profiles.find(instance, model.id);
             m.profileRevision = profiles.revision();
         }
-        const float depth = std::max(intent.tag == motion::Tag::Crouch ? m.profile->depth : 0.f, stoop);
+        motion::Intent active = intent;
+        if (!state.empty()) active.state = m.profile->findState(state);
+        const float depth = std::max(active.state == motion::None && active.tag == motion::Tag::Crouch ? m.profile->depth : 0.f, stoop);
         m.low += (depth - m.low) * approach(dt, 9.f, !m.seen);
-        m.jumped = m.mover.advance(library, *m.profile, intent, model.mapping->scale(), dt);
+        m.jumped = m.mover.advance(library, *m.profile, active, model.mapping->scale(), dt);
     }
 };
 
@@ -1297,7 +1300,7 @@ void advanceResident(const Model& model, Motion& m, const Cue& cue, std::string_
     int source = cue.imposed;
     if (source == Roam && !cue.march && speed < (m.source == Roam ? .06f : .15f)) {
         if (m.talk > .08f) source = RTalk;
-        else if (hurt) source = RPain;
+        else if (hurt && cue.state.empty()) source = RPain;
     }
     // Clipe que o personagem não tem: a base de movimento toma o lugar; `m.source` nunca aponta para vazio.
     if (source != Roam && !has(model, source)) source = Roam;
@@ -1311,7 +1314,7 @@ void advanceResident(const Model& model, Motion& m, const Cue& cue, std::string_
     if (source == Roam) {
         if (cue.march) intent.velocity = {0.f, cue.march};
         intent.tag = hurt ? motion::Tag::Limp : cue.posture;
-        captures.advance(model, m, intent, id, dt);
+        captures.advance(model, m, intent, id, dt, 0.f, cue.state);
     } else {
         const Clip& clip = model.clips[source];
         float& time = m.clipTime[source];
@@ -1380,7 +1383,8 @@ void advanceBane(const Model& model, Motion& m, const BanePose& pose, Captures& 
                : pose.crouched            ? motion::Tag::Crouch
                : pose.aiming              ? motion::Tag::Armed
                                           : motion::Tag::Idle;
-    captures.advance(model, m, intent, model.id, dt, pose.crouched ? 0.f : stoopFor(model, pose.hands, pose.feet.y));
+    captures.advance(model, m, intent, model.id, dt, pose.crouched ? 0.f : stoopFor(model, pose.hands, pose.feet.y),
+                     pose.state);
     m.half = Settle;
     float& idle = m.clipTime[BIdle];
     idle = std::fmod(idle + dt, model.clips[BIdle].duration);
@@ -2485,7 +2489,8 @@ void advanceLead(const Model& model, Motion& m, const BanePose& pose, Captures& 
     motion::Intent intent = measure(m, pose.feet, pose.yaw, dt, snap);
     intent.tag = m.strain > Lame ? motion::Tag::Limp : pose.crouched ? motion::Tag::Crouch : motion::Tag::Idle;
     m.carryWeight = snap ? float(pose.carrying) : moveToward(m.carryWeight, float(pose.carrying), dt * 5.f);
-    captures.advance(model, m, intent, model.id, dt, pose.crouched ? 0.f : stoopFor(model, pose.hands, pose.feet.y));
+    captures.advance(model, m, intent, model.id, dt, pose.crouched ? 0.f : stoopFor(model, pose.hands, pose.feet.y),
+                     pose.state);
     m.half = Settle;
 }
 // Dobra os dedos de cada mão: o que ela segura, a pega do gesto ou, solta, um relaxamento.
@@ -3203,6 +3208,7 @@ void Actors::Data::perform(std::span<const PlacedActor> people, std::span<const 
             cue.speaking = pose.talk > 0.f || pose.mouth.known;
             cue.scale = pose.scale;
             cue.cloth = pose.cloth;
+            cue.state = pose.state;
             cue.target = onlooker;
             constexpr std::array postures{motion::Tag::Idle, motion::Tag::Crouch, motion::Tag::Limp, motion::Tag::Armed};
             cue.posture = postures[size_t(pose.posture)];
@@ -3222,7 +3228,8 @@ void Actors::Data::perform(std::span<const PlacedActor> people, std::span<const 
     }
 }
 
-PlacedActor rehearse(std::string id, std::string modelId, vec3 center, Posture posture, float seconds) {
+PlacedActor rehearse(std::string id, std::string modelId, vec3 center, Posture posture, float seconds,
+                     std::string state) {
     constexpr float Pi = std::numbers::pi_v<float>;
     // Deslocamento de cada trecho no referencial do corpo, em metros, giro em radianos e duração; a curva é um
     // semicírculo. Somados, levam de volta ao começo.
@@ -3250,6 +3257,7 @@ PlacedActor rehearse(std::string id, std::string modelId, vec3 center, Posture p
     }
     PlacedActor actor{std::move(id), std::move(modelId), center + vec3{at.x, 0.f, at.y}, std::remainder(yaw, Tau)};
     actor.posture = posture;
+    actor.state = std::move(state);
     return actor;
 }
 

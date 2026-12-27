@@ -460,6 +460,55 @@ class BlueprintMachine(unittest.TestCase):
         broken['objetos']['casa/asset/a']['fios']['acionado']['pilha'] = ['sumiu']
         self.assertIn('nó desconhecido: sumiu', self.play(data, restaurar=broken)['erro_restauracao'])
 
+    def test_npc_movement_node_and_save(self):
+        npc_id = 'casa/npc/celina'
+        def make_data(estado, movimentos=('Cansado',), wired=False):
+            nodes = {
+                'inicio': ('evento.inicio', {}),
+                'mover': ('npc.movimento', {'npc': 'npc'} if wired else {'npc': 'npc', 'estado': estado}),
+            }
+            edges = ['inicio.saida mover.entrada']
+            if wired:
+                nodes['txt'] = ('valor.texto', {'modelo': estado})
+                edges.append('txt.texto mover.estado')
+            return {
+                'graphs': {'g': graph(nodes, *edges, parameters={'npc': 'npc'})},
+                'bindings': {npc_id: {'graph': 'g', 'refs': {'npc': npc_id}}},
+                'npcs': {npc_id: {'name': 'Celina', 'position': [0, 0, 0], 'movimentos': list(movimentos)}},
+            }
+
+        # Estado válido atualiza movimentos e é salvo/restaurado.
+        out = self.play(make_data('Cansado'), [{'quadros': 1}])
+        self.assertIsNone(out['erro'])
+        self.assertIsNone(out['erro_depois'])
+        self.assertEqual(out['movimentos'][npc_id], 'Cansado')
+        self.assertEqual(out['movimentos_depois'][npc_id], 'Cansado')
+        self.assertEqual(out['salvo']['npcs'][npc_id]['movimento'], 'Cansado')
+
+        # Normal limpa movimentos e omite "movimento" do save.
+        out_norm = self.play(make_data('Normal'), [{'quadros': 1}])
+        self.assertIsNone(out_norm['erro'])
+        self.assertEqual(out_norm['movimentos'][npc_id], '')
+        self.assertNotIn('movimento', out_norm['salvo']['npcs'][npc_id])
+
+        # Estado inexistente (literal e por fio) para com erro e parada no nó.
+        for wired in (False, True):
+            with self.subTest(wired=wired):
+                bad = self.play(make_data('Bêbado', wired=wired), [{'quadros': 1}])
+                self.assertIn('Celina não tem o movimento Bêbado.', bad['erro'])
+                self.assertEqual(bad['parada'], {'grafo': 'g', 'no': 'mover', 'objeto': npc_id})
+
+        # Salvo antigo sem "movimento" abre normalmente.
+        old_save = copy.deepcopy(out['salvo'])
+        old_save['npcs'][npc_id].pop('movimento')
+        reopened = self.play(make_data('Cansado'), restaurar=old_save)
+        self.assertNotIn('erro_restauracao', reopened)
+        self.assertEqual(reopened['movimentos_depois'][npc_id], '')
+
+        # Salvo com estado que o NPC não tem mais falha na restauração.
+        stale = self.play(make_data('Cansado'), restaurar=out['salvo'], dados_depois=make_data('Cansado', movimentos=()))
+        self.assertIn('Celina não tem o movimento Cansado.', stale['erro_restauracao'])
+
     def test_rule_turned_off_runs_only_when_cited(self):
         data = scene({'r/1': on_action('citada')}, off=('r/1',))
         steps = [{'mirar': 'a'}, {'pedir': 'pegar'}]

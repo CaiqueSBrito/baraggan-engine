@@ -671,7 +671,11 @@ def _prepare_editor_sandbox(session_root: Path, scene_src: Path, scene_flag: str
     if (project.SCENES / 'imports').is_dir():
         for entry in (project.SCENES / 'imports').iterdir():
             if entry.is_file(): _hardlink_or_copy(entry.resolve(), repo_cenas / 'imports' / entry.name)
-    for link_name, target in (('modelos', project.MODELS), ('vozes', project.VOICES)):
+    # O elenco muda na sessão (personagens e movimentos), sempre por troca do arquivo: o vínculo não alcança o original.
+    if project.CAST.is_file():
+        for entry in project.CAST.parent.rglob('*'):
+            if entry.is_file(): _hardlink_or_copy(entry.resolve(), repo_project / 'elenco' / entry.relative_to(project.CAST.parent))
+    for link_name, target in (('modelos', project.MODELS), ('vozes', project.VOICES), ('sons', project.SOUNDS.parent)):
         if target.exists():
             _safe_symlink(repo_project / link_name, target.resolve())
 

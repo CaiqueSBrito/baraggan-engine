@@ -806,6 +806,8 @@ void GraphEditor::Board::check(const Json& graph, const Json& types) {
                      !(flag(spec,"actions") && actions && actions->contains(text(value)))) refuse(unlisted,pick);
             else if (pin.name == "segundos" && (view.kind == "event" ? value.get<double>() <= 0 : value.get<double>() < 0))
                 refuse("Tempo inválido na entrada",view.kind == "event" ? "Use um tempo maior que zero." : "Use zero ou mais segundos.");
+            else if (type == "npc.movimento" && pin.name == "estado" && text(value).empty())
+                refuse("Falta preencher a entrada","Escolha Normal ou um estado do movimento do NPC.");
             else if ((type == "npc.animar" && pin.name == "pose" && !known(poseNames)) ||
                      (type == "npc.expressao" && pin.name == "humor" && !known(moodNames)) ||
                      (type == "npc.gesto" && pin.name == "gesto" && !known(gestureNames)) ||
@@ -926,7 +928,25 @@ void GraphEditor::bind(Json& d, const std::string& id, const std::string& graph)
     d.at("bindings")[id] = {{"graph",graph},{"refs",Json::object()}};
 }
 
-std::vector<Problem> GraphEditor::problems(const Json& d, const Json& types, const Json& entities, std::string_view house) const {
+std::vector<std::string> movementStates(const Json& d, const Json& movements, const std::string& npc) {
+    std::vector<std::string> out;
+    if (!movements.is_object()) return out;
+    const auto& motion = field(d,"motion");
+    const std::string model = text(field(field(d,"npcs"),npc),"model");
+    std::string movId = text(field(motion,npc),"movement");
+    if (movId.empty() && !model.empty()) movId = text(field(motion,model),"movement");
+    if (movId.empty() || !movements.contains(movId)) return out;
+    const auto& states = field(movements.at(movId),"states");
+    if (!states.is_array()) return out;
+    for (const auto& state : states) {
+        const std::string& name = text(state,"name");
+        if (!name.empty()) out.push_back(name);
+    }
+    return out;
+}
+
+std::vector<Problem> GraphEditor::problems(const Json& d, const Json& types, const Json& entities,
+                                           std::string_view house, const Json& movements) const {
     std::vector<Problem> found;
     const auto report = [&](std::string target, std::string message, std::string fix, std::string section = {}) {
         found.push_back({Problem::Level::Error,std::move(target),std::move(message),std::move(fix),std::move(section)});
@@ -1042,6 +1062,21 @@ std::vector<Problem> GraphEditor::problems(const Json& d, const Json& types, con
                    matching ? "Dê títulos diferentes às falas do NPC e escolha de novo no nó." :
                               "Escolha a fala no inspetor do nó, ou crie no NPC uma com esse título.");
         }
+        for (const auto& node : graph->at("nodes")) {
+            if (text(node,"type") != "npc.movimento") continue;
+            const auto& stateVal = field(field(node,"values"),"estado");
+            const auto& npc = text(field(refs,text(field(field(node,"values"),"npc"))));
+            if (!stateVal.is_string() || !field(d,"npcs").contains(npc)) continue;
+            const std::string& stateName = text(stateVal);
+            if (stateName == "Normal") continue;
+            const auto states = movementStates(d,movements,npc);
+            if (std::ranges::find(states,stateName) != states.end()) continue;
+            const auto& person = field(entities,npc);
+            report("blueprint:"+name+'/'+text(node,"id"),
+                   stateName.empty() ? ("Blueprint "+name+", nó "+text(node,"id")+": falta escolher o estado.") :
+                   ("Blueprint "+name+", nó "+text(node,"id")+": "+std::string(entityName(person,npc))+" não tem o movimento "+stateName+'.'),
+                   "Escolha outro estado no nó, ou crie este no painel Movimento do NPC.");
+        }
     }
     for (const auto& path : loops(links)) {
         std::string sequence;
@@ -1138,7 +1173,8 @@ void GraphEditor::removeNode(Json& graph) {
 }
 
 GraphEditor::Reply GraphEditor::draw(Json& d, const Json& types, const Workspace& workspace, const Json& entities,
-                                     const Json& ready, std::string_view house, const std::string& chosen) {
+                                     const Json& ready, std::string_view house, const std::string& chosen,
+                                     const Json& movements) {
     Reply reply;
     constexpr auto panel = ui::fixed & ~ImGuiWindowFlags_NoScrollbar;
     constexpr const char *left = "##blueprint_lista", *top = "##blueprint_ferramentas", *middle = "##blueprint_quadro",
@@ -1216,7 +1252,7 @@ GraphEditor::Reply GraphEditor::draw(Json& d, const Json& types, const Workspace
         ImGui::End();
     }
     if (region(right,workspace.inspector,panel)) {
-        if (graph) inspector(d,*graph,types,reply);
+        if (graph) inspector(d,*graph,types,movements,reply);
         ImGui::End();
     }
     board.clear();
@@ -2033,7 +2069,7 @@ bool GraphEditor::brokenLinks(Json& graph, std::string_view node) {
     return false;
 }
 
-void GraphEditor::inspector(Json& d, Json& graph, const Json& types, Reply& reply) {
+void GraphEditor::inspector(Json& d, Json& graph, const Json& types, const Json& movements, Reply& reply) {
     auto& items = graph.at("nodes");
     const Index index = board.findNode(nodeId);
     if (index == missing) {
@@ -2161,6 +2197,41 @@ void GraphEditor::inspector(Json& d, Json& graph, const Json& types, Reply& repl
             if (const auto pick = nameCombo(("##"+name).c_str(),text(field(values,name)),names,hint,blank)) {
                 if (!pick->empty()) values[name] = *pick;
                 else if (values.contains(name)) values.erase(name);
+            }
+        } else if (text(node,"type") == "npc.movimento" && name == "estado") {
+            const std::string current = text(field(values,name));
+            if (ImGui::BeginCombo("##estado",current.empty() ? "Escolher estado" : current.c_str())) {
+                if (choice("Normal",current == "Normal")) values[name] = "Normal";
+                const auto parameter = text(field(values,"npc"));
+                std::vector<std::string> npcs;
+                for (const auto& binding : d.at("bindings")) {
+                    if (text(binding,"graph") != graphId) continue;
+                    const auto& npc = text(field(field(binding,"refs"),parameter));
+                    if (!npc.empty() && std::ranges::find(npcs,npc) == npcs.end()) npcs.push_back(npc);
+                }
+                std::vector<std::string> options;
+                auto addUnique = [&](const std::string& stateName) {
+                    if (!stateName.empty() && std::ranges::find(options,stateName) == options.end())
+                        options.push_back(stateName);
+                };
+                if (!npcs.empty()) {
+                    for (const auto& npc : npcs)
+                        for (const auto& stateName : movementStates(d,movements,npc)) addUnique(stateName);
+                } else if (movements.is_object()) {
+                    for (const auto& [mid, spec] : movements.items()) {
+                        (void)mid;
+                        const auto& states = field(spec,"states");
+                        if (!states.is_array()) continue;
+                        for (const auto& state : states) addUnique(text(state,"name"));
+                    }
+                }
+                int row = 0;
+                for (const auto& stateName : options) {
+                    ImGui::PushID(row++);
+                    if (choice(stateName,stateName == current)) values[name] = stateName;
+                    ImGui::PopID();
+                }
+                ImGui::EndCombo();
             }
         } else if (text(node,"type") == "npc.falar" && name == "fala") {
             const std::string current = text(field(values,name));

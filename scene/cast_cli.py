@@ -81,6 +81,31 @@ def _undo_command(_args):
     return cast.Shelf(oven_rebuild=False).request({'op': 'undo'})
 
 
+def _movement_set_command(args):
+    action = {'op': 'movement_set', 'id': args.id}
+    if args.name is not None:
+        action['name'] = args.name
+    if args.state:
+        action['add_states'] = args.state
+    if args.remove_state:
+        action['remove_states'] = args.remove_state
+    if args.run_from is not None:
+        action['run_from'] = args.run_from
+    if args.rate is not None:
+        action['rate'] = args.rate
+    if args.crouch_depth is not None:
+        action['depth'] = args.crouch_depth
+    if args.weight:
+        action['weights'] = args.weight
+    if args.reset:
+        action['reset'] = args.reset
+    return cast.Shelf(oven_rebuild=False).request(action)
+
+
+def _movement_remove_command(args):
+    return cast.Shelf(oven_rebuild=False).request({'op': 'movement_remove', 'id': args.id})
+
+
 def register(commands):
     group = commands.add_parser('cast', help='Elenco de personagens do projeto', allow_abbrev=False)
     operations = group.add_subparsers(dest='operation', required=True)
@@ -127,3 +152,25 @@ def register(commands):
     undo_cmd = operations.add_parser('undo', help='Desfazer a última alteração de elenco', allow_abbrev=False)
     undo_cmd.add_argument('--project', metavar='PASTA', help='Pasta do projeto.')
     undo_cmd.set_defaults(handler=_guard(_undo_command))
+
+    mov_set_cmd = operations.add_parser('movement-set', help='Criar ou alterar um movimento nomeado', allow_abbrev=False)
+    mov_set_cmd.add_argument('id', metavar='ID', help='Identificador único do movimento.')
+    mov_set_cmd.add_argument('--name', metavar='NOME', help='Nome exibido do movimento.')
+    mov_set_cmd.add_argument('--state', action='append', metavar='NOME=ESTILO[,ESTILO][@QUANDO]',
+                             help='Acrescentar ou substituir um estado do movimento.')
+    mov_set_cmd.add_argument('--remove-state', action='append', metavar='NOME',
+                             help='Remover um estado pelo nome.')
+    mov_set_cmd.add_argument('--run-from', type=float, metavar='M/S', help='Velocidade em que começa a corrida.')
+    mov_set_cmd.add_argument('--rate', nargs=2, type=float, metavar=('MIN', 'MAX'),
+                             help='Limites de ritmo da passada.')
+    mov_set_cmd.add_argument('--crouch-depth', type=float, metavar='M', help='Altura extra ao agachar (m).')
+    mov_set_cmd.add_argument('--weight', action='append', metavar='GRUPO=VALOR', help='Peso de um grupo de busca.')
+    mov_set_cmd.add_argument('--reset', action='append', choices=('speeds', 'rate', 'depth', 'weights'),
+                             help='Voltar um campo opcional ao padrão.')
+    mov_set_cmd.add_argument('--project', metavar='PASTA', help='Pasta do projeto.')
+    mov_set_cmd.set_defaults(handler=_guard(_movement_set_command))
+
+    mov_remove_cmd = operations.add_parser('movement-remove', help='Remover um movimento nomeado sem uso', allow_abbrev=False)
+    mov_remove_cmd.add_argument('id', metavar='ID', help='Identificador do movimento.')
+    mov_remove_cmd.add_argument('--project', metavar='PASTA', help='Pasta do projeto.')
+    mov_remove_cmd.set_defaults(handler=_guard(_movement_remove_command))

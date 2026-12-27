@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import sys
 
+import cast
 import project
 from structure import Invalid
 
@@ -392,6 +393,8 @@ def _graph(graph, where, actions=()):
                 raise ValueError(f'{here}: expressão inexistente: {value}')
             if name == 'npc.gesto' and pin == 'gesto' and value not in gestures():
                 raise ValueError(f'{here}: gesto inexistente: {value}')
+            if name == 'npc.movimento' and pin == 'estado' and not value.strip():
+                raise ValueError(f'{here}: estado de movimento vazio. Escolha Normal ou um estado do movimento do NPC.')
             if name == 'fluxo.esperar' and pin == 'segundos' and value < 0:
                 raise ValueError(f'{here}: espera negativa')
             if name == 'npc.derrubar' and pin == 'forca' and not 0 <= value <= 300:
@@ -506,6 +509,30 @@ def _connections(graphs, bindings):
     for identifier in bindings:
         for received in (False, True):
             follow(identifier, received, [identifier])
+
+
+def lost_states(d):
+    """{(dono, nó): motivo} de cada Mudar movimento que pede um estado que o NPC não tem.
+
+    Não impede abrir a cena: o movimento é do projeto, e outra cena pode ter tirado o estado."""
+    motion, npcs = d.get('motion', {}), d.get('npcs', {})
+    movements = cast.read()['movements']
+    lost = {}
+    for owner, binding in d['bindings'].items():
+        for node in d['graphs'][binding['graph']]['nodes']:
+            values = node['values']
+            if node['type'] != 'npc.movimento' or values.get('estado', 'Normal') == 'Normal':
+                continue
+            npc = binding.get('refs', {}).get(values.get('npc'))
+            if npc not in npcs:
+                continue
+            chosen = next((entry['movement'] for key in (npc, npcs[npc].get('model'))
+                           if (entry := motion.get(key)) and entry.get('movement')), None)
+            if values['estado'] not in (state['name'] for state in movements.get(chosen, {}).get('states', ())):
+                lost[owner, node['id']] = (
+                    f'{npcs[npc].get("name") or npc} não tem o movimento {values["estado"]}, pedido no nó {node["id"]}. '
+                    'Escolha outro estado no nó, ou crie este no painel Movimento do NPC.')
+    return lost
 
 
 def validate(d, entities):

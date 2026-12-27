@@ -112,11 +112,11 @@ def _stamp(path):
 
 
 class _Scene:
-    """Planta ou bairro como está no disco, relido só quando ele ou uma planta usada muda."""
+    """Planta ou bairro como está no disco, relido só quando ele, uma planta usada ou o elenco muda."""
 
     def __init__(self, path):
         self.path = path
-        self.stamps = [_stamp(path), _stamp(SCENE / 'scene.json')]
+        self.stamps = [_stamp(path), _stamp(SCENE / 'scene.json'), _stamp(project.CAST)]
         data = house.read_json(path)
         neighborhood = isinstance(data, dict) and 'buildings' in data
         if neighborhood and isinstance(data['buildings'], list):
@@ -130,7 +130,7 @@ class _Scene:
 
     @cached_property
     def revision(self):
-        return studio.revision(self.doc)
+        return studio.package_revision(self.doc)
 
     @cached_property
     def layout(self):
@@ -177,7 +177,7 @@ class Desk:
         for _, manifest in self._manifests()[0]:
             place = manifest['local']
             if 'bairro' in place and place['casa'] is None and self._path(place) == document.path \
-                    and place['revisao'] == studio.revision(document) and not self.stale(manifest):
+                    and place['revisao'] == studio.package_revision(document) and not self.stale(manifest):
                 return self._package(manifest)
         return None
 
@@ -286,7 +286,8 @@ class Desk:
         if not tables.is_file():
             return 'Falta preparar a cena desta ocorrência.'
         if 'planta' in manifest['local']:
-            current = tables.stat().st_mtime >= scene.path.stat().st_mtime and scene.layout == index['layout']
+            cast_mtime = project.CAST.stat().st_mtime if project.CAST.is_file() else 0
+            current = tables.stat().st_mtime >= max(scene.path.stat().st_mtime, cast_mtime) and scene.layout == index['layout']
         else:
             current = manifest['local']['revisao'] == scene.revision
         return '' if current else 'A cena mudou depois do preparo.'

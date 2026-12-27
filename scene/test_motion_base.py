@@ -3,12 +3,17 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import struct
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 
 import numpy as np
 
 import motion_base as base
+import probes
+import studio
+from structure import Invalid
 
 JOINTS, PARENTS = base.JOINTS, base.PARENTS
 
@@ -211,6 +216,278 @@ class ProfileCase(unittest.TestCase):
             base.validate({'*': None})
         with self.assertRaisesRegex(ValueError, '"mara"'):
             base.validate({'mara': 5})
+
+
+class MovementCase(unittest.TestCase):
+    def setUp(self):
+        self.table = base.catalog()
+        self.movements = {
+            'm1': {
+                'name': 'Modo A',
+                'states': [
+                    {'name': 'Cansado', 'styles': ['Old']},
+                    {'name': 'Passo', 'styles': ['Depressed'], 'when': 'walk'},
+                ],
+                'speeds': {'run': 3.2},
+                'depth': 0.15,
+            },
+            'm2': {
+                'name': 'Modo B',
+                'states': [
+                    {'name': 'Bêbado', 'styles': ['InTheDark']},
+                ],
+                'rate': [0.7, 1.4],
+                'weights': {'feet': 2.0},
+            },
+        }
+
+    def test_resolution_order_and_single_winning_movement(self):
+        table = base.overlay(self.table, {
+            'modelo': {'movement': 'm1', 'styles': {'walk': ['Neutral']}, 'depth': 0.05},
+            'npc-1': {'movement': 'm2', 'styles': {'run': ['Rushed']}},
+            'npc-2': {'styles': {'run': ['Rushed']}},
+        })
+        # npc-2 herda m1 do modelo; `when: walk` de m1 vence `styles.walk` do modelo; instância vence o resto.
+        p2 = base.effective(table, 'npc-2', 'modelo', movements=self.movements)
+        self.assertEqual(p2['styles']['walk'], ['Depressed'])
+        self.assertEqual(p2['styles']['run'], ['Rushed'])
+        self.assertEqual(p2['depth'], 0.15)
+        self.assertEqual(p2['speeds']['run'], 3.2)
+        self.assertEqual(base.states_of(table, 'npc-2', 'modelo', movements=self.movements), ['Cansado', 'Passo'])
+
+        # npc-1 tem m2: só m2 vale; nem `when: walk` nem `depth` nem estados de m1 vazam.
+        p1 = base.effective(table, 'npc-1', 'modelo', movements=self.movements)
+        self.assertEqual(p1['styles']['walk'], ['Neutral'])
+        self.assertEqual(p1['styles']['run'], ['Rushed'])
+        self.assertEqual(p1['depth'], 0.05)
+        self.assertEqual(p1['rate'], [0.7, 1.4])
+        self.assertEqual(p1['weights']['feet'], 2.0)
+        self.assertEqual(base.states_of(table, 'npc-1', 'modelo', movements=self.movements), ['Bêbado'])
+
+    def test_validate_movement_rules(self):
+        # 40 caracteres UTF-8 acentuados são aceitos; vazio, espaço nas pontas e 41 são recusados.
+        accented_40 = 'ê' * 40
+        base.validate_movement('ok', {'name': 'Ok', 'states': [{'name': accented_40, 'styles': ['Neutral']}]})
+        base.validate_movement('vazio', {'name': 'Sem estados', 'states': []})
+        base.validate_movement('when', {'name': 'Com when', 'states': [
+            {'name': 'Trote', 'styles': ['Rushed'], 'when': 'run'},
+            {'name': 'Mancando', 'styles': ['LimpLeft'], 'when': 'limp'},
+        ]})
+
+        bad_cases = [
+            ({'name': '', 'states': []}, 'name'),
+            ({'name': ' Ok ', 'states': []}, 'name'),
+            ({'name': 'Ok', 'states': 'nao'}, 'states'),
+            ({'name': 'Ok', 'states': [], 'extra': 1}, 'extra'),
+            ({'name': 'Ok', 'states': [{'name': '', 'styles': ['Neutral']}]}, 'states[0].name'),
+            ({'name': 'Ok', 'states': [{'name': ' x', 'styles': ['Neutral']}]}, 'states[0].name'),
+            ({'name': 'Ok', 'states': [{'name': 'ê' * 41, 'styles': ['Neutral']}]}, 'states[0].name'),
+            ({'name': 'Ok', 'states': [{'name': 'Normal', 'styles': ['Neutral']}]}, 'states[0].name'),
+            ({'name': 'Ok', 'states': [
+                {'name': 'Um', 'styles': ['Neutral']},
+                {'name': 'Um', 'styles': ['Old']},
+            ]}, 'states[1].name'),
+            ({'name': 'Ok', 'states': [{'name': 'Vazio', 'styles': []}]}, 'states[0].styles'),
+            ({'name': 'Ok', 'states': [{'name': 'Ruim', 'styles': ['Zumbi']}]}, 'states[0].styles'),
+            ({'name': 'Ok', 'states': [{'name': 'Ruim', 'styles': ['Neutral'], 'when': 'voar'}]}, 'states[0].when'),
+            ({'name': 'Ok', 'states': [
+                {'name': 'A', 'styles': ['Neutral'], 'when': 'walk'},
+                {'name': 'B', 'styles': ['Old'], 'when': 'walk'},
+            ]}, 'states[1].when'),
+            ({'name': 'Ok', 'states': [{'name': 'A', 'styles': ['Neutral'], 'foo': 1}]}, 'states[0].foo'),
+        ]
+        for spec, expected_field in bad_cases:
+            with self.subTest(spec=spec), self.assertRaises(Invalid) as ctx:
+                base.validate_movement('m', spec)
+            self.assertEqual(ctx.exception.detail['field'], expected_field)
+
+        # Cobertura sintética: sem parado ou sem corrida.
+        known = {
+            'SoParado': {'idle': {'seconds': 5}, 'walk': {'seconds': 0}, 'run': {'seconds': 0}},
+            'SoAndar': {'idle': {'seconds': 0}, 'walk': {'seconds': 5}, 'run': {'seconds': 0}},
+            'SoCorrer': {'idle': {'seconds': 0}, 'walk': {'seconds': 0}, 'run': {'seconds': 5}},
+        }
+        synthetic_base = deepcopy(base.catalog()['*'])
+        synthetic_base['styles'] = {'idle': ['SoParado'], 'walk': ['SoAndar'], 'run': ['SoCorrer']}
+        base.validate_movement('ok', {'name': 'Ok', 'states': [
+            {'name': 'Correr', 'styles': ['SoCorrer'], 'when': 'run'},
+        ]}, base_profile=synthetic_base, known=known)
+        with self.assertRaises(Invalid):
+            base.validate_movement('bad', {'name': 'Bad', 'states': [
+                {'name': 'Correr', 'styles': ['SoAndar'], 'when': 'run'},
+            ]}, base_profile=synthetic_base, known=known)
+        with self.assertRaises(Invalid):
+            base.validate_movement('bad', {'name': 'Bad', 'states': [
+                {'name': 'Livre', 'styles': ['SoParado']},
+            ]}, base_profile=synthetic_base, known=known)
+        with self.assertRaises(Invalid):
+            base.validate_movement('bad', {'name': 'Bad', 'states': [
+                {'name': 'Livre', 'styles': ['SoAndar']},
+            ]}, base_profile=synthetic_base, known=known)
+
+        # Campos parciais inválidos de perfil passam por _check.
+        with self.assertRaisesRegex(ValueError, 'campo "depth"'):
+            base.validate_movement('bad', {'name': 'Bad', 'states': [], 'depth': 0.9})
+        with self.assertRaisesRegex(ValueError, 'campo "rate"'):
+            base.validate_movement('bad', {'name': 'Bad', 'states': [], 'rate': [1.2, 1.5]})
+        with self.assertRaisesRegex(ValueError, 'campo "weights"'):
+            base.validate_movement('bad', {'name': 'Bad', 'states': [], 'weights': {'feet': -1}})
+
+    def test_motion_table_restrictions(self):
+        # elenco.json.motion (sem movements) recusa `movement` e `@id`.
+        with self.assertRaises(Invalid) as ctx:
+            base.validate({'modelo': {'movement': 'm1'}})
+        self.assertEqual(ctx.exception.detail['field'], 'movement')
+        with self.assertRaises(Invalid):
+            base.validate({'@m1': self.movements['m1']})
+
+        # Com movements: recusa `*` com movement e movimento inexistente.
+        with self.assertRaises(Invalid):
+            base.validate({'*': {'movement': 'm1'}}, movements=self.movements)
+        with self.assertRaises(Invalid):
+            base.validate({'modelo': {'movement': 'inexistente'}}, movements=self.movements)
+        base.validate({'modelo': {'movement': 'm1'}}, movements=self.movements)
+
+        # studio._validate_motion recusa dono começando com '@'.
+        with mock.patch('cast.read', return_value={'characters': [], 'extras': [], 'motion': {}, 'movements': self.movements}):
+            with self.assertRaises(Invalid):
+                studio._validate_motion({'@m1': {'depth': 0.1}}, {})
+
+    def test_cpp_engine_profiles_and_free_state_mover(self):
+        engine = Path(__file__).resolve().parents[1]
+        probe_src = r'''
+#include "motion.hpp"
+#include <algorithm>
+#include <cassert>
+#include <iostream>
+#include <string>
+
+using namespace venn::motion;
+using Json = nlohmann::json;
+
+int main(int argc, char** argv) {
+    auto check = [](bool ok, const char* msg) {
+        if (!ok) {
+            std::cerr << "FALHOU: " << msg << '\n';
+            std::exit(1);
+        }
+    };
+    check(argc == 2, "argc == 2");
+    Library lib(argv[1]);
+    Profiles profiles(lib);
+
+    auto styleClips = [&](const std::string& id) {
+        std::vector<uint32_t> out;
+        const auto styles = lib.styles();
+        const auto it = std::ranges::find(styles, id, &Style::id);
+        check(it != styles.end(), "style found");
+        const uint32_t idx = uint32_t(it - styles.begin());
+        for (uint32_t c = 0; c < lib.clips().size(); ++c)
+            if (lib.clips()[c].style == idx) out.push_back(c);
+        return out;
+    };
+
+    const auto accented40 = [] {
+        std::string s;
+        for (int i = 0; i < 40; ++i) s += "\xC3\xAA";
+        return s;
+    }();
+    const auto accented41 = accented40 + "\xC3\xAA";
+
+    // Rejeições esperadas.
+    auto mustReject = [&](const Json& table, const char* label) {
+        bool threw = false;
+        try { profiles.overlay(table); }
+        catch (const ProfilesError&) { threw = true; }
+        check(threw, label);
+    };
+    mustReject(Json::parse(R"({"*":{"movement":"m"}})"), "star movement");
+    mustReject(Json::parse(R"({"npc":{"movement":"falta"}})"), "missing movement");
+    mustReject(Json::parse(R"({"@m":{"name":"X","states":[{"name":"Normal","styles":["Old"]}]}})"), "reserved Normal");
+    mustReject(Json{{"@m", {{"name", "X"}, {"states", Json::array({Json{{"name", accented41}, {"styles", Json::array({"Old"})}}})}}}}, "41 utf8 chars");
+    mustReject(Json::parse(R"({"@m":{"name":"X","states":[{"name":"A","styles":[]}]}})"), "empty styles");
+    mustReject(Json::parse(R"({"@m":{"name":"X","states":[{"name":"A","styles":["Zumbi"]}]}})"), "unknown style");
+    mustReject(Json::parse(R"({"@m":{"name":"X","states":[{"name":"A","styles":["Old"]},{"name":"A","styles":["Neutral"]}]}})"), "dup state name");
+    mustReject(Json::parse(R"({"@m":{"name":"X","states":[{"name":"A","styles":["Old"],"when":"walk"},{"name":"B","styles":["Neutral"],"when":"walk"}]}})"), "dup when");
+    mustReject(Json::parse(R"({"@m":{"name":"X","states":[],"extra":1}})"), "unknown field");
+
+    // Ordem de resolução: "*", modelo, movimento (instância vence modelo sem vazar), instância.
+    Json valid = {
+        {"@m1", {
+            {"name", "M1"},
+            {"depth", 0.2},
+            {"states", Json::array({
+                {{"name", "Passo1"}, {"styles", Json::array({"Depressed"})}, {"when", "walk"}},
+                {{"name", "Livre1"}, {"styles", Json::array({"Old"})}}
+            })}
+        }},
+        {"@m2", {
+            {"name", "M2"},
+            {"rate", Json::array({0.7, 1.5})},
+            {"states", Json::array({
+                {{"name", accented40}, {"styles", Json::array({"InTheDark"})}}
+            })}
+        }},
+        {"modelo", {{"movement", "m1"}, {"styles", {{"walk", Json::array({"Neutral"})}}}, {"depth", 0.05}}},
+        {"npc2", {{"styles", {{"run", Json::array({"Rushed"})}}}}},
+        {"npc1", {{"movement", "m2"}}},
+    };
+    profiles.overlay(valid);
+
+    const Profile& p2 = profiles.find("npc2", "modelo");
+    check(p2.findState("Livre1") == 1, "p2 Livre1");
+    check(p2.findState("Normal") == None, "p2 Normal");
+    check(std::abs(p2.depth - 0.2f) < 1e-5f, "p2 depth");
+    check(p2.clips[size_t(Tag::Walk)] == styleClips("Depressed"), "p2 walk clips");
+    check(p2.clips[size_t(Tag::Run)] == styleClips("Rushed"), "p2 run clips");
+
+    const Profile& p1 = profiles.find("npc1", "modelo");
+    check(p1.findState(accented40) == 0, "p1 accented40");
+    check(p1.findState("Livre1") == None, "p1 no leak Livre1");
+    check(std::abs(p1.depth - 0.05f) < 1e-5f, "p1 no leak depth");
+    check(p1.clips[size_t(Tag::Walk)] == styleClips("Neutral"), "p1 no leak walk");
+
+    // Mover escolhe trechos do estado livre (parado e andando) e volta ao automático com state == None.
+    Mover mover;
+    Intent idleFree{{0.f, 0.f}, 0.f, Tag::Idle, p1.findState(accented40)};
+    Pose pose{};
+    glm::vec3 hips{};
+    check(mover.advance(lib, p1, idleFree, 1.f, 1.f / 30.f), "jump into idleFree");
+    mover.sample(lib, 0.f, pose, hips);
+    // Troca para andando no estado livre e depois volta ao automático.
+    Intent walkFree{{0.f, 1.2f}, 0.f, Tag::Idle, p1.findState(accented40)};
+    bool jumpedWalk = false;
+    for (int i = 0; i < 6; ++i) jumpedWalk |= mover.advance(lib, p1, walkFree, 1.f, 1.f / 30.f);
+    check(jumpedWalk, "jump into walkFree");
+    Intent backAuto{{0.f, 1.2f}, 0.f, Tag::Idle, None};
+    bool jumpedAuto = false;
+    for (int i = 0; i < 6; ++i) jumpedAuto |= mover.advance(lib, p1, backAuto, 1.f, 1.f / 30.f);
+    check(jumpedAuto, "jump back to auto");
+    std::cout << "OK\n";
+    return 0;
+}
+'''
+        with TemporaryDirectory() as folder:
+            tmp = Path(folder)
+            pkg = tmp / 'movimento.vig'
+            base.pack(pkg)
+            src = tmp / 'motion_probe.cpp'
+            src.write_text(probe_src, encoding='utf-8')
+            env = probes.environment()
+            cmd = probes.template('CMakeFiles/vigilia-engine.dir/venn/main.cpp.o', env)
+            cmd.remove('-O3')
+            cmd += [f'-iquote', str(engine / 'venn'), '-O1', '-ffunction-sections', '-fdata-sections']
+            motion_obj = tmp / 'motion.o'
+            probe_obj = tmp / 'motion_probe.o'
+            subprocess.run([*cmd, '-c', str(engine / 'venn' / 'motion.cpp'), '-o', str(motion_obj)],
+                           env=env, check=True)
+            subprocess.run([*cmd, '-c', str(src), '-o', str(probe_obj)], env=env, check=True)
+            exe = tmp / 'probe'
+            subprocess.run([cmd[0], '-Wl,--gc-sections', str(motion_obj), str(probe_obj), '-o', str(exe)],
+                           env=env, check=True)
+            res = subprocess.run([str(exe), str(pkg)], capture_output=True, text=True, check=False)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.stdout.strip(), 'OK')
 
 
 if __name__ == '__main__':

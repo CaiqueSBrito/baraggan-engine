@@ -55,7 +55,7 @@ PlacedActor standing(const std::string& id, const Json& npc, const MarkList& mar
 }
 
 // O editor envia a autoria do bairro inteiro; a máquina recebe só os objetos desta casa.
-Json blueprints(const Json& studio, const Json& entities) {
+Json blueprints(const Json& studio, const Json& entities, const Json* movements = nullptr) {
     Json graphs = Json::object(), bindings = Json::object();
     std::set<std::string> npcIds, placeIds;
     auto hasNpc = [&](const std::string& id) {
@@ -103,6 +103,36 @@ Json blueprints(const Json& studio, const Json& entities) {
             Json item = {{"position",source->at("position")}};
             for (const char* key : {"yaw","height","radius","voice_actor","pose","speed","push_yaw","push_force","marks"})
                 if (source->contains(key)) item[key] = source->at(key);
+            if (source->contains("name") && source->at("name").is_string())
+                item["name"] = source->at("name");
+            if (const auto motionIt = studio.find("motion"); motionIt != studio.end() && motionIt->is_object()) {
+                const std::string model = source->contains("model") && source->at("model").is_string()
+                    ? source->at("model").get<std::string>() : std::string{};
+                const auto movIdOf = [&](const std::string& key) -> std::string {
+                    if (key.empty()) return {};
+                    const auto it = motionIt->find(key);
+                    if (it == motionIt->end() || !it->is_object()) return {};
+                    const auto m = it->find("movement");
+                    return (m != it->end() && m->is_string()) ? m->get<std::string>() : std::string{};
+                };
+                std::string movId = movIdOf(id);
+                if (movId.empty()) movId = movIdOf(model);
+                if (!movId.empty()) {
+                    const Json* mov = nullptr;
+                    if (const auto bundled = motionIt->find("@" + movId); bundled != motionIt->end() && bundled->is_object())
+                        mov = &*bundled;
+                    else if (movements)
+                        if (const auto ext = movements->find(movId); ext != movements->end() && ext->is_object())
+                            mov = &*ext;
+                    if (mov && mov->contains("states") && mov->at("states").is_array()) {
+                        Json names = Json::array();
+                        for (const auto& state : mov->at("states"))
+                            if (state.is_object() && state.contains("name") && state.at("name").is_string())
+                                names.push_back(state.at("name"));
+                        if (!names.empty()) item["movimentos"] = std::move(names);
+                    }
+                }
+            }
             Json falas = Json::array();
             const auto addLines = [&](const Json& lines, const std::string& category = {}) {
                 if (!lines.is_array()) return;
@@ -278,8 +308,18 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
     room.players.clear();
     room.treatments.reset();
     const auto& d = data.at("studio");
-    if (const auto profiles = d.find("motion"); profiles != d.end() && !profiles->empty())
-        room.profiles = std::make_shared<const Json>(*profiles);
+    const auto movIt = data.find("movements");
+    const Json* movements = (movIt != data.end() && movIt->is_object()) ? &*movIt : nullptr;
+    if (const auto profiles = d.find("motion"); profiles != d.end() && !profiles->empty()) {
+        Json merged = *profiles;
+        if (movements) {
+            for (const auto& [mid, def] : movements->items()) {
+                const std::string key = "@" + mid;
+                if (!merged.contains(key)) merged[key] = def;
+            }
+        }
+        room.profiles = std::make_shared<const Json>(std::move(merged));
+    }
     if (const auto players = d.find("players"); players != d.end() && !players->empty())
         room.players = playablesOf(*players);
     room.items = itemsOf(d.value("items",Json::object()));
@@ -321,7 +361,7 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
     room.roaming = int(room.lights.size());
     Machine machine;
     if (data.value("playable",true)) {
-        auto scoped = blueprints(d,entities);
+        auto scoped = blueprints(d,entities,movements);
         machine = Machine(scoped,room.lightIds);
         room.controlled = machine.controlled();
         if (!scoped.at("bindings").empty()) room.blueprints = std::make_shared<const Json>(std::move(scoped));

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <initializer_list>
 
 namespace venn::ui {
 constexpr ImVec4 amber{.95f,.74f,.47f,1};
@@ -83,6 +84,32 @@ inline bool section(const char* title, bool open = true) {
         ImGuiTreeNodeFlags_NoTreePushOnOpen | (open ? ImGuiTreeNodeFlags_DefaultOpen : 0));
     ImGui::PopStyleColor();
     return shown;
+}
+
+// Botão da linha de ações, apagado com o motivo na dica.
+inline bool act(const char* text, const char* why, const char* hint, float width) {
+    ImGui::BeginDisabled(*why);
+    const bool pressed = ImGui::Button(text,{width,0});
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s",*why ? why : hint);
+    return pressed;
+}
+
+// Os botões do topo dividem a largura; em duas linhas quando os textos não cabem numa só.
+inline float actionWidth(std::initializer_list<const char*> names, bool& single) {
+    const float gap = ImGui::GetStyle().ItemSpacing.x, room = ImGui::GetContentRegionAvail().x;
+    float widest = 0;
+    for (const char* name : names) widest = std::max(widest,ImGui::CalcTextSize(name).x+px(10));
+    const float one = (room-gap*float(names.size()-1))/float(names.size());
+    single = one >= widest;
+    return std::floor(single ? one : (room-gap)*.5f);
+}
+
+// Cores de quem apaga; termina com ImGui::PopStyleColor(3).
+inline void redButton() {
+    ImGui::PushStyleColor(ImGuiCol_Button,{.36f,.17f,.14f,1});
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,{.50f,.21f,.16f,1});
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive,{.29f,.12f,.10f,1});
 }
 
 inline float menuWidth(const char* text) {

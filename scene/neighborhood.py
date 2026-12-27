@@ -13,6 +13,7 @@ import numpy as np
 
 import acoustics
 import bake
+import cast
 import construction
 import editing
 import fracture
@@ -751,7 +752,7 @@ def table(doc, d, entities, index, primary=None, previous=None, *, ready=True, f
     npcs = {name: dict(npc, position=world[name]['position']) for name, npc in d.get('npcs', {}).items()}
     root = primary or ''
     studio_data = dict(instances=instances, graphs=d['graphs'], bindings=bindings, finishes=finishes,
-                       npcs=npcs, motion=d.get('motion', {}))
+                       npcs=npcs, motion=cast.bundle_motion(d.get('motion', {})))
     for section in ('players', 'rules', 'properties', 'items', 'actions'):
         if d.get(section):
             studio_data[section] = d[section]

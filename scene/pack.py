@@ -41,7 +41,7 @@ _CASA_TEXTURE_PREFIXES = (
 _STUDIO_MODULES = (
     'stage.py', 'studio.py', 'models.py', 'editing.py', 'library.py',
     'blueprint.py', 'acoustics.py', 'mirrors.py', 'seats.py', 'house.py', 'structure.py',
-    'project.py', 'scene.json', 'cast.py',
+    'project.py', 'scene.json', 'cast.py', 'motion_base.py',
 )
 _AUDIO_MODULES = ('voices.py', 'speech.py', 'acoustics.py', 'project.py')
 _ELENCO_MODULES = (
@@ -102,14 +102,17 @@ def _walk_files(root):
             yield base / name
 
 
-def _collect_tree(hasher, prefix, root):
+def _collect_tree(hasher, prefix, root, *, skip=()):
     if not root.is_dir():
         return
     base = root.resolve()
     items = []
     for path in _walk_files(root):
+        resolved = path.resolve()
+        if resolved in skip:
+            continue
         try:
-            rel = path.resolve().relative_to(base).as_posix()
+            rel = resolved.relative_to(base).as_posix()
         except ValueError:
             rel = path.relative_to(root).as_posix()
         items.append((f'{prefix}/{rel}', path))
@@ -142,10 +145,26 @@ def _voice_files():
     return sorted(files, key=lambda pair: pair[0])
 
 
+def _cast_elenco_payload(path):
+    data = cast._load_json(path)
+    payload = {k: v for k, v in data.items() if k not in ('motion', 'movements')}
+    if 'held' not in payload:
+        payload['held'] = cast._load_json(project.FREE_CAST).get('held', [])
+    return payload
+
+
 def _is_free(pkg):
     """Pacote que o projeto herda do livre: ligado de engine/build/livre, sem gerar nada."""
-    if pkg in ('elenco', 'movimento'):
-        return _same(project.CAST, project.FREE_CAST)
+    if pkg == 'movimento':
+        return _same(project.CAST, project.FREE_CAST) or (
+            cast.read()['motion'] == cast._load_json(project.FREE_CAST).get('motion', {})
+        )
+    if pkg == 'elenco':
+        if _same(project.CAST, project.FREE_CAST):
+            return True
+        cast_resolved = project.CAST.resolve()
+        only_catalog = all(p.resolve() == cast_resolved for p in _walk_files(project.CAST.parent))
+        return only_catalog and _cast_elenco_payload(project.CAST) == _cast_elenco_payload(project.FREE_CAST)
     if pkg == 'audio':
         return _same(project.SOUNDS, project.FREE_SOUNDS) and not _voice_files()
     return False
@@ -245,10 +264,12 @@ def _digest_audio():
 
 def _digest_elenco():
     hasher = hashlib.sha256()
-    _collect_file_sha256(hasher, 'project/elenco.json', project.CAST)
-    _collect_file_sha256(hasher, 'livre/elenco.json', project.FREE_CAST)
+    _update_entry(hasher, 'project/elenco.json',
+                  json.dumps(_cast_elenco_payload(project.CAST), ensure_ascii=False, sort_keys=True))
+    _update_entry(hasher, 'livre/elenco.json',
+                  json.dumps(_cast_elenco_payload(project.FREE_CAST), ensure_ascii=False, sort_keys=True))
     if not _same(project.CAST, project.FREE_CAST):
-        _collect_tree(hasher, 'project/elenco', project.CAST.parent)
+        _collect_tree(hasher, 'project/elenco', project.CAST.parent, skip={project.CAST.resolve()})
     catalog = cast.read()
     for item in (*catalog['characters'], *catalog['extras'], *catalog['held']):
         if isinstance(item.get('file'), str):

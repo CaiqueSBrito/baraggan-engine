@@ -3,7 +3,6 @@
 #include "editor_ui.hpp"
 #include "actors.hpp"
 #include "blueprint.hpp"
-#include "motion.hpp"
 #include "playable.hpp"
 #include "renderer.hpp"
 #include "text_input.hpp"
@@ -50,31 +49,6 @@ struct Stored {
         else item.erase(key);
     }
 };
-
-// Botão da linha de ações, apagado com o motivo na dica.
-bool act(const char* text, const char* why, const char* hint, float width) {
-    ImGui::BeginDisabled(*why);
-    const bool pressed = ImGui::Button(text,{width,0});
-    ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s",*why ? why : hint);
-    return pressed;
-}
-
-// Os botões do topo dividem a largura; em duas linhas quando os textos não cabem numa só.
-float actionWidth(std::initializer_list<const char*> names, bool& single) {
-    const float gap = ImGui::GetStyle().ItemSpacing.x, room = ImGui::GetContentRegionAvail().x;
-    float widest = 0;
-    for (const char* name : names) widest = std::max(widest,ImGui::CalcTextSize(name).x+px(10));
-    const float one = (room-gap*float(names.size()-1))/float(names.size());
-    single = one >= widest;
-    return std::floor(single ? one : (room-gap)*.5f);
-}
-
-void redButton() {
-    ImGui::PushStyleColor(ImGuiCol_Button,{.36f,.17f,.14f,1});
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,{.50f,.21f,.16f,1});
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive,{.29f,.12f,.10f,1});
-}
 
 // X, Y e Z lado a lado; devolve verdadeiro enquanto um deles muda.
 bool axes(float* values, float low, float high, bool& started, bool& ended, float step = .005f) {
@@ -459,131 +433,44 @@ void Editor::markFields(Object& o, std::function<void()>& after) {
     }
 }
 
-void Editor::motionFields(const std::string& key, const std::string& model, const char* heir, const View& view) {
-    using Path = Json::json_pointer;
-    const auto* now = entry(draft,"motion",key);
-    const auto* was = entry(saved,"motion",key);
-    Json own = now ? *now : Json::object();
-    Json rest = draft.value("motion",Json::object());
-    rest.erase(key);
-    const Json given = actors->motionProfile(key,model,rest); // O que vale sem nada próprio.
-    static const Json none;
-    auto at = [](const Json& from, const Path& path) -> const Json& { return from.contains(path) ? from.at(path) : none; };
-    auto value = [&](const Path& path) -> const Json& { return at(own.contains(path) ? own : given,path); };
-    // Nulo volta a herdar; o que esvazia sai do rascunho.
-    auto put = [&](const Path& path, Json next) {
-        if (next.is_null()) {
-            if (!own.contains(path)) return;
-            auto& group = own.at(path.parent_pointer());
-            group.erase(path.back());
-            if (group.empty() && !path.parent_pointer().empty()) own.erase(path.parent_pointer().back());
-        } else own[path] = std::move(next);
-        if (!own.empty()) {
-            draft["motion"][key] = own;
-            return;
-        }
-        const auto table = draft.find("motion");
-        if (table == draft.end()) return;
-        table->erase(key);
-        if (table->empty()) draft.erase(table);
-    };
-    auto set = [&](const Path& path, Json next) {
-        const Json& inherited = at(given,path);
-        const bool same = next == inherited || (next.empty() && inherited.empty());
-        put(path,same ? Json{} : std::move(next));
-    };
-    auto back = [&](const char* text, const Path& path) {
-        const Json& before = was ? at(*was,path) : none;
-        if (!label(text,at(own,path) != before)) return;
-        put(path,before);
-        recordStudio();
-    };
-    const auto styles = actors->motionStyles();
-    const auto tags = motion::tags();
-    for (size_t t = 0; t < tags.size(); ++t) {
-        const Path path = Path("/styles")/std::string(tags[t].key);
-        ImGui::PushID(int(t));
-        back(tags[t].text.data(),path);
-        const Json chosen = value(path);
-        const bool mine = own.contains(path), needed = t <= size_t(motion::Tag::Run);
-        auto uses = [&](const std::string& id) { return std::ranges::find(chosen,Json(id)) != chosen.end(); };
-        std::string shown;
-        for (const auto& style : styles) if (uses(style.id)) shown += (shown.empty() ? "" : ", ")+style.label;
-        if (shown.empty()) shown = "Nenhum";
-        if (ImGui::BeginCombo("##estilos",(mine ? shown : heir+(" · "+shown)).c_str(),ImGuiComboFlags_HeightLarge)) {
-            auto choose = [&](Json next) {
-                set(path,std::move(next));
-                recordStudio();
-            };
-            if (ImGui::Selectable(heir,!mine) && mine) choose({});
-            if (!needed && ImGui::Selectable("Nenhum",mine && chosen.empty())) choose(Json::array());
-            ImGui::Separator();
-            const bool several = ImGui::GetIO().KeyCtrl;
-            for (const auto& style : styles) {
-                const bool used = uses(style.id);
-                if (ImGui::Selectable(style.label.c_str(),used,several ? ImGuiSelectableFlags_NoAutoClosePopups : 0)) {
-                    Json next = Json::array();
-                    if (several) for (const auto& other : styles) {
-                        if (uses(other.id) != (other.id == style.id)) next.push_back(other.id);
-                    } else next.push_back(style.id);
-                    if (!needed || !next.empty()) choose(std::move(next));
-                }
-                ImGui::SetItemTooltip("%s",style.description.c_str());
-            }
-            ImGui::EndCombo();
-        }
-        ImGui::SetItemTooltip("Capturas de onde sai o movimento. Ctrl + clique soma ou tira um estilo.");
-        ImGui::PopID();
-    }
-    auto number = [&](const Path& path) { const Json& v = value(path); return v.is_number() ? v.get<float>() : 0.f; };
-    auto rounded = [](float v) { return std::round(double(v)*100)/100; };
-    auto drag = [&](const char* text, const Path& path, float low, float high, const char* format, const char* hint) {
-        ImGui::PushID(text);
-        back(text,path);
-        float v = number(path);
-        if (ImGui::DragFloat("##valor",&v,.01f,low,high,format,ImGuiSliderFlags_AlwaysClamp) && std::isfinite(v)) set(path,rounded(v));
-        if (ImGui::IsItemDeactivatedAfterEdit()) recordStudio();
-        ImGui::SetItemTooltip("%s",hint);
-        ImGui::PopID();
-    };
-    drag("Corre a partir de",Path("/speeds/run"),number(Path("/speeds/walk"))+.1f,8,"%.2f m/s","Abaixo desta velocidade ele anda.");
-    const Path pace("/rate");
-    back("Ritmo",pace);
-    float limits[] = {number(pace/0),number(pace/1)};
-    const float gap = px(4), width = std::floor((ImGui::GetContentRegionAvail().x-gap)/2);
-    for (int i = 0; i < 2; ++i) {
-        ImGui::PushID(i);
-        if (i) ImGui::SameLine(0,gap);
-        ImGui::SetNextItemWidth(width);
-        if (ImGui::DragFloat("##ritmo",limits+i,.01f,i ? 1.f : .5f,i ? 2.f : 1.f,i ? "até %.2f x" : "de %.2f x",
-                             ImGuiSliderFlags_AlwaysClamp) && std::isfinite(limits[i]))
-            set(pace,{rounded(limits[0]),rounded(limits[1])});
-        if (ImGui::IsItemDeactivatedAfterEdit()) recordStudio();
-        ImGui::SetItemTooltip("Quanto a passada pode desacelerar ou acelerar para acompanhar o corpo.");
-        ImGui::PopID();
-    }
-    drag("Desce ao agachar",Path("/depth"),0,.5f,"%.2f m","Quanto o corpo desce além da captura.");
-    if (section("Pesos da escolha",false))
-        for (const auto& weight : motion::weights())
-            drag(weight.text.data(),Path("/weights")/std::string(weight.key),0,10,"%.2f",
-                 "Quanto isto pesa na escolha do próximo trecho da captura.");
-
-    ImGui::Spacing();
+void Editor::drawMovement(const std::string& key, const std::string& model, const View& view) {
     auto& show = rehearsal;
     const bool on = show.running && show.id == key;
-    int posture = int(show.posture);
-    label("Postura");
-    if (ImGui::Combo("##postura",&posture,"Normal\0Agachado\0Mancando\0Mirando\0")) {
-        show.posture = Posture(posture);
+    const std::string activeState = show.id == key ? show.state : std::string{};
+    const auto was = draft.find("motion");
+    const Json before = was == draft.end() ? Json{} : *was;
+    ImGui::PushID("movimento"); // O inspetor da peça tem botões com os mesmos nomes.
+    const auto reply = movementPanel.draw(draft, key, projectMovements, *actors, on, activeState, source);
+    ImGui::PopID();
+    if (!reply.notice.empty()) notify(reply.notice);
+    if (!reply.castAction.is_null()) {
+        if (!request("cast", house, reply.castAction)) {
+            if (before.is_null()) draft.erase("motion");
+            else draft["motion"] = before;
+            return;
+        }
+    }
+    if (reply.sceneChanged) {
+        recordStudio();
+        checkBlueprints();
+    }
+    if (reply.startState) {
+        vec3 center{};
+        if (!entry(draft, "npcs", key) && !spawnPoint(view, center)) notify("Aponte a câmera para um piso livre.");
+        else show = {key, model, center, reply.rehearsalState, 0, ImGui::GetFrameCount(), true, true};
+    } else if (reply.stateChanged) {
+        if (show.id != key) {
+            show.id = key;
+            show.model = model;
+        }
+        show.state = reply.rehearsalState;
         show.seconds = 0;
         show.cut = on;
-    }
-    if (ImGui::Button(on ? "Parar" : "Ver movimento",{-1,0})) {
+    } else if (reply.toggleRehearsal) {
         vec3 center{};
-        if (!on && !entry(draft,"npcs",key) && !spawnPoint(view,center)) notify("Aponte a câmera para um piso livre.");
-        else show = {key,model,center,show.posture,0,0,!on,true};
+        if (!on && !entry(draft, "npcs", key) && !spawnPoint(view, center)) notify("Aponte a câmera para um piso livre.");
+        else show = {key, model, center, activeState, 0, ImGui::GetFrameCount(), !on, true};
     }
-    ImGui::SetItemTooltip("Ele anda, faz curva, corre, recua, vai de lado e vira, sem mudar nada na cena.");
     if (show.id == key) show.frame = ImGui::GetFrameCount();
 }
 
@@ -776,7 +663,10 @@ void Editor::pieceInspector(View& view, std::function<void()>& after) {
         if (section("Aparência")) characterFields(o,after);
         if (actors && !o.npcModel.empty() && section("Rosto e pele")) faceFields(o,after);
         if (actors && !o.npcModel.empty() && section("Marcas no corpo")) markFields(o,after);
-        if (actors && !o.npcModel.empty() && section("Movimento",false)) motionFields(id,o.npcModel,"Do personagem",view);
+        if (actors && !o.npcModel.empty()) {
+            arrive("Movimento");
+            if (section("Movimento",false)) drawMovement(id,o.npcModel,view);
+        }
         arrive("Falas");
         if (dialoguePanel.draw(draft,id)) recordStudio();
     }
@@ -1394,7 +1284,7 @@ void Editor::houseInspector(View& view) {
         ImGui::SetItemTooltip("Vale para todos com este corpo, em todas as casas deste lugar.");
         const std::string key(body->id);
         ImGui::PushID(key.c_str());
-        motionFields(key,key,"Padrão",view);
+        drawMovement(key,key,view);
         ImGui::PopID();
     }
 }
