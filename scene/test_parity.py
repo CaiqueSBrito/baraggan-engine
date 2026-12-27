@@ -340,6 +340,12 @@ class ParityTests(unittest.TestCase):
                 discovered, covered = discover(_read_source)
                 _assert_parity(area, discovered, covered)
 
+    def test_creatures_section_is_covered_in_studio_and_change(self):
+        discovered, covered = _discover_studio(_read_source)
+        self.assertIn('creatures', discovered)
+        self.assertIn('creatures', covered)
+        self.assertIn('creatures', change.SHOW_SECTIONS)
+
 
 class ParityGuardTests(unittest.TestCase):
     def _reader_with(self, filename, transform):

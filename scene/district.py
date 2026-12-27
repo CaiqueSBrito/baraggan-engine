@@ -218,6 +218,10 @@ def _free_id(taken, stem=None):
                 return identifier
 
 
+def _free_creature(table):
+    return next(name for n in count(1) if (name := f'criatura-{n}') not in table)
+
+
 def _owned(identifier, root):
     return identifier == root or identifier.startswith(root+'/')
 
@@ -348,6 +352,15 @@ def edit(buildings, content, action, draft=None, folder=None):
             copies = {_rename(k, target, identifier) if k != target else identifier: _rename(v, target, identifier)
                       for k, v in content[section].items() if _owned(k, target)}
             content[section].update(copies)
+        # A criatura diz a casa num campo, não no ID: a cópia ganha outro ID, e os vínculos copiados o seguem.
+        beasts, copies = content.get('creatures', {}), {}
+        for name in [name for name, item in beasts.items() if item.get('casa') == target]:
+            copy = _free_creature(beasts)
+            beasts[copy] = dict(deepcopy(beasts[name]), casa=identifier)
+            copies[f'criatura/{name}'] = f'criatura/{copy}'
+        for owner, binding in content['bindings'].items():
+            if copies and _owned(owner, identifier):
+                binding['refs'] = {parameter: copies.get(ref, ref) for parameter, ref in binding['refs'].items()}
     elif op == 'remove':
         if len(buildings) == 1:
             raise Invalid(target, 'id', 'último lote do bairro', 'Crie ou duplique outro antes de remover este')
@@ -356,6 +369,10 @@ def edit(buildings, content, action, draft=None, folder=None):
             content[section] = {k: v for k, v in content[section].items() if not _owned(k, target)}
             if not content[section] and section not in ('instances', 'bindings'):
                 del content[section]
+        if 'creatures' in content:
+            content['creatures'] = {name: item for name, item in content['creatures'].items() if item.get('casa') != target}
+            if not content['creatures']:
+                del content['creatures']
     else:
         raise ValueError('Operação de bairro desconhecida')
     return buildings, content

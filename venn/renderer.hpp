@@ -54,6 +54,8 @@ public:
     void fracture(const struct Breach& breach);
     // Move um modelo posto pelo editor sem mexer na colisão; escala 0 esconde. Ignora id sem modelo.
     void placeModel(std::string_view id, glm::vec3 position, float yaw, float scale);
+    // O mesmo para uma peça que anda aos poucos: refaz só as sombras em volta e não recomeça a imagem acumulada.
+    void slideModel(std::string_view id, glm::vec3 position, float yaw, float scale);
     // Peças da frota à vista neste quadro; as que faltam somem. Uma vez por quadro, antes de draw.
     void fleet(std::span<const ModelPose> poses);
     // Farol do veículo; potência zero apaga.

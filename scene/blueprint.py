@@ -94,6 +94,26 @@ def gear():
     return result
 
 
+@cache
+def treatments():
+    """Procedimentos de socorro de fábrica, de treatments.inc: {id: {nome, guia, estoque, etapas, segundos}}."""
+    result = {}
+    for index, line in enumerate(_CATALOG.with_name('treatments.inc').read_text(encoding='utf-8').splitlines(), 1):
+        macro, _, rest = line.partition('(')
+        if not rest or line.startswith('//'):
+            continue
+        values = json.loads(f'[{rest.removesuffix(")")}]')
+        if macro == 'VENN_CARE':
+            name, title, guide, stock = values
+            care = result[name] = dict(nome=title, guia=guide, estoque=stock, etapas=[], segundos=[])
+        elif macro == 'VENN_CARE_STAGE':
+            care['etapas'].append(values[0])
+            care['segundos'].append(values[1])
+        else:
+            raise ValueError(f'treatments.inc: linha {index} inválida')
+    return result
+
+
 def mark_kinds():
     """Tipos de marca no corpo, na ordem da tabela única."""
     return _names('mark_kinds.inc')
@@ -135,6 +155,8 @@ def _apply_rule(result, node, pin, rule):
         raise ValueError(f'{where}: pino inexistente')
     if options is not None or rule == 'ações':
         spec['inputs'][pin]['options'] = options or list(action_ids())
+        if options is None:
+            spec['inputs'][pin]['actions'] = True  # As do projeto, em studio.actions, valem também.
     elif match := _RANGE.fullmatch(rule):
         spec['inputs'][pin].update(min=float(match[1]), max=float(match[2]))
     else:
@@ -145,7 +167,7 @@ def _apply_rule(result, node, pin, rule):
 def catalog():
     """Todos os tipos de nós, com título, grupo, pinos e descrição; o resultado é compartilhado.
 
-    O pino com escolha fechada traz `options`; o de número com faixa, `min` e `max`; o nó com campo `operacao`, `operations`."""
+    O pino com escolha fechada traz `options`, e com ações do jogador, também `actions`; o de número com faixa, `min` e `max`; o nó com campo `operacao`, `operations`."""
     result = {}
     for path in [_CATALOG, *sorted((_CATALOG.parent / 'nodes').glob('*.inc'))]:
         end = 0
@@ -212,12 +234,12 @@ def _literal(value, kind, where):
     raise ValueError(f'{where}: valor incompatível com o tipo {kind}')
 
 
-def _allowed(spec, value, where):
-    """Confere o valor contra a faixa ou as opções do pino."""
+def _allowed(spec, value, where, actions=()):
+    """Confere o valor contra a faixa ou as opções do pino. `actions`: os IDs das ações do projeto."""
     if 'min' in spec and not spec['min'] <= value <= spec['max']:
         raise ValueError(f'{where} fora de {spec["min"]:g} a {spec["max"]:g}')
     options = spec.get('options')
-    if options is None or value in options:
+    if options is None or value in options or spec.get('actions') and value in actions:
         return
     if len(options) > 12:
         raise ValueError(f'{where} não aceita "{value}"; veja as opções em blueprint catalog')
@@ -295,7 +317,7 @@ def upgrade(d):
     return d | {'graphs': {key: _upgrade(value, f'Blueprint {key}') for key, value in d.get('graphs', {}).items()}}
 
 
-def _graph(graph, where):
+def _graph(graph, where, actions=()):
     """Valida um grafo (formato 1 ou 2) e devolve o formato 2 canônico."""
     graph = _upgrade(graph, where)
     _shape(graph, where, ('formato', 'nodes', 'edges', 'parameters', 'variables'))
@@ -361,7 +383,7 @@ def _graph(graph, where):
                     raise ValueError(f'{here}.values.{pin}: parâmetro inexistente ou de tipo errado: {value}')
                 continue
             _literal(value, kind, f'{here}.values.{pin}')
-            _allowed(pins[pin], value, f'{here}: {pin}')
+            _allowed(pins[pin], value, f'{here}: {pin}', actions)
             if name == 'npc.animar' and pin == 'pose' and value not in poses():
                 raise ValueError(f'{here}: pose inexistente: {value}')
             if name == 'npc.expressao' and pin == 'humor' and value not in moods():
@@ -494,7 +516,7 @@ def validate(d, entities):
     canonical = {}
     for identifier, graph in graphs.items():
         _id(identifier, 'graphs')
-        canonical[identifier] = _graph(graph, f'Blueprint {identifier}')
+        canonical[identifier] = _graph(graph, f'Blueprint {identifier}', d.get('actions', ()))
     shared = {}
     for identifier, graph in canonical.items():
         for name, variable in graph['variables'].items():
@@ -527,6 +549,13 @@ def validate(d, entities):
             raise ValueError(f'{where}.refs: informe todos e apenas os parâmetros do grafo')
         for parameter, target in parameters.items():
             location = f'{where}.refs.{parameter}'
+            # Criatura com `casa` segue a regra das outras referências; sem ela, serve a qualquer residência.
+            prefix, _, name = _id(refs[parameter], location).partition('/')
+            if target == 'alvo' and prefix == 'criatura' and name in d.get('creatures', {}):
+                house = identifier.partition('/')[0]
+                if d['creatures'][name].get('casa', house) != house:
+                    raise ValueError(f'{location}: escolha uma referência da mesma residência')
+                continue
             kind = _entity_kind(entities, refs[parameter], location)
             valid = target == 'alvo' or (kind in _LUGAR_KINDS if target == 'lugar' else kind == target)
             if not valid:
@@ -661,8 +690,15 @@ def _from_library(doc, d, args):
     import studio
     if args.id is not None:
         raise ValueError('--id não vale com --library')
-    if args.to is None:
-        raise ValueError('--library exige --to ENTIDADE')
+    if args.library.startswith('@'):
+        if args.house is None or args.to is not None or args.refs or args.sets:
+            raise ValueError(f'O conjunto {args.library} entra com --house CASA, sem --to, --ref nem --set')
+        if args.house not in doc.buildings:
+            raise ValueError(f'Casa desconhecida: {args.house}. Use {", ".join(doc.buildings)}')
+        studio.arrange(doc, d, args.house, dict(op='blueprint_set', library=args.library))
+        return d
+    if args.to is None or args.house is not None:
+        raise ValueError('--library exige --to ENTIDADE; só um conjunto, como @investigacao-basica, usa --house CASA')
     entry = library_blueprints.load(args.library)
     values = {name: _typed(entry, name, raw) for name, raw in _pairs(args.sets, '--set').items()}
     action = dict(op='blueprint', owner=args.to, library=args.library,
@@ -673,10 +709,11 @@ def _from_library(doc, d, args):
 
 def _library_read(args):
     import library_blueprints
+    shelf = library_blueprints.sets()
     if args.library_command == 'show':
-        return library_blueprints.load(args.id)
+        return next((e for e in shelf if e['id'] == args.id), None) or library_blueprints.load(args.id)
     return [dict(id=e['id'], titulo=e['titulo'], grupo=e['grupo'], dono=e['dono'], descricao=e['descricao'])
-            for e in library_blueprints.all_ready() if args.group is None or e['grupo'] == args.group]
+            for e in (*shelf, *library_blueprints.all_ready()) if args.group is None or e['grupo'] == args.group]
 
 
 class _Parser(argparse.ArgumentParser):
@@ -712,8 +749,9 @@ def _parser():
             edit.add_argument('--changes', metavar='ARQUIVO', help='Lote {graphs, bindings} em JSON; - lê stdin.')
             edit.add_argument('--replace', nargs=2, metavar=('AÇÃO_ANTIGA', 'AÇÃO_NOVA'),
                               help='Trocar o tipo de todas as ações correspondentes no grafo.')
-            edit.add_argument('--library', metavar='ID', help='Blueprint pronto da biblioteca; exige --to.')
+            edit.add_argument('--library', metavar='ID', help='Blueprint pronto da biblioteca, com --to, ou conjunto @nome, com --house.')
             command.add_argument('--to', metavar='ENTIDADE', help='Objeto da casa que recebe o blueprint; com --library.')
+            command.add_argument('--house', metavar='CASA', help='Casa que recebe o conjunto; cada pronto entra numa regra nova.')
             command.add_argument('--ref', dest='refs', action='append', metavar='NOME=ID',
                                  help='Referência do blueprint; repetível, com --library.')
             command.add_argument('--set', dest='sets', action='append', metavar='NOME=VALOR',
@@ -775,12 +813,14 @@ def main(argv=None):
                     result = library_blueprints.compare(d, args.graph)
                 else:
                     if args.library is None:
-                        if args.to is not None or args.refs or args.sets:
-                            raise ValueError('--to, --ref e --set só valem com --library')
+                        if args.to is not None or args.house is not None or args.refs or args.sets:
+                            raise ValueError('--to, --house, --ref e --set só valem com --library')
                         candidate = _candidate(d, args)
                     else:
                         import editing
-                        candidate = _from_library(editing.Document(path, neighborhood), d, args)
+                        doc = editing.Document(path, neighborhood)
+                        candidate = _from_library(doc, d, args)
+                        entities = studio.entities(doc, candidate)  # O conjunto cria as regras dele.
                     validate(candidate, entities)
                     result = studio.preview(path, neighborhood, candidate, revision)
         print(json.dumps(result, ensure_ascii=False, allow_nan=False, indent=None if args.json else 2))

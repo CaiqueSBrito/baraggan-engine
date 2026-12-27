@@ -1991,6 +1991,11 @@ bool Audio::play(std::string_view clip, glm::vec3 position, float level, float p
     return state_ && state_->fire(clip, position, level, pitch, 0.f);
 }
 
+bool Audio::has(std::string_view clip) const
+{
+    return !state_ || !state_->pack || state_->pack->findEffect(clip);
+}
+
 bool Audio::ui(std::string_view clip, float level)
 {
     if (!state_) return false;

@@ -437,10 +437,19 @@ std::string refusedFor(const Json& graph, const Json& types, std::string_view ki
 bool bindable(std::string_view kind) { return kind == "switch" || kind == "asset" || kind == "npc" || kind == "regra"; }
 constexpr const char* unbindable = "só objeto, interruptor, NPC e regra da cena aceitam blueprint";
 
+// Criatura solta da cena: o alvo `criatura/<id>` é chave de `creatures`. Sem `casa`, ela serve a qualquer uma.
+constexpr std::string_view creaturePrefix = "criatura/";
+bool looseCreature(const Json& d, const std::string& owner, const std::string& target) {
+    if (!target.starts_with(creaturePrefix)) return false;
+    const auto& creature = field(field(d,"creatures"),target.substr(creaturePrefix.size()));
+    const auto& home = text(creature,"casa");
+    return creature.is_object() && (home.empty() || home == houseOf(owner));
+}
 // `linking`: o parâmetro escolhe o objeto de um nó Ligar objeto.
 bool accepts(const Json& d, const Json& entities, std::string_view type, bool linking, const std::string& owner,
              const std::string& target) {
     if (linking) return connectable(d,entities,owner,target);
+    if (type == "alvo" && looseCreature(d,owner,target)) return true;
     const auto house = houseOf(owner);
     const auto& kind = text(field(entities,target),"kind");
     if (house.empty() || houseOf(target) != house || kind.empty()) return false;
@@ -732,7 +741,8 @@ void GraphEditor::Board::check(const Json& graph, const Json& types) {
             } else if (!literal(value,pin.type)) view.error = "Corrija o tipo do valor na entrada:";
             else if (limits && (value.get<double>() < limits->low || value.get<double>() > limits->high))
                 view.error = "O valor está fora da faixa aceita em:";
-            else if (!options.empty() && std::ranges::find(options,value) == options.end())
+            else if (!options.empty() && std::ranges::find(options,value) == options.end() &&
+                     !(flag(spec,"actions") && actions && actions->contains(text(value))))
                 view.error = "Escolha um valor da lista em:";
             else if (pin.name == "segundos" && (view.kind == "event" ? value.get<double>() <= 0 : value.get<double>() < 0))
                 view.error = view.kind == "event" ? "O tempo precisa ser maior que zero em:" : "O tempo não pode ser negativo em:";
@@ -865,6 +875,7 @@ std::vector<Problem> GraphEditor::problems(const Json& d, const Json& types, con
     };
     const auto& graphs = d.at("graphs");
     Board scan;
+    scan.actions = &field(d,"actions");
     std::set<std::string_view> broken; // Grafos com erro próprio: as ligações entre objetos ficam para depois.
     std::map<std::string_view,std::pair<std::string_view,const Json*>> common; // Variáveis da partida, com o primeiro grafo que as usa.
     for (auto it = graphs.begin(); it != graphs.end(); ++it) {
@@ -1090,6 +1101,7 @@ GraphEditor::Reply GraphEditor::draw(Json& d, const Json& types, const Workspace
     const auto found = graphs.find(graphId);
     Json* graph = found == graphs.end() ? nullptr : &*found;
     board.clear();
+    board.actions = &field(d,"actions");
     if (graph) {
         board.describe(*graph,types);
         if (board.findNode(nodeId) == missing) nodeId.clear();
@@ -2110,6 +2122,11 @@ void GraphEditor::inspector(Json& d, Json& graph, const Json& types, Reply& repl
                     const auto* action = findAction(text(option));
                     entries.push_back({.id=text(option),.label=text(option),.detail=action && action->label ? action->label : ""});
                 }
+                if (flag(spec,"actions")) for (const auto& [id,action] : field(d,"actions").items()) {
+                    const auto same = std::ranges::find(entries,id,&search::Entry::id);
+                    auto& entry = same == entries.end() ? entries.emplace_back() : *same;
+                    entry = {.id=id,.label=id,.detail=text(action,"tecla")+" "+text(action,"rotulo")};
+                }
                 return entries;
             });
             if (chosen && chosen->id.empty()) values.erase(name);
@@ -2212,7 +2229,7 @@ GraphEditor::Reply GraphEditor::section(Json& d, const Json& types, const Json& 
         ImGui::SameLine();
         if (ImGui::Button("Usar pronto")) {
             std::vector<search::Entry> entries;
-            for (const auto& entry : ready)
+            for (const auto& entry : ready) if (text(entry,"dono") != "conjunto")
                 entries.push_back({.id=text(entry,"id"),.label=text(entry,"titulo"),.detail=text(entry,"descricao"),
                                    .note=text(entry,"grupo"),.why=refusal(entry,types,entities,id)});
             std::ranges::stable_partition(entries,[](const search::Entry& e) { return e.why.empty(); });
@@ -2301,6 +2318,11 @@ void GraphEditor::binding(Json& d, const Json& types, const Json& entities, cons
                 if (accepts(d,entities,type,linking,id,e.key()))
                     entries.push_back({.id=e.key(),.label=std::string(entityName(*e,e.key())),.detail=e.key(),
                                        .note=kindLabel(text(*e,"kind")),.extra=text(*e,"resource")});
+            for (const auto& creature : field(d,"creatures").items()) {
+                const std::string target = std::string(creaturePrefix) + creature.key();
+                if (accepts(d,entities,type,linking,id,target))
+                    entries.push_back({.id=target,.label=creature.key(),.detail=target,.note="Criatura"});
+            }
             if (entries.empty()) entries.push_back({.label="Nada nesta casa serve",
                 .why=linking ? "nenhum outro objeto tem o evento Objeto ligado" : "não há nenhum do tipo pedido"});
             if (!targetId.empty()) entries.insert(entries.begin(),{.label="Sem referência"});

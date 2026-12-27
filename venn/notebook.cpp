@@ -801,7 +801,8 @@ void Notebook::draw(const Sources& sources, Renderer& renderer, Audio& audio) {
     const Context context{sources, renderer, audio};
     PaperStyle style;
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(.5f, .5f));
-    ImGui::SetNextWindowSize(ImVec2(1240.f, 800.f), ImGuiCond_Appearing);
+    const ImVec2 screen = ImGui::GetMainViewport()->WorkSize;
+    ImGui::SetNextWindowSize(ImVec2(std::min(1240.f, screen.x - 40.f), std::min(800.f, screen.y - 40.f)), ImGuiCond_Appearing);
     const bool open = ImGui::Begin("Caderno###venn_notebook", &visible_,
                                    ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings);
     if (open) {

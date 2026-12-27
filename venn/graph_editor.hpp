@@ -48,6 +48,7 @@ public:
 private:
     // Leitura de um grafo: as views apontam para o JSON e só valem enquanto ele não muda.
     struct Board {
+        const Json* actions{}; // `studio.actions`: valem nos pinos de ação junto das de fábrica.
         struct Node {
             std::string_view id, title, subtitle, kind;
             float x, y, height;

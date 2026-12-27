@@ -123,6 +123,7 @@ void Habitat::advance(const Scene& scene, float dt) {
     }
     if (std::exchange(stale,false)) navigator->rebuild(scene.room);
     navigator->updateGeometry(scene.view);
+    navigator->seal(scene.seals);
 
     // Todas veem o mesmo instante, seja qual for a ordem delas.
     emissions.clear();
@@ -223,6 +224,15 @@ void Habitat::save(Json& out) const {
     for (const auto& [creature,noise] : sounds)
         out["ruidos"].push_back({{"criatura",creatures[creature].id},{"forca",noise.loudness},
                                  {"ponto",{noise.point.x,noise.point.y,noise.point.z}}});
+}
+void Habitat::check(const Json& in) const {
+    try {
+        Habitat copy;
+        copy.creatures = creatures;
+        copy.restore(in);
+    } catch (const std::runtime_error& e) {
+        throw std::invalid_argument(e.what());
+    }
 }
 void Habitat::restore(const Json& in) {
     const Json& saved = list(in,"lista");

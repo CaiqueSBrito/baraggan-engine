@@ -10,6 +10,7 @@
 #include <set>
 
 namespace venn {
+
 glm::vec3 pushOf(float yaw, const nlohmann::json& npc) {
     // Frente = {sin yaw, 0, cos yaw}, girada pelo `push_yaw` do plano.
     const float a = yaw + glm::radians(npc.value("push_yaw",0.f));
@@ -77,21 +78,25 @@ Json blueprints(const Json& studio, const Json& entities) {
             const auto type = parameters->find(parameter);
             if (type == parameters->end() || !type->is_string()) continue;
             const auto& name = type->get_ref<const std::string&>();
-            if (name == "npc") npcIds.insert(ref.get<std::string>());
+            if (name == "npc" || (name == "alvo" && hasNpc(ref.get<std::string>()))) npcIds.insert(ref.get<std::string>());
             else if (name == "lugar") placeIds.insert(ref.get<std::string>());
         }
     }
     Json rules = Json::object(), properties = Json::object();
     if (const auto table = studio.find("rules"); table != studio.end())
         for (const auto& [id,rule] : table->items()) if (bindings.contains(id)) rules[id] = {{"auto",rule.at("auto")}};
+    // Uma regra escolhe a pessoa durante a partida: qualquer uma pode ter de andar, falar ou cair.
+    if (const auto table = studio.find("npcs"); !rules.empty() && table != studio.end())
+        for (const auto& [id,npc] : table->items()) if (entities.contains(id)) npcIds.insert(id);
     if (const auto table = studio.find("properties"); table != studio.end())
         for (const auto& [id,values] : table->items()) if (entities.contains(id)) properties[id] = values;
     Json out = {{"graphs",std::move(graphs)},{"bindings",std::move(bindings)}};
     if (!rules.empty()) out["rules"] = std::move(rules);
     if (!properties.empty()) out["properties"] = std::move(properties);
+    if (const auto table = studio.find("actions"); table != studio.end()) out["actions"] = *table; // Para PlayerActions.
     const auto table = studio.find("npcs");
     if (table != studio.end() && table->is_object() && !npcIds.empty()) {
-        Json npcs = Json::object();
+        Json npcs = Json::object(), topics = Json::object(); // `assuntos`: as falas com título, para a tela de conversa.
         for (const auto& id : npcIds) {
             const auto source = table->find(id);
             if (source == table->end() || !source->is_object() || !source->contains("position")) continue;
@@ -99,25 +104,30 @@ Json blueprints(const Json& studio, const Json& entities) {
             for (const char* key : {"yaw","height","radius","voice_actor","pose","speed","push_yaw","push_force","marks"})
                 if (source->contains(key)) item[key] = source->at(key);
             Json falas = Json::array();
-            const auto addLines = [&](const Json& lines) {
+            const auto addLines = [&](const Json& lines, const std::string& category = {}) {
                 if (!lines.is_array()) return;
                 for (const auto& line : lines) {
                     if (!line.is_object() || !line.contains("text") || !line["text"].is_string()) continue;
                     Json entry = {{"text",line.at("text")}};
                     if (line.contains("id") && line["id"].is_string()) entry["id"] = line.at("id");
                     if (line.contains("title") && line["title"].is_string() &&
-                        !line["title"].get_ref<const std::string&>().empty()) entry["title"] = line.at("title");
+                        !line["title"].get_ref<const std::string&>().empty()) {
+                        entry["title"] = line.at("title");
+                        topics[id].push_back(entry);
+                        topics[id].back()["category"] = category;
+                    }
                     falas.push_back(std::move(entry));
                 }
             };
             if (source->contains("categories") && source->at("categories").is_array())
                 for (const auto& category : source->at("categories"))
-                    if (category.is_object() && category.contains("lines")) addLines(category.at("lines"));
+                    if (category.is_object() && category.contains("lines")) addLines(category.at("lines"),category.value("name",std::string()));
             if (source->contains("uncategorized")) addLines(source->at("uncategorized"));
             if (!falas.empty()) item["falas"] = std::move(falas);
             npcs[id] = std::move(item);
         }
         if (!npcs.empty()) out["npcs"] = std::move(npcs);
+        if (!topics.empty()) out["assuntos"] = std::move(topics);
     }
     if (!placeIds.empty()) {
         Json places = Json::object();
@@ -266,11 +276,15 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
     room.blueprints.reset();
     room.profiles.reset();
     room.players.clear();
+    room.treatments.reset();
     const auto& d = data.at("studio");
     if (const auto profiles = d.find("motion"); profiles != d.end() && !profiles->empty())
         room.profiles = std::make_shared<const Json>(*profiles);
     if (const auto players = d.find("players"); players != d.end() && !players->empty())
         room.players = playablesOf(*players);
+    room.items = itemsOf(d.value("items",Json::object()));
+    if (const auto treatments = d.find("treatments"); treatments != d.end())
+        room.treatments = std::make_shared<const Json>(*treatments);
     const auto& entities = data.at("entities");
     const auto seats = data.find("seats"); // Ponto de assento de quem fica sentado num móvel perto dele.
     if (const auto npcs = d.find("npcs"); npcs != d.end()) {
@@ -433,6 +447,12 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         if (bound) room.triggers.push_back({*thing.box,body,id,grip});
         if (thing.body >= 0 && thing.body != room.rug()) thing.box.reset();
     }
+    if (const auto rests = data.find("rests"); rests != data.end())
+        for (const auto& [id,rest] : rests->items())
+            if (const auto* owner = room.thing(id))
+                room.things[size_t(owner-room.things.data())].rest =
+                    Thing::Rest{{rest[0].get<float>(),rest[1].get<float>(),rest[2].get<float>()},
+                                glm::radians(rest[3].get<float>()),rest[4].get<bool>()};
     if (const auto list = data.find("devices"); list != data.end())
         for (const auto& entry : *list)
             if (const auto* owner = room.thing(entry.at("id").get_ref<const std::string&>()))
@@ -457,5 +477,12 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         exterior.detail = std::clamp(it->value("detail",exterior.detail),.25f,4.f);
         exterior.budget = uint32_t(std::clamp(it->value("budget",int(exterior.budget)),32,1024));
     }
+    // As criaturas já vêm nas coordenadas deste pacote; sem nenhuma, o pacote não traz a chave.
+    room.creatures.reset();
+    if (data.contains("creatures"))
+        room.creatures = std::make_shared<const Json>(Json{
+            {"creatures", data.at("creatures")},
+            {"species", data.at("species")},
+        });
 }
 }

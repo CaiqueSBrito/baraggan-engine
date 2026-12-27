@@ -58,6 +58,7 @@ Rubble::Snapshot Rubble::snapshot() const { throw std::logic_error("escombro sem
 struct Demolition::Impl {};
 Demolition::Demolition(std::unique_ptr<Impl> data) : impl(std::move(data)) {}
 Demolition::~Demolition() = default;
+Demolition::Demolition(Demolition&&) noexcept = default;
 
 namespace ragdoll {
 struct Falls::Impl {};
@@ -101,7 +102,7 @@ const Room& scenario() {
 
 // Dublê de ligação do Incident: o real precisa de GPU e de som. A carga só pede o rebuild, que aqui não muda nada.
 Incident::Incident(const std::filesystem::path&, Renderer& target, Acoustics& paths, Audio&, const OccurrenceSpec& spec)
-    : game(scenario(), spec, usualPlayable()), renderer(target), acoustics(paths), demolition(std::unique_ptr<Demolition::Impl>{}) {}
+    : game(scenario(), spec, usualPlayable()), renderer(target), acoustics(paths), ruins(target, Demolition(std::unique_ptr<Demolition::Impl>{}), 0) {}
 void Incident::rebuild(std::vector<Case::Impact>&, bool, const Rubble::Snapshot*) {}
 } // namespace venn
 

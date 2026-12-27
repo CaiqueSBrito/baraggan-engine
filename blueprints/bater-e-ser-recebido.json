@@ -1,0 +1,141 @@
+{
+  "formato": 1,
+  "id": "bater-e-ser-recebido",
+  "versao": 1,
+  "titulo": "Bater e ser recebido",
+  "grupo": "Pessoas",
+  "descricao": "A porta escolhida começa trancada. O jogador bate, quem usa este blueprint abre, espera a visita entrar, encosta a porta e a recebe com uma fala.",
+  "dono": "npc",
+  "refs": {
+    "porta": {
+      "titulo": "Porta",
+      "descricao": "A porta em que se bate."
+    },
+    "dentro": {
+      "titulo": "Entrada",
+      "descricao": "Um ponto dentro da casa, a mais de um passo da porta, por onde a visita entra."
+    }
+  },
+  "dados": {},
+  "ajustes": {
+    "alcance": {
+      "titulo": "Alcance",
+      "descricao": "Distância máxima do jogador até a porta.",
+      "min": 0.5,
+      "max": 10,
+      "unidade": "m"
+    },
+    "som": {
+      "titulo": "Som da batida",
+      "descricao": "Nome do som de bater na porta. Vazio: não toca nada."
+    },
+    "espera": {
+      "titulo": "Tempo até abrir",
+      "descricao": "Quanto demora para atenderem depois da batida.",
+      "min": 0,
+      "max": 60,
+      "unidade": "s"
+    },
+    "raio_dentro": {
+      "titulo": "Tamanho da entrada",
+      "descricao": "Distância do ponto de entrada em que a visita já está dentro.",
+      "min": 0.3,
+      "max": 5,
+      "unidade": "m"
+    },
+    "fala": {
+      "titulo": "Fala de boas-vindas",
+      "descricao": "Título de uma fala deste NPC, criada antes no inspetor dele. Vazio: só olha para a visita."
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "inicio", "type": "evento.inicio", "values": {}, "x": 12, "y": 12},
+      {"id": "fechar_cedo", "type": "porta.trancar", "values": {"porta": "porta", "trancada": true}, "x": 292, "y": 12},
+      {"id": "bateu", "type": "acao.pedida", "values": {"acao": "talk", "grupo": "porta", "prioridade": 110}, "x": 12, "y": 122},
+      {"id": "nela", "type": "alvo.igual", "values": {"b": "porta"}, "x": 12, "y": 232},
+      {"id": "estado", "type": "porta.estado", "values": {"porta": "porta"}, "x": 12, "y": 342},
+      {"id": "serve", "type": "valor.e", "values": {}, "x": 292, "y": 232},
+      {"id": "atende", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 122},
+      {"id": "passar", "type": "acao.passar", "values": {}, "x": 572, "y": 232},
+      {"id": "batida", "type": "som.tocar", "values": {"em": "porta"}, "x": 572, "y": 122},
+      {"id": "esperar", "type": "fluxo.esperar", "values": {}, "x": 852, "y": 122},
+      {"id": "destrancar", "type": "porta.trancar", "values": {"porta": "porta", "trancada": false}, "x": 1132, "y": 122},
+      {"id": "abrir", "type": "porta.abrir", "values": {"porta": "porta", "aberta": true}, "x": 1412, "y": 122},
+      {"id": "comecar", "type": "variavel.gravar", "values": {}, "variavel": "visita", "x": 1692, "y": 122},
+      {"id": "sim", "type": "valor.nao", "values": {"a": false}, "x": 1412, "y": 232},
+      {"id": "nao", "type": "valor.nao", "values": {"a": true}, "x": 572, "y": 782},
+      {"id": "entrou", "type": "evento.entrou", "values": {"centro": "dentro", "grupo": "jogador"}, "x": 12, "y": 452},
+      {"id": "visitando", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 452},
+      {"id": "encostar", "type": "porta.abrir", "values": {"porta": "porta", "aberta": false}, "x": 572, "y": 452},
+      {"id": "mudou", "type": "porta.mudou", "values": {}, "x": 12, "y": 562},
+      {"id": "mesma", "type": "alvo.igual", "values": {"b": "porta"}, "x": 12, "y": 672},
+      {"id": "fechou", "type": "valor.nao", "values": {}, "x": 12, "y": 782},
+      {"id": "dela", "type": "valor.e", "values": {}, "x": 292, "y": 672},
+      {"id": "na_visita", "type": "valor.e", "values": {}, "x": 572, "y": 672},
+      {"id": "recebe", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 562},
+      {"id": "terminar", "type": "variavel.gravar", "values": {}, "variavel": "visita", "x": 852, "y": 562},
+      {"id": "dono", "type": "alvo.dono", "values": {}, "x": 852, "y": 672},
+      {"id": "olhar", "type": "npc.olhar_jogador", "values": {}, "x": 1132, "y": 562},
+      {"id": "sem_fala", "type": "valor.comparar_texto", "values": {"b": ""}, "x": 1132, "y": 672},
+      {"id": "calado", "type": "fluxo.condicao", "values": {}, "x": 1412, "y": 562},
+      {"id": "falar", "type": "npc.falar", "values": {}, "x": 1692, "y": 562},
+      {"id": "ler_alcance", "type": "variavel.ler", "values": {}, "variavel": "alcance", "x": 12, "y": 892},
+      {"id": "ler_som", "type": "variavel.ler", "values": {}, "variavel": "som", "x": 292, "y": 892},
+      {"id": "ler_espera", "type": "variavel.ler", "values": {}, "variavel": "espera", "x": 572, "y": 892},
+      {"id": "ler_visita", "type": "variavel.ler", "values": {}, "variavel": "visita", "x": 12, "y": 1002},
+      {"id": "ler_raio_dentro", "type": "variavel.ler", "values": {}, "variavel": "raio_dentro", "x": 12, "y": 1112},
+      {"id": "ler_fala", "type": "variavel.ler", "values": {}, "variavel": "fala", "x": 852, "y": 892}
+    ],
+    "edges": [
+      ["inicio.saida", "fechar_cedo.entrada"],
+      ["sim.resultado", "comecar.valor"],
+      ["nao.resultado", "terminar.valor"],
+      ["bateu.saida", "atende.entrada"],
+      ["bateu.alvo", "nela.a"],
+      ["nela.resultado", "serve.a"],
+      ["estado.trancada", "serve.b"],
+      ["serve.resultado", "atende.teste"],
+      ["atende.falso", "passar.entrada"],
+      ["atende.verdadeiro", "batida.entrada"],
+      ["batida.saida", "esperar.entrada"],
+      ["esperar.saida", "destrancar.entrada"],
+      ["destrancar.saida", "abrir.entrada"],
+      ["abrir.saida", "comecar.entrada"],
+      ["ler_alcance.valor", "bateu.alcance"],
+      ["ler_som.valor", "batida.som"],
+      ["ler_espera.valor", "esperar.segundos"],
+      ["entrou.saida", "visitando.entrada"],
+      ["ler_visita.valor", "visitando.teste"],
+      ["visitando.verdadeiro", "encostar.entrada"],
+      ["ler_raio_dentro.valor", "entrou.raio"],
+      ["mudou.saida", "recebe.entrada"],
+      ["mudou.porta", "mesma.a"],
+      ["mudou.aberta", "fechou.a"],
+      ["mesma.resultado", "dela.a"],
+      ["fechou.resultado", "dela.b"],
+      ["dela.resultado", "na_visita.a"],
+      ["ler_visita.valor", "na_visita.b"],
+      ["na_visita.resultado", "recebe.teste"],
+      ["recebe.verdadeiro", "terminar.entrada"],
+      ["terminar.saida", "olhar.entrada"],
+      ["dono.dono", "olhar.npc"],
+      ["olhar.saida", "calado.entrada"],
+      ["ler_fala.valor", "sem_fala.a"],
+      ["sem_fala.resultado", "calado.teste"],
+      ["calado.falso", "falar.entrada"],
+      ["dono.dono", "falar.npc"],
+      ["ler_fala.valor", "falar.fala"]
+    ],
+    "parameters": {"porta": "alvo", "dentro": "alvo"},
+    "variables": {
+      "alcance": {"tipo": "number", "valor": 2.2, "ajustavel": true},
+      "som": {"tipo": "text", "valor": "", "ajustavel": true},
+      "espera": {"tipo": "number", "valor": 1.35, "ajustavel": true},
+      "raio_dentro": {"tipo": "number", "valor": 0.8, "ajustavel": true},
+      "fala": {"tipo": "text", "valor": "", "ajustavel": true},
+      "visita": {"tipo": "bool", "valor": false, "ajustavel": false}
+    }
+  }
+}

@@ -16,6 +16,8 @@ template<> struct Catalog<Medium> { static constexpr std::array ids{"chao", "par
 template<> struct Catalog<Hold::Link> { static constexpr std::array ids{"rente", "canto", "vao", "voo"}; };
 template<> struct Catalog<CreatureEvent::Kind> { static constexpr std::array ids{"anuncio", "contato", "vestigio",
     "estagio", "mutacao", "perda", "ruido", "alimento", "morte"}; };
+template<> struct Catalog<Creature::OrderKind> { static constexpr std::array ids{"nenhuma", "fugir", "investigar",
+    "voltar", "lançar"}; };
 
 namespace {
 using Json = nlohmann::json;
@@ -437,6 +439,10 @@ void Creature::die() {
     alive_ = false;
     mutation_ = -1;
     attack_ = {};
+    order_ = {};
+    exposedPart_ = -1;
+    exposedPartTime_ = 0;
+    hosted_ = false;
     percepts_.clear();
     std::ranges::fill(regrow_,-1.f);
     emit(Event::Kind::Death);
@@ -479,7 +485,9 @@ void Creature::strikeStage(float amount) {
     else hurt();
 }
 void Creature::hit(int part, float amount, Agent agent) {
-    amount *= adaptation_[size_t(agent)];
+    float factor = adaptation_[size_t(agent)];
+    if (part >= 0 && part == exposedPart()) factor = 2.f*std::max(1.f,factor);
+    amount *= factor;
     if (!alive_ || !(amount > 0)) return;
     if (species_->bodiless) {
         if (stage_ >= 0 && contains(species_->stages[stage_].harms,agent)) strikeStage(amount);
@@ -500,9 +508,72 @@ void Creature::feed(std::string_view food, float amount) {
     if (alive_ && amount > 0) progress(Species::Cause::Feeding,amount,[&](const auto& m) { return m.food == food; });
 }
 void Creature::hold(float seconds) {
+    if (seconds <= 0) {
+        exposed_ = 0;
+        return;
+    }
     if (!alive_) return;
     attack_ = {};
     exposed_ = std::max(exposed_,seconds);
+}
+void Creature::exposePart(int part, float seconds) {
+    if (!alive_ || part < 0 || part >= int(species_->parts.size())) return;
+    if (seconds <= 0) {
+        exposedPart_ = -1;
+        exposedPartTime_ = 0;
+        return;
+    }
+    exposedPart_ = part;
+    exposedPartTime_ = seconds;
+}
+void Creature::order(OrderKind kind, vec3 point, float seconds) {
+    if (!alive_ || kind == OrderKind::None) {
+        order_ = {};
+        return;
+    }
+    attack_ = {};
+    if (kind == OrderKind::Launch) {
+        vec2 away = xz(feet_-point);
+        const float dist = glm::length(away);
+        away = dist < 1e-4f ? vec2(-std::sin(yaw_),-std::cos(yaw_)) : away/dist;
+        order_ = {OrderKind::Launch,point,feet_,feet_+vec3(away.x,0,away.y)*1.8f,.42f,.42f};
+        return;
+    }
+    const float duration = seconds > 0 ? seconds : 12.f;
+    order_ = {kind,point,feet_,point,duration,duration};
+    route_.clear();
+    trek_.clear();
+}
+void Creature::setHosted(bool hosted, vec3 at) {
+    hosted_ = hosted;
+    feet_ = at;
+    slip_ = {};
+    up_ = upward;
+    upright_ = true;
+    fallSpeed_ = 0;
+    if (hosted) {
+        attack_ = {};
+        order_ = {};
+        speed_ = 0;
+        pose_ = Species::Clip::Withdraw;
+    }
+}
+void Creature::setHidden(bool hidden) {
+    hidden_ = hidden;
+    if (hidden) {
+        attack_ = {};
+        speed_ = 0;
+    }
+}
+const char* Creature::activity() const {
+    if (!alive_) return "morta";
+    if (hosted_) return "hospedada";
+    if (exposed_ > 0) return "presa";
+    if (order_.kind != OrderKind::None) return idOf(order_.kind);
+    if (decision_.act == Decision::Act::Mutate) return "mutacao";
+    if (decision_.act == Decision::Act::Attack) return "ataque";
+    if (decision_.act == Decision::Act::Fall) return "queda";
+    return idOf(decision_.conduct);
 }
 void Creature::hostDied() {
     if (alive_ && species_->diesWithHost) die();
@@ -1394,10 +1465,55 @@ void Creature::decide(const World& world, float dt) {
     run(world,{When::Always,Conduct::Routine,1},dt);
 }
 
+bool Creature::orderStep(const World& world, float dt) {
+    if (order_.kind == OrderKind::None) return false;
+    if (order_.kind == OrderKind::Launch) {
+        release(world);
+        order_.left -= dt;
+        const float t = std::clamp(1.f-order_.left/std::max(1e-4f,order_.duration),0.f,1.f);
+        const vec3 next = Strike::path(order_.origin,order_.end,.35f,t);
+        const auto way = locomotion();
+        const bool blocked = !world.navigation.clear(feet_,next,way ? way->traveler : traveler());
+        if (!blocked) feet_ = next;
+        if (blocked || order_.left <= 0) {
+            order_ = {};
+            fall(world,dt);
+        }
+        pose_ = Species::Clip::Recoil;
+        return true;
+    }
+    if (fall(world,dt)) {
+        decision_ = {Decision::Act::Fall};
+        pose_ = Species::Clip::Recoil;
+        return true;
+    }
+    order_.left -= dt;
+    const float pace = order_.kind == OrderKind::Flee ? 1.25f : 1.0f;
+    const auto step = walk(world,ground(world,order_.point),pace,dt);
+    if (step == Walk::Arrived && order_.kind == OrderKind::Investigate) look(order_.point,dt);
+    pose_ = order_.kind == OrderKind::Flee ? Species::Clip::Flee : Species::Clip::Walk;
+    if (step == Walk::Arrived || step == Walk::Blocked || order_.left <= 0) order_ = {};
+    return true;
+}
+
 void Creature::advance(const World& world, float dt) {
     if (!(dt > 0) || !std::isfinite(dt)) return;
     using Act = Decision::Act;
     using Clip = Species::Clip;
+    if (alive_) {
+        drain(exposedPartTime_,dt);
+        if (exposedPartTime_ <= 0) exposedPart_ = -1;
+    }
+    if (hosted_ || hidden_) {
+        if (alive_) {
+            for (float* timer : {&hurt_,&deafened_,&exposed_,&testRest_,&planRest_}) drain(*timer,dt);
+            for (float& timer : cooldown_) drain(timer,dt);
+            for (float& timer : searchRest_) drain(timer,dt);
+            if (!hosted_) mutationStep(dt);
+        }
+        speed_ = 0;
+        return;
+    }
     const vec3 before = feet(), middle = center();
     wish_ = {};
     if (alive_) {
@@ -1424,14 +1540,16 @@ void Creature::advance(const World& world, float dt) {
         pose_ = Clip::Death;
     } else {
         regrowthStep(dt);
-        if (attackStep(world,dt)) {
+        if (exposed_ > 0) {
+            decision_ = {Act::Exposed};
+            pose_ = Clip::Recoil;
+        } else if (orderStep(world,dt)) {
+            // Ordem externa conduz pose e movimento neste quadro.
+        } else if (attackStep(world,dt)) {
             const auto phase = attack_.strike.phase;
             pose_ = phase == Strike::Phase::Windup ? Clip::Alert : phase == Strike::Phase::Lunge ? Clip::Attack : Clip::Recoil;
         } else if (fall(world,dt)) {
             decision_ = {Act::Fall};
-            pose_ = Clip::Recoil;
-        } else if (exposed_ > 0) {
-            decision_ = {Act::Exposed};
             pose_ = Clip::Recoil;
         } else {
             decide(world,dt);
@@ -1600,6 +1718,25 @@ void Creature::save(Json& out) const {
     wounds_.save(out["corpo"]);
     Writer writer(out);
     fields(*this,writer);
+    // Campos novos só entram quando ativos, para manter saves antigos inalterados.
+    if (order_.kind != OrderKind::None) {
+        out["ordem"] = {
+            {"modo",idOf(order_.kind)},
+            {"ponto",{order_.point.x,order_.point.y,order_.point.z}},
+            {"origem",{order_.origin.x,order_.origin.y,order_.origin.z}},
+            {"fim",{order_.end.x,order_.end.y,order_.end.z}},
+            {"resta",order_.left},
+            {"duracao",order_.duration},
+        };
+    }
+    if (exposedPartTime_ > 0 && exposedPart_ >= 0) {
+        out["parte_exposta"] = {
+            {"parte",species_->parts[exposedPart_].id},
+            {"tempo",exposedPartTime_},
+        };
+    }
+    if (hosted_) out["hospedada"] = true;
+    if (hidden_) out["escondida"] = true;
 }
 void Creature::restore(const Json& in) {
     Creature next(*this);
@@ -1609,6 +1746,24 @@ void Creature::restore(const Json& in) {
         if (found == in.end() || !found->is_string()) broken(std::string("falta ")+key);
         return found->get<std::string>();
     };
+    const auto readVec3 = [&](const Json& obj, const char* key) {
+        const auto found = obj.find(key);
+        if (found == obj.end() || !found->is_array() || found->size() != 3)
+            broken(std::string(key)+" deve ter três números");
+        vec3 v;
+        for (int k = 0; k < 3; ++k) {
+            if (!(*found)[k].is_number() || !std::isfinite((*found)[k].get<float>()))
+                broken(std::string(key)+" deve ter três números finitos");
+            v[k] = (*found)[k].get<float>();
+        }
+        return v;
+    };
+    const auto readFinite = [&](const Json& obj, const char* key) {
+        const auto found = obj.find(key);
+        if (found == obj.end() || !found->is_number() || !std::isfinite(found->get<float>()))
+            broken(std::string(key)+" deve ser número finito");
+        return found->get<float>();
+    };
     if (const auto species = text("especie"); species != species_->id)
         broken("é da espécie \""+species+"\", e não de \""+species_->id+"\"");
     if (const auto who = text("individuo"); who != id_) broken("é da criatura \""+who+"\", e não de \""+id_+"\"");
@@ -1616,7 +1771,48 @@ void Creature::restore(const Json& in) {
     if (body == in.end()) broken("falta corpo");
     next.wounds_.restore(*body);
     next.footing_ = {};
+    next.laid_ = false;
+    next.order_ = {};
+    next.exposedPart_ = -1;
+    next.exposedPartTime_ = 0;
+    next.hosted_ = false;
+    next.hidden_ = false;
     fields(next,reader);
+    if (const auto found = in.find("ordem"); found != in.end()) {
+        if (!found->is_object()) broken("ordem deve ser objeto");
+        const auto modeIt = found->find("modo");
+        if (modeIt == found->end() || !modeIt->is_string()) broken("ordem.modo deve ser texto");
+        const auto kind = fromId<OrderKind>(modeIt->get<std::string>());
+        if (!kind || *kind == OrderKind::None) broken("ordem.modo tem valor desconhecido: "+modeIt->dump());
+        const vec3 point = readVec3(*found,"ponto");
+        const vec3 origin = readVec3(*found,"origem");
+        const vec3 end = readVec3(*found,"fim");
+        const float left = readFinite(*found,"resta");
+        const float duration = readFinite(*found,"duracao");
+        if (left < 0) broken("ordem.resta deve ser maior ou igual a zero");
+        if (!(duration > 0)) broken("ordem.duracao deve ser maior que zero");
+        next.order_ = {*kind,point,origin,end,left,duration};
+    }
+    if (const auto found = in.find("parte_exposta"); found != in.end()) {
+        if (!found->is_object()) broken("parte_exposta deve ser objeto");
+        const auto partIt = found->find("parte");
+        if (partIt == found->end() || !partIt->is_string()) broken("parte_exposta.parte deve ser texto");
+        const std::string partId = partIt->get<std::string>();
+        const auto part = std::ranges::find(species_->parts,partId,&Species::Part::id);
+        if (part == species_->parts.end()) broken("a espécie não tem a parte \""+partId+"\"");
+        const float time = readFinite(*found,"tempo");
+        if (!(time > 0)) broken("parte_exposta.tempo deve ser maior que zero");
+        next.exposedPart_ = int(part-species_->parts.begin());
+        next.exposedPartTime_ = time;
+    }
+    if (const auto found = in.find("hospedada"); found != in.end()) {
+        if (!found->is_boolean()) broken("hospedada deve ser verdadeiro ou falso");
+        next.hosted_ = found->get<bool>();
+    }
+    if (const auto found = in.find("escondida"); found != in.end()) {
+        if (!found->is_boolean()) broken("escondida deve ser verdadeiro ou falso");
+        next.hidden_ = found->get<bool>();
+    }
     const auto known = [&](int habit) { return habit >= 0 && habit < int(next.habits_.size()); };
     if (!std::ranges::all_of(next.passages_,[&](const Passage& p) { return known(p.from) && known(p.to); }) ||
         !std::ranges::all_of(next.tracks_,[&](const Track& t) { return known(t.habit); })) broken("hábito inexistente");

@@ -3,6 +3,7 @@
 #include <glm/glm.hpp>
 #include <nlohmann/json.hpp>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -18,6 +19,8 @@ struct View;
 // tempo/comparação e exportação de quadros ao Álbum legado.
 class CameraSurveillance {
 public:
+    // `album`: a tecla M abre o monitor, e ele manda quadros ao Álbum. Sem isso, quem abre e fecha é o jogo.
+    explicit CameraSurveillance(bool album);
     // Mesma pose usada pela prévia e pela instalação física (Exploration::sweep).
     struct Placement { glm::vec3 position{}, forward{}; };
 
@@ -26,6 +29,7 @@ public:
         double elapsed{};        // Tempo de jogo da ocorrência, em segundos.
         double clockSeconds{};   // Relógio absoluto da ocorrência, em segundos.
         int subject = -1;        // Resident enquadrado, ou -1.
+        std::string name;        // Quem está no quadro, fora do elenco de uma ocorrência.
         bool suspicious() const; // Criatura reconhecida no enquadramento.
         std::uint32_t width{}, height{};
         std::vector<std::uint8_t> pixels; // RGBA8 (mesma ordem para SDL/ImGui).
@@ -70,6 +74,10 @@ public:
     void capture(Renderer& renderer, View& view, const GameState& state,
                  double clockSeconds, bool record);
 
+    // O mesmo sem ocorrência: `who` diz quem esta câmera enquadra agora, ou vazio.
+    using Framed = std::function<std::string(const Placement&)>;
+    void capture(Renderer& renderer, View& view, double elapsed, double clockSeconds, bool record, const Framed& who);
+
     // Modo foto (C): FOV vertical próprio, captura sob demanda e sons pendentes.
     bool photoMode() const;
     void togglePhoto();
@@ -85,6 +93,7 @@ public:
     // Teclado do monitor; devolve true quando consumiu a tecla.
     bool key(int scancode);
     bool monitorOpen() const;
+    void openMonitor();
     void closeMonitor();
     // Exportação solicitada pela UI/tecla; o Case chama takeExport() após draw().
     bool takeExport(Export& out);
@@ -103,6 +112,9 @@ public:
     bool empty() const;
 
 private:
+    // Preenche quem está no quadro e para onde ele olha.
+    using Subject = std::function<void(const Placement&, Frame&, glm::vec3& target)>;
+    void shoot(Renderer& renderer, View& view, double elapsed, double clockSeconds, bool record, const Subject& subject);
     struct State;
     std::unique_ptr<State> state;
 };

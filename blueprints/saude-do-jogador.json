@@ -1,0 +1,122 @@
+{
+  "formato": 1,
+  "id": "saude-do-jogador",
+  "versao": 1,
+  "titulo": "Saúde do jogador",
+  "grupo": "Jogador",
+  "descricao": "O evento golpe_no_jogador e o ataque de uma criatura tiram vida e abrem uma ferida. O valor do evento é a gravidade, de 0, leve, a 3, crítica. A ferida sangra, infecciona e atrapalha até ser cuidada no painel de saúde, que a tecla dele abre.",
+  "dono": "regra",
+  "refs": {},
+  "dados": {},
+  "ajustes": {
+    "perda_leve": {
+      "titulo": "Vida perdida no golpe leve",
+      "descricao": "Quanto da vida, que vai até 100, some num golpe de gravidade 0.",
+      "min": 0,
+      "max": 100
+    },
+    "perda_por_grau": {
+      "titulo": "Vida a mais por grau",
+      "descricao": "Quanto a perda cresce a cada grau de gravidade.",
+      "min": 0,
+      "max": 100
+    },
+    "aviso_ferido": {
+      "titulo": "Aviso de ferimento",
+      "descricao": "Texto que aparece quando o jogador ganha uma ferida."
+    },
+    "tempo_aviso": {
+      "titulo": "Tempo do aviso",
+      "descricao": "Quanto tempo o aviso fica na tela.",
+      "min": 0,
+      "max": 30,
+      "unidade": "s"
+    },
+    "peso_da_dificuldade": {
+      "titulo": "Peso da dificuldade",
+      "descricao": "Quanto a perda cresce a cada nível acima do Normal, e cai abaixo dele. Com 0, todos os níveis ferem igual.",
+      "min": 0,
+      "max": 0.9
+    },
+    "gravidade_do_ataque": {
+      "titulo": "Gravidade do ataque",
+      "descricao": "Multiplica o dano da ficha da criatura. Um dano de 0,4 com 2,5 dá gravidade 1.",
+      "min": 0,
+      "max": 20
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "golpe", "type": "evento.recebido", "values": {"nome": "golpe_no_jogador"}, "x": 12, "y": 12},
+      {"id": "ate_critica", "type": "valor.calcular", "values": {"b": 3}, "operacao": "menor", "x": 12, "y": 340},
+      {"id": "gravidade", "type": "valor.calcular", "values": {"b": 0}, "operacao": "maior", "x": 12, "y": 478},
+      {"id": "a_mais", "type": "valor.calcular", "values": {}, "operacao": "vezes", "x": 12, "y": 616},
+      {"id": "soma", "type": "valor.somar", "values": {}, "x": 12, "y": 754},
+      {"id": "perda", "type": "valor.calcular", "values": {"b": 100}, "operacao": "menor", "x": 12, "y": 892},
+      {"id": "ferir", "type": "jogador.ferir", "values": {}, "x": 292, "y": 12},
+      {"id": "ferido", "type": "jogador.ferido", "values": {}, "x": 12, "y": 176},
+      {"id": "avisar", "type": "tela.avisar", "values": {}, "x": 292, "y": 254},
+      {"id": "ler_perda_por_grau", "type": "variavel.ler", "values": {}, "variavel": "perda_por_grau", "x": 12, "y": 1030},
+      {"id": "ler_perda_leve", "type": "variavel.ler", "values": {}, "variavel": "perda_leve", "x": 12, "y": 1142},
+      {"id": "ler_aviso_ferido", "type": "variavel.ler", "values": {}, "variavel": "aviso_ferido", "x": 12, "y": 1254},
+      {"id": "ler_tempo_aviso", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 12, "y": 1366},
+      {"id": "partida", "type": "partida.dificuldade", "values": {}, "x": 292, "y": 1910},
+      {"id": "acima", "type": "valor.calcular", "values": {"b": 1}, "operacao": "menos", "x": 292, "y": 2008},
+      {"id": "ler_peso_da_dificuldade", "type": "variavel.ler", "values": {}, "variavel": "peso_da_dificuldade", "x": 292, "y": 2130},
+      {"id": "a_pesar", "type": "valor.calcular", "values": {}, "operacao": "vezes", "x": 292, "y": 2228},
+      {"id": "peso", "type": "valor.somar", "values": {"b": 1}, "x": 292, "y": 2350},
+      {"id": "pesada", "type": "valor.calcular", "values": {}, "operacao": "vezes", "x": 292, "y": 2472},
+      {"id": "atacou", "type": "criatura.fez", "values": {"o_que": "acertou"}, "x": 292, "y": 1546},
+      {"id": "jogador", "type": "jogador.quem", "values": {}, "x": 12, "y": 1546},
+      {"id": "nele", "type": "alvo.igual", "values": {}, "x": 292, "y": 2594},
+      {"id": "se_nele", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 1546},
+      {"id": "ler_gravidade_do_ataque", "type": "variavel.ler", "values": {}, "variavel": "gravidade_do_ataque", "x": 292, "y": 2716},
+      {"id": "quanto", "type": "valor.calcular", "values": {}, "operacao": "vezes", "x": 572, "y": 1814},
+      {"id": "dizer", "type": "evento.emitir", "values": {"nome": "golpe_no_jogador"}, "x": 852, "y": 1546},
+      {"id": "pedida", "type": "acao.pedida", "values": {"acao": "clinic"}, "x": 292, "y": 1740},
+      {"id": "abrir", "type": "tela.painel", "values": {"nome": "saude", "aberto": true}, "x": 572, "y": 1668}
+    ],
+    "edges": [
+      ["golpe.valor", "ate_critica.a"],
+      ["ate_critica.resultado", "gravidade.a"],
+      ["gravidade.resultado", "a_mais.a"],
+      ["a_mais.resultado", "soma.a"],
+      ["golpe.saida", "ferir.entrada"],
+      ["perda.resultado", "ferir.perda"],
+      ["gravidade.resultado", "ferir.gravidade"],
+      ["gravidade.resultado", "ferir.sangramento"],
+      ["ferido.saida", "avisar.entrada"],
+      ["ler_perda_por_grau.valor", "a_mais.b"],
+      ["ler_perda_leve.valor", "soma.b"],
+      ["ler_aviso_ferido.valor", "avisar.texto"],
+      ["ler_tempo_aviso.valor", "avisar.segundos"],
+      ["partida.nivel", "acima.a"],
+      ["acima.resultado", "a_pesar.a"],
+      ["ler_peso_da_dificuldade.valor", "a_pesar.b"],
+      ["a_pesar.resultado", "peso.a"],
+      ["soma.resultado", "pesada.a"],
+      ["peso.resultado", "pesada.b"],
+      ["pesada.resultado", "perda.a"],
+      ["atacou.alvo", "nele.a"],
+      ["jogador.jogador", "nele.b"],
+      ["nele.resultado", "se_nele.teste"],
+      ["atacou.valor", "quanto.a"],
+      ["ler_gravidade_do_ataque.valor", "quanto.b"],
+      ["jogador.jogador", "dizer.alvo"],
+      ["quanto.resultado", "dizer.valor"],
+      ["atacou.saida", "se_nele.entrada"],
+      ["se_nele.verdadeiro", "dizer.entrada"],
+      ["pedida.saida", "abrir.entrada"]
+    ],
+    "parameters": {},
+    "variables": {
+      "perda_leve": {"tipo": "number", "valor": 12, "ajustavel": true},
+      "perda_por_grau": {"tipo": "number", "valor": 15, "ajustavel": true},
+      "aviso_ferido": {"tipo": "text", "valor": "Você está ferido. O sangue e a dor pioram sem cuidado.", "ajustavel": true},
+      "tempo_aviso": {"tipo": "number", "valor": 4, "ajustavel": true},
+      "peso_da_dificuldade": {"tipo": "number", "valor": 0.25, "ajustavel": true},
+      "gravidade_do_ataque": {"tipo": "number", "valor": 2.5, "ajustavel": true}
+    }
+  }
+}

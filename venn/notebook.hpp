@@ -78,6 +78,7 @@ public:
     void note(const std::string& text);
     // Adiciona ao álbum e prepara a mensagem "Fotografia no álbum".
     void addPhoto(Photo photo);
+    size_t photoCount() const { return photos_.size(); }
     std::optional<std::string> takeNotice();
 
     // Preenche o objeto recebido. As fotos vão para directory/caderno-foto-N.png.

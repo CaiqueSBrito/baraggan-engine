@@ -1,0 +1,46 @@
+{
+  "formato": 1,
+  "id": "televisao",
+  "versao": 1,
+  "titulo": "Televisão",
+  "grupo": "Aparelhos",
+  "descricao": "O jogador abre os controles da TV: liga, troca de canal e muda o volume.",
+  "dono": "regra",
+  "refs": {},
+  "dados": {},
+  "ajustes": {
+    "alcance": {"titulo": "Alcance", "descricao": "A que distância o jogador usa a TV.", "min": 0.5, "max": 10, "unidade": "m"},
+    "aviso": {"titulo": "Aviso sem energia", "descricao": "Texto quando a TV não recebe energia."},
+    "tempo_aviso": {"titulo": "Tempo dos avisos", "descricao": "Quanto tempo cada aviso fica na tela.", "min": 0, "max": 30, "unidade": "s"}
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "pedida", "type": "acao.pedida", "values": {"acao": "interact", "grupo": "aparelho:tv"}, "x": 292, "y": 12},
+      {"id": "estado", "type": "aparelho.estado", "values": {}, "x": 292, "y": 392},
+      {"id": "tem_energia", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 12},
+      {"id": "abrir", "type": "aparelho.painel", "values": {}, "x": 852, "y": 12},
+      {"id": "avisar", "type": "tela.avisar", "values": {}, "x": 852, "y": 202},
+      {"id": "ler_alcance", "type": "variavel.ler", "variavel": "alcance", "values": {}, "x": 12, "y": 392},
+      {"id": "ler_aviso", "type": "variavel.ler", "variavel": "aviso", "values": {}, "x": 572, "y": 392},
+      {"id": "ler_tempo_aviso", "type": "variavel.ler", "variavel": "tempo_aviso", "values": {}, "x": 572, "y": 582}
+    ],
+    "edges": [
+      ["pedida.saida", "tem_energia.entrada"],
+      ["pedida.alvo", "estado.aparelho"],
+      ["estado.energia", "tem_energia.teste"],
+      ["tem_energia.verdadeiro", "abrir.entrada"],
+      ["pedida.alvo", "abrir.aparelho"],
+      ["tem_energia.falso", "avisar.entrada"],
+      ["ler_alcance.valor", "pedida.alcance"],
+      ["ler_aviso.valor", "avisar.texto"],
+      ["ler_tempo_aviso.valor", "avisar.segundos"]
+    ],
+    "parameters": {},
+    "variables": {
+      "alcance": {"tipo": "number", "valor": 2.5, "ajustavel": true},
+      "aviso": {"tipo": "text", "valor": "A TV está sem energia.", "ajustavel": true},
+      "tempo_aviso": {"tipo": "number", "valor": 4.0, "ajustavel": true}
+    }
+  }
+}

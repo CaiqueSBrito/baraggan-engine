@@ -24,6 +24,7 @@ struct Downed {
     glm::vec3 push{};                      // N·s, no peito; vale sem `hit`.
     std::optional<ragdoll::Impulse> hit;   // Só conta para quem começa a cair neste quadro.
     bool resting{};                        // Já estava caído: aparece assentado, sem mostrar o tombo.
+    bool bedded{};                         // Deitado num móvel: assenta de costas na altura de `feet`, com os pés para a frente.
 };
 // Quem está caído na cena, e onde o corpo de cada um parou.
 class Fallen {

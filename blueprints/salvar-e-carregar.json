@@ -1,0 +1,70 @@
+{
+  "formato": 1,
+  "id": "salvar-e-carregar",
+  "versao": 1,
+  "titulo": "Salvar e carregar",
+  "grupo": "Partida",
+  "descricao": "As teclas de salvar e carregar gravam a partida e voltam ao último ponto gravado, com aviso.",
+  "dono": "regra",
+  "refs": {},
+  "dados": {},
+  "ajustes": {
+    "aviso_salvou": {
+      "titulo": "Aviso ao salvar",
+      "descricao": "Texto que aparece quando a partida foi gravada."
+    },
+    "aviso_carregou": {
+      "titulo": "Aviso ao carregar",
+      "descricao": "Texto que aparece quando a partida volta ao ponto gravado."
+    },
+    "tempo_aviso": {
+      "titulo": "Tempo dos avisos",
+      "descricao": "Quanto tempo cada aviso fica na tela.",
+      "min": 0,
+      "max": 30,
+      "unidade": "s"
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "salvar_pedido", "type": "acao.pedida", "values": {"acao": "save"}, "x": 12, "y": 12},
+      {"id": "salvar", "type": "partida.salvar", "values": {}, "x": 292, "y": 12},
+      {"id": "se_voltou", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 12},
+      {"id": "avisar_carregou", "type": "tela.avisar", "values": {}, "x": 852, "y": 12},
+      {"id": "ler_aviso_carregou", "type": "variavel.ler", "values": {}, "variavel": "aviso_carregou", "x": 572, "y": 280},
+      {"id": "ler_tempo_aviso", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 292, "y": 182},
+      {"id": "avisar_salvou", "type": "tela.avisar", "values": {}, "x": 852, "y": 158},
+      {"id": "ler_aviso_salvou", "type": "variavel.ler", "values": {}, "variavel": "aviso_salvou", "x": 572, "y": 378},
+      {"id": "avisar_falha", "type": "tela.avisar", "values": {}, "x": 572, "y": 134},
+      {"id": "carregar_pedido", "type": "acao.pedida", "values": {"acao": "load"}, "x": 12, "y": 506},
+      {"id": "carregar", "type": "partida.carregar", "values": {}, "x": 292, "y": 506},
+      {"id": "avisar_recusa", "type": "tela.avisar", "values": {}, "x": 572, "y": 506},
+      {"id": "ler_tempo_aviso_2", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 292, "y": 628}
+    ],
+    "edges": [
+      ["salvar_pedido.saida", "salvar.entrada"],
+      ["salvar.feito", "se_voltou.entrada"],
+      ["salvar.carregada", "se_voltou.teste"],
+      ["se_voltou.verdadeiro", "avisar_carregou.entrada"],
+      ["ler_aviso_carregou.valor", "avisar_carregou.texto"],
+      ["ler_tempo_aviso.valor", "avisar_carregou.segundos"],
+      ["se_voltou.falso", "avisar_salvou.entrada"],
+      ["ler_aviso_salvou.valor", "avisar_salvou.texto"],
+      ["ler_tempo_aviso.valor", "avisar_salvou.segundos"],
+      ["salvar.falhou", "avisar_falha.entrada"],
+      ["salvar.motivo", "avisar_falha.texto"],
+      ["ler_tempo_aviso.valor", "avisar_falha.segundos"],
+      ["carregar_pedido.saida", "carregar.entrada"],
+      ["carregar.falhou", "avisar_recusa.entrada"],
+      ["carregar.motivo", "avisar_recusa.texto"],
+      ["ler_tempo_aviso_2.valor", "avisar_recusa.segundos"]
+    ],
+    "parameters": {},
+    "variables": {
+      "aviso_salvou": {"tipo": "text", "valor": "Partida salva.", "ajustavel": true},
+      "aviso_carregou": {"tipo": "text", "valor": "Partida carregada.", "ajustavel": true},
+      "tempo_aviso": {"tipo": "number", "valor": 4, "ajustavel": true}
+    }
+  }
+}

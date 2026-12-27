@@ -13,7 +13,9 @@ import cast
 import editing
 import life
 import library_blueprints
+import player_actions
 import project
+import species_schema
 import unity_finishes
 from structure import Invalid, bounds, key, number, vector
 
@@ -52,10 +54,18 @@ AMBIENT_RANGE = {'fog': (1., 0, 4), 'low': (0., 0, 1), 'reverb': (1., 0, 2), 'bl
 # Personagens jogáveis, como em playable.hpp: campo: (padrão, mínimo, máximo). O padrão não ocupa o arquivo.
 PLAYER_RANGE = {'eye': (1.78, 1.2, 2.1), 'stoop': (.7, .3, 1), 'walk': (1.55, .6, 3), 'run': (3.75, 1.5, 7),
                 'sneak': (.82, .3, 2), 'sway': (1, 0, 1)}
+# O que `studio.treatments` muda num procedimento de socorro, o tempo de cada etapa e o estoque ao começar.
+TREATMENT_FIELDS = ('nome', 'guia', 'etapas', 'segundos', 'estoque')
+TREATMENT_SECONDS = (.1, 600.)
+TREATMENT_STOCK = (0, 99)
 PLAYER_FIELDS = ('name', 'model', 'view', *PLAYER_RANGE, 'carries', 'starts', 'plays')
 # Equipamento com quantidade: só esses podem começar na mão.
 COUNTED_GEAR = ('camera', 'sensor', 'gravador', 'microfone', 'uv', 'termica', 'kit_amostras')
 PLAYER_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,31}')
+# Itens do jogo, em `studio.items`: id, campos e quantos cabem na mão, no limite de ITEM_LIMIT.
+ITEM_ID = re.compile(r'[a-z0-9][a-z0-9_-]{0,31}')
+ITEM_FIELDS = ('nome', 'modelo', 'maximo')
+ITEM_LIMIT = (1, 999)
 
 
 def contents(source):
@@ -109,6 +119,21 @@ def trim_ambients(d):
         del d['ambients']
 
 
+def trim_treatments(d):
+    """O de fábrica não ocupa o arquivo: saem os campos iguais a ele e, sem mudança, o procedimento e a seção."""
+    table = d.get('treatments')
+    if not isinstance(table, dict):
+        return
+    factory = blueprint.treatments()
+    for name, item in list(table.items()):
+        if name in factory and isinstance(item, dict):
+            table[name] = {k: v for k, v in item.items() if v != factory[name].get(k)}
+            if not table[name]:
+                del table[name]
+    if not table:
+        del d['treatments']
+
+
 def trim_origins(d):
     """Tira das origens os grafos que o autor apagou; a seção some se ficar vazia."""
     origins = d.get('origins')
@@ -132,6 +157,12 @@ def trim_players(d):
             table[name] = {k: v for k, v in item.items() if k not in defaults or v != defaults[k]}
     if not table:
         del d['players']
+
+
+def trim_items(d):
+    """Sem itens, a seção some: o mapa não tem padrões a aparar nos campos."""
+    if 'items' in d and not d['items']:
+        del d['items']
 
 
 def release_room(d, owner):
@@ -612,6 +643,69 @@ def _validate_players(table):
                       'Deixe "plays" só em um personagem')
 
 
+def item_models():
+    """Aparelhos do elenco que podem ir na mão (a lanterna é equipamento, não item) e a arma do corpo."""
+    return {h['id'] for h in cast.read()['held'] if h['id'] != 'lanterna'} | {'espingarda'}
+
+
+def _validate_items(table):
+    """Itens do jogo: cada regra do contrato, com o campo e o conserto."""
+    if not table:
+        return
+    if not isinstance(table, dict):
+        raise Invalid('itens', 'items', 'bloco inválido', 'Informe um mapa de itens')
+    models = item_models()
+    for ident, item in table.items():
+        if not isinstance(ident, str) or not ITEM_ID.fullmatch(ident):
+            raise Invalid(ident, 'items', 'id inválido',
+                          'Use letras minúsculas, números, hífens ou sublinhados, até 32 caracteres')
+        if ident in ('lanterna', 'pessoa'):
+            raise Invalid(ident, 'items', 'equipamento que não é item', 'Escolha outro id')
+        if not isinstance(item, dict):
+            raise Invalid(ident, 'items', 'registro inválido', 'Informe um mapa de campos')
+        for field in item:
+            if field not in ITEM_FIELDS:
+                raise Invalid(ident, f'items.{field}', 'campo desconhecido', 'Remova este campo')
+        if not _is_valid_text(item.get('nome')):
+            raise Invalid(ident, 'items.nome', 'nome ausente ou vazio', 'Informe um nome não vazio')
+        model = item.get('modelo', '')
+        if not isinstance(model, str) or (model and model not in models):
+            raise Invalid(ident, 'items.modelo', 'modelo desconhecido',
+                          f'Use "" ou um destes: {", ".join(sorted(models))}')
+        if 'maximo' in item and (type(item['maximo']) is not int or not ITEM_LIMIT[0] <= item['maximo'] <= ITEM_LIMIT[1]):
+            raise Invalid(ident, 'items.maximo', 'valor fora do intervalo',
+                          f'Use um inteiro de {ITEM_LIMIT[0]} a {ITEM_LIMIT[1]}')
+
+
+def _validate_treatments(table):
+    """O que a cena muda nos procedimentos de socorro: textos, segundos por etapa e estoque inicial."""
+    factory = blueprint.treatments()
+    for name, item in table.items():
+        if name not in factory:
+            raise Invalid(name, 'treatments', 'procedimento desconhecido', f'Use {", ".join(factory)}')
+        usual = factory[name]
+        _finish_object(item, name, 'treatments', TREATMENT_FIELDS)
+        for field in ('nome', 'guia'):
+            if field in item and not _is_valid_text(item[field]):
+                raise Invalid(name, f'treatments.{field}', 'texto ausente ou vazio', 'Informe um texto não vazio')
+        count = len(usual['etapas'])
+        for field in ('etapas', 'segundos'):
+            if field in item and (not isinstance(item[field], list) or len(item[field]) != count):
+                raise Invalid(name, f'treatments.{field}', 'número de etapas diferente do de fábrica',
+                              f'Informe uma lista de {count}: {", ".join(usual["etapas"])}')
+        if any(not _is_valid_text(text) for text in item.get('etapas', ())):
+            raise Invalid(name, 'treatments.etapas', 'texto ausente ou vazio', 'Dê um nome a cada etapa')
+        low, high = TREATMENT_SECONDS
+        if any(type(value) not in (int, float) or not low <= value <= high for value in item.get('segundos', ())):
+            raise Invalid(name, 'treatments.segundos', 'valor fora do intervalo', f'Use de {low:g} a {high:g}')
+        if 'estoque' in item:
+            if not usual['estoque']:
+                raise Invalid(name, 'treatments.estoque', 'este procedimento não gasta material', 'Remova este campo')
+            low, high = TREATMENT_STOCK
+            if type(item['estoque']) is not int or not low <= item['estoque'] <= high:
+                raise Invalid(name, 'treatments.estoque', 'valor fora do intervalo', f'Use um inteiro de {low} a {high}')
+
+
 def _next_instance_id(root, instances, number=1):
     while (owner := f'{root}/instance/item-{number:03}') in instances:
         number += 1
@@ -654,11 +748,97 @@ def _validate_position_yaw(action, owner):
     return pos, yaw
 
 
+CREATURE_FIELDS = ('especie', 'posicao', 'direcao')
+CREATURE_OPTIONAL = ('ferimentos', 'memoria', 'traumas', 'adaptacoes', 'territorio', 'hospedeiro', 'casa')
+
+
+def _finite_vec3(value, owner, field):
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        raise ValueError(f'{owner}.{field}: posição inválida (esperados 3 números finitos)')
+    return [float(_finite_number(v, owner, field)) for v in value]
+
+
+def _validate_creatures(doc, table):
+    if not isinstance(table, dict):
+        raise ValueError('creatures: esperado um objeto com criaturas por ID')
+    allowed = set(CREATURE_FIELDS) | set(CREATURE_OPTIONAL)
+    for cid, item in table.items():
+        if not isinstance(cid, str) or not species_schema.ID_RE.fullmatch(cid):
+            raise ValueError(f'creatures.{cid}: identificador inválido')
+        if not isinstance(item, dict):
+            raise ValueError(f'creatures.{cid}: esperado um objeto')
+        extra = sorted(set(item) - allowed)
+        if extra:
+            raise ValueError(f'creatures.{cid}: campos desconhecidos: {", ".join(extra)}')
+        missing = [f for f in CREATURE_FIELDS if f not in item]
+        if missing:
+            raise ValueError(f'creatures.{cid}: campos obrigatórios ausentes: {", ".join(missing)}')
+        spec = item['especie']
+        if not isinstance(spec, str) or not species_schema.ID_RE.fullmatch(spec):
+            raise ValueError(f'creatures.{cid}.especie: identificador de espécie inválido')
+        _finite_vec3(item['posicao'], cid, 'posicao')
+        _finite_number(item['direcao'], cid, 'direcao')
+        if 'ferimentos' in item:
+            wounds = item['ferimentos']
+            if not isinstance(wounds, dict):
+                raise ValueError(f'creatures.{cid}.ferimentos: esperado um objeto')
+            for part, share in wounds.items():
+                if not isinstance(part, str) or not species_schema.ID_RE.fullmatch(part):
+                    raise ValueError(f'creatures.{cid}.ferimentos.{part}: identificador de parte inválido')
+                value = _finite_number(share, cid, f'ferimentos.{part}')
+                if not 0 <= value <= 1:
+                    raise ValueError(f'creatures.{cid}.ferimentos.{part}: use um valor entre 0 e 1')
+        if 'memoria' in item:
+            memory = item['memoria']
+            if not isinstance(memory, list):
+                raise ValueError(f'creatures.{cid}.memoria: esperada uma lista')
+            for index, entry in enumerate(memory):
+                if not isinstance(entry, dict) or set(entry) != {'sentido', 'posicao'}:
+                    raise ValueError(f'creatures.{cid}.memoria[{index}]: campos esperados: sentido, posicao')
+                if not isinstance(entry['sentido'], str) or not entry['sentido']:
+                    raise ValueError(f'creatures.{cid}.memoria[{index}].sentido: esperado texto não vazio')
+                _finite_vec3(entry['posicao'], cid, f'memoria[{index}].posicao')
+        if 'traumas' in item:
+            traumas = item['traumas']
+            if not isinstance(traumas, list):
+                raise ValueError(f'creatures.{cid}.traumas: esperada uma lista')
+            for index, trauma in enumerate(traumas):
+                if not isinstance(trauma, str) or not species_schema.ID_RE.fullmatch(trauma):
+                    raise ValueError(f'creatures.{cid}.traumas[{index}]: identificador inválido')
+        if 'adaptacoes' in item:
+            adaptations = item['adaptacoes']
+            if not isinstance(adaptations, list):
+                raise ValueError(f'creatures.{cid}.adaptacoes: esperada uma lista')
+            for index, entry in enumerate(adaptations):
+                if not isinstance(entry, dict) or set(entry) != {'agente', 'fator'}:
+                    raise ValueError(f'creatures.{cid}.adaptacoes[{index}]: campos esperados: agente, fator')
+                if not isinstance(entry['agente'], str) or not species_schema.ID_RE.fullmatch(entry['agente']):
+                    raise ValueError(f'creatures.{cid}.adaptacoes[{index}].agente: identificador inválido')
+                _finite_number(entry['fator'], cid, f'adaptacoes[{index}].fator')
+        if 'territorio' in item and item['territorio'] is not None:
+            territory = item['territorio']
+            if not isinstance(territory, dict) or set(territory) != {'centro', 'raio'}:
+                raise ValueError(f'creatures.{cid}.territorio: campos esperados: centro, raio')
+            _finite_vec3(territory['centro'], cid, 'territorio.centro')
+            radius = _finite_number(territory['raio'], cid, 'territorio.raio')
+            if radius <= 0:
+                raise ValueError(f'creatures.{cid}.territorio.raio: deve ser maior que zero')
+        if 'hospedeiro' in item and item['hospedeiro'] is not None:
+            host = item['hospedeiro']
+            if not isinstance(host, str) or not species_schema.ID_RE.fullmatch(host):
+                raise ValueError(f'creatures.{cid}.hospedeiro: identificador inválido')
+        if 'casa' in item:
+            casa = item['casa']
+            if (not isinstance(casa, str) or casa not in doc.buildings or
+                    doc.buildings[casa].entities[casa].components['classification'] != 'playable'):
+                raise ValueError(f'creatures.{cid}.casa: casa jogável não encontrada: {casa}')
+
+
 def entities(doc, d):
     if (not isinstance(d, dict) or
-            set(d) - {'removed', 'finishes', 'npcs', 'devices', 'objects',
+            set(d) - {'treatments', 'removed', 'finishes', 'npcs', 'devices', 'objects',
                       'lights', 'sounds', 'acoustics', 'exterior', 'motion', 'ambients', 'players', 'life', 'origins',
-                      'rules', 'properties'} != set(SECTIONS) or
+                      'rules', 'properties', 'items', 'actions', 'creatures'} != set(SECTIONS) or
             not all(isinstance(v, dict) for k, v in d.items() if k != 'finishes')):
         raise ValueError('Estrutura de biblioteca inválida')
     result = originals(doc)
@@ -808,9 +988,13 @@ def validate(doc, d, *, layers=None):
     items = entities(doc, d)
     _validate_devices(doc, d, items)
     _validate_properties(d.get('properties', {}), items)
+    _validate_items(d.get('items', {}))
     _validate_acoustics(d.get('acoustics', {}), items)
     _validate_motion(d.get('motion', {}), d.get('npcs', {}))
     _validate_players(d.get('players', {}))
+    _validate_treatments(d.get('treatments', {}))
+    player_actions.validate(d.get('actions', {}))
+    _validate_creatures(doc, d.get('creatures', {}))
     if 'life' in d:
         life.validate(d['life'])
     validate_finishes(doc, d, items, layers=layers)
@@ -861,12 +1045,16 @@ def affected(old, new):
     targets.update(changed('objects'))
     targets.update(changed('lights'))
     targets.update(changed('sounds'))
+    targets.update(changed('treatments'))
     targets.update(changed('acoustics'))
     targets.update(changed('motion'))
     targets.update(changed('ambients'))
     targets.update(changed('players'))
     targets.update(changed('rules'))
     targets.update(changed('properties'))
+    targets.update(changed('items'))
+    targets.update(changed('actions'))
+    targets.update(changed('creatures'))
     if old.get('life') != new.get('life'):
         targets.add('life')
     for d in (old, new):
@@ -877,9 +1065,11 @@ def affected(old, new):
 
 def preview(path, neighborhood, d, revision):
     d = deepcopy(d)
+    trim_treatments(d)
     trim_ambients(d)
     trim_players(d)
     trim_origins(d)
+    trim_items(d)
     doc = editing.Document(path, neighborhood)
     life.trim(d, [row['id'] for row in doc.data.get('buildings', []) if row.get('classification') == 'street'])
     return doc.preview([], studio=d, token=revision)
@@ -983,6 +1173,14 @@ def _arrange(doc, d, root, action):
             raise ValueError(f'{owner}: escolha um objeto da casa atual')
         library_blueprints.insert(d, entities(doc, d), action['library'], owner, action.get('refs', {}), action.get('values', {}))
         return []
+    if op == 'blueprint_set':
+        created = []
+        items = entities(doc, d)
+        for ident, title in library_blueprints.missing(d, root, action['library']):
+            owner, = _arrange(doc, d, root, dict(op='create_rule', name=title))
+            library_blueprints.insert(d, items | {owner: dict(kind='regra')}, ident, owner, {}, {})
+            created.append(owner)
+        return created
     if op == 'create_light':
         lights = d.setdefault('lights', {})
         new_id, number = _next_scoped_id(root, lights.keys() | originals(doc).keys(), 'light', 'luz')

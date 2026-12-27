@@ -20,6 +20,9 @@ ACTS = {
     'look': (('at',), ()),
     'press': (('action',), ()),
     'hold': (('action', 'seconds'), ()),
+    'key': (('key',), ()),
+    'click': ((), ()),
+    'item': (('do',), ('id',)),
     'say': (('line',), ('timeout',)),
 }
 
@@ -117,6 +120,12 @@ def _step(value, owner, names, lines):
                     'ação inexistente' if holding else 'ação inexistente ou que precisa ficar segurada')
             if holding:
                 _number(value['seconds'], owner, 'seconds', positive=True)
+        elif verb == 'key' and not (isinstance(value['key'], str) and value['key']):
+            raise Invalid(owner, 'key', 'tecla inválida', 'Use o nome da SDL, como Right, Space, 1 ou F3.')
+        elif verb == 'item':
+            _member(value['do'], owner, 'do', live.ITEM, 'operação desconhecida')
+            if (value['do'] == 'stow') != ('id' not in value) or not isinstance(value.get('id', ''), str):
+                raise Invalid(owner, 'id', 'ID ausente ou sobrando', 'stow não recebe ID; as outras operações exigem um.')
         elif verb == 'say' and lines is None:
             raise Invalid(owner, 'act', 'não há falas sem ocorrência', 'Informe "case" no cenário ou retire o passo.')
         elif verb == 'say' and value['line'] not in lines:

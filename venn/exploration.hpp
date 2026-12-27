@@ -21,6 +21,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace venn {
@@ -83,6 +84,9 @@ struct Thing {
     std::optional<Body> box;  // Volume para a mira quando não há colisor; de um NPC, o do lugar na planta.
     std::string device;       // Tipo do aparelho; vazio se não é um.
     bool placed{};            // Peça da Biblioteca.
+    // Onde alguém deita ou senta neste móvel: o quadril e, em radianos, o rumo dos pés. Vazio: não é um assento.
+    struct Rest { glm::vec3 at; float yaw; bool lying; };
+    std::optional<Rest> rest;
 };
 // Espelho posto numa parede ou num móvel; `side` e `up` são os meios lados do vidro.
 struct Mirror { glm::vec3 center, normal, side, up; };
@@ -148,8 +152,13 @@ struct Room {
     std::shared_ptr<const nlohmann::json> blueprints;
     // Perfis de movimento desta cena, para Actors::setMotion; nulo, valem os do pacote.
     std::shared_ptr<const nlohmann::json> profiles;
+    // Criaturas soltas desta cena e as fichas delas: {creatures, species}; nulo quando não há nenhuma.
+    std::shared_ptr<const nlohmann::json> creatures;
     // Personagens jogáveis desta cena além do de sempre.
     std::vector<Playable> players;
+    std::vector<ItemDef> items; // Os que existem nesta cena: os de fábrica e os dela.
+    // `studio.treatments`: o que esta cena muda nos procedimentos de socorro; nulo, valem os de fábrica.
+    std::shared_ptr<const nlohmann::json> treatments;
     std::vector<glm::vec4> lights;
     // Meia aresta do cubo que contém a própria luminária; ela não faz sombra em si.
     std::vector<float> lightRadii;
@@ -223,6 +232,9 @@ public:
     void become(Playable next) { who_ = std::move(next); }
     // Põe o jogador em pé no piso sob a câmera, de qualquer altura; sem cômodos, no terreno.
     void stand(View& view);
+    // O ponto de partida padrão vale para qualquer planta, e pode haver uma parede ou um móvel nele: começa então no
+    // lugar livre mais perto, no mesmo cômodo e no mesmo piso. O de uma ocorrência é do autor e não muda.
+    void clearStart(glm::vec3 eye);
     // Leva o jogador a outro lugar: em pé no piso `feet`, sem o móvel que arrastava nem o que examinava.
     void put(View& view, glm::vec3 feet);
     // Tempo dos blueprints: corre mesmo sem controle do jogador e só para na pausa.
@@ -241,8 +253,8 @@ public:
     bool resume(const Ticket& ticket, std::size_t exit, std::span<const Value> out = {});
     void advance(View& view, Movement input, float dt, Audio& audio);
     void interact();
-    bool focused() const { return inspecting() || focus > 0; }
-    bool inspecting() const { return inspection >= 0; }
+    bool focused() const { return inspecting() || focus > 0 || study; }
+    bool inspecting() const { return inspection >= 0 || (study && study->open); }
     bool pointing() const { return target >= 0 || trigger >= 0 || evidence >= 0; } // Há algo perto sob o olhar, com ou sem uso.
     bool usable() const; // O próximo interact() faz alguma coisa.
     // A casa foi refeita (Room::revision): a mira apontava para os gatilhos de antes, e a do próximo passo vale.
@@ -285,8 +297,8 @@ public:
     RayHit sweep(glm::vec3 origin, glm::vec3 direction, float limit, float radius = 0, const Thing* through = nullptr) const;
     // Piso sob o ponto, ou até 0,5 m acima dele; nulo sem nenhum.
     std::optional<float> ground(glm::vec3 at) const;
-    // Dá para ir a pé de um ponto ao outro com as portas como estão.
-    bool reaches(const View& view, glm::vec3 from, glm::vec3 to);
+    // Dá para ir a pé de um ponto ao outro com as portas como estão. `opens`: gente, que abre as destrancadas.
+    bool reaches(const View& view, glm::vec3 from, glm::vec3 to, bool opens = false);
     // Distância do que está no centro do olhar: a casa ou um NPC dos blueprints.
     float gaze(const View& view, float limit) const;
     // O último uso de algo da casa: a mão do corpo vai até lá. Não muda a mecânica.
@@ -294,13 +306,37 @@ public:
     const Use& use() const { return lastUse; }
     void used(Handling kind, const Grip& grip, int door = -1);
     // O móvel que o jogador arrasta; -1 sem nenhum.
-    int dragging() const { return held; }
+    int dragging() const { return tow && tow->pulled ? tow->body : held; }
+    // Arrasto pedido por uma regra: o corpo `body` segue o jogador a `speed` m/s, com o G solto ou não, até `drop`, uma
+    // queda ou uma troca de lugar. Falso: o corpo não está no piso do jogador, ou ele já arrasta ou examina algo.
+    bool drag(int body, float speed);
+    void drop() { if (tow) tow->pulled = false; }
+    // A peça da Biblioteca que uma regra fez arrastar. Largada, ela fica onde está até quem a pediu gravar o lugar na
+    // cena e chamar `settle`.
+    struct Tow { int body; float speed; Body box; bool pulled = true; };
+    const std::optional<Tow>& towed() const { return tow; }
+    void settle() { tow.reset(); }
+    // Aproxima o olhar de `point` e mostra a nota até o jogador voltar. Vazio: volta já.
+    struct Study { glm::vec3 point; std::string note; float focus = 0; bool open = true; };
+    const std::optional<Study>& studying() const { return study; }
+    void examine(std::optional<Study> what);
+    // Senta o jogador em `at`, com os olhos `eyes` metros acima. Ele olha e usa as coisas, sem andar, até `put` ou `rise`.
+    void sit(View& view, glm::vec3 at, float eyes);
+    void rise() { seat.reset(); }
+    bool seated() const { return seat.has_value(); }
     // Puxador da porta `door` na folha onde ela está agora, do lado de `from`; nulo se a porta não existe.
     std::optional<Grip> knob(int door, glm::vec3 from) const;
     // Portas que os NPCs não abrem; vazio: nenhuma. Repassa ao navegador, também quando ele é recriado.
     void bar(std::span<const uint8_t> locked);
+    bool locked(int door) const { return size_t(door) < locks.size() && locks[door]; }
     // Abre a porta, se ela não está trancada. Fica aberta.
     void open(int door);
+    void shut(int door) { doors[door].open = false; }
+    // `open`: aberta ou abrindo; `angle` em radianos, zero encostada.
+    struct Leaf { float angle; bool open; };
+    Leaf leaf(int door) const { return {doors[door].angle,doors[door].open}; }
+    // A porta trancada que o jogador tentou abrir desde a última pergunta; -1: nenhuma.
+    int refused() { return std::exchange(tried,-1); }
     // Corpo sólido `i` (portas, móveis e paredes) onde está agora; os índices são os de `Room::bodies`.
     const Body& solid(int i) const { return body(i); }
     const Room& house() const { return room; }
@@ -330,7 +366,10 @@ private:
     const Audio* sound = nullptr; // De onde vem a duração das falas gravadas.
     Systems* systems = nullptr; // Sistemas da cena que os nós usam; nulo: nenhum.
     mutable std::vector<int> close, touching; // Rascunho das buscas por corpos.
-    const Body& body(int i) const { return i < room.rug() ? moving[i] : room.bodies[i]; }
+    const Body& body(int i) const { return i < room.rug() ? moving[i] : tow && i == tow->body ? tow->box : room.bodies[i]; }
+    // As buscas de Room, com a peça arrastada, que já não está onde o índice a põe.
+    void within(glm::vec2 low, glm::vec2 high, std::vector<int>& out) const;
+    void along(glm::vec2 a, glm::vec2 b, float pad, std::vector<int>& out) const;
     bool clear(int index, const Body& candidate, glm::vec2 player) const;
     void swing(View& view, int index, float dt);
     void walk(View& view, glm::vec2 delta);
@@ -361,6 +400,11 @@ private:
     struct Door { float angle = 0; bool open = false, blocked = false; };
     std::vector<Door> doors;
     int target = -1, evidence = -1, held = -1, inspection = -1;
+    int tried = -1;
+    std::optional<Tow> tow;
+    std::optional<Study> study;
+    struct Seat { glm::vec3 at; float eyes; };
+    std::optional<Seat> seat;
     int trigger = -1;
     std::vector<uint8_t> states; // Um por luz da planta.
     // Copiar a exploração compartilha a máquina; a cópia chama restart() antes de alterá-la.

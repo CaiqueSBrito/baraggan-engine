@@ -1,0 +1,95 @@
+{
+  "formato": 1,
+  "id": "apoio-que-cede",
+  "versao": 1,
+  "titulo": "Apoio que cede",
+  "grupo": "Casa",
+  "descricao": "Um golpe na estrutura perto do apoio dá um aviso, e segundos depois o trecho desaba e o evento desabou é emitido com o apoio.",
+  "dono": "regra",
+  "refs": {
+    "apoio": {
+      "titulo": "Apoio",
+      "descricao": "O objeto, a porta ou o ponto junto da parede ou do piso que vai ceder."
+    }
+  },
+  "dados": {},
+  "ajustes": {
+    "raio_do_apoio": {
+      "titulo": "Alcance do apoio",
+      "descricao": "Distância até o apoio em que um golpe o abala.",
+      "min": 0.2,
+      "max": 10,
+      "unidade": "m"
+    },
+    "espera": {
+      "titulo": "Tempo até desabar",
+      "descricao": "Quanto o jogador tem para sair depois do aviso.",
+      "min": 0,
+      "max": 60,
+      "unidade": "s"
+    },
+    "raio_da_queda": {
+      "titulo": "Tamanho da queda",
+      "descricao": "Raio do trecho que desaba em volta do apoio.",
+      "min": 0.2,
+      "max": 1.5,
+      "unidade": "m"
+    },
+    "aviso": {
+      "titulo": "Aviso",
+      "descricao": "Texto que aparece quando o apoio é abalado."
+    },
+    "tempo_aviso": {
+      "titulo": "Tempo do aviso",
+      "descricao": "Quanto tempo o aviso fica na tela.",
+      "min": 0,
+      "max": 30,
+      "unidade": "s"
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "golpeada", "type": "casa.golpeada", "values": {}, "x": 12, "y": 12},
+      {"id": "distancia", "type": "alvo.distancia", "values": {"b": "apoio"}, "x": 292, "y": 232},
+      {"id": "perto", "type": "valor.comparar", "values": {}, "operacao": "≤", "x": 572, "y": 232},
+      {"id": "no_apoio", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 12},
+      {"id": "uma_vez", "type": "fluxo.uma_vez", "values": {}, "x": 572, "y": 12},
+      {"id": "estalar", "type": "fluxo.esperar", "values": {"segundos": 0.4}, "x": 852, "y": 12},
+      {"id": "avisar", "type": "tela.avisar", "values": {}, "x": 1132, "y": 12},
+      {"id": "esperar", "type": "fluxo.esperar", "values": {}, "x": 1412, "y": 12},
+      {"id": "desabar", "type": "casa.golpear", "values": {"ponto": "apoio", "forca": 5}, "x": 1692, "y": 12},
+      {"id": "emitir", "type": "evento.emitir", "values": {"nome": "desabou", "alvo": "apoio"}, "x": 1972, "y": 12},
+      {"id": "ler_raio_do_apoio", "type": "variavel.ler", "values": {}, "variavel": "raio_do_apoio", "x": 292, "y": 342},
+      {"id": "ler_aviso", "type": "variavel.ler", "values": {}, "variavel": "aviso", "x": 852, "y": 342},
+      {"id": "ler_tempo_aviso", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 852, "y": 452},
+      {"id": "ler_espera", "type": "variavel.ler", "values": {}, "variavel": "espera", "x": 1132, "y": 342},
+      {"id": "ler_raio_da_queda", "type": "variavel.ler", "values": {}, "variavel": "raio_da_queda", "x": 1412, "y": 342}
+    ],
+    "edges": [
+      ["golpeada.saida", "no_apoio.entrada"],
+      ["golpeada.ponto", "distancia.a"],
+      ["distancia.metros", "perto.a"],
+      ["ler_raio_do_apoio.valor", "perto.b"],
+      ["perto.resultado", "no_apoio.teste"],
+      ["no_apoio.verdadeiro", "uma_vez.entrada"],
+      ["uma_vez.saida", "estalar.entrada"],
+      ["estalar.saida", "avisar.entrada"],
+      ["avisar.saida", "esperar.entrada"],
+      ["esperar.saida", "desabar.entrada"],
+      ["desabar.saida", "emitir.entrada"],
+      ["ler_aviso.valor", "avisar.texto"],
+      ["ler_tempo_aviso.valor", "avisar.segundos"],
+      ["ler_espera.valor", "esperar.segundos"],
+      ["ler_raio_da_queda.valor", "desabar.raio"]
+    ],
+    "parameters": {"apoio": "alvo"},
+    "variables": {
+      "raio_do_apoio": {"tipo": "number", "valor": 2, "ajustavel": true},
+      "espera": {"tipo": "number", "valor": 2.4, "ajustavel": true},
+      "raio_da_queda": {"tipo": "number", "valor": 1.2, "ajustavel": true},
+      "aviso": {"tipo": "text", "valor": "O apoio estalou! Afaste-se.", "ajustavel": true},
+      "tempo_aviso": {"tipo": "number", "valor": 4, "ajustavel": true}
+    }
+  }
+}

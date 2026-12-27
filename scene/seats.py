@@ -258,3 +258,71 @@ def find(directory, d, entities):
         if best:
             result[name] = best[1]
     return result
+
+
+# Deitar: o retângulo do corpo, do quadril para cada ponta e para cada lado, em metros.
+LENGTH, WIDTH = .78, .24
+SOFT = (.14, .24)     # quanto o colchão pode ceder e o travesseiro ou a almofada, subir, a partir do quadril
+COVER = .93           # parte do retângulo que precisa ter apoio
+
+
+@lru_cache(maxsize=256)
+def _bed(file, modified, scale):
+    """Onde um corpo deita neste modelo, com ele na origem e sem giro: (x, y, z, rumo dos pés em graus), ou None."""
+    rest = _rest(file, modified)
+    placed = _Placed(0., 0., 0., scale, 1., 0.)
+    side = CELL * scale
+    x = (rest.x0 + CELL * (np.arange(rest.nx) + .5)) * scale
+    z = (rest.z0 + CELL * (np.arange(rest.nz) + .5)) * scale
+    gx, gz = (g.ravel() for g in np.meshgrid(x, z))
+    top = rest.top.ravel() * scale
+    band = (top >= HEIGHT[0]) & (top <= HEIGHT[1])
+    if band.sum() * side * side < 4 * LENGTH * WIDTH * COVER:
+        return None
+    gx, gz, top = gx[band], gz[band], top[band]
+    middle = np.array((gx.min() + gx.max(), gz.min() + gz.max())) / 2
+    order = np.argsort(np.hypot(gx - middle[0], gz - middle[1]))[:400]
+    along, across = (g.ravel() for g in np.meshgrid(np.arange(-LENGTH, LENGTH + .02, .06),
+                                                    np.arange(-WIDTH, WIDTH + .02, .06)))
+    best = None
+    for yaw in (0., 90.):
+        dx, dz = math.sin(math.radians(yaw)), math.cos(math.radians(yaw))
+        px = gx[order][:, None] + along * dx + across * dz
+        pz = gz[order][:, None] + along * dz - across * dx
+        held, peak = _lookup(rest, placed, px, pz)
+        level = top[order][:, None]
+        good = (held >= level - SOFT[0]) & (peak <= level + SOFT[1])
+        share = good.mean(axis=1)
+        fits = np.flatnonzero(share >= COVER)
+        if not len(fits) or best and share[fits[0]] <= best[0]:
+            continue
+        i = fits[0]
+        # A cabeça vai para a ponta mais alta: a do travesseiro, da cabeceira ou do braço do sofá.
+        ends = [_lookup(rest, placed, gx[order[i]] + s * reach * dx, gz[order[i]] + s * reach * dz)[1]
+                for s in (1, -1) for reach in [np.arange(LENGTH - .3, LENGTH + .4, .04)]]
+        ends = [float(np.max(end, initial=0., where=np.isfinite(end))) for end in ends]
+        best = share[i], (float(gx[order[i]]), float(top[order[i]]), float(gz[order[i]]), yaw + 180. * (ends[0] > ends[1]))
+    return best and best[1]
+
+
+def rests(directory, d, entities):
+    """Onde se acomoda alguém em cada móvel de deitar ou sentar: {id: [x, y, z, rumo dos pés em graus, deitado]}.
+    Só quando algum blueprint acomoda pessoas."""
+    if not any(node['type'] == 'pessoa.acomodar' for graph in d['graphs'].values() for node in graph['nodes']):
+        return {}
+    result = {}
+    for name, item in entities.items():
+        if item['kind'] != 'asset' or not _is_seat(item['resource']):
+            continue
+        file = models.source(directory, d['imports'], item['resource'])
+        modified, scale = file.stat().st_mtime_ns, float(item.get('scale', 1.))
+        x, y, z = item['position']
+        yaw = float(item['yaw'])
+        if bed := _bed(file, modified, scale):
+            c, s = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+            result[name] = [x + c * bed[0] + s * bed[2], y + bed[1], z - s * bed[0] + c * bed[2],
+                            float(_wrap(yaw + bed[3])), True]
+        elif seat := _solve(file, modified, scale, round(yaw, 1), (0, 0, 0), round(yaw, 1)):
+            sx, sy, sz, feet = seat[1]
+            result[name] = [x + sx, y + sy, z + sz, feet, False]
+    return result

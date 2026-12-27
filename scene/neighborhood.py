@@ -751,11 +751,13 @@ def table(doc, d, entities, index, primary=None, previous=None, *, ready=True, f
     root = primary or ''
     studio_data = dict(instances=instances, graphs=d['graphs'], bindings=bindings, finishes=finishes,
                        npcs=npcs, motion=d.get('motion', {}))
-    for section in ('players', 'rules', 'properties'):
+    for section in ('players', 'rules', 'properties', 'items', 'actions'):
         if d.get(section):
             studio_data[section] = d[section]
     if paved := streets.pavement(outdoors.plan):
         studio_data['pavement'] = paved
+    if d.get('treatments'):
+        studio_data['treatments'] = d['treatments']
     data = dict(entities=world, names=names, removed=removed, layers=index['layers'],
                 lamps=index['lamps'], root=root, sound=acoustics.resolve(d, index, root),
                 devices=stage.devices(d, world), fragments=list(fragments),
@@ -765,12 +767,18 @@ def table(doc, d, entities, index, primary=None, previous=None, *, ready=True, f
         data['doors'] = [name for key in _playable(doc, primary) for name in stage.doors(doc.buildings[key])]
     if city is not None:
         data['city'] = life.table(city, outdoors, names)
-    seated = seats.find(doc.path, d, world)
+    seated = seats.find(doc.path.parent, d, world)
     if seated:
         data['seats'] = seated
+    rests = seats.rests(doc.path.parent, d, world)
+    if rests:
+        data['rests'] = rests
     slip = acoustics.slips(d, index, root)
     if any(slip):
         data['slips'] = slip
+    if creatures := stage.creatures(d, positions):
+        data['creatures'] = creatures
+        data['species'] = stage.species(creatures, ready)
     return data, payload, (key, names)
 
 

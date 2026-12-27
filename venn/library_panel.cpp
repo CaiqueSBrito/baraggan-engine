@@ -46,7 +46,7 @@ const Json& readyEntry(const Json& ready, const std::string& id) {
 }
 const char* readyOwner(const Json& entry) {
     const auto& kind = text(entry,"dono");
-    return kind == "switch" ? "Interruptor" : kind == "npc" ? "NPC" : kind == "regra" ? "Regra da cena" : "Objeto";
+    return kind == "switch" ? "Interruptor" : kind == "npc" ? "NPC" : kind == "regra" ? "Regra da cena" : kind == "conjunto" ? "A casa" : "Objeto";
 }
 
 void pushKey(Text key) {

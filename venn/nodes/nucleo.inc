@@ -62,10 +62,12 @@ VENN_BLUEPRINT_NODE("alvo.mostrar", "Mostrar ou esconder", "Alvos", action, "cen
     "Mostra ou esconde o alvo. Escondido, ele também não bloqueia nem responde.")
 VENN_BLUEPRINT_NODE("alvo.mover", "Mover para", "Alvos", action, "cena", "entrada:exec,alvo:alvo!,para:alvo!|saida:exec",
     "Põe o alvo no lugar escolhido de uma vez, no piso mais próximo.")
+VENN_BLUEPRINT_NODE("alvo.dono", "Dono do blueprint", "Alvos", value, "", "|dono:alvo",
+    "Informa o objeto, o interruptor ou o NPC que usa este blueprint. Numa regra da cena, que não é de ninguém, para com erro.")
 VENN_BLUEPRINT_NODE("valor.calcular", "Calcular", "Valores", value, "", "a:number!,b:number!|resultado:number",
     "Faz a conta escolhida com a e b: menos, vezes, dividido, menor ou maior.")
 VENN_BLUEPRINT_PIN("valor.calcular", "operacao", "opções: menos, vezes, dividido, menor, maior")
-VENN_BLUEPRINT_NODE("valor.texto", "Montar texto", "Valores", value, "", "modelo:text!,a:text,n:number|texto:text",
-    "Troca {a} e {n} no modelo pelo texto e pelo número.")
+VENN_BLUEPRINT_NODE("valor.texto", "Montar texto", "Valores", value, "", "modelo:text!,a:text,n:number,b:text|texto:text",
+    "Troca {a} e {b} no modelo pelos textos e {n} pelo número.")
 VENN_BLUEPRINT_NODE("tela.dica", "Mostrar dica", "Tela", action, "cena", "entrada:exec,texto:text!|saida:exec",
-    "Mostra a dica de uso no centro da tela. Texto vazio a tira.")
+    "Mostra a dica de uso no centro da tela. Texto vazio tira a que este blueprint mostrou.")

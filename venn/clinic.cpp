@@ -20,28 +20,6 @@ constexpr const char* kSeverityNames[] = {"Leve", "Moderada", "Grave", "Crítica
 constexpr const char* kBleedingNames[] = {
     "sem hemorragia", "hemorragia leve", "hemorragia moderada", "hemorragia grave"
 };
-constexpr const char* kProcedureNames[] = {
-    "Compressão", "Bandagem", "Torniquete", "Antisséptico", "Cuidado em casa"
-};
-constexpr const char* kProcedureGuides[] = {
-    "Sem material. Estanca sangramento leve; reduz o moderado, mas não substitui a bandagem.",
-    "Uma bandagem. Controla sangramento leve ou moderado; reduza uma hemorragia grave antes de aplicar.",
-    "Um torniquete. Só em braço ou perna, com hemorragia moderada ou grave. No tórax, agrava a lesão.",
-    "Uma dose. Limpa a ferida e trata sinais iniciais de infecção. Controle primeiro o sangramento intenso.",
-    "Apenas em casa. Trata feridas graves, infecção e torniquetes. Não deixe o torniquete apertado por muito tempo."
-};
-constexpr const char* kStageNames[5][2] = {
-    {"Pressionar", "Manter compressão"},
-    {"Comprimir", "Fixar bandagem"},
-    {"Posicionar", "Apertar torniquete"},
-    {"Higienizar", nullptr},
-    {"Estabilizar", "Tratar e fazer curativo"}
-};
-constexpr float kStageSeconds[5][2] = {
-    {3.f, 5.f}, {4.f, 5.f}, {3.f, 2.f}, {6.f, 0.f}, {5.f, 9.f}
-};
-constexpr int kStageCount[] = {2, 2, 2, 1, 2};
-
 constexpr float kExamSeconds = 3.5f;
 constexpr float kSelfRescueSeconds = Clinic::selfRescueSeconds;
 constexpr float kSymptomSeconds = 7.f;
@@ -160,54 +138,6 @@ bool hasInjuryMarker(const nlohmann::json& object)
     return false;
 }
 
-void parseInjury(const nlohmann::json& node, Clinic::Injury& injury)
-{
-    injury.region = static_cast<Clinic::Region>(
-        clampInt(readInt(node, {"regiao", "region"}, 0), 0, 4));
-    injury.severity = static_cast<Clinic::Severity>(
-        clampInt(readInt(node, {"gravidade", "severity"}, 0), 0, 3));
-    injury.bleeding = std::max(0, readInt(node, {"sangramento", "bleeding"}, 0));
-    injury.reopenedBleeding = std::max(0, readInt(node, {"reaberto", "reopenedBleeding"}, 0));
-    injury.infection = std::max(0.f, readFloat(node, {"infeccao", "infection"}, 0.f));
-    injury.contamination = std::max(0.f, readFloat(node, {"contaminacao", "contamination"}, 0.f));
-    injury.recovery = std::clamp(readFloat(node, {"recuperacao", "recovery"}, 0.f), 0.f, 1.f);
-    injury.strain = std::max(0.f, readFloat(node, {"esforco", "strain"}, 0.f));
-    injury.permanent = std::max(0.f, readFloat(node, {"sequela", "permanent"}, 0.f));
-    injury.tourniquetTime = std::max(0.f, readFloat(node, {"tempo_torniquete", "tourniquetTime"}, 0.f));
-    injury.examProgress = std::max(0.f, readFloat(node, {"progresso_exame", "examProgress"}, 0.f));
-    injury.examined = readBool(node, {"examinada", "examined"}, false);
-    injury.dirty = readBool(node, {"suja", "dirty"}, false);
-    injury.dressed = readBool(node, {"curativo", "dressed"}, false);
-    injury.tourniquet = readBool(node, {"torniquete", "tourniquet"}, false);
-    injury.healed = readBool(node, {"curada", "healed"}, false);
-    injury.scar = readBool(node, {"cicatriz", "scar"}, false);
-    injury.warned = readBool(node, {"avisada", "warned"}, false);
-    injury.diagnosedSeverity = static_cast<Clinic::Severity>(
-        clampInt(readInt(node, {"gravidade_exame", "diagnosedSeverity"},
-                         static_cast<int>(injury.severity)), 0, 3));
-    injury.diagnosedBleeding = std::max(0, readInt(node, {"sangramento_exame", "diagnosedBleeding"},
-                                                    injury.bleeding));
-    injury.diagnosedInfection = readBool(node, {"infeccao_exame", "diagnosedInfection"},
-                                         injury.infection > 0.f);
-    readIntArray(node, {"etapas_feitas", "treatmentCompleted"}, injury.treatmentCompleted);
-    readIntArray(node, {"materiais_gastos", "materialsSpent"}, injury.materialsSpent);
-    readIntArray(node, {"etapas", "treatmentStages"}, injury.treatmentStages);
-    readFloatArray(node, {"progresso", "treatmentProgress"}, injury.treatmentProgress);
-    for (int i = 0; i < Clinic::treatmentCount; ++i) {
-        const int count = Clinic::stageCount(static_cast<Clinic::Treatment>(i));
-        injury.treatmentCompleted[i] = std::max(0, injury.treatmentCompleted[i]);
-        injury.materialsSpent[i] = std::max(0, injury.materialsSpent[i]);
-        injury.treatmentStages[i] = clampInt(injury.treatmentStages[i], 0, count);
-        injury.treatmentProgress[i] = std::max(0.f, injury.treatmentProgress[i]);
-        if (injury.treatmentStages[i] >= count) {
-            injury.treatmentProgress[i] = 0.f;
-        } else {
-            injury.treatmentProgress[i] = std::min(injury.treatmentProgress[i],
-                Clinic::stageSeconds(static_cast<Clinic::Treatment>(i), injury.treatmentStages[i]));
-        }
-    }
-}
-
 void fillInjuryJson(nlohmann::json& node, const Clinic::Injury& injury)
 {
     node = nlohmann::json::object();
@@ -294,6 +224,83 @@ void Clinic::Injury::resetTreatment(Treatment treatment)
 // ---------------------------------------------------------------------------
 // CharacterHealth
 // ---------------------------------------------------------------------------
+
+const Clinic::CareTable& Clinic::usualCare()
+{
+    static const CareTable table = [] {
+        CareTable all;
+        size_t next = 0;
+#define VENN_CARE(id, name, guide, stock) all[next++] = {id, name, guide, {}, stock};
+#define VENN_CARE_STAGE(name, seconds) all[next - 1].stages.push_back({name, seconds});
+#include "treatments.inc"
+#undef VENN_CARE_STAGE
+#undef VENN_CARE
+        return all;
+    }();
+    return table;
+}
+
+Clinic::Clinic() : Clinic(usualCare())
+{
+    ruled_ = false;
+}
+
+Clinic::Clinic(CareTable care) : care_(std::move(care)), ruled_(true)
+{
+    bandages_ = care_[static_cast<size_t>(Treatment::Bandage)].stock;
+    antiseptic_ = care_[static_cast<size_t>(Treatment::Clean)].stock;
+    tourniquets_ = care_[static_cast<size_t>(Treatment::Tourniquet)].stock;
+}
+
+Clinic::CareTable Clinic::careOf(const nlohmann::json& treatments)
+{
+    CareTable table = usualCare();
+    for (Care& care : table) {
+        const auto own = treatments.find(care.id);
+        if (own == treatments.end()) continue;
+        care.name = own->value("nome", care.name);
+        care.guide = own->value("guia", care.guide);
+        care.stock = own->value("estoque", care.stock);
+        for (size_t stage = 0; stage < care.stages.size(); ++stage) {
+            if (own->contains("etapas")) care.stages[stage].name = own->at("etapas").at(stage).get<std::string>();
+            if (own->contains("segundos")) care.stages[stage].seconds = own->at("segundos").at(stage).get<float>();
+        }
+    }
+    return table;
+}
+
+Clinic::Injury* Clinic::wound(Region region, Severity severity, int bleeding, float loss)
+{
+    if (ruled_ && life_ <= 0.f) return nullptr;
+    interrupt();
+    life_ = std::max(0.f, life_ - loss);
+    Injury injury;
+    injury.region = region;
+    injury.severity = severity;
+    injury.bleeding = injury.reopenedBleeding = bleeding;
+    injury.dirty = bleeding > 0;
+    injury.scar = severity >= Severity::Severe;
+    injuries_.push_back(injury);
+    if (life_ > 0.f) return &injuries_.back();
+    defeat();
+    return nullptr;
+}
+
+void Clinic::heal(float life, float breath, bool close)
+{
+    life_ = std::clamp(life_ + life, 0.f, fullLife);
+    stamina_ = std::clamp(stamina_ + breath, 0.f, 1.f);
+    if (!close) return;
+    interrupt();
+    bloodLoss_ = 0.f;
+    for (Injury& injury : injuries_) {
+        injury.healed = true;
+        injury.bleeding = 0;
+        injury.recovery = 1.f;
+        injury.tourniquetTime = injury.infection = injury.strain = injury.contamination = 0.f;
+        injury.tourniquet = injury.dressed = injury.dirty = injury.warned = false;
+    }
+}
 
 Clinic Clinic::fromLegacy(int wounds)
 {
@@ -479,7 +486,7 @@ Clinic::Tick Clinic::advance(float realSeconds, float gameSeconds, bool atHome, 
 {
     Tick tick{};
     symptomText_.clear();
-    if (!(realSeconds > 0.f)) return tick;
+    if (!(realSeconds > 0.f) || (ruled_ && life_ <= 0.f)) return tick;
 
     if (atHome) atHome_ = true;
     const bool away = atHome_ || atHome;
@@ -578,6 +585,12 @@ Clinic::Tick Clinic::advance(float realSeconds, float gameSeconds, bool atHome, 
 
 void Clinic::defeat()
 {
+    if (ruled_) {
+        life_ = 0.f;
+        interrupt();
+        defeatPending_ = true;
+        return;
+    }
     if (atHome_ && life_ > 0.f) return;
     interrupt();
     goHome();
@@ -652,7 +665,7 @@ bool Clinic::beginTreatment(int index, Treatment treatment)
         return false;
     }
     if (treatment == Treatment::HomeCare && !atHome_) {
-        notice_ = "Na caçamba da F-1000: F7 para ir para casa.";
+        notice_ = ruled_ ? "Só dá para cuidar disto em casa." : "Na caçamba da F-1000: F7 para ir para casa.";
         return false;
     }
     if (!hasMedical(treatment)) {
@@ -1022,39 +1035,6 @@ const char* Clinic::bleedingName(int bleeding)
     return kBleedingNames[clampInt(bleeding, 0, 3)];
 }
 
-const char* Clinic::procedureName(Treatment treatment)
-{
-    const int index = static_cast<int>(treatment);
-    return validTreatment(index) ? kProcedureNames[index] : "";
-}
-
-const char* Clinic::procedureGuide(Treatment treatment)
-{
-    const int index = static_cast<int>(treatment);
-    return validTreatment(index) ? kProcedureGuides[index] : "";
-}
-
-int Clinic::stageCount(Treatment treatment)
-{
-    const int index = static_cast<int>(treatment);
-    return validTreatment(index) ? kStageCount[index] : 0;
-}
-
-const char* Clinic::stageName(Treatment treatment, int stage)
-{
-    const int index = static_cast<int>(treatment);
-    if (!validTreatment(index) || stage < 0 || stage >= kStageCount[index]) return "";
-    const char* name = kStageNames[index][stage];
-    return name ? name : "";
-}
-
-float Clinic::stageSeconds(Treatment treatment, int stage)
-{
-    const int index = static_cast<int>(treatment);
-    if (!validTreatment(index) || stage < 0 || stage >= kStageCount[index]) return 0.f;
-    return kStageSeconds[index][stage];
-}
-
 // ---------------------------------------------------------------------------
 // Painel ImGui (P06ClinicPanel de VennInterface.cs)
 // ---------------------------------------------------------------------------
@@ -1162,11 +1142,11 @@ void Clinic::draw()
             for (int i = 0; i < treatmentCount; ++i) {
                 const Treatment treatment = static_cast<Treatment>(i);
                 char label[128];
-                std::snprintf(label, sizeof(label), "%d · %s", i + 1, procedureName(treatment));
+                std::snprintf(label, sizeof(label), "%d · %s", i + 1, care(treatment).name.c_str());
                 if (ImGui::Button(label)) beginTreatment(selected_, treatment);
                 ImGui::PushStyleColor(ImGuiCol_Text, kInk);
                 ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + ImGui::GetContentRegionAvail().x);
-                ImGui::TextUnformatted(procedureGuide(treatment));
+                ImGui::TextUnformatted(care(treatment).guide.c_str());
                 ImGui::PopTextWrapPos();
                 ImGui::PopStyleColor();
                 ImGui::Separator();
@@ -1181,7 +1161,7 @@ void Clinic::draw()
                     const Treatment treatment = static_cast<Treatment>(procedure_);
                     const int count = stageCount(treatment);
                     const int stage = clampInt(active.treatmentStages[procedure_], 0, std::max(0, count - 1));
-                    label = stageName(treatment, stage);
+                    label = care(treatment).stages[static_cast<size_t>(stage)].name.c_str();
                     elapsed = active.treatmentProgress[procedure_];
                     duration = std::max(.01f, stageSeconds(treatment, stage));
                 }
@@ -1206,6 +1186,54 @@ void Clinic::draw()
 // ---------------------------------------------------------------------------
 // Persistência
 // ---------------------------------------------------------------------------
+
+void Clinic::parseInjury(const nlohmann::json& node, Injury& injury) const
+{
+    injury.region = static_cast<Region>(
+        clampInt(readInt(node, {"regiao", "region"}, 0), 0, 4));
+    injury.severity = static_cast<Severity>(
+        clampInt(readInt(node, {"gravidade", "severity"}, 0), 0, 3));
+    injury.bleeding = std::max(0, readInt(node, {"sangramento", "bleeding"}, 0));
+    injury.reopenedBleeding = std::max(0, readInt(node, {"reaberto", "reopenedBleeding"}, 0));
+    injury.infection = std::max(0.f, readFloat(node, {"infeccao", "infection"}, 0.f));
+    injury.contamination = std::max(0.f, readFloat(node, {"contaminacao", "contamination"}, 0.f));
+    injury.recovery = std::clamp(readFloat(node, {"recuperacao", "recovery"}, 0.f), 0.f, 1.f);
+    injury.strain = std::max(0.f, readFloat(node, {"esforco", "strain"}, 0.f));
+    injury.permanent = std::max(0.f, readFloat(node, {"sequela", "permanent"}, 0.f));
+    injury.tourniquetTime = std::max(0.f, readFloat(node, {"tempo_torniquete", "tourniquetTime"}, 0.f));
+    injury.examProgress = std::max(0.f, readFloat(node, {"progresso_exame", "examProgress"}, 0.f));
+    injury.examined = readBool(node, {"examinada", "examined"}, false);
+    injury.dirty = readBool(node, {"suja", "dirty"}, false);
+    injury.dressed = readBool(node, {"curativo", "dressed"}, false);
+    injury.tourniquet = readBool(node, {"torniquete", "tourniquet"}, false);
+    injury.healed = readBool(node, {"curada", "healed"}, false);
+    injury.scar = readBool(node, {"cicatriz", "scar"}, false);
+    injury.warned = readBool(node, {"avisada", "warned"}, false);
+    injury.diagnosedSeverity = static_cast<Severity>(
+        clampInt(readInt(node, {"gravidade_exame", "diagnosedSeverity"},
+                         static_cast<int>(injury.severity)), 0, 3));
+    injury.diagnosedBleeding = std::max(0, readInt(node, {"sangramento_exame", "diagnosedBleeding"},
+                                                    injury.bleeding));
+    injury.diagnosedInfection = readBool(node, {"infeccao_exame", "diagnosedInfection"},
+                                         injury.infection > 0.f);
+    readIntArray(node, {"etapas_feitas", "treatmentCompleted"}, injury.treatmentCompleted);
+    readIntArray(node, {"materiais_gastos", "materialsSpent"}, injury.materialsSpent);
+    readIntArray(node, {"etapas", "treatmentStages"}, injury.treatmentStages);
+    readFloatArray(node, {"progresso", "treatmentProgress"}, injury.treatmentProgress);
+    for (int i = 0; i < treatmentCount; ++i) {
+        const int count = stageCount(static_cast<Treatment>(i));
+        injury.treatmentCompleted[i] = std::max(0, injury.treatmentCompleted[i]);
+        injury.materialsSpent[i] = std::max(0, injury.materialsSpent[i]);
+        injury.treatmentStages[i] = clampInt(injury.treatmentStages[i], 0, count);
+        injury.treatmentProgress[i] = std::max(0.f, injury.treatmentProgress[i]);
+        if (injury.treatmentStages[i] >= count) {
+            injury.treatmentProgress[i] = 0.f;
+        } else {
+            injury.treatmentProgress[i] = std::min(injury.treatmentProgress[i],
+                stageSeconds(static_cast<Treatment>(i), injury.treatmentStages[i]));
+        }
+    }
+}
 
 void Clinic::save(nlohmann::json& json) const
 {
@@ -1237,7 +1265,7 @@ void Clinic::save(nlohmann::json& json) const
 
 void Clinic::load(const nlohmann::json& json)
 {
-    const Clinic defaults;
+    const Clinic defaults(care_);
     float life = defaults.life_;
     float bloodLoss = defaults.bloodLoss_;
     bool buried = defaults.buried_;
@@ -1278,9 +1306,9 @@ void Clinic::load(const nlohmann::json& json)
             escapeProgress = std::clamp(readFloat(*node, {"progresso_saida", "escapeProgress"}, 0.f),
                                         0.f, kSelfRescueSeconds);
             rescuePause = std::clamp(readFloat(*node, {"pausa_saida", "rescuePause"}, 0.f), 0.f, 2.f);
-            bandages = std::max(0, readInt(*node, {"bandagens", "bandages"}, 6));
-            antiseptic = std::max(0, readInt(*node, {"antisseptico", "antiseptic"}, 4));
-            tourniquets = std::max(0, readInt(*node, {"torniquetes", "tourniquets"}, 2));
+            bandages = std::max(0, readInt(*node, {"bandagens", "bandages"}, defaults.bandages_));
+            antiseptic = std::max(0, readInt(*node, {"antisseptico", "antiseptic"}, defaults.antiseptic_));
+            tourniquets = std::max(0, readInt(*node, {"torniquetes", "tourniquets"}, defaults.tourniquets_));
             workingInjury = readInt(*node, {"ferida_ativa", "workingInjury"}, -1);
             procedure = readInt(*node, {"procedimento", "procedure"}, -1);
             selected = readInt(*node, {"selecionada", "selected"}, 0);

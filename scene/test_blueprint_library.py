@@ -76,13 +76,44 @@ class ReadyTest(unittest.TestCase):
         catalog = cast.read()
         names = [entry['name'] for entry in (*catalog['characters'], *catalog['extras']) if 'name' in entry]
         forbidden = [re.compile(rf'\b{re.escape(name)}\b', re.IGNORECASE) for name in names]
-        forbidden += [re.compile(rf'\b{word}\b', re.IGNORECASE) for word in ('vigília', 'vigilia', 'venn')]
+        forbidden += [re.compile(r'\bvenn\b', re.IGNORECASE), re.compile(r'\bVIGÍLIA\b')]  # Ficar de vigília é palavra comum.
         ready = library.all_ready()
         self.assertTrue(ready)
         for entry in ready:
             text = json.dumps(entry, ensure_ascii=False)
             for pattern in forbidden:
                 self.assertIsNone(pattern.search(text), f'{entry["id"]} cita {pattern.pattern}')
+
+
+class DataTest(unittest.TestCase):
+    """O que o pronto traz em `dados` entra no projeto sem tocar no que já existe."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        entry = library.load('quadro-de-luz') | {'id': 'com-dados', 'dados': {'actions': {
+            'gravar': dict(rotulo='Gravar', tecla='1'), 'tocar': dict(rotulo='Tocar', tecla='2')}}}
+        entry['graph'] = copy.deepcopy(entry['graph'])
+        entry['graph']['nodes'].append({'id': 'pedida', 'type': 'acao.pedida', 'values': {'acao': 'gravar'}})
+        (Path(folder.name) / 'com-dados.json').write_text(json.dumps(entry), encoding='utf-8')
+        self.addCleanup(setattr, library, 'FOLDER', library.FOLDER)
+        library.FOLDER = Path(folder.name)
+
+    def test_brings_only_what_is_missing_and_twice_is_the_same(self):
+        mine = dict(rotulo='Gravar', tecla='1')
+        d = studio() | {'actions': {'gravar': dict(mine), 'minha': dict(rotulo='Minha', tecla='3')}}
+        library.insert(d, ITEMS, 'com-dados', 'casa/asset/luz', {}, {})
+        self.assertEqual(d['actions'], {'gravar': mine, 'tocar': dict(rotulo='Tocar', tecla='2'), 'minha': dict(rotulo='Minha', tecla='3')})
+        before = copy.deepcopy(d)
+        library.insert(d, ITEMS, 'com-dados', 'casa/asset/luz', {}, {})
+        self.assertEqual(d, before)
+
+    def test_other_definition_is_refused_and_nothing_changes(self):
+        d = studio() | {'actions': {'gravar': dict(rotulo='Outra', tecla='1')}}
+        before = copy.deepcopy(d)
+        with self.assertRaisesRegex(ValueError, 'já define actions.gravar de outro jeito'):
+            library.insert(d, ITEMS, 'com-dados', 'casa/asset/luz', {}, {})
+        self.assertEqual(d, before)
 
 
 class ValidateTest(unittest.TestCase):
@@ -156,6 +187,19 @@ class LibraryCopyTest(unittest.TestCase):
         self.assertNotEqual(plan.read_bytes(), before)
         self._terminal(['undo', '--plan', str(plan)])
         self.assertEqual(plan.read_bytes(), before)
+
+    def test_a_set_adds_one_rule_each_and_only_what_is_missing(self):
+        plan = self._plan('conjunto')
+        house = next(iter(editing.Document(plan, False).buildings))
+        wanted = {entry['id']: entry['prontos'] for entry in library.sets()}
+        for name in ('@investigacao-basica', '@investigacao-completa'):
+            self._apply(plan, self._terminal(['preview', '--plan', str(plan), '--library', name, '--house', house, '--json']))
+            d = json.loads(plan.read_text(encoding='utf-8'))['studio']
+            used = [d['origins'][d['bindings'][rule]['graph']]['blueprint'] for rule in d['rules'] if rule in d['bindings']]
+            self.assertCountEqual(used, wanted[name])
+        doc = editing.Document(plan, False)
+        with self.assertRaisesRegex(ValueError, 'já tem todos'):
+            studio_module.arrange(doc, copy.deepcopy(studio_module.contents(doc.data)), house, dict(op='blueprint_set', library=name))
 
     def test_diff_original_e_modificado_depois_de_editar_variavel(self):
         plan = self._plan('diff')

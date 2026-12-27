@@ -18,7 +18,8 @@ BUILD = Path(__file__).resolve().parents[1] / 'build'
 UPSCALE = ('off', 'native', 'quality', 'balanced', 'performance')
 WEATHER = ('dry', 'rain', 'storm')
 SECTIONS = ('residents', 'inventory', 'contract', 'evidence', 'player', 'dialogue', 'doors', 'npcs', 'creatures',
-            'hint', 'message', 'clock', 'power')
+            'hint', 'message', 'clock', 'power', 'interface')
+ITEM = ('take', 'store', 'equip', 'stow', 'carry')
 CASE = ('state', 'act', 'wait', 'why')  # respondem com a falha estruturada em vez de lançar
 
 
@@ -169,6 +170,14 @@ def play(args):
         if len(args.at) not in (1, 3):
             raise ValueError('--at recebe um ID ou X Y Z')
         return request('act', verb=verb, at=args.at[0] if len(args.at) == 1 else [float(v) for v in args.at])
+    if verb == 'key':
+        return request('act', verb=verb, key=args.name)
+    if verb == 'click':
+        return request('act', verb=verb)
+    if verb == 'item':
+        if (args.do == 'stow') != (args.id is None):
+            raise ValueError('stow não recebe ID; take, store, equip e carry exigem um')
+        return request('act', verb=verb, do=args.do, **({'id': args.id} if args.id else {}))
     if verb == 'press':
         return request('act', verb=verb, action=args.name)
     if verb == 'hold':
@@ -305,6 +314,11 @@ def register(commands):
     walk.add_argument('--timeout', type=float, default=20)
     verbs.add_parser('look').add_argument('--at', nargs='+', required=True, help='ID ou X Y Z')
     verbs.add_parser('press').add_argument('name', metavar='AÇÃO')
+    verbs.add_parser('key', help='Apertar uma tecla pelo nome da SDL').add_argument('name', metavar='TECLA')
+    verbs.add_parser('click', help='Clicar no meio da tela, como o disparo da foto')
+    item = verbs.add_parser('item', help='Usar os botões do inventário e dos aparelhos')
+    item.add_argument('do', choices=ITEM)
+    item.add_argument('id', nargs='?', metavar='ID')
     hold = verbs.add_parser('hold')
     hold.add_argument('name', metavar='AÇÃO')
     hold.add_argument('--seconds', type=float, required=True)

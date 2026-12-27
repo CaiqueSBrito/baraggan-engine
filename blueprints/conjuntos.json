@@ -1,0 +1,12 @@
+{
+  "investigacao-basica": {
+    "titulo": "Investigação básica",
+    "descricao": "Caderno, desfecho por vestígios, pagamento, relatório, guia com dificuldade, salvar, lanterna e tranca. Ponha o pronto Vestígio nos objetos e a propriedade pagador em quem paga.",
+    "prontos": ["caderno", "desfecho-por-vestigios", "pagamento", "relatorio", "guia-e-dificuldade", "salvar-e-carregar", "lanterna", "porta-tranca"]
+  },
+  "investigacao-completa": {
+    "titulo": "Investigação completa",
+    "descricao": "A investigação básica com objetivos, lições, vigília e clima por horário. A vigília pede a propriedade vigilia no ponto de espera.",
+    "prontos": ["caderno", "desfecho-por-vestigios", "pagamento", "relatorio", "guia-e-dificuldade", "salvar-e-carregar", "lanterna", "porta-tranca", "rota-guiada", "licoes", "vigilia", "clima-por-horario"]
+  }
+}

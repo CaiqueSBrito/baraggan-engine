@@ -77,7 +77,18 @@ public:
     glm::vec3 center(std::string_view id) const;
     // Aparelhos da casa no lugar em que estão agora; o gravador portátil não tem modelo na cena.
     void placed(const std::function<void(const DevicePlacement&, bool carried)>& visit) const;
-    void openPanelFor(std::string_view id);
+    void openPanelFor(std::string_view id, bool alone = false); // `alone`: os controles são só deste aparelho.
+
+    // Qualquer aparelho pelo id. Falso ou vazio: ele não existe, ou não é do tipo que faz isso.
+    bool on(std::string_view id) const;      // TV e caixa ligadas; gravador com a fita a correr.
+    bool plugged(std::string_view id) const; // Na tomada; o gravador usa pilha.
+    bool setOn(std::string_view id, bool on);
+    bool take(std::string_view id);                 // Caixa ou gravador, com as mãos livres.
+    void put(std::string_view id, glm::vec3 base);  // Apoiado aqui, fora das mãos.
+    glm::vec3 base(std::string_view id) const;
+    void select(std::string_view id);               // O transporte e o painel passam a ser deste.
+    std::string_view tape(std::string_view id) const; // gravando, tocando, repetindo ou parada.
+    std::size_t archived(std::string_view id) const;
 
     // Rede elétrica da casa; puxar a tomada é independente do disjuntor.
     void setMains(bool powered);
@@ -114,7 +125,9 @@ public:
     // Eventos do mundo filtrados por alcance/oclusão em cada gravador ativo.
     bool recordEvent(CueKind kind, glm::vec3 position, float strength, const char* label = nullptr);
 
-    // Tick da simulação. Deve ser chamado uma vez por avanço do Case.
+    // Tick da simulação, uma vez por avanço do jogo. `elapsed`: segundos do jogo, para datar as fitas. Devolve a força
+    // da microfonia que alguma fita toca agora.
+    float advance(const Acoustics& acoustics, const View& view, double elapsed, Audio& audio, float dt, bool mains);
     void advance(const Acoustics& acoustics, const View& view, GameState& state, Audio& audio, float dt, bool mains);
     // Fecha o painel quando o jogador muda de contexto (cabine/caderno/ajuda).
     void setContext(bool inCab, bool notebook, bool help);

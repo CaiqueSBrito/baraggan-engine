@@ -1,0 +1,98 @@
+{
+  "formato": 1,
+  "id": "rota-guiada",
+  "versao": 1,
+  "titulo": "Rota guiada",
+  "grupo": "Aprendizado",
+  "descricao": "Mostra um objetivo por vez: o primeiro até o evento escolhido, o segundo até a partida ter resultado e o terceiro até o outro evento.",
+  "dono": "regra",
+  "refs": {},
+  "dados": {},
+  "ajustes": {
+    "objetivo_1": {
+      "titulo": "Primeiro objetivo"
+    },
+    "evento_1": {
+      "titulo": "Evento do primeiro",
+      "descricao": "O evento que cumpre o primeiro objetivo."
+    },
+    "objetivo_2": {
+      "titulo": "Segundo objetivo"
+    },
+    "objetivo_3": {
+      "titulo": "Terceiro objetivo"
+    },
+    "evento_3": {
+      "titulo": "Evento do terceiro",
+      "descricao": "O evento que cumpre o terceiro objetivo."
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "inicio", "type": "evento.inicio", "values": {}, "x": 292, "y": 12},
+      {"id": "mostrar_1", "type": "tela.objetivo", "values": {"tecla": "collect"}, "x": 572, "y": 12},
+      {"id": "ler_objetivo_1", "type": "variavel.ler", "values": {}, "variavel": "objetivo_1", "x": 292, "y": 110},
+      {"id": "cumpriu_1", "type": "evento.recebido", "values": {}, "x": 292, "y": 238},
+      {"id": "ler_evento_1", "type": "variavel.ler", "values": {}, "variavel": "evento_1", "x": 12, "y": 238},
+      {"id": "antes_2", "type": "valor.comparar", "values": {"b": 2}, "operacao": "<", "x": 292, "y": 384},
+      {"id": "ler_passo", "type": "variavel.ler", "values": {}, "variavel": "passo", "x": 12, "y": 336},
+      {"id": "se_antes_2", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 238},
+      {"id": "numero_2", "type": "valor.somar", "values": {"a": 2, "b": 0}, "x": 572, "y": 360},
+      {"id": "avancar_2", "type": "variavel.gravar", "values": {}, "variavel": "passo", "x": 852, "y": 238},
+      {"id": "mostrar_2", "type": "tela.objetivo", "values": {}, "x": 1132, "y": 238},
+      {"id": "ler_objetivo_2", "type": "variavel.ler", "values": {}, "variavel": "objetivo_2", "x": 852, "y": 360},
+      {"id": "cumpriu_2", "type": "partida.encerrou", "values": {}, "x": 292, "y": 536},
+      {"id": "antes_3", "type": "valor.comparar", "values": {"b": 3}, "operacao": "<", "x": 292, "y": 658},
+      {"id": "ler_passo_2", "type": "variavel.ler", "values": {}, "variavel": "passo", "x": 12, "y": 536},
+      {"id": "se_antes_3", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 536},
+      {"id": "numero_3", "type": "valor.somar", "values": {"a": 3, "b": 0}, "x": 572, "y": 658},
+      {"id": "avancar_3", "type": "variavel.gravar", "values": {}, "variavel": "passo", "x": 852, "y": 536},
+      {"id": "mostrar_3", "type": "tela.objetivo", "values": {"tecla": "talk"}, "x": 1132, "y": 536},
+      {"id": "ler_objetivo_3", "type": "variavel.ler", "values": {}, "variavel": "objetivo_3", "x": 852, "y": 658},
+      {"id": "cumpriu_3", "type": "evento.recebido", "values": {}, "x": 292, "y": 810},
+      {"id": "ler_evento_3", "type": "variavel.ler", "values": {}, "variavel": "evento_3", "x": 12, "y": 810},
+      {"id": "no_terceiro", "type": "valor.comparar", "values": {"b": 3}, "operacao": "=", "x": 292, "y": 956},
+      {"id": "ler_passo_3", "type": "variavel.ler", "values": {}, "variavel": "passo", "x": 12, "y": 908},
+      {"id": "se_no_terceiro", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 810},
+      {"id": "numero_4", "type": "valor.somar", "values": {"a": 4, "b": 0}, "x": 572, "y": 932},
+      {"id": "avancar_4", "type": "variavel.gravar", "values": {}, "variavel": "passo", "x": 852, "y": 810},
+      {"id": "tirar", "type": "tela.objetivo", "values": {"texto": ""}, "x": 1132, "y": 810}
+    ],
+    "edges": [
+      ["inicio.saida", "mostrar_1.entrada"],
+      ["ler_objetivo_1.valor", "mostrar_1.texto"],
+      ["ler_evento_1.valor", "cumpriu_1.nome"],
+      ["ler_passo.valor", "antes_2.a"],
+      ["cumpriu_1.saida", "se_antes_2.entrada"],
+      ["antes_2.resultado", "se_antes_2.teste"],
+      ["se_antes_2.verdadeiro", "avancar_2.entrada"],
+      ["numero_2.resultado", "avancar_2.valor"],
+      ["avancar_2.saida", "mostrar_2.entrada"],
+      ["ler_objetivo_2.valor", "mostrar_2.texto"],
+      ["ler_passo_2.valor", "antes_3.a"],
+      ["cumpriu_2.saida", "se_antes_3.entrada"],
+      ["antes_3.resultado", "se_antes_3.teste"],
+      ["se_antes_3.verdadeiro", "avancar_3.entrada"],
+      ["numero_3.resultado", "avancar_3.valor"],
+      ["avancar_3.saida", "mostrar_3.entrada"],
+      ["ler_objetivo_3.valor", "mostrar_3.texto"],
+      ["ler_evento_3.valor", "cumpriu_3.nome"],
+      ["ler_passo_3.valor", "no_terceiro.a"],
+      ["cumpriu_3.saida", "se_no_terceiro.entrada"],
+      ["no_terceiro.resultado", "se_no_terceiro.teste"],
+      ["se_no_terceiro.verdadeiro", "avancar_4.entrada"],
+      ["numero_4.resultado", "avancar_4.valor"],
+      ["avancar_4.saida", "tirar.entrada"]
+    ],
+    "parameters": {},
+    "variables": {
+      "objetivo_1": {"tipo": "text", "valor": "Encontre um vestígio.", "ajustavel": true},
+      "evento_1": {"tipo": "text", "valor": "registrado", "ajustavel": true},
+      "objetivo_2": {"tipo": "text", "valor": "Encontre os outros vestígios.", "ajustavel": true},
+      "objetivo_3": {"tipo": "text", "valor": "Receba o pagamento.", "ajustavel": true},
+      "evento_3": {"tipo": "text", "valor": "pago", "ajustavel": true},
+      "passo": {"tipo": "number", "valor": 1, "ajustavel": false}
+    }
+  }
+}

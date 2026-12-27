@@ -1,0 +1,146 @@
+{
+  "formato": 1,
+  "id": "som-que-expulsa",
+  "versao": 1,
+  "titulo": "Som que expulsa",
+  "grupo": "Criaturas",
+  "descricao": "Quando o som do aparelho chega forte ao hospedeiro por tempo bastante, a criatura sai, é lançada e fica com uma parte exposta.",
+  "dono": "regra",
+  "refs": {
+    "criatura": {
+      "titulo": "Criatura",
+      "descricao": "Criatura solta da cena."
+    },
+    "hospedeiro": {
+      "titulo": "Hospedeiro",
+      "descricao": "Pessoa que abriga a criatura."
+    },
+    "aparelho": {
+      "titulo": "Aparelho",
+      "descricao": "Aparelho ligado que faz o som."
+    }
+  },
+  "dados": {},
+  "ajustes": {
+    "alcance": {
+      "titulo": "Alcance do som",
+      "descricao": "Distância em que o som ainda chega.",
+      "min": 0.1,
+      "max": 32,
+      "unidade": "m"
+    },
+    "limiar": {
+      "titulo": "Força do som",
+      "descricao": "Quanto do som precisa chegar ao hospedeiro, de 0 a 1.",
+      "min": 0,
+      "max": 1
+    },
+    "tempo_som": {
+      "titulo": "Tempo de som",
+      "descricao": "Quanto tempo seguido de som expulsa a criatura.",
+      "min": 0.5,
+      "max": 60,
+      "unidade": "s"
+    },
+    "parte_exposta": {
+      "titulo": "Parte exposta",
+      "descricao": "ID da parte da ficha que fica vulnerável."
+    },
+    "tempo_exposta": {
+      "titulo": "Tempo exposta",
+      "descricao": "Quanto tempo a parte fica vulnerável.",
+      "min": 0.5,
+      "max": 60,
+      "unidade": "s"
+    },
+    "aviso": {
+      "titulo": "Aviso",
+      "descricao": "Texto mostrado quando a criatura é expulsa."
+    },
+    "tempo_aviso": {
+      "titulo": "Tempo do aviso",
+      "descricao": "Quanto tempo o aviso fica na tela.",
+      "min": 0,
+      "max": 30,
+      "unidade": "s"
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "tick", "type": "evento.intervalo", "values": {"segundos": 0.5}, "x": 12, "y": 12},
+      {"id": "ap", "type": "aparelho.estado", "values": {"aparelho": "aparelho"}, "x": 12, "y": 200},
+      {"id": "cr", "type": "criatura.estado", "values": {"criatura": "criatura"}, "x": 12, "y": 330},
+      {"id": "ler_alcance", "type": "variavel.ler", "values": {}, "x": 12, "y": 480, "variavel": "alcance"},
+      {"id": "som", "type": "som.recebido", "values": {"fonte": "aparelho", "ouvinte": "hospedeiro"}, "x": 292, "y": 480},
+      {"id": "ler_limiar", "type": "variavel.ler", "values": {}, "x": 292, "y": 620, "variavel": "limiar"},
+      {"id": "forte", "type": "valor.comparar", "values": {}, "x": 572, "y": 480, "operacao": "≥"},
+      {"id": "escondida", "type": "valor.nao", "values": {}, "x": 292, "y": 380},
+      {"id": "dentro", "type": "valor.e", "values": {}, "x": 572, "y": 330},
+      {"id": "ouve", "type": "valor.e", "values": {}, "x": 572, "y": 200},
+      {"id": "tudo", "type": "valor.e", "values": {}, "x": 852, "y": 250},
+      {"id": "cond", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 12},
+      {"id": "zero", "type": "valor.somar", "values": {"a": 0, "b": 0}, "x": 852, "y": 450},
+      {"id": "zerar", "type": "variavel.gravar", "values": {}, "x": 1132, "y": 250, "variavel": "ouvido"},
+      {"id": "ler_ouvido", "type": "variavel.ler", "values": {}, "x": 1132, "y": 400, "variavel": "ouvido"},
+      {"id": "somar", "type": "valor.somar", "values": {"b": 0.5}, "x": 1132, "y": 500},
+      {"id": "contar", "type": "variavel.gravar", "values": {}, "x": 1132, "y": 12, "variavel": "ouvido"},
+      {"id": "ler_tempo_som", "type": "variavel.ler", "values": {}, "x": 1412, "y": 250, "variavel": "tempo_som"},
+      {"id": "basta", "type": "valor.comparar", "values": {}, "x": 1412, "y": 150, "operacao": "≥"},
+      {"id": "cond_tempo", "type": "fluxo.condicao", "values": {}, "x": 1412, "y": 12},
+      {"id": "recomecar", "type": "variavel.gravar", "values": {}, "x": 1692, "y": 12, "variavel": "ouvido"},
+      {"id": "soltar", "type": "criatura.hospedar", "values": {"criatura": "criatura", "ligada": false}, "x": 1972, "y": 12},
+      {"id": "lancar", "type": "criatura.ir", "values": {"criatura": "criatura", "modo": "lançar", "para": "hospedeiro"}, "x": 2252, "y": 12},
+      {"id": "ler_parte_exposta", "type": "variavel.ler", "values": {}, "x": 2252, "y": 200, "variavel": "parte_exposta"},
+      {"id": "ler_tempo_exposta", "type": "variavel.ler", "values": {}, "x": 2252, "y": 300, "variavel": "tempo_exposta"},
+      {"id": "expor", "type": "criatura.expor", "values": {"criatura": "criatura"}, "x": 2532, "y": 12},
+      {"id": "ler_aviso", "type": "variavel.ler", "values": {}, "x": 2532, "y": 200, "variavel": "aviso"},
+      {"id": "ler_tempo_aviso", "type": "variavel.ler", "values": {}, "x": 2532, "y": 300, "variavel": "tempo_aviso"},
+      {"id": "avisar", "type": "tela.avisar", "values": {}, "x": 2812, "y": 12}
+    ],
+    "edges": [
+      ["tick.saida", "cond.entrada"],
+      ["cr.visivel", "escondida.a"],
+      ["cr.viva", "dentro.a"],
+      ["escondida.resultado", "dentro.b"],
+      ["ler_alcance.valor", "som.alcance"],
+      ["som.intensidade", "forte.a"],
+      ["ler_limiar.valor", "forte.b"],
+      ["ap.ligado", "ouve.a"],
+      ["forte.resultado", "ouve.b"],
+      ["ouve.resultado", "tudo.a"],
+      ["dentro.resultado", "tudo.b"],
+      ["tudo.resultado", "cond.teste"],
+      ["cond.falso", "zerar.entrada"],
+      ["zero.resultado", "zerar.valor"],
+      ["zero.resultado", "recomecar.valor"],
+      ["cond.verdadeiro", "contar.entrada"],
+      ["ler_ouvido.valor", "somar.a"],
+      ["somar.resultado", "contar.valor"],
+      ["contar.saida", "cond_tempo.entrada"],
+      ["ler_ouvido.valor", "basta.a"],
+      ["ler_tempo_som.valor", "basta.b"],
+      ["basta.resultado", "cond_tempo.teste"],
+      ["cond_tempo.verdadeiro", "recomecar.entrada"],
+      ["recomecar.saida", "soltar.entrada"],
+      ["soltar.saida", "lancar.entrada"],
+      ["lancar.saida", "expor.entrada"],
+      ["ler_parte_exposta.valor", "expor.parte"],
+      ["ler_tempo_exposta.valor", "expor.segundos"],
+      ["expor.saida", "avisar.entrada"],
+      ["ler_aviso.valor", "avisar.texto"],
+      ["ler_tempo_aviso.valor", "avisar.segundos"]
+    ],
+    "parameters": {"criatura": "alvo", "hospedeiro": "alvo", "aparelho": "alvo"},
+    "variables": {
+      "ouvido": {"tipo": "number", "valor": 0, "ajustavel": false},
+      "alcance": {"tipo": "number", "valor": 8, "ajustavel": true},
+      "limiar": {"tipo": "number", "valor": 0.4, "ajustavel": true},
+      "tempo_som": {"tipo": "number", "valor": 3, "ajustavel": true},
+      "parte_exposta": {"tipo": "text", "valor": "nucleo", "ajustavel": true},
+      "tempo_exposta": {"tipo": "number", "valor": 4, "ajustavel": true},
+      "aviso": {"tipo": "text", "valor": "A criatura foi expulsa!", "ajustavel": true},
+      "tempo_aviso": {"tipo": "number", "valor": 4, "ajustavel": true}
+    }
+  }
+}

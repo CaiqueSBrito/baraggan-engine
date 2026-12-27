@@ -46,6 +46,7 @@ public:
         const Ambient& ambient;
         std::span<const Inhabitant> inhabitants;
         std::span<const Noise> noises; // Os que começaram neste quadro.
+        std::span<const uint8_t> seals = {}; // Portas de fresta vedada, por folha.
     };
     struct Aim { int creature = -1, part = -1; float distance = 0; };
 
@@ -57,6 +58,8 @@ public:
     Creature& creature(size_t i) { return creatures[i].body; }
     const Creature& creature(size_t i) const { return creatures[i].body; }
     const std::string& id(size_t i) const { return creatures[i].id; }
+    void setHost(size_t i, std::string host) { creatures[i].host = std::move(host); }
+    const std::string& host(size_t i) const { return creatures[i].host; }
 
     // Sem caixas, o tiro fere só o corpo.
     void shape(std::string_view species, std::span<const PartBox> boxes);
@@ -71,6 +74,8 @@ public:
     Aim aim(glm::vec3 origin, glm::vec3 direction, float limit) const;
 
     void save(nlohmann::json& out) const;
+    // Confere o estado salvo sem alterar nada; lança std::invalid_argument em erro.
+    void check(const nlohmann::json& in) const;
     // Em erro, lança com a causa e não altera nada.
     void restore(const nlohmann::json& in);
     // Fica com as criaturas de `staged`, feito dos mesmos membros, e mantém as caixas e a navegação.

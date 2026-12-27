@@ -14,6 +14,14 @@ enum class Gear : uint8_t {
     Flashlight, Camera, Sensor, Recorder, ContactMic, Ultraviolet, Thermal, SampleKit, Shotgun, Hammer, Trap, Person, Count
 };
 std::optional<Gear> gearNamed(std::string_view id); // Pelos ids de gear.inc.
+// Item que se leva, guarda ou põe na cena.
+struct ItemDef {
+    std::string id, name;
+    std::string model; // Aparelho do elenco que o mostra na mão e na cena; vazio: não aparece.
+    int limit = 99;    // Quantos cabem na mão.
+};
+// Os de gear.inc mais a seção `items` da planta, já validada. O mesmo id troca o nome, o modelo e o limite.
+std::vector<ItemDef> itemsOf(const nlohmann::json& items);
 using GearSet = std::bitset<size_t(Gear::Count)>;
 
 // Quem se joga. Os valores daqui são os do personagem de sempre; a cena descreve os outros em `players`.

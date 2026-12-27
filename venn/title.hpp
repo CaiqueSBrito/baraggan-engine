@@ -59,6 +59,7 @@ public:
         enum class Kind {
             None,
             StartFree,
+            ContinueFree,
             StartOccurrence,
             ContinueOccurrence,
             Resume,
@@ -74,7 +75,7 @@ public:
     };
 
     struct LatestSave {
-        int occurrenceIndex = -1;
+        int occurrenceIndex = -1; // -1: a partida livre.
         std::string title;
         std::string when;
     };

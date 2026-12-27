@@ -1,0 +1,85 @@
+{
+  "formato": 1,
+  "id": "criatura-soterrada",
+  "versao": 1,
+  "titulo": "Criatura soterrada",
+  "grupo": "Criaturas",
+  "descricao": "Ao receber o evento desabou, prende e esconde criaturas no raio atingido até o prazo vencer.",
+  "dono": "regra",
+  "refs": {},
+  "dados": {},
+  "ajustes": {
+    "raio": {
+      "titulo": "Raio",
+      "descricao": "Alcance do desabamento em metros.",
+      "min": 0.5,
+      "max": 20,
+      "unidade": "m"
+    },
+    "segundos": {
+      "titulo": "Segundos soterrada",
+      "descricao": "Tempo que cada criatura fica presa e escondida.",
+      "min": 1,
+      "max": 600,
+      "unidade": "s"
+    },
+    "aviso_saiu": {
+      "titulo": "Aviso ao sair",
+      "descricao": "Texto mostrado quando a criatura sai dos escombros. Use {a} para o nome dela."
+    },
+    "tempo_aviso": {
+      "titulo": "Tempo do aviso",
+      "descricao": "Quanto tempo o aviso fica na tela.",
+      "min": 0,
+      "max": 30,
+      "unidade": "s"
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "desabou", "type": "evento.recebido", "values": {"nome": "desabou"}, "x": 12, "y": 12},
+      {"id": "ler_raio", "type": "variavel.ler", "values": {}, "variavel": "raio", "x": 12, "y": 150},
+      {"id": "ler_segundos", "type": "variavel.ler", "values": {}, "variavel": "segundos", "x": 12, "y": 240},
+      {"id": "cada", "type": "fluxo.para_cada", "values": {"grupo": "criatura"}, "x": 292, "y": 12},
+      {"id": "prender", "type": "criatura.prender", "values": {}, "x": 572, "y": 12},
+      {"id": "esconder", "type": "alvo.mostrar", "values": {"visivel": false}, "x": 852, "y": 12},
+      {"id": "prazo", "type": "alvo.prazo", "values": {"nome": "soterrada", "pelo_relogio": false}, "x": 1132, "y": 12},
+      {"id": "venceu", "type": "alvo.venceu", "values": {"nome": "soterrada"}, "x": 12, "y": 380},
+      {"id": "mostrar", "type": "alvo.mostrar", "values": {"visivel": true}, "x": 292, "y": 380},
+      {"id": "nome", "type": "alvo.nome", "values": {}, "x": 292, "y": 490},
+      {"id": "ler_aviso", "type": "variavel.ler", "values": {}, "variavel": "aviso_saiu", "x": 572, "y": 490},
+      {"id": "texto", "type": "valor.texto", "values": {}, "x": 852, "y": 490},
+      {"id": "ler_tempo", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 852, "y": 590},
+      {"id": "avisar", "type": "tela.avisar", "values": {}, "x": 1132, "y": 380}
+    ],
+    "edges": [
+      ["desabou.saida", "cada.entrada"],
+      ["desabou.alvo", "cada.centro"],
+      ["ler_raio.valor", "cada.raio"],
+      ["cada.corpo", "prender.entrada"],
+      ["cada.alvo", "prender.criatura"],
+      ["ler_segundos.valor", "prender.segundos"],
+      ["prender.saida", "esconder.entrada"],
+      ["cada.alvo", "esconder.alvo"],
+      ["esconder.saida", "prazo.entrada"],
+      ["cada.alvo", "prazo.alvo"],
+      ["ler_segundos.valor", "prazo.segundos"],
+      ["venceu.saida", "mostrar.entrada"],
+      ["venceu.alvo", "mostrar.alvo"],
+      ["mostrar.saida", "avisar.entrada"],
+      ["venceu.alvo", "nome.alvo"],
+      ["ler_aviso.valor", "texto.modelo"],
+      ["nome.nome", "texto.a"],
+      ["texto.texto", "avisar.texto"],
+      ["ler_tempo.valor", "avisar.segundos"]
+    ],
+    "parameters": {},
+    "variables": {
+      "raio": {"tipo": "number", "valor": 3, "ajustavel": true},
+      "segundos": {"tipo": "number", "valor": 30, "ajustavel": true},
+      "aviso_saiu": {"tipo": "text", "valor": "{a} saiu dos escombros.", "ajustavel": true},
+      "tempo_aviso": {"tipo": "number", "valor": 4, "ajustavel": true}
+    }
+  }
+}

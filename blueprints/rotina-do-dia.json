@@ -1,0 +1,148 @@
+{
+  "formato": 1,
+  "id": "rotina-do-dia",
+  "versao": 1,
+  "titulo": "Rotina do dia",
+  "grupo": "Pessoas",
+  "descricao": "A pessoa vai a um lugar de manhã, a outro à tarde e a outro à noite, e fica na pose escolhida em cada um. Ferida demais para andar, ela não vai.",
+  "dono": "npc",
+  "refs": {
+    "pessoa": {
+      "titulo": "Pessoa",
+      "descricao": "Quem segue a rotina: escolha o próprio NPC."
+    },
+    "lugar_manha": {
+      "titulo": "Lugar da manhã",
+      "descricao": "Aonde a pessoa vai na hora da manhã."
+    },
+    "lugar_tarde": {
+      "titulo": "Lugar da tarde",
+      "descricao": "Aonde a pessoa vai na hora da tarde."
+    },
+    "lugar_noite": {
+      "titulo": "Lugar da noite",
+      "descricao": "Aonde a pessoa vai na hora da noite."
+    }
+  },
+  "dados": {},
+  "ajustes": {
+    "hora_manha": {
+      "titulo": "Hora da manhã",
+      "descricao": "Em segundos desde a meia-noite: 7 h são 25200.",
+      "min": 0,
+      "max": 86399,
+      "unidade": "s"
+    },
+    "pose_manha": {
+      "titulo": "Pose da manhã",
+      "descricao": "Uma das poses de Animar NPC, como Em pé, Sentado, Comendo ou Dormindo."
+    },
+    "hora_tarde": {
+      "titulo": "Hora da tarde",
+      "descricao": "Em segundos desde a meia-noite: 7 h são 25200.",
+      "min": 0,
+      "max": 86399,
+      "unidade": "s"
+    },
+    "pose_tarde": {
+      "titulo": "Pose da tarde",
+      "descricao": "Uma das poses de Animar NPC, como Em pé, Sentado, Comendo ou Dormindo."
+    },
+    "hora_noite": {
+      "titulo": "Hora da noite",
+      "descricao": "Em segundos desde a meia-noite: 7 h são 25200.",
+      "min": 0,
+      "max": 86399,
+      "unidade": "s"
+    },
+    "pose_noite": {
+      "titulo": "Pose da noite",
+      "descricao": "Uma das poses de Animar NPC, como Em pé, Sentado, Comendo ou Dormindo."
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "hora_manha", "type": "relogio.chegou", "values": {}, "x": 12, "y": 12},
+      {"id": "anda_manha", "type": "pessoa.estado", "values": {"pessoa": "pessoa"}, "x": 12, "y": 460},
+      {"id": "se_anda_manha", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 12},
+      {"id": "anotar_manha", "type": "variavel.gravar", "values": {}, "variavel": "periodo", "x": 572, "y": 12},
+      {"id": "ir_manha", "type": "npc.andar", "values": {"npc": "pessoa", "destino": "lugar_manha"}, "x": 852, "y": 12},
+      {"id": "era_manha", "type": "valor.comparar", "values": {"b": 1}, "operacao": "=", "x": 12, "y": 650},
+      {"id": "se_era_manha", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 150},
+      {"id": "posar_manha", "type": "npc.animar", "values": {"npc": "pessoa"}, "x": 572, "y": 150},
+      {"id": "hora_tarde", "type": "relogio.chegou", "values": {}, "x": 12, "y": 124},
+      {"id": "anda_tarde", "type": "pessoa.estado", "values": {"pessoa": "pessoa"}, "x": 12, "y": 788},
+      {"id": "se_anda_tarde", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 288},
+      {"id": "anotar_tarde", "type": "variavel.gravar", "values": {}, "variavel": "periodo", "x": 572, "y": 314},
+      {"id": "ir_tarde", "type": "npc.andar", "values": {"npc": "pessoa", "destino": "lugar_tarde"}, "x": 852, "y": 202},
+      {"id": "era_tarde", "type": "valor.comparar", "values": {"b": 2}, "operacao": "=", "x": 292, "y": 564},
+      {"id": "se_era_tarde", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 452},
+      {"id": "posar_tarde", "type": "npc.animar", "values": {"npc": "pessoa"}, "x": 852, "y": 392},
+      {"id": "hora_noite", "type": "relogio.chegou", "values": {}, "x": 12, "y": 236},
+      {"id": "anda_noite", "type": "pessoa.estado", "values": {"pessoa": "pessoa"}, "x": 12, "y": 978},
+      {"id": "se_anda_noite", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 426},
+      {"id": "anotar_noite", "type": "variavel.gravar", "values": {}, "variavel": "periodo", "x": 572, "y": 590},
+      {"id": "ir_noite", "type": "npc.andar", "values": {"npc": "pessoa", "destino": "lugar_noite"}, "x": 852, "y": 556},
+      {"id": "era_noite", "type": "valor.comparar", "values": {"b": 3}, "operacao": "=", "x": 572, "y": 728},
+      {"id": "se_era_noite", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 746},
+      {"id": "posar_noite", "type": "npc.animar", "values": {"npc": "pessoa"}, "x": 1132, "y": 12},
+      {"id": "chegou", "type": "npc.chegou", "values": {}, "x": 12, "y": 348},
+      {"id": "periodo", "type": "variavel.ler", "values": {}, "variavel": "periodo", "x": 12, "y": 1168},
+      {"id": "ler_hora_manha", "type": "variavel.ler", "values": {}, "variavel": "hora_manha", "x": 12, "y": 1280},
+      {"id": "ler_pose_manha", "type": "variavel.ler", "values": {}, "variavel": "pose_manha", "x": 292, "y": 702},
+      {"id": "ler_hora_tarde", "type": "variavel.ler", "values": {}, "variavel": "hora_tarde", "x": 12, "y": 1392},
+      {"id": "ler_pose_tarde", "type": "variavel.ler", "values": {}, "variavel": "pose_tarde", "x": 572, "y": 866},
+      {"id": "ler_hora_noite", "type": "variavel.ler", "values": {}, "variavel": "hora_noite", "x": 12, "y": 1504},
+      {"id": "ler_pose_noite", "type": "variavel.ler", "values": {}, "variavel": "pose_noite", "x": 852, "y": 884},
+      {"id": "anotar_manha_valor", "type": "valor.somar", "values": {"a": 1, "b": 0}, "x": 292, "y": 814},
+      {"id": "anotar_tarde_valor", "type": "valor.somar", "values": {"a": 2, "b": 0}, "x": 292, "y": 952},
+      {"id": "anotar_noite_valor", "type": "valor.somar", "values": {"a": 3, "b": 0}, "x": 292, "y": 1090}
+    ],
+    "edges": [
+      ["hora_manha.saida", "se_anda_manha.entrada"],
+      ["anda_manha.anda", "se_anda_manha.teste"],
+      ["se_anda_manha.verdadeiro", "anotar_manha.entrada"],
+      ["anotar_manha.saida", "ir_manha.entrada"],
+      ["periodo.valor", "era_manha.a"],
+      ["era_manha.resultado", "se_era_manha.teste"],
+      ["se_era_manha.verdadeiro", "posar_manha.entrada"],
+      ["hora_tarde.saida", "se_anda_tarde.entrada"],
+      ["anda_tarde.anda", "se_anda_tarde.teste"],
+      ["se_anda_tarde.verdadeiro", "anotar_tarde.entrada"],
+      ["anotar_tarde.saida", "ir_tarde.entrada"],
+      ["periodo.valor", "era_tarde.a"],
+      ["era_tarde.resultado", "se_era_tarde.teste"],
+      ["se_era_tarde.verdadeiro", "posar_tarde.entrada"],
+      ["hora_noite.saida", "se_anda_noite.entrada"],
+      ["anda_noite.anda", "se_anda_noite.teste"],
+      ["se_anda_noite.verdadeiro", "anotar_noite.entrada"],
+      ["anotar_noite.saida", "ir_noite.entrada"],
+      ["periodo.valor", "era_noite.a"],
+      ["era_noite.resultado", "se_era_noite.teste"],
+      ["se_era_noite.verdadeiro", "posar_noite.entrada"],
+      ["chegou.saida", "se_era_manha.entrada"],
+      ["se_era_manha.falso", "se_era_tarde.entrada"],
+      ["se_era_tarde.falso", "se_era_noite.entrada"],
+      ["ler_hora_manha.valor", "hora_manha.hora"],
+      ["ler_pose_manha.valor", "posar_manha.pose"],
+      ["ler_hora_tarde.valor", "hora_tarde.hora"],
+      ["ler_pose_tarde.valor", "posar_tarde.pose"],
+      ["ler_hora_noite.valor", "hora_noite.hora"],
+      ["ler_pose_noite.valor", "posar_noite.pose"],
+      ["anotar_manha_valor.resultado", "anotar_manha.valor"],
+      ["anotar_tarde_valor.resultado", "anotar_tarde.valor"],
+      ["anotar_noite_valor.resultado", "anotar_noite.valor"]
+    ],
+    "parameters": {"pessoa": "npc", "lugar_manha": "lugar", "lugar_tarde": "lugar", "lugar_noite": "lugar"},
+    "variables": {
+      "hora_manha": {"tipo": "number", "valor": 25200, "ajustavel": true},
+      "pose_manha": {"tipo": "text", "valor": "Em pé", "ajustavel": true},
+      "hora_tarde": {"tipo": "number", "valor": 46800, "ajustavel": true},
+      "pose_tarde": {"tipo": "text", "valor": "Sentado", "ajustavel": true},
+      "hora_noite": {"tipo": "number", "valor": 79200, "ajustavel": true},
+      "pose_noite": {"tipo": "text", "valor": "Dormindo", "ajustavel": true},
+      "periodo": {"tipo": "number", "valor": 0, "ajustavel": false}
+    }
+  }
+}

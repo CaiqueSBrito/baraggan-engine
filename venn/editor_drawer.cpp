@@ -152,7 +152,7 @@ void Editor::useLibrary(Json action, const View& view) {
         const std::string owner = selected < 0 ? rule : objects[selected].id, name = action.at("name");
         // Um pronto de regra entra na regra escolhida só se ela ainda não tem blueprint; senão, pede uma nova.
         const bool vacant = !rule.empty() && !entry(draft,"bindings",rule);
-        if (op == "ready" && !vacant && offerRule(name)) return;
+        if (op == "ready" && (!vacant || name.starts_with('@')) && offerRule(name)) return;
         if (owner.empty()) notify("Selecione antes o objeto ou a regra que vai receber o blueprint.");
         else if (op == "ready") useReady(owner,name);
         else bindBlueprint(owner,name);

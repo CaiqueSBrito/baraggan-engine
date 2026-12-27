@@ -1,0 +1,46 @@
+{
+  "formato": 1,
+  "id": "lanterna",
+  "versao": 1,
+  "titulo": "Lanterna",
+  "grupo": "Equipamento",
+  "descricao": "Acende e apaga a lanterna do jogador com a tecla dela, com o som do botão.",
+  "dono": "regra",
+  "refs": {},
+  "dados": {},
+  "ajustes": {
+    "som": {"titulo": "Som do botão", "descricao": "Som ao acender e apagar. Vazio não toca nada."},
+    "aviso": {"titulo": "Aviso sem lanterna", "descricao": "Texto quando o personagem não sabe usar uma."}
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "pedida", "type": "acao.pedida", "values": {"acao": "flashlight"}, "x": 12, "y": 12},
+      {"id": "pode", "type": "jogador.pode", "values": {"item": "lanterna"}, "x": 12, "y": 392},
+      {"id": "leva", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 12},
+      {"id": "acesa", "type": "jogador.lanterna_acesa", "values": {}, "x": 12, "y": 582},
+      {"id": "trocar", "type": "valor.nao", "values": {}, "x": 292, "y": 392},
+      {"id": "acender", "type": "jogador.lanterna", "values": {}, "x": 572, "y": 12},
+      {"id": "clique", "type": "som.tocar", "values": {"volume": 0.3}, "x": 852, "y": 12},
+      {"id": "avisar", "type": "tela.avisar", "values": {"segundos": 4.0}, "x": 572, "y": 202},
+      {"id": "ler_som", "type": "variavel.ler", "variavel": "som", "values": {}, "x": 572, "y": 392},
+      {"id": "ler_aviso", "type": "variavel.ler", "variavel": "aviso", "values": {}, "x": 292, "y": 582}
+    ],
+    "edges": [
+      ["pedida.saida", "leva.entrada"],
+      ["pode.resultado", "leva.teste"],
+      ["leva.verdadeiro", "acender.entrada"],
+      ["acesa.resultado", "trocar.a"],
+      ["trocar.resultado", "acender.ligada"],
+      ["acender.saida", "clique.entrada"],
+      ["leva.falso", "avisar.entrada"],
+      ["ler_som.valor", "clique.som"],
+      ["ler_aviso.valor", "avisar.texto"]
+    ],
+    "parameters": {},
+    "variables": {
+      "som": {"tipo": "text", "valor": "field_switch", "ajustavel": true},
+      "aviso": {"tipo": "text", "valor": "Você não leva lanterna.", "ajustavel": true}
+    }
+  }
+}

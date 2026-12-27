@@ -6,12 +6,15 @@ from pathlib import Path
 import blueprint
 
 FOLDER = Path(__file__).resolve().parents[1] / 'blueprints'
+SETS = 'conjuntos.json'
 _FIELDS = ('formato', 'id', 'versao', 'titulo', 'grupo', 'descricao', 'dono', 'refs', 'dados', 'ajustes', 'graph')
 _ORIGIN_FIELDS = ('blueprint', 'versao', 'impressao', 'titulo', 'refs', 'ajustes')
 _OWNER_NAMES = {'asset': 'Objeto', 'switch': 'Interruptor', 'npc': 'NPC', 'regra': 'Regra da cena'}
 _AJUSTE_OPTIONAL = ('descricao', 'min', 'max', 'unidade')
 # Campos que só posicionam o nó na tela; ficam fora da impressão e da comparação.
 _POSITION = ('x', 'y')
+# Seções do projeto que um pronto pode trazer em `dados`, cada uma {ID: definição}; studio.py as valida.
+_DATA_SECTIONS = ('actions', 'items')
 
 
 def _is_int(value):
@@ -89,10 +92,13 @@ def load(identifier):
         _text(entry[field], f'{where}.{field}')
     if entry['dono'] not in _OWNER_NAMES:
         raise ValueError(f'{where}.dono: esperado asset, switch, npc ou regra')
-    if blueprint._object(entry['dados'], f'{where}.dados') != {}:
-        raise ValueError(f'{where}.dados: vazio por enquanto')
+    for section, table in blueprint._object(entry['dados'], f'{where}.dados').items():
+        if section not in _DATA_SECTIONS:
+            raise ValueError(f'{where}.dados: seção desconhecida: {section}')
+        for name, definition in blueprint._object(table, f'{where}.dados.{section}').items():
+            blueprint._object(definition, f'{where}.dados.{section}.{name}')
 
-    graph = blueprint._graph(entry['graph'], f'{where}.graph')
+    graph = blueprint._graph(entry['graph'], f'{where}.graph', entry['dados'].get('actions', ()))
     types = blueprint.catalog()
     for node in graph['nodes']:
         spec = types[node['type']]
@@ -120,7 +126,39 @@ def load(identifier):
 
 def all_ready():
     """Todos os blueprints prontos, por título."""
-    return sorted((load(path.stem) for path in FOLDER.glob('*.json')), key=lambda entry: entry['titulo'])
+    return sorted((load(path.stem) for path in FOLDER.glob('*.json') if path.name != SETS), key=lambda entry: entry['titulo'])
+
+
+def sets():
+    """Conjuntos de prontos que entram de uma vez, um por regra: [{id: '@nome', titulo, descricao, prontos}]."""
+    result = []
+    for name, entry in json.loads((FOLDER / SETS).read_text(encoding='utf-8')).items():
+        where = f'Conjunto {name}'
+        blueprint._shape(entry, where, ('titulo', 'descricao', 'prontos'))
+        for field in ('titulo', 'descricao'):
+            _text(entry[field], f'{where}.{field}')
+        for identifier in entry['prontos']:
+            ready = load(identifier)
+            if ready['dono'] != 'regra' or ready['refs']:
+                raise ValueError(f'{where}: {identifier} precisa de um objeto da cena e não entra num conjunto')
+        # Na forma de um pronto, para as listas do editor e do terminal.
+        result.append(dict(id=f'@{name}', titulo=entry['titulo'], grupo='Conjuntos', descricao=entry['descricao'], dono='conjunto',
+                           prontos=entry['prontos']))
+    return result
+
+
+def missing(d, root, name):
+    """Prontos do conjunto `name` que nenhuma regra da casa `root` usa ainda: [(id, título)]."""
+    entry = next((entry for entry in sets() if entry['id'] == name), None)
+    if entry is None:
+        raise ValueError(f'Conjunto desconhecido: {name}. Use {", ".join(entry["id"] for entry in sets())}')
+    origins = d.get('origins', {})
+    used = {origins[binding['graph']]['blueprint'] for owner, binding in d['bindings'].items()
+            if owner.startswith(f'{root}/regra/') and binding['graph'] in origins}
+    found = [(ident, load(ident)['titulo']) for ident in entry['prontos'] if ident not in used]
+    if not found:
+        raise ValueError(f'{root}: a casa já tem todos os blueprints de {name}')
+    return found
 
 
 def fingerprint(graph):
@@ -166,6 +204,15 @@ def insert(d, items, library, owner, refs, values):
         # Número sempre grava como float: 6 e 6.0 dão os mesmos bytes no arquivo.
         converted[name] = float(value) if kind == 'number' else value
     values = converted
+
+    for section, table in entry['dados'].items():
+        for name, definition in table.items():
+            if d.get(section, {}).get(name, definition) != definition:
+                raise ValueError(f'{owner}: o projeto já define {section}.{name} de outro jeito. '
+                                 'Use o blueprint com a sua definição ou troque a dela antes')
+    for section, table in entry['dados'].items():
+        if table:
+            d[section] = copy.deepcopy(table) | d.get(section, {})
 
     impressao = fingerprint(entry['graph'])
     graphs = d['graphs']

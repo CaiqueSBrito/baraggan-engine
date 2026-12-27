@@ -2,10 +2,9 @@
 
 #include "behavior.hpp"
 #include "case.hpp"
-#include "demolition.hpp"
 #include "exploration.hpp"
 #include "occurrence_spec.hpp"
-#include "rubble.hpp"
+#include "ruins.hpp"
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -29,11 +28,9 @@ private:
     void reroute(); // A geometria mudou: refaz os caminhos de quem anda pela casa.
     Renderer& renderer;
     Acoustics& acoustics;
-    Demolition demolition;
+    Ruins ruins;
+    const std::unique_ptr<Rubble>& rubble = ruins.rubble; // O que `Case` grava.
     std::shared_ptr<const Species> parasite;
     std::optional<Behavior> behavior;
-    std::optional<Room> original;
-    std::unique_ptr<Rubble> rubble;
-    size_t applied{};
 };
 } // namespace venn

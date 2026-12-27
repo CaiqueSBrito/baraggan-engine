@@ -1,0 +1,61 @@
+{
+  "formato": 1,
+  "id": "guia-e-dificuldade",
+  "versao": 1,
+  "titulo": "Guia e dificuldade",
+  "grupo": "Aprendizado",
+  "descricao": "Pergunta a dificuldade no começo da partida. A tecla do guia mostra os comandos e deixa trocá-la depois.",
+  "dono": "regra",
+  "refs": {},
+  "dados": {},
+  "ajustes": {
+    "perguntar": {
+      "titulo": "Perguntar no começo",
+      "descricao": "Desligado, vale a dificuldade de partida."
+    },
+    "nivel": {
+      "titulo": "Dificuldade de partida",
+      "descricao": "0 é Fácil, 1 é Normal, 2 é Difícil e 3 é Extrema.",
+      "min": 0,
+      "max": 3
+    },
+    "titulo": {
+      "titulo": "Pergunta",
+      "descricao": "Texto acima das opções."
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "pedida", "type": "acao.pedida", "values": {"acao": "guide"}, "x": 12, "y": 12},
+      {"id": "abrir", "type": "tela.painel", "values": {"nome": "guia", "aberto": true}, "x": 292, "y": 12},
+      {"id": "inicio", "type": "evento.inicio", "values": {}, "x": 12, "y": 212},
+      {"id": "definir", "type": "partida.mudar_dificuldade", "values": {}, "x": 292, "y": 212},
+      {"id": "ler_nivel", "type": "variavel.ler", "values": {}, "variavel": "nivel", "x": 12, "y": 310},
+      {"id": "se_perguntar", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 212},
+      {"id": "ler_perguntar", "type": "variavel.ler", "values": {}, "variavel": "perguntar", "x": 292, "y": 334},
+      {"id": "escolher", "type": "tela.escolher", "values": {"a": "Fácil", "b": "Normal", "c": "Difícil"}, "x": 852, "y": 212},
+      {"id": "ler_titulo", "type": "variavel.ler", "values": {}, "variavel": "titulo", "x": 572, "y": 334},
+      {"id": "nivel_escolhido", "type": "valor.calcular", "values": {"b": 1}, "operacao": "menos", "x": 852, "y": 406},
+      {"id": "mudar", "type": "partida.mudar_dificuldade", "values": {}, "x": 1132, "y": 212}
+    ],
+    "edges": [
+      ["pedida.saida", "abrir.entrada"],
+      ["inicio.saida", "definir.entrada"],
+      ["ler_nivel.valor", "definir.nivel"],
+      ["definir.saida", "se_perguntar.entrada"],
+      ["ler_perguntar.valor", "se_perguntar.teste"],
+      ["se_perguntar.verdadeiro", "escolher.entrada"],
+      ["ler_titulo.valor", "escolher.titulo"],
+      ["escolher.opcao", "nivel_escolhido.a"],
+      ["escolher.escolheu", "mudar.entrada"],
+      ["nivel_escolhido.resultado", "mudar.nivel"]
+    ],
+    "parameters": {},
+    "variables": {
+      "perguntar": {"tipo": "bool", "valor": true, "ajustavel": true},
+      "nivel": {"tipo": "number", "valor": 1, "ajustavel": true},
+      "titulo": {"tipo": "text", "valor": "Escolha a dificuldade", "ajustavel": true}
+    }
+  }
+}

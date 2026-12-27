@@ -1,0 +1,126 @@
+{
+  "formato": 1,
+  "id": "veiculo-abrigo",
+  "versao": 1,
+  "titulo": "Veículo de abrigo",
+  "grupo": "Jogador",
+  "descricao": "O jogador entra no veículo parado, vê de dentro sem andar e sai pelo ponto escolhido. Serve também para poltrona, vigia ou esconderijo. Mirando numa porta ou objeto, a tecla vale para eles.",
+  "dono": "regra",
+  "refs": {
+    "assento": {
+      "titulo": "Assento",
+      "descricao": "O veículo, o banco ou o ponto onde o jogador fica."
+    },
+    "saida": {
+      "titulo": "Saída",
+      "descricao": "Onde o jogador fica de pé ao sair. Escolha um lugar com piso livre."
+    }
+  },
+  "dados": {},
+  "ajustes": {
+    "alcance": {
+      "titulo": "Alcance",
+      "descricao": "Distância máxima do jogador até o assento.",
+      "min": 0.5,
+      "max": 10,
+      "unidade": "m"
+    },
+    "altura_olhos": {
+      "titulo": "Altura dos olhos",
+      "descricao": "Altura dos olhos de quem está sentado, a partir da base do assento.",
+      "min": 0.3,
+      "max": 3,
+      "unidade": "m"
+    },
+    "dica_entrar": {
+      "titulo": "Dica para entrar",
+      "descricao": "Texto que aparece com o veículo na mira. {a} vira a tecla."
+    },
+    "dica_saida": {
+      "titulo": "Dica para sair",
+      "descricao": "Texto que aparece com o jogador sentado. {a} vira a tecla."
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "mirou", "type": "mira.mudou", "values": {}, "x": 12, "y": 12},
+      {"id": "de_pe", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 12},
+      {"id": "nele", "type": "alvo.igual", "values": {"b": "assento"}, "x": 292, "y": 122},
+      {"id": "e", "type": "valor.e", "values": {}, "x": 572, "y": 122},
+      {"id": "na_mira", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 12},
+      {"id": "dica", "type": "tela.dica", "values": {}, "x": 852, "y": 12},
+      {"id": "sem_dica", "type": "tela.dica", "values": {"texto": ""}, "x": 852, "y": 122},
+      {"id": "sentado", "type": "jogador.sentado", "values": {}, "x": 12, "y": 452},
+      {"id": "pediu_sair", "type": "acao.pedida", "values": {"acao": "cab", "prioridade": 120}, "x": 12, "y": 342},
+      {"id": "neste", "type": "alvo.igual", "values": {"b": "assento"}, "x": 292, "y": 452},
+      {"id": "sentado_nele", "type": "valor.e", "values": {}, "x": 572, "y": 452},
+      {"id": "dentro", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 342},
+      {"id": "levantar", "type": "jogador.levantar", "values": {"ponto": "saida"}, "x": 572, "y": 342},
+      {"id": "apagar", "type": "tela.dica", "values": {"texto": ""}, "x": 852, "y": 342},
+      {"id": "passar", "type": "acao.passar", "values": {}, "x": 852, "y": 452},
+      {"id": "pediu_entrar", "type": "acao.pedida", "values": {"acao": "cab", "prioridade": -5}, "x": 12, "y": 672},
+      {"id": "jogador", "type": "jogador.quem", "values": {}, "x": 12, "y": 782},
+      {"id": "distancia", "type": "alvo.distancia", "values": {"b": "assento"}, "x": 292, "y": 782},
+      {"id": "perto", "type": "valor.comparar", "values": {}, "operacao": "≤", "x": 572, "y": 782},
+      {"id": "em_pe", "type": "valor.nao", "values": {}, "x": 292, "y": 892},
+      {"id": "pode", "type": "valor.e", "values": {}, "x": 572, "y": 892},
+      {"id": "alcanca", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 672},
+      {"id": "sentar", "type": "jogador.sentar", "values": {"assento": "assento"}, "x": 572, "y": 672},
+      {"id": "dica_sair", "type": "tela.dica", "values": {}, "x": 852, "y": 672},
+      {"id": "longe", "type": "acao.passar", "values": {}, "x": 852, "y": 782},
+      {"id": "ler_alcance", "type": "variavel.ler", "values": {}, "variavel": "alcance", "x": 12, "y": 1002},
+      {"id": "ler_dica_entrar", "type": "variavel.ler", "values": {}, "variavel": "dica_entrar", "x": 572, "y": 1002},
+      {"id": "ler_altura_olhos", "type": "variavel.ler", "values": {}, "variavel": "altura_olhos", "x": 292, "y": 1002},
+      {"id": "ler_dica_saida", "type": "variavel.ler", "values": {}, "variavel": "dica_saida", "x": 572, "y": 1112},
+      {"id": "tecla", "type": "acao.tecla", "values": {"acao": "cab"}, "x": 12, "y": 1292},
+      {"id": "com_tecla_dica", "type": "valor.texto", "values": {}, "x": 12, "y": 1390},
+      {"id": "com_tecla_dica_sair", "type": "valor.texto", "values": {}, "x": 12, "y": 1560}
+    ],
+    "edges": [
+      ["mirou.saida", "de_pe.entrada"],
+      ["sentado.resultado", "de_pe.teste"],
+      ["de_pe.falso", "na_mira.entrada"],
+      ["mirou.alvo", "nele.a"],
+      ["mirou.achou", "e.a"],
+      ["nele.resultado", "e.b"],
+      ["e.resultado", "na_mira.teste"],
+      ["na_mira.verdadeiro", "dica.entrada"],
+      ["na_mira.falso", "sem_dica.entrada"],
+      ["ler_alcance.valor", "mirou.alcance"],
+      ["pediu_sair.saida", "dentro.entrada"],
+      ["sentado.assento", "neste.a"],
+      ["sentado.resultado", "sentado_nele.a"],
+      ["neste.resultado", "sentado_nele.b"],
+      ["sentado_nele.resultado", "dentro.teste"],
+      ["dentro.verdadeiro", "levantar.entrada"],
+      ["levantar.saida", "apagar.entrada"],
+      ["dentro.falso", "passar.entrada"],
+      ["pediu_entrar.saida", "alcanca.entrada"],
+      ["jogador.jogador", "distancia.a"],
+      ["distancia.metros", "perto.a"],
+      ["ler_alcance.valor", "perto.b"],
+      ["sentado.resultado", "em_pe.a"],
+      ["em_pe.resultado", "pode.a"],
+      ["perto.resultado", "pode.b"],
+      ["pode.resultado", "alcanca.teste"],
+      ["alcanca.verdadeiro", "sentar.entrada"],
+      ["ler_altura_olhos.valor", "sentar.altura"],
+      ["sentar.saida", "dica_sair.entrada"],
+      ["alcanca.falso", "longe.entrada"],
+      ["ler_dica_entrar.valor", "com_tecla_dica.modelo"],
+      ["tecla.tecla", "com_tecla_dica.a"],
+      ["com_tecla_dica.texto", "dica.texto"],
+      ["ler_dica_saida.valor", "com_tecla_dica_sair.modelo"],
+      ["tecla.tecla", "com_tecla_dica_sair.a"],
+      ["com_tecla_dica_sair.texto", "dica_sair.texto"]
+    ],
+    "parameters": {"assento": "alvo", "saida": "alvo"},
+    "variables": {
+      "alcance": {"tipo": "number", "valor": 2.5, "ajustavel": true},
+      "altura_olhos": {"tipo": "number", "valor": 1.48, "ajustavel": true},
+      "dica_entrar": {"tipo": "text", "valor": "[{a}] Entrar", "ajustavel": true},
+      "dica_saida": {"tipo": "text", "valor": "[{a}] Sair", "ajustavel": true}
+    }
+  }
+}

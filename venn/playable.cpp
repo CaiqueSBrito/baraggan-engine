@@ -1,5 +1,6 @@
 #include "playable.hpp"
 #include <nlohmann/json.hpp>
+#include <algorithm>
 
 namespace venn {
 using Json = nlohmann::json;
@@ -39,6 +40,23 @@ std::vector<Playable> playablesOf(const Json& players) {
         if (item.contains("starts")) who.starts = gearsOf(item.at("starts"));
         who.plays = item.value("plays",false);
         out.push_back(std::move(who));
+    }
+    return out;
+}
+
+std::vector<ItemDef> itemsOf(const Json& items) {
+    std::vector<ItemDef> out;
+#define VENN_GEAR(key, label, gear) \
+    if (Gear::gear != Gear::Flashlight && Gear::gear != Gear::Person) \
+        out.push_back({key,label,key,Gear::gear == Gear::Shotgun || Gear::gear == Gear::Hammer ? 1 : 99});
+#include "gear.inc"
+#undef VENN_GEAR
+    for (const auto& [id,item] : items.items()) {
+        auto found = std::ranges::find(out,id,&ItemDef::id);
+        if (found == out.end()) found = out.insert(out.end(),{.id = id});
+        found->name = item.at("nome").get<std::string>();
+        found->model = item.value("modelo",found->model);
+        found->limit = item.value("maximo",found->limit);
     }
     return out;
 }

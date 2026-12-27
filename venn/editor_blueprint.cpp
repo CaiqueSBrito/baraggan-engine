@@ -221,7 +221,16 @@ bool Editor::useReady(std::string id, std::string name) {
 
 bool Editor::offerRule(const std::string& name) {
     const auto found = std::ranges::find_if(ready,[&](const Json& entry) { return entry.at("id") == name; });
-    if (found == ready.end() || found->at("dono") != "regra") return false;
+    if (found == ready.end()) return false;
+    if (found->at("dono") == "conjunto") { // Cria uma regra por pronto que falta na casa, num passo só.
+        recordStudio();
+        if (request("arrange",house,{{"op","blueprint_set"},{"house",houses[house]},{"library",name}})) {
+            recordStudio();
+            notify("\""+found->at("titulo").get<std::string>()+"\" posto na casa, uma regra por blueprint. Ctrl+Z desfaz; Ctrl+S publica.");
+        }
+        return true;
+    }
+    if (found->at("dono") != "regra") return false;
     offered = name;
     dialogName = found->at("titulo");
     dialog = Dialog::Rule;

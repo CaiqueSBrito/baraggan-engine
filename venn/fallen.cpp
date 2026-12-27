@@ -27,6 +27,7 @@ constexpr float maxSpeed = 4.f;                       // m/s, na velocidade com 
 constexpr float moveTolerance = .05f;                 // m: quanto o dono precisa mover o corpo para recomeçar.
 constexpr float seatReach = 1.2f;                     // m, no plano, do quadril ao ponto do piso onde está.
 constexpr float hipsHeight = .5f;                     // m acima do piso em que o quadril é posto ao girar.
+constexpr float beddedHeight = .2f;                    // m acima do móvel em que o quadril é posto ao deitar.
 constexpr float turnStep = std::numbers::pi_v<float> / 4.f;
 
 bool far(vec3 a, vec3 b) { return glm::length(a - b) > moveTolerance; }
@@ -101,6 +102,25 @@ float floorUnder(const Room& room, vec3 hips) {
     return std::isfinite(floor) ? floor : hips.y;
 }
 
+// A figura de pé, deitada de costas com o quadril logo acima de `at`.
+std::optional<ragdoll::Figure> supine(const Actors& actors, const Downed& d) {
+    auto fig = actors.figure(d.model, d.feet, d.orientation * glm::angleAxis(-std::numbers::pi_v<float> / 2.f, vec3{1, 0, 0}));
+    const auto hips = fig ? hipsOf(*fig) : std::nullopt;
+    if (!hips) return std::nullopt;
+    const vec3 move = d.feet + Up * beddedHeight - *hips;
+    for (auto& p : fig->world) p.origin += move;
+    return fig;
+}
+
+// Só a superfície do móvel: a caixa de colisão dele vai até a cabeceira, e o corpo ficaria em cima dela.
+Room mattress(vec3 at) {
+    Room room;
+    room.hasNavigation = true;
+    const vec2 half{1.5f};
+    room.slabs.push_back({xz(at) - half, xz(at) + half, at.y - .3f, at.y});
+    return room;
+}
+
 } // namespace
 
 struct Fallen::Impl {
@@ -153,10 +173,12 @@ void Fallen::advance(std::span<const Downed> downed, const Room& room, const Vie
         if (!start) continue;
         // Quem morreu agora cai só quando o clipe `morte` acaba; quem levou o golpe que mata cai na hora.
         if (!d.resting && !d.hit && d.push == vec3{} && p.actors.dying(d.id)) continue;
-        const bool rest = d.resting && !e.replayed && !e.moved;
+        const bool rest = d.bedded || (d.resting && !e.replayed && !e.moved);
         std::optional<ragdoll::Figure> fig;
         vec3 velocity{};
-        if (e.replayed) {
+        if (d.bedded) {
+            fig = supine(p.actors, d);
+        } else if (e.replayed) {
             // De pé, parado no ponto do piso: o tombo é visto do começo.
             fig = p.actors.figure(d.model, d.feet, d.orientation);
         } else {
@@ -171,7 +193,8 @@ void Fallen::advance(std::span<const Downed> downed, const Room& room, const Vie
             e.replayed = e.moved = false;
             continue;
         }
-        const bool began = p.falls.start(d.id, *fig, velocity, room, view, impulseOf(d, *fig));
+        const bool began = d.bedded ? p.falls.start(d.id, *fig, velocity, mattress(d.feet), view)
+                                    : p.falls.start(d.id, *fig, velocity, room, view, impulseOf(d, *fig));
         e.replayed = e.moved = false;
         e.refused = !began;
         if (began && rest) p.falls.finish(d.id);

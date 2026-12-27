@@ -3,18 +3,17 @@
 #include "audio.hpp"
 #include "renderer.hpp"
 #include "trace.hpp"
-#include <SDL3/SDL_timer.h>
 #include <algorithm>
 #include <array>
-#include <cstdio>
-#include <stdexcept>
+#include <ranges>
 
 namespace venn {
 
 Incident::Incident(const std::filesystem::path& packagePath, Renderer& target, Acoustics& paths, Audio& audio, const OccurrenceSpec& spec)
     : game(target.room(), spec, Case::playerIn(target.room(), spec.player)),
       renderer(target), acoustics(paths),
-      demolition(Demolition::load(std::filesystem::path(packagePath).replace_extension(".estrutura"), packagePath)),
+      ruins(target, Demolition::load(std::filesystem::path(packagePath).replace_extension(".estrutura"), packagePath),
+            Case::shotLimit),
       parasite(spec.parasite) {
     game.attachMedia(target, audio);
     if (parasite) behavior.emplace(target.room(), *parasite, acoustics, game.state);
@@ -26,92 +25,20 @@ void Incident::reroute() {
 }
 
 void Incident::rebuild(std::vector<Case::Impact>& impacts, bool restore, const Rubble::Snapshot* saved) {
-    const auto start = SDL_GetTicksNS();
-    Span span(Slice::Colliders);
-    Room& room = renderer.world();
-    // A casa se refaz de `original`: o que uma regra mudou desde então vai junto.
-    if (original && original->shifted != room.shifted) original->follow(room);
-    if (impacts.empty()) {
-        renderer.dynamics(nullptr);
-        rubble.reset();
-        applied = 0;
-        // O mundo pode ter sofrido dano depois de um F5 com a casa intacta.
-        if (original) {
-            room = *original;
-            renderer.fracture({});
-            game.rebuild();
-            game.creatures.invalidate();
-        }
-        return;
-    }
-    // Envie o histórico completo também no F9: a demolição não é dona da partida.
-    uint32_t count = uint32_t(impacts.size());
-    std::vector<Demolition::Impact> blows;
-    blows.reserve(count);
+    std::vector<Ruins::Blow> blows;
+    blows.reserve(impacts.size());
     for (const auto& i : impacts) blows.push_back({i.point,i.destruction,i.centimeters,i.creature});
-    Demolition::Result result;
-    {
-        Span exchange(Slice::Structure);
-        result = demolition.rebuild(blows,restore ? 0 : applied);
-    }
-    if (auto* trace = FrameTrace::active) trace->cutMs += result.ms;
-    if (!result.inert.empty() && !restore) {
-        for (auto i = result.inert.rbegin(); i != result.inert.rend(); ++i)
-            impacts.erase(impacts.begin()+std::ptrdiff_t(*i));
-        count = uint32_t(impacts.size());
-    }
-    if (!result.changed) { // Nenhum golpe mudou a casa.
-        if (restore) throw std::runtime_error("Rombos incompatíveis com a planta");
-        return;
-    }
-    if (restore && !result.inert.empty()) throw std::runtime_error("Rombos incompatíveis com a planta");
-    if (!original) original.emplace(room);
-    // No F9, só publicar após conferir as poses contra as formas refeitas pela planta.
-    Room staged;
-    auto& target = restore ? staged : room;
-    target = *original;
-    Breach breach{std::move(result.hidden),std::move(result.vertices),std::move(result.indices)};
-    for (uint32_t id : result.removed) target.removed.at(id) = 1;
-    target.slabs.clear();
-    target.slabs.reserve(result.slabs.size());
-    for (const auto& slab : result.slabs)
-        target.slabs.push_back({{slab.x0,slab.z0},{slab.x1,slab.z1},slab.bottom,slab.top});
-    target.flights.clear();
-    target.flights.reserve(result.flights.size());
-    for (const auto& flight : result.flights)
-        target.flights.push_back({{flight.x0,flight.x1,flight.z0,flight.z1},flight.floor});
-    for (const auto& box : result.bodies) {
-        const glm::vec3 c = box.center;
-        const glm::vec3 s = box.size;
-        target.bodies.push_back({{c.x,c.z},{s.x*.5f,s.z*.5f},{1,0},c.y-s.y*.5f,c.y+s.y*.5f});
-        target.removed.push_back(0);
-    }
-    for (uint32_t layer : result.layers) target.soundMaterials.push_back(target.layerSounds.at(layer));
-    for (uint32_t id : result.brokenPanes) target.panes.at(id) = {};
-    target.reindex();
-    std::unique_ptr<Rubble> replacement;
-    auto& simulation = restore ? replacement : rubble;
-    if (!simulation) simulation = std::make_unique<Rubble>(target);
-    else simulation->replaceRoom(target);
-    simulation->collapse(result.fragments,saved);
-    renderer.fracture(breach);
-    if (restore) {
-        room = std::move(staged);
-        rubble = std::move(replacement);
-        rubble->sync(room);
-    }
-    renderer.dynamics(rubble.get());
+    using Kind = Ruins::Outcome::Kind;
+    const auto [kind,inert] = ruins.rebuild(blows,restore,saved);
+    for (const uint32_t i : std::views::reverse(inert)) impacts.erase(impacts.begin()+std::ptrdiff_t(i));
+    if (kind == Kind::Same) return;
     game.rebuild();
-    if (restore) game.creatures.invalidate(); // `behavior` recomeça com a sessão carregada.
+    if (restore || kind == Kind::Whole) game.creatures.invalidate(); // `behavior` recomeça com a sessão carregada.
     else reroute();
-    applied = count;
-    std::printf("Ruptura: %u impactos, %zu novos corpos, %zu triângulos remanescentes, %.2f ms de atualização\n",
-                count,result.fragments.size(),breach.indices.size()/3,(SDL_GetTicksNS()-start)*1e-6);
 }
 
 bool Incident::clear(const View& view) {
-    if (!rubble || !rubble->clear(view.eye,view.forward)) return false;
-    rubble->sync(renderer.world());
+    if (!ruins.clear(view.eye,view.forward,2.f)) return false;
     reroute();
     return true;
 }
@@ -152,26 +79,14 @@ void Incident::advance(Exploration& player, View& view, Audio& audio, float dt) 
         game.advance(player,view,audio,*this,dt);
     }
     const bool restored = revision != game.loadRevision;
-    const bool ruptured = applied != game.impacts.size();
+    const bool ruptured = ruins.applied() != game.impacts.size();
     if (ruptured) rebuild(game.impacts,false);
     if (restored) {
         if (parasite) behavior.emplace(renderer.room(),*parasite,acoustics,state);
         audio.reset();
     }
     const float step = game.paused() || restored ? 0.f : dt;
-    if (step > 0) {
-        if (rubble) {
-            auto& room = renderer.world();
-            const auto n = room.bodies.size();
-            {
-                Span span(Slice::Physics);
-                rubble->advance(step);
-            }
-            Span span(Slice::Colliders);
-            rubble->sync(room);
-            if (room.bodies.size() != n) reroute();
-        }
-    }
+    if (step > 0 && ruins.advance(step)) reroute();
     // O quadro da ruptura já paga o recorte; o som passa pelo rombo no seguinte.
     if (!ruptured) {
         Span span(Slice::Audio);
@@ -203,7 +118,7 @@ void Incident::advance(Exploration& player, View& view, Audio& audio, float dt) 
         game.advanceCreatures(player,view,acoustics,state.elapsed-before);
     }
     // Ainda neste quadro: um F5 no seguinte grava os rombos junto dos escombros deles.
-    if (const size_t first = applied; first != game.impacts.size()) {
+    if (const size_t first = ruins.applied(); first != game.impacts.size()) {
         rebuild(game.impacts,false);
         for (size_t i = first; i < game.impacts.size(); ++i) game.breached(game.impacts[i],view);
     } else if (step > 0 && rubble) clearBreaches();

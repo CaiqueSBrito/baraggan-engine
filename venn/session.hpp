@@ -16,6 +16,7 @@ struct SessionScene {
 };
 // O arquivo deste lugar; vazio se o sistema não oferece pasta de dados. Um jogo publicado tem pasta e lugar próprios;
 // os projetos dividem a pasta, e o caminho do pacote os separa.
+inline constexpr const char* publishedSession = "livre.json";
 std::filesystem::path sessionPath(const std::filesystem::path& package, bool published);
 // Vazio: salvou. Senão, a mensagem para o jogador, e o arquivo anterior continua lá.
 std::string saveSession(const std::filesystem::path& path, const SessionScene& scene);

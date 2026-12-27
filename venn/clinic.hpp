@@ -21,6 +21,14 @@ public:
     enum class Treatment : uint8_t { Compression, Bandage, Tourniquet, Clean, HomeCare };
 
     static constexpr int treatmentCount = 5;
+    // O que o autor pode mudar num procedimento. O efeito e o número de etapas são de cada um.
+    struct Care {
+        struct Stage { std::string name; float seconds{}; };
+        std::string id, name, guide;
+        std::vector<Stage> stages;
+        int stock{}; // Unidades do material dele ao começar; sem efeito em quem não gasta material.
+    };
+    using CareTable = std::array<Care, treatmentCount>;
     static constexpr float fullLife = 100.f;
     static constexpr float defeatGameSeconds = 2.f * 24.f * 3600.f;
     static constexpr float selfRescueSeconds = 30.f;
@@ -57,12 +65,23 @@ public:
     struct Impairment { float arms{}, legs{}, chest{}; };
     struct Tick { bool defeated{}; const char* symptom{}; };
 
-    Clinic() = default;
+    Clinic();
+    static const CareTable& usualCare(); // Os procedimentos de fábrica, de treatments.inc.
+    // Os mesmos com o que `studio.treatments`, já validado, troca neles.
+    static CareTable careOf(const nlohmann::json& treatments);
+    // Partida conduzida por blueprints: a vida que acaba só avisa, e quem decide o que vem depois é o jogo.
+    explicit Clinic(CareTable care);
     static Clinic fromLegacy(int wounds);
 
     // CharacterHealth
     Injury& impact(Region region, bool piercing, bool harsh, bool accident = false);
     void recoverAfterDefeat();
+    // Abre uma ferida e tira vida. O ponteiro vale até a próxima mudança; nulo: a vida acabou.
+    Injury* wound(Region region, Severity severity, int bleeding, float loss);
+    // Soma vida e fôlego; `close` cicatriza as feridas abertas e repõe o sangue.
+    void heal(float life, float breath, bool close);
+    // Região do corpo mais perto de um ponto do mundo; `yaw` em graus.
+    Region contactRegion(glm::vec3 at, glm::vec3 feet, float yaw, float eyeHeight) const;
 
     // P06Bane (regras; apresentação/som/teleporte ficam com Case)
     // hit/bury devolvem a nova lesão (válida até a próxima mutação do vetor) ou nullptr
@@ -137,6 +156,7 @@ public:
     bool externalBusy() const { return externalBusy_; }
     void setFieldFocused(bool focused) { fieldFocused_ = focused; }
     void setRestingAtHome(bool resting);
+    void setAtHome(bool home) { atHome_ = home; }
 
     // Persistência (chaves em português; load aceita o nó da clínica, o save inteiro
     // com "clinica", ou um save antigo com "wounds"/"feridas" inteiro)
@@ -146,13 +166,12 @@ public:
     static const char* regionName(Region region);
     static const char* severityName(Severity severity);
     static const char* bleedingName(int bleeding);
-    static const char* procedureName(Treatment treatment);
-    static const char* procedureGuide(Treatment treatment);
-    static int stageCount(Treatment treatment);
-    static const char* stageName(Treatment treatment, int stage);
-    static float stageSeconds(Treatment treatment, int stage);
+    const Care& care(Treatment treatment) const { return care_[static_cast<size_t>(treatment)]; }
 
 private:
+    int stageCount(Treatment treatment) const { return static_cast<int>(care(treatment).stages.size()); }
+    float stageSeconds(Treatment treatment, int stage) const { return care(treatment).stages[static_cast<size_t>(stage)].seconds; }
+    void parseInjury(const nlohmann::json& node, Injury& injury) const;
     void tickCare(float seconds);
     void startCare(int index, int procedure);
     bool canStartCare(int index) const;
@@ -160,15 +179,16 @@ private:
     bool completeStage(Injury& injury, Treatment treatment, int stage);
     void contactNotice(const Injury& injury);
     void symptom(const std::string& text);
-    Region contactRegion(glm::vec3 at, glm::vec3 feet, float yaw, float eyeHeight) const;
     void ensureSelected();
 
+    CareTable care_;
+    bool ruled_ = false; // Conduzida por blueprints.
     float life_ = fullLife;
     float bloodLoss_ = 0.f;
     std::vector<Injury> injuries_;
     bool buried_ = false, atHome_ = false, restingAtHome_ = false, rescueExhausted_ = false;
     float escapeProgress_ = 0.f, rescuePause_ = 0.f;
-    int bandages_ = 6, antiseptic_ = 4, tourniquets_ = 2;
+    int bandages_ = 0, antiseptic_ = 0, tourniquets_ = 0; // Do estoque de `care_`.
     int workingInjury_ = -1, procedure_ = -1;
     int selected_ = 0;
     float symptomWait_ = 0.f;

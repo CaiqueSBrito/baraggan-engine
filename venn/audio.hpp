@@ -31,6 +31,7 @@ public:
     void setEnclosed(bool enclosed);
     bool play(std::string_view clip, glm::vec3 position, float level = .6f, float pitch = 1.f);
     bool ui(std::string_view clip, float level = .3f);
+    bool has(std::string_view clip) const; // O pacote deste jogo tem o efeito. Sem aparelho de som, sempre verdadeiro.
     int loop(std::string_view clip, glm::vec3 position, bool spatial = true);
     bool setLoop(int id, float level, float pitch = 1.f, glm::vec3 position = {});
     void stopLoop(int id);

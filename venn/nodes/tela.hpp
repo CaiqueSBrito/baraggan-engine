@@ -11,7 +11,7 @@ namespace venn {
 struct Screen {
     virtual ~Screen() = default;
     virtual void notice(std::string_view text, float seconds) = 0;
-    // Fica até a próxima; vazia tira. `owner` é o objeto do blueprint que a mostrou.
+    // Fica até a próxima; vazia tira só a do mesmo `owner`, o objeto do blueprint que a mostrou.
     virtual void hint(std::string_view text, std::string_view owner) = 0;
 };
 

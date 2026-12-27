@@ -1,0 +1,86 @@
+{
+  "formato": 1,
+  "id": "estrutura-danificada",
+  "versao": 1,
+  "titulo": "Parede que se rompe",
+  "grupo": "Casa",
+  "descricao": "Abre a parede ou o piso quando algum blueprint emite o evento golpe_na_estrutura com o ponto atingido. O golpe faz um ruído que gente e criaturas ouvem. O dano fica na variável danificada, que vale para toda a partida.",
+  "dono": "regra",
+  "refs": {},
+  "dados": {},
+  "ajustes": {
+    "forca": {
+      "titulo": "Força",
+      "descricao": "Quanto o golpe rompe: 1 só marca madeira fina, 5 abre alvenaria.",
+      "min": 1,
+      "max": 5,
+      "unidade": "de 5"
+    },
+    "raio": {
+      "titulo": "Tamanho do rombo",
+      "descricao": "Raio da abertura na parede ou no piso.",
+      "min": 0.2,
+      "max": 1.5,
+      "unidade": "m"
+    },
+    "aviso_rombo": {
+      "titulo": "Aviso do rombo",
+      "descricao": "Texto que aparece quando a estrutura se abre."
+    },
+    "tempo_aviso": {
+      "titulo": "Tempo do aviso",
+      "descricao": "Quanto tempo o aviso fica na tela.",
+      "min": 0,
+      "max": 30,
+      "unidade": "s"
+    },
+    "ruido": {
+      "titulo": "Ruído do golpe",
+      "descricao": "Força do ruído que gente, criaturas e gravadores ouvem.",
+      "min": 0,
+      "max": 1
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "atingida", "type": "evento.recebido", "values": {"nome": "golpe_na_estrutura"}, "x": 12, "y": 12},
+      {"id": "golpear", "type": "casa.golpear", "values": {}, "x": 292, "y": 12},
+      {"id": "golpeada", "type": "casa.golpeada", "values": {}, "x": 12, "y": 232},
+      {"id": "abriu", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 232},
+      {"id": "gravar", "type": "variavel.gravar", "values": {}, "variavel": "danificada", "x": 572, "y": 232},
+      {"id": "avisar", "type": "tela.avisar", "values": {}, "x": 852, "y": 232},
+      {"id": "ler_forca", "type": "variavel.ler", "values": {}, "variavel": "forca", "x": 12, "y": 342},
+      {"id": "ler_raio", "type": "variavel.ler", "values": {}, "variavel": "raio", "x": 12, "y": 452},
+      {"id": "ler_aviso_rombo", "type": "variavel.ler", "values": {}, "variavel": "aviso_rombo", "x": 572, "y": 342},
+      {"id": "ler_tempo_aviso", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 572, "y": 452},
+      {"id": "ler_ruido", "type": "variavel.ler", "values": {}, "variavel": "ruido", "x": 12, "y": 632},
+      {"id": "fazer_ruido", "type": "som.ruido", "values": {}, "x": 292, "y": 632}
+    ],
+    "edges": [
+      ["atingida.saida", "golpear.entrada"],
+      ["atingida.alvo", "golpear.ponto"],
+      ["ler_forca.valor", "golpear.forca"],
+      ["ler_raio.valor", "golpear.raio"],
+      ["golpeada.abriu", "abriu.teste"],
+      ["abriu.verdadeiro", "gravar.entrada"],
+      ["golpeada.abriu", "gravar.valor"],
+      ["gravar.saida", "avisar.entrada"],
+      ["ler_aviso_rombo.valor", "avisar.texto"],
+      ["ler_tempo_aviso.valor", "avisar.segundos"],
+      ["golpeada.ponto", "fazer_ruido.em"],
+      ["ler_ruido.valor", "fazer_ruido.intensidade"],
+      ["golpeada.saida", "fazer_ruido.entrada"],
+      ["fazer_ruido.saida", "abriu.entrada"]
+    ],
+    "parameters": {},
+    "variables": {
+      "forca": {"tipo": "number", "valor": 5, "ajustavel": true},
+      "raio": {"tipo": "number", "valor": 0.46, "ajustavel": true},
+      "aviso_rombo": {"tipo": "text", "valor": "O golpe abriu a estrutura da casa.", "ajustavel": true},
+      "tempo_aviso": {"tipo": "number", "valor": 4, "ajustavel": true},
+      "danificada": {"tipo": "bool", "valor": false, "ajustavel": false, "escopo": "partida"},
+      "ruido": {"tipo": "number", "valor": 0.8, "ajustavel": true}
+    }
+  }
+}

@@ -310,20 +310,22 @@ Individual Individual::parse(const Json& json) {
     if (v.id.empty()) root["id"].fail("a criatura precisa de identificador");
     v.position = root["posicao"].point();
     v.yaw = root["direcao"].number(-endless)*std::numbers::pi_v<float>/180;
-    root["ferimentos"].items([&](const std::string& id, const Field& f) { v.wounds.emplace_back(id,f.number(0,1)); });
-    root["memoria"].each([&](const Field& f) {
+    if (root.has("ferimentos"))
+        root["ferimentos"].items([&](const std::string& id, const Field& f) { v.wounds.emplace_back(id,f.number(0,1)); });
+    if (root.has("memoria")) root["memoria"].each([&](const Field& f) {
         const auto sense = f["sentido"].choice<Sense>();
         if (!sense) f["sentido"].fail("escolha o sentido");
         v.memory.push_back({*sense,f["posicao"].point()});
     });
-    v.traumas = root["traumas"].texts();
-    root["adaptacoes"].each([&](const Field& f) {
+    if (root.has("traumas")) v.traumas = root["traumas"].texts();
+    if (root.has("adaptacoes")) root["adaptacoes"].each([&](const Field& f) {
         const auto agent = f["agente"].choice<Agent>();
         if (!agent) f["agente"].fail("escolha o agente");
         v.adaptation[size_t(*agent)] *= f["fator"].number();
     });
-    if (const auto land = root["territorio"]; !land.null()) v.territory = {land["centro"].point(),land["raio"].number()};
-    if (const auto host = root["hospedeiro"]; !host.null()) v.host = host.text();
+    if (root.has("territorio")) if (const auto land = root["territorio"]; !land.null())
+        v.territory = {land["centro"].point(),land["raio"].number()};
+    if (root.has("hospedeiro")) if (const auto host = root["hospedeiro"]; !host.null()) v.host = host.text();
     return v;
 }
 } // namespace venn

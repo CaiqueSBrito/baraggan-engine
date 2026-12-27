@@ -1,0 +1,144 @@
+{
+  "formato": 1,
+  "id": "relatorio",
+  "versao": 1,
+  "titulo": "Relatório",
+  "grupo": "Partida",
+  "descricao": "A tecla do relatório mostra o resultado, o dia em que saiu e quanto o caderno reuniu.",
+  "dono": "regra",
+  "refs": {},
+  "dados": {},
+  "ajustes": {
+    "titulo_provas": {
+      "titulo": "Linha das provas",
+      "descricao": "Título da linha com o número de provas."
+    },
+    "titulo_relatos": {
+      "titulo": "Linha dos relatos",
+      "descricao": "Título da linha com o número de relatos."
+    },
+    "titulo_fim": {
+      "titulo": "Linha do encerramento",
+      "descricao": "Título da linha com o dia do resultado."
+    },
+    "texto_fim": {
+      "titulo": "Texto do encerramento",
+      "descricao": "{n} é o dia da partida."
+    },
+    "texto_pessoa": {
+      "titulo": "Texto da pessoa",
+      "descricao": "{a} é o estado dela."
+    },
+    "nome_critica": {
+      "titulo": "Nome do estado crítica",
+      "descricao": "Como o relatório escreve que a pessoa está crítica."
+    },
+    "nome_estavel": {
+      "titulo": "Nome do estado estável",
+      "descricao": "Como o relatório escreve que a pessoa está estável."
+    },
+    "nome_saudavel": {
+      "titulo": "Nome do estado saudável",
+      "descricao": "Como o relatório escreve que a pessoa está saudável."
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "pedida", "type": "acao.pedida", "values": {"acao": "report"}, "x": 292, "y": 12},
+      {"id": "provas", "type": "caderno.quantos", "values": {"tipo": "prova"}, "x": 12, "y": 12},
+      {"id": "texto_provas", "type": "valor.texto", "values": {"modelo": "{n}"}, "x": 292, "y": 182},
+      {"id": "linha_provas", "type": "relatorio.linha", "values": {}, "x": 572, "y": 12},
+      {"id": "ler_titulo_provas", "type": "variavel.ler", "values": {}, "variavel": "titulo_provas", "x": 292, "y": 328},
+      {"id": "relatos", "type": "caderno.quantos", "values": {"tipo": "relato"}, "x": 292, "y": 426},
+      {"id": "texto_relatos", "type": "valor.texto", "values": {"modelo": "{n}"}, "x": 572, "y": 158},
+      {"id": "linha_relatos", "type": "relatorio.linha", "values": {}, "x": 852, "y": 12},
+      {"id": "ler_titulo_relatos", "type": "variavel.ler", "values": {}, "variavel": "titulo_relatos", "x": 572, "y": 304},
+      {"id": "abrir", "type": "tela.painel", "values": {"nome": "relatorio", "aberto": true}, "x": 1132, "y": 12},
+      {"id": "encerrou", "type": "partida.encerrou", "values": {}, "x": 292, "y": 554},
+      {"id": "agora", "type": "relogio.agora", "values": {}, "x": 12, "y": 554},
+      {"id": "texto_dia", "type": "valor.texto", "values": {}, "x": 292, "y": 676},
+      {"id": "ler_texto_fim", "type": "variavel.ler", "values": {}, "variavel": "texto_fim", "x": 12, "y": 700},
+      {"id": "linha_fim", "type": "relatorio.linha", "values": {}, "x": 572, "y": 554},
+      {"id": "ler_titulo_fim", "type": "variavel.ler", "values": {}, "variavel": "titulo_fim", "x": 292, "y": 822},
+      {"id": "mudou", "type": "pessoa.mudou", "values": {}, "x": 292, "y": 950},
+      {"id": "nome", "type": "alvo.nome", "values": {}, "x": 292, "y": 1120},
+      {"id": "texto_estado", "type": "valor.texto", "values": {}, "x": 292, "y": 1218},
+      {"id": "ler_texto_pessoa", "type": "variavel.ler", "values": {}, "variavel": "texto_pessoa", "x": 12, "y": 950},
+      {"id": "linha_pessoa", "type": "relatorio.linha", "values": {}, "x": 572, "y": 950},
+      {"id": "e_critica", "type": "valor.comparar_texto", "values": {"b": "critica"}, "x": 12, "y": 1398},
+      {"id": "se_critica", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 1398},
+      {"id": "ler_texto_pessoa_2", "type": "variavel.ler", "values": {}, "variavel": "texto_pessoa", "x": 12, "y": 1520},
+      {"id": "ler_nome_critica", "type": "variavel.ler", "values": {}, "variavel": "nome_critica", "x": 12, "y": 1618},
+      {"id": "texto_critica", "type": "valor.texto", "values": {}, "x": 292, "y": 1520},
+      {"id": "linha_critica", "type": "relatorio.linha", "values": {}, "x": 572, "y": 1398},
+      {"id": "e_estavel", "type": "valor.comparar_texto", "values": {"b": "estavel"}, "x": 292, "y": 1690},
+      {"id": "se_estavel", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 1544},
+      {"id": "ler_nome_estavel", "type": "variavel.ler", "values": {}, "variavel": "nome_estavel", "x": 292, "y": 1812},
+      {"id": "texto_estavel", "type": "valor.texto", "values": {}, "x": 572, "y": 1666},
+      {"id": "linha_estavel", "type": "relatorio.linha", "values": {}, "x": 852, "y": 1398},
+      {"id": "e_saudavel", "type": "valor.comparar_texto", "values": {"b": "saudavel"}, "x": 572, "y": 1836},
+      {"id": "se_saudavel", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 1544},
+      {"id": "ler_nome_saudavel", "type": "variavel.ler", "values": {}, "variavel": "nome_saudavel", "x": 572, "y": 1958},
+      {"id": "texto_saudavel", "type": "valor.texto", "values": {}, "x": 852, "y": 1666},
+      {"id": "linha_saudavel", "type": "relatorio.linha", "values": {}, "x": 1132, "y": 1398}
+    ],
+    "edges": [
+      ["provas.quantidade", "texto_provas.n"],
+      ["pedida.saida", "linha_provas.entrada"],
+      ["ler_titulo_provas.valor", "linha_provas.titulo"],
+      ["texto_provas.texto", "linha_provas.texto"],
+      ["relatos.quantidade", "texto_relatos.n"],
+      ["linha_provas.saida", "linha_relatos.entrada"],
+      ["ler_titulo_relatos.valor", "linha_relatos.titulo"],
+      ["texto_relatos.texto", "linha_relatos.texto"],
+      ["linha_relatos.saida", "abrir.entrada"],
+      ["ler_texto_fim.valor", "texto_dia.modelo"],
+      ["agora.dia", "texto_dia.n"],
+      ["encerrou.saida", "linha_fim.entrada"],
+      ["ler_titulo_fim.valor", "linha_fim.titulo"],
+      ["texto_dia.texto", "linha_fim.texto"],
+      ["mudou.pessoa", "nome.alvo"],
+      ["ler_texto_pessoa.valor", "texto_estado.modelo"],
+      ["mudou.estado", "texto_estado.a"],
+      ["nome.nome", "linha_pessoa.titulo"],
+      ["texto_estado.texto", "linha_pessoa.texto"],
+      ["mudou.estado", "e_critica.a"],
+      ["e_critica.resultado", "se_critica.teste"],
+      ["ler_texto_pessoa_2.valor", "texto_critica.modelo"],
+      ["ler_nome_critica.valor", "texto_critica.a"],
+      ["nome.nome", "linha_critica.titulo"],
+      ["texto_critica.texto", "linha_critica.texto"],
+      ["mudou.saida", "se_critica.entrada"],
+      ["se_critica.verdadeiro", "linha_critica.entrada"],
+      ["mudou.estado", "e_estavel.a"],
+      ["e_estavel.resultado", "se_estavel.teste"],
+      ["ler_texto_pessoa_2.valor", "texto_estavel.modelo"],
+      ["ler_nome_estavel.valor", "texto_estavel.a"],
+      ["nome.nome", "linha_estavel.titulo"],
+      ["texto_estavel.texto", "linha_estavel.texto"],
+      ["se_critica.falso", "se_estavel.entrada"],
+      ["se_estavel.verdadeiro", "linha_estavel.entrada"],
+      ["mudou.estado", "e_saudavel.a"],
+      ["e_saudavel.resultado", "se_saudavel.teste"],
+      ["ler_texto_pessoa_2.valor", "texto_saudavel.modelo"],
+      ["ler_nome_saudavel.valor", "texto_saudavel.a"],
+      ["nome.nome", "linha_saudavel.titulo"],
+      ["texto_saudavel.texto", "linha_saudavel.texto"],
+      ["se_estavel.falso", "se_saudavel.entrada"],
+      ["se_saudavel.verdadeiro", "linha_saudavel.entrada"],
+      ["se_saudavel.falso", "linha_pessoa.entrada"]
+    ],
+    "parameters": {},
+    "variables": {
+      "titulo_provas": {"tipo": "text", "valor": "Provas", "ajustavel": true},
+      "titulo_relatos": {"tipo": "text", "valor": "Relatos", "ajustavel": true},
+      "titulo_fim": {"tipo": "text", "valor": "Encerrado", "ajustavel": true},
+      "texto_fim": {"tipo": "text", "valor": "Dia {n}", "ajustavel": true},
+      "texto_pessoa": {"tipo": "text", "valor": "Estado: {a}", "ajustavel": true},
+      "nome_critica": {"tipo": "text", "valor": "crítica", "ajustavel": true},
+      "nome_estavel": {"tipo": "text", "valor": "estável", "ajustavel": true},
+      "nome_saudavel": {"tipo": "text", "valor": "saudável", "ajustavel": true}
+    }
+  }
+}

@@ -1,0 +1,140 @@
+{
+  "formato": 1,
+  "id": "criatura-com-hospedeiro",
+  "versao": 1,
+  "titulo": "Criatura com hospedeiro",
+  "grupo": "Criaturas",
+  "descricao": "A criatura começa no hospedeiro. Na hora marcada ela sai, vai até o alimento, come, volta e se abriga de novo. A ficha dela diz se ela morre com o hospedeiro.",
+  "dono": "regra",
+  "refs": {
+    "criatura": {
+      "titulo": "Criatura",
+      "descricao": "Criatura solta da cena."
+    },
+    "hospedeiro": {
+      "titulo": "Hospedeiro",
+      "descricao": "Quem abriga a criatura: um NPC ou o jogador."
+    },
+    "alimento": {
+      "titulo": "Alimento",
+      "descricao": "Lugar ou objeto aonde a criatura vai comer."
+    }
+  },
+  "dados": {},
+  "ajustes": {
+    "hora_fome": {
+      "titulo": "Hora da fome",
+      "descricao": "Hora em que a criatura sai para comer, em segundos desde a meia-noite.",
+      "min": 0,
+      "max": 86399,
+      "unidade": "s"
+    },
+    "nome_alimento": {
+      "titulo": "Nome do alimento",
+      "descricao": "O alimento que a criatura recebe. A ficha dela diz qual a faz mudar de forma."
+    },
+    "quantidade": {
+      "titulo": "Quantidade",
+      "descricao": "Quanto alimento ela come de uma vez.",
+      "min": 0,
+      "max": 1000
+    },
+    "perto": {
+      "titulo": "Perto o bastante",
+      "descricao": "A que distância ela come e se abriga.",
+      "min": 0.3,
+      "max": 5,
+      "unidade": "m"
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "inicio", "type": "evento.inicio", "values": {}, "x": 12, "y": 12},
+      {"id": "ligar", "type": "criatura.hospedar", "values": {"criatura": "criatura", "ligada": true, "hospedeiro": "hospedeiro"}, "x": 292, "y": 12},
+      {"id": "ler_hora_fome", "type": "variavel.ler", "values": {}, "x": 12, "y": 300, "variavel": "hora_fome"},
+      {"id": "hora", "type": "relogio.chegou", "values": {}, "x": 292, "y": 210},
+      {"id": "soltar", "type": "criatura.hospedar", "values": {"criatura": "criatura", "ligada": false}, "x": 572, "y": 210},
+      {"id": "ev_fome", "type": "criatura.fez", "values": {"o_que": "quer comer"}, "x": 12, "y": 450},
+      {"id": "e_ela", "type": "alvo.igual", "values": {"b": "criatura"}, "x": 292, "y": 550},
+      {"id": "cond_fome", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 450},
+      {"id": "ler_nome_alimento", "type": "variavel.ler", "values": {}, "x": 572, "y": 600, "variavel": "nome_alimento"},
+      {"id": "ler_quantidade", "type": "variavel.ler", "values": {}, "x": 572, "y": 700, "variavel": "quantidade"},
+      {"id": "alimentar", "type": "criatura.alimentar", "values": {"criatura": "criatura"}, "x": 852, "y": 450},
+      {"id": "religar", "type": "criatura.hospedar", "values": {"criatura": "criatura", "ligada": true, "hospedeiro": "hospedeiro"}, "x": 1132, "y": 850},
+      {"id": "valor_sentir_fome", "type": "valor.nao", "values": {"a": false}, "x": 12, "y": 1030},
+      {"id": "sentir_fome", "type": "variavel.gravar", "values": {}, "variavel": "com_fome", "x": 292, "y": 1030},
+      {"id": "ler_com_fome", "type": "variavel.ler", "values": {}, "variavel": "com_fome", "x": 572, "y": 1274},
+      {"id": "quer", "type": "valor.e", "values": {}, "x": 292, "y": 1396},
+      {"id": "valor_saciar", "type": "valor.nao", "values": {"a": true}, "x": 12, "y": 1128},
+      {"id": "saciar", "type": "variavel.gravar", "values": {}, "variavel": "com_fome", "x": 292, "y": 1152},
+      {"id": "valor_partir", "type": "valor.nao", "values": {"a": false}, "x": 292, "y": 1518},
+      {"id": "partir", "type": "variavel.gravar", "values": {}, "variavel": "saciada", "x": 572, "y": 1030},
+      {"id": "passo", "type": "evento.intervalo", "values": {"segundos": 0.5}, "x": 292, "y": 1274},
+      {"id": "agora", "type": "criatura.estado", "values": {"criatura": "criatura"}, "x": 292, "y": 1616},
+      {"id": "se_viva", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 1152},
+      {"id": "se_com_fome", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 1030},
+      {"id": "ate_comida", "type": "alvo.distancia", "values": {"a": "criatura", "b": "alimento"}, "x": 572, "y": 1372},
+      {"id": "ler_perto", "type": "variavel.ler", "values": {}, "variavel": "perto", "x": 572, "y": 1494},
+      {"id": "na_comida", "type": "valor.comparar", "values": {}, "operacao": "≤", "x": 852, "y": 1152},
+      {"id": "se_na_comida", "type": "fluxo.condicao", "values": {}, "x": 1132, "y": 1030},
+      {"id": "ir_comer", "type": "criatura.ir", "values": {"criatura": "criatura", "modo": "investigar", "para": "alimento"}, "x": 1412, "y": 1030},
+      {"id": "ler_saciada", "type": "variavel.ler", "values": {}, "variavel": "saciada", "x": 852, "y": 1274},
+      {"id": "se_saciada", "type": "fluxo.condicao", "values": {}, "x": 1132, "y": 1152},
+      {"id": "ate_ele", "type": "alvo.distancia", "values": {"a": "criatura", "b": "hospedeiro"}, "x": 852, "y": 1372},
+      {"id": "junto_dele", "type": "valor.comparar", "values": {}, "operacao": "≤", "x": 1132, "y": 1274},
+      {"id": "se_junto", "type": "fluxo.condicao", "values": {}, "x": 1412, "y": 1200},
+      {"id": "voltar", "type": "criatura.ir", "values": {"criatura": "criatura", "modo": "voltar", "para": "hospedeiro"}, "x": 1692, "y": 1030},
+      {"id": "valor_chegar", "type": "valor.nao", "values": {"a": true}, "x": 1412, "y": 1322},
+      {"id": "chegar", "type": "variavel.gravar", "values": {}, "variavel": "saciada", "x": 1692, "y": 1200}
+    ],
+    "edges": [
+      ["inicio.saida", "ligar.entrada"],
+      ["ler_hora_fome.valor", "hora.hora"],
+      ["hora.saida", "soltar.entrada"],
+      ["ev_fome.saida", "cond_fome.entrada"],
+      ["ev_fome.criatura", "e_ela.a"],
+      ["cond_fome.verdadeiro", "alimentar.entrada"],
+      ["ler_nome_alimento.valor", "alimentar.alimento"],
+      ["ler_quantidade.valor", "alimentar.quantidade"],
+      ["valor_sentir_fome.resultado", "sentir_fome.valor"],
+      ["soltar.saida", "sentir_fome.entrada"],
+      ["e_ela.resultado", "quer.a"],
+      ["ler_com_fome.valor", "quer.b"],
+      ["quer.resultado", "cond_fome.teste"],
+      ["valor_saciar.resultado", "saciar.valor"],
+      ["valor_partir.resultado", "partir.valor"],
+      ["alimentar.saida", "saciar.entrada"],
+      ["saciar.saida", "partir.entrada"],
+      ["agora.viva", "se_viva.teste"],
+      ["ler_com_fome.valor", "se_com_fome.teste"],
+      ["ate_comida.metros", "na_comida.a"],
+      ["ler_perto.valor", "na_comida.b"],
+      ["na_comida.resultado", "se_na_comida.teste"],
+      ["ler_saciada.valor", "se_saciada.teste"],
+      ["ate_ele.metros", "junto_dele.a"],
+      ["ler_perto.valor", "junto_dele.b"],
+      ["junto_dele.resultado", "se_junto.teste"],
+      ["valor_chegar.resultado", "chegar.valor"],
+      ["passo.saida", "se_viva.entrada"],
+      ["se_viva.verdadeiro", "se_com_fome.entrada"],
+      ["se_com_fome.verdadeiro", "se_na_comida.entrada"],
+      ["se_na_comida.verdadeiro", "alimentar.entrada"],
+      ["se_na_comida.falso", "ir_comer.entrada"],
+      ["se_com_fome.falso", "se_saciada.entrada"],
+      ["se_saciada.verdadeiro", "se_junto.entrada"],
+      ["se_junto.falso", "voltar.entrada"],
+      ["se_junto.verdadeiro", "chegar.entrada"],
+      ["chegar.saida", "religar.entrada"]
+    ],
+    "parameters": {"criatura": "alvo", "hospedeiro": "alvo", "alimento": "alvo"},
+    "variables": {
+      "hora_fome": {"tipo": "number", "valor": 72000, "ajustavel": true},
+      "nome_alimento": {"tipo": "text", "valor": "alimento", "ajustavel": true},
+      "quantidade": {"tipo": "number", "valor": 1, "ajustavel": true},
+      "saciada": {"tipo": "bool", "valor": false, "ajustavel": false},
+      "perto": {"tipo": "number", "valor": 0.8, "ajustavel": true},
+      "com_fome": {"tipo": "bool", "valor": false, "ajustavel": false}
+    }
+  }
+}

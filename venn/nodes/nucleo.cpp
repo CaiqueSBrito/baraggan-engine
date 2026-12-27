@@ -74,6 +74,15 @@ void ve(NodeCall& call) {
     call.out(0, call.systems.targets->sees(call.target(0), call.target(1), float(call.number(2)), float(call.number(3, 360))));
 }
 
+void dono(NodeCall& call) {
+    const Targets* targets = alvos(call, "alvo.dono");
+    if (!targets) return;
+    const auto owner = targets->named(call.owner());
+    if (owner && owner->kind != Target::Kind::Rule) return call.out(0, *owner);
+    call.stop("alvo.dono: este blueprint é de uma regra da cena, que não tem dono. Escolha o alvo por um parâmetro, ou use o "
+              "blueprint num objeto, interruptor ou NPC.");
+}
+
 void mostrar(NodeCall& call) {
     if (const auto cause = call.systems.targets->show(call.target(0), call.flag(1)); !cause.empty())
         return call.stop("alvo.mostrar: " + std::string(cause));
@@ -101,7 +110,7 @@ std::string_view decimal(double value, std::array<char, 400>& buffer) {
 
 void montar(NodeCall& call) {
     std::array<char, 400> digits;
-    const std::string_view number = decimal(call.number(2), digits), word = call.text(1);
+    const std::string_view number = decimal(call.number(2), digits);
     std::array<char, 1024> buffer;
     std::size_t size = 0;
     bool whole = true;
@@ -114,9 +123,9 @@ void montar(NodeCall& call) {
         add(left.substr(0, brace));
         if (brace == left.npos) break;
         left.remove_prefix(brace);
-        const bool a = left.starts_with("{a}"), n = left.starts_with("{n}");
-        add(a ? word : n ? number : left.substr(0, 1));
-        left.remove_prefix(a || n ? 3 : 1);
+        const bool a = left.starts_with("{a}"), b = left.starts_with("{b}"), n = left.starts_with("{n}");
+        add(a ? call.text(1) : b ? call.text(3) : n ? number : left.substr(0, 1));
+        left.remove_prefix(a || b || n ? 3 : 1);
     }
     if (!whole) {
         call.stop("valor.texto: texto maior que 1024 bytes.");
@@ -134,7 +143,7 @@ void dica(NodeCall& call) {
     call.go();
 }
 
-constexpr std::array<NodeEntry, 13> kEntries{{
+constexpr std::array<NodeEntry, 14> kEntries{{
     {"evento.emitir", emitir},
     {"mira.alvo", miraAlvo},
     {"mira.superficie", miraSuperficie},
@@ -146,6 +155,7 @@ constexpr std::array<NodeEntry, 13> kEntries{{
     {"alvo.ve", ve},
     {"alvo.mostrar", mostrar},
     {"alvo.mover", mover},
+    {"alvo.dono", dono},
     {"valor.texto", montar},
     {"tela.dica", dica},
 }};

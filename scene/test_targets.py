@@ -161,6 +161,16 @@ class Targets(Bench):
         self.assertEqual(self.aimed(eye, [-1.5, 1.2, 2.3], *elsewhere)['alvo'], '')
         self.assertEqual(self.aimed(eye, [-1, 1.2, -1], ('seres', [being('A/npc/ninguem', [-1, 0, -1], 'npc')]))['alvo'], '')
 
+    def test_aim_finds_the_small_creature_on_top_of_who_is_down(self):
+        eye, down = [-2, 1.6, 0], being(ANA, [-1, 0, -1], 'npc', altura=.5, raio=.55)
+        small = being('vulto', [-1.1, 0, -.9], altura=.3, raio=.15)
+        for order in ([down, small], [small, down]):
+            before = [('encarnar', ANA), ('seres', order)]
+            self.assertEqual(self.aimed(eye, [-1.1, .15, -.9], *before)['alvo'], 'criatura/vulto')
+            self.assertEqual(self.aimed(eye, [-.7, .2, -1.3], *before)['alvo'], ANA)
+        # Morta, ela não esconde de quem socorre a pessoa embaixo dela.
+        self.assertEqual(self.aimed(eye, [-1.1, .15, -.9], ('encarnar', ANA), ('seres', [down, dict(small, viva=False)]))['alvo'], ANA)
+
     def test_beings_are_asked_once_a_frame_and_only_if_someone_looks(self):
         out = self.play(('quadros', 5), ('contagem', 0), ('mira', 0), ('mira', 0), ('grupo', 'criatura'), ('contagem', 0),
                         ('quadros', 1), ('mira', 0), ('contagem', 0))
@@ -251,6 +261,14 @@ class Targets(Bench):
         self.assertEqual(out[0], '')
         self.near(out[1], [-2, 0, 0])
         self.near(out[2], [-2, 0, 0])
+
+    def test_player_starts_beside_the_furniture_that_covers_the_entrance(self):
+        free = self.play(('lugar', 'jogador'))[0]
+        x, y, z = self.play(('lugar', 'jogador'), inicio=[-3, 1.6, 1])[0]
+        self.near(free, [-2, 0, 0])
+        self.assertAlmostEqual(y, 0, delta=1e-3)
+        self.assertGreater(max(abs(x + 3), abs(z - 1)), .4 + .15)  # Fora do caixote, que tem .4 para cada lado.
+        self.assertLess(max(abs(x + 3), abs(z - 1)), 1.2)
 
     def test_npc_moves_and_hides_with_or_without_a_blueprint(self):
         talk = {'formato': 2, 'nodes': [{'id': 'e', 'type': 'npc.acionado', 'values': {}}], 'edges': [], 'parameters': {}, 'variables': {}}

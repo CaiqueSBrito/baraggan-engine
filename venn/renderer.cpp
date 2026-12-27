@@ -1495,6 +1495,21 @@ void Renderer::placeModel(std::string_view id, vec3 position, float yaw, float s
     s.historyReady = false;
 }
 
+void Renderer::slideModel(std::string_view id, vec3 position, float yaw, float scale) {
+    auto& scene = *state->active;
+    auto& studio = scene.studio;
+    const auto item = std::ranges::find(studio.instances,id,&Studio::Instance::id);
+    if (item == studio.instances.end()) return;
+    const Bounds before = item->bounds;
+    item->place(position,yaw,scale,studio.models[item->model]);
+    for (const Bounds& box : {before,item->bounds}) {
+        scene.dirtySun(box);
+        scene.dirtyFixed(box);
+        scene.dirtyLamp(box);
+    }
+    for (auto& f : state->frames) f.beamTime = -1;
+}
+
 // Caixa de uma peça girada: centro no ponto girado e meia-medida pelas colunas da matriz de rotação.
 static Bounds pieceBounds(const Studio::Model& model, glm::vec3 position, glm::quat q) {
     const glm::mat3 m = glm::mat3_cast(q);

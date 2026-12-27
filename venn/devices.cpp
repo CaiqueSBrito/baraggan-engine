@@ -421,6 +421,7 @@ struct Devices::State {
     std::string selectedRecorderId;
 
     bool panelOpen = false;
+    bool alone = false; // O painel é de um aparelho só.
     int tab = 0;
     const Acoustics* acoustics = nullptr;
     bool inCab = true;
@@ -632,12 +633,67 @@ void Devices::placed(const std::function<void(const DevicePlacement&, bool carri
         if (!item.portable) visit(item, item.carried());
 }
 
-void Devices::openPanelFor(std::string_view id) {
+void Devices::select(std::string_view id) {
     Item* item = state_->find(id);
     if (!item) return;
     state_->selectionRef(item->kind) = item->id;
     state_->tab = tabForKind(item->kind);
+}
+
+void Devices::openPanelFor(std::string_view id, bool alone) {
+    if (!state_->find(id)) return;
+    select(id);
+    state_->alone = alone;
     state_->panelOpen = true;
+}
+
+bool Devices::on(std::string_view id) const {
+    const Item* item = state_->find(id);
+    if (!item) return false;
+    if (item->kind == DeviceKind::Television) return item->tv.on;
+    if (item->kind == DeviceKind::Amplifier) return item->amp.on;
+    return item->recorder.recording || item->recorder.playing;
+}
+bool Devices::plugged(std::string_view id) const {
+    const Item* item = state_->find(id);
+    if (!item) return false;
+    return item->kind == DeviceKind::Television ? item->tv.plugged : item->kind != DeviceKind::Amplifier || item->amp.plugged;
+}
+bool Devices::setOn(std::string_view id, bool on) {
+    Item* item = state_->find(id);
+    if (!item || item->kind == DeviceKind::Recorder) return false;
+    (item->kind == DeviceKind::Television ? item->tv.on : item->amp.on) = on;
+    return true;
+}
+bool Devices::take(std::string_view id) {
+    Item* item = state_->find(id);
+    if (!item || item->kind == DeviceKind::Television) return false;
+    if (std::ranges::any_of(state_->items, [&](const Item& one) { return &one != item && one.carried(); })) return false;
+    (item->kind == DeviceKind::Amplifier ? item->amp.carried : item->recorder.carried) = true;
+    item->moved = true;
+    select(id);
+    return true;
+}
+void Devices::put(std::string_view id, glm::vec3 base) {
+    Item* item = state_->find(id);
+    if (!item) return;
+    item->position = base;
+    item->moved = true;
+    item->amp.carried = item->recorder.carried = false;
+}
+glm::vec3 Devices::base(std::string_view id) const {
+    const Item* item = state_->find(id);
+    return item ? item->position : glm::vec3{};
+}
+std::string_view Devices::tape(std::string_view id) const {
+    const Item* item = state_->find(id, DeviceKind::Recorder);
+    if (!item) return {};
+    const auto& rec = item->recorder;
+    return rec.recording ? "gravando" : !rec.playing ? "parada" : rec.looping ? "repetindo" : "tocando";
+}
+std::size_t Devices::archived(std::string_view id) const {
+    const Item* item = state_->find(id, DeviceKind::Recorder);
+    return item ? item->recorder.archive.size() : 0;
 }
 
 void Devices::setMains(bool powered) { state_->mains = powered; }
@@ -851,6 +907,11 @@ bool Devices::recordEvent(CueKind kind, glm::vec3 position, float strength, cons
 }
 
 void Devices::advance(const Acoustics& acoustics, const View& view, GameState& state, Audio& audio, float dt, bool mains) {
+    state.feedback = std::max(state.feedback, advance(acoustics, view, double(state.elapsed), audio, dt, mains));
+}
+
+float Devices::advance(const Acoustics& acoustics, const View& view, double elapsed, Audio& audio, float dt, bool mains) {
+    float feedback = 0.f;
     if (!(dt > 0.f) || !std::isfinite(dt)) dt = 0.f;
     dt = std::min(dt, .25f);
     state_->mains = mains;
@@ -940,7 +1001,7 @@ void Devices::advance(const Acoustics& acoustics, const View& view, GameState& s
 
         // Gravador.
         auto& rec = item.recorder;
-        rec.recordedAt = state.elapsed;
+        rec.recordedAt = elapsed;
         if (rec.carried) {
             item.position = foot + glm::vec3{view.forward.x, 0.f, view.forward.z} * .22f;
         }
@@ -1002,7 +1063,7 @@ void Devices::advance(const Acoustics& acoustics, const View& view, GameState& s
             }
         }
         if (rec.recordedFeedbackActive) {
-            state.feedback = std::max(state.feedback, rec.recordedFeedback);
+            feedback = std::max(feedback, rec.recordedFeedback);
         }
     }
 
@@ -1014,6 +1075,7 @@ void Devices::advance(const Acoustics& acoustics, const View& view, GameState& s
         state_->panelOpen = false;
     }
     if (state_->messageHold <= 0.0) state_->message.clear();
+    return feedback;
 }
 
 void Devices::setContext(bool inCab, bool notebook, bool help) {
@@ -1040,6 +1102,7 @@ const char* Devices::controlsHelp() const {
 
 bool Devices::key(int scancode) {
     const auto key = SDL_Scancode(scancode);
+    if (state_->alone && (key == SDL_SCANCODE_F3 || key == SDL_SCANCODE_F4)) return false;
     if (key == SDL_SCANCODE_F3) {
         state_->panelOpen = !state_->panelOpen;
         return true;
@@ -1107,12 +1170,14 @@ void Devices::draw() {
     if (ImGui::Button(padHint("Fechar [Esc]"))) state_->panelOpen = false;
     ImGui::Separator();
 
-    if (ImGui::Button("TV")) state_->tab = 0;
-    ImGui::SameLine();
-    if (ImGui::Button("Amplificador")) state_->tab = 1;
-    ImGui::SameLine();
-    if (ImGui::Button("Gravador")) state_->tab = 2;
-    ImGui::SameLine();
+    if (!state_->alone) {
+        if (ImGui::Button("TV")) state_->tab = 0;
+        ImGui::SameLine();
+        if (ImGui::Button("Amplificador")) state_->tab = 1;
+        ImGui::SameLine();
+        if (ImGui::Button("Gravador")) state_->tab = 2;
+        ImGui::SameLine();
+    }
     ImGui::TextColored(muted, "Rede: %s", state_->mains ? "ligada" : "desligada");
 
     const DeviceKind activeKind = kindForTab(state_->tab);
@@ -1125,7 +1190,7 @@ void Devices::draw() {
         return;
     }
 
-    if (count > 1) {
+    if (count > 1 && !state_->alone) {
         std::string& sel = state_->selectionRef(activeKind);
         const std::string currentLabel = displayLabel(active->id, active->portable);
         if (ImGui::BeginCombo("Aparelho", currentLabel.c_str())) {

@@ -242,9 +242,7 @@ bool Navigator::clear(vec3 a, vec3 b, const Traveler& traveler, bool stairs) con
             segmentBox(a,b,point(s.low,s.bottom-height),point(s.high,s.top-.026f));
     })) return false;
     auto hits = [&](int i, const Body& box) {
-        // Só o viajante que se comprime (climbs) usa a folga física sob as folhas.
-        const float clearance = i < room->doors && traveler.doorClearance > 0 ? traveler.doorClearance : height;
-        if (!active(*room,i) || !crosses(box,a,b,traveler,clearance)) return false;
+        if (!active(*room,i) || !crosses(box,a,b,traveler,clearance(i,traveler))) return false;
         // Espelho final: o raio alcança sua borda antes do centro do pé.
         return !stairs || std::ranges::none_of(room->flights,[&](const auto& f) {
             if (box.top >= f.floor+3 || box.top < f.floor+2.55f ||
@@ -439,6 +437,11 @@ bool Navigator::seek(Route& route, vec3 from, vec3 goal, const Traveler& travele
 }
 
 void Navigator::bar(std::span<const uint8_t> bolted) { locks.assign(bolted.begin(),bolted.end()); }
+void Navigator::seal(std::span<const uint8_t> sealed) { seals.assign(sealed.begin(),sealed.end()); }
+float Navigator::clearance(int i, const Traveler& traveler) const {
+    const bool under = i >= 0 && i < room->doors && traveler.doorClearance > 0 && !(size_t(i) < seals.size() && seals[i]);
+    return under ? std::min(traveler.doorClearance,traveler.height) : traveler.height;
+}
 bool Navigator::locked(int i) const { return size_t(i) < locks.size() && locks[i] != 0; }
 // Mesmo eixo do cômodo: a folha está fechada.
 bool Navigator::shut(int i) const { return glm::dot(moving[i].axis,room->bodies[i].axis) > 1-1e-5f; }
@@ -916,8 +919,7 @@ struct Navigator::Surfaces {
         const float radius = std::max(t.radius-skin,.001f), flat = side(up.y);
         const vec2 pad(t.height*flat+radius);
         return any(glm::min(xz(a),xz(b))-pad,glm::max(xz(a),xz(b))+pad,[&](const Solid& s) {
-            const float high = s.body >= 0 && s.body < map->room->doors && t.doorClearance > 0
-                ? std::min(t.doorClearance,t.height) : t.height;
+            const float high = map->clearance(s.body,t);
             const float first = std::min(lift,high*.5f), half = std::max((high-first)*.5f-skin,.001f);
             const vec3 p = a+up*((first+high)*.5f), q = b+up*((first+high)*.5f);
             const float tall = std::abs(up.y)*half+flat*radius;
@@ -932,7 +934,7 @@ struct Navigator::Surfaces {
         const Traveler& t = climber->body;
         const float radius = std::max(.9f*std::min(t.radius,t.height*.5f)-skin,.001f);
         return !any(glm::min(xz(a),xz(b))-radius,glm::max(xz(a),xz(b))+radius,[&](const Solid& s) {
-            if (s.body >= 0 && s.body < map->room->doors && t.doorClearance > 0) return false;
+            if (map->clearance(s.body,t) < t.height) return false;
             const vec2 reach = s.box.half+radius;
             return segmentBox({local(s.box,a),a.y},{local(s.box,b),b.y},{-reach,s.box.bottom-radius},{reach,s.box.top+radius});
         });

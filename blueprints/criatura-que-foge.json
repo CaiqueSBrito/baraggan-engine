@@ -1,0 +1,60 @@
+{
+  "formato": 1,
+  "id": "criatura-que-foge",
+  "versao": 1,
+  "titulo": "Criatura que foge",
+  "grupo": "Criaturas",
+  "descricao": "Quando uma criatura perde uma parte, ela foge para um refúgio ou saída; ao entrar na saída, desaparece e emite o evento escapou.",
+  "dono": "regra",
+  "refs": {
+    "saida": {
+      "titulo": "Saída",
+      "descricao": "Ponto ou objeto usado como saída quando não há refúgio mais perto."
+    }
+  },
+  "dados": {},
+  "ajustes": {
+    "raio_saida": {
+      "titulo": "Raio da saída",
+      "descricao": "Distância em que a criatura é considerada fora da cena ao chegar à saída.",
+      "min": 0.2,
+      "max": 10,
+      "unidade": "m"
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "ev_parte", "type": "criatura.fez", "values": {"o_que": "perdeu parte"}, "x": 12, "y": 12},
+      {"id": "jogador", "type": "jogador.quem", "values": {}, "x": 12, "y": 150},
+      {"id": "escolher", "type": "alvo.escolher", "values": {"grupo": "refugio"}, "x": 292, "y": 110},
+      {"id": "cond", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 12},
+      {"id": "ir_refugio", "type": "criatura.ir", "values": {"modo": "fugir"}, "x": 852, "y": 12},
+      {"id": "ir_saida", "type": "criatura.ir", "values": {"modo": "fugir", "para": "saida"}, "x": 852, "y": 160},
+      {"id": "ler_raio", "type": "variavel.ler", "values": {}, "variavel": "raio_saida", "x": 12, "y": 420},
+      {"id": "entrou", "type": "evento.entrou", "values": {"centro": "saida", "grupo": "criatura"}, "x": 292, "y": 350},
+      {"id": "esconder", "type": "alvo.mostrar", "values": {"visivel": false}, "x": 572, "y": 350},
+      {"id": "emitir", "type": "evento.emitir", "values": {"nome": "escapou"}, "x": 852, "y": 350}
+    ],
+    "edges": [
+      ["ev_parte.saida", "cond.entrada"],
+      ["ev_parte.criatura", "escolher.perto_de"],
+      ["jogador.jogador", "escolher.longe_de"],
+      ["escolher.achou", "cond.teste"],
+      ["cond.verdadeiro", "ir_refugio.entrada"],
+      ["ev_parte.criatura", "ir_refugio.criatura"],
+      ["escolher.alvo", "ir_refugio.para"],
+      ["cond.falso", "ir_saida.entrada"],
+      ["ev_parte.criatura", "ir_saida.criatura"],
+      ["ler_raio.valor", "entrou.raio"],
+      ["entrou.saida", "esconder.entrada"],
+      ["entrou.quem", "esconder.alvo"],
+      ["esconder.saida", "emitir.entrada"],
+      ["entrou.quem", "emitir.alvo"]
+    ],
+    "parameters": {"saida": "alvo"},
+    "variables": {
+      "raio_saida": {"tipo": "number", "valor": 1.5, "ajustavel": true}
+    }
+  }
+}

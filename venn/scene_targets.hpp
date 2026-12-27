@@ -13,14 +13,16 @@
 
 namespace venn {
 
-// Gente e criatura que outro sistema põe na cena, onde estão agora.
+// Gente, criatura ou coisa que outro sistema põe na cena, onde está agora.
 struct Being {
-    std::string_view id, name;       // De uma pessoa, o ID do NPC na planta; de uma criatura, o do exemplar.
-    Target::Kind kind{};             // Npc ou Creature.
-    std::uint32_t index{}, serial{}; // De criatura: o lugar na lista de quem a fornece. De pessoa, não contam.
+    std::string_view id, name;       // De uma pessoa, o ID do NPC na planta; do resto, o que quem fornece deu.
+    Target::Kind kind{};             // Npc, Creature ou Placed.
+    std::uint32_t index{}, serial{}; // O lugar na lista de quem fornece. De pessoa, não contam.
     glm::vec3 feet{};
     float yaw{}, height{}, radius{}; // `yaw` em radianos; 0 aponta para +Z.
     bool visible = true;
+    std::string_view group = {}; // Mais um grupo a que pertence, como "item:camera".
+    bool alive = true;
 };
 
 // A cena como os blueprints a escolhem: as entidades da planta, o jogador e quem outros sistemas põem nela.
@@ -39,6 +41,12 @@ public:
     void frame(View& view);
     // Quem mais está na cena, por quadro e só se um blueprint consulta. Vale até `close`.
     void add(std::function<void(std::vector<Being>&)> source);
+    // O que uma fonte de `add` põe na cena mudou no meio do quadro.
+    void changed();
+    // O primeiro contato deste raio com a casa, a gente e as coisas; `way` tem comprimento um.
+    Aim cast(glm::vec3 from, glm::vec3 way, float reach) const;
+    // Para onde se olha ao procurar por ele; nulo: já não existe.
+    std::optional<glm::vec3> middle(const Target&) const;
 
     std::optional<Target> named(std::string_view entity) const override;
     std::string saved(const Target&) const override;
@@ -78,7 +86,6 @@ private:
     const Being* being(const Target&) const; // Nulo: não é um dos de `add`.
     std::optional<Person> person(const Target&) const; // Nulo: não é gente nem criatura.
     bool visible(const Target&) const;
-    std::optional<glm::vec3> middle(const Target&) const; // Para onde se olha ao procurar por ele.
     const Index& index() const;
     Body box(const Thing& owner) const; // Volume próprio, onde a peça está agora.
     static Body shifted(const Thing& owner, const Piece& piece);

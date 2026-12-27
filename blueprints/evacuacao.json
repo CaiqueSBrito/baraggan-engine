@@ -1,0 +1,123 @@
+{
+  "formato": 1,
+  "id": "evacuacao",
+  "versao": 1,
+  "titulo": "Evacuação",
+  "grupo": "Pessoas",
+  "descricao": "Ao pedido do jogador a alguém, as portas com a propriedade saida destrancam e abrem, e todos os que andam vão para os pontos de reunião. Marque cada ponto com a propriedade reuniao: um por pessoa.",
+  "dono": "regra",
+  "refs": {},
+  "dados": {},
+  "ajustes": {
+    "alcance": {
+      "titulo": "Alcance",
+      "descricao": "De quão longe dá para pedir.",
+      "min": 0.5,
+      "max": 20,
+      "unidade": "m"
+    },
+    "ritmo": {
+      "titulo": "Pressa",
+      "descricao": "Quantas vezes mais rápido que o passo normal as pessoas saem.",
+      "min": 0.25,
+      "max": 3
+    },
+    "aviso": {
+      "titulo": "Aviso",
+      "descricao": "Texto que aparece ao pedir a evacuação."
+    },
+    "aviso_sem_ponto": {
+      "titulo": "Aviso sem ponto",
+      "descricao": "{a} é o nome de quem ficou sem ponto de reunião livre no caminho."
+    },
+    "tempo_aviso": {
+      "titulo": "Tempo do aviso",
+      "descricao": "Quanto tempo o aviso fica na tela.",
+      "min": 0,
+      "max": 30,
+      "unidade": "s"
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "pedida", "type": "acao.pedida", "values": {"acao": "evacuate", "grupo": "npc", "prioridade": 50}, "x": 12, "y": 12},
+      {"id": "ja", "type": "variavel.ler", "values": {}, "variavel": "evacuando", "x": 12, "y": 202},
+      {"id": "se_ja", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 12},
+      {"id": "passar", "type": "acao.passar", "values": {}, "x": 572, "y": 12},
+      {"id": "marcar", "type": "variavel.gravar", "values": {}, "variavel": "evacuando", "x": 572, "y": 124},
+      {"id": "avisar", "type": "tela.avisar", "values": {}, "x": 852, "y": 12},
+      {"id": "cada", "type": "fluxo.para_cada", "values": {"grupo": "npc"}, "x": 1132, "y": 12},
+      {"id": "estado", "type": "pessoa.estado", "values": {}, "x": 1132, "y": 202},
+      {"id": "se_anda", "type": "fluxo.condicao", "values": {}, "x": 1412, "y": 12},
+      {"id": "ponto", "type": "alvo.escolher", "values": {"grupo": "reuniao"}, "x": 1412, "y": 340},
+      {"id": "se_ponto", "type": "fluxo.condicao", "values": {}, "x": 1692, "y": 12},
+      {"id": "andar", "type": "npc.andar", "values": {}, "x": 1972, "y": 12},
+      {"id": "ocupar", "type": "alvo.gravar", "values": {"nome": "reuniao", "valor": 0}, "x": 2252, "y": 12},
+      {"id": "nome", "type": "alvo.nome", "values": {}, "x": 1412, "y": 530},
+      {"id": "texto", "type": "valor.texto", "values": {}, "x": 1692, "y": 150},
+      {"id": "sem_ponto", "type": "tela.avisar", "values": {}, "x": 1972, "y": 202},
+      {"id": "emitir", "type": "evento.emitir", "values": {"nome": "evacuacao"}, "x": 1412, "y": 150},
+      {"id": "ler_alcance", "type": "variavel.ler", "values": {}, "variavel": "alcance", "x": 12, "y": 314},
+      {"id": "ler_aviso", "type": "variavel.ler", "values": {}, "variavel": "aviso", "x": 572, "y": 262},
+      {"id": "ler_tempo_aviso", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 572, "y": 374},
+      {"id": "ler_ritmo", "type": "variavel.ler", "values": {}, "variavel": "ritmo", "x": 1692, "y": 314},
+      {"id": "ler_aviso_sem_ponto", "type": "variavel.ler", "values": {}, "variavel": "aviso_sem_ponto", "x": 1412, "y": 642},
+      {"id": "marcar_valor", "type": "valor.nao", "values": {"a": false}, "x": 292, "y": 150},
+      {"id": "saidas", "type": "fluxo.para_cada", "values": {"grupo": "saida"}, "x": 12, "y": 822},
+      {"id": "e_porta", "type": "alvo.do_grupo", "values": {"grupo": "porta"}, "x": 12, "y": 992},
+      {"id": "se_porta", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 822},
+      {"id": "destrancar", "type": "porta.trancar", "values": {"trancada": false}, "x": 572, "y": 822},
+      {"id": "abrir_saida", "type": "porta.abrir", "values": {"aberta": true}, "x": 852, "y": 822}
+    ],
+    "edges": [
+      ["pedida.saida", "se_ja.entrada"],
+      ["ja.valor", "se_ja.teste"],
+      ["se_ja.verdadeiro", "passar.entrada"],
+      ["se_ja.falso", "marcar.entrada"],
+      ["marcar.saida", "avisar.entrada"],
+      ["cada.alvo", "estado.pessoa"],
+      ["cada.corpo", "se_anda.entrada"],
+      ["estado.anda", "se_anda.teste"],
+      ["se_anda.verdadeiro", "se_ponto.entrada"],
+      ["cada.alvo", "ponto.perto_de"],
+      ["ponto.achou", "se_ponto.teste"],
+      ["se_ponto.verdadeiro", "andar.entrada"],
+      ["cada.alvo", "andar.npc"],
+      ["ponto.alvo", "andar.destino"],
+      ["andar.saida", "ocupar.entrada"],
+      ["ponto.alvo", "ocupar.alvo"],
+      ["se_ponto.falso", "sem_ponto.entrada"],
+      ["cada.alvo", "nome.alvo"],
+      ["nome.nome", "texto.a"],
+      ["texto.texto", "sem_ponto.texto"],
+      ["cada.fim", "emitir.entrada"],
+      ["pedida.alvo", "emitir.alvo"],
+      ["ler_alcance.valor", "pedida.alcance"],
+      ["ler_aviso.valor", "avisar.texto"],
+      ["ler_tempo_aviso.valor", "avisar.segundos"],
+      ["ler_ritmo.valor", "andar.ritmo"],
+      ["ler_aviso_sem_ponto.valor", "texto.modelo"],
+      ["ler_tempo_aviso.valor", "sem_ponto.segundos"],
+      ["marcar_valor.resultado", "marcar.valor"],
+      ["saidas.alvo", "e_porta.alvo"],
+      ["e_porta.resultado", "se_porta.teste"],
+      ["saidas.alvo", "destrancar.porta"],
+      ["saidas.alvo", "abrir_saida.porta"],
+      ["avisar.saida", "saidas.entrada"],
+      ["saidas.corpo", "se_porta.entrada"],
+      ["se_porta.verdadeiro", "destrancar.entrada"],
+      ["destrancar.saida", "abrir_saida.entrada"],
+      ["saidas.fim", "cada.entrada"]
+    ],
+    "parameters": {},
+    "variables": {
+      "alcance": {"tipo": "number", "valor": 4, "ajustavel": true},
+      "ritmo": {"tipo": "number", "valor": 1.5, "ajustavel": true},
+      "aviso": {"tipo": "text", "valor": "Todos para fora! Sigam para o ponto de reunião.", "ajustavel": true},
+      "aviso_sem_ponto": {"tipo": "text", "valor": "{a} não tem para onde ir.", "ajustavel": true},
+      "tempo_aviso": {"tipo": "number", "valor": 4, "ajustavel": true},
+      "evacuando": {"tipo": "bool", "valor": false, "ajustavel": false, "escopo": "partida"}
+    }
+  }
+}

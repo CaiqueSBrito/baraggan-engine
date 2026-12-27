@@ -1,0 +1,86 @@
+{
+  "formato": 1,
+  "id": "microfone-de-contato",
+  "versao": 1,
+  "titulo": "Microfone de contato",
+  "grupo": "Investigação",
+  "descricao": "Encostado na parede, o microfone deixa ouvir a fonte de som escolhida, mais alto quanto mais perto dela.",
+  "dono": "regra",
+  "refs": {
+    "fonte": {"titulo": "Fonte do som", "descricao": "O objeto ou a pessoa que se ouve pela parede."}
+  },
+  "dados": {},
+  "ajustes": {
+    "comeca_com": {"titulo": "Microfones ao começar", "descricao": "Quantos o jogador já leva quando a partida começa. Ele o empunha pelo inventário.", "min": 0, "max": 9},
+    "som": {"titulo": "Som ouvido", "descricao": "O som que vem da parede."},
+    "alcance": {"titulo": "Alcance da escuta", "descricao": "A que distância a fonte ainda se ouve.", "min": 1, "max": 32, "unidade": "m"},
+    "alcance_da_mao": {"titulo": "Alcance da mão", "descricao": "A que distância da parede o microfone encosta.", "min": 0.3, "max": 4, "unidade": "m"},
+    "ganho": {"titulo": "Ganho", "descricao": "Quanto o microfone aumenta o que ouve.", "min": 0.1, "max": 4}
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "inicio", "type": "evento.inicio", "values": {}, "x": 852, "y": 12},
+      {"id": "dar", "type": "item.mudar", "values": {"item": "microfone", "onde": "mao"}, "x": 1132, "y": 12},
+      {"id": "ler_comeca_com", "type": "variavel.ler", "variavel": "comeca_com", "values": {}, "x": 852, "y": 392},
+      {"id": "empunhado", "type": "item.empunhado", "values": {}, "x": 292, "y": 392},
+      {"id": "na_mao", "type": "valor.comparar_texto", "values": {"b": "microfone"}, "x": 572, "y": 392},
+      {"id": "passo", "type": "evento.intervalo", "values": {"segundos": 0.2}, "x": 852, "y": 202},
+      {"id": "mira", "type": "mira.superficie", "values": {}, "x": 292, "y": 582},
+      {"id": "encosta", "type": "valor.e", "values": {}, "x": 852, "y": 582},
+      {"id": "escuta", "type": "fluxo.condicao", "values": {}, "x": 1132, "y": 202},
+      {"id": "chega", "type": "som.recebido", "values": {"fonte": "fonte"}, "x": 572, "y": 582},
+      {"id": "ganhar", "type": "valor.calcular", "operacao": "vezes", "values": {}, "x": 852, "y": 772},
+      {"id": "volume", "type": "valor.calcular", "operacao": "menor", "values": {"b": 1.0}, "x": 1132, "y": 392},
+      {"id": "tocar", "type": "som.continuo", "values": {"nome": "microfone-de-contato"}, "x": 1412, "y": 12},
+      {"id": "sim", "type": "valor.nao", "values": {"a": false}, "x": 1412, "y": 392},
+      {"id": "anotar", "type": "variavel.gravar", "variavel": "ouvindo", "values": {}, "x": 1692, "y": 12},
+      {"id": "ouvia", "type": "fluxo.condicao", "values": {}, "x": 1412, "y": 202},
+      {"id": "nao", "type": "valor.nao", "values": {"a": true}, "x": 1412, "y": 582},
+      {"id": "esquecer", "type": "variavel.gravar", "variavel": "ouvindo", "values": {}, "x": 1692, "y": 202},
+      {"id": "calar", "type": "som.continuo", "values": {"nome": "microfone-de-contato", "volume": 0.0}, "x": 1972, "y": 12},
+      {"id": "ler_som", "type": "variavel.ler", "variavel": "som", "values": {}, "x": 1132, "y": 582},
+      {"id": "ler_alcance", "type": "variavel.ler", "variavel": "alcance", "values": {}, "x": 292, "y": 772},
+      {"id": "ler_alcance_da_mao", "type": "variavel.ler", "variavel": "alcance_da_mao", "values": {}, "x": 12, "y": 392},
+      {"id": "ler_ganho", "type": "variavel.ler", "variavel": "ganho", "values": {}, "x": 572, "y": 772},
+      {"id": "ler_ouvindo", "type": "variavel.ler", "variavel": "ouvindo", "values": {}, "x": 1132, "y": 772}
+    ],
+    "edges": [
+      ["inicio.saida", "dar.entrada"],
+      ["ler_comeca_com.valor", "dar.quantidade"],
+      ["empunhado.item", "na_mao.a"],
+      ["passo.saida", "escuta.entrada"],
+      ["na_mao.resultado", "encosta.a"],
+      ["mira.parede", "encosta.b"],
+      ["encosta.resultado", "escuta.teste"],
+      ["escuta.verdadeiro", "tocar.entrada"],
+      ["mira.ponto", "chega.ouvinte"],
+      ["chega.intensidade", "ganhar.a"],
+      ["ganhar.resultado", "volume.a"],
+      ["volume.resultado", "tocar.volume"],
+      ["tocar.saida", "anotar.entrada"],
+      ["sim.resultado", "anotar.valor"],
+      ["escuta.falso", "ouvia.entrada"],
+      ["ouvia.verdadeiro", "esquecer.entrada"],
+      ["nao.resultado", "esquecer.valor"],
+      ["esquecer.saida", "calar.entrada"],
+      ["ler_som.valor", "tocar.som"],
+      ["ler_som.valor", "calar.som"],
+      ["ler_alcance.valor", "chega.alcance"],
+      ["ler_alcance_da_mao.valor", "mira.alcance"],
+      ["ler_ganho.valor", "ganhar.b"],
+      ["ler_ouvindo.valor", "ouvia.teste"]
+    ],
+    "parameters": {
+      "fonte": "lugar"
+    },
+    "variables": {
+      "comeca_com": {"tipo": "number", "valor": 1.0, "ajustavel": true},
+      "som": {"tipo": "text", "valor": "pipe_drip", "ajustavel": true},
+      "alcance": {"tipo": "number", "valor": 12.0, "ajustavel": true},
+      "alcance_da_mao": {"tipo": "number", "valor": 1.6, "ajustavel": true},
+      "ganho": {"tipo": "number", "valor": 1.5, "ajustavel": true},
+      "ouvindo": {"tipo": "bool", "valor": false, "ajustavel": false}
+    }
+  }
+}

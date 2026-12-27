@@ -1,0 +1,38 @@
+{
+  "formato": 1,
+  "id": "retirar-escombro",
+  "versao": 1,
+  "titulo": "Retirada de escombro",
+  "grupo": "Casa",
+  "descricao": "O jogador tira com a mão a peça de escombro parada que está na mira. Só age quando nada mais usa a tecla.",
+  "dono": "regra",
+  "refs": {},
+  "dados": {},
+  "ajustes": {
+    "alcance": {
+      "titulo": "Alcance",
+      "descricao": "Distância máxima do jogador até o escombro.",
+      "min": 0.5,
+      "max": 10,
+      "unidade": "m"
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "pedida", "type": "acao.pedida", "values": {"acao": "clear-rubble", "prioridade": -10}, "x": 12, "y": 12},
+      {"id": "retirar", "type": "escombro.retirar", "values": {}, "x": 292, "y": 12},
+      {"id": "passar", "type": "acao.passar", "values": {}, "x": 572, "y": 12},
+      {"id": "ler_alcance", "type": "variavel.ler", "values": {}, "variavel": "alcance", "x": 12, "y": 122}
+    ],
+    "edges": [
+      ["pedida.saida", "retirar.entrada"],
+      ["retirar.nada", "passar.entrada"],
+      ["ler_alcance.valor", "retirar.alcance"]
+    ],
+    "parameters": {},
+    "variables": {
+      "alcance": {"tipo": "number", "valor": 2, "ajustavel": true}
+    }
+  }
+}

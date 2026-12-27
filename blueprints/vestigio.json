@@ -1,0 +1,131 @@
+{
+  "formato": 1,
+  "id": "vestigio",
+  "versao": 1,
+  "titulo": "Vestígio",
+  "grupo": "Investigação",
+  "descricao": "O jogador mira o objeto e o registra no caderno como prova, uma vez só. Avisa os outros blueprints com o evento registrado.",
+  "dono": "asset",
+  "refs": {},
+  "dados": {},
+  "ajustes": {
+    "alcance": {
+      "titulo": "Alcance",
+      "descricao": "De quão longe dá para registrar.",
+      "min": 0.5,
+      "max": 10,
+      "unidade": "m"
+    },
+    "texto": {
+      "titulo": "Texto no caderno",
+      "descricao": "O que o jogador descobriu aqui."
+    },
+    "identificador": {
+      "titulo": "ID no caderno",
+      "descricao": "Só se outro blueprint pergunta por este registro. Vazio, vale o próprio objeto."
+    },
+    "dica": {
+      "titulo": "Dica",
+      "descricao": "Texto no centro da tela com o objeto na mira. {a} é a tecla."
+    },
+    "aviso": {
+      "titulo": "Aviso ao registrar",
+      "descricao": "Texto que aparece na primeira vez."
+    },
+    "aviso_repetido": {
+      "titulo": "Aviso ao repetir",
+      "descricao": "Texto que aparece quando já foi registrado."
+    },
+    "tempo_aviso": {
+      "titulo": "Tempo dos avisos",
+      "descricao": "Quanto tempo cada aviso fica na tela.",
+      "min": 0,
+      "max": 30,
+      "unidade": "s"
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "pedida", "type": "acao.pedida", "values": {"acao": "collect", "grupo": "objeto"}, "x": 292, "y": 12},
+      {"id": "ler_alcance", "type": "variavel.ler", "values": {}, "variavel": "alcance", "x": 12, "y": 12},
+      {"id": "dono_dono", "type": "alvo.dono", "values": {}, "x": 12, "y": 110},
+      {"id": "igual_dono", "type": "alvo.igual", "values": {}, "x": 292, "y": 182},
+      {"id": "se_dono", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 12},
+      {"id": "passar", "type": "acao.passar", "values": {}, "x": 852, "y": 12},
+      {"id": "registrar", "type": "caderno.registrar", "values": {"tipo": "prova"}, "x": 852, "y": 110},
+      {"id": "ler_identificador", "type": "variavel.ler", "values": {}, "variavel": "identificador", "x": 572, "y": 134},
+      {"id": "ler_texto", "type": "variavel.ler", "values": {}, "variavel": "texto", "x": 572, "y": 232},
+      {"id": "marcar", "type": "alvo.gravar", "values": {"nome": "coletado", "valor": 1}, "x": 1132, "y": 12},
+      {"id": "sem_dica", "type": "tela.dica", "values": {"texto": ""}, "x": 1412, "y": 12},
+      {"id": "avisar", "type": "tela.avisar", "values": {}, "x": 1692, "y": 12},
+      {"id": "ler_aviso", "type": "variavel.ler", "values": {}, "variavel": "aviso", "x": 1412, "y": 134},
+      {"id": "ler_tempo_aviso", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 852, "y": 280},
+      {"id": "emitir", "type": "evento.emitir", "values": {"nome": "registrado"}, "x": 1972, "y": 12},
+      {"id": "avisar_repetido", "type": "tela.avisar", "values": {}, "x": 1132, "y": 182},
+      {"id": "ler_aviso_repetido", "type": "variavel.ler", "values": {}, "variavel": "aviso_repetido", "x": 852, "y": 378},
+      {"id": "mirou", "type": "mira.mudou", "values": {"grupo": "objeto"}, "x": 292, "y": 506},
+      {"id": "ler_alcance_2", "type": "variavel.ler", "values": {}, "variavel": "alcance", "x": 12, "y": 506},
+      {"id": "se_mirou", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 506},
+      {"id": "dono_mirado", "type": "alvo.dono", "values": {}, "x": 292, "y": 652},
+      {"id": "e_dono", "type": "alvo.igual", "values": {}, "x": 572, "y": 628},
+      {"id": "se_e_dono", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 506},
+      {"id": "coletado", "type": "alvo.do_grupo", "values": {"grupo": "coletado"}, "x": 852, "y": 628},
+      {"id": "se_coletado", "type": "fluxo.condicao", "values": {}, "x": 1132, "y": 506},
+      {"id": "tecla", "type": "acao.tecla", "values": {"acao": "collect"}, "x": 852, "y": 750},
+      {"id": "escrever_dica", "type": "valor.texto", "values": {}, "x": 1132, "y": 628},
+      {"id": "ler_dica", "type": "variavel.ler", "values": {}, "variavel": "dica", "x": 852, "y": 848},
+      {"id": "mostrar_dica", "type": "tela.dica", "values": {}, "x": 1412, "y": 506},
+      {"id": "tirar_dica", "type": "tela.dica", "values": {"texto": ""}, "x": 1412, "y": 628}
+    ],
+    "edges": [
+      ["ler_alcance.valor", "pedida.alcance"],
+      ["pedida.alvo", "igual_dono.a"],
+      ["dono_dono.dono", "igual_dono.b"],
+      ["pedida.saida", "se_dono.entrada"],
+      ["igual_dono.resultado", "se_dono.teste"],
+      ["se_dono.falso", "passar.entrada"],
+      ["se_dono.verdadeiro", "registrar.entrada"],
+      ["ler_identificador.valor", "registrar.id"],
+      ["ler_texto.valor", "registrar.texto"],
+      ["registrar.novo", "marcar.entrada"],
+      ["dono_dono.dono", "marcar.alvo"],
+      ["marcar.saida", "sem_dica.entrada"],
+      ["sem_dica.saida", "avisar.entrada"],
+      ["ler_aviso.valor", "avisar.texto"],
+      ["ler_tempo_aviso.valor", "avisar.segundos"],
+      ["avisar.saida", "emitir.entrada"],
+      ["dono_dono.dono", "emitir.alvo"],
+      ["registrar.repetido", "avisar_repetido.entrada"],
+      ["ler_aviso_repetido.valor", "avisar_repetido.texto"],
+      ["ler_tempo_aviso.valor", "avisar_repetido.segundos"],
+      ["ler_alcance_2.valor", "mirou.alcance"],
+      ["mirou.saida", "se_mirou.entrada"],
+      ["mirou.achou", "se_mirou.teste"],
+      ["mirou.alvo", "e_dono.a"],
+      ["dono_mirado.dono", "e_dono.b"],
+      ["se_mirou.verdadeiro", "se_e_dono.entrada"],
+      ["e_dono.resultado", "se_e_dono.teste"],
+      ["dono_mirado.dono", "coletado.alvo"],
+      ["se_e_dono.verdadeiro", "se_coletado.entrada"],
+      ["coletado.resultado", "se_coletado.teste"],
+      ["ler_dica.valor", "escrever_dica.modelo"],
+      ["tecla.tecla", "escrever_dica.a"],
+      ["se_coletado.falso", "mostrar_dica.entrada"],
+      ["escrever_dica.texto", "mostrar_dica.texto"],
+      ["se_mirou.falso", "tirar_dica.entrada"],
+      ["se_e_dono.falso", "tirar_dica.entrada"],
+      ["se_coletado.verdadeiro", "tirar_dica.entrada"]
+    ],
+    "parameters": {},
+    "variables": {
+      "alcance": {"tipo": "number", "valor": 2.5, "ajustavel": true},
+      "texto": {"tipo": "text", "valor": "Um vestígio.", "ajustavel": true},
+      "identificador": {"tipo": "text", "valor": "", "ajustavel": true},
+      "dica": {"tipo": "text", "valor": "[{a}] Registrar vestígio", "ajustavel": true},
+      "aviso": {"tipo": "text", "valor": "Vestígio registrado no caderno.", "ajustavel": true},
+      "aviso_repetido": {"tipo": "text", "valor": "Este vestígio já está no caderno.", "ajustavel": true},
+      "tempo_aviso": {"tipo": "number", "valor": 4, "ajustavel": true}
+    }
+  }
+}

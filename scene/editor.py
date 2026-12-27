@@ -250,7 +250,7 @@ class View:
             data.extend(struct.pack('<7I5f', item['body'], item['bodies'], item['lamp'],
                                     item['batch'], item['count'], item['vertex'], item['vertices'], *item['pose']))
         data.extend(stage.block(blueprint.catalog()))
-        data.extend(stage.block(library_blueprints.all_ready()))
+        data.extend(stage.block(library_blueprints.sets() + library_blueprints.all_ready()))
         return data
 
     def snapshot(self):
@@ -390,8 +390,10 @@ class View:
         body = json.loads(rows.pop())
         root, action, d = self.root, body.get('action', {}), body['studio']
         layout, lots = d.pop('construction', None), d.pop('buildings', None)
+        studio.trim_treatments(d)
         studio.trim_ambients(d)
         studio.trim_players(d)
+        studio.trim_items(d)
         studio.trim_origins(d)
         # Rua apagada sai da vida; o rascunho manda quando veio, senão vale o disco.
         lot_rows = self.document.data.get('buildings', []) if lots is None else lots

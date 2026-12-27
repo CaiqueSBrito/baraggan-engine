@@ -301,6 +301,7 @@ int detectSubject(const Room& room, const View& view, const GameState& game,
 } // namespace
 
 struct CameraSurveillance::State {
+    bool album = true;
     std::vector<Record> records;
     std::uint64_t nextSerial = 1;
     std::uint64_t nextFrameId = 1;
@@ -576,6 +577,7 @@ bool CameraSurveillance::Frame::valid() const {
 }
 
 CameraSurveillance::CameraSurveillance() : state(std::make_unique<State>()) {}
+CameraSurveillance::CameraSurveillance(bool album) : CameraSurveillance() { state->album = album; }
 CameraSurveillance::~CameraSurveillance() = default;
 CameraSurveillance::CameraSurveillance(CameraSurveillance&&) noexcept = default;
 CameraSurveillance& CameraSurveillance::operator=(CameraSurveillance&&) noexcept = default;
@@ -683,6 +685,23 @@ void CameraSurveillance::setPreview(bool active, const Placement& placement) {
 
 void CameraSurveillance::capture(Renderer& renderer, View& view, const GameState& state,
                                  double clockSeconds, bool record) {
+    shoot(renderer, view, double(state.elapsed), clockSeconds, record,
+          [&](const Placement& camera, Frame& frame, glm::vec3& target) {
+              View feedView = view;
+              feedView.eye = camera.position;
+              feedView.forward = unit(camera.forward);
+              frame.subject = detectSubject(renderer.room(), feedView, state, camera, target);
+          });
+}
+
+void CameraSurveillance::capture(Renderer& renderer, View& view, double elapsed, double clockSeconds, bool record,
+                                 const Framed& who) {
+    shoot(renderer, view, elapsed, clockSeconds, record,
+          [&](const Placement& camera, Frame& frame, glm::vec3&) { frame.name = who(camera); });
+}
+
+void CameraSurveillance::shoot(Renderer& renderer, View& view, double elapsed, double clockSeconds, bool record,
+                               const Subject& subject) {
     if (!this->state) this->state = std::make_unique<State>();
     auto& data = *this->state;
     applyPhotoView(renderer, view);
@@ -740,15 +759,12 @@ void CameraSurveillance::capture(Renderer& renderer, View& view, const GameState
             data.setLastWall(camera.serial, now);
             auto& pending = data.pendingFeed.emplace();
             pending.serial = camera.serial;
-            pending.frame.elapsed = double(state.elapsed);
+            pending.frame.elapsed = elapsed;
             pending.frame.clockSeconds = clockSeconds;
             pending.frame.width = feedWidth;
             pending.frame.height = feedHeight;
-            View feedView = view;
-            feedView.eye = camera.placement.position;
-            feedView.forward = unit(camera.placement.forward);
-            pending.target = camera.placement.position + feedView.forward * 2.f;
-            pending.frame.subject = detectSubject(renderer.room(), feedView, state, camera.placement, pending.target);
+            pending.target = camera.placement.position + unit(camera.placement.forward) * 2.f;
+            subject(camera.placement, pending.frame, pending.target);
         }
     }
     if (!data.pendingFeed && data.previewActive && now - data.lastPreviewCapture >= previewPeriod &&
@@ -801,7 +817,7 @@ void CameraSurveillance::draw() {
     auto& data = *state;
     const double wall = double(SDL_GetTicksNS()) * 1e-9;
     const ImGuiIO& io = ImGui::GetIO();
-    if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_M, false) &&
+    if (data.album && !io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_M, false) &&
         std::uint64_t(SDL_GetTicksNS()) >= data.suppressToggleUntil) {
         data.setMonitorOpen(!data.monitorOpen);
     }
@@ -843,9 +859,13 @@ void CameraSurveillance::draw() {
                 drawList->AddText({origin.x + (256.f - text.x) * .5f, origin.y + (144.f - text.y) * .5f},
                                   IM_COL32(225, 219, 207, 230), label);
             }
-            ImGui::TextColored({.96f, .76f, .48f, 1.f}, "%s", padHint("[P] Instalar câmera"));
-            ImGui::TextDisabled("Mire numa superfície a até 2,6 m.");
-            ImGui::TextDisabled("%s", padHint("[M] Monitor de câmeras"));
+            if (data.album) {
+                ImGui::TextColored({.96f, .76f, .48f, 1.f}, "%s", padHint("[P] Instalar câmera"));
+                ImGui::TextDisabled("Mire numa superfície a até 2,6 m.");
+                ImGui::TextDisabled("%s", padHint("[M] Monitor de câmeras"));
+            } else {
+                ImGui::TextDisabled("O que a câmera verá deste ponto.");
+            }
         }
         ImGui::End();
     }
@@ -869,9 +889,13 @@ void CameraSurveillance::draw() {
 
     if (data.records.empty()) {
         ImGui::TextUnformatted("Nenhuma câmera instalada.");
-        ImGui::TextDisabled("%s", padHint("Equipe a câmera [3] e fixe com [P] numa parede.",
-                                          "Equipe a câmera no inventário e fixe com {D-pad baixo} numa parede."));
-        ImGui::TextDisabled("%s", padHint("[M] abre/fecha este monitor."));
+        if (data.album) {
+            ImGui::TextDisabled("%s", padHint("Equipe a câmera [3] e fixe com [P] numa parede.",
+                                              "Equipe a câmera no inventário e fixe com {D-pad baixo} numa parede."));
+            ImGui::TextDisabled("%s", padHint("[M] abre/fecha este monitor."));
+        } else {
+            ImGui::TextDisabled("Empunhe uma câmera e fixe-a numa parede.");
+        }
         if (ImGui::Button("Fechar")) open = false;
         ImGui::End();
         if (!open) data.setMonitorOpen(false);
@@ -927,7 +951,9 @@ void CameraSurveillance::draw() {
             else
                 ImGui::TextColored(muted, "Enquadramento: %s", residentNames[std::size_t(subject)]);
         } else {
-            ImGui::TextDisabled("Enquadramento: sem residente em linha de vista");
+            if (data.album) ImGui::TextDisabled("Enquadramento: sem residente em linha de vista");
+            else if (frame->name.empty()) ImGui::TextDisabled("Ninguém no quadro");
+            else ImGui::TextColored(amber, "No quadro: %s", frame->name.c_str());
         }
     };
 
@@ -1124,25 +1150,27 @@ void CameraSurveillance::draw() {
         : "Sincronizando quadro...";
     drawFrame(primary, data.primaryTex, data.shownPrimaryId, primarySize, primaryEmpty);
     drawFrameInfo(primary, "A:");
-    const bool canExport = primary && data.primaryTex != 0 && data.shownPrimaryId == primary->id;
-    ImGui::BeginDisabled(!canExport);
-    if (ImGui::Button("Exportar quadro ao Álbum")) {
-        if (primary) {
-            data.pendingExport.origin = selected->placement.position;
-            const auto stored = data.targets.find(primary->id);
-            data.pendingExport.target = stored != data.targets.end()
-                ? stored->second
-                : selected->placement.position + unit(selected->placement.forward) * 2.f;
-            data.pendingExport.elapsed = float(primary->elapsed);
-            data.pendingExport.actor = primary->subject;
-            data.exportRequested = true;
-            data.exportMessage.clear();
-            data.exportOk = false;
+    if (data.album) {
+        const bool canExport = primary && data.primaryTex != 0 && data.shownPrimaryId == primary->id;
+        ImGui::BeginDisabled(!canExport);
+        if (ImGui::Button("Exportar quadro ao Álbum")) {
+            if (primary) {
+                data.pendingExport.origin = selected->placement.position;
+                const auto stored = data.targets.find(primary->id);
+                data.pendingExport.target = stored != data.targets.end()
+                    ? stored->second
+                    : selected->placement.position + unit(selected->placement.forward) * 2.f;
+                data.pendingExport.elapsed = float(primary->elapsed);
+                data.pendingExport.actor = primary->subject;
+                data.exportRequested = true;
+                data.exportMessage.clear();
+                data.exportOk = false;
+            }
         }
+        ImGui::EndDisabled();
+        if (!data.exportMessage.empty())
+            ImGui::TextColored(data.exportOk ? good : warn, "%s", data.exportMessage.c_str());
     }
-    ImGui::EndDisabled();
-    if (!data.exportMessage.empty())
-        ImGui::TextColored(data.exportOk ? good : warn, "%s", data.exportMessage.c_str());
     ImGui::EndGroup();
 
     if (data.compareView && comparedRecord) {
@@ -1157,12 +1185,14 @@ void CameraSurveillance::draw() {
             ImGui::TextColored(amber, "Intervalo: %s",
                                intervalLabel(primary->clockSeconds, compared->clockSeconds).c_str());
         ImGui::EndGroup();
-    } else if (!data.compareView && data.exportMessage.empty()) {
+    } else if (data.album && !data.compareView && data.exportMessage.empty()) {
         ImGui::TextDisabled("Exportação independente: o quadro vai ao Álbum do Caderno.");
     }
 
     ImGui::Separator();
-    ImGui::TextDisabled("%s", padHint("Teclas: M abre/fecha - Esc fecha - Esquerda/Direita quadro - Espaço reproduz",
+    if (!data.album) ImGui::TextDisabled("%s", padHint("Esc fecha - Esquerda/Direita quadro - Espaço reproduz",
+                                                       "{B} fecha - {LB}/{RB} quadro - {Y} reproduz"));
+    else ImGui::TextDisabled("%s", padHint("Teclas: M abre/fecha - Esc fecha - Esquerda/Direita quadro - Espaço reproduz",
                                       "{B} fecha - {LB}/{RB} quadro - {Y} reproduz"));
     ImGui::End();
     if (!open) data.setMonitorOpen(false);
@@ -1172,7 +1202,7 @@ bool CameraSurveillance::key(int scancode) {
     if (!state) return false;
     auto& data = *state;
     const std::uint64_t now = SDL_GetTicksNS();
-    if (scancode == SDL_SCANCODE_M) {
+    if (data.album && scancode == SDL_SCANCODE_M) {
         data.setMonitorOpen(!data.monitorOpen);
         data.suppressToggleUntil = now + toggleSuppressionNs;
         return true;
@@ -1220,6 +1250,8 @@ bool CameraSurveillance::key(int scancode) {
 bool CameraSurveillance::monitorOpen() const {
     return state && state->monitorOpen;
 }
+
+void CameraSurveillance::openMonitor() { state->setMonitorOpen(true); }
 
 void CameraSurveillance::closeMonitor() {
     if (state) state->setMonitorOpen(false);
@@ -1361,6 +1393,7 @@ nlohmann::json CameraSurveillance::save() const {
             frameJson["tempo"] = frame.elapsed;
             frameJson["relogio"] = frame.clockSeconds;
             frameJson["sujeito"] = frame.subject;
+            if (!frame.name.empty()) frameJson["nome"] = frame.name;
             frameJson["largura"] = frame.width;
             frameJson["altura"] = frame.height;
             frameJson["alvo"] = nlohmann::json::array({double(target.x), double(target.y), double(target.z)});
@@ -1385,6 +1418,7 @@ void CameraSurveillance::load(const nlohmann::json& data) {
         if (nextSerial == 0) throw std::runtime_error("proximo_registro inválido");
 
         auto fresh = std::make_unique<State>();
+        fresh->album = !state || state->album;
         fresh->nextSerial = nextSerial;
         std::uint64_t maximumSerial = 0;
         std::uint64_t maximumFrameId = 0;
@@ -1434,6 +1468,7 @@ void CameraSurveillance::load(const nlohmann::json& data) {
                 if (subject < -1 || subject >= ActorCount)
                     throw std::runtime_error("sujeito fora dos limites");
                 frame.subject = int(subject);
+                frame.name = frameJson.value("nome", std::string());
                 const std::uint64_t width = jsonUnsigned(frameJson.at("largura"), "largura");
                 const std::uint64_t height = jsonUnsigned(frameJson.at("altura"), "altura");
                 if (width == 0 || height == 0 || width > 1024 || height > 1024)

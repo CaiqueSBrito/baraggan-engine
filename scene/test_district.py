@@ -12,6 +12,7 @@ import editing
 import house
 import neighborhood
 import project
+import stage
 import streets
 import studio
 
@@ -159,6 +160,66 @@ class DistrictTests(unittest.TestCase):
                 self.assertEqual(data['entities'][piece]['bodies'], [20, 2])
                 self.assertEqual(data['entities'][piece]['name'], Path(entities[piece]['resource']).stem)
         self.assertNotIn('name', entities[piece])
+
+    def test_creature_stays_in_its_house_whichever_house_is_played(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        (Path(temp.name) / 'fera.json').write_text('{"publicada": true}', encoding='utf-8')
+        content = studio.contents(self.doc.data)
+        content.pop('finishes', None)  # O índice abaixo não tem as camadas do atlas.
+        written = dict(especie='fera', posicao=[1., 0., 2.], direcao=0.)
+        content['npcs'] = {'B/npc/npc-001': dict(name='Alguém', position=[1, 0, 1], yaw=0, categories=[])}
+        content['creatures'] = {
+            'criatura-1': dict(written, casa='B', hospedeiro='npc-001', territorio=dict(centro=[3., 0., 4.], raio=5.),
+                               memoria=[dict(sentido='visao', posicao=[5., 0., 6.])]),
+            'criatura-2': dict(written, casa='A'), 'criatura-3': dict(written)}
+        entities = studio.validate(self.doc, content)
+        index = dict(layers=[], lamps=[], objects=[], sound=dict(bodies=[], floors=[], panes=[]))
+        lot = self.doc.buildings['B'].entities['B'].components['position']
+        self.assertNotEqual(list(lot), [0, 0, 0])
+        before = deepcopy(content)
+        def there(point): return [p + o for p, o in zip(point, lot)]
+        with mock.patch.object(project, 'CREATURES', Path(temp.name)):
+            for primary in ('A', 'B', None):
+                with self.subTest(primary=primary):
+                    data = neighborhood.table(self.doc, content, entities, index, primary, ready=False)[0]
+                    beast = data['creatures']['criatura-1']
+                    self.assertEqual((beast['posicao'], beast['territorio']['centro'], beast['memoria'][0]['posicao']),
+                                     (there([1, 0, 2]), there([3, 0, 4]), there([5, 0, 6])))
+                    self.assertEqual(beast['hospedeiro'], 'B/npc/npc-001')
+                    self.assertEqual([data['creatures'][name]['posicao'] for name in ('criatura-2', 'criatura-3')],
+                                     [[1, 0, 2]]*2)
+                    self.assertEqual(data['species'], {'fera': {'publicada': True}})
+            # A casa isolada leva as dela e as do mundo, nas coordenadas da casa.
+            alone = stage.prepare(self.doc, content, 'B', entities, index, ready=False)[0]['creatures']
+            self.assertEqual({name: item['posicao'] for name, item in alone.items()},
+                             {'criatura-1': [1, 0, 2], 'criatura-3': [1-lot[0], -lot[1], 2-lot[2]]})
+        self.assertEqual(content, before)
+
+    def test_creature_follows_its_house_when_copied_removed_and_undone(self):
+        beast = dict(especie='fera', posicao=[1., 0., 2.], direcao=0., casa='B')
+        content = studio.contents(self.doc.data)
+        content['creatures'] = {'criatura-1': beast, 'criatura-2': dict(beast, casa='A')}
+        content['rules'] = {'B/regra/prende': dict(name='Prende', auto=True)}
+        content['graphs']['prende'] = dict(
+            formato=2, parameters={'fera': 'alvo'}, variables={},
+            nodes=[dict(id='inicio', type='evento.inicio', values={}),
+                   dict(id='prender', type='criatura.prender', values=dict(criatura='fera', segundos=2))],
+            edges=[['inicio.saida', 'prender.entrada']])
+        content['bindings']['B/regra/prende'] = dict(graph='prende', refs={'fera': 'criatura/criatura-1'})
+        self.commit(content=content)
+        before = self.path.read_bytes()
+        self.edit(op='duplicate', id='B', position=[-24, 0])
+        copied = studio.contents(self.doc.data)
+        self.assertEqual(copied['creatures'], content['creatures'] | {'criatura-3': dict(beast, casa='I')})
+        self.assertEqual(copied['bindings']['I/regra/prende']['refs'], {'fera': 'criatura/criatura-3'})
+        self.assertEqual(copied['bindings']['B/regra/prende']['refs'], {'fera': 'criatura/criatura-1'})
+        self.undo()
+        self.assertEqual(self.path.read_bytes(), before)
+        self.edit(op='remove', id='B')
+        self.assertEqual(list(studio.contents(self.doc.data)['creatures']), ['criatura-2'])
+        self.undo()
+        self.assertEqual(self.path.read_bytes(), before)
 
     def test_refusals_leave_the_file_alone(self):
         self.edit(op='remove', id='B')

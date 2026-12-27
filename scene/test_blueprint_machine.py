@@ -133,6 +133,17 @@ class BlueprintMachine(unittest.TestCase):
         out = self.play(scene({'r/1': late}), [{'pedir': 'pegar'}, {'quadros': 3}])
         self.assertIn('acao.passar: a ação já foi aceita', out['erro'])
 
+    def test_owner_is_who_uses_the_blueprint_and_a_rule_has_none(self):
+        owner = graph({'inicio': ('evento.inicio', {}), 'dono': ('alvo.dono', {}), 'nome': ('alvo.nome', {}),
+                       'avisar': ('tela.avisar', {'segundos': 1})},
+                      'inicio.saida avisar.entrada', 'dono.dono nome.alvo', 'nome.nome avisar.texto')
+        data = {'graphs': {'g': owner}, 'bindings': {key: {'graph': 'g', 'refs': {}} for key in ('a', 'b')}}
+        out = self.play(data, [{'quadros': 1}])
+        self.assertEqual((out['erro'], out['textos']), (None, ['a', 'b']))
+        out = self.play(scene({'r/1': owner}), [{'quadros': 1}])
+        self.assertIn('alvo.dono: este blueprint é de uma regra da cena, que não tem dono.', out['erro'])
+        self.assertEqual(out['textos'], [])
+
     def test_holding_completes_or_is_interrupted(self):
         holding = graph({
             'pedida': ('acao.pedida', {'acao': 'pegar'}),

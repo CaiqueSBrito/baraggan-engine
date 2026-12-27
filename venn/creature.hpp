@@ -331,6 +331,13 @@ public:
     static constexpr float loud = .5f;                // Ruído que encobre os demais.
     static constexpr float painSeconds = 5.5f;        // Por quanto tempo reage a um ferimento.
 
+    enum class OrderKind : uint8_t { None, Flee, Investigate, Return, Launch, Count };
+    struct Order {
+        OrderKind kind = OrderKind::None;
+        glm::vec3 point{}, origin{}, end{};
+        float left = 0, duration = 0;
+    };
+
     // A espécie precisa durar mais que a criatura.
     Creature(const Species& species, const Individual& individual);
 
@@ -341,8 +348,23 @@ public:
     void expose(Agent agent, float seconds);
     void feed(std::string_view food, float amount);
     void hostDied();
-    // Presa por fora: não age nem ataca até o tempo acabar.
+    // Presa por fora: não age nem ataca até o tempo acabar; zero ou menos solta.
     void hold(float seconds);
+    // Deixa uma parte vulnerável por fora por `seconds` segundos; zero ou menos limpa.
+    void exposePart(int part, float seconds);
+    int exposedPart() const { return exposedPartTime_ > 0 ? exposedPart_ : -1; }
+    float exposedPartTime() const { return exposedPartTime_; }
+    // Ordem externa de deslocamento ou lançamento; sobrescreve a ordem anterior.
+    void order(OrderKind kind, glm::vec3 point, float seconds = 12.f);
+    OrderKind activeOrder() const { return order_.kind; }
+    // Abriga a criatura em um hospedeiro ou a solta no ponto informado.
+    void setHosted(bool hosted, glm::vec3 at);
+    bool hosted() const { return hosted_; }
+    // Esconde ou mostra a criatura; escondida não percebe, não anda nem ataca.
+    void setHidden(bool hidden);
+    bool hidden() const { return hidden_; }
+    // Texto curto do que a criatura está fazendo agora.
+    const char* activity() const;
     // Retira um sentido, para a prova de coerência.
     void mute(Sense sense, bool muted) { muted_[size_t(sense)] = muted; }
 
@@ -354,7 +376,7 @@ public:
     const Species& species() const { return *species_; }
     const Wounds& wounds() const { return wounds_; }
     bool alive() const { return alive_; }
-    bool manifested() const { return !species_->bodiless || stage_ >= 0; }
+    bool manifested() const { return !hosted_ && !hidden_ && (!species_->bodiless || stage_ >= 0); }
     glm::vec3 feet() const { return feet_+slip_; } // Onde o corpo toca o piso, a parede ou o teto.
     // Morta e caída, quem a carrega é a física do corpo: ela fica onde for posta e não cai mais por conta própria.
     void lay(glm::vec3 feet);
@@ -432,6 +454,7 @@ private:
     bool mutationStep(float dt);
     void regrowthStep(float dt);
     bool attackStep(const World& world, float dt);
+    bool orderStep(const World& world, float dt);
     bool beginAttack(const World& world);
     bool fall(const World& world, float dt);
     bool sink(const World& world, float dt);
@@ -502,6 +525,11 @@ private:
     std::vector<Event> events_;
     Decision decision_;
     Species::Clip pose_ = Species::Clip::Idle;
+    Order order_{};
+    int exposedPart_ = -1;
+    float exposedPartTime_ = 0;
+    bool hosted_ = false;
+    bool hidden_ = false;
     bool laid_ = false; // Não é salvo: quem repõe o corpo a põe de novo.
     glm::vec3 aim_{};
     Ear ear_;

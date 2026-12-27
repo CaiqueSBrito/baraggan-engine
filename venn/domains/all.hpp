@@ -2,6 +2,7 @@
 
 #include "../domain.hpp"
 
+#include <filesystem>
 #include <initializer_list>
 #include <memory>
 
@@ -10,9 +11,12 @@ namespace venn {
 struct Systems;
 struct View;
 class Exploration;
+class SceneTargets;
+class Actors;
 class Renderer;
 class Acoustics;
 class Audio;
+class DustEffects;
 
 // A partida que os sistemas da cena servem. O jogador já está no lugar dele, e tudo aqui dura mais que os sistemas:
 // guarde as referências, e não a `SceneStage`. Perder o foco, recomeçar e carregar calam o som, e `Audio::setLoop` devolve
@@ -24,6 +28,10 @@ struct SceneStage {
     Acoustics& acoustics;
     Audio& audio;
     View& view;
+    DustEffects& dust;
+    const std::filesystem::path& package; // O casa.vig aberto; a estrutura das paredes está ao lado.
+    SceneTargets& targets; // Os mesmos de `systems.targets`, para quem põe gente ou coisa na cena com `add`.
+    Actors* actors;        // Nulo: o jogo abriu sem elenco.
 };
 // Cria o sistema de um domínio e liga o ponteiro dele em Systems. Nunca devolve nulo. Só roda numa partida sem
 // ocorrência. O jogo põe o sistema em Systems::domains, avança-o logo depois dos blueprints e zera o ponteiro ao fechar.

@@ -1,0 +1,65 @@
+{
+  "formato": 1,
+  "id": "movel-arrastavel",
+  "versao": 1,
+  "titulo": "Móvel que se arrasta",
+  "grupo": "Objetos",
+  "descricao": "O jogador segura a ação e arrasta qualquer objeto que tenha a propriedade arrastavel. O número dela é a velocidade, em metros por segundo, de 0,05 a 3.",
+  "dono": "regra",
+  "refs": {},
+  "dados": {},
+  "ajustes": {
+    "alcance": {
+      "titulo": "Alcance",
+      "descricao": "Distância máxima do jogador até o móvel.",
+      "min": 0.5,
+      "max": 10,
+      "unidade": "m"
+    },
+    "dica_arrastar": {
+      "titulo": "Dica",
+      "descricao": "Texto que aparece com o móvel na mira. {a} vira a tecla."
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "mirou", "type": "mira.mudou", "values": {"grupo": "arrastavel"}, "x": 12, "y": 12},
+      {"id": "achou", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 12},
+      {"id": "dica", "type": "tela.dica", "values": {}, "x": 572, "y": 12},
+      {"id": "sem_dica", "type": "tela.dica", "values": {"texto": ""}, "x": 572, "y": 122},
+      {"id": "pedida", "type": "acao.pedida", "values": {"acao": "drag", "grupo": "arrastavel"}, "x": 12, "y": 232},
+      {"id": "velocidade", "type": "alvo.valor", "values": {"nome": "arrastavel"}, "x": 292, "y": 342},
+      {"id": "arrastar", "type": "movel.segurar", "values": {}, "x": 572, "y": 232},
+      {"id": "enquanto", "type": "acao.segurar", "values": {"acao": "drag", "segundos": 600}, "x": 852, "y": 232},
+      {"id": "soltar", "type": "movel.soltar", "values": {}, "x": 1132, "y": 232},
+      {"id": "ler_dica_arrastar", "type": "variavel.ler", "values": {}, "variavel": "dica_arrastar", "x": 292, "y": 452},
+      {"id": "ler_alcance", "type": "variavel.ler", "values": {}, "variavel": "alcance", "x": 12, "y": 452},
+      {"id": "tecla", "type": "acao.tecla", "values": {"acao": "drag"}, "x": 12, "y": 632},
+      {"id": "com_tecla_dica", "type": "valor.texto", "values": {}, "x": 12, "y": 730}
+    ],
+    "edges": [
+      ["mirou.saida", "achou.entrada"],
+      ["mirou.achou", "achou.teste"],
+      ["achou.verdadeiro", "dica.entrada"],
+      ["achou.falso", "sem_dica.entrada"],
+      ["pedida.saida", "arrastar.entrada"],
+      ["pedida.alvo", "arrastar.movel"],
+      ["pedida.alvo", "velocidade.alvo"],
+      ["velocidade.valor", "arrastar.velocidade"],
+      ["arrastar.saida", "enquanto.entrada"],
+      ["enquanto.completa", "soltar.entrada"],
+      ["enquanto.interrompida", "soltar.entrada"],
+      ["ler_alcance.valor", "mirou.alcance"],
+      ["ler_alcance.valor", "pedida.alcance"],
+      ["ler_dica_arrastar.valor", "com_tecla_dica.modelo"],
+      ["tecla.tecla", "com_tecla_dica.a"],
+      ["com_tecla_dica.texto", "dica.texto"]
+    ],
+    "parameters": {},
+    "variables": {
+      "alcance": {"tipo": "number", "valor": 1.85, "ajustavel": true},
+      "dica_arrastar": {"tipo": "text", "valor": "[{a}] Segure para arrastar", "ajustavel": true}
+    }
+  }
+}

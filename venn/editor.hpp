@@ -11,7 +11,10 @@
 #include "fallen.hpp"
 #include "floorplan.hpp"
 #include "district_panel.hpp"
+#include "treatments_panel.hpp"
 #include "life_panel.hpp"
+#include "items_panel.hpp"
+#include "actions_panel.hpp"
 #include "population.hpp"
 #include "occurrence_panel.hpp"
 #include "creature_panel.hpp"
@@ -104,8 +107,11 @@ private:
     std::string fallReplay; // "Ver a queda" do inspetor; o próximo quadro o aplica.
     std::vector<MarkList> npcMarks; // Marcas de cada NPC posto na cena; `placed` aponta para elas.
     FloorPlan plan;
+    TreatmentsPanel treatments; // Procedimentos de socorro no inspetor da casa.
     DistrictPanel lots;
     LifePanel lifePanel; // Vida do bairro e da rua no inspetor.
+    ItemsPanel itemsPanel; // Itens do jogo no inspetor da casa.
+    ActionsPanel actionsPanel; // Teclas do jogador no inspetor da casa.
     OccurrencePanel occurrences;
     CreaturePanel creatures;
     Json district; // Vazio fora de um bairro.
@@ -192,9 +198,12 @@ private:
         bool running = false;
         bool cut = false;    // Some por um quadro: o corpo recomeça no lugar novo, em vez de deslizar até ele.
     } rehearsal;
+    void treatmentFields(); // Procedimentos de socorro da cena, no inspetor da casa.
     std::string mover;       // Personagem escolhido no inspetor da casa.
     std::string player; // Personagem da cena escolhido na lista.
+    void actionFields(); // Teclas e ações do projeto, no inspetor da casa.
     void playerFields(); // Personagens jogáveis da cena, no inspetor da casa.
+    void itemFields(); // Itens do jogo do projeto, no inspetor da casa.
     bool studioDirty = false;
     std::vector<Change> edits;
     size_t cursor = 0;
@@ -219,6 +228,7 @@ private:
     struct { std::string seen, chosen; } ambience;
     void ambientSection(const View& view);
     void lifeSection(bool street); // Vida do bairro, ou da rua escolhida.
+    void creaturesSection(const View& view); // Criaturas soltas, da casa aberta ou do bairro inteiro.
     // Prévia de movimento: só existe ligada; não grava nada. `built` guarda a cidade e o Room de que a população saiu.
     struct MotionPreview {
         bool on = false;

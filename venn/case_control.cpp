@@ -11,6 +11,7 @@
 #include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_joystick.h>
 #include <SDL3/SDL_keyboard.h>
+#include <imgui.h>
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -24,9 +25,10 @@ using glm::vec2;
 using glm::vec3;
 using nlohmann::json;
 
+constexpr const char* difficulties[]{"easy","normal","hard","extreme"};
 constexpr const char* outcomes[]{"open","success","partial","failure"};
 constexpr const char* sections[]{"residents","inventory","contract","evidence","player","dialogue","doors","npcs","creatures",
-                                 "hint","message","clock","power"};
+                                 "hint","message","clock","power","interface"};
 constexpr const char* evidence[]{"denial","appetite","fever","television","party","clock","laundry","bed",
                                  "seal","trail","work","darenRecovered","body","meal"};
 constexpr float arrival = .071f;     // raio de chegada a cada ponto da rota
@@ -116,7 +118,7 @@ bool CaseControl::command(const std::string& name, const json& args) {
             const auto section = args["section"].get<std::string>();
             if (std::ranges::find(sections,section) == std::end(sections)) {
                 fail("state","section","seção desconhecida: "+section,
-                     "Use residents, inventory, contract, evidence, player, dialogue, doors, npcs, creatures, hint, message, clock ou power");
+                     "Use residents, inventory, contract, evidence, player, dialogue, doors, npcs, creatures, hint, message, clock, power ou interface");
                 return true;
             }
             if (!full.contains(section)) {
@@ -134,14 +136,13 @@ bool CaseControl::command(const std::string& name, const json& args) {
     return true;
 }
 
-json CaseControl::creature(size_t index) const {
-    const auto& c = game->creatures.creature(index);
+json CaseControl::creature(const Creature& c) const {
     const auto& species = c.species();
     const auto id = [](const auto& list, int i) { return i < 0 ? json() : json(list[size_t(i)].id); };
     json lost = json::array(), percepts = json::array();
     for (size_t i = 0; i < species.parts.size(); ++i) if (c.wounds().lost(int(i))) lost.push_back(species.parts[i].id);
     for (const auto& p : c.percepts()) {
-        const auto who = game->presenceName(p.presence);
+        const auto who = game ? game->presenceName(p.presence) : std::string();
         percepts.push_back({{"sense",idOf(p.sense)},{"presence",who.empty() ? json() : json(who)},{"strength",p.strength},
                             {"distance",p.distance},{"position",xyz(p.point)}});
     }
@@ -157,7 +158,7 @@ json CaseControl::state() const {
     const int minutes = int(port.daySecond())/60;
     json s{{"power",port.power()},{"clock",std::format("{:02}:{:02}",minutes/60,minutes%60)},{"message",port.message()},
            {"hint",port.hint()},{"npcs",json::object()},{"doors",json::array()}};
-    s["player"] = {{"position",xyz(player.feet())},{"room",roomAt(room,view.eye)},{"seated",game && game->seated()},
+    s["player"] = {{"position",xyz(player.feet())},{"room",roomAt(room,view.eye)},{"seated",(game && game->seated()) || player.seated()},
         {"target",player.target >= 0 && player.target < room.doors ? json("door/"+std::to_string(player.target)) : json()}};
     const auto* machine = player.blueprintMachine();
     if (player.trigger >= 0) s["player"]["target"] = room.triggers[player.trigger].object;
@@ -169,9 +170,11 @@ json CaseControl::state() const {
         const auto& door = player.doors[i];
         const float goal = door.open ? std::numbers::pi_v<float>*.5f : 0.f;
         s["doors"].push_back({{"state",door.blocked ? "blocked" : std::abs(door.angle-goal) > .01f ? "moving" : door.open ? "open" : "closed"},
-                              {"locked",game && game->locked_[i]}});
+                              {"locked",game ? bool(game->locked_[i]) : player.locked(i)}});
     }
     for (const auto& thing : room.things) if (thing.kind == Target::Kind::Door) s["doors"][size_t(thing.body)]["id"] = thing.id;
+    if (const auto* wild = port.creatures())
+        for (size_t i = 0; i < wild->size(); ++i) s["creatures"][wild->id(i)] = creature(wild->creature(i));
     if (game) occurrence(s);
     return s;
 }
@@ -184,7 +187,7 @@ void CaseControl::occurrence(json& s) const {
     for (const auto& npc : room.npcs) if (game->fallen_ && game->fallen_->hips(npc.id)) fallen(npc.id,s["npcs"][npc.id]);
     for (size_t i = 0; i < game->creatures.size(); ++i) {
         const auto& id = game->creatures.id(i);
-        fallen(id,s["creatures"][id] = creature(i));
+        fallen(id,s["creatures"][id]);
     }
     if (game->vennCast()) for (int i = 0; i < ActorCount; ++i) {
         const auto& actor = game->state.actors[i];
@@ -197,6 +200,15 @@ void CaseControl::occurrence(json& s) const {
     s["inventory"] = game->inventory_.toJson();
     s["inventory"].update({{"loaded",game->loaded_},{"reserve",game->reserve_},
                            {"medical",game->clinic_.bandages()+game->clinic_.antiseptic()}});
+    const std::pair<const char*,bool> panels[]{
+        {"inventory",game->inventoryOpen_},{"notebook",game->notebook_.visible()},{"guide",game->guideOpen_},
+        {"report",game->reportOpen_},{"clinic",game->clinicOpen_},{"monitor",game->cameras_.monitorOpen()},
+        {"photo",game->cameras_.photoMode()},{"gadgets",game->electronics_.windowOpen()}};
+    json open = json::array();
+    for (const auto& [id,shown] : panels) if (shown) open.push_back(id);
+    const auto box = game->electronics_.carried(DeviceKind::Amplifier);
+    s["interface"] = {{"panels",std::move(open)},{"difficulty",difficulties[int(game->tutorial_.difficulty)]},
+                      {"photos",game->notebook_.photoCount()},{"carried",box.empty() ? json() : json(box)}};
     const int payout = !game->finished() ? 0 : game->vennCast()
         ? game->agreedPayment*game->consequences_.evaluateOutcome().paidPercent/100 : game->spec_.payout(game->state.damaged);
     s["contract"] = {{"outcome",outcomes[int(game->outcome_)]},{"payment",game->agreedPayment},
@@ -252,12 +264,12 @@ json CaseControl::why(const std::string& target) const {
             add(gate.id,gate.met,json(std::vector<std::string>(terms.begin(),terms.end())),std::move(actual),gate.fix);
         } else if (*gate.fix) add(gate.id,gate.met,true,gate.met,gate.fix);
     } else if (kind == "action") {
-        const auto* found = findAction(id);
+        const auto* found = port.action(id);
         if (!found) return refuse("ação inexistente: "+id,"Consulte os IDs em venn/case_actions.hpp");
         if (!game) {
             // As outras teclas chegam sempre ao jogo e às regras.
             if (found->key == SDL_SCANCODE_E) {
-                const bool heard = player.usable() || player.awaits(*actionOf(found->key,found->shift));
+                const bool heard = player.usable() || player.awaits(PlayerActions::idOf(found->key,found->shift));
                 add("aim",heard,true,heard,"Mire numa porta, num personagem ou num objeto com uso.");
             }
         } else {
@@ -305,10 +317,13 @@ void CaseControl::act(const json& args) {
     if (action == "look") return look(args);
     if (action == "say") return say(args);
     if (action == "pad") return pad(args);
+    if (action == "key") return key(args);
+    if (action == "click") return begin(Job::Click,0);
+    if (action == "item") return item(args);
     if (action != "press" && action != "hold")
-        return fail("act","verb","ação desconhecida: "+action,"Use walk, look, press, hold, say ou pad");
+        return fail("act","verb","ação desconhecida: "+action,"Use walk, look, press, hold, key, click, item, say ou pad");
     const auto id = args.at("action").get<std::string>();
-    pressed = findAction(id);
+    pressed = port.action(id);
     if (!pressed) return fail(action,"action","ação inexistente: "+id,"Consulte os IDs em venn/case_actions.hpp");
     if (action == "press") {
         if (pressed->hold) return fail(id,"action","a ação precisa ficar segurada","Use act hold "+id+" --seconds S");
@@ -320,8 +335,46 @@ void CaseControl::act(const json& args) {
     begin(Job::Hold,seconds);
 }
 
+void CaseControl::key(const json& args) {
+    const auto name = args.at("key").get<std::string>();
+    const auto code = SDL_GetScancodeFromName(name.c_str());
+    if (code == SDL_SCANCODE_UNKNOWN)
+        return fail(name,"key","tecla desconhecida: "+name,"Use o nome da SDL, como Right, Space, 1 ou F3");
+    typed = std::make_unique<const CaseAction>(CaseAction{"",code,false,false,nullptr,0});
+    pressed = typed.get();
+    begin(Job::Press,0);
+}
+
+void CaseControl::item(const json& args) {
+    const auto verb = args.at("do").get<std::string>();
+    if (!game) return fail("item","do","a partida não tem ocorrência","Abra uma ocorrência com live start --case");
+    if (verb == "stow") {
+        if (!game->inventory_.equipped()) return fail("item","do","nada está equipado","Equipe antes com act item equip ID");
+        game->stowTool();
+        return begin(Job::Look,0);
+    }
+    const auto id = args.value("id",std::string());
+    if (verb == "carry") {
+        if (!game->electronics_.setAmpCarried(id,true))
+            return fail(id,"id","o aparelho não existe ou há outro nas mãos","Consulte live state --section interface e apoie a outra caixa");
+        return begin(Job::Look,0);
+    }
+    const auto tool = [&]() -> std::optional<Tool> {
+        for (size_t i = 0; i < kToolCount; ++i) if (toolSpec(Tool(i)).id == id) return Tool(i);
+        return {};
+    }();
+    if (!tool) return fail(id,"id","item inexistente: "+id,"Consulte os IDs em live state --section inventory");
+    const Refusal refusal = verb == "take" ? game->withdrawItem(*tool) : verb == "store" ? game->storeItem(*tool)
+                          : verb == "equip" ? game->equipItem(*tool) : Refusal::NotStockable;
+    if (verb != "take" && verb != "store" && verb != "equip")
+        return fail("item","do","operação desconhecida: "+verb,"Use take, store, equip, stow ou carry");
+    if (refusal != Refusal::None) return fail(id,"do",std::string(refusalText(refusal)),"Confira live state --section inventory");
+    begin(Job::Look,0);
+}
+
 void CaseControl::walk(const json& args) {
     if (game && game->seated()) return fail("walk","to","o jogador está na cabine","Desembarque primeiro com press cab");
+    if (player.seated()) return fail("walk","to","o jogador está sentado","Saia do assento primeiro com press cab");
     if (game && (game->pointerOpen() || game->paused())) return fail("walk","to","há um painel aberto","Feche o painel antes de andar");
     const auto& to = args.at("to");
     const vec3 feet = player.feet();
@@ -361,9 +414,9 @@ vec3 CaseControl::target(const std::string& id) const {
         if (game->vennCast()) for (int i = 0; i < ActorCount; ++i)
             if (id == Case::residentIds[i]) return game->state.actors[i].feet+vec3(0,i == Parasite ? .12f : 1.1f,0);
         for (const auto& trace : game->spec_.traces) if (id == trace.id) return trace.position;
-        for (size_t i = 0; i < game->creatures.size(); ++i)
-            if (id == game->creatures.id(i)) return game->creatures.creature(i).center();
     }
+    if (const auto* wild = port.creatures())
+        for (size_t i = 0; i < wild->size(); ++i) if (id == wild->id(i)) return wild->creature(i).center();
     if (id.starts_with("door/")) {
         int door = -1;
         const auto [end,error] = std::from_chars(id.data()+5,id.data()+id.size(),door);
@@ -543,6 +596,13 @@ void CaseControl::input(ReplayInput& controls) {
         }
         controls.movement.grab = pressed->key == SDL_SCANCODE_G;
         break;
+    case Job::Click: {
+        // Como o gatilho do controle no visor: o clique cai no meio da tela, fora das janelas.
+        auto& io = ImGui::GetIO();
+        if (first) io.AddMousePosEvent(io.DisplaySize.x*.5f,io.DisplaySize.y*.5f);
+        if (ticks <= 2) io.AddMouseButtonEvent(ImGuiMouseButton_Left,first);
+        break;
+    }
     case Job::Walk: step(controls); break;
     case Job::Say: if (!spoken) speak(); break;
     case Job::None: case Job::Look: case Job::Wait: case Job::Pad: break;
@@ -568,6 +628,7 @@ bool CaseControl::settle(json& result) {
             done();
             break;
         case Job::Look: done(); break;
+        case Job::Click: if (ticks >= 3) done(); break; // Aperta, solta e a tela recebe os dois.
         case Job::Pad: {
             if (ticks < limit) break;
             done();

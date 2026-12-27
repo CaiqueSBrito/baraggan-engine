@@ -1,6 +1,7 @@
 #include "title.hpp"
 #include "audio.hpp"
 #include "renderer.hpp"
+#include "session.hpp"
 #include <imgui.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -289,24 +290,16 @@ void TitleMenu::refreshSaves(const fs::path& prefDir) {
     latestSave_.reset();
     if (!spec_ || prefDir.empty()) return;
     std::time_t bestTime = 0;
-    int bestIndex = -1;
-    for (std::size_t i = 0; i < spec_->occurrences.size(); ++i) {
-        const fs::path candidate = prefDir / ("case-" + spec_->occurrences[i].id + ".json");
+    const auto offer = [&](const std::string& file, int index, const std::string& title) {
         struct stat info{};
-        if (::stat(candidate.c_str(), &info) != 0) continue;
-        if (!S_ISREG(info.st_mode)) continue;
-        if (bestIndex < 0 || info.st_mtime > bestTime) {
-            bestTime = info.st_mtime;
-            bestIndex = static_cast<int>(i);
-        }
-    }
-    if (bestIndex >= 0) {
-        latestSave_ = LatestSave{
-            .occurrenceIndex = bestIndex,
-            .title = spec_->occurrences[static_cast<std::size_t>(bestIndex)].title,
-            .when = formatLocalTime(bestTime),
-        };
-    }
+        if (::stat((prefDir / file).c_str(), &info) != 0 || !S_ISREG(info.st_mode)) return;
+        if (latestSave_ && info.st_mtime <= bestTime) return;
+        bestTime = info.st_mtime;
+        latestSave_ = LatestSave{.occurrenceIndex = index, .title = title, .when = formatLocalTime(bestTime)};
+    };
+    for (std::size_t i = 0; i < spec_->occurrences.size(); ++i)
+        offer("case-" + spec_->occurrences[i].id + ".json", static_cast<int>(i), spec_->occurrences[i].title);
+    offer(publishedSession, -1, "Partida livre");
 }
 
 void TitleMenu::openTitle(const fs::path& prefDir) {
@@ -499,7 +492,8 @@ void TitleMenu::activate(std::string_view id, Settings& settings, const MenuCaps
         if (id == "continue") {
             if (!latestSave_) throw std::runtime_error("Nenhuma partida salva disponível para continuar.");
             playConfirm();
-            beginLoad({MenuAction::Kind::ContinueOccurrence, latestSave_->occurrenceIndex});
+            beginLoad({latestSave_->occurrenceIndex < 0 ? MenuAction::Kind::ContinueFree : MenuAction::Kind::ContinueOccurrence,
+                       latestSave_->occurrenceIndex});
             return;
         }
         if (id == "new_game") {

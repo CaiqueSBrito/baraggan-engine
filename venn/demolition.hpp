@@ -53,7 +53,11 @@ public:
     Demolition(Demolition&&) noexcept;
     Demolition& operator=(Demolition&&) noexcept;
 
-    Result rebuild(std::span<const Impact> impacts, size_t applied = 0);
+    // `shots` guarda peças para os golpes com `creature` zero que ainda podem vir: eles nunca são recusados.
+    Result rebuild(std::span<const Impact> impacts, size_t applied = 0, uint32_t shots = defaultShots);
+
+    // Leva `point` para dentro da parede ou do piso mais perto, a até `reach` metros. Falso: não há nenhum.
+    bool embed(glm::vec3& point, float reach) const;
 
 private:
     struct Impl;

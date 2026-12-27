@@ -260,10 +260,10 @@ void Live::presented(const Renderer& renderer, const View& view, const Explorati
             event("examined");
             events.back()["mask"] = examined;
         }
-        if (held != player->held) {
-            event(player->held < 0 ? "released" : "grabbed");
-            events.back()["body"] = player->held < 0 ? held : player->held;
-            held = player->held;
+        if (const int pulled = player->dragging(); held != pulled) {
+            event(pulled < 0 ? "released" : "grabbed");
+            events.back()["body"] = pulled < 0 ? held : pulled;
+            held = pulled;
         }
         for (size_t i = 0; i < std::min<size_t>(player->doors.size(),32); ++i) {
             const auto mask = uint32_t(1) << i;

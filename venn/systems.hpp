@@ -11,6 +11,7 @@ namespace venn {
 struct Power;
 struct Screen;
 struct Domain; // domain.hpp
+struct Session; // nodes/caso.hpp
 // Um por domínio de nós. A interface é de quem faz o domínio, em nodes/<domínio>.hpp.
 struct House;
 struct Items;
@@ -25,6 +26,12 @@ struct Actions {
     virtual ~Actions() = default;
     virtual std::optional<ActionId> find(std::string_view id) const = 0;
     virtual bool held(ActionId) const = 0;
+    // A ação como a tela a escreve, com a tecla na frente: "N Caderno". Vazio: não há texto para ela.
+    virtual std::string_view label(std::string_view) const { return {}; }
+    // Só a tecla, como uma dica a escreve entre colchetes: "N". Vazio: a ação não existe.
+    virtual std::string key(std::string_view) const { return {}; }
+    // Tudo o que o jogador pode pedir nesta partida, uma linha por assunto.
+    virtual std::string guide() const { return {}; }
 };
 
 struct Clock {
@@ -90,6 +97,7 @@ struct Systems {
     People* people{};
     Beasts* beasts{};
     Story* story{};
+    Session* session{}; // Nulo numa ocorrência.
     std::vector<Domain*> domains; // Os que têm estado no save, na ordem em que a cena os abriu.
     SignalQueue signals;
 };

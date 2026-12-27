@@ -1,0 +1,98 @@
+{
+  "formato": 1,
+  "id": "porta-tranca",
+  "versao": 1,
+  "titulo": "Tranca de porta",
+  "grupo": "Casa",
+  "descricao": "O jogador tranca e destranca a porta encostada que está na mira. Trancada, ela não abre para ninguém, e quem tenta vê um aviso.",
+  "dono": "regra",
+  "refs": {},
+  "dados": {},
+  "ajustes": {
+    "alcance": {
+      "titulo": "Alcance",
+      "descricao": "Distância máxima do jogador até a porta.",
+      "min": 0.5,
+      "max": 10,
+      "unidade": "m"
+    },
+    "aviso_trancou": {
+      "titulo": "Aviso ao trancar",
+      "descricao": "Texto que aparece quando a porta fica trancada."
+    },
+    "aviso_destrancou": {
+      "titulo": "Aviso ao destrancar",
+      "descricao": "Texto que aparece quando a porta fica livre."
+    },
+    "aviso_aberta": {
+      "titulo": "Aviso de porta aberta",
+      "descricao": "Texto que aparece quando a porta não está encostada."
+    },
+    "aviso_travada": {
+      "titulo": "Aviso ao tentar abrir",
+      "descricao": "Texto que aparece quando o jogador tenta abrir a porta trancada."
+    },
+    "tempo_aviso": {
+      "titulo": "Tempo do aviso",
+      "descricao": "Quanto tempo o aviso fica na tela.",
+      "min": 0,
+      "max": 30,
+      "unidade": "s"
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "pedida", "type": "acao.pedida", "values": {"acao": "lock", "grupo": "porta"}, "x": 12, "y": 12},
+      {"id": "estado", "type": "porta.estado", "values": {}, "x": 292, "y": 232},
+      {"id": "encostada", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 12},
+      {"id": "nao", "type": "valor.nao", "values": {}, "x": 572, "y": 232},
+      {"id": "trancar", "type": "porta.trancar", "values": {}, "x": 572, "y": 12},
+      {"id": "ficou", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 12},
+      {"id": "avisar_trancou", "type": "tela.avisar", "values": {}, "x": 1132, "y": 12},
+      {"id": "avisar_destrancou", "type": "tela.avisar", "values": {}, "x": 1132, "y": 122},
+      {"id": "avisar_aberta", "type": "tela.avisar", "values": {}, "x": 1132, "y": 232},
+      {"id": "travada", "type": "porta.travada", "values": {}, "x": 852, "y": 342},
+      {"id": "avisar_travada", "type": "tela.avisar", "values": {}, "x": 1132, "y": 342},
+      {"id": "ler_alcance", "type": "variavel.ler", "values": {}, "variavel": "alcance", "x": 12, "y": 452},
+      {"id": "ler_aviso_trancou", "type": "variavel.ler", "values": {}, "variavel": "aviso_trancou", "x": 852, "y": 452},
+      {"id": "ler_aviso_destrancou", "type": "variavel.ler", "values": {}, "variavel": "aviso_destrancou", "x": 852, "y": 562},
+      {"id": "ler_aviso_aberta", "type": "variavel.ler", "values": {}, "variavel": "aviso_aberta", "x": 852, "y": 672},
+      {"id": "ler_aviso_travada", "type": "variavel.ler", "values": {}, "variavel": "aviso_travada", "x": 852, "y": 782},
+      {"id": "ler_tempo_aviso", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 852, "y": 892}
+    ],
+    "edges": [
+      ["pedida.saida", "encostada.entrada"],
+      ["pedida.alvo", "estado.porta"],
+      ["estado.encostada", "encostada.teste"],
+      ["encostada.verdadeiro", "trancar.entrada"],
+      ["pedida.alvo", "trancar.porta"],
+      ["estado.trancada", "nao.a"],
+      ["nao.resultado", "trancar.trancada"],
+      ["trancar.saida", "ficou.entrada"],
+      ["estado.trancada", "ficou.teste"],
+      ["ficou.verdadeiro", "avisar_trancou.entrada"],
+      ["ficou.falso", "avisar_destrancou.entrada"],
+      ["encostada.falso", "avisar_aberta.entrada"],
+      ["travada.saida", "avisar_travada.entrada"],
+      ["ler_alcance.valor", "pedida.alcance"],
+      ["ler_aviso_trancou.valor", "avisar_trancou.texto"],
+      ["ler_aviso_destrancou.valor", "avisar_destrancou.texto"],
+      ["ler_aviso_aberta.valor", "avisar_aberta.texto"],
+      ["ler_aviso_travada.valor", "avisar_travada.texto"],
+      ["ler_tempo_aviso.valor", "avisar_trancou.segundos"],
+      ["ler_tempo_aviso.valor", "avisar_destrancou.segundos"],
+      ["ler_tempo_aviso.valor", "avisar_aberta.segundos"],
+      ["ler_tempo_aviso.valor", "avisar_travada.segundos"]
+    ],
+    "parameters": {},
+    "variables": {
+      "alcance": {"tipo": "number", "valor": 2.2, "ajustavel": true},
+      "aviso_trancou": {"tipo": "text", "valor": "Porta trancada.", "ajustavel": true},
+      "aviso_destrancou": {"tipo": "text", "valor": "Porta destrancada.", "ajustavel": true},
+      "aviso_aberta": {"tipo": "text", "valor": "A porta está aberta. Encoste antes de trancar.", "ajustavel": true},
+      "aviso_travada": {"tipo": "text", "valor": "A porta está trancada. Destranque antes de abrir.", "ajustavel": true},
+      "tempo_aviso": {"tipo": "number", "valor": 4, "ajustavel": true}
+    }
+  }
+}

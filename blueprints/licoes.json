@@ -1,0 +1,120 @@
+{
+  "formato": 1,
+  "id": "licoes",
+  "versao": 1,
+  "titulo": "Lições",
+  "grupo": "Aprendizado",
+  "descricao": "Ensina a registrar, a abrir o caderno e o que fazer num desabamento. Só aparecem nas dificuldades Fácil e Normal.",
+  "dono": "regra",
+  "refs": {},
+  "dados": {},
+  "ajustes": {
+    "texto_vestigio": {
+      "titulo": "Lição do vestígio"
+    },
+    "texto_caderno": {
+      "titulo": "Lição do caderno"
+    },
+    "texto_escombro": {
+      "titulo": "Lição do desabamento"
+    },
+    "tempo_escombro": {
+      "titulo": "Tempo da lição do desabamento",
+      "descricao": "Quanto tempo ela fica na tela.",
+      "min": 1,
+      "max": 300,
+      "unidade": "s"
+    },
+    "texto_socorro": {
+      "titulo": "Lição do socorro"
+    },
+    "texto_saude": {
+      "titulo": "Lição da saúde"
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "inicio", "type": "evento.inicio", "values": {}, "x": 12, "y": 12},
+      {"id": "ensinar_vestigio", "type": "tela.licao", "values": {"id": "vestigio", "tecla": "collect"}, "x": 292, "y": 12},
+      {"id": "ler_texto_vestigio", "type": "variavel.ler", "values": {}, "variavel": "texto_vestigio", "x": 12, "y": 110},
+      {"id": "registrado", "type": "evento.recebido", "values": {"nome": "registrado"}, "x": 12, "y": 238},
+      {"id": "sabe_vestigio", "type": "tela.licao_aprendida", "values": {"id": "vestigio"}, "x": 292, "y": 238},
+      {"id": "ensinar_caderno", "type": "tela.licao", "values": {"id": "caderno", "tecla": "notebook"}, "x": 572, "y": 238},
+      {"id": "ler_texto_caderno", "type": "variavel.ler", "values": {}, "variavel": "texto_caderno", "x": 292, "y": 360},
+      {"id": "conferir", "type": "evento.intervalo", "values": {"segundos": 1}, "x": 12, "y": 488},
+      {"id": "lendo", "type": "tela.painel_aberto", "values": {"nome": "caderno"}, "x": 12, "y": 610},
+      {"id": "se_lendo", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 488},
+      {"id": "primeira", "type": "fluxo.uma_vez", "values": {}, "x": 572, "y": 488},
+      {"id": "sabe_caderno", "type": "tela.licao_aprendida", "values": {"id": "caderno"}, "x": 852, "y": 488},
+      {"id": "desabou", "type": "evento.recebido", "values": {"nome": "desabou"}, "x": 12, "y": 738},
+      {"id": "ensinar_escombro", "type": "tela.licao", "values": {"id": "escombro", "tecla": "rescue"}, "x": 292, "y": 738},
+      {"id": "ler_texto_escombro", "type": "variavel.ler", "values": {}, "variavel": "texto_escombro", "x": 12, "y": 884},
+      {"id": "esperar", "type": "fluxo.esperar", "values": {}, "x": 572, "y": 738},
+      {"id": "ler_tempo_escombro", "type": "variavel.ler", "values": {}, "variavel": "tempo_escombro", "x": 292, "y": 908},
+      {"id": "sabe_escombro", "type": "tela.licao_aprendida", "values": {"id": "escombro"}, "x": 852, "y": 738},
+      {"id": "mudou", "type": "pessoa.mudou", "values": {}, "x": 12, "y": 1036},
+      {"id": "critica", "type": "valor.comparar_texto", "values": {"b": "critica"}, "x": 12, "y": 1206},
+      {"id": "se_critica", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 1036},
+      {"id": "ensinar_socorro", "type": "tela.licao", "values": {"id": "socorro", "tecla": "rescue"}, "x": 572, "y": 1036},
+      {"id": "ler_texto_socorro", "type": "variavel.ler", "values": {}, "variavel": "texto_socorro", "x": 292, "y": 1158},
+      {"id": "estavel", "type": "valor.comparar_texto", "values": {"b": "estavel"}, "x": 292, "y": 1256},
+      {"id": "se_estavel", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 1206},
+      {"id": "morta", "type": "valor.comparar_texto", "values": {"b": "morta"}, "x": 572, "y": 1328},
+      {"id": "se_morta", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 1036},
+      {"id": "sabe_socorro", "type": "tela.licao_aprendida", "values": {"id": "socorro"}, "x": 1132, "y": 1036},
+      {"id": "ferido", "type": "jogador.ferido", "values": {}, "x": 12, "y": 1480},
+      {"id": "ensinar_saude", "type": "tela.licao", "values": {"id": "saude", "tecla": "clinic"}, "x": 292, "y": 1480},
+      {"id": "ler_texto_saude", "type": "variavel.ler", "values": {}, "variavel": "texto_saude", "x": 12, "y": 1626},
+      {"id": "conferir_saude", "type": "evento.intervalo", "values": {"segundos": 1}, "x": 12, "y": 1754},
+      {"id": "tratando", "type": "tela.painel_aberto", "values": {"nome": "saude"}, "x": 12, "y": 1876},
+      {"id": "se_tratando", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 1754},
+      {"id": "primeira_saude", "type": "fluxo.uma_vez", "values": {}, "x": 572, "y": 1754},
+      {"id": "sabe_saude", "type": "tela.licao_aprendida", "values": {"id": "saude"}, "x": 852, "y": 1754}
+    ],
+    "edges": [
+      ["inicio.saida", "ensinar_vestigio.entrada"],
+      ["ler_texto_vestigio.valor", "ensinar_vestigio.texto"],
+      ["registrado.saida", "sabe_vestigio.entrada"],
+      ["sabe_vestigio.saida", "ensinar_caderno.entrada"],
+      ["ler_texto_caderno.valor", "ensinar_caderno.texto"],
+      ["conferir.saida", "se_lendo.entrada"],
+      ["lendo.resultado", "se_lendo.teste"],
+      ["se_lendo.verdadeiro", "primeira.entrada"],
+      ["primeira.saida", "sabe_caderno.entrada"],
+      ["desabou.saida", "ensinar_escombro.entrada"],
+      ["ler_texto_escombro.valor", "ensinar_escombro.texto"],
+      ["ensinar_escombro.saida", "esperar.entrada"],
+      ["ler_tempo_escombro.valor", "esperar.segundos"],
+      ["esperar.saida", "sabe_escombro.entrada"],
+      ["mudou.estado", "critica.a"],
+      ["mudou.saida", "se_critica.entrada"],
+      ["critica.resultado", "se_critica.teste"],
+      ["se_critica.verdadeiro", "ensinar_socorro.entrada"],
+      ["ler_texto_socorro.valor", "ensinar_socorro.texto"],
+      ["mudou.estado", "estavel.a"],
+      ["se_critica.falso", "se_estavel.entrada"],
+      ["estavel.resultado", "se_estavel.teste"],
+      ["mudou.estado", "morta.a"],
+      ["se_estavel.falso", "se_morta.entrada"],
+      ["morta.resultado", "se_morta.teste"],
+      ["se_estavel.verdadeiro", "sabe_socorro.entrada"],
+      ["se_morta.verdadeiro", "sabe_socorro.entrada"],
+      ["ferido.saida", "ensinar_saude.entrada"],
+      ["ler_texto_saude.valor", "ensinar_saude.texto"],
+      ["conferir_saude.saida", "se_tratando.entrada"],
+      ["tratando.resultado", "se_tratando.teste"],
+      ["se_tratando.verdadeiro", "primeira_saude.entrada"],
+      ["primeira_saude.saida", "sabe_saude.entrada"]
+    ],
+    "parameters": {},
+    "variables": {
+      "texto_vestigio": {"tipo": "text", "valor": "Mire um vestígio de perto e registre-o.", "ajustavel": true},
+      "texto_caderno": {"tipo": "text", "valor": "O que você registra fica no caderno.", "ajustavel": true},
+      "texto_escombro": {"tipo": "text", "valor": "Desabou. Procure quem ficou preso e segure a tecla para socorrer.", "ajustavel": true},
+      "tempo_escombro": {"tipo": "number", "valor": 20, "ajustavel": true},
+      "texto_socorro": {"tipo": "text", "valor": "Alguém está em estado crítico. Segure a tecla ao lado da pessoa.", "ajustavel": true},
+      "texto_saude": {"tipo": "text", "valor": "Você se feriu. Trate a ferida no painel de saúde.", "ajustavel": true}
+    }
+  }
+}

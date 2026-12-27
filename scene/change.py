@@ -16,8 +16,10 @@ import editing
 import furniture
 import life
 import library_blueprints
+import player_actions
 import project
 import scenery
+import species_schema
 import streets
 import stretch
 import works
@@ -64,12 +66,13 @@ CONTENT_SPECS = {
                           texts=('name',)),
     'blueprint':     dict(required=('library', 'owner'), optional=('house', 'refs', 'values'), house='optional',
                           texts=('library', 'owner')),
+    'blueprint_set': dict(required=('house', 'library'), optional=(), house='required', texts=('library',)),
 }
 CONTENT_OPS = tuple(CONTENT_SPECS)
 STUDIO_SECTIONS = (
-    'finishes', 'ambients', 'exterior', 'acoustics', 'motion',
+    'finishes', 'ambients', 'exterior', 'acoustics', 'motion', 'treatments',
     'npcs', 'lights', 'sounds', 'objects', 'instances', 'devices',
-    'players', 'life', 'rules', 'properties',
+    'players', 'life', 'rules', 'properties', 'items', 'actions', 'creatures',
 )
 
 
@@ -83,10 +86,12 @@ def _trim_life(data, doc):
 
 
 STUDIO_TRIMMERS = {
+    'treatments': lambda data, _doc: studio.trim_treatments(data),
     'ambients': lambda data, _doc: studio.trim_ambients(data),
     'players': lambda data, _doc: studio.trim_players(data),
     'life': _trim_life,
     'origins': lambda data, _doc: studio.trim_origins(data),
+    'items': lambda data, _doc: studio.trim_items(data),
 }
 SHOW_SECTIONS = (
     'district', *STUDIO_SECTIONS, 'imports', 'prefabs', 'removed', 'graphs', 'bindings', 'origins',
@@ -558,9 +563,54 @@ def _studio_catalog():
                 light=instance_light_fields,
             ),
         ),
+        treatments=dict(
+            trimmed_defaults=True,
+            defaults=blueprint.treatments(),
+            fields=dict(
+                nome=dict(type='string'),
+                guia=dict(type='string'),
+                etapas=dict(type='list'),
+                segundos=dict(type='list', min=studio.TREATMENT_SECONDS[0], max=studio.TREATMENT_SECONDS[1], unit='s'),
+                estoque=dict(type='int', min=studio.TREATMENT_STOCK[0], max=studio.TREATMENT_STOCK[1]),
+            ),
+        ),
         devices=dict(values=list(studio.DEVICE_KINDS)),
         rules=dict(fields=dict(name=dict(type='string'), auto=dict(type='bool', default=True))),
         properties=dict(values=dict(type='number')),
+        items=dict(
+            id_pattern=studio.ITEM_ID.pattern,
+            fields=dict(
+                nome=dict(type='string'),
+                modelo=dict(values=sorted(studio.item_models())),
+                maximo=dict(min=studio.ITEM_LIMIT[0], max=studio.ITEM_LIMIT[1]),
+            ),
+        ),
+        actions=dict(
+            fixed=list(player_actions.FIXED),
+            defaults=player_actions.factory(),
+            fields=dict(
+                rotulo=dict(type='string'),
+                tecla=dict(values=list(player_actions.KEYS)),
+                shift=dict(type='bool', default=False),
+                segurar=dict(type='bool', default=False),
+                controle=dict(values=list(player_actions.BUTTONS)),
+            ),
+        ),
+        creatures=dict(
+            id_pattern=species_schema.ID_RE.pattern,
+            fields=dict(
+                especie=dict(type='string'),
+                casa=dict(type='string'),
+                posicao=dict(type='vec3', unit='m'),
+                direcao=dict(type='number', unit='deg'),
+                ferimentos=dict(type='object'),
+                memoria=dict(type='list'),
+                traumas=dict(type='list'),
+                adaptacoes=dict(type='list'),
+                territorio=dict(type='object'),
+                hospedeiro=dict(type='string'),
+            ),
+        ),
         players=dict(
             trimmed_defaults=True,
             id_pattern=studio.PLAYER_ID.pattern,
@@ -707,7 +757,8 @@ def _catalog():
                 sections=_studio_catalog(),
             ),
             blueprint=dict(maps=['graphs', 'bindings'], nodes=sorted(blueprint.catalog()),
-                           library=[entry['id'] for entry in library_blueprints.all_ready()]),
+                           library=[entry['id'] for entry in library_blueprints.all_ready()],
+                           sets={entry['id']: entry['prontos'] for entry in library_blueprints.sets()}),
             scene=dict(
                 editable=editable,
                 components={k: scat['components'][k] for k in editable},

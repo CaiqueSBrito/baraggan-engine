@@ -16,6 +16,8 @@ class Case;
 class Exploration;
 class Navigator;
 struct CaseAction;
+class Creature;
+class Habitat;
 struct ReplayInput;
 struct Room;
 struct Route;
@@ -24,11 +26,13 @@ namespace dialogue { struct Topic; }
 
 // O que o canal pede a quem roda a partida, com ou sem ocorrência.
 struct PlayPort {
+    std::function<const CaseAction*(std::string_view)> action; // Pela tabela desta partida; nulo: não existe.
     std::function<void(const CaseAction&, ReplayInput&)> press; // O mesmo caminho do teclado: regras e depois o nativo.
     std::function<void(SDL_Scancode)> release;
     std::function<bool()> power;
     std::function<double()> daySecond; // Segundos desde a meia-noite.
     std::function<std::string()> message, hint; // O aviso e a dica na tela; vazio: nenhum.
+    std::function<const Habitat*()> creatures; // As que vivem na partida; nulo: nenhuma.
 };
 
 // Opera a partida pelo canal local: lê o estado, age com as entradas do jogador e explica o que falta.
@@ -52,10 +56,10 @@ public:
     bool settle(nlohmann::json& result);
 
 private:
-    enum class Job : uint8_t { None, Press, Hold, Walk, Look, Say, Wait, Pad };
+    enum class Job : uint8_t { None, Press, Hold, Click, Walk, Look, Say, Wait, Pad };
     nlohmann::json state() const;
     void occurrence(nlohmann::json& state) const; // Junta o que só existe na ocorrência.
-    nlohmann::json creature(size_t index) const;
+    nlohmann::json creature(const Creature& c) const;
     nlohmann::json why(const std::string& target) const;
     void act(const nlohmann::json& args);
     void expect(const nlohmann::json& args);
@@ -64,6 +68,9 @@ private:
     bool search(glm::vec3 feet);
     void step(ReplayInput& controls);
     void look(const nlohmann::json& args);
+    void key(const nlohmann::json& args);
+    // Os botões do inventário e do painel de aparelhos, com as mesmas condições.
+    void item(const nlohmann::json& args);
     void say(const nlohmann::json& args);
     void pad(const nlohmann::json& args);
     void unplug();
@@ -89,6 +96,7 @@ private:
     nlohmann::json before, reply;   // estado no pedido e resposta pronta
     nlohmann::json condition;       // argumentos de wait
     const CaseAction* pressed{};
+    std::unique_ptr<const CaseAction> typed; // Tecla avulsa de `act key`.
     const dialogue::Topic* topic{};
     bool spoken{};
     unsigned ticks{}, limit{}, moved{};

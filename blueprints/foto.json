@@ -1,0 +1,39 @@
+{
+  "formato": 1,
+  "id": "foto",
+  "versao": 1,
+  "titulo": "Fotografia",
+  "grupo": "Aparelhos",
+  "descricao": "Abre o visor da câmera fotográfica. O clique ou a tecla de disparo tira a foto, que vai para o álbum do caderno.",
+  "dono": "regra",
+  "refs": {},
+  "dados": {},
+  "ajustes": {
+    "aviso": {"titulo": "Aviso da foto", "descricao": "Texto quando a foto fica pronta."},
+    "tempo_aviso": {"titulo": "Tempo dos avisos", "descricao": "Quanto tempo cada aviso fica na tela.", "min": 0, "max": 30, "unidade": "s"}
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "pedida", "type": "acao.pedida", "values": {"acao": "photo"}, "x": 12, "y": 12},
+      {"id": "abrir", "type": "foto.modo", "values": {"ligado": true}, "x": 292, "y": 12},
+      {"id": "tirada", "type": "foto.tirada", "values": {}, "x": 12, "y": 202},
+      {"id": "guardar", "type": "caderno.foto", "values": {}, "x": 292, "y": 202},
+      {"id": "avisar", "type": "tela.avisar", "values": {}, "x": 572, "y": 202},
+      {"id": "ler_aviso", "type": "variavel.ler", "variavel": "aviso", "values": {}, "x": 292, "y": 324},
+      {"id": "ler_tempo_aviso", "type": "variavel.ler", "variavel": "tempo_aviso", "values": {}, "x": 292, "y": 422}
+    ],
+    "edges": [
+      ["pedida.saida", "abrir.entrada"],
+      ["tirada.saida", "guardar.entrada"],
+      ["guardar.saida", "avisar.entrada"],
+      ["ler_aviso.valor", "avisar.texto"],
+      ["ler_tempo_aviso.valor", "avisar.segundos"]
+    ],
+    "parameters": {},
+    "variables": {
+      "aviso": {"tipo": "text", "valor": "Foto tirada.", "ajustavel": true},
+      "tempo_aviso": {"tipo": "number", "valor": 3.0, "ajustavel": true}
+    }
+  }
+}

@@ -1,0 +1,70 @@
+#pragma once
+
+#include "node.hpp"
+
+#include <filesystem>
+#include <limits>
+#include <optional>
+#include <span>
+#include <string_view>
+
+namespace venn {
+
+struct Photo;
+
+// O que só o laço do jogo faz por uma partida sem ocorrência. A cena implementa e liga em Systems::session.
+struct Session {
+    static constexpr double never = std::numeric_limits<double>::infinity();
+
+    virtual ~Session() = default;
+    // Multiplica a marcha do relógio e a devolve ao normal em `until`, pela conta de Clock::now, sem passar dele.
+    virtual void hurry(double times, double until) = 0;
+    virtual void skip(double seconds) = 0;
+    virtual void sky(int index) = 0; // Na ordem de `skies`.
+    // Grava ou carrega no fim deste quadro e responde ao bilhete; ver partida.salvar e partida.carregar.
+    virtual void store(const Ticket& ticket, bool saving) = 0;
+    virtual std::filesystem::path file() const = 0; // Vazio: esta partida não se grava.
+};
+
+// Caderno, conversa, painéis, lições, relógio e resultado da partida. A cena implementa e liga em Systems::story.
+struct Story {
+    enum class Receipt { Paid, Repeated, Refused };
+
+    virtual ~Story() = default;
+
+    // O bilhete anterior sai por `parou`. `until`: segundos desde a meia-noite.
+    virtual void hurry(double times, std::optional<double> until, const std::optional<Ticket>& ticket) = 0;
+    virtual double times() const = 0; // Uma vez: a marcha normal.
+    virtual void skip(double seconds) = 0;
+    virtual void sky(std::string_view name) = 0;
+
+    virtual bool record(std::string_view kind, std::string_view id, std::string_view text) = 0; // Falso: já estava.
+    virtual bool recorded(std::string_view id) const = 0;
+    virtual int records(std::string_view kind) const = 0;
+    virtual void album(Photo photo) = 0;
+
+    // Vazias: fizeram. Senão, a causa.
+    virtual std::string talk(const Target& npc) = 0;
+    virtual std::string release(const Target& npc, std::string_view topic, bool free) = 0;
+    virtual bool speaking(const Target& npc) const = 0;
+
+    virtual void ask(std::string_view title, std::span<const std::string_view> options, const Ticket& ticket) = 0;
+    virtual void objective(std::string_view text, std::string_view action) = 0;
+    virtual void lesson(std::string_view id, std::string_view text, std::string_view action) = 0;
+    virtual void learned(std::string_view id) = 0;
+    virtual void report(std::string_view title, std::string_view text) = 0;
+
+    virtual int difficulty() const = 0;
+    virtual void difficulty(int level) = 0;
+    virtual void finish(std::string_view result, std::string_view reason) = 0;
+    virtual std::string_view result() const = 0; // Vazio: a partida segue sem resultado.
+    virtual Receipt receive(std::string_view receipt, double value) = 0;
+
+    // A partida acabou de ser carregada, e os nós que esperavam rodam outra vez.
+    virtual bool resuming() const = 0;
+    virtual void store(const Ticket& ticket, bool saving) = 0;
+};
+
+std::span<const NodeEntry> storyNodes();
+
+}  // namespace venn

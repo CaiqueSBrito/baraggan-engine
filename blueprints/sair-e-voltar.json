@@ -1,0 +1,94 @@
+{
+  "formato": 1,
+  "id": "sair-e-voltar",
+  "versao": 1,
+  "titulo": "Sair e voltar",
+  "grupo": "Jogador",
+  "descricao": "A ação de sair leva o jogador para casa e, de novo, de volta ao lugar. Em casa ele descansa e trata as feridas mais graves.",
+  "dono": "regra",
+  "refs": {
+    "casa": {
+      "titulo": "Casa",
+      "descricao": "Para onde o jogador vai ao sair."
+    },
+    "volta": {
+      "titulo": "Entrada",
+      "descricao": "Onde ele aparece ao voltar."
+    }
+  },
+  "dados": {},
+  "ajustes": {
+    "aviso_saiu": {
+      "titulo": "Aviso ao sair",
+      "descricao": "Texto que aparece ao chegar em casa."
+    },
+    "aviso_voltou": {
+      "titulo": "Aviso ao voltar",
+      "descricao": "Texto que aparece ao voltar."
+    },
+    "tempo_aviso": {
+      "titulo": "Tempo do aviso",
+      "descricao": "Quanto tempo o aviso fica na tela.",
+      "min": 0,
+      "max": 30,
+      "unidade": "s"
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "pedida", "type": "acao.pedida", "values": {"acao": "leave", "prioridade": 50}, "x": 12, "y": 12},
+      {"id": "jogador", "type": "jogador.quem", "values": {}, "x": 572, "y": 262},
+      {"id": "carga", "type": "pessoa.carregada", "values": {}, "x": 12, "y": 202},
+      {"id": "se_carrega", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 12},
+      {"id": "passar", "type": "acao.passar", "values": {}, "x": 572, "y": 12},
+      {"id": "fora", "type": "variavel.ler", "values": {}, "variavel": "fora", "x": 292, "y": 150},
+      {"id": "se_fora", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 124},
+      {"id": "voltar", "type": "alvo.mover", "values": {"para": "volta"}, "x": 852, "y": 12},
+      {"id": "sem_casa", "type": "alvo.gravar", "values": {"nome": "em_casa", "valor": 0}, "x": 1132, "y": 12},
+      {"id": "chegou", "type": "variavel.gravar", "values": {}, "variavel": "fora", "x": 1412, "y": 12},
+      {"id": "avisar_volta", "type": "tela.avisar", "values": {}, "x": 1692, "y": 12},
+      {"id": "sair", "type": "alvo.mover", "values": {"para": "casa"}, "x": 852, "y": 176},
+      {"id": "em_casa", "type": "alvo.gravar", "values": {"nome": "em_casa", "valor": 1}, "x": 1132, "y": 202},
+      {"id": "saiu", "type": "variavel.gravar", "values": {}, "variavel": "fora", "x": 1412, "y": 150},
+      {"id": "avisar_saida", "type": "tela.avisar", "values": {}, "x": 1692, "y": 176},
+      {"id": "ler_aviso_voltou", "type": "variavel.ler", "values": {}, "variavel": "aviso_voltou", "x": 1412, "y": 288},
+      {"id": "ler_tempo_aviso", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 1412, "y": 400},
+      {"id": "ler_aviso_saiu", "type": "variavel.ler", "values": {}, "variavel": "aviso_saiu", "x": 1412, "y": 512},
+      {"id": "chegou_valor", "type": "valor.nao", "values": {"a": true}, "x": 1132, "y": 392},
+      {"id": "saiu_valor", "type": "valor.nao", "values": {"a": false}, "x": 1132, "y": 504}
+    ],
+    "edges": [
+      ["pedida.saida", "se_carrega.entrada"],
+      ["carga.carregando", "se_carrega.teste"],
+      ["se_carrega.verdadeiro", "passar.entrada"],
+      ["se_carrega.falso", "se_fora.entrada"],
+      ["fora.valor", "se_fora.teste"],
+      ["se_fora.verdadeiro", "voltar.entrada"],
+      ["jogador.jogador", "voltar.alvo"],
+      ["voltar.saida", "sem_casa.entrada"],
+      ["jogador.jogador", "sem_casa.alvo"],
+      ["sem_casa.saida", "chegou.entrada"],
+      ["chegou.saida", "avisar_volta.entrada"],
+      ["se_fora.falso", "sair.entrada"],
+      ["jogador.jogador", "sair.alvo"],
+      ["sair.saida", "em_casa.entrada"],
+      ["jogador.jogador", "em_casa.alvo"],
+      ["em_casa.saida", "saiu.entrada"],
+      ["saiu.saida", "avisar_saida.entrada"],
+      ["ler_aviso_voltou.valor", "avisar_volta.texto"],
+      ["ler_tempo_aviso.valor", "avisar_volta.segundos"],
+      ["ler_aviso_saiu.valor", "avisar_saida.texto"],
+      ["ler_tempo_aviso.valor", "avisar_saida.segundos"],
+      ["chegou_valor.resultado", "chegou.valor"],
+      ["saiu_valor.resultado", "saiu.valor"]
+    ],
+    "parameters": {"casa": "lugar", "volta": "lugar"},
+    "variables": {
+      "aviso_saiu": {"tipo": "text", "valor": "Você está em casa. Descanse e cuide das feridas.", "ajustavel": true},
+      "aviso_voltou": {"tipo": "text", "valor": "De volta ao lugar.", "ajustavel": true},
+      "tempo_aviso": {"tipo": "number", "valor": 4, "ajustavel": true},
+      "fora": {"tipo": "bool", "valor": false, "ajustavel": false, "escopo": "partida"}
+    }
+  }
+}

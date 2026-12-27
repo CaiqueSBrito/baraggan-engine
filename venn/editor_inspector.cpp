@@ -1,4 +1,5 @@
 #include "editor.hpp"
+#include "creatures_panel.hpp"
 #include "editor_ui.hpp"
 #include "actors.hpp"
 #include "blueprint.hpp"
@@ -1014,6 +1015,32 @@ void Editor::previewSection() {
     ImGui::EndDisabled();
 }
 
+// Itens do jogo: edita `draft["items"]` e refaz o Studio como a vida e os personagens.
+void Editor::itemFields() {
+    if (!section("Itens do jogo",false)) return;
+    static const Json nobody = Json::object();
+    Json items = draft.value("items",nobody);
+    bool ended = false;
+    if (!itemsPanel.draw(items,actors,ended)) return;
+    if (items.empty()) draft.erase("items");
+    else draft["items"] = std::move(items);
+    request("show",house);
+    if (ended) recordStudio();
+}
+
+// Ações do projeto: edita `draft["actions"]` e refaz o Studio.
+void Editor::actionFields() {
+    if (!section("Ações do jogador",false)) return;
+    static const Json nobody = Json::object();
+    Json actions = draft.value("actions",nobody);
+    bool ended = false;
+    if (!actionsPanel.draw(actions,ended)) return;
+    if (actions.empty()) draft.erase("actions");
+    else draft["actions"] = std::move(actions);
+    request("show",house);
+    if (ended) recordStudio();
+}
+
 // Personagens que se pode jogar nesta cena, por cima do de sempre.
 void Editor::playerFields() {
     if (!section("Personagens jogáveis",false)) return;
@@ -1236,10 +1263,32 @@ void Editor::playerFields() {
     ImGui::PopID();
 }
 
+// Procedimentos de socorro: só o que a cena muda fica no rascunho.
+void Editor::treatmentFields() {
+    if (!section("Socorro ao jogador",false)) return;
+    Json own = draft.value("treatments",Json::object());
+    bool ended = false;
+    if (treatments.draw(own,ended)) {
+        if (own.empty()) draft.erase("treatments");
+        else draft["treatments"] = std::move(own);
+        request("show",house);
+    }
+    if (ended) recordStudio();
+}
+
+void Editor::creaturesSection(const View& view) {
+    const std::string_view home = area() ? std::string_view{} : houses[house];
+    if (!creaturesPanel(draft,saved,creatures.listing(),view,home,!district.empty())) return;
+    if (draft.contains("creatures") && draft.at("creatures").empty()) draft.erase("creatures");
+    recordStudio();
+    request("show",house);
+}
+
 void Editor::houseInspector(View& view) {
     if (area()) {
         reshape(lots.properties(district));
         ambientSection(view);
+        creaturesSection(view);
         lifeSection(false);
         previewSection();
         return;
@@ -1267,11 +1316,15 @@ void Editor::houseInspector(View& view) {
         }
     }
     rulesSection();
+    treatmentFields();
     ambientSection(view);
     bool changed = false;
     if (section("Exterior")) changed |= Finishes::exterior(draft,houses[house]);
     if (section("Distâncias")) changed |= Finishes::reach(draft,houses[house]);
     playerFields();
+    itemFields();
+    actionFields();
+    creaturesSection(view);
     if (changed) request("show",house);
     if (actors && section("Movimento dos personagens",false)) {
         const auto bodies = actors->motionBodies();

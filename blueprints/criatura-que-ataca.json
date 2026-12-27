@@ -1,0 +1,109 @@
+{
+  "formato": 1,
+  "id": "criatura-que-ataca",
+  "versao": 1,
+  "titulo": "Criatura que ataca",
+  "grupo": "Criaturas",
+  "descricao": "Avisa o jogador quando uma criatura o ataca ou perde uma parte. Pode tocar um som quando ela percebe o jogador. O bote que pega a parede ou o piso golpeia a casa com a força da ficha. O ferimento fica com os prontos Ferimento de pessoa e Saúde do jogador.",
+  "dono": "regra",
+  "refs": {},
+  "dados": {},
+  "ajustes": {
+    "aviso_ataque": {
+      "titulo": "Aviso de ataque",
+      "descricao": "Texto mostrado quando a criatura vai atacar o jogador. Use {a} para o nome dela."
+    },
+    "aviso_parte": {
+      "titulo": "Aviso de parte perdida",
+      "descricao": "Texto mostrado quando a criatura perde uma parte. Use {a} para o nome dela."
+    },
+    "tempo_aviso": {
+      "titulo": "Tempo do aviso",
+      "descricao": "Quanto tempo o aviso fica na tela.",
+      "min": 0,
+      "max": 30,
+      "unidade": "s"
+    },
+    "som_percebeu": {
+      "titulo": "Som ao perceber",
+      "descricao": "Som que a criatura faz ao perceber o jogador. Vazio não toca nada."
+    },
+    "raio_golpe": {
+      "titulo": "Raio do golpe",
+      "descricao": "Tamanho do dano na parede ou no piso.",
+      "min": 0.2,
+      "max": 1.5,
+      "unidade": "m"
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "ev_ataque", "type": "criatura.fez", "values": {"o_que": "vai atacar"}, "x": 12, "y": 12},
+      {"id": "jogador", "type": "jogador.quem", "values": {}, "x": 12, "y": 150},
+      {"id": "igual", "type": "alvo.igual", "values": {}, "x": 292, "y": 110},
+      {"id": "cond", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 12},
+      {"id": "nome_ataque", "type": "alvo.nome", "values": {}, "x": 292, "y": 210},
+      {"id": "ler_ataque", "type": "variavel.ler", "values": {}, "variavel": "aviso_ataque", "x": 572, "y": 150},
+      {"id": "txt_ataque", "type": "valor.texto", "values": {}, "x": 852, "y": 150},
+      {"id": "ler_tempo", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 852, "y": 290},
+      {"id": "avisar_ataque", "type": "tela.avisar", "values": {}, "x": 1132, "y": 12},
+      {"id": "ev_parte", "type": "criatura.fez", "values": {"o_que": "perdeu parte"}, "x": 12, "y": 410},
+      {"id": "nome_parte", "type": "alvo.nome", "values": {}, "x": 292, "y": 480},
+      {"id": "ler_parte", "type": "variavel.ler", "values": {}, "variavel": "aviso_parte", "x": 572, "y": 480},
+      {"id": "txt_parte", "type": "valor.texto", "values": {}, "x": 852, "y": 480},
+      {"id": "avisar_parte", "type": "tela.avisar", "values": {}, "x": 1132, "y": 410},
+      {"id": "ev_percebeu", "type": "criatura.percebeu", "values": {}, "x": 12, "y": 660},
+      {"id": "e_jogador", "type": "alvo.igual", "values": {}, "x": 12, "y": 1024},
+      {"id": "cond_som", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 660},
+      {"id": "ler_som_percebeu", "type": "variavel.ler", "values": {}, "variavel": "som_percebeu", "x": 292, "y": 904},
+      {"id": "tocar", "type": "som.tocar", "values": {}, "x": 572, "y": 660},
+      {"id": "ev_bateu", "type": "criatura.fez", "values": {"o_que": "bateu na casa"}, "x": 12, "y": 830},
+      {"id": "tem_forca", "type": "valor.comparar", "values": {"b": 1}, "operacao": "≥", "x": 12, "y": 1146},
+      {"id": "cond_forca", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 782},
+      {"id": "ler_raio_golpe", "type": "variavel.ler", "values": {}, "variavel": "raio_golpe", "x": 292, "y": 1002},
+      {"id": "golpear", "type": "casa.golpear", "values": {}, "x": 572, "y": 830}
+    ],
+    "edges": [
+      ["ev_ataque.saida", "cond.entrada"],
+      ["ev_ataque.alvo", "igual.a"],
+      ["jogador.jogador", "igual.b"],
+      ["igual.resultado", "cond.teste"],
+      ["ev_ataque.criatura", "nome_ataque.alvo"],
+      ["ler_ataque.valor", "txt_ataque.modelo"],
+      ["nome_ataque.nome", "txt_ataque.a"],
+      ["cond.verdadeiro", "avisar_ataque.entrada"],
+      ["txt_ataque.texto", "avisar_ataque.texto"],
+      ["ler_tempo.valor", "avisar_ataque.segundos"],
+      ["ev_parte.saida", "avisar_parte.entrada"],
+      ["ev_parte.criatura", "nome_parte.alvo"],
+      ["ler_parte.valor", "txt_parte.modelo"],
+      ["nome_parte.nome", "txt_parte.a"],
+      ["txt_parte.texto", "avisar_parte.texto"],
+      ["ler_tempo.valor", "avisar_parte.segundos"],
+      ["ev_percebeu.saida", "cond_som.entrada"],
+      ["ev_percebeu.alvo", "e_jogador.a"],
+      ["jogador.jogador", "e_jogador.b"],
+      ["e_jogador.resultado", "cond_som.teste"],
+      ["cond_som.verdadeiro", "tocar.entrada"],
+      ["ler_som_percebeu.valor", "tocar.som"],
+      ["ev_percebeu.criatura", "tocar.em"],
+      ["ev_bateu.saida", "cond_forca.entrada"],
+      ["ev_bateu.valor", "tem_forca.a"],
+      ["tem_forca.resultado", "cond_forca.teste"],
+      ["cond_forca.verdadeiro", "golpear.entrada"],
+      ["ev_bateu.alvo", "golpear.ponto"],
+      ["ev_bateu.valor", "golpear.forca"],
+      ["ler_raio_golpe.valor", "golpear.raio"],
+      ["ev_bateu.criatura", "golpear.quem"]
+    ],
+    "parameters": {},
+    "variables": {
+      "aviso_ataque": {"tipo": "text", "valor": "{a} vai atacar!", "ajustavel": true},
+      "aviso_parte": {"tipo": "text", "valor": "{a} perdeu uma parte.", "ajustavel": true},
+      "tempo_aviso": {"tipo": "number", "valor": 4, "ajustavel": true},
+      "som_percebeu": {"tipo": "text", "valor": "", "ajustavel": true},
+      "raio_golpe": {"tipo": "number", "valor": 0.6, "ajustavel": true}
+    }
+  }
+}

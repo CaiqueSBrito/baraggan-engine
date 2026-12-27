@@ -176,14 +176,14 @@ set_source_files_properties(venn/blueprint_program.cpp PROPERTIES OBJECT_DEPENDS
 set_source_files_properties(venn/main.cpp PROPERTIES OBJECT_DEPENDS "${domain_headers}")
 add_executable(vigilia-engine venn/main.cpp venn/editor.cpp venn/editor_frame.cpp venn/editor_scene.cpp venn/editor_handles.cpp venn/editor_surface.cpp
                               venn/editor_inspector.cpp venn/editor_outline.cpp venn/editor_session.cpp venn/editor_drawer.cpp venn/editor_blueprint.cpp venn/editor_creatures.cpp venn/editor_cast.cpp venn/editor_tools.cpp venn/palette.cpp venn/workspace.cpp venn/exploration.cpp venn/scene_targets.cpp venn/player_actions.cpp venn/playable.cpp venn/footing.cpp venn/devices.cpp
-                              venn/devices_camera.cpp venn/audio.cpp venn/weather.cpp venn/dust.cpp venn/city.cpp venn/traffic.cpp venn/passersby.cpp venn/population.cpp venn/life_panel.cpp
+                              venn/devices_camera.cpp venn/audio.cpp venn/weather.cpp venn/dust.cpp venn/city.cpp venn/traffic.cpp venn/passersby.cpp venn/population.cpp venn/life_panel.cpp venn/treatments_panel.cpp venn/actions_panel.cpp
                               venn/bloom.cpp venn/defocus.cpp venn/bounce.cpp venn/deform.cpp venn/fog.cpp venn/rays.cpp venn/acoustics.cpp venn/renderer.cpp venn/upscale.cpp venn/memory.cpp venn/trace.cpp
                               venn/camera.cpp venn/replay.cpp venn/profile.cpp venn/studio.cpp venn/simplify.cpp venn/sectors.cpp venn/screen_lights.cpp
-                              venn/library_panel.cpp venn/cast_panel.cpp venn/graph_editor.cpp venn/floorplan.cpp venn/district_panel.cpp venn/occurrence_panel.cpp venn/creature_panel.cpp venn/creature_view.cpp venn/creature_lab.cpp venn/blueprint_program.cpp venn/blueprint_machine.cpp venn/blueprint_world.cpp venn/blueprint_save.cpp ${domains} venn/mark.cpp
+                              venn/library_panel.cpp venn/cast_panel.cpp venn/graph_editor.cpp venn/floorplan.cpp venn/district_panel.cpp venn/occurrence_panel.cpp venn/creature_panel.cpp venn/creatures_panel.cpp venn/creature_view.cpp venn/creature_lab.cpp venn/blueprint_program.cpp venn/blueprint_machine.cpp venn/blueprint_world.cpp venn/blueprint_save.cpp ${domains} venn/mark.cpp
                               venn/actors.cpp venn/gesture.cpp venn/fallen.cpp venn/avatar.cpp venn/hands.cpp venn/behavior.cpp venn/navigation.cpp venn/creature.cpp venn/creature_species.cpp venn/habitat.cpp venn/case.cpp venn/case_ui.cpp venn/snapshot.cpp venn/session.cpp venn/case_save.cpp venn/case_field.cpp venn/case_creatures.cpp venn/inventory.cpp
                               venn/clinic.cpp venn/gamepad.cpp venn/tutorial.cpp venn/occurrence_spec.cpp venn/dialogue.cpp
-                              venn/dialogue_panel.cpp venn/notebook.cpp venn/instruments.cpp venn/consequences.cpp
-                              venn/demolition.cpp venn/incident.cpp venn/pilot.cpp venn/finishes.cpp venn/motion.cpp
+                              venn/dialogue_panel.cpp venn/notebook.cpp venn/items_panel.cpp venn/consequences.cpp
+                              venn/demolition.cpp venn/ruins.cpp venn/incident.cpp venn/pilot.cpp venn/finishes.cpp venn/motion.cpp
                               venn/settings.cpp venn/title.cpp "${livre}/elenco.vig" "${livre}/movimento.vig"
                               "${livre}/audio.pack" ${shaders})
 if(VIGILIA_DEVELOPMENT)

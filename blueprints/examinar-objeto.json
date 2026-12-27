@@ -1,0 +1,35 @@
+{
+  "formato": 1,
+  "id": "examinar-objeto",
+  "versao": 1,
+  "titulo": "Objeto que se examina",
+  "grupo": "Objetos",
+  "descricao": "O jogador aciona o objeto e o vê de perto, com uma nota na tela, até voltar.",
+  "dono": "asset",
+  "refs": {},
+  "dados": {},
+  "ajustes": {
+    "nota": {
+      "titulo": "Nota",
+      "descricao": "O que o jogador lê enquanto examina."
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "acionado", "type": "objeto.acionado", "values": {}, "x": 12, "y": 12},
+      {"id": "examinar", "type": "objeto.examinar", "values": {}, "x": 292, "y": 12},
+      {"id": "dono", "type": "alvo.dono", "values": {}, "x": 12, "y": 232},
+      {"id": "ler_nota", "type": "variavel.ler", "values": {}, "variavel": "nota", "x": 12, "y": 122}
+    ],
+    "edges": [
+      ["acionado.saida", "examinar.entrada"],
+      ["dono.dono", "examinar.objeto"],
+      ["ler_nota.valor", "examinar.nota"]
+    ],
+    "parameters": {},
+    "variables": {
+      "nota": {"tipo": "text", "valor": "Nada de diferente aqui.", "ajustavel": true}
+    }
+  }
+}

@@ -1,7 +1,9 @@
 // Banco de prova dos alvos da cena e da partida salva sem ocorrência: Studio::update, Exploration, SceneTargets e session
 // de verdade numa sala sintética, sem GPU. Roteiro JSON pela entrada padrão; sai uma lista com a resposta de cada passo.
-// Compilado e conferido por test_targets.py e test_session_save.py.
+// Compilado e conferido por test_targets.py e test_session_save.py. Quem prova um domínio inclui este arquivo com
+// VENN_BENCH_ONLY e acrescenta o sistema dele à mesma sala.
 #include "audio.hpp"
+#include "domains/all.hpp"
 #include "navigation.hpp"
 #include "nodes/tela.hpp"
 #include "scene_targets.hpp"
@@ -20,7 +22,8 @@
 
 // compile_probe() liga com --wrap=_Znwm.
 extern "C" void* __real__Znwm(size_t size);
-extern "C" void* __wrap__Znwm(size_t size) { return __real__Znwm(size); }
+static std::size_t allocations = 0;
+extern "C" void* __wrap__Znwm(size_t size) { return ++allocations, __real__Znwm(size); }
 
 extern "C" Uint64 SDL_GetTicksNS() { return 0; } // O relógio de trace.hpp, que ninguém lê.
 
@@ -68,7 +71,11 @@ struct Place final : Clock, Screen, Domain {
     double now() const override { return seconds; }
     double start() const override { return 0; }
     void notice(std::string_view text, float) override { shown.push_back(std::string(text)); }
-    void hint(std::string_view text, std::string_view) override { tip = text; }
+    void hint(std::string_view text, std::string_view owner) override {
+        if (text.empty() && owner != tipOwner) return;
+        tip = text;
+        tipOwner = owner;
+    }
     std::string_view key() const override { return "lugar"; }
     void advance(float passed) override { seconds += 12.*passed; }
     void save(Json& out) const override { out = {{"dica",tip},{"segundos",seconds}}; }
@@ -79,7 +86,7 @@ struct Place final : Clock, Screen, Domain {
         tip = in.is_null() ? std::string() : in.at("dica").get<std::string>();
         seconds = in.is_null() ? 0 : in.at("segundos").get<double>();
     }
-    std::string tip;
+    std::string tip, tipOwner;
     double seconds = 0;
     Json shown = Json::array();
 };
@@ -127,12 +134,13 @@ struct Bench {
             }
             room.removed.resize(room.bodies.size());
         }
-        view.eye = {-2,1.6f,0};
+        view.eye = spot(plan.value("inicio",Json{-2,1.6,0}));
         view.forward = {0,0,1};
         view.motion.fill({1,0,0,0});
         Playable who;
-        who.id = plan.value("jogador","bane");
+        who.id = who.name = plan.value("jogador","bane");
         player.emplace(room,view,who,plan.value("citadas",std::vector<std::string>{}));
+        player->clearStart(view.eye);
         const auto* machine = player->blueprintMachine();
         room.controlled = machine ? machine->controlled() : LightMask{};
         original = room;
@@ -150,8 +158,16 @@ struct Bench {
             for (const auto& one : beings)
                 out.push_back({one.at("id").get_ref<const std::string&>(),one.at("nome").get_ref<const std::string&>(),
                     one.at("tipo") == "npc" ? Target::Kind::Npc : Target::Kind::Creature,one.value("indice",0u),
-                    one.value("serial",0u),spot(one.at("pes")),0,1.7f,.25f,one.value("visivel",true)});
+                    one.value("serial",0u),spot(one.at("pes")),0,one.value("altura",1.7f),one.value("raio",.25f),one.value("visivel",true),{},one.value("viva",true)});
         });
+    }
+    // O que main.cpp entrega aos domínios. Quem não usa o desenho, a acústica, a poeira ou o pacote os omite: aí a referência
+    // só preenche a `SceneStage`.
+    SceneStage stage(Renderer* renderer = nullptr, Acoustics* acoustics = nullptr, DustEffects* dust = nullptr,
+                     const std::filesystem::path* package = nullptr) {
+        [[maybe_unused]] alignas(16) static std::byte unused[16];
+        const auto or_unused = [&]<class T>(T* given) -> T& { return given ? *given : reinterpret_cast<T&>(unused); };
+        return {scene,*player,or_unused(renderer),or_unused(acoustics),audio,view,or_unused(dust),or_unused(package),targets,nullptr};
     }
     Target the(const Json& who) const {
         if (who.is_array()) return {.kind = Target::Kind::Point,.point = spot(who)};
@@ -299,6 +315,7 @@ struct Bench {
 };
 } // namespace
 
+#ifndef VENN_BENCH_ONLY
 int main() try {
     const Json plan = Json::parse(std::cin);
     Json out = Json::array();
@@ -310,3 +327,4 @@ int main() try {
     std::cerr << e.what() << '\n';
     return 1;
 }
+#endif

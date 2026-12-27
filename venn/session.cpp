@@ -20,7 +20,7 @@ std::string refused(const std::string& cause) {
 std::filesystem::path sessionPath(const std::filesystem::path& package, bool published) {
     const auto dir = dataDir();
     if (dir.empty()) return {};
-    if (published) return dir / "livre.json";
+    if (published) return dir / publishedSession;
     std::uint32_t hash = 2166136261u; // FNV-1a: o mesmo nome em toda execução.
     for (const unsigned char c : package.string()) hash = (hash ^ c) * 16777619u;
     return dir / std::format("livre-{:08x}.json", hash);

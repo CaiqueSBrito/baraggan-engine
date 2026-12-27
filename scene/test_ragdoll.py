@@ -87,7 +87,7 @@ def command_template(target, env):
     return command
 
 
-def compile_probe(folder, sources=SOURCES, physics=RAGDOLL_SOURCES):
+def compile_probe(folder, sources=SOURCES, physics=RAGDOLL_SOURCES, flags=()):
     """Compila a sonda em `folder`, as fontes de `physics` com as opções do Jolt, e liga com ele e o meshoptimizer.
     Devolve o executável."""
     env = environment()
@@ -101,15 +101,15 @@ def compile_probe(folder, sources=SOURCES, physics=RAGDOLL_SOURCES):
 
     def build(source):
         command = rubble if source in physics else main
-        target = folder / (Path(source).stem + '.o')
-        subprocess.run([*command, '-ffunction-sections', '-fdata-sections', '-w', '-c', str(ENGINE / source),
+        target = folder / (str(source).replace('/', '_') + '.o')  # nodes/ e domains/ repetem nomes.
+        subprocess.run([*command, *map(str, flags), '-ffunction-sections', '-fdata-sections', '-w', '-c', str(ENGINE / source),
                         '-o', str(target)], cwd=BUILD, env=env, check=True)
         return target
 
     with ThreadPoolExecutor() as pool:
         objects = list(pool.map(build, sources))
     probe = folder / 'probe'
-    subprocess.run([main[0], '-pthread', '-Wl,--gc-sections', *map(str, objects), str(JOLT), str(MESHOPT),
+    subprocess.run([main[0], '-pthread', '-Wl,--gc-sections', *map(str, flags), *map(str, objects), str(JOLT), str(MESHOPT),
                     '-o', str(probe)],
                    cwd=BUILD, env=env, check=True)
     return probe

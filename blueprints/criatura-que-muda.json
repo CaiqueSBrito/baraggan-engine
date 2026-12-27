@@ -1,0 +1,68 @@
+{
+  "formato": 1,
+  "id": "criatura-que-muda",
+  "versao": 1,
+  "titulo": "Criatura que muda",
+  "grupo": "Criaturas",
+  "descricao": "Avisa o jogador quando ele vê uma criatura mudar de forma e anota no caderno.",
+  "dono": "regra",
+  "refs": {},
+  "dados": {},
+  "ajustes": {
+    "alcance_visao": {
+      "titulo": "Alcance de visão",
+      "descricao": "Distância máxima em que o jogador percebe a mudança de forma.",
+      "min": 1,
+      "max": 50,
+      "unidade": "m"
+    },
+    "aviso_mudanca": {
+      "titulo": "Aviso de mudança",
+      "descricao": "Texto mostrado quando o jogador vê a criatura mudar de forma. Use {a} para o nome dela."
+    },
+    "tempo_aviso": {
+      "titulo": "Tempo do aviso",
+      "descricao": "Quanto tempo o aviso fica na tela.",
+      "min": 0,
+      "max": 30,
+      "unidade": "s"
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "ev_mudou", "type": "criatura.fez", "values": {"o_que": "mudou de forma"}, "x": 12, "y": 12},
+      {"id": "jogador", "type": "jogador.quem", "values": {}, "x": 12, "y": 150},
+      {"id": "ler_alcance", "type": "variavel.ler", "values": {}, "variavel": "alcance_visao", "x": 12, "y": 240},
+      {"id": "ve", "type": "alvo.ve", "values": {"angulo": 110}, "x": 292, "y": 110},
+      {"id": "cond", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 12},
+      {"id": "nome", "type": "alvo.nome", "values": {}, "x": 292, "y": 270},
+      {"id": "ler_aviso", "type": "variavel.ler", "values": {}, "variavel": "aviso_mudanca", "x": 572, "y": 270},
+      {"id": "texto", "type": "valor.texto", "values": {}, "x": 852, "y": 270},
+      {"id": "ler_tempo", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 852, "y": 390},
+      {"id": "avisar", "type": "tela.avisar", "values": {}, "x": 1132, "y": 12},
+      {"id": "registrar", "type": "caderno.registrar", "values": {"tipo": "nota"}, "x": 12, "y": 570}
+    ],
+    "edges": [
+      ["ev_mudou.saida", "cond.entrada"],
+      ["jogador.jogador", "ve.de"],
+      ["ev_mudou.criatura", "ve.ate"],
+      ["ler_alcance.valor", "ve.alcance"],
+      ["ve.resultado", "cond.teste"],
+      ["cond.verdadeiro", "avisar.entrada"],
+      ["ev_mudou.criatura", "nome.alvo"],
+      ["ler_aviso.valor", "texto.modelo"],
+      ["nome.nome", "texto.a"],
+      ["texto.texto", "avisar.texto"],
+      ["ler_tempo.valor", "avisar.segundos"],
+      ["avisar.saida", "registrar.entrada"],
+      ["texto.texto", "registrar.texto"]
+    ],
+    "parameters": {},
+    "variables": {
+      "alcance_visao": {"tipo": "number", "valor": 12, "ajustavel": true},
+      "aviso_mudanca": {"tipo": "text", "valor": "{a} mudou de forma.", "ajustavel": true},
+      "tempo_aviso": {"tipo": "number", "valor": 4, "ajustavel": true}
+    }
+  }
+}

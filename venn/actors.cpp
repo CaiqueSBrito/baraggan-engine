@@ -2636,6 +2636,7 @@ struct Actors::Data {
     std::optional<Placed> lead; // O corpo comum jogado; vazio com o jogável do pacote.
     Ground ground;
     const ragdoll::Falls* falls{};
+    std::span<const PropPose> props;
     Burden load; // Quem vai no ombro do jogador neste quadro.
     std::vector<std::byte> meshes;
     std::vector<uint32_t> indices;
@@ -2847,6 +2848,7 @@ void Actors::setMotion(const nlohmann::json& profiles) {
     data->motionOverlay = profiles;
 }
 void Actors::setFalls(const ragdoll::Falls* falls) { data->falls = falls; }
+void Actors::setProps(std::span<const PropPose> props) { data->props = props; }
 
 // O esqueleto de cada junta no mundo, lido da paleta do último quadro; perdida, a junta vira só origem.
 std::optional<ragdoll::Figure> Actors::figure(std::string_view id) const {
@@ -3075,6 +3077,18 @@ void Actors::animate(vec3 viewer, float dt, const BanePose& bane, std::span<cons
     for (const auto* lod : data->posed) {
         vertices += lod->count;
         indices += lod->indices.size();
+    }
+    for (const auto& prop : data->props) {
+        const auto found = data->byId.find(prop.model);
+        if (found == data->byId.end() || data->models[found->second].kind != KindHeld) continue;
+        const auto& model = data->models[found->second];
+        const auto& mesh = model.lods[lengthSquared(prop.at - viewer) > 4.f * 4.f];
+        if (vertices + mesh.count > data->maxVertices || indices + mesh.indices.size() > data->indices.size()) break;
+        vertices += mesh.count;
+        indices += mesh.indices.size();
+        const Transform place{glm::mat3_cast(prop.turn), {}};
+        data->crowd.add(model, &prop, mesh, {}, prop.at, std::span{&place, 1}, {});
+        data->posed.push_back(&mesh);
     }
     data->perform(placed, creatures, viewer, dt, vertices, indices);
     data->arrange();

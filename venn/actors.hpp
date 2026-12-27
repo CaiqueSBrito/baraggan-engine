@@ -129,6 +129,12 @@ struct CreaturePose {
     std::span<const std::string_view> lost; // Ids das partes que não estão no corpo.
     std::span<const Mark> marks;
 };
+// Aparelho posto na cena: um modelo de mão do elenco, com a origem e o giro dele no mundo.
+struct PropPose {
+    std::string_view model;
+    glm::vec3 at{};
+    glm::quat turn{1, 0, 0, 0};
+};
 // Caixa de uma parte da espécie em repouso, com os pés na origem, a frente em +Z e +Y para fora do apoio.
 struct PartBounds {
     std::string_view id; // Dura enquanto Actors durar.
@@ -200,6 +206,7 @@ public:
     // Atua o jogador, o elenco da ocorrência, se houver, os personagens postos na planta e as criaturas.
     void animate(glm::vec3 viewer, float dt, const BanePose&, std::span<const PlacedActor>, const GameState* cast = nullptr,
                  std::span<const CreaturePose> creatures = {});
+    void setProps(std::span<const PropPose>); // Os que aparecem daqui em diante; a lista precisa durar até a próxima.
     float duration(BaneMotion) const; // segundos do clipe; zero sem personagem jogável no elenco
 
     [[nodiscard]] std::span<const CharacterInfo> characters() const;

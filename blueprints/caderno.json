@@ -1,0 +1,24 @@
+{
+  "formato": 1,
+  "id": "caderno",
+  "versao": 1,
+  "titulo": "Caderno",
+  "grupo": "Investigação",
+  "descricao": "A tecla do caderno o abre, com as provas, os relatos, as notas e a planta do lugar.",
+  "dono": "regra",
+  "refs": {},
+  "dados": {},
+  "ajustes": {},
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "pedida", "type": "acao.pedida", "values": {"acao": "notebook"}, "x": 12, "y": 12},
+      {"id": "abrir", "type": "tela.painel", "values": {"nome": "caderno", "aberto": true}, "x": 292, "y": 12}
+    ],
+    "edges": [
+      ["pedida.saida", "abrir.entrada"]
+    ],
+    "parameters": {},
+    "variables": {}
+  }
+}

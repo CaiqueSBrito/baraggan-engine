@@ -1,0 +1,83 @@
+{
+  "formato": 1,
+  "id": "inventario-e-deposito",
+  "versao": 1,
+  "titulo": "Inventário e depósito",
+  "grupo": "Equipamento",
+  "descricao": "A tecla do inventário mostra o que o jogador leva. Perto do depósito, ele também retira e guarda.",
+  "dono": "regra",
+  "refs": {
+    "deposito": {"titulo": "Depósito", "descricao": "O objeto onde o equipamento fica guardado."}
+  },
+  "dados": {},
+  "ajustes": {
+    "alcance": {"titulo": "Alcance do depósito", "descricao": "A que distância o jogador alcança o depósito.", "min": 0.5, "max": 10, "unidade": "m"},
+    "estoque_camera": {"titulo": "Câmeras no depósito", "descricao": "Quantas unidades há no depósito quando a partida começa.", "min": 0, "max": 99},
+    "estoque_sensor": {"titulo": "Sensores no depósito", "descricao": "Quantas unidades há no depósito quando a partida começa.", "min": 0, "max": 99},
+    "estoque_armadilha": {"titulo": "Armadilhas no depósito", "descricao": "Quantas unidades há no depósito quando a partida começa.", "min": 0, "max": 99},
+    "estoque_microfone": {"titulo": "Microfones de contato no depósito", "descricao": "Quantas unidades há no depósito quando a partida começa.", "min": 0, "max": 99},
+    "estoque_uv": {"titulo": "Lanternas UV no depósito", "descricao": "Quantas unidades há no depósito quando a partida começa.", "min": 0, "max": 99},
+    "estoque_termica": {"titulo": "Câmeras térmicas no depósito", "descricao": "Quantas unidades há no depósito quando a partida começa.", "min": 0, "max": 99},
+    "estoque_martelo": {"titulo": "Martelos no depósito", "descricao": "Quantas unidades há no depósito quando a partida começa.", "min": 0, "max": 99}
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "inicio", "type": "evento.inicio", "values": {}, "x": 572, "y": 12},
+      {"id": "guardar_camera", "type": "item.mudar", "values": {"item": "camera", "onde": "deposito"}, "x": 852, "y": 12},
+      {"id": "ler_estoque_camera", "type": "variavel.ler", "variavel": "estoque_camera", "values": {}, "x": 572, "y": 392},
+      {"id": "guardar_sensor", "type": "item.mudar", "values": {"item": "sensor", "onde": "deposito"}, "x": 1132, "y": 12},
+      {"id": "ler_estoque_sensor", "type": "variavel.ler", "variavel": "estoque_sensor", "values": {}, "x": 852, "y": 392},
+      {"id": "guardar_armadilha", "type": "item.mudar", "values": {"item": "armadilha", "onde": "deposito"}, "x": 1412, "y": 12},
+      {"id": "ler_estoque_armadilha", "type": "variavel.ler", "variavel": "estoque_armadilha", "values": {}, "x": 1132, "y": 392},
+      {"id": "guardar_microfone", "type": "item.mudar", "values": {"item": "microfone", "onde": "deposito"}, "x": 1692, "y": 12},
+      {"id": "ler_estoque_microfone", "type": "variavel.ler", "variavel": "estoque_microfone", "values": {}, "x": 1412, "y": 392},
+      {"id": "guardar_uv", "type": "item.mudar", "values": {"item": "uv", "onde": "deposito"}, "x": 1972, "y": 12},
+      {"id": "ler_estoque_uv", "type": "variavel.ler", "variavel": "estoque_uv", "values": {}, "x": 1692, "y": 392},
+      {"id": "guardar_termica", "type": "item.mudar", "values": {"item": "termica", "onde": "deposito"}, "x": 2252, "y": 12},
+      {"id": "ler_estoque_termica", "type": "variavel.ler", "variavel": "estoque_termica", "values": {}, "x": 1972, "y": 392},
+      {"id": "guardar_martelo", "type": "item.mudar", "values": {"item": "martelo", "onde": "deposito"}, "x": 2532, "y": 12},
+      {"id": "ler_estoque_martelo", "type": "variavel.ler", "variavel": "estoque_martelo", "values": {}, "x": 2252, "y": 392},
+      {"id": "pedida", "type": "acao.pedida", "values": {"acao": "inventory"}, "x": 572, "y": 202},
+      {"id": "eu", "type": "jogador.quem", "values": {}, "x": 12, "y": 392},
+      {"id": "longe", "type": "alvo.distancia", "values": {"b": "deposito"}, "x": 292, "y": 392},
+      {"id": "perto", "type": "valor.comparar", "operacao": "≤", "values": {}, "x": 572, "y": 582},
+      {"id": "abrir", "type": "item.painel", "values": {}, "x": 852, "y": 202},
+      {"id": "ler_alcance", "type": "variavel.ler", "variavel": "alcance", "values": {}, "x": 292, "y": 582}
+    ],
+    "edges": [
+      ["ler_estoque_camera.valor", "guardar_camera.quantidade"],
+      ["inicio.saida", "guardar_camera.entrada"],
+      ["ler_estoque_sensor.valor", "guardar_sensor.quantidade"],
+      ["guardar_camera.feito", "guardar_sensor.entrada"],
+      ["ler_estoque_armadilha.valor", "guardar_armadilha.quantidade"],
+      ["guardar_sensor.feito", "guardar_armadilha.entrada"],
+      ["ler_estoque_microfone.valor", "guardar_microfone.quantidade"],
+      ["guardar_armadilha.feito", "guardar_microfone.entrada"],
+      ["ler_estoque_uv.valor", "guardar_uv.quantidade"],
+      ["guardar_microfone.feito", "guardar_uv.entrada"],
+      ["ler_estoque_termica.valor", "guardar_termica.quantidade"],
+      ["guardar_uv.feito", "guardar_termica.entrada"],
+      ["ler_estoque_martelo.valor", "guardar_martelo.quantidade"],
+      ["guardar_termica.feito", "guardar_martelo.entrada"],
+      ["pedida.saida", "abrir.entrada"],
+      ["eu.jogador", "longe.a"],
+      ["longe.metros", "perto.a"],
+      ["perto.resultado", "abrir.deposito"],
+      ["ler_alcance.valor", "perto.b"]
+    ],
+    "parameters": {
+      "deposito": "asset"
+    },
+    "variables": {
+      "alcance": {"tipo": "number", "valor": 3.0, "ajustavel": true},
+      "estoque_camera": {"tipo": "number", "valor": 2.0, "ajustavel": true},
+      "estoque_sensor": {"tipo": "number", "valor": 2.0, "ajustavel": true},
+      "estoque_armadilha": {"tipo": "number", "valor": 1.0, "ajustavel": true},
+      "estoque_microfone": {"tipo": "number", "valor": 1.0, "ajustavel": true},
+      "estoque_uv": {"tipo": "number", "valor": 1.0, "ajustavel": true},
+      "estoque_termica": {"tipo": "number", "valor": 1.0, "ajustavel": true},
+      "estoque_martelo": {"tipo": "number", "valor": 1.0, "ajustavel": true}
+    }
+  }
+}

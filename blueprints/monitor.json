@@ -1,0 +1,24 @@
+{
+  "formato": 1,
+  "id": "monitor",
+  "versao": 1,
+  "titulo": "Monitor de câmeras",
+  "grupo": "Aparelhos",
+  "descricao": "Abre as imagens das câmeras fixadas, ao vivo e gravadas.",
+  "dono": "regra",
+  "refs": {},
+  "dados": {},
+  "ajustes": {},
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "pedida", "type": "acao.pedida", "values": {"acao": "monitor"}, "x": 12, "y": 12},
+      {"id": "abrir", "type": "aparelho.monitor", "values": {}, "x": 292, "y": 12}
+    ],
+    "edges": [
+      ["pedida.saida", "abrir.entrada"]
+    ],
+    "parameters": {},
+    "variables": {}
+  }
+}

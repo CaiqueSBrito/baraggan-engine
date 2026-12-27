@@ -14,6 +14,7 @@
 #include <fstream>
 #include <limits>
 #include <numbers>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -1877,7 +1878,8 @@ struct Demolition::Impl {
 
     std::vector<HouseState> previousPlans;
     std::vector<Impact> previousImpacts;
-    std::vector<size_t> previousDebris;
+    std::vector<size_t> previousDebris; // Caixas soltas por golpe.
+    std::vector<size_t> previousPieces; // Peças soltas por golpe.
 
     std::optional<std::pair<size_t, Hit>> findImpact(const Impact& item) const {
         const Vec3 local{double(item.point.x), double(item.point.y), double(item.point.z)};
@@ -2032,7 +2034,42 @@ Demolition Demolition::load(const std::filesystem::path& structurePath,
     return Demolition(std::move(state));
 }
 
-Demolition::Result Demolition::rebuild(std::span<const Impact> impacts, size_t applied) {
+bool Demolition::embed(glm::vec3& point, float reach) const {
+    constexpr double inset = 1e-3; // Dentro, mesmo com o arredondamento para float.
+    const Vec3 from{double(point.x), double(point.y), double(point.z)};
+    double nearest = double(reach) * double(reach);
+    bool found = false;
+    for (const HouseBase& house : impl->baseHouses) {
+        for (size_t e = 0; e < house.entities.size(); ++e) {
+            const EntityDef& ent = house.entities[e];
+            if (ent.kind != Kind::Floor && ent.kind != Kind::Wall) continue;
+            for (size_t b : house.entityBoxes[e]) {
+                const Box& box = house.boxes[b];
+                if (ent.kind == Kind::Wall && !box.wallCore) continue;
+                Span bounds = boxBounds(box);
+                if (ent.kind == Kind::Floor) { // A mesma faixa de altura que findImpact aceita.
+                    const double top = 3.0 * ent.floor;
+                    bounds[1] = {std::max(bounds[1][0], top - ent.thickness), std::min(bounds[1][1], top)};
+                }
+                Vec3 inside{};
+                double away = 0;
+                for (int i = 0; i < 3; ++i) {
+                    const double margin = std::min(inset, (bounds[i][1] - bounds[i][0]) * 0.5);
+                    if (margin < 0) { away = inf; break; }
+                    inside[i] = std::clamp(from[i], bounds[i][0] + margin, bounds[i][1] - margin);
+                    away += (inside[i] - from[i]) * (inside[i] - from[i]);
+                }
+                if (away > nearest) continue;
+                nearest = away;
+                found = true;
+                point = {float(inside[0]), float(inside[1]), float(inside[2])};
+            }
+        }
+    }
+    return found;
+}
+
+Demolition::Result Demolition::rebuild(std::span<const Impact> impacts, size_t applied, uint32_t reserved) {
     const auto start = std::chrono::steady_clock::now();
     if (applied > impacts.size())
         throw std::invalid_argument("Histórico de impactos inválido");
@@ -2052,8 +2089,9 @@ Demolition::Result Demolition::rebuild(std::span<const Impact> impacts, size_t a
 
     std::vector<std::vector<Hit>> hits(s.baseHouses.size());
     std::vector<size_t> debris(s.previousDebris.begin(), s.previousDebris.begin() + prefix);
-    size_t debrisSum = 0;
-    for (size_t d : debris) debrisSum += d;
+    std::vector<size_t> loosened(s.previousPieces.begin(), s.previousPieces.begin() + prefix);
+    size_t debrisSum = std::reduce(debris.begin(), debris.end());
+    size_t pieceSum = std::reduce(loosened.begin(), loosened.end());
 
     Result result;
     int64_t shots = 0;
@@ -2063,7 +2101,10 @@ Demolition::Result Demolition::rebuild(std::span<const Impact> impacts, size_t a
         const auto found = s.findImpact(item);
         if (!found) {
             if (item.creature != 0) result.inert.push_back(uint32_t(i));
-            else if (i >= prefix) debris.push_back(0);
+            else if (i >= prefix) {
+                debris.push_back(0);
+                loosened.push_back(0);
+            }
             continue;
         }
         const auto [hIdx, hit] = *found;
@@ -2080,14 +2121,17 @@ Demolition::Result Demolition::rebuild(std::span<const Impact> impacts, size_t a
         size_t loose = 0;
         for (const auto& f : pieces) loose += f.boxes.size();
         const int64_t needed = int64_t(debrisSum) + int64_t(loose) +
-                               int64_t(defaultShotReserve) * (int64_t(defaultShots) - shots);
-        if (item.creature != 0 && (useless || needed > int64_t(defaultDebrisBoxes))) {
+                               int64_t(defaultShotReserve) * (int64_t(reserved) - shots);
+        if (item.creature != 0 && (useless || needed > int64_t(defaultDebrisBoxes) ||
+                                   pieceSum + pieces.size() > Rubble::maxFragments)) {
             hits[hIdx].pop_back();
             result.inert.push_back(uint32_t(i));
             continue;
         }
         debris.push_back(loose);
         debrisSum += loose;
+        loosened.push_back(pieces.size());
+        pieceSum += pieces.size();
         for (size_t p = 0; p < after.paneAlive.size(); ++p) after.paneAlive[p] &= before.paneAlive[p];
         plans[hIdx] = std::move(after);
         if (i >= applied) {
@@ -2176,6 +2220,7 @@ Demolition::Result Demolition::rebuild(std::span<const Impact> impacts, size_t a
     s.previousPlans = std::move(plans);
     s.previousImpacts = std::move(keptImpacts);
     s.previousDebris = std::move(debris);
+    s.previousPieces = std::move(loosened);
 
     result.changed = true;
     result.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();

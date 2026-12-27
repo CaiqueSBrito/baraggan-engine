@@ -1,0 +1,73 @@
+{
+  "formato": 1,
+  "id": "criatura-que-morre",
+  "versao": 1,
+  "titulo": "Criatura que morre",
+  "grupo": "Criaturas",
+  "descricao": "O tiro e o golpe do jogador ferem a criatura, na parte que atingem. Quando uma criatura morre, por qualquer causa, avisa e emite o evento ameaca_eliminada.",
+  "dono": "regra",
+  "refs": {},
+  "dados": {},
+  "ajustes": {
+    "aviso_morte": {
+      "titulo": "Aviso de morte",
+      "descricao": "Texto mostrado quando a criatura morre. Use {a} para o nome dela."
+    },
+    "tempo_aviso": {
+      "titulo": "Tempo do aviso",
+      "descricao": "Quanto tempo o aviso fica na tela.",
+      "min": 0,
+      "max": 30,
+      "unidade": "s"
+    },
+    "dano_projetil": {
+      "titulo": "Dano por projétil",
+      "descricao": "Quanto cada projétil ou golpe tira da criatura.",
+      "min": 0,
+      "max": 100
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "ev_morreu", "type": "criatura.fez", "values": {"o_que": "morreu"}, "x": 12, "y": 12},
+      {"id": "nome", "type": "alvo.nome", "values": {}, "x": 292, "y": 120},
+      {"id": "ler_aviso", "type": "variavel.ler", "values": {}, "variavel": "aviso_morte", "x": 292, "y": 220},
+      {"id": "texto", "type": "valor.texto", "values": {}, "x": 572, "y": 120},
+      {"id": "ler_tempo", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 572, "y": 250},
+      {"id": "avisar", "type": "tela.avisar", "values": {}, "x": 852, "y": 12},
+      {"id": "emitir", "type": "evento.emitir", "values": {"nome": "ameaca_eliminada"}, "x": 1132, "y": 12},
+      {"id": "ev_golpe", "type": "golpe.acertou", "values": {}, "x": 12, "y": 430},
+      {"id": "e_criatura", "type": "alvo.do_grupo", "values": {"grupo": "criatura"}, "x": 12, "y": 624},
+      {"id": "cond_golpe", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 430},
+      {"id": "ler_dano_projetil", "type": "variavel.ler", "values": {}, "variavel": "dano_projetil", "x": 12, "y": 746},
+      {"id": "dano", "type": "valor.calcular", "values": {}, "operacao": "vezes", "x": 292, "y": 552},
+      {"id": "ferir", "type": "criatura.ferir", "values": {"agente": "tiro"}, "x": 572, "y": 430}
+    ],
+    "edges": [
+      ["ev_morreu.saida", "avisar.entrada"],
+      ["ev_morreu.criatura", "nome.alvo"],
+      ["ler_aviso.valor", "texto.modelo"],
+      ["nome.nome", "texto.a"],
+      ["texto.texto", "avisar.texto"],
+      ["ler_tempo.valor", "avisar.segundos"],
+      ["avisar.saida", "emitir.entrada"],
+      ["ev_morreu.criatura", "emitir.alvo"],
+      ["ev_golpe.saida", "cond_golpe.entrada"],
+      ["ev_golpe.alvo", "e_criatura.alvo"],
+      ["e_criatura.resultado", "cond_golpe.teste"],
+      ["cond_golpe.verdadeiro", "ferir.entrada"],
+      ["ev_golpe.alvo", "ferir.criatura"],
+      ["ev_golpe.projeteis", "dano.a"],
+      ["ler_dano_projetil.valor", "dano.b"],
+      ["dano.resultado", "ferir.dano"],
+      ["ev_golpe.parte", "ferir.parte"]
+    ],
+    "parameters": {},
+    "variables": {
+      "aviso_morte": {"tipo": "text", "valor": "{a} morreu.", "ajustavel": true},
+      "tempo_aviso": {"tipo": "number", "valor": 4, "ajustavel": true},
+      "dano_projetil": {"tipo": "number", "valor": 1.0, "ajustavel": true}
+    }
+  }
+}

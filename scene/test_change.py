@@ -346,6 +346,12 @@ class ParityTests(unittest.TestCase):
             ('players_plays_true', seed_player, lambda _ctx: (
                 dict(studio=dict(players=dict(ana=dict(plays=True)))),
                 lambda _doc, d, _r: d['players']['ana'].__setitem__('plays', True))),
+            ('items_create', None, lambda _ctx: (
+                dict(studio=dict(items=dict(bigorna=dict(nome='Bigorna', modelo='espingarda', maximo=3)))),
+                lambda _doc, d, _r: d.__setitem__('items', dict(bigorna=dict(nome='Bigorna', modelo='espingarda', maximo=3))))),
+            ('treatments_trimmed', None, lambda _ctx: (
+                dict(studio=dict(treatments=dict(bandagem=dict(segundos=[1, 2], estoque=6)))),
+                lambda _doc, d, _r: d.__setitem__('treatments', dict(bandagem=dict(segundos=[1, 2], estoque=6))))),
             ('npc_gesture', seed_npc, lambda npc: (
                 dict(studio=dict(npcs={npc: dict(gesture=gesture)})),
                 lambda _doc, d, _r: d['npcs'][npc].__setitem__('gesture', gesture))),
@@ -370,6 +376,11 @@ class ParityTests(unittest.TestCase):
                 self._assert_parity(t_path, e_path, payload, edit_fn, via_preview=True)
                 if name == 'players_create_trimmed':
                     self.assertEqual(house.read_json(t_path)['studio']['players'], dict(ana=dict(name='Ana', walk=1.9)))
+                elif name == 'items_create':
+                    self.assertEqual(house.read_json(t_path)['studio']['items'],
+                                     dict(bigorna=dict(nome='Bigorna', modelo='espingarda', maximo=3)))
+                elif name == 'treatments_trimmed':
+                    self.assertEqual(house.read_json(t_path)['studio']['treatments'], dict(bandagem=dict(segundos=[1, 2])))
                 elif name == 'life_trimmed':
                     self.assertEqual(house.read_json(t_path)['studio']['life'],
                                      dict(people=12, cars=4, streets={'R1': dict(flow='dupla')}))
@@ -704,6 +715,17 @@ class StudioPatchTests(unittest.TestCase):
              dict(players=dict(ana=None)),
              lambda d: self.assertEqual(house.read_json(self.path)['studio']['players'], dict(ana=dict(name='Ana', walk=1.9))),
              lambda d: self.assertNotIn('players', d)),
+            ('items',
+             dict(items=dict(bigorna=dict(nome='Bigorna', modelo='espingarda', maximo=3))),
+             dict(items=dict(bigorna=None)),
+             lambda d: self.assertEqual(house.read_json(self.path)['studio']['items'],
+                                        dict(bigorna=dict(nome='Bigorna', modelo='espingarda', maximo=3))),
+             lambda d: self.assertNotIn('items', d)),
+            ('treatments',
+             dict(treatments=dict(torniquete=dict(nome='Garrote'), repouso=dict(segundos=[5, 9]))),
+             dict(treatments=dict(torniquete=dict(nome=None))),
+             lambda d: self.assertEqual(house.read_json(self.path)['studio']['treatments'], dict(torniquete=dict(nome='Garrote'))),
+             lambda d: self.assertNotIn('treatments', d)),
             ('life',
              dict(life=dict(people=12, seed=0, streets=dict(R1=dict(people=1.0, flow='dupla')))),
              dict(life=dict(people=0, streets=dict(R1=dict(flow='auto')))),
@@ -749,6 +771,13 @@ class StudioPatchTests(unittest.TestCase):
             ('instances_grip_range', dict(instances={self.inst: dict(grip=[4, 0, 0])}), None),
             ('devices', dict(devices={self.asset: 'geladeira'}), None),
             ('players_reserved', dict(players={cast.usual()['id']: dict(name='Corpo')}), (cast.usual()['id'], 'players')),
+            ('items_modelo', dict(items=dict(bigorna=dict(nome='Bigorna', modelo='mara'))), ('bigorna', 'items.modelo')),
+            ('items_maximo_zero', dict(items=dict(bigorna=dict(nome='Bigorna', maximo=0))), ('bigorna', 'items.maximo')),
+            ('items_lanterna', dict(items=dict(lanterna=dict(nome='Lanterna'))), ('lanterna', 'items')),
+            ('treatments_id', dict(treatments=dict(sutura=dict(estoque=1))), ('sutura', 'treatments')),
+            ('treatments_segundos', dict(treatments=dict(bandagem=dict(segundos=[1]))), ('bandagem', 'treatments.segundos')),
+            ('treatments_zero', dict(treatments=dict(bandagem=dict(segundos=[0, 1]))), ('bandagem', 'treatments.segundos')),
+            ('treatments_estoque', dict(treatments=dict(compressao=dict(estoque=2))), ('compressao', 'treatments.estoque')),
             ('players_two_plays', dict(players=dict(ana=dict(name='Ana', plays=True),
                                                     bruno=dict(name='Bruno', plays=True))), ('bruno', 'players.plays')),
             ('players_eye', dict(players=dict(ana=dict(name='Ana', eye=3))), ('ana', 'players.eye')),
@@ -967,6 +996,11 @@ class CatalogShowAndCliTests(unittest.TestCase):
         for key, (default, lo, hi) in studio.PLAYER_RANGE.items():
             entry = players['fields'][key]
             self.assertEqual((entry['default'], entry['min'], entry['max']), (default, lo, hi))
+        items_cat = st['items']
+        self.assertEqual(items_cat['id_pattern'], studio.ITEM_ID.pattern)
+        self.assertEqual(set(items_cat['fields']), set(studio.ITEM_FIELDS))
+        self.assertEqual(items_cat['fields']['modelo'], dict(values=sorted(studio.item_models())))
+        self.assertEqual(items_cat['fields']['maximo'], dict(min=1, max=999))
         life_cat = st['life']
         self.assertTrue(life_cat['trimmed_defaults'])
         for key, (default, lo, hi) in life.RANGE.items():
@@ -990,6 +1024,7 @@ class CatalogShowAndCliTests(unittest.TestCase):
         _apply(self.path, dict(studio=dict(
             ambients={'B/sala': dict(reverb=1.4)},
             players=dict(ana=dict(name='Ana', walk=1.9)),
+            items=dict(bigorna=dict(nome='Bigorna', maximo=3)),
             life=dict(people=12, streets=dict(R1=dict(flow='dupla'))),
         )))
         doc = self.doc()
@@ -1001,6 +1036,8 @@ class CatalogShowAndCliTests(unittest.TestCase):
             ('ambients', None, lambda r: self.assertEqual(r['data'], {'B/sala': dict(reverb=1.4)})),
             ('ambients', 'B/sala', lambda r: self.assertEqual((r['entity'], r['data']), ('B/sala', dict(reverb=1.4)))),
             ('players', None, lambda r: self.assertEqual(r['data'], dict(ana=dict(name='Ana', walk=1.9)))),
+            ('items', None, lambda r: self.assertEqual(r['data'], dict(bigorna=dict(nome='Bigorna', maximo=3)))),
+            ('items', 'bigorna', lambda r: self.assertEqual((r['entity'], r['data']), ('bigorna', dict(nome='Bigorna', maximo=3)))),
             ('players', 'ana', lambda r: self.assertEqual((r['entity'], r['data']), ('ana', dict(name='Ana', walk=1.9)))),
             ('life', None, lambda r: self.assertEqual(r['data'], dict(people=12, streets=dict(R1=dict(flow='dupla'))))),
             ('construction', None, lambda r: self.assertIn('B', r['data'])),
@@ -1014,7 +1051,7 @@ class CatalogShowAndCliTests(unittest.TestCase):
                 result = change._show(doc, section, entity)
                 self.assertEqual((result['ok'], result['revision']), (True, token))
                 check(result)
-        for section, entity in (('desconhecida', None), ('district', 'Z'), ('ambients', 'B/inexistente'), ('players', 'inexistente'),
+        for section, entity in (('desconhecida', None), ('district', 'Z'), ('ambients', 'B/inexistente'), ('players', 'inexistente'), ('items', 'inexistente'),
                                 ('construction', 'C'), ('scene', 'B/asset/inexistente'),
                                 ('studio', 'nao-existe'), ('blueprint', 'nao-existe')):
             with self.subTest(bad=(section, entity)):

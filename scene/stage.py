@@ -1,4 +1,5 @@
 """Mesmos modelos e vínculos no teste do editor e no jogador independente."""
+from copy import deepcopy
 import json
 from pathlib import Path
 import struct
@@ -55,6 +56,51 @@ def doors(building):
     return [entity.id for entity in building.entities.values() if entity.kind == 'door']
 
 
+def creatures(d, lots, origin=(0, 0, 0)):
+    """Criaturas com posições no pacote: a posição soma o lote da casa e tira a origem do pacote.
+    Sem casa, a posição já é do mundo. O hospedeiro vira o ID do NPC da mesma casa, que é único no pacote."""
+    table = {}
+    for cid, item in d.get('creatures', {}).items():
+        copy = deepcopy(item)
+        house = copy.pop('casa', None)
+        shift = lots[house] if house is not None else (0, 0, 0)
+
+        def move(point):
+            return [p + s - o for p, s, o in zip(point, shift, origin)]
+
+        copy['posicao'] = move(copy['posicao'])
+        if copy.get('territorio') is not None:
+            copy['territorio']['centro'] = move(copy['territorio']['centro'])
+        for entry in copy.get('memoria', ()):
+            entry['posicao'] = move(entry['posicao'])
+        host = copy.get('hospedeiro')
+        if house is not None and host is not None and f'{house}/npc/{host}' in d.get('npcs', {}):
+            copy['hospedeiro'] = f'{house}/npc/{host}'
+        table[cid] = copy
+    return table
+
+
+def species(creatures, ready):
+    """Fichas publicadas das espécies de `creatures`, por id; vazio quando não há criaturas."""
+    species_map = {}
+    for cid, item in creatures.items():
+        spec_id = item['especie']
+        if spec_id in species_map:
+            continue
+        spec_path = project.CREATURES / f'{spec_id}.json'
+        if not spec_path.is_file():
+            if ready:
+                raise ValueError(f'Espécie "{spec_id}" da criatura "{cid}" não encontrada. Publique a espécie na aba Criaturas.')
+            continue
+        spec_data = json.loads(spec_path.read_text(encoding='utf-8'))
+        if not spec_data.get('publicada'):
+            if ready:
+                raise ValueError(f'A espécie "{spec_id}" da criatura "{cid}" ainda não está publicada. Publique-a antes de jogar.')
+            continue
+        species_map[spec_id] = spec_data
+    return species_map
+
+
 def prepare(doc, d, root, entities, index, previous=None, *, ready=True):
     if ready:
         studio.validate_finishes(doc, d, entities, layers=index['layers'], root=root)
@@ -81,20 +127,34 @@ def prepare(doc, d, root, entities, index, previous=None, *, ready=True):
     # Na casa isolada, a zona do pacote leva o nome exibido do cômodo.
     chosen = d.get('ambients', {})
     ambients = {name: chosen[key] for key, (owner, name) in studio.rooms(doc).items() if owner == root and key in chosen}
+    # Só as criaturas desta casa e as sem casa entram no pacote, nas coordenadas dele.
+    if doc.neighborhood:
+        lots = {k: building.entities[k].components['position'] for k, building in doc.buildings.items()}
+        origin = lots[root]
+    else:
+        lots, origin = {root: (0, 0, 0)}, (0, 0, 0)
+    own = {cid: item for cid, item in d.get('creatures', {}).items() if item.get('casa') in (None, root)}
+    table = creatures(dict(d, creatures=own), lots, origin)
     data = dict(entities=local, names=names, removed=ranges, layers=index['layers'], lamps=index['lamps'],
                 root=root, devices=devices(d, local), sound=acoustics.resolve(d, index, root),
                 ambients=ambients)
     if ready:  # Antes disso, o pacote ainda tem as portas da planta anterior.
         data['doors'] = doors(doc.buildings[root])
-    seated = seats.find(doc.path, d, entities)
+    seated = seats.find(doc.path.parent, d, entities)
     if seated:
         data['seats'] = seated
-    mirrored = mirrors.find(doc.path, d, entities)
+    rests = seats.rests(doc.path.parent, d, local)
+    if rests:
+        data['rests'] = rests
+    mirrored = mirrors.find(doc.path.parent, d, entities)
     if mirrored:
         data['mirrors'] = mirrored
     slip = acoustics.slips(d, index, root)
     if any(slip):
         data['slips'] = slip
+    if table:
+        data['creatures'] = table
+        data['species'] = species(table, ready)
     return data, payload, (key, names)
 
 
@@ -107,9 +167,11 @@ def build(source, output, root='A', neighborhood=False):
     data['studio'] = {k: d[k] for k in ('instances', 'graphs', 'bindings')}
     if 'finishes' in d:
         data['studio']['finishes'] = d['finishes']
+    if d.get('treatments'):
+        data['studio']['treatments'] = d['treatments']
     if 'motion' in d:
         data['studio']['motion'] = d['motion']
-    for section in ('players', 'rules', 'properties'):
+    for section in ('players', 'rules', 'properties', 'items', 'actions'):
         if d.get(section):
             data['studio'][section] = d[section]
     if 'npcs' in d:

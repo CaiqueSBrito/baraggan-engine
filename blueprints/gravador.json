@@ -1,0 +1,45 @@
+{
+  "formato": 1,
+  "id": "gravador",
+  "versao": 1,
+  "titulo": "Gravador de fita",
+  "grupo": "Aparelhos",
+  "descricao": "O jogador usa o gravador da casa para gravar o que se ouve em volta, tocar, repetir e arquivar fitas.",
+  "dono": "regra",
+  "refs": {},
+  "dados": {},
+  "ajustes": {
+    "alcance": {"titulo": "Alcance", "descricao": "A que distância o jogador usa o gravador.", "min": 0.5, "max": 10, "unidade": "m"},
+    "aviso": {"titulo": "Aviso da fita", "descricao": "Texto quando a fita muda. {a} vira a situação dela."},
+    "tempo_aviso": {"titulo": "Tempo dos avisos", "descricao": "Quanto tempo cada aviso fica na tela.", "min": 0, "max": 30, "unidade": "s"}
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {"id": "pedida", "type": "acao.pedida", "values": {"acao": "interact", "grupo": "aparelho:gravador"}, "x": 292, "y": 12},
+      {"id": "abrir", "type": "aparelho.painel", "values": {}, "x": 572, "y": 12},
+      {"id": "mudou", "type": "fita.mudou", "values": {}, "x": 292, "y": 202},
+      {"id": "contar", "type": "valor.texto", "values": {}, "x": 292, "y": 392},
+      {"id": "avisar", "type": "tela.avisar", "values": {}, "x": 572, "y": 202},
+      {"id": "ler_alcance", "type": "variavel.ler", "variavel": "alcance", "values": {}, "x": 12, "y": 392},
+      {"id": "ler_aviso", "type": "variavel.ler", "variavel": "aviso", "values": {}, "x": 12, "y": 582},
+      {"id": "ler_tempo_aviso", "type": "variavel.ler", "variavel": "tempo_aviso", "values": {}, "x": 292, "y": 582}
+    ],
+    "edges": [
+      ["pedida.saida", "abrir.entrada"],
+      ["pedida.alvo", "abrir.aparelho"],
+      ["mudou.saida", "avisar.entrada"],
+      ["mudou.situacao", "contar.a"],
+      ["contar.texto", "avisar.texto"],
+      ["ler_alcance.valor", "pedida.alcance"],
+      ["ler_aviso.valor", "contar.modelo"],
+      ["ler_tempo_aviso.valor", "avisar.segundos"]
+    ],
+    "parameters": {},
+    "variables": {
+      "alcance": {"tipo": "number", "valor": 2.5, "ajustavel": true},
+      "aviso": {"tipo": "text", "valor": "Fita {a}.", "ajustavel": true},
+      "tempo_aviso": {"tipo": "number", "valor": 3.0, "ajustavel": true}
+    }
+  }
+}

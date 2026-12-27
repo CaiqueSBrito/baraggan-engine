@@ -119,6 +119,8 @@ public:
 
     // Portas trancadas, por folha: não se abrem. Vazio: nenhuma.
     void bar(std::span<const uint8_t> bolted);
+    // Portas de fresta vedada, por folha: ninguém passa por baixo delas. Vazio: nenhuma.
+    void seal(std::span<const uint8_t> sealed);
     bool clear(glm::vec3 a, glm::vec3 b, const Traveler& traveler, bool stairs = false) const;
     bool walk(glm::vec3 a, glm::vec3 b, const Traveler& traveler) const;
     bool gap(glm::vec3 a, glm::vec3 b, const Traveler& traveler) const;
@@ -159,6 +161,8 @@ private:
     bool openable(int i, const Traveler& traveler) const;
     bool shut(int i) const;
     bool locked(int i) const;
+    // Folga que `traveler` usa para passar pelo corpo i: sob uma folha sem vedação, a de quem se comprime.
+    float clearance(int i, const Traveler& traveler) const;
     // Ângulo da folha i em relação ao cômodo.
     float leafAngle(int i) const;
     // Folha fechada que o caminho cruza nos próximos passos; -1 se nenhuma.
@@ -212,6 +216,7 @@ private:
     unsigned search{};
     int movingCount{};
     std::vector<uint8_t> locks; // Por folha: trancada não se abre. Vazio: nenhuma.
+    std::vector<uint8_t> seals; // Por folha: de fresta vedada não se passa por baixo. Vazio: nenhuma.
     unsigned revision{}; // De rebuild.
     // Nascem na primeira escalada ou voo. Num terreno grande, cada uma cobre a vizinhança de um viajante.
     std::array<std::unique_ptr<Surfaces>,3> surfaces;
