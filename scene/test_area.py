@@ -36,6 +36,10 @@ class AreaTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.scenery = self.root / 'cenario.json'
         self.scenery.write_text(json.dumps(dict(format=1, buildings=SCENERY)), encoding='utf-8')
+        # Cópia do bairro e da planta: estes testes criam ocorrências, que gravam a cena.
+        self.district = self.root / 'district.json'
+        self.district.write_bytes(project.DISTRICT.read_bytes())
+        self.root.joinpath('plan.json').write_bytes(project.PLAN.read_bytes())
         self.source_occurrences = project.OCCURRENCES
         patch = mock.patch.object(project, 'OCCURRENCES', self.root / 'ocorrencias')
         patch.start()
@@ -66,7 +70,7 @@ class AreaTests(unittest.TestCase):
         self.assertArea('area', self.scenery)
 
     def test_area_of_a_district_with_houses_walks_past_all_of_them(self):
-        district = project.DISTRICT
+        district = self.district
         doc = editing.Document(district, neighborhood=True)
         self.assertEqual(list(neighborhood.houses(doc, None)[0]), ['A', 'B'])
         # Um vestígio diante de cada ponta do bairro, a mais de 60 m um do outro.
@@ -80,7 +84,7 @@ class AreaTests(unittest.TestCase):
         self.assertEqual([(e['entity'], e['field']) for e in report['erros']], [('vestigio/marca', 'posicao')])
 
     def test_start_inside_a_parked_car_is_an_error(self):
-        self.create(olho=[14, 1.6, -9.8], district=project.DISTRICT)
+        self.create(olho=[14, 1.6, -9.8], district=self.district)
         report = occurrence_check.check('area')
         self.assertIn('abertura.olho', [e['field'] for e in report['erros']])
 
@@ -104,7 +108,7 @@ class AreaTests(unittest.TestCase):
         project.OCCURRENCES.mkdir()
         (project.OCCURRENCES / 'vig-001.json').write_bytes((self.source_occurrences / 'vig-001.json').read_bytes())
         house = self.create(casa='B', olho=[26.95, 1.48, -4.15], disjuntor=[30.1, 1.48, 60], sem_deposito=True,
-                            vestigios=[trace([28.53, 1, -.76])], vigilia=[], district=project.DISTRICT)
+                            vestigios=[trace([28.53, 1, -.76])], vigilia=[], district=self.district)
         near = dict(house, disjuntor=[30.1, 1.48, 19])
         for manifest, text in ((house, 'terreno'), (near, 'prédio')):
             notice, = occurrence.position_notices(manifest)
@@ -128,7 +132,7 @@ class AreaTests(unittest.TestCase):
         self.assertIn('elenco', [e['field'] for e in report['erros']])
 
     def test_area_table_keeps_the_light_settings_of_every_house(self):
-        doc = editing.Document(project.DISTRICT, neighborhood=True)
+        doc = editing.Document(self.district, neighborhood=True)
         content = studio.contents(doc.data)
         lamp = 'B/light/abajur'
         content['finishes'] = dict(B=dict(lights={lamp: dict(power=.1, position=[1, 2, 3])}))

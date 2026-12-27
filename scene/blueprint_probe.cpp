@@ -105,6 +105,7 @@ struct Things final : Targets, Actions, Clock {
         return thing && target.kind != Target::Kind::Rule ? std::optional(thing->at) : std::nullopt;
     }
     std::string_view name(const Target& target) const override { return of(target) ? of(target)->id : std::string_view(); }
+    About about(const Target& target) const override { return {name(target), name(target), {}}; }
     bool in(const Target& target, std::string_view group) const override {
         const Thing* thing = of(target);
         return thing && std::ranges::find(thing->groups, group) != thing->groups.end();

@@ -37,6 +37,9 @@ struct Targets {
     virtual std::string saved(const Target&) const = 0;                     // O ID que volta por `named`; vazio se saiu da cena.
     virtual std::optional<glm::vec3> at(const Target&) const = 0;           // Nulo: já não existe. Point: o próprio ponto.
     virtual std::string_view name(const Target&) const = 0;                 // Como aparece para o jogador; vale até a cena mudar.
+    // O que o caderno anota deste alvo; vale até a cena mudar. Vazio: saiu da cena.
+    struct About { std::string_view id, name, note; };
+    virtual About about(const Target&) const = 0;
     virtual bool in(const Target&, std::string_view group) const = 0;       // Grupos do sistema; as propriedades ficam na máquina.
     virtual void each(std::string_view group, const std::function<void(const Target&)>& visit) const = 0;
     virtual bool sees(const Target& from, const Target& to, float reach, float degrees) const = 0;

@@ -1,0 +1,413 @@
+{
+  "formato": 1,
+  "id": "disjuntor",
+  "versao": 1,
+  "titulo": "Disjuntor",
+  "grupo": "Casa",
+  "descricao": "A tecla do disjuntor liga ou corta a energia do lugar quando o jogador está perto do quadro. Numa ocorrência, o quadro é o ponto dela; num projeto, ponha a propriedade disjuntor num objeto.",
+  "dono": "regra",
+  "refs": {},
+  "dados": {},
+  "ajustes": {
+    "grupo": {
+      "titulo": "Grupo do disjuntor",
+      "descricao": "O jogo acha o disjuntor pelo grupo; mude só se o objeto usar outro grupo."
+    },
+    "alcance": {
+      "titulo": "Alcance",
+      "descricao": "Distância máxima do jogador até o quadro de luz.",
+      "min": 0.5,
+      "max": 10,
+      "unidade": "m"
+    },
+    "aviso_ligou": {
+      "titulo": "Aviso ao ligar",
+      "descricao": "Texto que aparece quando a energia volta."
+    },
+    "aviso_desligou": {
+      "titulo": "Aviso ao desligar",
+      "descricao": "Texto que aparece quando a energia é cortada."
+    },
+    "aviso_longe": {
+      "titulo": "Aviso longe do quadro",
+      "descricao": "Texto que aparece quando o jogador aperta a tecla longe do quadro."
+    },
+    "tempo_aviso": {
+      "titulo": "Tempo do aviso",
+      "descricao": "Quanto tempo o aviso fica na tela.",
+      "min": 0,
+      "max": 30,
+      "unidade": "s"
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {
+        "id": "pedida",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "breaker"
+        },
+        "x": 12,
+        "y": 12
+      },
+      {
+        "id": "zerar",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "perto",
+        "x": 292,
+        "y": 12
+      },
+      {
+        "id": "cada",
+        "type": "fluxo.para_cada",
+        "values": {},
+        "x": 572,
+        "y": 12
+      },
+      {
+        "id": "se_ve",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 852,
+        "y": 12
+      },
+      {
+        "id": "se_ja",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1132,
+        "y": 12
+      },
+      {
+        "id": "sim",
+        "type": "valor.nao",
+        "values": {
+          "a": false
+        },
+        "x": 1412,
+        "y": 12
+      },
+      {
+        "id": "marcar",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "perto",
+        "x": 1692,
+        "y": 12
+      },
+      {
+        "id": "mao",
+        "type": "jogador.usar_mao",
+        "values": {
+          "gesto": "apertar"
+        },
+        "x": 1972,
+        "y": 12
+      },
+      {
+        "id": "trocar",
+        "type": "energia.mudar",
+        "values": {},
+        "x": 2252,
+        "y": 12
+      },
+      {
+        "id": "condicao",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 2532,
+        "y": 12
+      },
+      {
+        "id": "avisar_ligou",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 2812,
+        "y": 12
+      },
+      {
+        "id": "ler_aviso_ligou",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_ligou",
+        "x": 3092,
+        "y": 12
+      },
+      {
+        "id": "quase",
+        "type": "valor.nao",
+        "values": {
+          "a": true
+        },
+        "x": 12,
+        "y": 122
+      },
+      {
+        "id": "ler_grupo",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "grupo",
+        "x": 292,
+        "y": 122
+      },
+      {
+        "id": "quem",
+        "type": "jogador.quem",
+        "values": {},
+        "x": 572,
+        "y": 122
+      },
+      {
+        "id": "ve",
+        "type": "alvo.ve",
+        "values": {
+          "angulo": 360
+        },
+        "x": 852,
+        "y": 122
+      },
+      {
+        "id": "ler_alcance",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance",
+        "x": 1132,
+        "y": 122
+      },
+      {
+        "id": "ler_perto",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "perto",
+        "x": 1412,
+        "y": 122
+      },
+      {
+        "id": "energia_ligada",
+        "type": "energia.ligada",
+        "values": {},
+        "x": 1692,
+        "y": 122
+      },
+      {
+        "id": "nao",
+        "type": "valor.nao",
+        "values": {},
+        "x": 1972,
+        "y": 122
+      },
+      {
+        "id": "avisar_desligou",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 2812,
+        "y": 122
+      },
+      {
+        "id": "ler_aviso_desligou",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_desligou",
+        "x": 3092,
+        "y": 122
+      },
+      {
+        "id": "se_perto",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 12,
+        "y": 232
+      },
+      {
+        "id": "avisar_longe",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 292,
+        "y": 232
+      },
+      {
+        "id": "ler_aviso_longe",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_longe",
+        "x": 572,
+        "y": 232
+      },
+      {
+        "id": "ler_tempo_aviso",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 852,
+        "y": 232
+      }
+    ],
+    "edges": [
+      [
+        "pedida.saida",
+        "zerar.entrada"
+      ],
+      [
+        "zerar.saida",
+        "cada.entrada"
+      ],
+      [
+        "ler_grupo.valor",
+        "cada.grupo"
+      ],
+      [
+        "cada.corpo",
+        "se_ve.entrada"
+      ],
+      [
+        "quem.jogador",
+        "ve.de"
+      ],
+      [
+        "cada.alvo",
+        "ve.ate"
+      ],
+      [
+        "ler_alcance.valor",
+        "ve.alcance"
+      ],
+      [
+        "ve.resultado",
+        "se_ve.teste"
+      ],
+      [
+        "se_ve.verdadeiro",
+        "se_ja.entrada"
+      ],
+      [
+        "ler_perto.valor",
+        "se_ja.teste"
+      ],
+      [
+        "se_ja.falso",
+        "marcar.entrada"
+      ],
+      [
+        "sim.resultado",
+        "marcar.valor"
+      ],
+      [
+        "marcar.saida",
+        "mao.entrada"
+      ],
+      [
+        "cada.alvo",
+        "mao.alvo"
+      ],
+      [
+        "mao.saida",
+        "trocar.entrada"
+      ],
+      [
+        "nao.resultado",
+        "trocar.ligada"
+      ],
+      [
+        "energia_ligada.resultado",
+        "nao.a"
+      ],
+      [
+        "trocar.saida",
+        "condicao.entrada"
+      ],
+      [
+        "energia_ligada.resultado",
+        "condicao.teste"
+      ],
+      [
+        "condicao.verdadeiro",
+        "avisar_ligou.entrada"
+      ],
+      [
+        "condicao.falso",
+        "avisar_desligou.entrada"
+      ],
+      [
+        "cada.fim",
+        "se_perto.entrada"
+      ],
+      [
+        "ler_perto.valor",
+        "se_perto.teste"
+      ],
+      [
+        "se_perto.falso",
+        "avisar_longe.entrada"
+      ],
+      [
+        "quase.resultado",
+        "zerar.valor"
+      ],
+      [
+        "ler_aviso_ligou.valor",
+        "avisar_ligou.texto"
+      ],
+      [
+        "ler_aviso_desligou.valor",
+        "avisar_desligou.texto"
+      ],
+      [
+        "ler_aviso_longe.valor",
+        "avisar_longe.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_ligou.segundos"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_desligou.segundos"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_longe.segundos"
+      ]
+    ],
+    "parameters": {},
+    "variables": {
+      "grupo": {
+        "tipo": "text",
+        "valor": "disjuntor",
+        "ajustavel": true
+      },
+      "alcance": {
+        "tipo": "number",
+        "valor": 1.85,
+        "ajustavel": true
+      },
+      "aviso_ligou": {
+        "tipo": "text",
+        "valor": "Energia ligada.",
+        "ajustavel": true
+      },
+      "aviso_desligou": {
+        "tipo": "text",
+        "valor": "Energia desligada.",
+        "ajustavel": true
+      },
+      "aviso_longe": {
+        "tipo": "text",
+        "valor": "O quadro de luz está longe daqui.",
+        "ajustavel": true
+      },
+      "tempo_aviso": {
+        "tipo": "number",
+        "valor": 4,
+        "ajustavel": true
+      },
+      "perto": {
+        "tipo": "bool",
+        "valor": false,
+        "ajustavel": false
+      }
+    }
+  }
+}

@@ -1,18 +1,18 @@
 {
   "formato": 1,
   "id": "desfecho-por-vestigios",
-  "versao": 1,
+  "versao": 2,
   "titulo": "Desfecho por vestígios",
   "grupo": "Partida",
-  "descricao": "Encerra a partida com sucesso quando o caderno tem provas suficientes. Conta de novo a cada evento registrado.",
+  "descricao": "Encerra a partida com sucesso quando o caderno tem provas suficientes: todas as da ocorrência ou o número escolhido. Conta de novo a cada evento registrado.",
   "dono": "regra",
   "refs": {},
   "dados": {},
   "ajustes": {
     "total": {
       "titulo": "Provas necessárias",
-      "descricao": "Quantas provas encerram a partida.",
-      "min": 1,
+      "descricao": "Quantas provas bastam. Numa ocorrência com mais vestígios que isto, valem todos os dela. Zero, sem vestígios na ocorrência, nunca encerra.",
+      "min": 0,
       "max": 100
     },
     "motivo": {
@@ -21,7 +21,7 @@
     },
     "aviso": {
       "titulo": "Aviso",
-      "descricao": "Texto na tela quando a partida se encerra."
+      "descricao": "Texto que aparece no fim. {a} é a última prova."
     },
     "tempo_aviso": {
       "titulo": "Tempo dos avisos",
@@ -34,38 +34,250 @@
   "graph": {
     "formato": 2,
     "nodes": [
-      {"id": "registrado", "type": "evento.recebido", "values": {"nome": "registrado"}, "x": 292, "y": 12},
-      {"id": "provas", "type": "caderno.quantos", "values": {"tipo": "prova"}, "x": 12, "y": 12},
-      {"id": "basta", "type": "valor.comparar", "values": {}, "operacao": "≥", "x": 292, "y": 158},
-      {"id": "ler_total", "type": "variavel.ler", "values": {}, "variavel": "total", "x": 12, "y": 110},
-      {"id": "se_basta", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 12},
-      {"id": "resultado", "type": "partida.resultado", "values": {}, "x": 572, "y": 134},
-      {"id": "se_encerrada", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 12},
-      {"id": "encerrar", "type": "partida.encerrar", "values": {"resultado": "sucesso"}, "x": 1132, "y": 12},
-      {"id": "ler_motivo", "type": "variavel.ler", "values": {}, "variavel": "motivo", "x": 852, "y": 134},
-      {"id": "avisar", "type": "tela.avisar", "values": {}, "x": 1412, "y": 12},
-      {"id": "ler_aviso", "type": "variavel.ler", "values": {}, "variavel": "aviso", "x": 1132, "y": 158},
-      {"id": "ler_tempo_aviso", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 1132, "y": 256}
+      {
+        "id": "registrado",
+        "type": "evento.recebido",
+        "values": {
+          "nome": "registrado"
+        },
+        "x": 292,
+        "y": 12
+      },
+      {
+        "id": "provas",
+        "type": "caderno.quantos",
+        "values": {
+          "tipo": "prova"
+        },
+        "x": 12,
+        "y": 12
+      },
+      {
+        "id": "basta",
+        "type": "valor.comparar",
+        "values": {},
+        "operacao": "≥",
+        "x": 292,
+        "y": 158
+      },
+      {
+        "id": "ler_total",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "total",
+        "x": 12,
+        "y": 110
+      },
+      {
+        "id": "se_basta",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 572,
+        "y": 12
+      },
+      {
+        "id": "resultado",
+        "type": "partida.resultado",
+        "values": {},
+        "x": 572,
+        "y": 134
+      },
+      {
+        "id": "se_encerrada",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 852,
+        "y": 12
+      },
+      {
+        "id": "encerrar",
+        "type": "partida.encerrar",
+        "values": {
+          "resultado": "sucesso"
+        },
+        "x": 1132,
+        "y": 12
+      },
+      {
+        "id": "ler_motivo",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "motivo",
+        "x": 852,
+        "y": 134
+      },
+      {
+        "id": "avisar",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1412,
+        "y": 12
+      },
+      {
+        "id": "ler_aviso",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso",
+        "x": 1132,
+        "y": 158
+      },
+      {
+        "id": "ler_tempo_aviso",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 1132,
+        "y": 256
+      },
+      {
+        "id": "da_ocorrencia",
+        "type": "partida.dado",
+        "values": {
+          "nome": "vestigios"
+        },
+        "x": 12,
+        "y": 402
+      },
+      {
+        "id": "quantas",
+        "type": "valor.calcular",
+        "values": {},
+        "operacao": "maior",
+        "x": 292,
+        "y": 402
+      },
+      {
+        "id": "ha",
+        "type": "valor.comparar",
+        "values": {
+          "b": 0
+        },
+        "operacao": ">",
+        "x": 572,
+        "y": 402
+      },
+      {
+        "id": "ambos",
+        "type": "valor.e",
+        "values": {},
+        "x": 852,
+        "y": 402
+      },
+      {
+        "id": "sobre",
+        "type": "alvo.descricao",
+        "values": {},
+        "x": 1132,
+        "y": 402
+      },
+      {
+        "id": "escrever",
+        "type": "valor.texto",
+        "values": {},
+        "x": 1412,
+        "y": 402
+      }
     ],
     "edges": [
-      ["provas.quantidade", "basta.a"],
-      ["ler_total.valor", "basta.b"],
-      ["registrado.saida", "se_basta.entrada"],
-      ["basta.resultado", "se_basta.teste"],
-      ["se_basta.verdadeiro", "se_encerrada.entrada"],
-      ["resultado.encerrada", "se_encerrada.teste"],
-      ["se_encerrada.falso", "encerrar.entrada"],
-      ["ler_motivo.valor", "encerrar.motivo"],
-      ["encerrar.saida", "avisar.entrada"],
-      ["ler_aviso.valor", "avisar.texto"],
-      ["ler_tempo_aviso.valor", "avisar.segundos"]
+      [
+        "provas.quantidade",
+        "basta.a"
+      ],
+      [
+        "registrado.saida",
+        "se_basta.entrada"
+      ],
+      [
+        "se_basta.verdadeiro",
+        "se_encerrada.entrada"
+      ],
+      [
+        "resultado.encerrada",
+        "se_encerrada.teste"
+      ],
+      [
+        "se_encerrada.falso",
+        "encerrar.entrada"
+      ],
+      [
+        "ler_motivo.valor",
+        "encerrar.motivo"
+      ],
+      [
+        "encerrar.saida",
+        "avisar.entrada"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar.segundos"
+      ],
+      [
+        "ler_total.valor",
+        "quantas.b"
+      ],
+      [
+        "da_ocorrencia.numero",
+        "quantas.a"
+      ],
+      [
+        "quantas.resultado",
+        "basta.b"
+      ],
+      [
+        "quantas.resultado",
+        "ha.a"
+      ],
+      [
+        "basta.resultado",
+        "ambos.a"
+      ],
+      [
+        "ha.resultado",
+        "ambos.b"
+      ],
+      [
+        "ambos.resultado",
+        "se_basta.teste"
+      ],
+      [
+        "ler_aviso.valor",
+        "escrever.modelo"
+      ],
+      [
+        "registrado.alvo",
+        "sobre.alvo"
+      ],
+      [
+        "sobre.texto",
+        "escrever.a"
+      ],
+      [
+        "escrever.texto",
+        "avisar.texto"
+      ]
     ],
     "parameters": {},
     "variables": {
-      "total": {"tipo": "number", "valor": 2, "ajustavel": true},
-      "motivo": {"tipo": "text", "valor": "As provas bastam.", "ajustavel": true},
-      "aviso": {"tipo": "text", "valor": "Investigação concluída.", "ajustavel": true},
-      "tempo_aviso": {"tipo": "number", "valor": 4, "ajustavel": true}
+      "total": {
+        "tipo": "number",
+        "valor": 2,
+        "ajustavel": true
+      },
+      "motivo": {
+        "tipo": "text",
+        "valor": "As provas bastam.",
+        "ajustavel": true
+      },
+      "aviso": {
+        "tipo": "text",
+        "valor": "Investigação concluída.",
+        "ajustavel": true
+      },
+      "tempo_aviso": {
+        "tipo": "number",
+        "valor": 4,
+        "ajustavel": true
+      }
     }
   }
 }

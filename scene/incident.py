@@ -11,6 +11,7 @@ import live
 import neighborhood
 import project
 import occurrence
+import occurrence_rules
 import species_schema
 import studio
 
@@ -72,6 +73,7 @@ def main():
                              f'Execute ./engine/run {prepare}')
         if resolved['is_legacy']:
             plan = house.load(resolved['plan_path'])
+            doc = editing.Document(resolved['plan_path'])
             layout = house.layout(plan.building)
             update = 'project build'
         else:
@@ -116,6 +118,8 @@ def main():
         if args.live_fd is not None:
             os.set_inheritable(args.live_fd, True)
             command.extend(('--live-fd', str(args.live_fd)))
+        if missing := occurrence_rules.notice(resolved['manifest'], doc):
+            print(missing, file=sys.stderr)
         os.execvpe(command[0], command, env)
     except (OSError, ValueError) as error:
         sys.exit(f'Ocorrência: {error}')

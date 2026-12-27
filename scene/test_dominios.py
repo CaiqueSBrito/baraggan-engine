@@ -187,6 +187,20 @@ class Scene(test_casa.Walls):
         self.assertEqual(self.notes(*lit, ('quadros', 40), cena=cena), [('prova', 'quadro')])
         self.assertEqual(self.notes(('quadros', 2), AT_PICTURE, ('quadros', 40), cena=cena), [])
 
+    def test_clues_by_property_register_one_at_a_time_and_the_second_ends_the_match(self):
+        cena = world('vestigios-do-lugar', 'desfecho-por-vestigios', properties={BOX: {'vestigio': 1}, PICTURE: {'vestigio': 1}})
+        collect = ('apertar', 'collect')
+        out = self.play(AT_BOX, collect, ('campo', 'registros'), collect, ('campo', 'registros'), ('campo', 'resultado'), AT_PICTURE, collect,
+                        ('campo', 'resultado'), cena=cena)
+        self.assertEqual([len(out[1]), len(out[3]), out[4], out[6]], [1, 1, {}, dict(tipo='sucesso', motivo='As provas bastam.')])
+
+    def test_flashlight(self):
+        cena = world('lanterna')
+        self.assertEqual(self.both([('apertar', 'flashlight')], [('lanterna', 0), ('apertar', 'flashlight'), ('lanterna', 0), ('sons', 0)],
+                                   cena=cena), [True, 'regra', False, ['field_switch']])
+        self.assertEqual(self.play(('apertar', 'flashlight'), ('lanterna', 0), ('avisos', 0), cena=cena, leva=[]),
+                         ['regra', False, ['Você não leva lanterna.']])
+
     # Aparelhos e foto, com o que cada um mostra e guarda.
 
     def placed(self, name, item, *setup):

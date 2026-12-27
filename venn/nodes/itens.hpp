@@ -23,7 +23,6 @@ struct Items {
     virtual int count(std::string_view item, std::string_view where) const = 0;
     virtual bool wield(std::string_view item) = 0; // Vazio guarda o empunhado.
     virtual std::string_view wielded() const = 0;
-    virtual bool allowed(std::string_view item) const = 0;
     virtual void openBag(bool depot) = 0;
 
     // Itens postos na cena, que são alvos Placed.
@@ -36,8 +35,6 @@ struct Items {
     };
     virtual void watch(const Target& placed, Watch watch) = 0;
 
-    virtual void torch(bool on) = 0;
-    virtual bool torch() const = 0;
 
     struct Blow {
         float reach{};

@@ -100,7 +100,10 @@ float Case::draw(glm::vec2 reticle, float subtitleScale) {
         cameras_.exportResult(ok);
     }
     if (auto photo = cameras_.takePhoto())
-        notebook_.addPhoto({std::move(photo->caption), photo->width, photo->height, std::move(photo->rgba)});
+    {
+        story().notebook().addPhoto({std::move(photo->caption), photo->width, photo->height, std::move(photo->rgba)});
+        story().notebook().takeNotice(); // Quem avisa é a câmera.
+    }
     if (audio_) for (std::string clip; !(clip = cameras_.takeSound()).empty();) audio_->ui(clip);
     const auto* viewport = ImGui::GetMainViewport();
     if (interview_) {
@@ -189,12 +192,9 @@ float Case::draw(glm::vec2 reticle, float subtitleScale) {
     constexpr int rate[] = {1, 12, 60, 240};
 
     if (inventoryOpen_) drawInventory();
-    if (notebook_.visible()) notebook_.draw(buildSources(), *renderer_, *audio_);
     if (clinicOpen_) clinic_.draw();
-    if (reportOpen_) drawReport();
-    if (guideOpen_) drawGuide();
     tutorial_.draw(*ImGui::GetForegroundDrawList(), viewport->Pos, viewport->Size);
-    if (inventoryOpen_ || notebook_.visible() || clinicOpen_ || reportOpen_ || guideOpen_)
+    if (inventoryOpen_ || clinicOpen_ || !page().empty())
         return viewport->WorkPos.y + viewport->WorkSize.y;
 
     auto& list = *ImGui::GetForegroundDrawList();

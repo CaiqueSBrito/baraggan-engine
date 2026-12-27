@@ -5,6 +5,7 @@ Cada `play` é uma execução do jogo: salvar numa e carregar noutra é fechar e
 """
 import copy
 import json
+import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -177,6 +178,18 @@ class Story(test_targets.Bench):
         cena = cast(fim=OVER, pagamento=ready('pagamento', valor=1000, desconto=25), dano=damage, properties={BOX: {'pagador': 1}})
         self.assertEqual(self.play(self.PAID[0], ('avisar', 'desabou'), AT_BOX, TALK, ('campo', 'recibos'), cena=cena)[-1], {'pagamento': 750})
 
+    def test_empty_group_pays_anywhere_once(self):
+        cena = cast(fim=OVER, pagamento=ready('pagamento', valor=750, grupo=''))
+        out = self.play(AWAY, ('avisar', 'ameaca_eliminada'), TALK, TALK, ('avisos', 0), ('campo', 'recibos'), cena=cena)
+        self.assertEqual(out[:2], [True, False])
+        self.assertEqual(out[-2:], [['Pagamento recebido: 750.'], {'pagamento': 750}])
+
+    def test_zero_value_pays_nothing_and_writes_no_receipt(self):
+        cena = self.paying('salvar-e-carregar', valor=0)
+        out = self.play(*self.PAID, TALK, SAVE, ('campo', 'recibos'), cena=cena)
+        self.assertEqual((out[0], out[-1]), (False, {}))
+        self.assertEqual(json.loads(self.file.read_text())['mundo']['caso'].get('recibos', {}), {})
+
     def test_failure_pays_nothing(self):
         self.assertEqual(self.play(('avisar', 'escapou'), AT_ANA, TALK, ('campo', 'recibos'), cena=self.paying()), [False, {}])
 
@@ -206,6 +219,14 @@ class Story(test_targets.Bench):
     def test_load_without_a_file_keeps_the_match(self):
         out = self.play(AT_BOX, COLLECT, LOAD, ('avisos', 0), ('campo', 'registros'), cena=cast('salvar-e-carregar', objects=CLUES))
         self.assertEqual((out[2][-1], len(out[3])), ('Ainda não existe uma sessão salva.', 1))
+
+    def test_saving_on_the_frame_right_after_loading_saves_again(self):
+        cena = cast('salvar-e-carregar', objects=CLUES)
+        self.play(AT_BOX, COLLECT, SAVE, cena=cena)
+        os.utime(self.file, (0, 0))
+        out = self.play(('apertar_ja', 'load'), ('apertar_ja', 'save'), ('avisos', 0), cena=cena)
+        self.assertEqual(out[-1][-2:], ['Partida carregada.', 'Partida salva.'])
+        self.assertGreater(self.file.stat().st_mtime, 0)
 
     # Relógio, vigília e clima.
 

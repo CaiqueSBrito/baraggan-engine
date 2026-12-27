@@ -17,7 +17,7 @@ class Incident {
 public:
     Incident(const std::filesystem::path& packagePath, Renderer& renderer, Acoustics& acoustics, Audio& audio, const OccurrenceSpec& spec);
     void advance(Exploration&, View&, Audio&, float dt);
-    bool clear(const View&); // true se retirou escombro
+    Ruins& structure() { return ruins; }
     Case game;
 private:
     friend class Case;

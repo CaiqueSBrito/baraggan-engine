@@ -89,7 +89,7 @@ void Pilot::next(Stage stage, const char* mark) {
         player.floor,zone ? zone->name : "Exterior",player.target,int(game.visit_),
         host.x,host.y,host.z,mara.x,mara.y,mara.z,bug.x,bug.y,bug.z,
         box.x,box.y,box.z,game.state.feedback,game.vulnerable_,
-        game.loaded_,game.reserve_,int(game.outcome_),game.received_,game.feedback_.c_str());
+        game.loaded_,game.reserve_,int(game.outcome()),game.received(),game.feedback_.c_str());
     throw std::runtime_error(message);
 }
 
@@ -190,7 +190,7 @@ Movement Pilot::inspect(Case& game, Exploration& player, View& view) {
             game.key(SDL_SCANCODE_O);
             game.key(SDL_SCANCODE_E);
         } else {
-            require(!game.tracesCollected() && !game.received_,"registrou vestígio fora da mira ou pagou antes da hora");
+            require(!game.tracesCollected() && !game.received(),"registrou vestígio fora da mira ou pagou antes da hora");
             capture_ = "01-chegada";
             probe_ = 1;
             attempts_ = 0;
@@ -211,7 +211,7 @@ Movement Pilot::inspect(Case& game, Exploration& player, View& view) {
             std::printf("Vestígio %s: registrado.\n",trace.id.c_str());
             attempts_ = 0;
             if (++waypoint_ == traces.size()) {
-                require(game.finished() && game.outcome_ == Case::Outcome::Success && !game.received_,
+                require(game.finished() && game.outcome() == Case::Outcome::Success && !game.received(),
                         "o último vestígio não encerrou o contrato");
                 capture_ = "02-vestigios";
                 probe_ = 2;
@@ -223,7 +223,11 @@ Movement Pilot::inspect(Case& game, Exploration& player, View& view) {
             break;
         }
         look(view,trace.position);
-        require(game.uncollectedTrace(view) == int(waypoint_),"o vestígio não está à vista de perto");
+        if (game.prompt_ != "[O] Registrar vestígio") { // A dica vem no quadro seguinte ao da mira.
+            require(++waiting_ < 4,"o vestígio não está à vista de perto");
+            break;
+        }
+        waiting_ = 0;
         game.key(SDL_SCANCODE_O);
         attempts_ = 1;
         break;
@@ -231,7 +235,7 @@ Movement Pilot::inspect(Case& game, Exploration& player, View& view) {
     case 2:
         revision_ = game.loadRevision;
         savedPosition_ = player.position;
-        game.key(SDL_SCANCODE_F5);
+        press(SDL_SCANCODE_F5);
         // Com a porta na mira o E é dela; o recebimento só vale, e só é anunciado, fora dela.
         require(game.focusedOnHouse(player) && game.prompt_.empty(),"o aviso prometeu o E que é da porta");
         view.forward = glm::normalize(vec3(0,.2f,-1));
@@ -244,40 +248,40 @@ Movement Pilot::inspect(Case& game, Exploration& player, View& view) {
         probe_ = 4;
         break;
     case 4:
-        require(game.received_ == game.agreedPayment,"E não registrou a recompensa integral");
+        require(game.received() == game.agreedPayment,"E não registrou a recompensa integral");
         game.key(SDL_SCANCODE_E);
         probe_ = 5;
         break;
     case 5:
-        require(game.received_ == game.agreedPayment,"o segundo E alterou o recebimento");
-        game.key(SDL_SCANCODE_F9);
+        require(game.received() == game.agreedPayment,"o segundo E alterou o recebimento");
+        press(SDL_SCANCODE_F9);
         probe_ = 6;
         break;
     case 6:
         // O recibo é gravado no arquivo na hora: recarregar não pode devolver o direito de receber.
         require(game.loadRevision == revision_+1 && game.finished() && player.position == savedPosition_ &&
-                game.tracesCollected() == traces.size() && game.received_ == game.agreedPayment,
+                game.tracesCollected() == traces.size() && game.received() == game.agreedPayment,
                 "F9 não restaurou os vestígios, o desfecho e o recibo");
-        game.key(SDL_SCANCODE_N);
+        press(SDL_SCANCODE_N);
         probe_ = 7;
         break;
     case 7:
-        require(game.notebook_.visible(),"N não abriu o caderno");
+        require(game.page() == "caderno","N não abriu o caderno");
         capture_ = "03-caderno";
         probe_ = 8;
         break;
     case 8:
-        game.key(SDL_SCANCODE_N);
-        game.key(SDL_SCANCODE_F6);
+        press(SDL_SCANCODE_N);
+        press(SDL_SCANCODE_F6);
         probe_ = 9;
         break;
     case 9:
-        require(!game.notebook_.visible() && game.reportOpen_,"F6 não abriu o relatório");
+        require(game.page() == "relatorio","F6 não abriu o relatório");
         capture_ = "04-relatorio";
         probe_ = 10;
         break;
     default:
-        std::printf("Ocorrência encerrada: %zu vestígios, recebido R$ %d.\n",traces.size(),game.received_);
+        std::printf("Ocorrência encerrada: %zu vestígios, recebido R$ %d.\n",traces.size(),game.received());
         next(Stage::End);
     }
     return move;
@@ -585,25 +589,25 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
             // Prova L: a porta começa trancada; destranca, tranca e destranca de novo antes de bater.
             if (attempts_ == 0) {
                 if (player.target != front) break;
-                require(game.locked_[front] && !door.open && door.angle < .03f,"a porta da frente não estava trancada e fechada");
+                require(player.locked(front) && !door.open && door.angle < .03f,"a porta da frente não estava trancada e fechada");
                 game.key(SDL_SCANCODE_L);
                 attempts_ = 1;
             } else if (attempts_ == 1) {
-                require(!game.locked_[front] && game.feedback_ == "Trinco liberado.","L não destrancou a porta mirada");
+                require(!player.locked(front) && game.feedback_ == "Trinco liberado.","L não destrancou a porta mirada");
                 game.key(SDL_SCANCODE_L);
                 attempts_ = 2;
             } else if (attempts_ == 2) {
-                require(game.locked_[front] && game.feedback_ == "Trinco fechado.","L não trancou a porta mirada");
+                require(player.locked(front) && game.feedback_ == "Trinco fechado.","L não trancou a porta mirada");
                 game.key(SDL_SCANCODE_L);
                 attempts_ = 3;
             } else {
-                require(!game.locked_[front] && game.feedback_ == "Trinco liberado.","L não voltou a destrancar a porta mirada");
+                require(!player.locked(front) && game.feedback_ == "Trinco liberado.","L não voltou a destrancar a porta mirada");
                 std::printf("Prova L tranca e destranca a porta mirada: concluída.\n");
                 probe_ = 2;
                 attempts_ = 0;
             }
         } else if (game.visit_ == Case::DoorVisit::Open) {
-            require(!game.locked_[front] && door.open,"a recepção não liberou a porta");
+            require(!player.locked(front) && door.open,"a recepção não liberou a porta");
             if (door.angle >= 1.53f) next(Enter,"04-porta-aberta");
         } else if (game.visit_ == Case::DoorVisit::Waiting && player.target == front) {
             require(attempts_++ == 0,"E não registrou a batida na porta");
@@ -958,7 +962,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
             savedAmplifier_ = game.electronics_.center(speaker_);
             savedLoaded_ = game.loaded_;
             revision_ = game.loadRevision;
-            game.key(SDL_SCANCODE_F5);
+            press(SDL_SCANCODE_F5);
         } else {
             require(game.feedback_ == "Sessão salva.","F5 não confirmou o salvamento");
             next(Breach,"09-f5-salvo");
@@ -1004,7 +1008,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         }
         break;
     case Restore:
-        if (ticks_ == 1) game.key(SDL_SCANCODE_F9);
+        if (ticks_ == 1) press(SDL_SCANCODE_F9);
         else {
             require(game.impacts.empty() && !game.state.damaged && room.bodies.size() == originalBodies_ &&
                     room.collides(wall_) && !visible(room,view,view.eye,bedroomWall+vec3(.32f,0,0)),
@@ -1078,9 +1082,9 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
             shotLoaded_ = 0;
         }
         if (!bug.alive) {
-            require(game.consequences_.link() == P06Link::Recovering && game.outcome_ == Case::Outcome::Success &&
+            require(game.consequences_.link() == P06Link::Recovering && game.outcome() == Case::Outcome::Success &&
                     game.consequences_.result() == P06Result::Success &&
-                    game.consequences_.paidPercent() == 0 && !game.received_ &&
+                    game.consequences_.paidPercent() == 0 && !game.received() &&
                     game.consequences_.paymentRoute() == P06PaymentRoute::Mara,
                     "o abate não encerrou o contrato com Daren a salvo e pagamento pendente com Mara");
             look(view,bug.feet+up*.22f);
@@ -1120,7 +1124,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
                 vec2{diningAisle.x,2.04f}, entrance, doorstep, vec2{facade.x,gardenCorner.y},
                 gardenCorner, truckNose, truckCorner};
             if (path(route)) {
-                require(game.consequences_.residentSheltered(Mara) && !game.received_,
+                require(game.consequences_.residentSheltered(Mara) && !game.received(),
                         "a moradora não estava abrigada para o pagamento");
                 look(view,Case::passengerWindow);
                 game.key(SDL_SCANCODE_E);
@@ -1146,9 +1150,9 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         } else if (attempts_ == 3) {
             require(game.interview_ && game.interviews_[Mara] > 1 &&
                     game.consequences_.paidPercent() == 100 &&
-                    game.received_ == game.consequences_.paidAmount() && game.received_ == game.agreedPayment,
+                    game.received() == game.consequences_.paidAmount() && game.received() == game.agreedPayment,
                     "a conversa não registrou o pagamento integral com a casa intacta");
-            std::printf("Prova pagamento com Mara (R$ %d): concluída.\n",game.received_);
+            std::printf("Prova pagamento com Mara (R$ %d): concluída.\n",game.received());
             game.key(SDL_SCANCODE_ESCAPE);
             ++attempts_;
         } else if (attempts_ == 4) {
@@ -1160,7 +1164,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
             ++attempts_;
         } else if (attempts_ == 5) {
             require(game.interview_ && game.consequences_.paidPercent() == 100 &&
-                    game.received_ == game.consequences_.paidAmount() && game.received_ == game.agreedPayment,
+                    game.received() == game.consequences_.paidAmount() && game.received() == game.agreedPayment,
                     "a segunda conversa duplicou ou alterou o pagamento");
             std::printf("Prova pagamento sem duplicação na segunda conversa: concluída.\n");
             game.key(SDL_SCANCODE_ESCAPE);
@@ -1169,22 +1173,22 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         }
         break;
     case Balance:
-        if (ticks_ == 1) game.key(SDL_SCANCODE_F6);
+        if (ticks_ == 1) press(SDL_SCANCODE_F6);
         else if (ticks_ == 2) {
-            require(game.reportOpen_ && !game.consequences_.reportStatus().empty() &&
+            require(game.page() == "relatorio" && !game.consequences_.reportStatus().empty() &&
                     !game.consequences_.uninhabitable(),
                     "F6 não abriu o relatório final com a casa habitável");
             capture_ = "17-relatorio";
         } else {
-            game.key(SDL_SCANCODE_F6);
+            press(SDL_SCANCODE_F6);
             next(Close);
         }
         break;
     case Close:
-        require(!game.reportOpen_ && game.consequences_.link() == P06Link::Recovering && game.received_ == game.agreedPayment &&
-                game.outcome_ == Case::Outcome::Success,
+        require(game.page().empty() && game.consequences_.link() == P06Link::Recovering && game.received() == game.agreedPayment &&
+                game.outcome() == Case::Outcome::Success,
                 "o resgate não terminou com o pagamento confirmado");
-        std::printf("Ocorrência encerrada: desfecho %d, recebido R$ %d.\n",int(game.outcome_),game.received_);
+        std::printf("Ocorrência encerrada: desfecho %d, recebido R$ %d.\n",int(game.outcome()),game.received());
         next(End);
         break;
     case End:

@@ -43,6 +43,11 @@ public:
     void lesson(std::string_view id, std::string_view text, std::string_view action) override;
     void learned(std::string_view id) override;
     void report(std::string_view title, std::string_view text) override;
+    std::string_view page() const override { return page_; }
+    void turn(std::string_view page) override;
+    Notebook& notebook() override { return notebook_; }
+    const Notebook& notebook() const { return notebook_; }
+    void dress(Dossier& dossier) override { dossier_ = &dossier; }
     int difficulty() const override { return difficulty_.value_or(1); }
     void difficulty(int level) override { difficulty_ = level; }
     void finish(std::string_view result, std::string_view reason) override;
@@ -58,6 +63,8 @@ public:
     void load(const nlohmann::json& in);
 
     // Para a tela.
+    static constexpr std::string_view pages[]{"caderno", "guia", "relatorio"};
+    Dossier* dossier() const { return dossier_; } // Nulo: as folhas são as da partida.
     const std::vector<Record>& notes() const { return records_; }
     std::vector<Photo> takePhotos() { return std::exchange(album_, {}); } // As que ainda não foram para o caderno.
     const std::string& objective() const { return objective_; }
@@ -65,7 +72,7 @@ public:
     const Lesson* lesson() const; // A que se mostra agora.
     const std::vector<Line>& report() const { return report_; }
     const std::string& reason() const { return reason_; }
-    double received() const;
+    double received() const override;
     bool chosenDifficulty() const { return difficulty_.has_value(); }
     std::optional<double> until() const { return until_; } // Segundos desde a meia-noite.
     const std::string& talking() const { return talking_; } // NPC da conversa aberta; vazio: nenhuma.
@@ -101,6 +108,10 @@ private:
     std::optional<int> difficulty_;
     std::string result_, reason_;
     std::map<std::string, double, std::less<>> receipts_;
+
+    Notebook notebook_;
+    std::string_view page_;
+    Dossier* dossier_ = nullptr;
 
     // Fora do save: o nó que esperava roda outra vez e as refaz.
     double times_ = 1, arrival_ = Session::never;

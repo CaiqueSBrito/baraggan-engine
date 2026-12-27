@@ -189,8 +189,8 @@ def catalog():
             if (kind in ('flow', 'value') and target) or (kind == 'action' and not target):
                 raise ValueError(f'Catálogo de blueprints: alvo inválido em {name}')
             inputs, outputs = _pins(pins, name)
-            if sum(pin['type'] == 'exec' for pin in outputs.values()) > 2:
-                raise ValueError(f'Catálogo de blueprints: mais de duas saídas de execução em {name}')
+            if sum(pin['type'] == 'exec' for pin in outputs.values()) > 3:
+                raise ValueError(f'Catálogo de blueprints: mais de três saídas de execução em {name}')
             result[name] = dict(title=title, group=group, kind=kind, target=target, inputs=inputs, outputs=outputs,
                                 description=description)
     result['valor.comparar']['operations'] = list(_OPERATIONS)

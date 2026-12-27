@@ -10,20 +10,26 @@
 
 namespace venn {
 
+struct Dossier;
+class Notebook;
 struct Photo;
 
-// O que só o laço do jogo faz por uma partida sem ocorrência. A cena implementa e liga em Systems::session.
+// O que só o laço do jogo faz por uma partida. A cena implementa e liga em Systems::session.
 struct Session {
     static constexpr double never = std::numeric_limits<double>::infinity();
 
     virtual ~Session() = default;
     // Multiplica a marcha do relógio e a devolve ao normal em `until`, pela conta de Clock::now, sem passar dele.
     virtual void hurry(double times, double until) = 0;
+    virtual bool paces() const = 0; // Falso: a marcha deste relógio é de outro sistema.
     virtual void skip(double seconds) = 0;
     virtual void sky(int index) = 0; // Na ordem de `skies`.
     // Grava ou carrega no fim deste quadro e responde ao bilhete; ver partida.salvar e partida.carregar.
     virtual void store(const Ticket& ticket, bool saving) = 0;
     virtual std::filesystem::path file() const = 0; // Vazio: esta partida não se grava.
+    // Põe o recibo já no arquivo, se ele é da partida `id`. Falso: não deu para gravar.
+    virtual bool pay(std::string_view id, std::string_view receipt, double value) = 0;
+    virtual double fact(std::string_view name) const = 0; // Ver partida.dado.
 };
 
 // Caderno, conversa, painéis, lições, relógio e resultado da partida. A cena implementa e liga em Systems::story.
@@ -54,11 +60,18 @@ struct Story {
     virtual void learned(std::string_view id) = 0;
     virtual void report(std::string_view title, std::string_view text) = 0;
 
+    // As folhas: caderno, guia e relatorio. Uma de cada vez; vazio: nenhuma aberta.
+    virtual std::string_view page() const = 0;
+    virtual void turn(std::string_view page) = 0;
+    virtual Notebook& notebook() = 0;
+    virtual void dress(Dossier& dossier) = 0; // Daqui em diante, ele escreve as folhas.
+
     virtual int difficulty() const = 0;
     virtual void difficulty(int level) = 0;
     virtual void finish(std::string_view result, std::string_view reason) = 0;
     virtual std::string_view result() const = 0; // Vazio: a partida segue sem resultado.
     virtual Receipt receive(std::string_view receipt, double value) = 0;
+    virtual double received() const = 0; // A soma dos recibos.
 
     // A partida acabou de ser carregada, e os nós que esperavam rodam outra vez.
     virtual bool resuming() const = 0;

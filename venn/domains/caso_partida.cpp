@@ -1,11 +1,8 @@
 #include "caso_partida.hpp"
 
 #include "../exploration.hpp"
-#include "../nodes/tela.hpp"
-#include "../snapshot.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <format>
 #include <random>
@@ -195,7 +192,15 @@ const StoryState::Lesson* StoryState::lesson() const {
     return lessons_.empty() || difficulty() > 1 ? nullptr : &lessons_.front();
 }
 
+void StoryState::turn(std::string_view page) {
+    const auto found = std::ranges::find(pages, page);
+    page_ = found == std::end(pages) ? std::string_view{} : *found; // O texto de quem pede não dura.
+    if (page_ == "caderno") notebook_.open();
+    else notebook_.close();
+}
+
 void StoryState::report(std::string_view title, std::string_view text) {
+    if (title.empty()) return; // Título vazio nos ajustes: o autor não quer a linha.
     const auto found = std::ranges::find(report_, title, &Line::title);
     if (text.empty()) {
         if (found != report_.end()) report_.erase(found);
@@ -216,26 +221,7 @@ void StoryState::finish(std::string_view result, std::string_view reason) {
 
 Story::Receipt StoryState::receive(std::string_view receipt, double value) {
     if (receipts_.contains(receipt)) return Receipt::Repeated;
-    // O recibo vai já para o arquivo desta partida, e só ele: voltar ao último salvamento não devolve o direito de
-    // receber. Sem arquivo, ou com o de outra partida, não há o que emendar.
-    try {
-        const auto path = systems_.session->file();
-        std::error_code error;
-        if (!path.empty() && std::filesystem::exists(path, error)) {
-            std::ifstream file(path, std::ios::binary | std::ios::ate);
-            snapshot::expect(bool(file));
-            auto document = snapshot::readDocument(file);
-            const auto id = Json::json_pointer("/mundo/caso/partida");
-            if (document.contains(id) && document[id] == id_) {
-                document["mundo"]["caso"]["recibos"][std::string(receipt)] = value;
-                snapshot::expect(snapshot::writeDocument(path, document));
-            }
-        }
-    } catch (const std::exception&) {
-        if (systems_.screen)
-            systems_.screen->notice("Não foi possível gravar o recibo, e nada foi pago. Veja se há espaço no disco e tente de novo.", 6);
-        return Receipt::Refused;
-    }
+    if (!systems_.session->pay(id_, receipt, value)) return Receipt::Refused;
     receipts_.emplace(receipt, value);
     return Receipt::Paid;
 }

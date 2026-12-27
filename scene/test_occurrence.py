@@ -14,7 +14,6 @@ import project
 
 SCENE = Path(__file__).resolve().parent
 SOURCE_PLAN = project.PLAN
-DISTRICT = project.DISTRICT
 DISTRICT_HOUSE = 'B'
 DAREN = 'A/npc/daren'
 ESTUDIO = 'estúdio'
@@ -57,6 +56,10 @@ class OccurrenceCheckTests(unittest.TestCase):
         self.occurrences.mkdir()
         self.manifest = json.loads((project.OCCURRENCES / 'vig-001.json').read_text(encoding='utf-8'))
         self.plan = json.loads(SOURCE_PLAN.read_text(encoding='utf-8'))
+        # Cópia do bairro e da planta: a criação de ocorrência grava a cena.
+        self.district = self.root / 'district.json'
+        self.district.write_bytes(project.DISTRICT.read_bytes())
+        self.root.joinpath('plan.json').write_bytes(SOURCE_PLAN.read_bytes())
         (self.occurrences / 'vig-001.json').write_text(json.dumps(self.manifest, ensure_ascii=False), encoding='utf-8')
         patch = mock.patch.object(project, 'OCCURRENCES', self.occurrences)
         patch.start()
@@ -160,7 +163,7 @@ class OccurrenceCheckTests(unittest.TestCase):
         self.assertEqual(result['erros'][0]['field'], 'cartuchos')
 
     def test_district_occurrence_uses_offset_for_reach_and_walls(self):
-        doc = editing.Document(DISTRICT, neighborhood=True)
+        doc = editing.Document(self.district, neighborhood=True)
         limits = occurrence._building_bounds(doc, DISTRICT_HOUSE)
         centre = [(lo + hi) / 2 for lo, hi in limits]
         contract = self.manifest['contrato']
@@ -170,7 +173,7 @@ class OccurrenceCheckTests(unittest.TestCase):
                 identifier, casa=DISTRICT_HOUSE, titulo='Teste de bairro', contratante=contract['contratante'],
                 cliente=contract['cliente'], endereco=contract['endereco'], pedido=contract['pedido'],
                 valor=contract['valor'], desconto=contract['desconto_dano'], olho=olho, frente=[0, 0, 1],
-                sem_deposito=True, sem_disjuntor=True, vigilia=[], vestigios=vestigios, district=str(DISTRICT),
+                sem_deposito=True, sem_disjuntor=True, vigilia=[], vestigios=vestigios, district=str(self.district),
             )
 
         # Ocorrência provisória só para obter a geometria real da casa no bairro, com o deslocamento aplicado.

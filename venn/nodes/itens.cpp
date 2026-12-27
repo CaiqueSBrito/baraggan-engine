@@ -10,7 +10,7 @@ namespace {
 // Os itens da cena; nulo depois de parar o grafo.
 Items* itens(NodeCall& call, const char* node) {
     if (!call.systems.items)
-        call.stop(std::string(node) + ": esta cena não tem itens nem aparelhos. Remova o nó ou abra uma cena sem ocorrência.");
+        call.stop(std::string(node) + ": esta cena não tem itens nem aparelhos. Remova o nó ou abra uma cena com itens.");
     return call.systems.items;
 }
 // O mesmo, com o item do primeiro pino conferido.
@@ -82,21 +82,6 @@ void painel(NodeCall& call) {
         items->openBag(call.flag(0));
         call.go();
     }
-}
-void pode(NodeCall& call) {
-    const Items* items = itens(call, "jogador.pode");
-    if (!items) return;
-    if (call.text(0) != "lanterna" && call.text(0) != "pessoa" && !comItem(call, "jogador.pode")) return;
-    call.out(0, items->allowed(call.text(0)));
-}
-void lanterna(NodeCall& call) {
-    if (Items* items = itens(call, "jogador.lanterna")) {
-        items->torch(call.flag(0));
-        call.go();
-    }
-}
-void lanternaAcesa(NodeCall& call) {
-    if (const Items* items = itens(call, "jogador.lanterna_acesa")) call.out(0, items->torch());
 }
 
 void desferir(NodeCall& call) {
@@ -200,9 +185,6 @@ constexpr auto kEntries = std::to_array<NodeEntry>({
     {"item.colocar", colocar},
     {"item.recolher", recolher},
     {"item.painel", painel},
-    {"jogador.pode", pode},
-    {"jogador.lanterna", lanterna},
-    {"jogador.lanterna_acesa", lanternaAcesa},
     {"golpe.desferir", desferir},
     {"golpe.firmar", firmar},
     {"golpe.firme", firme},

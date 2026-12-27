@@ -153,7 +153,7 @@ public:
         return true;
     }
     std::string_view wielded() const override { return now_.wielded; }
-    bool allowed(std::string_view item) const override {
+    bool allowed(std::string_view item) const {
         const auto gear = gearNamed(item);
         return !gear || player_.who().can(*gear);
     }
@@ -193,9 +193,6 @@ public:
         one->watch = std::move(watch);
         one->rest = 0;
     }
-
-    void torch(bool on) override { view_.flashlight = on && player_.who().can(Gear::Flashlight); }
-    bool torch() const override { return view_.flashlight; }
 
     // Golpe.
     void strike(const Blow& blow) override {

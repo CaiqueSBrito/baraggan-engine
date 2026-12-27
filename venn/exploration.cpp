@@ -1,4 +1,6 @@
 #include "exploration.hpp"
+
+#include "domain.hpp"
 #include "blueprint.hpp"
 #include "navigation.hpp"
 #include "audio.hpp"
@@ -578,6 +580,19 @@ RayHit Exploration::sweep(vec3 origin, vec3 direction, float limit, float radius
     return nearest;
 }
 
+Grip Exploration::contact(const View& view, glm::vec3 point) const {
+    // Normal de quem olha: aponta para o olho; a mesma proteção de comprimento quase zero que a de `normal`.
+    const auto unit = [](glm::vec3 v) {
+        const float squared = glm::dot(v,v);
+        return squared > 1e-8f ? v/std::sqrt(squared) : glm::vec3(0,0,1);
+    };
+    const float distance = glm::distance(view.eye, point);
+    const glm::vec3 direction = unit(point-view.eye);
+    const RayHit hit = sweep(view.eye, direction, distance+.05f);
+    if (hit.distance < distance+.05f && hit.distance >= distance-.35f) return {view.eye+direction*hit.distance, hit.normal};
+    return {point, unit(view.eye-point)};
+}
+
 float Exploration::gaze(const View& view, float limit) const {
     float distance = sweep(view.eye,view.forward,limit).distance;
     for (const auto& trigger : room.triggers)
@@ -591,6 +606,16 @@ void Exploration::report(std::optional<std::string> error) {
     halted = std::move(*error);
     haltAt = machine->lastHalt();
     std::fprintf(stderr,"%s\n",halted.c_str());
+}
+
+void Exploration::returned(View& view) {
+    // Já, e não no próximo quadro: a tecla que vier antes dele não pode achar um nó esperando, nem os sistemas ainda na
+    // carga. Nesta ordem: o nó que gravou só sabe que voltou enquanto a carga dura.
+    circuits(view,0);
+    if (systems) for (Domain* one : systems->domains) one->advance(0);
+    if (!machine) return;
+    Lights host(*this);
+    machine->emit({.event = eventNamed("partida.carregou"), .out = {}, .filter = {}, .about = {}},host);
 }
 
 void Exploration::circuits(View& view, float dt) {

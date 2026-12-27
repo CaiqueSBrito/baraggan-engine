@@ -206,13 +206,6 @@ class Ready(ItemsBench):
     def hand(self, *steps, **options):
         return {key: one.get('mao') for key, one in self.play(*steps, ('itens', 0), **options)[-1]['quantos'].items()}
 
-    def test_flashlight(self):
-        cena = ready('lanterna')
-        self.assertEqual(self.both([('apertar', 'flashlight')], [('lanterna', 0), ('apertar', 'flashlight'), ('lanterna', 0), ('sons', 0)],
-                                   cena=cena), [True, 'regra', False, ['field_switch']])
-        self.assertEqual(self.play(('apertar', 'flashlight'), ('lanterna', 0), ('avisos', 0), cena=cena, leva=[]),
-                         ['regra', False, ['Você não leva lanterna.']])
-
     def test_bag_and_depot(self):
         options = dict(cena=ready('inventario-e-deposito', refs={'deposito': BOX}, values={'inventario-e-deposito': {'alcance': 2}}))
         # A lista começa no que o jogador traz e segue a ordem dos itens: câmera, sensor...

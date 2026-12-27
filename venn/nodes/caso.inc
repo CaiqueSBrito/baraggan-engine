@@ -60,6 +60,9 @@ VENN_BLUEPRINT_NODE("partida.dificuldade", "Dificuldade", "Partida", value, "", 
 VENN_BLUEPRINT_NODE("partida.mudar_dificuldade", "Mudar dificuldade", "Partida", action, "cena", "entrada:exec,nivel:number!|saida:exec",
     "Troca a dificuldade da partida. A partir daí, o jogador também a troca no guia.")
 VENN_BLUEPRINT_PIN("partida.mudar_dificuldade", "nivel", "0..3")
+VENN_BLUEPRINT_NODE("partida.dado", "Dado da ocorrência", "Partida", value, "", "nome:text!|numero:number",
+    "Informa quantos vestígios a ocorrência tem ou quanto ela ainda deve ao jogador, já com o desconto. Sem ocorrência, zero.")
+VENN_BLUEPRINT_PIN("partida.dado", "nome", "opções: vestigios, a_receber")
 VENN_BLUEPRINT_NODE("partida.encerrar", "Encerrar com resultado", "Partida", action, "cena", "entrada:exec,resultado:text!,motivo:text|saida:exec",
     "Marca o resultado como sucesso, parcial ou fracasso. O jogo continua.")
 VENN_BLUEPRINT_PIN("partida.encerrar", "resultado", "opções: sucesso, parcial, fracasso")
@@ -67,9 +70,11 @@ VENN_BLUEPRINT_NODE("partida.resultado", "Resultado da partida", "Partida", valu
     "Informa se já há resultado e qual é.")
 VENN_BLUEPRINT_NODE("partida.encerrou", "Partida encerrada", "Partida", event, "", "|saida:exec,resultado:text",
     "Começa quando o resultado da partida muda.")
-VENN_BLUEPRINT_NODE("partida.receber", "Receber valor", "Partida", action, "cena", "entrada:exec,recibo:text!,valor:number!|feito:exec,repetido:exec",
-    "Paga o jogador e grava o recibo na hora, também na partida salva. O mesmo recibo não paga duas vezes.")
+VENN_BLUEPRINT_NODE("partida.receber", "Receber valor", "Partida", action, "cena", "entrada:exec,recibo:text!,valor:number!|feito:exec,repetido:exec,falhou:exec",
+    "Paga o jogador e grava o recibo na hora, também na partida salva. O mesmo recibo não paga duas vezes. Se o arquivo não pôde ser gravado, nada é pago e segue por falhou.")
 VENN_BLUEPRINT_PIN("partida.receber", "valor", "0..1000000000")
+VENN_BLUEPRINT_NODE("partida.carregou", "Partida carregada", "Partida", event, "", "|saida:exec",
+    "Começa depois que uma partida salva volta.")
 VENN_BLUEPRINT_NODE("partida.salvar", "Salvar partida", "Partida", action, "cena", "entrada:exec|feito:exec,falhou:exec,carregada:bool,motivo:text",
     "Grava a partida no fim deste quadro. Carregar volta a este ponto e segue por feito, com carregada em sim.")
 VENN_BLUEPRINT_NODE("partida.carregar", "Carregar partida", "Partida", action, "cena", "entrada:exec|falhou:exec,motivo:text",

@@ -7,7 +7,9 @@ import re
 import shutil
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
+from unittest import mock
 
 import authoring
 import blueprint
@@ -72,6 +74,16 @@ class InsertTest(unittest.TestCase):
 
 
 class ReadyTest(unittest.TestCase):
+    def test_conjunto_com_ajuste_de_fora_do_conjunto_e_recusado(self):
+        entries = json.loads((library.FOLDER / library.SETS).read_text(encoding='utf-8'))
+        next(iter(entries.values()))['valores'] = {'nao-existe/pronto': {}}
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'conjuntos.json'
+            path.write_text(json.dumps(entries), encoding='utf-8')
+            with mock.patch.object(library, 'SETS', str(path)), \
+                    self.assertRaisesRegex(ValueError, 'nao-existe/pronto não está no conjunto'):
+                library.sets()
+
     def test_todos_os_prontos_carregam_sem_nomes_do_elenco_nem_marca(self):
         catalog = cast.read()
         names = [entry['name'] for entry in (*catalog['characters'], *catalog['extras']) if 'name' in entry]
@@ -192,11 +204,25 @@ class LibraryCopyTest(unittest.TestCase):
         plan = self._plan('conjunto')
         house = next(iter(editing.Document(plan, False).buildings))
         wanted = {entry['id']: entry['prontos'] for entry in library.sets()}
+
+        def used(d):
+            return Counter(d['origins'][d['bindings'][rule]['graph']]['blueprint'] for rule in d['rules'] if rule in d['bindings'])
+        # A planta do projeto já tem as regras da ocorrência (disjuntor, portas, lanterna); elas não contam.
+        before = used(json.loads(plan.read_text(encoding='utf-8'))['studio'])
+        present, added = set(before), []
         for name in ('@investigacao-basica', '@investigacao-completa'):
+            if set(wanted[name]) <= present:  # A ocorrência já traz todas: o conjunto recusa e a planta fica como está.
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    self.assertEqual(blueprint.main(['preview', '--plan', str(plan), '--library', name, '--house', house, '--json']), 1)
+                self.assertIn('já tem todos', err.getvalue())
+                self.assertEqual(used(json.loads(plan.read_text(encoding='utf-8'))['studio']), before)
+                continue
             self._apply(plan, self._terminal(['preview', '--plan', str(plan), '--library', name, '--house', house, '--json']))
             d = json.loads(plan.read_text(encoding='utf-8'))['studio']
-            used = [d['origins'][d['bindings'][rule]['graph']]['blueprint'] for rule in d['rules'] if rule in d['bindings']]
-            self.assertCountEqual(used, wanted[name])
+            added += [ready for ready in wanted[name] if ready not in present]
+            present.update(wanted[name])
+            self.assertCountEqual(list((used(d) - before).elements()), added)
         doc = editing.Document(plan, False)
         with self.assertRaisesRegex(ValueError, 'já tem todos'):
             studio_module.arrange(doc, copy.deepcopy(studio_module.contents(doc.data)), house, dict(op='blueprint_set', library=name))

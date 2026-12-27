@@ -134,16 +134,21 @@ def sets():
     result = []
     for name, entry in json.loads((FOLDER / SETS).read_text(encoding='utf-8')).items():
         where = f'Conjunto {name}'
-        blueprint._shape(entry, where, ('titulo', 'descricao', 'prontos'))
+        blueprint._shape(entry, where, ('titulo', 'descricao', 'prontos'), ('valores',))
         for field in ('titulo', 'descricao'):
             _text(entry[field], f'{where}.{field}')
         for identifier in entry['prontos']:
             ready = load(identifier)
             if ready['dono'] != 'regra' or ready['refs']:
                 raise ValueError(f'{where}: {identifier} precisa de um objeto da cena e não entra num conjunto')
+        chosen = entry.get('valores', {})
+        for identifier, values in chosen.items():
+            if identifier not in entry['prontos']:
+                raise ValueError(f'{where}.valores: {identifier} não está no conjunto')
+            _checked(load(identifier), blueprint._object(values, f'{where}.valores.{identifier}'), f'{where}.valores.{identifier}')
         # Na forma de um pronto, para as listas do editor e do terminal.
         result.append(dict(id=f'@{name}', titulo=entry['titulo'], grupo='Conjuntos', descricao=entry['descricao'], dono='conjunto',
-                           prontos=entry['prontos']))
+                           prontos=entry['prontos'], valores=chosen))
     return result
 
 
@@ -178,6 +183,22 @@ def _free_name(graphs, title):
     return name
 
 
+def _checked(entry, values, where):
+    """Confere os ajustes contra o pronto e devolve os valores como vão para o projeto."""
+    converted = {}
+    for name, value in values.items():
+        if name not in entry['ajustes']:
+            raise ValueError(f'{where}: ajuste desconhecido: {name}')
+        ajuste = entry['ajustes'][name]
+        kind = entry['graph']['variables'][name]['tipo']
+        blueprint._literal(value, kind, f'{ajuste["titulo"]} ({name})')
+        if _outside(ajuste, value):
+            raise ValueError(_faixa(name, ajuste))
+        # Número sempre grava como float: 6 e 6.0 dão os mesmos bytes no arquivo.
+        converted[name] = float(value) if kind == 'number' else value
+    return converted
+
+
 def insert(d, items, library, owner, refs, values):
     """Copia um blueprint pronto para o projeto e liga o objeto a ele; tudo é conferido antes de gravar."""
     entry = load(library)
@@ -192,19 +213,7 @@ def insert(d, items, library, owner, refs, values):
     for name in refs:
         if name not in entry['refs']:
             raise ValueError(f'{owner}: referência desconhecida: {name}')
-    converted = {}
-    for name, value in values.items():
-        if name not in entry['ajustes']:
-            raise ValueError(f'{owner}: ajuste desconhecido: {name}')
-        ajuste = entry['ajustes'][name]
-        kind = entry['graph']['variables'][name]['tipo']
-        blueprint._literal(value, kind, f'{ajuste["titulo"]} ({name})')
-        if _outside(ajuste, value):
-            raise ValueError(_faixa(name, ajuste))
-        # Número sempre grava como float: 6 e 6.0 dão os mesmos bytes no arquivo.
-        converted[name] = float(value) if kind == 'number' else value
-    values = converted
-
+    values = _checked(entry, values, owner)
     for section, table in entry['dados'].items():
         for name, definition in table.items():
             if d.get(section, {}).get(name, definition) != definition:

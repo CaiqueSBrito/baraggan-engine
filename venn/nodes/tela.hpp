@@ -13,6 +13,7 @@ struct Screen {
     virtual void notice(std::string_view text, float seconds) = 0;
     // Fica até a próxima; vazia tira só a do mesmo `owner`, o objeto do blueprint que a mostrou.
     virtual void hint(std::string_view text, std::string_view owner) = 0;
+    virtual std::string_view tip() const { return {}; } // A dica de agora.
 };
 
 std::span<const NodeEntry> screenNodes();

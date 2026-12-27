@@ -1190,9 +1190,11 @@ def _arrange(doc, d, root, action):
     if op == 'blueprint_set':
         created = []
         items = entities(doc, d)
-        for ident, title in library_blueprints.missing(d, root, action['library']):
+        found = library_blueprints.missing(d, root, action['library'])
+        values = next(entry for entry in library_blueprints.sets() if entry['id'] == action['library'])['valores']
+        for ident, title in found:
             owner, = _arrange(doc, d, root, dict(op='create_rule', name=title))
-            library_blueprints.insert(d, items | {owner: dict(kind='regra')}, ident, owner, {}, {})
+            library_blueprints.insert(d, items | {owner: dict(kind='regra')}, ident, owner, {}, values.get(ident, {}))
             created.append(owner)
         return created
     if op == 'create_light':

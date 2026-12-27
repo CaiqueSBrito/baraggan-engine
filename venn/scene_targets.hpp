@@ -23,6 +23,8 @@ struct Being {
     bool visible = true;
     std::string_view group = {}; // Mais um grupo a que pertence, como "item:camera".
     bool alive = true;
+    std::string_view note = {}; // O que se descobre ali.
+    float reach = 0;            // Só é visto até aqui, em metros; 0: de qualquer lugar.
 };
 
 // A cena como os blueprints a escolhem: as entidades da planta, o jogador e quem outros sistemas põem nela.
@@ -52,6 +54,7 @@ public:
     std::string saved(const Target&) const override;
     std::optional<glm::vec3> at(const Target&) const override;
     std::string_view name(const Target&) const override;
+    About about(const Target&) const override;
     bool in(const Target&, std::string_view group) const override;
     void each(std::string_view group, const std::function<void(const Target&)>& visit) const override;
     bool sees(const Target& from, const Target& to, float reach, float degrees) const override;

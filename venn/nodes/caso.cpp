@@ -25,8 +25,15 @@ Clock* clockOf(NodeCall& call, std::string_view node) {
 
 Story* storyOf(NodeCall& call, std::string_view node) {
     if (!call.systems.story)
-        call.stop(std::format("{}: numa ocorrência, quem cuida disso é ela. Remova o nó ou abra a partida livre.", node));
+        call.stop(std::format("{}: esta cena não tem caderno nem telas. Remova o nó ou abra uma cena com jogador.", node));
     return call.systems.story;
+}
+
+Story* pacedBy(NodeCall& call, std::string_view node) {
+    Story* story = storyOf(call, node);
+    if (!story || call.systems.session->paces()) return story;
+    call.stop(std::format("{}: nesta ocorrência a marcha do relógio é da vigília. Remova o nó.", node));
+    return nullptr;
 }
 
 void agora(NodeCall& call) {
@@ -50,7 +57,7 @@ void entre(NodeCall& call) {
 }
 
 void correr(NodeCall& call) {
-    Story* story = storyOf(call, "relogio.correr");
+    Story* story = pacedBy(call, "relogio.correr");
     if (!story) return;
     const double times = call.number(0);
     const auto until = call.given(1) ? std::optional(call.number(1)) : std::nullopt;
@@ -60,7 +67,7 @@ void correr(NodeCall& call) {
 }
 
 void pular(NodeCall& call) {
-    Story* story = storyOf(call, "relogio.pular");
+    Story* story = pacedBy(call, "relogio.pular");
     if (!story) return;
     story->skip(call.number(0));
     call.go();
@@ -183,6 +190,10 @@ void mudarDificuldade(NodeCall& call) {
     call.go();
 }
 
+void dado(NodeCall& call) {
+    if (storyOf(call, "partida.dado")) call.out(0, call.systems.session->fact(call.text(0)));
+}
+
 void encerrar(NodeCall& call) {
     Story* story = storyOf(call, "partida.encerrar");
     if (!story) return;
@@ -201,8 +212,11 @@ void receber(NodeCall& call) {
     Story* story = storyOf(call, "partida.receber");
     if (!story) return;
     if (call.text(0).empty()) return call.stop("partida.receber: o recibo precisa de um nome. Preencha o recibo.");
-    const auto done = story->receive(call.text(0), call.number(1));
-    if (done != Story::Receipt::Refused) call.go(done == Story::Receipt::Paid ? 0 : 1);
+    switch (story->receive(call.text(0), call.number(1))) {
+    case Story::Receipt::Paid: return call.go(0);
+    case Story::Receipt::Repeated: return call.go(1);
+    case Story::Receipt::Refused: return call.go(2);
+    }
 }
 
 void salvar(NodeCall& call) {
@@ -242,6 +256,7 @@ constexpr std::array kEntries = std::to_array<NodeEntry>({
     {"relatorio.linha", linha},
     {"partida.dificuldade", dificuldade},
     {"partida.mudar_dificuldade", mudarDificuldade},
+    {"partida.dado", dado},
     {"partida.encerrar", encerrar},
     {"partida.resultado", resultado},
     {"partida.receber", receber},

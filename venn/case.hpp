@@ -4,17 +4,19 @@
 #include "consequences.hpp"
 #include "devices.hpp"
 #include "devices_camera.hpp"
+#include "dossier.hpp"
 #include "exploration.hpp"
 #include "fallen.hpp"
 #include "habitat.hpp"
 #include "inventory.hpp"
-#include "notebook.hpp"
+#include "nodes/caso.hpp"
 #include "occurrence.hpp"
 #include "occurrence_spec.hpp"
 #include "tutorial.hpp"
 #include <SDL3/SDL_scancode.h>
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <span>
 #include <string>
 #include <string_view>
@@ -35,8 +37,18 @@ namespace dialogue { struct Line; struct Topic; }
 // Ferramentas que o caso ainda não usa; o painel e a mensagem da retirada de escombro leem esta função.
 bool toolHasFunction(Tool tool);
 
-class Case {
+class Case : public Dossier {
 public:
+    std::string reportTitle() const override;
+    std::vector<Line> reportLines() const override;
+    Notebook::Sources sources() override;
+    std::string controls() const override;
+    std::string stakes() const override;
+    std::string tip() const override { return "F2 pula a rota guiada"; }
+    Story& story() const { return *systems_->story; }
+    std::string_view page() const { return systems_ ? systems_->story->page() : std::string_view{}; } // Folha aberta; vazio: nenhuma.
+    bool interviewing() const { return interview_; }
+    std::filesystem::path file() const; // Do save desta ocorrência.
     explicit Case(const Room& room, const OccurrenceSpec& spec, Playable who);
     bool vennCast() const { return spec_.venn(); }
     // Relógio do caso em horas (0 a 24), correndo a clockScale desde o início da ocorrência.
@@ -51,8 +63,7 @@ public:
     const Playable& who() const { return who_; }
     // Quem joga num lugar pelo id; id inexistente é erro de dados.
     static Playable playerIn(const Room& room, std::string_view id);
-    // Trinco de cada porta: 1 trancada. Vazio: nenhuma.
-    std::span<const uint8_t> locked() const { return locked_; }
+    void arrive(Exploration&); // A partida nova: as portas que começam trancadas.
     GameState state;
     Habitat creatures; // As do manifesto; a do elenco vive em `state`.
     // Golpe na estrutura, na ordem em que aconteceu. Os valores padrão são os de um tiro.
@@ -71,6 +82,12 @@ public:
     uint64_t loadRevision{};
     // Mídia que o Incident possui; o caderno desenha fotos e toca cliques com ela.
     void attachMedia(Renderer& renderer, Audio& audio);
+    // A tecla espera o jogador andar neste quadro; as outras valem na hora.
+    static bool queues(SDL_Scancode key);
+    // Chegam às regras na hora, até sentado, pausado ou com um painel do caso aberto.
+    static bool instant(SDL_Scancode key);
+    // Valem até na conversa e com qualquer folha aberta.
+    static bool always(SDL_Scancode key);
     void key(SDL_Scancode scancode);
     void release(SDL_Scancode scancode);
     bool escape();
@@ -95,17 +112,23 @@ public:
     float draw(glm::vec2 reticle = glm::vec2(.5f), float subtitleScale = 1.f);
     // O que o corpo do jogador e a câmera precisam saber do caso neste quadro.
     Stance stance(const View&) const;
-    bool paused() const { return inventoryOpen_ || externalPause_; }
+    bool paused() const { return (inventoryOpen_ && page().empty()) || externalPause_; }
     void setExternalPause(bool paused) { externalPause_ = paused; }
-    void requestSave() { request_ = Request::Save; }
-    void requestLoad() { request_ = Request::Load; }
+    void requestSave() { store({},true); }
+    void requestLoad() { store({},false); }
+    // Grava ou carrega no próximo avanço e responde ao bilhete do blueprint que pediu, se houver um.
+    void store(const Ticket& ticket, bool saving) { request_ = saving ? Request::Save : Request::Load; ticket_ = ticket; }
     const std::string& feedback() const { return feedback_; }
-    bool powered() const { return breakerOn_; }
-    void power(bool on) { breakerOn_ = on; }
     // Aviso de blueprint: aparece no próximo quadro do caso, depois das teclas.
     void notice(std::string_view text, float seconds);
     uint64_t saveRevision() const { return saveRevision_; }
-    bool finished() const { return outcome_ != Outcome::Open; }
+    enum class Outcome : uint8_t { Open, Success, Partial, Failure };
+    // Os de `Story`, na ordem de Outcome, sem Open.
+    static constexpr std::array<std::string_view, 3> outcomeNames{"sucesso", "parcial", "fracasso"};
+    Outcome outcome() const;
+    bool finished() const { return systems_ && !story().result().empty(); }
+    double fact(std::string_view name) const; // Ver partida.dado.
+    bool recordPayment(int) const;            // Põe o recebido já no arquivo; falso: não deu para gravar.
     const char* speech() const { return state.speaking >= 0 ? subtitle_.c_str() : nullptr; }
     float speechRemaining() const { return talkRemaining_; }
     bool allowsInteraction(const Exploration&) const;
@@ -126,7 +149,6 @@ private:
     friend struct Pilot;
     friend class CaseControl;
     friend struct CaseSnapshot;
-    enum class Outcome : uint8_t { Open, Success, Partial, Failure };
     enum class DeviceKind : uint8_t { Camera, Sensor, Trap };
     enum class Evidence : uint8_t { Denial, Appetite, Fever, Television, Party, Clock, Laundry, Bed,
                                    Seal, Trail, Work, DarenRecovered, Body, Meal, Count };
@@ -222,7 +244,6 @@ private:
     int casualtyAimed(const View&) const;
     bool atPassengerDoor(const View&) const; // a pé, ao lado do banco do passageiro da F-1000
     int shelteredResident() const;           // ocupante do banco do passageiro, ou -1
-    int uncollectedTrace(const View&) const; // vestígio do manifesto na mira, ou -1
     bool atWatchPoint(const View&, float reach) const; // pontos de vigília do manifesto
     bool focusedOnHouse(const Exploration&) const; // A mira está em algo da casa que responde ao E.
     void updatePrompt(const Exploration&, const View&);
@@ -232,10 +253,11 @@ private:
     void act(Exploration&, View&, Audio&, SDL_Scancode);
     void placeTrap(Exploration&, const View&);
 
-    void save(const Exploration&, const View&, const Rubble*);
-    void load(Exploration&, View&, Incident&);
+    // Vazio: feito; senão, a causa, e nada mudou.
+    std::string save(const Exploration&, const View&, const Rubble*);
+    std::string load(Exploration&, View&, Incident&);
+    void showNotice();
     static std::string newOccurrenceId();
-    bool recordPayment(int) const;
     void talk(const dialogue::Line&, Evidence = Evidence::Count);
     void settleRecorder(); // a unidade do inventário acompanha o gravador: em mãos, na caçamba ou apoiado no cenário
     void addEvidence(Evidence);
@@ -274,28 +296,25 @@ private:
     void feedConsequences(const Exploration&, const View&); // pose, caminhonete, móveis, reserva e habitabilidade
     void consumeHits(const Exploration&, const View&); // hits do behavior: Bane para a clínica
     void settlePayment();              // espelha o pagamento do módulo no recibo do save
-    Notebook::Sources buildSources();   // textos, relógio, planta e fitas para o caderno
     Tutorial::Context tutorialContext(const Exploration&) const;
-    void drawGuide();                   // F1: controles e modos de dificuldade
-    void drawReport();                  // F6: situação e pagamento
     void advanceRoute();                // progresso da rota guiada da primeira noite
     // Ocorrência sem moradores: o desfecho vem dos vestígios do manifesto.
+    int received() const; // O que o jogador já recebeu, em reais.
+    bool collected(std::size_t trace) const;
     std::size_t tracesCollected() const;
-    void collectTrace(Exploration&, const View&);
-    void collectContract();
+    void bolt(Exploration&, int door, bool shut);
 
     const Room& room_;
+    Systems* systems_ = nullptr; // Os da cena, desde `arrive`.
     OccurrenceSpec spec_;      // manifesto da ocorrência: relógio, pagamento e pontos da casa
-    std::vector<uint8_t> traceCollected_;
     std::string occurrenceId_;
     const float startSeconds;  // relógio inicial do manifesto, em segundos desde 00:00
     const int agreedPayment;   // valor combinado do manifesto, em reais
-    glm::vec3 tailgate_{}, breaker_{}, bed_{}, pipe_{}, weakWall_{};
+    glm::vec3 tailgate_{}, bed_{}, pipe_{}, weakWall_{};
     glm::vec3 collapsePoint_{}, trapHold_{};
     int frontDoor_ = -1;
     int backDoor_ = -1;
     int weakBody_ = -1;
-    std::vector<uint8_t> locked_, sealed_;
     std::vector<Device> devices_;
     Devices electronics_;
     std::vector<glm::vec3> speakers_; // caixas tocando neste quadro
@@ -320,14 +339,13 @@ private:
     Consequences consequences_; // ferimentos, socorro, transporte, desfecho e pagamento
     Clinic clinic_;             // saúde do jogador e procedimentos de campo
     Tutorial tutorial_;          // lições contextuais, dificuldade e rota guiada
-    Notebook notebook_;         // caderno de papel; aberto, o relógio continua correndo
     Renderer* renderer_{};      // attachMedia preenche; o caderno desenha fotos com eles
     Audio* audio_{};
     uint32_t evidence_{};
-    Outcome outcome_{};
     DoorVisit visit_{};
     Request request_{};
-    int loaded_{}, reserve_{}, parasiteHits_{}, received_{}, speed_{};
+    Ticket ticket_{};
+    int loaded_{}, reserve_{}, parasiteHits_{}, received_{}, speed_{}; // `received_`: só do elenco; sem ele, os recibos estão em `Story`.
     unsigned shots_{}; // disparos desde a abertura; o corpo toca o recuo quando muda
     int watchTarget_ = 2 * 3600, sampleCursor_{};
     float talkRemaining_{}, doorWait_{}, vulnerable_{};
@@ -339,13 +357,13 @@ private:
     bool inventoryOpen_{}, cargoReach_{}; // painel Inventário (Tab); cargoReach_: junto à caçamba, atualizado a cada quadro
     bool externalPause_{};
     uint64_t saveRevision_{};
-    bool breakerOn_ = true, weakWarned_{}, structureFailed_{};
+    bool weakWarned_{}, structureFailed_{};
     bool inCab_ = true;
-    bool clinicOpen_{}, reportOpen_{}, guideOpen_{}; // painéis próprios: I, F6, F1
+    bool clinicOpen_{}; // I
     bool routePending_ = true; // rota guiada da primeira noite ainda não concluída
     int routeStep_{};
     bool holdingE_{}; // E segurado; release() solta e interrompe o socorro.
-    bool rubbleRequest_{}; // E sem outro uso pede a retirada de escombro; advance a executa.
+    bool spareE_{}; // Nada do caso serviu a este E: advance o oferece às regras.
     bool interview_{}, stopVoice_{};
     uint8_t interviewResident_{}, interviewSection_{};
     int interviewFocus_{-1};

@@ -241,6 +241,8 @@ public:
     // Leva o jogador a outro lugar: em pé no piso `feet`, sem o móvel que arrastava nem o que examinava.
     void put(View& view, glm::vec3 feet);
     // Tempo dos blueprints: corre mesmo sem controle do jogador e só para na pausa.
+    // A partida acabou de voltar do arquivo: os nós que esperavam rodam outra vez, e as regras ouvem partida.carregou.
+    void returned(View& view);
     void circuits(View& view, float dt);
     // Liga a gravação das falas, para a duração real.
     void attach(const Audio* audio) { sound = audio; }
@@ -304,6 +306,8 @@ public:
     bool reaches(const View& view, glm::vec3 from, glm::vec3 to, bool opens = false);
     // Distância do que está no centro do olhar: a casa ou um NPC dos blueprints.
     float gaze(const View& view, float limit) const;
+    // Onde a mão encontra o que o olho vê em `point`: a superfície do choque, ou o próprio ponto se nada ali tem colisor.
+    Grip contact(const View& view, glm::vec3 point) const;
     // O último uso de algo da casa: a mão do corpo vai até lá. Não muda a mecânica.
     struct Use { Handling kind{}; Grip grip; int door = -1; unsigned count = 0; };
     const Use& use() const { return lastUse; }
@@ -331,6 +335,7 @@ public:
     std::optional<Grip> knob(int door, glm::vec3 from) const;
     // Portas que os NPCs não abrem; vazio: nenhuma. Repassa ao navegador, também quando ele é recriado.
     void bar(std::span<const uint8_t> locked);
+    std::span<const uint8_t> bolts() const { return locks; } // Por folha: 1 trancada. Vazio: nenhuma.
     bool locked(int door) const { return size_t(door) < locks.size() && locks[door]; }
     // Abre a porta, se ela não está trancada. Fica aberta.
     void open(int door);

@@ -166,12 +166,13 @@ class RulesTest(unittest.TestCase):
         content = copy.deepcopy(studio.contents(doc.data))
         rule, = studio.arrange(doc, content, 'A', dict(op='create_rule', name='Chuva'))
         studio.arrange(doc, content, 'A', dict(op='property', id=rule, name='peso', value=2))
+        before = set(content['rules'])
         rows, content = district.edit(copy.deepcopy(doc.data['buildings']), content,
                                       dict(op='duplicate', id='A', position=[-24, 0]), folder=path.parent)
-        twin = next(name for name in content['rules'] if name != rule)
+        twin, = set(content['rules']) - before
         self.assertEqual(content['properties'][twin], {'peso': 2.0})
         content = district.edit(rows, content, dict(op='remove', id='A'), folder=path.parent)[1]
-        self.assertEqual((list(content['rules']), list(content['properties'])), ([twin], [twin]))
+        self.assertEqual((set(content['rules']), list(content['properties'])), ((before - {rule}) | {twin}, [twin]))
 
 
 if __name__ == '__main__':

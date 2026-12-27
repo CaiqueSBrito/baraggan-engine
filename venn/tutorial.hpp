@@ -14,7 +14,7 @@ namespace venn {
 
 // Lições contextuais, modo de dificuldade, rota guiada e política de HUD.
 // Não conhece Case: o integrador preenche Context a cada quadro, chama observe()
-// e desenha com draw()/drawModes(). Textos e passos da rota vêm do chamador.
+// e desenha com draw(). Textos e passos da rota vêm do chamador.
 class Tutorial {
 public:
     // A ordem define a prioridade das lições e faz parte do formato do save.
@@ -116,14 +116,6 @@ public:
     // Retorna true uma vez após key() aceitar F2. O chamador então encerra a rota e salva.
     bool takeSkip();
 
-    // Muda a dificuldade em ciclo. O chamador toca "ui_move". As setas esquerda/direita
-    // na página de guia chamam esta função.
-    void cycleMode(int delta);
-
-    // Desenha a linha "Dificuldade" (botões "<", nome do modo e ">") e, se threatActive,
-    // a descrição do modo. Clique nos botões muda o modo. Retorna true se mudou.
-    bool drawModes(ImDrawList& list, ImVec2 origin, ImVec2 size, bool threatActive);
-
     // Memoriza o contexto e avança o tutorial contextual. dt é o tempo de jogo do quadro
     // (zero com o jogo pausado). Deve ser chamado uma vez por quadro, antes de complete*.
     void observe(const Context& context, float dt);
@@ -137,8 +129,6 @@ public:
     // Ações compostas de cadáver e casa: quando as ações do grupo estiverem todas concluídas,
     // a lição correspondente (Corpse ou Home) é concluída.
     void completeAction(Action action);
-    // Sonda, rede e vedação: cutInFocus é ContextualHammerCutInFocus() no momento da ação.
-    void completeCut(Lesson lesson, bool cutInFocus);
     // Pendência de Defeat. Ao limpar, use setPending(Lesson::Defeat, false).
     void setPending(Lesson lesson, bool pending);
 

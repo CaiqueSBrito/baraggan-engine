@@ -457,6 +457,7 @@ private:
         std::string saved(const Target& t) const override { return owner_.innerTargets_->saved(t); }
         std::optional<glm::vec3> at(const Target& t) const override { return owner_.innerTargets_->at(t); }
         std::string_view name(const Target& t) const override { return owner_.innerTargets_->name(t); }
+        About about(const Target& t) const override { return owner_.innerTargets_->about(t); }
         bool in(const Target& t, std::string_view group) const override { return owner_.innerTargets_->in(t, group); }
         void each(std::string_view group, const std::function<void(const Target&)>& visit) const override {
             owner_.innerTargets_->each(group, visit);

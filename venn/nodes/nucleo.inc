@@ -1,5 +1,5 @@
 VENN_BLUEPRINT_NODE("acao.pedida", "Ação pedida", "Eventos", event, "", "acao:text!,grupo:text,alcance:number,prioridade:number|saida:exec,alvo:alvo",
-    "Começa quando o jogador pede a ação com um alvo do grupo na mira. Só a regra de maior prioridade recebe. Acima de 100, vem antes do uso normal da casa.")
+    "Começa quando o jogador pede a ação com um alvo do grupo na mira. Sem grupo, ou com ele vazio, vale em qualquer lugar. Só a regra de maior prioridade recebe. Acima de 100, vem antes do uso normal da casa.")
 VENN_BLUEPRINT_PIN("acao.pedida", "acao", "ações")
 VENN_BLUEPRINT_PIN("acao.pedida", "alcance", "0..1000")
 VENN_BLUEPRINT_PIN("acao.pedida", "prioridade", "-1000..1000")
@@ -26,8 +26,9 @@ VENN_BLUEPRINT_PIN("relogio.chegou", "hora", "0..86399")
 VENN_BLUEPRINT_NODE("mira.alvo", "Alvo na mira", "Mira", value, "", "alcance:number!,grupo:text|achou:bool,alvo:alvo,metros:number",
     "Informa o que está no centro da visão, até o alcance em metros.")
 VENN_BLUEPRINT_PIN("mira.alvo", "alcance", "0..1000")
-VENN_BLUEPRINT_NODE("mira.mudou", "Mira mudou", "Mira", event, "", "alcance:number!,grupo:text|saida:exec,achou:bool,alvo:alvo",
-    "Começa quando a mira entra ou sai de um alvo do grupo.")
+VENN_BLUEPRINT_NODE("mira.mudou", "Mira mudou", "Mira", event, "", "alcance:number!,grupo:text,angulo:number|saida:exec,achou:bool,alvo:alvo",
+    "Começa quando a mira entra ou sai de um alvo do grupo. Com o ângulo, vale o mais perto que o jogador vê dentro dele, até um ponto sem volume.")
+VENN_BLUEPRINT_PIN("mira.mudou", "angulo", "0..360")
 VENN_BLUEPRINT_PIN("mira.mudou", "alcance", "0..1000")
 VENN_BLUEPRINT_NODE("mira.superficie", "Superfície na mira", "Mira", value, "", "alcance:number!|achou:bool,ponto:alvo,parede:bool",
     "Informa o ponto da parede, do piso ou do móvel no centro da visão.")
@@ -40,6 +41,8 @@ VENN_BLUEPRINT_NODE("alvo.do_grupo", "Alvo é do grupo", "Alvos", value, "", "al
     "Responde sim quando o alvo pertence ao grupo.")
 VENN_BLUEPRINT_NODE("alvo.nome", "Nome do alvo", "Alvos", value, "", "alvo:alvo!|nome:text",
     "Informa o nome do alvo como aparece para o jogador.")
+VENN_BLUEPRINT_NODE("alvo.descricao", "Descrição do alvo", "Alvos", value, "", "alvo:alvo!|id:text,texto:text",
+    "Informa o ID do alvo e o que o caderno anota dele: o nome e, se houver, o que se descobre ali.")
 VENN_BLUEPRINT_NODE("alvo.distancia", "Distância entre alvos", "Alvos", value, "", "a:alvo!,b:alvo!|metros:number",
     "Informa a distância entre os dois alvos, em metros.")
 VENN_BLUEPRINT_NODE("alvo.ve", "Alvo vê", "Alvos", value, "", "de:alvo!,ate:alvo!,alcance:number!,angulo:number|resultado:bool",

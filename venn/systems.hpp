@@ -97,7 +97,7 @@ struct Systems {
     People* people{};
     Beasts* beasts{};
     Story* story{};
-    Session* session{}; // Nulo numa ocorrência.
+    Session* session{};
     std::vector<Domain*> domains; // Os que têm estado no save, na ordem em que a cena os abriu.
     SignalQueue signals;
 };

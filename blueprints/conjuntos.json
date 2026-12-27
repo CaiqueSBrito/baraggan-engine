@@ -8,5 +8,22 @@
     "titulo": "Investigação completa",
     "descricao": "A investigação básica com objetivos, lições, vigília e clima por horário. A vigília pede a propriedade vigilia no ponto de espera.",
     "prontos": ["caderno", "desfecho-por-vestigios", "pagamento", "relatorio", "guia-e-dificuldade", "salvar-e-carregar", "lanterna", "porta-tranca", "rota-guiada", "licoes", "vigilia", "clima-por-horario"]
+  },
+  "ocorrencia": {
+    "titulo": "Ocorrência",
+    "descricao": "O que toda ocorrência usa. Uma ocorrência nova já nasce com estas regras.",
+    "prontos": ["disjuntor", "porta-tranca", "porta-vedacao", "lanterna", "retirar-escombro", "caderno", "guia-e-dificuldade", "relatorio", "salvar-e-carregar", "vestigios-do-lugar", "desfecho-por-vestigios", "pagamento"],
+    "valores": {
+      "disjuntor": {"aviso_ligou": "Rede da casa religada.", "aviso_desligou": "Disjuntor desligado. A lanterna continua disponível.", "tempo_aviso": 6},
+      "porta-tranca": {"alcance": 1.85, "aviso_trancou": "Trinco fechado.", "aviso_destrancou": "Trinco liberado.", "aviso_aberta": "Mire numa porta encostada para preparar o acesso.", "tempo_aviso": 6},
+      "porta-vedacao": {"alcance": 1.85, "aviso_aberta": "Mire numa porta encostada para preparar o acesso.", "tempo_aviso": 6},
+      "lanterna": {"som": ""},
+      "guia-e-dificuldade": {"perguntar": false},
+      "relatorio": {"titulo_provas": "", "titulo_relatos": "", "titulo_fim": ""},
+      "salvar-e-carregar": {"aviso_salvou": "Sessão salva.", "aviso_carregou": "Sessão carregada.", "tempo_aviso": 5},
+      "vestigios-do-lugar": {"alcance": 100, "angulo": 69.83},
+      "desfecho-por-vestigios": {"total": 0, "aviso": "{a} Todos os vestígios foram registrados. Consulte o Relatório. [F6]", "tempo_aviso": 6},
+      "pagamento": {"grupo": "", "valor": 0, "valor_parcial": 0, "desconto": 0, "dica": "[E] Receber pagamento   [F6] Relatório", "aviso": "Recompensa do contrato registrada: R$ {n},00.", "aviso_falha": "O recebimento não pôde ser gravado no arquivo. Pressione E para tentar de novo.", "tempo_aviso": 6}
+    }
   }
 }

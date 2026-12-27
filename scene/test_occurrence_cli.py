@@ -14,10 +14,12 @@ import unittest
 from unittest import mock
 
 import district
+import editing
 import occurrence
 import occurrence_editing
+import occurrence_rules
 import project
-from test_occurrence_editing import write_rules
+from test_occurrence_editing import OCORRENCIA, write_rules
 import works
 
 
@@ -43,6 +45,9 @@ class OccurrenceCliTests(unittest.TestCase):
         root.mkdir(parents=True, exist_ok=True)
         (root / 'district.json').write_bytes(self.source_district)
         (root / 'plan.json').write_bytes(self.source_plan)
+        for entry in json.loads(self.source_plan)['studio']['imports'].values():
+            (root / entry['file']).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(project.PLAN.parent / entry['file'], root / entry['file'])
         (root / 'ocorrencias').mkdir()
         return root
 
@@ -139,10 +144,34 @@ class OccurrenceCliTests(unittest.TestCase):
                 code, _, stderr = self._run_cli(['occurrence', 'create', f'com-{house.lower()}', *place, *rest,
                                                  '--regra', rules[0], '--regra', rules[1]])
                 self.assertEqual(code, 0, stderr)
-                self.assertEqual(occurrence.load(f'com-{house.lower()}')['regras'], rules)
+                self.assertEqual(occurrence.load(f'com-{house.lower()}')['regras'], rules + [f'{house}/regra/{name}' for name in OCORRENCIA])
+                doc = editing.Document(self.root / scene, neighborhood=scene == 'district.json')
+                self.assertEqual(occurrence_rules.notice(occurrence.load(f'com-{house.lower()}'), doc), '')
         code, _, stderr = self._run_cli(['occurrence', 'create', 'sem-regra', *district_place, *rest])
         self.assertEqual(code, 0, stderr)
-        self.assertNotIn('regras', occurrence.load('sem-regra'))
+        self.assertEqual(occurrence.load('sem-regra')['regras'], [f'B/regra/{name}' for name in OCORRENCIA])
+
+    def test_upgrade_adds_the_rules_the_place_lacks_once(self):
+        # A cena não tem a regra de disjuntor da casa B, e a ocorrência foi gravada sem a lista de regras.
+        write_rules(self.root / 'district.json', {'A/regra/trancas': True})
+        manifest_path, scene = self.cases / 'prova.json', self.root / 'district.json'
+        stored = json.loads(manifest_path.read_text(encoding='utf-8'))
+        stored.pop('regras', None)
+        manifest_path.write_text(json.dumps(stored, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+
+        code, stdout, stderr = self._run_cli(['occurrence', 'upgrade', 'prova', '--apply', '--json'])
+        self.assertEqual(code, 0, stderr)
+        cited = json.loads(stdout)['citadas']
+        self.assertTrue(cited)
+        rules = json.loads(scene.read_text(encoding='utf-8'))['studio']['rules']
+        self.assertTrue(all(rules[rule]['auto'] is False for rule in cited))
+        self.assertEqual(json.loads(manifest_path.read_text(encoding='utf-8'))['regras'], cited)
+        scene_bytes, manifest_bytes = scene.read_bytes(), manifest_path.read_bytes()
+
+        code, stdout, stderr = self._run_cli(['occurrence', 'upgrade', 'prova', '--apply', '--json'])
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(json.loads(stdout)['citadas'], [])
+        self.assertEqual((scene.read_bytes(), manifest_path.read_bytes()), (scene_bytes, manifest_bytes))
 
     def test_show_preserves_fields_and_returns_editor_token(self):
         expected_show = occurrence.show('prova')

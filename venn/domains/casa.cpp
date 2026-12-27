@@ -88,6 +88,9 @@ public:
         if (ruins_) ruins_->rebuild({}, false);
     }
 
+    Target leaf(int door) const override {
+        return rows_[door] < 0 ? Target{} : Target{.kind = Target::Kind::Door, .index = std::uint32_t(rows_[door])};
+    }
     Door door(const Target& door) const override {
         const int i = leafOf(door);
         const auto leaf = player_.leaf(i);
@@ -125,6 +128,7 @@ public:
     }
 
     std::string strike(const Target& at, int force, float radius, const Target& by) override {
+        if (shared_) return "nesta ocorrência, os golpes na estrutura ainda não passam por blueprint. Remova o nó.";
         const vec3 asked = at.kind == Target::Kind::Point ? at.point : middle(at);
         vec3 point = asked;
         bool open = false;
@@ -151,10 +155,13 @@ public:
         return {};
     }
 
+    void share(Ruins& structure) override { shared_ = &structure; }
     bool clear(float reach) override {
         const vec3 ahead = glm::normalize(view_.forward);
-        if (!ruins_ || !ruins_->clear(view_.eye, ahead, reach)) return false;
-        player_.used(Handling::Take, {view_.eye + ahead * player_.gaze(view_, reach), -ahead});
+        Ruins* const all = shared_ ? shared_ : ruins_ ? &*ruins_ : nullptr;
+        if (!all || !all->clear(view_.eye, ahead, reach)) return false;
+        const float behind = reach + .4f; // A mão vai até o que estava atrás do escombro.
+        player_.used(Handling::Take, {view_.eye + ahead * player_.gaze(view_, behind), -ahead});
         return true;
     }
 
@@ -167,6 +174,17 @@ public:
         return {};
     }
     Target seat() const override { return player_.seated() ? seat_ : Target{}; }
+    void touch(const Target& at, Handling how, float lift) override {
+        if (at.kind == Target::Kind::Door) {
+            const int i = leafOf(at);
+            auto grip = player_.knob(i, view_.eye);
+            grip->point.y += lift;
+            player_.used(how, *grip, i);
+        } else player_.used(how, player_.contact(view_, middle(at)));
+    }
+    bool can(Gear gear) const override { return player_.who().can(gear); }
+    void torch(bool on) override { view_.flashlight = on && can(Gear::Flashlight); }
+    bool torch() const override { return view_.flashlight; }
     void stance(Stance& pose) const override {
         if (player_.seated()) pose.firstPerson = pose.hidden = true;
     }
@@ -394,6 +412,7 @@ private:
     float eyes_ = 0;
     std::vector<Ruins::Blow> blows_;
     mutable std::optional<Ruins> ruins_;
+    Ruins* shared_ = nullptr; // A da ocorrência, que a grava e avança.
 };
 
 } // namespace

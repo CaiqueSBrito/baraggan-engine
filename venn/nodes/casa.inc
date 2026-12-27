@@ -33,3 +33,13 @@ VENN_BLUEPRINT_NODE("jogador.levantar", "Levantar jogador", "Jogador", action, "
     "Tira o jogador do assento e o põe de pé no ponto.")
 VENN_BLUEPRINT_NODE("jogador.sentado", "Jogador sentado", "Jogador", value, "", "|resultado:bool,assento:alvo",
     "Informa se o jogador está sentado e onde.")
+VENN_BLUEPRINT_NODE("jogador.pode", "Jogador pode usar", "Jogador", value, "", "item:text!|resultado:bool",
+    "Informa se o personagem jogado sabe carregar este equipamento. Item criado no projeto, todos sabem.")
+VENN_BLUEPRINT_NODE("jogador.lanterna", "Lanterna do jogador", "Jogador", action, "cena", "entrada:exec,ligada:bool!|saida:exec",
+    "Acende ou apaga a lanterna do jogador.")
+VENN_BLUEPRINT_NODE("jogador.lanterna_acesa", "Lanterna acesa", "Jogador", value, "", "|resultado:bool",
+    "Informa se a lanterna do jogador está acesa.")
+VENN_BLUEPRINT_NODE("jogador.usar_mao", "Usar a mão", "Jogador", action, "cena", "entrada:exec,alvo:alvo!,gesto:text!,altura:number|saida:exec",
+    "O jogador leva a mão ao alvo e pega, aperta ou segura. A altura sobe a mão na porta, em metros. Só o gesto: o blueprint segue sem esperar.")
+VENN_BLUEPRINT_PIN("jogador.usar_mao", "gesto", "opções: pegar, apertar, segurar")
+VENN_BLUEPRINT_PIN("jogador.usar_mao", "altura", "0..2")

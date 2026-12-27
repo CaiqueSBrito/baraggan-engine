@@ -19,6 +19,7 @@ import editing
 import house
 import neighborhood
 import occurrence
+import occurrence_rules
 import studio
 from structure import Invalid
 
@@ -408,6 +409,8 @@ def check(identifier, manifest=None):
         occurrence._check_rules_place(manifest, doc, owner)
     except Invalid as error:
         errors.append(dict(error.detail))
+    if missing := occurrence_rules.notice(manifest, doc):
+        warnings.append(_issue(owner, 'regras', 'faltam regras de toda ocorrência', missing))
 
     npcs = {} if host is None else {
         nid: npc for nid, npc in studio.contents(doc.data).get('npcs', {}).items()

@@ -37,12 +37,6 @@ void Incident::rebuild(std::vector<Case::Impact>& impacts, bool restore, const R
     else reroute();
 }
 
-bool Incident::clear(const View& view) {
-    if (!ruins.clear(view.eye,view.forward,2.f)) return false;
-    reroute();
-    return true;
-}
-
 void Incident::clearBreaches() {
     constexpr float arm = .5f; // Alcance além do corpo e da borda do rombo.
     for (const auto& impact : game.impacts) if (impact.creature) for (size_t i = 0; i < game.creatures.size(); ++i) {
@@ -92,8 +86,7 @@ void Incident::advance(Exploration& player, View& view, Audio& audio, float dt) 
         Span span(Slice::Audio);
         acoustics.update(view);
     }
-    player.bar(game.locked());
-    if (behavior) behavior->bar(game.locked());
+    if (behavior) behavior->bar(player.bolts());
     if (step > 0 && behavior) {
         Span span(Slice::Behavior);
         behavior->advance(state,view,step);

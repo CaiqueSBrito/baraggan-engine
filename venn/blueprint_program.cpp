@@ -254,8 +254,10 @@ std::vector<NodeSpec> readCatalog() {
         spec.inputs = parsePins(entry.pins.substr(0, bar), spec.name);
         spec.outputs = parsePins(entry.pins.substr(bar + 1), spec.name);
         const auto flows = std::ranges::count(spec.outputs, PinType::Exec, &PinSpec::type);
+        if (static_cast<std::size_t>(flows) > kMaxExits)
+            fail("Catálogo de blueprints: mais de " + std::to_string(kMaxExits) + " saídas de execução em " + name);
         // Uma chamada leva até 8 entradas (NodeCall::Frame) e um fato até 5 saídas (Signal::out).
-        if (flows > 2 || spec.outputs.size() - flows > std::tuple_size_v<decltype(Signal::out)> ||
+        if (spec.outputs.size() - flows > std::tuple_size_v<decltype(Signal::out)> ||
             (spec.run && std::ranges::count_if(spec.inputs, [](const PinSpec& pin) { return pin.type != PinType::Exec; }) > 8))
             fail("Catálogo de blueprints: pinos demais: " + name);
         if (std::ranges::contains(specs, spec.name, &NodeSpec::name))
@@ -619,7 +621,7 @@ void computeReachable(Program& prog) {
 
 struct Build {
     const NodeSpec* spec = nullptr;
-    std::array<std::vector<std::uint32_t>, 2> outTargets;
+    std::array<std::vector<std::uint32_t>, kMaxExits> outTargets;
 };
 
 Program parseGraph(const nlohmann::json& graph, const std::string& name) {

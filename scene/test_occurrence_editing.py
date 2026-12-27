@@ -3,7 +3,9 @@ from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 import io
 import json
+import os
 from pathlib import Path
+import shutil
 from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
@@ -13,10 +15,12 @@ import cast
 import district
 import editing
 import house
+import library_blueprints
 import neighborhood
 import occurrence
 import occurrence_check
 import occurrence_editing
+import occurrence_rules
 from occurrence_editing import Desk
 import project
 import studio
@@ -24,11 +28,20 @@ from structure import Invalid
 import works
 
 
+# Regras que toda ocorrência nova cita: os prontos do conjunto de `occurrence_rules.SET`, pelo título,
+# com o nome que o estúdio dá à regra ao criá-la.
+OCORRENCIA = tuple(studio._rule_id('A', {}, library_blueprints.load(ident)['titulo']).split('/regra/')[1]
+                   for ident in next(entry for entry in library_blueprints.sets() if entry['id'] == occurrence_rules.SET)['prontos'])
+
+
 def write_rules(path, rules):
     """Põe regras desligadas na cena; `rules` diz, por ID, se a regra tem blueprint."""
     data = json.loads(path.read_text(encoding='utf-8'))
     content = data.setdefault('studio', {section: {} for section in studio.SECTIONS})
     content['rules'] = {rule: dict(name='Regra', auto=False) for rule in rules}
+    # Um binding sem a regra dele é cena inválida: sai junto com ela, como o editor faz.
+    content['bindings'] = {owner: binding for owner, binding in content['bindings'].items()
+                           if '/regra/' not in owner or owner in rules}
     content['graphs']['g'] = dict(formato=2, parameters={}, variables={}, edges=[],
                                   nodes=[dict(id='inicio', type='evento.inicio', values={})])
     content['bindings'].update({rule: dict(graph='g', refs={}) for rule, bound in rules.items() if bound})
@@ -36,6 +49,19 @@ def write_rules(path, rules):
 
 
 class DeskTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Os GLBs importados pelo bairro e pela planta são grandes: copiados uma vez, e cada teste os linka.
+        temp = TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        cls.assets = Path(temp.name)
+        for source in (project.DISTRICT, project.PLAN):
+            for entry in json.loads(source.read_text(encoding='utf-8'))['studio']['imports'].values():
+                target = cls.assets / entry['file']
+                if not target.exists():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(source.parent / entry['file'], target)
+
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -43,6 +69,7 @@ class DeskTests(unittest.TestCase):
         self.path = root / 'district.json'
         self.path.write_bytes(project.DISTRICT.read_bytes())
         self.path.with_name('plan.json').write_bytes(project.PLAN.read_bytes())
+        shutil.copytree(self.assets, root, dirs_exist_ok=True, copy_function=os.link)
         self.cases = root / 'ocorrencias'
         self.cases.mkdir()
         for owner, name, value in ((project, 'SCENES', root), (project, 'OCCURRENCES', self.cases),
@@ -97,7 +124,7 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(item['manifest'], self.stored())
         self.assertEqual(item['manifest']['local'], dict(bairro='district.json', casa='B', revisao=''))
         self.assertFalse(item['ready'])
-        self.assertEqual(list(self.stored()), list(occurrence.TOP_KEYS))
+        self.assertEqual(list(self.stored()), [*occurrence.TOP_KEYS, 'regras'])
 
     def refuse(self, target, manifest, token=None):
         before = {file: file.read_bytes() for file in self.cases.iterdir()}
@@ -199,6 +226,9 @@ class DeskTests(unittest.TestCase):
         for name, casa in (('prova', 'B'), ('terreno', None)):
             self.save(self.draft(name, casa=casa))
             self.prepare(name)
+        # Salvar 'terreno' gravou na cena as regras da casa A: a preparação de 'prova' ficou para trás.
+        self.assertEqual([item['stale'] for item in self.ask(op='list')['items']], ['A cena mudou depois do preparo.', ''])
+        self.prepare('prova')
         self.assertEqual([item['stale'] for item in self.ask(op='list')['items']], ['', ''])
         with mock.patch.object(occurrence_editing.editing, 'Document', side_effect=AssertionError('releu')), \
                 mock.patch.object(Desk, '_place', side_effect=AssertionError('releu')):
@@ -221,13 +251,14 @@ class DeskTests(unittest.TestCase):
         manifest['abertura']['olho'] = [48, 1.6, -3]
         manifest['vestigios'][0]['posicao'] = [48, 1, -2]
         job = self.finish_check(manifest)
-        self.assertEqual(job, dict(id='rascunho', running=False, failed=False, message='', problems=[]))
+        self.assertEqual([(row['level'], row['target']) for row in job['problems']], [('notice', '/regras')])
+        self.assertFalse(job['failed'], job)
         manifest['vestigios'].append(dict(id='alto', titulo='Alto', nota='N', posicao=[48, 40, -2], alcance=1.6))
         manifest['vigilia'] = [[900, 1, 0]]
         job = self.finish_check(manifest)
         self.assertFalse(job['failed'], job)
         self.assertEqual([(row['level'], row['target']) for row in job['problems']],
-                         [('error', '/vestigios/1/posicao'), ('notice', '/vigilia/0'), ('notice', '/vigilia/0')])
+                         [('error', '/vestigios/1/posicao'), ('notice', '/regras'), ('notice', '/vigilia/0'), ('notice', '/vigilia/0')])
         self.assertEqual(self.ask(op='list')['problems'], job['problems'])
         self.assertEqual(list(self.cases.iterdir()), [])
 
@@ -302,7 +333,8 @@ class DeskTests(unittest.TestCase):
             with self.subTest(path=path.name, cause=None):
                 self.cases.joinpath('prova.json').unlink()
                 self.save(dict(manifest, regras=[ready]))
-                self.assertEqual(self.stored()['regras'], [ready])
+                # Ocorrência nova cita também a regra da casa que ainda falta.
+                self.assertEqual(self.stored()['regras'], [ready] + [f"{ready.split('/')[0]}/regra/{name}" for name in OCORRENCIA])
                 self.assertFalse([row for row in occurrence_check.check('prova')['erros'] if row['field'].startswith('regras')])
 
     def test_citing_a_rule_that_is_always_on_is_accepted(self):

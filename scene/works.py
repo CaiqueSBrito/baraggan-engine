@@ -194,12 +194,15 @@ def _execute_occurrence(args):
         return desk.update(args.id, manifest, args.token)
     if action == 'prepare':
         return occurrence.prepare(args.id, district=args.district)
+    if action == 'upgrade':
+        import occurrence_rules
+        return occurrence_rules.upgrade(args.id, apply=args.apply)
     if action == 'check':
         import occurrence_check  # NumPy só entra neste ramo
         draft = None if args.manifesto is None else occurrence.load_file(args.manifesto, expected_id=args.id)
         return occurrence_check.check(args.id, draft)
     owner = f'occurrence/{args.id}'
-    return occurrence.create(
+    created = occurrence.create(
         args.id,
         casa=args.casa,
         titulo=args.titulo,
@@ -225,6 +228,8 @@ def _execute_occurrence(args):
         regras=args.regra,
         district=args.district,
     )
+    import occurrence_rules
+    return created | occurrence_rules.upgrade(args.id, apply=True)
 
 
 def execute(args):
@@ -315,6 +320,10 @@ def _parser():
     occ_prepare.add_argument('id', help='ID da ocorrência')
     occ_prepare.add_argument('--district', type=Path, default=None, help='Arquivo do bairro (padrão: do manifesto)')
     occ_prepare.add_argument('--json', action='store_true', help='Emitir JSON em uma linha')
+    occ_upgrade = occ_sub.add_parser('upgrade', help='Pôr as regras que faltam na casa e no manifesto', allow_abbrev=False)
+    occ_upgrade.add_argument('id', help='ID da ocorrência (ex.: vig-001)')
+    occ_upgrade.add_argument('--apply', action='store_true', help='Gravar; sem isto, só mostra o que falta')
+    occ_upgrade.add_argument('--json', action='store_true', help='Emitir JSON em uma linha')
     occ_update = occ_sub.add_parser('update', help='Atualizar manifesto de uma ocorrência existente', allow_abbrev=False)
     occ_update.add_argument('id', help='ID da ocorrência (ex.: vig-002)')
     occ_update.add_argument('--manifesto', required=True, metavar='ARQUIVO',

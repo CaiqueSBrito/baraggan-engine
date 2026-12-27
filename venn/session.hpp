@@ -21,5 +21,8 @@ std::filesystem::path sessionPath(const std::filesystem::path& package, bool pub
 // Vazio: salvou. Senão, a mensagem para o jogador, e o arquivo anterior continua lá.
 std::string saveSession(const std::filesystem::path& path, const SessionScene& scene);
 // Vazio: carregou. Senão, a mensagem para o jogador, e a partida continua como estava.
+// Põe um recibo já no arquivo da partida `id`, e só nela: voltar ao último salvamento não devolve o direito de receber.
+// Sem arquivo, ou com o de outra partida, não há o que emendar. Falso: não deu para gravar.
+bool payReceipt(const std::filesystem::path& path, std::string_view id, std::string_view receipt, double value);
 std::string loadSession(const std::filesystem::path& path, const SessionScene& scene);
 } // namespace venn

@@ -88,6 +88,96 @@ void settleLegacyRecorder(const Json& document, Inventory& inventory) {
     }
 }
 
+constexpr const char* receipt = "pagamento"; // O do pronto Pagamento.
+
+// O arquivo da ocorrência guarda em `caso` o que os sistemas da cena guardam em `mundo`; estas duas trocam um pelo outro.
+void toOccurrence(Json& document, const Room& room, const OccurrenceSpec& spec) {
+    Json world = Json::object();
+    if (const auto found = document.find("mundo"); found != document.end()) world = std::move(*found);
+    document.erase("mundo");
+    const auto drop = [&](const char* part, std::initializer_list<const char*> names) {
+        const auto found = world.find(part);
+        if (found == world.end()) return;
+        for (const char* name : names) found->erase(name);
+        if (found->empty()) world.erase(found);
+    };
+    const Json house = world.value("casa", Json::object());
+    const auto leaves = [&](const char* name) {
+        std::vector<int> out(std::size_t(room.doors));
+        for (const Json& id : house.value(name, Json::array())) out[std::size_t(room.thing(id.get_ref<const std::string&>())->body)] = 1;
+        return out;
+    };
+    document["caso"]["trancas"] = leaves("trancadas");
+    document["caso"]["vedacoes"] = leaves("vedadas");
+    int outcome = 0;
+    std::vector<int> collected(spec.traces.size());
+    if (const auto story = world.find("caso"); story != world.end()) {
+        document["caderno"] = std::move(story->at("caderno"));
+        if (const auto result = story->find("resultado"); result != story->end())
+            outcome = int(std::ranges::find(Case::outcomeNames, result->at("tipo").get_ref<const std::string&>()) - Case::outcomeNames.begin()) + 1;
+        if (const auto records = story->find("registros"); records != story->end()) {
+            Json others = Json::array();
+            for (Json& one : *records) {
+                const auto trace = std::ranges::find(spec.traces, one.at("id").get_ref<const std::string&>(), &OccurrenceTrace::id);
+                if (trace == spec.traces.end()) others.push_back(std::move(one));
+                else collected[std::size_t(trace - spec.traces.begin())] = 1;
+            }
+            if (others.empty()) story->erase("registros");
+            else *records = std::move(others);
+        }
+        if (const auto receipts = story->find("recibos"); receipts != story->end()) {
+            receipts->erase(receipt); // É o `valor_recebido`.
+            if (receipts->empty()) story->erase("recibos");
+        }
+    }
+    document["caso"]["desfecho"] = outcome;
+    document["caso"]["vestigios"] = collected;
+    drop("caso", {"caderno","dificuldade","partida","resultado"}); // A dificuldade está em `tutorial`.
+    drop("casa", {"trancadas","vedadas"});
+    drop("lugar", {"energia"});
+    if (!world.empty()) document["mundo"] = std::move(world);
+}
+void toScene(Json& document, const Room& room, const OccurrenceSpec& spec) {
+    if (const auto world = document.find("mundo"); world != document.end() && !world->is_object()) return; // Snapshot recusa com a causa.
+    const Json& caso = document.at("caso");
+    Json& world = document["mundo"];
+    world["lugar"]["energia"] = caso.at("disjuntor");
+    const auto doors = [&](const char* from, const char* to) {
+        const Json& leaves = caso.at(from);
+        expect(leaves.is_array() && leaves.size() == std::size_t(room.doors));
+        Json& ids = world["casa"][to];
+        ids = Json::array();
+        for (int i = 0; i < room.doors; ++i) {
+            const Json& leaf = leaves[std::size_t(i)];
+            expect(leaf.is_number_integer() && leaf >= 0 && leaf <= 1);
+            if (leaf == 0) continue;
+            const auto door = std::ranges::find_if(room.things, [i](const Thing& one) { return one.kind == Target::Kind::Door && one.body == i; });
+            expect(door != room.things.end());
+            ids.push_back(door->id);
+        }
+    };
+    doors("trancas","trancadas");
+    doors("vedacoes","vedadas");
+    const bool early = document.at("versao") < 4; // Sem caderno nem tutorial próprios.
+    Json& story = world["caso"];
+    story["partida"] = document.at("ocorrencia_id");
+    story["caderno"] = early ? Json::object() : document.at("caderno");
+    story["dificuldade"] = early ? 1 : document.at("tutorial").value("dificuldade",1);
+    const Json& outcome = caso.at("desfecho");
+    expect(outcome.is_number_integer() && outcome >= 0 && outcome <= int(Case::outcomeNames.size()));
+    if (outcome != 0) story["resultado"] = {{"tipo",Case::outcomeNames[outcome.get<std::size_t>() - 1]},{"motivo",""}};
+    if (const auto collected = caso.find("vestigios"); collected != caso.end()) {
+        expect(collected->is_array() && collected->size() == spec.traces.size());
+        for (std::size_t i = 0; i < spec.traces.size(); ++i) {
+            const Json& one = (*collected)[i];
+            expect(one.is_number_integer() && one >= 0 && one <= 1);
+            const auto& trace = spec.traces[i];
+            if (one == 1) story["registros"].push_back({{"tipo","prova"},{"id",trace.id},{"texto",trace.title + " - " + trace.note}});
+        }
+    }
+    if (const Json& paid = document.at("valor_recebido"); !spec.venn() && paid != 0) story["recibos"][receipt] = paid;
+}
+
 } // namespace
 
 struct CaseSnapshot {
@@ -115,14 +205,11 @@ struct CaseSnapshot {
         });
         field("ponto_colapso", &Case::collapsePoint_);
         field("ponto_armadilha", &Case::trapHold_);
-        field("trancas", &Case::locked_, arrayOf(Room::maxDoors));
-        field("vedacoes", &Case::sealed_, arrayOf(Room::maxDoors));
         field("dispositivos", &Case::devices_, arrayOf(5, device));
         field("gravacoes", &Case::samples_, arrayOf(Case::maximumSamples, sample));
         field("album", &Case::album_, arrayOf(Case::maximumSamples, sample));
         field("entrevistas", &Case::interviews_, arrayOf(Parasite));
         field("pistas", &Case::evidence_);
-        field("desfecho", &Case::outcome_);
         field("recepcao", &Case::visit_);
         field("municao_carregada", &Case::loaded_);
         field("municao_reserva", &Case::reserve_);
@@ -144,12 +231,10 @@ struct CaseSnapshot {
         field("equipado", &Case::supplied_);
         field("vigiando", &Case::watch_);
         field("mira_firme", &Case::braced_);
-        field("disjuntor", &Case::breakerOn_);
         field("aviso_estrutura", &Case::weakWarned_);
         field("estrutura_comprometida", &Case::structureFailed_);
         field("legenda", &Case::subtitle_);
         // Campo opcional: saves anteriores aos vestígios por dados começam sem nenhum registrado.
-        ar.optionalMember("vestigios", c, &Case::traceCollected_, arrayOf(c.spec_.traces.size()));
     }
 
     static void validate(Case& c) {
@@ -159,12 +244,7 @@ struct CaseSnapshot {
         for (const auto& a : s.actors) expect(worldPoint(a.feet));
         for (const auto& hit : c.impacts) expect(worldPoint(hit.point));
         expect(worldPoint(c.collapsePoint_) && worldPoint(c.trapHold_));
-        expect(c.locked_.size() == std::size_t(c.room_.doors) && c.sealed_.size() == c.locked_.size());
-        for (const auto value : c.locked_) expect(value <= 1);
-        for (const auto value : c.sealed_) expect(value <= 1);
-        expect(c.traceCollected_.size() == c.spec_.traces.size());
-        for (const auto value : c.traceCollected_) expect(value <= 1);
-        expect(c.outcome_ <= Case::Outcome::Failure && c.visit_ <= Case::DoorVisit::Received);
+        expect(c.visit_ <= Case::DoorVisit::Received);
         // Cada tiro consome um dos doze cartuchos.
         const auto breaches = std::size_t(std::ranges::count(c.impacts, true, &Case::Impact::creature));
         expect(breaches <= Case::breachLimit);
@@ -235,21 +315,24 @@ bool Case::recordPayment(int amount) const {
     }
 }
 
-void Case::save(const Exploration& player, const View& view, const Rubble* rubble) {
+fs::path Case::file() const { return savePath(spec_.id); }
+
+std::string Case::save(const Exploration& player, const View& view, const Rubble* rubble) {
     try {
         expect(validOccurrenceId(occurrenceId_));
         Json document{{"versao", version}, {"ocorrencia", spec_.upperId()},
-                      {"ocorrencia_id", occurrenceId_}, {"valor_recebido", received_}};
+                      {"ocorrencia_id", occurrenceId_}, {"valor_recebido", received()}};
         Archive<false> occurrence{document["caso"]};
         CaseSnapshot::fields(std::as_const(*this), occurrence);
         document["caso"]["inventario"] = inventory_.toJson();
         document["caso"]["jogador"] = who_.id;
+        document["caso"]["disjuntor"] = view.mains;
         // Módulos da ocorrência: consequências, clínica, tutorial e caderno de papel.
         consequences_.save(document);
         clinic_.save(document["clinica"]);
         tutorial_.save(document["tutorial"]);
-        notebook_.save(document["caderno"], savePath(spec_.id).parent_path().string());
         Snapshot::save(document, player, view);
+        toOccurrence(document,room_,spec_);
         document["aparelhos"] = electronics_.save();
         if (!creatures.empty()) saveCreatures(document["criaturas"]);
         if (fallen_ && !fallen_->empty()) document["quedas"] = fallen_->save();
@@ -261,29 +344,24 @@ void Case::save(const Exploration& player, const View& view, const Rubble* rubbl
         }
         if (!writeDocument(savePath(spec_.id), document))
             throw std::runtime_error("falha de escrita");
-        feedback_ = "Sessão salva.";
+        return {};
     } catch (const std::exception&) {
-        feedback_ = "Não foi possível salvar. O salvamento anterior não foi substituído.";
+        return "Não foi possível salvar. O salvamento anterior não foi substituído.";
     }
-    feedbackHold_ = 5.f;
 }
 
-void Case::load(Exploration& player, View& view, Incident& incident) {
+std::string Case::load(Exploration& player, View& view, Incident& incident) {
     try {
         const auto path = savePath(spec_.id);
         std::error_code error;
         const auto status = fs::status(path, error);
         if (!fs::is_regular_file(status)) {
-            feedback_ = status.type() == fs::file_type::not_found ? "Ainda não existe uma sessão salva." :
-                        "Não foi possível abrir a sessão salva.";
-            feedbackHold_ = 5.f;
-            return;
+            return status.type() == fs::file_type::not_found ? "Ainda não existe uma sessão salva." :
+                   "Não foi possível abrir a sessão salva.";
         }
         std::ifstream file(path, std::ios::binary | std::ios::ate);
         if (!file) {
-            feedback_ = "Não foi possível abrir a sessão salva.";
-            feedbackHold_ = 5.f;
-            return;
+            return "Não foi possível abrir a sessão salva.";
         }
         auto document = readDocument(file);
         int format{};
@@ -291,9 +369,7 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         root.field("versao", format);
         expect(document.at("ocorrencia") == spec_.upperId());
         if (format != version && format != 3 && format != 2) {
-            feedback_ = "A versão desta sessão salva não é compatível.";
-            feedbackHold_ = 5.f;
-            return;
+            return "A versão desta sessão salva não é compatível.";
         }
         auto id = document.at("ocorrencia_id").get<std::string>();
         expect(validOccurrenceId(id));
@@ -304,12 +380,14 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
             caso["passo_rota"] = 0;
         }
 
+        // O recibo é gravado na hora: voltar ao último salvamento não devolve o direito de receber.
+        if (auto& paid = document.at("valor_recebido"); id == occurrenceId_ && paid == 0) paid = received();
+        toScene(document,room_,spec_);
+
         const std::string savedWho = document.at("caso").value("jogador", std::string(Playable::usual));
         const auto who = playableFrom(room_.players, savedWho);
         if (!who) {
-            feedback_ = "Sessão salva recusada: o personagem jogável \"" + savedWho + "\" não existe neste lugar. A partida atual foi mantida.";
-            feedbackHold_ = 5.f;
-            return;
+            return "Sessão salva recusada: o personagem jogável \"" + savedWho + "\" não existe neste lugar. A partida atual foi mantida.";
         }
         Case next(room_, spec_, *who);
         root.field("valor_recebido", next.received_);
@@ -333,27 +411,21 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
                 Inventory::fromLegacy(oldTool, oldStock, caso.at("equipado").get<bool>(), Case::loadoutOf(next.who_), next.inventory_);
                 settleLegacyRecorder(document, next.inventory_);
             } catch (const std::runtime_error& error) {
-                feedback_ = std::string("Sessão salva recusada: ") + error.what() + ". A partida atual foi mantida.";
-                feedbackHold_ = 5.f;
-                return;
+                return std::string("Sessão salva recusada: ") + error.what() + ". A partida atual foi mantida.";
             }
         }
         Exploration restored = Snapshot::player(document, player);
         try {
             Snapshot::world(document, restored);
         } catch (const std::invalid_argument& error) {
-            feedback_ = std::string("Sessão salva recusada: ") + error.what() + ". A partida atual foi mantida.";
-            feedbackHold_ = 5.f;
-            return;
+            return std::string("Sessão salva recusada: ") + error.what() + ". A partida atual foi mantida.";
         }
         // Sem o campo, a sessão é anterior às criaturas do manifesto e elas começam do início.
         if (const auto wild = document.find("criaturas"); wild != document.end()) {
             try {
                 next.loadCreatures(*wild);
             } catch (const std::runtime_error& error) {
-                feedback_ = std::string("Sessão salva recusada: ") + error.what() + ". A partida atual foi mantida.";
-                feedbackHold_ = 5.f;
-                return;
+                return std::string("Sessão salva recusada: ") + error.what() + ". A partida atual foi mantida.";
             }
         }
         const View camera = Snapshot::view(document, view);
@@ -362,7 +434,7 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
             expect(document.at("aparelhos").is_object());
             next.electronics_.load(document.at("aparelhos"));
         } else {
-            next.electronics_.setMains(next.breakerOn_);
+            next.electronics_.setMains(document.at("caso").at("disjuntor").get<bool>());
             // Sessão anterior à lista de aparelhos: uma caixa só, com a posição 12 cm acima do apoio.
             const std::string box(next.electronics_.find(venn::DeviceKind::Amplifier, [](glm::vec3) { return true; }));
             if (!box.empty()) {
@@ -403,9 +475,7 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
             try {
                 fallen_->check(*falls,room_,camera);
             } catch (const std::invalid_argument& error) {
-                feedback_ = std::string("Sessão salva recusada: ") + error.what() + ". A partida atual foi mantida.";
-                feedbackHold_ = 5.f;
-                return;
+                return std::string("Sessão salva recusada: ") + error.what() + ". A partida atual foi mantida.";
             }
         }
         const auto loadModules = [&](Case& game) {
@@ -414,27 +484,21 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
             if (format >= 4) {
                 game.clinic_.load(document.at("clinica"));
                 game.tutorial_.load(document.at("tutorial"));
-                // O caderno grava fotos como PNG ao lado do arquivo de sessão.
-                game.notebook_.load(document.at("caderno"), path.parent_path().string());
             } else {
                 game.clinic_.load(Json::object());
-                game.notebook_.reset();
             }
         };
         loadModules(next); // Ensaio: o que falta ou não se lê recusa o arquivo antes de a casa mudar.
-        std::string notice = "Sessão carregada.";
-        if (id == occurrenceId_ && next.received_ == 0) next.received_ = received_;
         incident.rebuild(next.impacts,true,saved ? &*saved : nullptr);
         // Tudo o que podia recusar o arquivo já passou por ele.
         occurrenceId_.swap(id);
-        received_ = next.received_;
+        if (spec_.venn()) received_ = next.received_;
         Commit occurrenceCommit{next};
         CaseSnapshot::fields(*this, occurrenceCommit);
         inventory_ = next.inventory_;
         who_ = next.who_;
         electronics_ = std::move(next.electronics_);
         settleRecorder();
-        electronics_.setMains(breakerOn_);
         electronics_.closePanel();
         cameras_.adopt(std::move(next.cameras_));
         creatures.adopt(std::move(next.creatures));
@@ -446,6 +510,7 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         if (spec_.venn()) consequences_.setPayee(Mara);
         state.difficulty = tutorial_.difficulty;
         Snapshot::adopt(document, player, restored, view, camera);
+        electronics_.setMains(view.mains);
         player.become(who_);
         // Portas, móveis e escombros já estão no lugar em que os corpos os encontraram.
         if (fallen_) {
@@ -454,15 +519,12 @@ void Case::load(Exploration& player, View& view, Incident& incident) {
         }
         blows_.clear();
         rested_ = true;
-        request_ = Request::None;
         inputCount_ = 0;
         prompt_.clear();
-        feedback_.swap(notice);
-        feedbackHold_ = 5.f;
         ++loadRevision;
+        return {};
     } catch (const std::exception&) {
-        feedback_ = "Sessão salva inválida. A partida atual foi mantida.";
-        feedbackHold_ = 5.f;
+        return "Sessão salva inválida. A partida atual foi mantida.";
     }
 }
 } // namespace venn

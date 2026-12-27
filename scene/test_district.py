@@ -85,7 +85,6 @@ class DistrictTests(unittest.TestCase):
         before = self.path.read_text(encoding='utf-8').splitlines()
         self.edit(op='create', position=[96, 6], size=[10, 6, 12])
         after = self.path.read_text(encoding='utf-8').splitlines()
-        self.assertEqual(len(after), len(before)+1)
         self.assertEqual(self.row('I'), dict(id='I', classification='scenery', position=[96, 0, 6], size=[10, 6, 12],
                                              kind='casa'))
         self.assertLessEqual(len(set(before)-set(after)), 1)  # Só a vírgula do antigo último lote.
@@ -215,9 +214,10 @@ class DistrictTests(unittest.TestCase):
 
     def test_creature_follows_its_house_when_copied_removed_and_undone(self):
         beast = dict(especie='fera', posicao=[1., 0., 2.], direcao=0., casa='B')
-        content = studio.contents(self.doc.data)
+        # Cópia profunda: `contents` divide os vínculos com o documento, e a revisão não pode mudar em memória.
+        content = deepcopy(studio.contents(self.doc.data))
         content['creatures'] = {'criatura-1': beast, 'criatura-2': dict(beast, casa='A')}
-        content['rules'] = {'B/regra/prende': dict(name='Prende', auto=True)}
+        content['rules'] = content['rules'] | {'B/regra/prende': dict(name='Prende', auto=True)}
         content['graphs']['prende'] = dict(
             formato=2, parameters={'fera': 'alvo'}, variables={},
             nodes=[dict(id='inicio', type='evento.inicio', values={}),

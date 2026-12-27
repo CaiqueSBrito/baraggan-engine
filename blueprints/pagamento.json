@@ -1,10 +1,10 @@
 {
   "formato": 1,
   "id": "pagamento",
-  "versao": 1,
+  "versao": 2,
   "titulo": "Pagamento",
   "grupo": "Partida",
-  "descricao": "Com a partida encerrada, o jogador recebe de quem tem a propriedade pagador: um NPC ou um objeto. O mesmo recibo nunca paga duas vezes, nem depois de fechar o jogo.",
+  "descricao": "Com a partida encerrada, o jogador recebe de quem tem a propriedade pagador, um NPC ou um objeto, ou em qualquer lugar. O mesmo recibo nunca paga duas vezes, nem depois de fechar o jogo.",
   "dono": "regra",
   "refs": {},
   "dados": {},
@@ -18,7 +18,7 @@
     },
     "valor": {
       "titulo": "Valor do sucesso",
-      "descricao": "Quanto o jogador recebe com o resultado sucesso.",
+      "descricao": "Quanto o jogador recebe com o resultado sucesso. Numa ocorrência, vale o contrato dela, se for maior. Zero: não há o que receber.",
       "min": 0,
       "max": 1000000000
     },
@@ -49,99 +49,749 @@
       "min": 0,
       "max": 30,
       "unidade": "s"
+    },
+    "grupo": {
+      "titulo": "Quem paga",
+      "descricao": "Propriedade de quem paga. Vazio: a tecla vale em qualquer lugar."
+    },
+    "dica": {
+      "titulo": "Dica",
+      "descricao": "Texto na tela enquanto há o que receber. Vazio: nenhum."
+    },
+    "aviso_falha": {
+      "titulo": "Aviso de falha",
+      "descricao": "Texto que aparece quando o recibo não pôde ser gravado."
     }
   },
   "graph": {
     "formato": 2,
     "nodes": [
-      {"id": "pedida", "type": "acao.pedida", "values": {"acao": "talk", "grupo": "pagador", "prioridade": 60}, "x": 292, "y": 12},
-      {"id": "ler_alcance", "type": "variavel.ler", "values": {}, "variavel": "alcance", "x": 12, "y": 12},
-      {"id": "resultado", "type": "partida.resultado", "values": {}, "x": 12, "y": 110},
-      {"id": "sucesso", "type": "valor.comparar_texto", "values": {"b": "sucesso"}, "x": 292, "y": 182},
-      {"id": "se_sucesso", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 12},
-      {"id": "parcial", "type": "valor.comparar_texto", "values": {"b": "parcial"}, "x": 572, "y": 134},
-      {"id": "se_parcial", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 12},
-      {"id": "guardar", "type": "variavel.gravar", "values": {}, "variavel": "combinado", "x": 852, "y": 134},
-      {"id": "ler_valor", "type": "variavel.ler", "values": {}, "variavel": "valor", "x": 572, "y": 256},
-      {"id": "guardar_parcial", "type": "variavel.gravar", "values": {}, "variavel": "combinado", "x": 1132, "y": 12},
-      {"id": "ler_valor_parcial", "type": "variavel.ler", "values": {}, "variavel": "valor_parcial", "x": 852, "y": 256},
-      {"id": "se_danificada", "type": "fluxo.condicao", "values": {}, "x": 1412, "y": 12},
-      {"id": "ler_danificada", "type": "variavel.ler", "values": {}, "variavel": "danificada", "x": 1132, "y": 134},
-      {"id": "resta", "type": "valor.calcular", "values": {"a": 100}, "operacao": "menos", "x": 852, "y": 354},
-      {"id": "ler_desconto", "type": "variavel.ler", "values": {}, "variavel": "desconto", "x": 572, "y": 354},
-      {"id": "fracao", "type": "valor.calcular", "values": {"b": 100}, "operacao": "dividido", "x": 1132, "y": 232},
-      {"id": "descontado", "type": "valor.calcular", "values": {}, "operacao": "vezes", "x": 1412, "y": 134},
-      {"id": "ler_combinado", "type": "variavel.ler", "values": {}, "variavel": "combinado", "x": 1132, "y": 354},
-      {"id": "descontar", "type": "variavel.gravar", "values": {}, "variavel": "combinado", "x": 1692, "y": 12},
-      {"id": "receber", "type": "partida.receber", "values": {}, "x": 1972, "y": 12},
-      {"id": "ler_recibo", "type": "variavel.ler", "values": {}, "variavel": "recibo", "x": 1692, "y": 134},
-      {"id": "se_soube", "type": "fluxo.condicao", "values": {}, "x": 2252, "y": 12},
-      {"id": "ler_pago", "type": "variavel.ler", "values": {}, "variavel": "pago", "x": 1972, "y": 158},
-      {"id": "marcar_volta", "type": "variavel.gravar", "values": {}, "variavel": "pago", "x": 2532, "y": 12},
-      {"id": "sabido", "type": "valor.nao", "values": {"a": false}, "x": 2252, "y": 280},
-      {"id": "emitir_volta", "type": "evento.emitir", "values": {"nome": "pago"}, "x": 2812, "y": 12},
-      {"id": "passar", "type": "acao.passar", "values": {}, "x": 3092, "y": 12},
-      {"id": "escrever", "type": "valor.texto", "values": {}, "x": 1972, "y": 256},
-      {"id": "ler_aviso", "type": "variavel.ler", "values": {}, "variavel": "aviso", "x": 1692, "y": 232},
-      {"id": "avisar", "type": "tela.avisar", "values": {}, "x": 2252, "y": 134},
-      {"id": "ler_tempo_aviso", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 1972, "y": 402},
-      {"id": "marcar", "type": "variavel.gravar", "values": {}, "variavel": "pago", "x": 2532, "y": 134},
-      {"id": "emitir", "type": "evento.emitir", "values": {"nome": "pago"}, "x": 2812, "y": 182}
+      {
+        "id": "pedida",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "talk",
+          "prioridade": 60
+        },
+        "x": 292,
+        "y": 12
+      },
+      {
+        "id": "ler_alcance",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance",
+        "x": 12,
+        "y": 12
+      },
+      {
+        "id": "resultado",
+        "type": "partida.resultado",
+        "values": {},
+        "x": 12,
+        "y": 110
+      },
+      {
+        "id": "sucesso",
+        "type": "valor.comparar_texto",
+        "values": {
+          "b": "sucesso"
+        },
+        "x": 292,
+        "y": 182
+      },
+      {
+        "id": "se_sucesso",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 572,
+        "y": 12
+      },
+      {
+        "id": "parcial",
+        "type": "valor.comparar_texto",
+        "values": {
+          "b": "parcial"
+        },
+        "x": 572,
+        "y": 134
+      },
+      {
+        "id": "se_parcial",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 852,
+        "y": 12
+      },
+      {
+        "id": "guardar",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "combinado",
+        "x": 852,
+        "y": 134
+      },
+      {
+        "id": "ler_valor",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "valor",
+        "x": 572,
+        "y": 256
+      },
+      {
+        "id": "guardar_parcial",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "combinado",
+        "x": 1132,
+        "y": 12
+      },
+      {
+        "id": "ler_valor_parcial",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "valor_parcial",
+        "x": 852,
+        "y": 256
+      },
+      {
+        "id": "se_danificada",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1412,
+        "y": 12
+      },
+      {
+        "id": "ler_danificada",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "danificada",
+        "x": 1132,
+        "y": 134
+      },
+      {
+        "id": "resta",
+        "type": "valor.calcular",
+        "values": {
+          "a": 100
+        },
+        "operacao": "menos",
+        "x": 852,
+        "y": 354
+      },
+      {
+        "id": "ler_desconto",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "desconto",
+        "x": 572,
+        "y": 354
+      },
+      {
+        "id": "fracao",
+        "type": "valor.calcular",
+        "values": {
+          "b": 100
+        },
+        "operacao": "dividido",
+        "x": 1132,
+        "y": 232
+      },
+      {
+        "id": "descontado",
+        "type": "valor.calcular",
+        "values": {},
+        "operacao": "vezes",
+        "x": 1412,
+        "y": 134
+      },
+      {
+        "id": "ler_combinado",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "combinado",
+        "x": 1132,
+        "y": 354
+      },
+      {
+        "id": "descontar",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "combinado",
+        "x": 1692,
+        "y": 12
+      },
+      {
+        "id": "receber",
+        "type": "partida.receber",
+        "values": {},
+        "x": 1972,
+        "y": 12
+      },
+      {
+        "id": "ler_recibo",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "recibo",
+        "x": 1692,
+        "y": 134
+      },
+      {
+        "id": "se_soube",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 2252,
+        "y": 12
+      },
+      {
+        "id": "ler_pago",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "pago",
+        "x": 1972,
+        "y": 158
+      },
+      {
+        "id": "marcar_volta",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "pago",
+        "x": 2532,
+        "y": 12
+      },
+      {
+        "id": "sabido",
+        "type": "valor.nao",
+        "values": {
+          "a": false
+        },
+        "x": 2252,
+        "y": 280
+      },
+      {
+        "id": "emitir_volta",
+        "type": "evento.emitir",
+        "values": {
+          "nome": "pago"
+        },
+        "x": 2812,
+        "y": 12
+      },
+      {
+        "id": "passar",
+        "type": "acao.passar",
+        "values": {},
+        "x": 3092,
+        "y": 12
+      },
+      {
+        "id": "escrever",
+        "type": "valor.texto",
+        "values": {},
+        "x": 1972,
+        "y": 256
+      },
+      {
+        "id": "ler_aviso",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso",
+        "x": 1692,
+        "y": 232
+      },
+      {
+        "id": "avisar",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 2252,
+        "y": 134
+      },
+      {
+        "id": "ler_tempo_aviso",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 1972,
+        "y": 402
+      },
+      {
+        "id": "marcar",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "pago",
+        "x": 2532,
+        "y": 134
+      },
+      {
+        "id": "emitir",
+        "type": "evento.emitir",
+        "values": {
+          "nome": "pago"
+        },
+        "x": 2812,
+        "y": 182
+      },
+      {
+        "id": "encerrou",
+        "type": "partida.encerrou",
+        "values": {},
+        "x": 12,
+        "y": 548
+      },
+      {
+        "id": "carregou",
+        "type": "partida.carregou",
+        "values": {},
+        "x": 292,
+        "y": 548
+      },
+      {
+        "id": "dica_sucesso",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 572,
+        "y": 548
+      },
+      {
+        "id": "dica_parcial",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 852,
+        "y": 548
+      },
+      {
+        "id": "dica_paga",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1132,
+        "y": 548
+      },
+      {
+        "id": "dica_ha",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1412,
+        "y": 548
+      },
+      {
+        "id": "mostrar_dica",
+        "type": "tela.dica",
+        "values": {},
+        "x": 1692,
+        "y": 548
+      },
+      {
+        "id": "tirar_dica",
+        "type": "tela.dica",
+        "values": {
+          "texto": ""
+        },
+        "x": 1972,
+        "y": 548
+      },
+      {
+        "id": "da_ocorrencia",
+        "type": "partida.dado",
+        "values": {
+          "nome": "a_receber"
+        },
+        "x": 12,
+        "y": 694
+      },
+      {
+        "id": "devido",
+        "type": "valor.calcular",
+        "values": {},
+        "operacao": "maior",
+        "x": 292,
+        "y": 694
+      },
+      {
+        "id": "deve",
+        "type": "valor.comparar",
+        "values": {
+          "b": 0
+        },
+        "operacao": ">",
+        "x": 572,
+        "y": 694
+      },
+      {
+        "id": "ha",
+        "type": "valor.comparar",
+        "values": {
+          "b": 0
+        },
+        "operacao": ">",
+        "x": 852,
+        "y": 694
+      },
+      {
+        "id": "se_ha",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1132,
+        "y": 694
+      },
+      {
+        "id": "avisar_falha",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1412,
+        "y": 694
+      },
+      {
+        "id": "ler_grupo",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "grupo",
+        "x": 1692,
+        "y": 694
+      },
+      {
+        "id": "ler_dica",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "dica",
+        "x": 1972,
+        "y": 694
+      },
+      {
+        "id": "ler_aviso_falha",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_falha",
+        "x": 12,
+        "y": 840
+      }
     ],
     "edges": [
-      ["ler_alcance.valor", "pedida.alcance"],
-      ["resultado.resultado", "sucesso.a"],
-      ["pedida.saida", "se_sucesso.entrada"],
-      ["sucesso.resultado", "se_sucesso.teste"],
-      ["resultado.resultado", "parcial.a"],
-      ["se_sucesso.falso", "se_parcial.entrada"],
-      ["parcial.resultado", "se_parcial.teste"],
-      ["se_sucesso.verdadeiro", "guardar.entrada"],
-      ["ler_valor.valor", "guardar.valor"],
-      ["se_parcial.verdadeiro", "guardar_parcial.entrada"],
-      ["ler_valor_parcial.valor", "guardar_parcial.valor"],
-      ["guardar.saida", "se_danificada.entrada"],
-      ["guardar_parcial.saida", "se_danificada.entrada"],
-      ["ler_danificada.valor", "se_danificada.teste"],
-      ["ler_desconto.valor", "resta.b"],
-      ["resta.resultado", "fracao.a"],
-      ["ler_combinado.valor", "descontado.a"],
-      ["fracao.resultado", "descontado.b"],
-      ["se_danificada.verdadeiro", "descontar.entrada"],
-      ["descontado.resultado", "descontar.valor"],
-      ["se_danificada.falso", "receber.entrada"],
-      ["descontar.saida", "receber.entrada"],
-      ["ler_recibo.valor", "receber.recibo"],
-      ["ler_combinado.valor", "receber.valor"],
-      ["receber.repetido", "se_soube.entrada"],
-      ["ler_pago.valor", "se_soube.teste"],
-      ["se_soube.falso", "marcar_volta.entrada"],
-      ["sabido.resultado", "marcar_volta.valor"],
-      ["marcar_volta.saida", "emitir_volta.entrada"],
-      ["se_parcial.falso", "passar.entrada"],
-      ["se_soube.verdadeiro", "passar.entrada"],
-      ["emitir_volta.saida", "passar.entrada"],
-      ["ler_aviso.valor", "escrever.modelo"],
-      ["ler_combinado.valor", "escrever.n"],
-      ["receber.feito", "avisar.entrada"],
-      ["escrever.texto", "avisar.texto"],
-      ["ler_tempo_aviso.valor", "avisar.segundos"],
-      ["avisar.saida", "marcar.entrada"],
-      ["sabido.resultado", "marcar.valor"],
-      ["marcar.saida", "emitir.entrada"]
+      [
+        "ler_alcance.valor",
+        "pedida.alcance"
+      ],
+      [
+        "resultado.resultado",
+        "sucesso.a"
+      ],
+      [
+        "pedida.saida",
+        "se_sucesso.entrada"
+      ],
+      [
+        "sucesso.resultado",
+        "se_sucesso.teste"
+      ],
+      [
+        "resultado.resultado",
+        "parcial.a"
+      ],
+      [
+        "se_sucesso.falso",
+        "se_parcial.entrada"
+      ],
+      [
+        "parcial.resultado",
+        "se_parcial.teste"
+      ],
+      [
+        "se_sucesso.verdadeiro",
+        "guardar.entrada"
+      ],
+      [
+        "se_parcial.verdadeiro",
+        "guardar_parcial.entrada"
+      ],
+      [
+        "ler_valor_parcial.valor",
+        "guardar_parcial.valor"
+      ],
+      [
+        "guardar.saida",
+        "se_danificada.entrada"
+      ],
+      [
+        "guardar_parcial.saida",
+        "se_danificada.entrada"
+      ],
+      [
+        "ler_danificada.valor",
+        "se_danificada.teste"
+      ],
+      [
+        "ler_desconto.valor",
+        "resta.b"
+      ],
+      [
+        "resta.resultado",
+        "fracao.a"
+      ],
+      [
+        "ler_combinado.valor",
+        "descontado.a"
+      ],
+      [
+        "fracao.resultado",
+        "descontado.b"
+      ],
+      [
+        "se_danificada.verdadeiro",
+        "descontar.entrada"
+      ],
+      [
+        "descontado.resultado",
+        "descontar.valor"
+      ],
+      [
+        "ler_recibo.valor",
+        "receber.recibo"
+      ],
+      [
+        "ler_combinado.valor",
+        "receber.valor"
+      ],
+      [
+        "receber.repetido",
+        "se_soube.entrada"
+      ],
+      [
+        "ler_pago.valor",
+        "se_soube.teste"
+      ],
+      [
+        "se_soube.falso",
+        "marcar_volta.entrada"
+      ],
+      [
+        "sabido.resultado",
+        "marcar_volta.valor"
+      ],
+      [
+        "marcar_volta.saida",
+        "emitir_volta.entrada"
+      ],
+      [
+        "se_parcial.falso",
+        "passar.entrada"
+      ],
+      [
+        "se_soube.verdadeiro",
+        "passar.entrada"
+      ],
+      [
+        "emitir_volta.saida",
+        "passar.entrada"
+      ],
+      [
+        "ler_aviso.valor",
+        "escrever.modelo"
+      ],
+      [
+        "ler_combinado.valor",
+        "escrever.n"
+      ],
+      [
+        "escrever.texto",
+        "avisar.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar.segundos"
+      ],
+      [
+        "avisar.saida",
+        "marcar.entrada"
+      ],
+      [
+        "sabido.resultado",
+        "marcar.valor"
+      ],
+      [
+        "marcar.saida",
+        "emitir.entrada"
+      ],
+      [
+        "ler_valor.valor",
+        "devido.b"
+      ],
+      [
+        "da_ocorrencia.numero",
+        "devido.a"
+      ],
+      [
+        "devido.resultado",
+        "guardar.valor"
+      ],
+      [
+        "descontar.saida",
+        "se_ha.entrada"
+      ],
+      [
+        "se_danificada.falso",
+        "se_ha.entrada"
+      ],
+      [
+        "ler_combinado.valor",
+        "ha.a"
+      ],
+      [
+        "ha.resultado",
+        "se_ha.teste"
+      ],
+      [
+        "se_ha.verdadeiro",
+        "receber.entrada"
+      ],
+      [
+        "se_ha.falso",
+        "passar.entrada"
+      ],
+      [
+        "receber.feito",
+        "tirar_dica.entrada"
+      ],
+      [
+        "tirar_dica.saida",
+        "avisar.entrada"
+      ],
+      [
+        "receber.falhou",
+        "avisar_falha.entrada"
+      ],
+      [
+        "encerrou.saida",
+        "dica_sucesso.entrada"
+      ],
+      [
+        "carregou.saida",
+        "dica_sucesso.entrada"
+      ],
+      [
+        "sucesso.resultado",
+        "dica_sucesso.teste"
+      ],
+      [
+        "dica_sucesso.verdadeiro",
+        "dica_paga.entrada"
+      ],
+      [
+        "dica_sucesso.falso",
+        "dica_parcial.entrada"
+      ],
+      [
+        "parcial.resultado",
+        "dica_parcial.teste"
+      ],
+      [
+        "dica_parcial.verdadeiro",
+        "dica_paga.entrada"
+      ],
+      [
+        "ler_pago.valor",
+        "dica_paga.teste"
+      ],
+      [
+        "dica_paga.falso",
+        "dica_ha.entrada"
+      ],
+      [
+        "devido.resultado",
+        "deve.a"
+      ],
+      [
+        "deve.resultado",
+        "dica_ha.teste"
+      ],
+      [
+        "dica_ha.verdadeiro",
+        "mostrar_dica.entrada"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_falha.segundos"
+      ],
+      [
+        "ler_grupo.valor",
+        "pedida.grupo"
+      ],
+      [
+        "ler_dica.valor",
+        "mostrar_dica.texto"
+      ],
+      [
+        "ler_aviso_falha.valor",
+        "avisar_falha.texto"
+      ]
     ],
     "parameters": {},
     "variables": {
-      "alcance": {"tipo": "number", "valor": 2.5, "ajustavel": true},
-      "valor": {"tipo": "number", "valor": 500, "ajustavel": true},
-      "valor_parcial": {"tipo": "number", "valor": 250, "ajustavel": true},
-      "desconto": {"tipo": "number", "valor": 10, "ajustavel": true},
-      "recibo": {"tipo": "text", "valor": "pagamento", "ajustavel": true},
-      "aviso": {"tipo": "text", "valor": "Pagamento recebido: {n}.", "ajustavel": true},
-      "tempo_aviso": {"tipo": "number", "valor": 4, "ajustavel": true},
-      "combinado": {"tipo": "number", "valor": 0, "ajustavel": false},
-      "pago": {"tipo": "bool", "valor": false, "ajustavel": false},
-      "danificada": {"tipo": "bool", "valor": false, "ajustavel": false, "escopo": "partida"}
+      "alcance": {
+        "tipo": "number",
+        "valor": 2.5,
+        "ajustavel": true
+      },
+      "valor": {
+        "tipo": "number",
+        "valor": 500,
+        "ajustavel": true
+      },
+      "valor_parcial": {
+        "tipo": "number",
+        "valor": 250,
+        "ajustavel": true
+      },
+      "desconto": {
+        "tipo": "number",
+        "valor": 10,
+        "ajustavel": true
+      },
+      "recibo": {
+        "tipo": "text",
+        "valor": "pagamento",
+        "ajustavel": true
+      },
+      "aviso": {
+        "tipo": "text",
+        "valor": "Pagamento recebido: {n}.",
+        "ajustavel": true
+      },
+      "tempo_aviso": {
+        "tipo": "number",
+        "valor": 4,
+        "ajustavel": true
+      },
+      "combinado": {
+        "tipo": "number",
+        "valor": 0,
+        "ajustavel": false
+      },
+      "pago": {
+        "tipo": "bool",
+        "valor": false,
+        "ajustavel": false
+      },
+      "danificada": {
+        "tipo": "bool",
+        "valor": false,
+        "ajustavel": false,
+        "escopo": "partida"
+      },
+      "grupo": {
+        "tipo": "text",
+        "valor": "pagador",
+        "ajustavel": true
+      },
+      "dica": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      },
+      "aviso_falha": {
+        "tipo": "text",
+        "valor": "Não foi possível gravar o recibo, e nada foi pago. Veja se há espaço no disco e tente de novo.",
+        "ajustavel": true
+      }
     }
   }
 }

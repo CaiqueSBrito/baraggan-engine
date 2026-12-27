@@ -17,6 +17,7 @@ void avisar(NodeCall& call) {
         call.stop("tela.avisar: segundos precisa ser um número finito e não negativo");
         return;
     }
+    if (call.text(0).empty()) return call.go(); // Vazio nos ajustes: o autor não quer o aviso.
     call.systems.screen->notice(call.text(0), static_cast<float>(seconds));
     call.go();
 }

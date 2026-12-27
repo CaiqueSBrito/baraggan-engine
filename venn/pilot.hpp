@@ -2,7 +2,9 @@
 
 #include "exploration.hpp"
 #include "inventory.hpp"
+#include <SDL3/SDL_scancode.h>
 #include <array>
+#include <functional>
 #include <optional>
 
 namespace venn {
@@ -13,6 +15,7 @@ struct Pilot {
     Movement input(Case&, Exploration&, const Room&, View&);
     bool done() const;
     const char* capture() const;
+    std::function<void(SDL_Scancode)> press; // Como no teclado: passa pelas folhas e pelas regras.
     const char* stage() const;  // Etapa em que o último quadro começou.
     bool flashlight() const;    // O roteiro apertou F neste quadro.
 
@@ -32,6 +35,7 @@ private:
  std::optional<Tool> equippedBefore_;
  // Etapa Probe: fase da prova (0 caçamba longe; 1 a 3 armadilha), a direção da parede onde a armadilha foi armada
  // e a próxima direção candidata à segunda recusa.
+ int waiting_ = 0; // Quadros à espera da dica do vestígio.
  int probe_ = 0, wallTry_ = 0;
  glm::vec3 trapWall_{};
     [[noreturn]] void fail(const char*, const Case&, const Exploration&, const View&) const;

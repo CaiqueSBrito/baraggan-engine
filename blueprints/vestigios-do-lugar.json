@@ -1,0 +1,610 @@
+{
+  "formato": 1,
+  "id": "vestigios-do-lugar",
+  "versao": 1,
+  "titulo": "Vestígios do lugar",
+  "grupo": "Investigação",
+  "descricao": "O jogador registra no caderno, uma vez cada, os vestígios que está vendo: os pontos da ocorrência e os objetos com a propriedade vestigio. Avisa os outros blueprints com o evento registrado.",
+  "dono": "regra",
+  "refs": {},
+  "dados": {},
+  "ajustes": {
+    "grupo": {
+      "titulo": "Grupo dos vestígios",
+      "descricao": "Propriedade que marca um objeto como vestígio."
+    },
+    "alcance": {
+      "titulo": "Alcance",
+      "descricao": "De quão longe dá para registrar. O vestígio com alcance próprio também respeita o dele.",
+      "min": 0.5,
+      "max": 100,
+      "unidade": "m"
+    },
+    "angulo": {
+      "titulo": "Ângulo da mira",
+      "descricao": "Abertura à frente do jogador em que o vestígio vale.",
+      "min": 1,
+      "max": 360,
+      "unidade": "°"
+    },
+    "dica": {
+      "titulo": "Dica",
+      "descricao": "Texto na tela com um vestígio à vista. {a} é a tecla."
+    },
+    "aviso": {
+      "titulo": "Aviso ao registrar",
+      "descricao": "{a} é o que foi para o caderno."
+    },
+    "aviso_longe": {
+      "titulo": "Aviso sem vestígio à vista",
+      "descricao": "Texto que aparece quando a tecla não acha um vestígio."
+    },
+    "aviso_todos": {
+      "titulo": "Aviso depois do resultado",
+      "descricao": "O mesmo, com a partida já encerrada."
+    },
+    "tempo_aviso": {
+      "titulo": "Tempo dos avisos",
+      "descricao": "Quanto tempo cada aviso fica na tela.",
+      "min": 0,
+      "max": 30,
+      "unidade": "s"
+    }
+  },
+  "graph": {
+    "formato": 2,
+    "nodes": [
+      {
+        "id": "pedida",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "collect"
+        },
+        "x": 12,
+        "y": 12
+      },
+      {
+        "id": "nao",
+        "type": "valor.nao",
+        "values": {
+          "a": true
+        },
+        "x": 292,
+        "y": 12
+      },
+      {
+        "id": "zerar",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "achou",
+        "x": 572,
+        "y": 12
+      },
+      {
+        "id": "cada",
+        "type": "fluxo.para_cada",
+        "values": {},
+        "x": 852,
+        "y": 12
+      },
+      {
+        "id": "se_ja",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1132,
+        "y": 12
+      },
+      {
+        "id": "quem",
+        "type": "jogador.quem",
+        "values": {},
+        "x": 1412,
+        "y": 12
+      },
+      {
+        "id": "ve",
+        "type": "alvo.ve",
+        "values": {},
+        "x": 1692,
+        "y": 12
+      },
+      {
+        "id": "se_ve",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1972,
+        "y": 12
+      },
+      {
+        "id": "sim",
+        "type": "valor.nao",
+        "values": {
+          "a": false
+        },
+        "x": 12,
+        "y": 158
+      },
+      {
+        "id": "marcar",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "achou",
+        "x": 292,
+        "y": 158
+      },
+      {
+        "id": "sobre",
+        "type": "alvo.descricao",
+        "values": {},
+        "x": 572,
+        "y": 158
+      },
+      {
+        "id": "registrar",
+        "type": "caderno.registrar",
+        "values": {
+          "tipo": "prova"
+        },
+        "x": 852,
+        "y": 158
+      },
+      {
+        "id": "mao",
+        "type": "jogador.usar_mao",
+        "values": {
+          "gesto": "pegar"
+        },
+        "x": 1132,
+        "y": 158
+      },
+      {
+        "id": "escrever",
+        "type": "valor.texto",
+        "values": {},
+        "x": 1412,
+        "y": 158
+      },
+      {
+        "id": "avisar",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1692,
+        "y": 158
+      },
+      {
+        "id": "tirar",
+        "type": "tela.dica",
+        "values": {
+          "texto": ""
+        },
+        "x": 1972,
+        "y": 158
+      },
+      {
+        "id": "emitir",
+        "type": "evento.emitir",
+        "values": {
+          "nome": "registrado"
+        },
+        "x": 12,
+        "y": 304
+      },
+      {
+        "id": "sair",
+        "type": "alvo.gravar",
+        "values": {
+          "valor": 0
+        },
+        "x": 292,
+        "y": 304
+      },
+      {
+        "id": "se_achou",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 572,
+        "y": 304
+      },
+      {
+        "id": "fim",
+        "type": "partida.resultado",
+        "values": {},
+        "x": 852,
+        "y": 304
+      },
+      {
+        "id": "se_fim",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1132,
+        "y": 304
+      },
+      {
+        "id": "avisar_todos",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1412,
+        "y": 304
+      },
+      {
+        "id": "avisar_longe",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1692,
+        "y": 304
+      },
+      {
+        "id": "mirou",
+        "type": "mira.mudou",
+        "values": {},
+        "x": 1972,
+        "y": 304
+      },
+      {
+        "id": "se_mirou",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 12,
+        "y": 450
+      },
+      {
+        "id": "tecla",
+        "type": "acao.tecla",
+        "values": {
+          "acao": "collect"
+        },
+        "x": 292,
+        "y": 450
+      },
+      {
+        "id": "escrever_dica",
+        "type": "valor.texto",
+        "values": {},
+        "x": 572,
+        "y": 450
+      },
+      {
+        "id": "mostrar_dica",
+        "type": "tela.dica",
+        "values": {},
+        "x": 852,
+        "y": 450
+      },
+      {
+        "id": "tirar_dica",
+        "type": "tela.dica",
+        "values": {
+          "texto": ""
+        },
+        "x": 1132,
+        "y": 450
+      },
+      {
+        "id": "ler_grupo",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "grupo",
+        "x": 1412,
+        "y": 450
+      },
+      {
+        "id": "ler_alcance",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance",
+        "x": 1692,
+        "y": 450
+      },
+      {
+        "id": "ler_angulo",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "angulo",
+        "x": 1972,
+        "y": 450
+      },
+      {
+        "id": "ler_achou",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "achou",
+        "x": 12,
+        "y": 596
+      },
+      {
+        "id": "ler_dica",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "dica",
+        "x": 292,
+        "y": 596
+      },
+      {
+        "id": "ler_aviso",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso",
+        "x": 572,
+        "y": 596
+      },
+      {
+        "id": "ler_aviso_longe",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_longe",
+        "x": 852,
+        "y": 596
+      },
+      {
+        "id": "ler_aviso_todos",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_todos",
+        "x": 1132,
+        "y": 596
+      },
+      {
+        "id": "ler_tempo_aviso",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 1412,
+        "y": 596
+      }
+    ],
+    "edges": [
+      [
+        "pedida.saida",
+        "zerar.entrada"
+      ],
+      [
+        "nao.resultado",
+        "zerar.valor"
+      ],
+      [
+        "zerar.saida",
+        "cada.entrada"
+      ],
+      [
+        "cada.corpo",
+        "se_ja.entrada"
+      ],
+      [
+        "se_ja.falso",
+        "se_ve.entrada"
+      ],
+      [
+        "quem.jogador",
+        "ve.de"
+      ],
+      [
+        "cada.alvo",
+        "ve.ate"
+      ],
+      [
+        "ve.resultado",
+        "se_ve.teste"
+      ],
+      [
+        "se_ve.verdadeiro",
+        "marcar.entrada"
+      ],
+      [
+        "sim.resultado",
+        "marcar.valor"
+      ],
+      [
+        "marcar.saida",
+        "registrar.entrada"
+      ],
+      [
+        "cada.alvo",
+        "sobre.alvo"
+      ],
+      [
+        "sobre.id",
+        "registrar.id"
+      ],
+      [
+        "sobre.texto",
+        "registrar.texto"
+      ],
+      [
+        "sobre.texto",
+        "escrever.a"
+      ],
+      [
+        "registrar.novo",
+        "mao.entrada"
+      ],
+      [
+        "cada.alvo",
+        "mao.alvo"
+      ],
+      [
+        "mao.saida",
+        "avisar.entrada"
+      ],
+      [
+        "escrever.texto",
+        "avisar.texto"
+      ],
+      [
+        "avisar.saida",
+        "tirar.entrada"
+      ],
+      [
+        "tirar.saida",
+        "emitir.entrada"
+      ],
+      [
+        "cada.alvo",
+        "emitir.alvo"
+      ],
+      [
+        "emitir.saida",
+        "sair.entrada"
+      ],
+      [
+        "cada.alvo",
+        "sair.alvo"
+      ],
+      [
+        "cada.fim",
+        "se_achou.entrada"
+      ],
+      [
+        "se_achou.falso",
+        "se_fim.entrada"
+      ],
+      [
+        "fim.encerrada",
+        "se_fim.teste"
+      ],
+      [
+        "se_fim.verdadeiro",
+        "avisar_todos.entrada"
+      ],
+      [
+        "se_fim.falso",
+        "avisar_longe.entrada"
+      ],
+      [
+        "mirou.saida",
+        "se_mirou.entrada"
+      ],
+      [
+        "mirou.achou",
+        "se_mirou.teste"
+      ],
+      [
+        "se_mirou.verdadeiro",
+        "mostrar_dica.entrada"
+      ],
+      [
+        "se_mirou.falso",
+        "tirar_dica.entrada"
+      ],
+      [
+        "tecla.tecla",
+        "escrever_dica.a"
+      ],
+      [
+        "escrever_dica.texto",
+        "mostrar_dica.texto"
+      ],
+      [
+        "ler_grupo.valor",
+        "cada.grupo"
+      ],
+      [
+        "ler_grupo.valor",
+        "mirou.grupo"
+      ],
+      [
+        "ler_grupo.valor",
+        "sair.nome"
+      ],
+      [
+        "ler_alcance.valor",
+        "ve.alcance"
+      ],
+      [
+        "ler_alcance.valor",
+        "mirou.alcance"
+      ],
+      [
+        "ler_angulo.valor",
+        "ve.angulo"
+      ],
+      [
+        "ler_angulo.valor",
+        "mirou.angulo"
+      ],
+      [
+        "ler_achou.valor",
+        "se_ja.teste"
+      ],
+      [
+        "ler_achou.valor",
+        "se_achou.teste"
+      ],
+      [
+        "ler_dica.valor",
+        "escrever_dica.modelo"
+      ],
+      [
+        "ler_aviso.valor",
+        "escrever.modelo"
+      ],
+      [
+        "ler_aviso_longe.valor",
+        "avisar_longe.texto"
+      ],
+      [
+        "ler_aviso_todos.valor",
+        "avisar_todos.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar.segundos"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_todos.segundos"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_longe.segundos"
+      ]
+    ],
+    "parameters": {},
+    "variables": {
+      "grupo": {
+        "tipo": "text",
+        "valor": "vestigio",
+        "ajustavel": true
+      },
+      "alcance": {
+        "tipo": "number",
+        "valor": 2.5,
+        "ajustavel": true
+      },
+      "angulo": {
+        "tipo": "number",
+        "valor": 70,
+        "ajustavel": true
+      },
+      "dica": {
+        "tipo": "text",
+        "valor": "[{a}] Registrar vestígio",
+        "ajustavel": true
+      },
+      "aviso": {
+        "tipo": "text",
+        "valor": "{a}",
+        "ajustavel": true
+      },
+      "aviso_longe": {
+        "tipo": "text",
+        "valor": "Aproxime-se e mire no vestígio.",
+        "ajustavel": true
+      },
+      "aviso_todos": {
+        "tipo": "text",
+        "valor": "Todos os vestígios já foram registrados.",
+        "ajustavel": true
+      },
+      "tempo_aviso": {
+        "tipo": "number",
+        "valor": 6,
+        "ajustavel": true
+      },
+      "achou": {
+        "tipo": "bool",
+        "valor": false,
+        "ajustavel": false
+      }
+    }
+  }
+}

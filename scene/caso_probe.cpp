@@ -48,6 +48,7 @@ struct StoryBench : Bench, Session {
         scene.domains.push_back(system.get());
     }
     void hurry(double speed, double target) override { times = speed; until = target; }
+    bool paces() const override { return true; } // Partida livre: o relógio é desta sonda.
     void skip(double seconds) override {
         place.seconds += seconds;
         if (place.seconds >= until) hurry(1,never); // Senão `advance` voltaria o relógio para `until`.
@@ -55,6 +56,8 @@ struct StoryBench : Bench, Session {
     void sky(int index) override { weather = index; }
     void store(const Ticket& ticket, bool saving) override { asked.emplace_back(ticket,saving); }
     std::filesystem::path file() const override { return path; }
+    bool pay(std::string_view id, std::string_view receipt, double value) override { return payReceipt(path,id,receipt,value); }
+    double fact(std::string_view) const override { return 0; }
 
     // Um quadro como o de main.cpp: o relógio corre `times` vezes, e os pedidos de gravar e carregar saem no fim.
     void frame() {
@@ -69,7 +72,10 @@ struct StoryBench : Bench, Session {
         }
         for (const auto& [ticket, saving] : std::exchange(asked,{})) {
             const std::string problem = saving ? saveSession(path,{*player,view,nullptr}) : loadSession(path,{*player,view,nullptr});
-            if (!saving && problem.empty()) return;
+            if (!saving && problem.empty()) {
+                player->returned(view);
+                return;
+            }
             std::array<Value,2> out;
             out[saving].text = problem;
             player->resume(ticket,saving && !problem.empty(),std::span(out).first(saving ? 2 : 1));
@@ -83,13 +89,15 @@ struct StoryBench : Bench, Session {
     }
     Json play(const std::string& verb, const Json& with) {
         if (verb == "quadros") return run(with), Json();
-        if (verb == "apertar") { // O que uma tecla faz: painel aberto fica com ela; senão, as regras.
+        if (verb == "apertar" || verb == "apertar_ja") { // O que uma tecla faz: painel aberto fica com ela; senão, as regras.
+            // `apertar_ja` roda só um quadro depois da tecla, sem a folga de `apertar`: a próxima tecla vem no quadro seguinte.
+            const int after = verb == "apertar" ? 2 : 1;
             targets.frame(view);
             const CaseAction* action = keys.named(with.get<std::string>());
-            if (system->cover() >= Cover::Panel) return system->key(action->key), run(2), Json("painel");
+            if (system->cover() >= Cover::Panel) return system->key(action->key), run(after), Json("painel");
             const ActionId id = PlayerActions::idOf(action->key,action->shift);
             const bool taken = player->request(id,true) || player->request(id,false);
-            return run(2), Json(taken);
+            return run(after), Json(taken);
         }
         if (verb == "tecla") {
             static const std::map<std::string,SDL_Scancode> codes{{"Esc",SDL_SCANCODE_ESCAPE},{"Enter",SDL_SCANCODE_RETURN},

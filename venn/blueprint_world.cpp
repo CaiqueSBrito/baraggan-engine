@@ -401,7 +401,8 @@ bool Machine::Impl::request(ActionId action, const Aim& aim, Host& host, bool ea
             const std::string_view group = read(instance, event.node, 1).text;
             const double reach = number(instance, event.node, 2, 2.2);
             const Targets* all = targets(instance, event.node);
-            if (instance.halted || aim.metres > reach || !grouped(properties, *all, aim.target, group)) continue;
+            if (instance.halted) continue;
+            if (!group.empty() && (aim.metres > reach || !grouped(properties, *all, aim.target, group))) continue;
         }
         asked.emplace_back(priority, i);
     }
@@ -496,9 +497,17 @@ void Machine::Impl::watchAim(Instance& instance, std::uint32_t wireIndex, Host& 
     const double reach = read(instance, nodeIndex, 0).number;
     const bool any = !given(instance, nodeIndex, 1);
     const std::string_view group = read(instance, nodeIndex, 1).text;
+    const bool wide = !any && given(instance, nodeIndex, 2);
+    const double angle = wide ? read(instance, nodeIndex, 2).number : 0;
     if (instance.halted) return;
-    const bool hit = aim.target && aim.metres <= reach && (any || grouped(properties, *all, aim.target, group));
-    const Target now = hit ? aim.target : Target{};
+    Target now{};
+    if (wide) {
+        const Target who = all->player();
+        const auto near = [&](const auto& one) { return all->sees(who, one.second, float(reach), float(angle)); };
+        gather(*all, group, *all->at(who), HUGE_VAL);
+        if (const auto seen = std::ranges::find_if(found, near); seen != found.end()) now = seen->second;
+    } else if (aim.target && aim.metres <= reach && (any || grouped(properties, *all, aim.target, group))) now = aim.target;
+    const bool hit = bool(now);
     if (same(now, wire.aimed.value.target)) return;
     std::array<Value, 2> data;
     data[0].boolean = hit;

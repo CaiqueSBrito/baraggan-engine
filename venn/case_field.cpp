@@ -99,7 +99,6 @@ void Case::wireModules() {
     });
     if (spec_.venn()) tutorial_.setRoute("Primeira noite", openingRoute);
     else routePending_ = false;
-    state.difficulty = tutorial_.difficulty;
 }
 
 void Case::feedConsequences(const Exploration& player, const View& view) {
@@ -170,7 +169,7 @@ void Case::consumeHits(const Exploration& player, const View& view) {
     state.hitCount = 0;
 }
 
-Notebook::Sources Case::buildSources() {
+Notebook::Sources Case::sources() {
     Notebook::Sources sources;
     sources.contract = spec_.contractor + " · " + spec_.upperId();
     sources.title = spec_.title;
@@ -245,7 +244,7 @@ Tutorial::Context Case::tutorialContext(const Exploration& player) const {
     ctx.handsOccupied = ctx.carrying = consequences_.carrying();
     ctx.usingInstrument = equipped.has_value() || player.held >= 0;
     ctx.watching = watch_;
-    ctx.cameraPreview = !inCab_ && !notebook_.visible() && !finished() &&
+    ctx.cameraPreview = !inCab_ && page() != "caderno" && !finished() &&
         equipped == Tool::Camera && inventory_.inHand(Tool::Camera) > 0;
     ctx.openingRoutePending = routePending_;
     ctx.openingStep = routePending_ ? routeStep_ : -1;
@@ -301,84 +300,35 @@ void Case::advanceRoute() {
     }
 }
 
-void Case::drawGuide() {
-    const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const ImVec2 work = viewport->WorkSize;
-    const float edge = std::clamp(work.x * .025f, 6.f, 24.f);
-    ImGui::SetNextWindowPos({viewport->WorkPos.x + edge, viewport->WorkPos.y + edge});
-    ImGui::SetNextWindowSize({std::max(1.f, std::min(work.x - 2.f * edge, 640.f)),
-                              std::max(1.f, work.y - 2.f * edge)});
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, {0.016f, 0.016f, 0.024f, 0.855f});
-    ImGui::PushStyleColor(ImGuiCol_Border, {0.7f, 0.585f, 0.35f, 0.545f});
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 11.f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {14.f, 12.f});
-    constexpr ImGuiWindowFlags panelFlags =
-        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
-        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar;
-    if (ImGui::Begin("Guia###venn_case_guide", nullptr, panelFlags)) {
-        ImGui::TextUnformatted(padHint("Guia de campo · F1 fecha", "Guia de campo · {B} fecha"));
-        ImGui::Spacing();
-        const ImVec2 origin = ImGui::GetCursorScreenPos();
-        const bool changed = tutorial_.drawModes(*ImGui::GetWindowDrawList(), origin,
-                                                 {ImGui::GetContentRegionAvail().x, 52.f},
-                                                 state.actors[Parasite].alive);
-        ImGui::Dummy({0.f, 58.f});
-        if (changed && audio_) audio_->ui("ui_move", .35f);
-        ImGui::SeparatorText("Controles");
-        static const std::string controls = [] {
-            std::string text;
-            int line = caseActions[0].line;
-            for (const auto& action : caseActions) {
-                if (!action.label) continue;
-                if (!text.empty()) text += action.line == line ? " · " : "\n";
-                text += action.label;
-                line = action.line;
-            }
-            return text;
-        }();
-        if (const char* pad = padGuide()) ImGui::TextWrapped("%s", pad);
-        else {
-            ImGui::TextWrapped("%s", controls.c_str());
-            ImGui::TextWrapped("%s", electronics_.controlsHelp());
-        }
-        ImGui::Spacing();
-        ImGui::TextDisabled("%s", padHint("Setas esquerda/direita trocam a dificuldade · F2 pula a rota guiada",
-                                          "{LB}/{RB} trocam a dificuldade"));
+std::string Case::controls() const {
+    std::string text;
+    int line = caseActions[0].line;
+    for (const auto& action : caseActions) {
+        if (!action.label) continue;
+        if (!text.empty()) text += action.line == line ? " · " : "\n";
+        text += action.label;
+        line = action.line;
     }
-    ImGui::End();
-    ImGui::PopStyleVar(2);
-    ImGui::PopStyleColor(2);
+    return text + "\n" + electronics_.controlsHelp();
 }
 
-void Case::drawReport() {
-    const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const ImVec2 work = viewport->WorkSize;
-    const float edge = std::clamp(work.x * .025f, 6.f, 24.f);
-    ImGui::SetNextWindowPos({viewport->WorkPos.x + edge, viewport->WorkPos.y + edge});
-    ImGui::SetNextWindowSize({std::max(1.f, std::min(work.x - 2.f * edge, 560.f)),
-                              std::max(1.f, work.y - 2.f * edge)});
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, {0.016f, 0.016f, 0.024f, 0.855f});
-    ImGui::PushStyleColor(ImGuiCol_Border, {0.7f, 0.585f, 0.35f, 0.545f});
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 11.f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {14.f, 12.f});
-    constexpr ImGuiWindowFlags panelFlags =
-        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
-        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar;
-    if (ImGui::Begin("Relatório###venn_case_report", nullptr, panelFlags)) {
-        const std::string heading = spec_.upperId() + " · " + spec_.title;
-        ImGui::TextUnformatted(heading.c_str());
-        ImGui::Spacing();
-        ImGui::SeparatorText("Situação");
-        if (!spec_.venn()) {
-            ImGui::TextWrapped("%s", finished() ? "Inspeção concluída." : "Inspeção em andamento.");
-            ImGui::Text("Vestígios registrados: %zu de %zu", tracesCollected(), spec_.traces.size());
-        } else {
-            ImGui::TextWrapped("%s", consequences_.reportStatus().c_str());
-            if (const std::string& note = consequences_.notice(); !note.empty())
-                ImGui::TextDisabled("%s", note.c_str());
-            ImGui::SeparatorText("Moradores");
-        }
-        for (int i = 0; spec_.venn() && i < Parasite; ++i) {
+std::string Case::stakes() const {
+    return state.actors[Parasite].alive ? Tutorial::modeHelp(tutorial_.difficulty) : "";
+}
+
+std::string Case::reportTitle() const { return spec_.upperId() + " · " + spec_.title; }
+
+std::vector<Dossier::Line> Case::reportLines() const {
+    using enum Line::Kind;
+    std::vector<Line> out{{Section, "Situação"}};
+    if (!spec_.venn()) {
+        out.push_back({Text, finished() ? "Inspeção concluída." : "Inspeção em andamento."});
+        out.push_back({Text, "Vestígios registrados: " + std::to_string(tracesCollected()) + " de " + std::to_string(spec_.traces.size())});
+    } else {
+        out.push_back({Text, consequences_.reportStatus()});
+        if (const std::string& note = consequences_.notice(); !note.empty()) out.push_back({Quiet, note});
+        out.push_back({Section, "Moradores"});
+        for (int i = 0; i < Parasite; ++i) {
             const ResidentState& resident = consequences_.resident(i);
             const char* text = resident.physical == Physical::Dead     ? "não sobreviveu"
                                : resident.buried                       ? "sob os escombros"
@@ -386,22 +336,17 @@ void Case::drawReport() {
                                : resident.physical == Physical::Stabilized ? "estabilizado"
                                : resident.physical == Physical::Injured ? "ferido, mas de pé"
                                                                         : "bem";
-            ImGui::BulletText("%s: %s", speakers[std::size_t(i)], text);
+            out.push_back({Item, std::string(speakers[std::size_t(i)]) + ": " + text});
         }
-        ImGui::SeparatorText("Pagamento");
-        ImGui::Text("Valor combinado: R$ %d,00", agreedPayment);
-        if (received_ > 0) ImGui::Text("Recebido: R$ %d,00", received_);
-        else if (!spec_.venn() && finished())
-            ImGui::Text("A receber: R$ %d,00", spec_.payout(state.damaged));
-        if (state.damaged)
-            ImGui::TextDisabled("Dano material registrado: desconto único de %d%% sobre o valor combinado.",
-                                spec_.damageDiscount);
-        ImGui::Spacing();
-        ImGui::TextDisabled("%s", padHint("F6 fecha", "{B} fecha"));
     }
-    ImGui::End();
-    ImGui::PopStyleVar(2);
-    ImGui::PopStyleColor(2);
+    out.push_back({Section, "Pagamento"});
+    const auto reais = [](const char* what, int amount) { return std::string(what) + ": R$ " + std::to_string(amount) + ",00"; };
+    out.push_back({Text, reais("Valor combinado", agreedPayment)});
+    if (received() > 0) out.push_back({Text, reais("Recebido", received())});
+    else if (!spec_.venn() && finished()) out.push_back({Text, reais("A receber", spec_.payout(state.damaged))});
+    if (state.damaged)
+        out.push_back({Quiet, "Dano material registrado: desconto único de " + std::to_string(spec_.damageDiscount) + "% sobre o valor combinado."});
+    return out;
 }
 
 void Case::settlePayment() {

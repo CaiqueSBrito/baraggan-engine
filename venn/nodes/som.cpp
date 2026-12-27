@@ -8,7 +8,7 @@ namespace {
 // Os sons da cena; nulo depois de parar o grafo.
 Sounds* sons(NodeCall& call, const char* node) {
     if (!call.systems.sounds)
-        call.stop(std::string(node) + ": esta cena não tem sons. Remova o nó ou abra uma cena sem ocorrência.");
+        call.stop(std::string(node) + ": esta cena não tem sons. Remova o nó ou abra uma cena com som.");
     return call.systems.sounds;
 }
 bool existe(NodeCall& call, const Sounds& sounds, const char* node, std::string_view clip) {
@@ -18,12 +18,12 @@ bool existe(NodeCall& call, const Sounds& sounds, const char* node, std::string_
 }
 
 void tocar(NodeCall& call) {
+    if (call.text(0).empty()) return call.go();
     Sounds* sounds = sons(call, "som.tocar");
     if (!sounds) return;
-    if (const auto clip = call.text(0); !clip.empty()) {
-        if (!existe(call, *sounds, "som.tocar", clip)) return;
-        sounds->play(clip, call.target(1), float(call.number(2, .6)));
-    }
+    const auto clip = call.text(0);
+    if (!existe(call, *sounds, "som.tocar", clip)) return;
+    sounds->play(clip, call.target(1), float(call.number(2, .6)));
     call.go();
 }
 void continuo(NodeCall& call) {

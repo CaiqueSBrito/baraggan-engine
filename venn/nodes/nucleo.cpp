@@ -61,6 +61,12 @@ void doGrupo(NodeCall& call) { call.out(0, call.in(call.target(0), call.text(1))
 
 void nome(NodeCall& call) { call.out(0, call.systems.targets->name(call.target(0))); }
 
+void descricao(NodeCall& call) {
+    const auto about = call.systems.targets->about(call.target(0));
+    call.out(0, about.id);
+    call.out(1, about.note.empty() ? std::string(about.name) : std::string(about.name).append(" - ").append(about.note));
+}
+
 void distancia(NodeCall& call) {
     const auto a = call.systems.targets->at(call.target(0)), b = call.systems.targets->at(call.target(1));
     if (!a || !b) {
@@ -143,7 +149,7 @@ void dica(NodeCall& call) {
     call.go();
 }
 
-constexpr std::array<NodeEntry, 14> kEntries{{
+constexpr std::array<NodeEntry, 15> kEntries{{
     {"evento.emitir", emitir},
     {"mira.alvo", miraAlvo},
     {"mira.superficie", miraSuperficie},
@@ -151,6 +157,7 @@ constexpr std::array<NodeEntry, 14> kEntries{{
     {"alvo.igual", igual},
     {"alvo.do_grupo", doGrupo},
     {"alvo.nome", nome},
+    {"alvo.descricao", descricao},
     {"alvo.distancia", distancia},
     {"alvo.ve", ve},
     {"alvo.mostrar", mostrar},

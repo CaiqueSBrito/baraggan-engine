@@ -45,6 +45,9 @@ namespace venn { const char* padGuide() { return nullptr; } }
 
 namespace {
 struct SceneBench final : ItemsBench, Session {
+    bool paces() const override { return true; } // Partida livre: o relógio é desta sonda.
+    bool pay(std::string_view id, std::string_view receipt, double value) override { return payReceipt(path,id,receipt,value); }
+    double fact(std::string_view) const override { return 0; }
     explicit SceneBench(const Json& plan)
         : ItemsBench(plan), path(plan.value("arquivo",std::string())), package(plan.at("pacote").get<std::string>()) {
         canvas.room = &room;

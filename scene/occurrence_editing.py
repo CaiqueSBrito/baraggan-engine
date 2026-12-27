@@ -17,6 +17,7 @@ import editing
 import export
 import house
 import occurrence
+import occurrence_rules
 import project
 from structure import Invalid
 import studio
@@ -63,6 +64,13 @@ def _target(field):
     """Campo de uma recusa como caminho JSON no manifesto; vazio quando ela é do arquivo inteiro."""
     path = re.sub(r'\[(\d+)\]', r'.\1', field).removeprefix('manifesto.')
     return '' if path in ('arquivo', 'raiz', 'manifesto') else '/' + path.replace('.', '/')
+
+
+
+def _notices(manifest, doc):
+    """Avisos de posição e a falta de regras, como o editor os mostra."""
+    missing = occurrence_rules.notice(manifest, doc)
+    return [*occurrence.position_notices(manifest, doc), *([dict(level='notice', target='/regras', text=missing)] if missing else [])]
 
 
 def _problem(detail, level='error', target=None, subject=''):
@@ -141,6 +149,7 @@ class Desk:
         self.directory = Path(directory)
         self.jobs, self.scenes, self.files = {}, {}, {}
         self.problems = []
+        self.renewed = False  # A última gravação pôs regras na cena.
 
     def request(self, action):
         op = action['op']
@@ -157,7 +166,8 @@ class Desk:
             raise ValueError(f'Operação de ocorrência desconhecida: {op}')
         if op == 'status':
             return dict(jobs=self._status())
-        return dict(self._listing(), saved=saved, jobs=self._status(), problems=self.problems)
+        return dict(self._listing(), saved=saved, jobs=self._status(), problems=self.problems,
+                    cena=op == 'save' and saved is not None and self.renewed)
 
     def prepared(self, document):
         """Pacote pronto de uma ocorrência sem casa neste bairro como ele está no disco."""
@@ -291,8 +301,7 @@ class Desk:
             raise Invalid(owner, 'token', 'token ausente',
                           'Consulte o token com ./engine/run works occurrence show.')
         valid, scene = self._accept(deepcopy(manifest), expected)
-        return dict(id=valid['id'], token=token(valid), manifesto=valid,
-                    avisos=occurrence.position_notices(valid, scene.doc))
+        return dict(id=valid['id'], token=token(valid), manifesto=valid, avisos=_notices(valid, scene.doc))
 
     def _save(self, action):
         """Grava o rascunho e devolve o id dele, ou None com o motivo da recusa em `problems`."""
@@ -301,7 +310,7 @@ class Desk:
         except Invalid as error:
             self.problems = [_problem(error.detail)]
             return None
-        self.problems = occurrence.position_notices(manifest, scene.doc)
+        self.problems = _notices(manifest, scene.doc)
         return manifest['id']
 
     def _accept(self, manifest, expected):
@@ -332,6 +341,15 @@ class Desk:
         if casa is not None and not valid['abertura']['cabine']:
             offset = scene.doc.buildings[casa].entities[casa].components['position'] if scene.doc.neighborhood else (0, 0, 0)
             occurrence._require_free_start(valid['abertura']['olho'], offset, owner)
+        self.renewed = False
+        if expected is None:
+            data, rules, created = occurrence_rules.complete(valid, scene.doc)
+            if rules:
+                manifest['regras'] = rules
+                valid = occurrence.validate(manifest, expected_id=identifier)
+            if created:
+                occurrence_rules.publish(scene.doc, data)
+                scene, self.renewed = self._site(valid, owner), True
         occurrence._save_manifest(path, _ordered(manifest, valid))
         return valid, scene
 

@@ -2,6 +2,7 @@
 #include "caso_partida.hpp"
 
 #include "../audio.hpp"
+#include "../dossier.hpp"
 #include "../exploration.hpp"
 #include "../gamepad.hpp"
 #include "../nodes/tela.hpp"
@@ -61,7 +62,28 @@ void endSheet() {
     ImGui::PopStyleColor();
 }
 
-class StoryScreen final : public Domain {
+// Folha de guia ou de relatório: presa à borda esquerda, com a altura da tela.
+bool beginPaper(const char* id, float width) {
+    const auto* viewport = ImGui::GetMainViewport();
+    const ImVec2 work = viewport->WorkSize;
+    const float edge = std::clamp(work.x * .025f, 6.f, 24.f);
+    ImGui::SetNextWindowPos({viewport->WorkPos.x + edge, viewport->WorkPos.y + edge});
+    ImGui::SetNextWindowSize({std::max(1.f, std::min(work.x - 2.f * edge, width)), std::max(1.f, work.y - 2.f * edge)});
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, {0.016f, 0.016f, 0.024f, 0.855f});
+    ImGui::PushStyleColor(ImGuiCol_Border, {0.7f, 0.585f, 0.35f, 0.545f});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 11.f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {14.f, 12.f});
+    return ImGui::Begin(id, nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
+                                     ImGuiWindowFlags_NoSavedSettings);
+}
+
+void endPaper() {
+    ImGui::End();
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(2);
+}
+
+class StoryScreen final : public Domain, Dossier {
 public:
     explicit StoryScreen(const SceneStage& stage)
         : systems_(stage.systems), player_(stage.player), renderer_(stage.renderer), audio_(stage.audio),
@@ -78,7 +100,7 @@ public:
     void save(Json& out) const override {
         state_.save(out);
         // Sem foto, nada além do JSON é gravado; a pasta é a do arquivo da partida.
-        notebook_.save(out["caderno"], systems_.session->file().parent_path().string());
+        state_.notebook().save(out["caderno"], systems_.session->file().parent_path().string());
     }
     void check(const Json& in) const override {
         state_.check(in);
@@ -88,30 +110,27 @@ public:
         trial.load(in["caderno"], systems_.session->file().parent_path().string());
     }
     void load(const Json& in) override {
-        open_ = Panel::None;
+        state_.turn({});
         state_.load(in);
-        notebook_.reset();
+        state_.notebook().reset();
         written_ = 0;
         if (!in.is_null()) {
-            notebook_.load(in["caderno"], systems_.session->file().parent_path().string());
+            state_.notebook().load(in["caderno"], systems_.session->file().parent_path().string());
             written_ = state_.notes().size(); // Já estão no caderno que voltou.
         }
     }
 
     bool panel(std::string_view name, bool open) override {
-        const Panel wanted = named(name);
-        if (wanted == Panel::None) return false;
-        if (open) show(wanted);
-        else if (open_ == wanted) show(Panel::None);
+        if (!std::ranges::contains(StoryState::pages, name)) return false;
+        if (open) state_.turn(name);
+        else if (state_.page() == name) state_.turn({});
         return true;
     }
     bool shows(std::string_view name) const override {
-        if (name == "conversa") return !state_.talking().empty();
-        const Panel wanted = named(name);
-        return wanted != Panel::None && open_ == wanted;
+        return name == "conversa" ? !state_.talking().empty() : !name.empty() && state_.page() == name;
     }
     Cover cover() const override {
-        if (state_.question() || !state_.talking().empty() || open_ != Panel::None) return Cover::Panel;
+        if (state_.question() || !state_.talking().empty() || !state_.page().empty()) return Cover::Panel;
         return state_.lesson() || !state_.objective().empty() || state_.times() != 1 ? Cover::Mark : Cover::None;
     }
 
@@ -131,42 +150,38 @@ public:
             }
             return true;
         }
-        if (open_ == Panel::None) return false;
-        if (open_ == Panel::Notebook && notebook_.editing()) return true;
-        // A tecla que abriu também fecha.
-        if (leave || pressed(scancode, open_ == Panel::Notebook ? "notebook" : open_ == Panel::Guide ? "guide" : "report"))
-            show(Panel::None);
-        else if (open_ == Panel::Notebook) {
-            if (scancode != SDL_SCANCODE_N) notebook_.key(scancode);
-        } else if (open_ == Panel::Guide && (scancode == SDL_SCANCODE_LEFT || scancode == SDL_SCANCODE_RIGHT))
-            turnDifficulty(scancode == SDL_SCANCODE_LEFT ? -1 : 1);
+        const auto page = state_.page();
+        if (page.empty()) return false;
+        if (state_.notebook().editing()) return true;
+        if (leave) {
+            state_.turn({});
+            return true;
+        }
+        // A tecla que abriu também fecha. A de outro painel fecha este e segue, para abrir o dela.
+        static constexpr std::pair<std::string_view, std::string_view> openers[]{
+            {"notebook", "caderno"}, {"guide", "guia"}, {"report", "relatorio"}, {"inventory", ""}, {"clinic", ""}};
+        for (const auto& [action, opens] : openers) if (pressed(scancode, action)) {
+            state_.turn({});
+            return opens == page;
+        }
+        if (page == "caderno") return scancode == SDL_SCANCODE_N || state_.notebook().key(scancode); // Lá, N fecharia o caderno por fora de `turn`.
+        if (page != "guia" || (scancode != SDL_SCANCODE_LEFT && scancode != SDL_SCANCODE_RIGHT)) return false;
+        turnDifficulty(scancode == SDL_SCANCODE_LEFT ? -1 : 1);
         return true;
     }
 
     void draw(const View&) override {
         if (state_.question()) drawQuestion();
         else if (!state_.talking().empty()) drawTalk();
-        else if (open_ == Panel::Notebook) drawNotebook();
-        else if (open_ == Panel::Guide) drawGuide();
-        else if (open_ == Panel::Report) drawReport();
+        else if (state_.page() == "caderno") drawNotebook();
+        else if (state_.page() == "guia") drawGuide();
+        else if (state_.page() == "relatorio") drawReport();
         else drawMarks();
         if (cover() != Cover::Mark || state_.times() == 1) return;
         drawClock();
     }
 
 private:
-    enum class Panel : std::uint8_t { None, Notebook, Guide, Report };
-
-    static Panel named(std::string_view name) {
-        return name == "caderno" ? Panel::Notebook : name == "guia" ? Panel::Guide : name == "relatorio" ? Panel::Report : Panel::None;
-    }
-    void show(Panel next) {
-        if (open_ == next) return;
-        open_ = next;
-        if (next == Panel::Notebook) notebook_.open();
-        else notebook_.close();
-        audio_.ui("ui_move", .3f);
-    }
     bool pressed(SDL_Scancode code, std::string_view action) const {
         const auto wanted = systems_.actions->find(action);
         return wanted && *wanted == ActionId(std::uint16_t(code));
@@ -195,7 +210,7 @@ private:
     void turnDifficulty(int by) {
         if (!state_.chosenDifficulty()) return;
         state_.difficulty((state_.difficulty() + by + Tutorial::modeCount) % Tutorial::modeCount);
-        audio_.ui("ui_move", .3f);
+        audio_.ui("ui_move", .35f);
     }
 
     // Uma linha de lista, com o foco do teclado e do controle.
@@ -257,29 +272,52 @@ private:
         if (chosen) choose(*chosen);
     }
 
-    void drawNotebook() {
+    Dossier& papers() { return state_.dossier() ? *state_.dossier() : *this; }
+
+    // As folhas de uma partida sem ocorrência.
+    std::string reportTitle() const override { return "Relatório"; }
+    std::vector<Line> reportLines() const override {
+        std::vector<Line> out{{Line::Kind::Text, state_.result().empty() ? "Em andamento." : resultName() + "."}};
+        if (!state_.reason().empty()) out.push_back({Line::Kind::Quiet, state_.reason()});
+        if (const double paid = state_.received(); paid > 0) {
+            out.push_back({Line::Kind::Section, "Recebido"});
+            out.push_back({Line::Kind::Text, std::format("{:.0f}", paid)});
+        }
+        return out;
+    }
+    Notebook::Sources sources() override {
         Notebook::Sources sources;
         sources.contract = "CADERNO DE CAMPO";
-        sources.title = systems_.story->result().empty() ? "Em andamento" : resultName();
+        sources.title = state_.result().empty() ? "Em andamento" : resultName();
         sources.heading = "REGISTROS";
         sources.brief = state_.objective().empty() ? "Sem objetivo marcado." : "Objetivo: " + state_.objective();
         sources.clock = clockText(daySecond());
         sources.floors = floors();
-        notebook_.draw(sources, renderer_, audio_);
-        if (!notebook_.visible()) open_ = Panel::None; // Fechado pelo botão da janela.
-        if (auto notice = notebook_.takeNotice(); notice && systems_.screen) systems_.screen->notice(*notice, 3);
+        return sources;
+    }
+    std::string controls() const override { return systems_.actions->guide(); }
+    std::string stakes() const override {
+        return state_.difficulty() > 1 ? "As lições não aparecem nesta dificuldade." : "As lições aparecem na tela.";
+    }
+    std::string tip() const override { return {}; }
+
+    void drawNotebook() {
+        Notebook& book = state_.notebook();
+        book.draw(papers().sources(), renderer_, audio_);
+        if (!book.visible()) state_.turn({}); // Fechado pelo botão da janela.
+        if (auto notice = book.takeNotice(); notice && systems_.screen) systems_.screen->notice(*notice, 3);
     }
 
     // Os registros e as fotos novas entram no caderno no mesmo quadro: a partida salva leva os dois.
     void write() {
         for (Photo& photo : state_.takePhotos()) {
-            notebook_.addPhoto(std::move(photo));
-            notebook_.takeNotice(); // Quem avisa é o blueprint.
+            state_.notebook().addPhoto(std::move(photo));
+            state_.notebook().takeNotice(); // Quem avisa é o blueprint.
         }
         for (; written_ < state_.notes().size(); ++written_) {
             const auto& one = state_.notes()[written_];
-            if (one.kind == "nota") notebook_.note(one.text);
-            else notebook_.record(one.kind == "prova" ? Notebook::Kind::Evidence : one.kind == "relato" ? Notebook::Kind::Testimony
+            if (one.kind == "nota") state_.notebook().note(one.text);
+            else state_.notebook().record(one.kind == "prova" ? Notebook::Kind::Evidence : one.kind == "relato" ? Notebook::Kind::Testimony
                                                                                  : Notebook::Kind::Sample, one.text);
         }
     }
@@ -308,8 +346,9 @@ private:
     }
 
     void drawGuide() {
-        if (beginSheet("##guia", {.03f, .06f}, {0, 0}, 640)) {
-            ImGui::TextColored(theme::amber, "Guia");
+        if (beginPaper("Guia###guia", 640)) {
+            const std::string top = std::format("Guia de campo · {} fecha", systems_.actions->key("guide"));
+            wrapped(padHint(top.c_str(), "Guia de campo · {B} fecha"));
             ImGui::Spacing();
             if (state_.chosenDifficulty()) {
                 ImGui::AlignTextToFramePadding();
@@ -320,15 +359,19 @@ private:
                 ImGui::TextUnformatted(Tutorial::modeName(Difficulty(state_.difficulty())));
                 ImGui::SameLine();
                 if (ImGui::Button(">")) turnDifficulty(1);
-                quiet(state_.difficulty() > 1 ? "As lições não aparecem nesta dificuldade." : "As lições aparecem na tela.");
-                ImGui::Spacing();
+                if (const auto text = papers().stakes(); !text.empty()) quiet(text);
             }
+            ImGui::SeparatorText("Controles");
             const char* pad = padGuide();
-            wrapped(pad ? pad : systems_.actions->guide());
-            ImGui::Spacing();
-            quiet(padHint("Esc fecha", "{B} fecha"));
+            wrapped(pad ? pad : papers().controls());
+            if (state_.chosenDifficulty()) {
+                std::string keys = "Setas esquerda/direita trocam a dificuldade";
+                if (const auto more = papers().tip(); !more.empty()) keys += " · " + more;
+                ImGui::Spacing();
+                quiet(padHint(keys.c_str(), "{LB}/{RB} trocam a dificuldade"));
+            }
         }
-        endSheet();
+        endPaper();
     }
 
     std::string resultName() const {
@@ -337,23 +380,24 @@ private:
     }
 
     void drawReport() {
-        if (beginSheet("##relatorio", {.03f, .06f}, {0, 0}, 560)) {
-            ImGui::TextColored(theme::amber, "Relatório");
+        if (beginPaper("Relatório###relatorio", 560)) {
+            wrapped(papers().reportTitle());
             ImGui::Spacing();
-            wrapped(state_.result().empty() ? "Em andamento." : resultName() + ".");
-            if (!state_.reason().empty()) quiet(state_.reason());
-            if (const double paid = state_.received(); paid > 0) {
-                ImGui::SeparatorText("Recebido");
-                ImGui::Text("%.0f", paid);
+            for (const auto& line : papers().reportLines()) switch (line.kind) {
+            case Line::Kind::Section: ImGui::SeparatorText(line.text.c_str()); break;
+            case Line::Kind::Text: wrapped(line.text); break;
+            case Line::Kind::Item: ImGui::BulletText("%s", line.text.c_str()); break;
+            case Line::Kind::Quiet: quiet(line.text); break;
             }
             for (const auto& line : state_.report()) {
                 ImGui::SeparatorText(line.title.c_str());
                 wrapped(line.text);
             }
             ImGui::Spacing();
-            quiet(padHint("Esc fecha", "{B} fecha"));
+            const std::string closes = std::string(systems_.actions->key("report")) + " fecha";
+            quiet(padHint(closes.c_str(), "{B} fecha"));
         }
-        endSheet();
+        endPaper();
     }
 
     void drawCard(const char* id, const char* heading, const std::string& text, std::string_view action, float& y) {
@@ -395,9 +439,7 @@ private:
     Renderer& renderer_;
     Audio& audio_;
     StoryState state_;
-    Notebook notebook_;
     std::size_t written_ = 0; // Registros que já estão no caderno.
-    Panel open_ = Panel::None;
     int row_ = 0; // A linha com o foco na conversa ou na pergunta.
 };
 }  // namespace

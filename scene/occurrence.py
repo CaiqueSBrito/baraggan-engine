@@ -12,6 +12,7 @@ import cast
 import construction
 import editing
 import house
+import occurrence_rules
 import project
 import species_schema
 import studio
@@ -878,6 +879,11 @@ def create(
     _check_rules_place(validated, doc, owner)
     if path.exists():
         raise Invalid(owner, 'id', f'ocorrência "{occ_id}" já existe', 'Escolha outro ID.')
+    data, rules, created = occurrence_rules.complete(validated, doc)
+    if created:
+        occurrence_rules.publish(doc, data)
+    if rules:
+        validated = validate(dict(validated, regras=rules), expected_id=occ_id)
     _save_manifest(path, validated)
     return validated
 
@@ -901,6 +907,9 @@ def prepare(identifier, *, district=None):
     doc = _district(district if district is not None else place['bairro'], owner, 'local.bairro')
     _check_player_place(manifest, doc, owner)
     _check_rules_place(manifest, doc, owner)
+    waiting = occurrence_rules.notice(manifest, doc)
+    if waiting:
+        raise Invalid(owner, 'regras', 'faltam regras desta ocorrência', waiting)
     casa = place['casa']
     _site(doc, casa, owner)
     token = studio.revision(doc)

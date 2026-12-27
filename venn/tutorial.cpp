@@ -79,11 +79,6 @@ constexpr const char* modeHelps[] = {
 
 constexpr const char* skipLabel = "F2 · Pular instruções e salvar";
 
-Difficulty cycled(Difficulty mode, int delta) {
-    const int count = Tutorial::modeCount;
-    return static_cast<Difficulty>((static_cast<int>(mode) + delta + count) % count);
-}
-
 struct Frame {
     ImVec2 origin;
     float scale;
@@ -165,46 +160,6 @@ bool Tutorial::takeSkip() {
     return taken;
 }
 
-void Tutorial::cycleMode(int delta) { difficulty = cycled(difficulty, delta); }
-
-bool Tutorial::drawModes(ImDrawList& list, ImVec2 origin, ImVec2 size, bool threatActive) {
-    const Canvas canvas{list, frameFor(origin, size)};
-    const ImVec2 mouse = ImGui::GetIO().MousePos;
-    const bool clicked = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-
-    // Botões "<", nome do modo e ">", nas coordenadas de referência do guia.
-    constexpr float buttonX[] = {386.f, 452.f, 669.f};
-    constexpr float buttonWidth[] = {65.f, 216.f, 65.f};
-    constexpr int buttonDelta[] = {-1, 1, 1};
-    constexpr float buttonY = 670.f;
-    constexpr float buttonHeight = 50.f;
-
-    bool changed = false;
-    const auto inside = [&](int i) {
-        const ImVec2 min = canvas.at(buttonX[i], buttonY);
-        const ImVec2 max = canvas.at(buttonX[i] + buttonWidth[i], buttonY + buttonHeight);
-        return mouse.x >= min.x && mouse.x <= max.x && mouse.y >= min.y && mouse.y <= max.y;
-    };
-    for (int i = 0; i < 3; ++i) {
-        if (clicked && inside(i)) {
-            cycleMode(buttonDelta[i]);
-            changed = true;
-        }
-    }
-
-    canvas.text(140, 666, 240, 22, inkColor, "Dificuldade");
-    for (int i = 0; i < 3; ++i) {
-        const bool hot = inside(i);
-        if (hot) canvas.fill(buttonX[i], buttonY, buttonWidth[i], buttonHeight, charcoal);
-        canvas.outline(buttonX[i], buttonY, buttonWidth[i], buttonHeight, hot ? amberColor : fineLine);
-        const char* label = i == 0 ? "<" : i == 1 ? modeName(difficulty) : ">";
-        canvas.text(buttonX[i] + 14, buttonY + 12, buttonWidth[i] - 28, 24, hot ? amberColor : inkColor, label);
-    }
-
-    if (threatActive) canvas.text(140, 725, 1290, 23, mutedColor, modeHelp(difficulty));
-    return changed;
-}
-
 void Tutorial::observe(const Context& context, float dt) {
     last_ = context;
     if (difficulty != syncedDifficulty_) {
@@ -258,10 +213,6 @@ void Tutorial::completeAction(Action action) {
         if ((completed_ & homeActions) == homeActions) complete(Lesson::Home);
         break;
     }
-}
-
-void Tutorial::completeCut(Lesson lesson, bool cutInFocus) {
-    if (contextualEnabled() && cutInFocus) complete(lesson);
 }
 
 void Tutorial::setPending(Lesson lesson, bool pending) {

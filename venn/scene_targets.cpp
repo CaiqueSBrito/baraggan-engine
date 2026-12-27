@@ -218,6 +218,12 @@ std::optional<vec3> SceneTargets::at(const Target& target) const {
     return owner->at;
 }
 
+Targets::About SceneTargets::about(const Target& target) const {
+    if (const Being* one = being(target)) return {one->id, one->name, one->note};
+    if (const Thing* owner = thing(target)) return {owner->id, name(target), {}};
+    return {};
+}
+
 std::string_view SceneTargets::name(const Target& target) const {
     if (target.kind == Kind::Point) return "ponto";
     if (same(target, player())) return player_->who().name;
@@ -286,7 +292,7 @@ Aim SceneTargets::cast(vec3 eye, vec3 way, float reach) const {
     const Being* first = nullptr;
     for (const Being& one : beings()) {
         const Target owner{one.kind, one.index, one.serial};
-        if (!visible(owner)) continue;
+        if (one.radius <= 0 || !visible(owner)) continue;
         meet(volume(one), owner);
         if (same(found.target, owner)) first = &one;
     }
@@ -323,7 +329,8 @@ bool SceneTargets::sees(const Target& from, const Target& to, float reach, float
     const bool self = from.kind == Kind::Player;
     const vec3 eye = self ? view_->eye : *place + vec3(0, who ? eyes * who->height : .1f, 0);
     const float away = glm::distance(eye, *goal);
-    if (away > reach) return false;
+    const Being* seen = being(to);
+    if (away > reach || (seen && seen->reach > 0 && away > seen->reach)) return false;
     if (away < .001f) return true;
     const vec3 way = (*goal - eye) / away;
     const Being* left = from.kind == Kind::Placed ? being(from) : nullptr;
@@ -332,14 +339,25 @@ bool SceneTargets::sees(const Target& from, const Target& to, float reach, float
         const vec3 front = self ? view_->forward : vec3(std::sin(yaw), 0, std::cos(yaw));
         if (glm::dot(way, front) < std::cos(glm::radians(degrees * .5f))) return false;
     }
-    const RayHit hit = player_->sweep(eye, way, away, 0, thing(from));
+    // A caixa de colisão cobre reentrâncias do móvel (tampo sob a tampa aberta, prateleira): um ponto pousado ali é
+    // visto por cima dela.
+    vec3 spot = *goal;
+    if (seen && seen->height == 0) for (int i = room_->doors; i < int(room_->bodies.size()); ++i) {
+        if (!active(*room_, i)) continue;
+        const Body body = posed(*room_, *view_, i);
+        const vec2 offset = glm::abs(local(body, spot));
+        if (offset.x <= body.half.x && offset.y <= body.half.y && body.bottom <= spot.y && body.top > spot.y &&
+            body.top < goal->y + .6f) spot.y = body.top + .01f;
+    }
+    const float path = glm::distance(eye, spot);
+    const RayHit hit = player_->sweep(eye, (spot - eye) / path, path, 0, thing(from));
     const Thing* owner = thing(to);
     if (owner && owner->body >= 0 && hit.body >= owner->body && hit.body < owner->body + owner->bodies) return true;
     // O ponto pode estar na face da parede, e a lâmpada, dentro da luminária.
     float slack = .05f;
     if (to.kind == Kind::Light)
         slack = room_->lightRadii[std::size_t(std::ranges::find(room_->lightIds, owner->id) - room_->lightIds.begin())];
-    return hit.distance >= away - slack;
+    return hit.distance >= path - slack;
 }
 
 bool SceneTargets::reaches(const Target& from, const Target& to) const {

@@ -229,7 +229,8 @@ Json OccurrencePanel::receive(const Json& operation, const Json& reply) {
     draft = checkpoint = saved = row->at("manifest");
     token = row->at("token");
     drop();
-    if (op != "save" || here(saved.at("local"))) return nullptr;
+    // O editor guarda uma cópia da cena: se a ocorrência pôs regras nela, o lugar reabre mesmo já estando aberto.
+    if (op != "save" || (here(saved.at("local")) && !reply.value("cena",false))) return nullptr;
     auto place = address(saved.at("local"));
     place["op"] = "open";
     place["id"] = saved.at("id");

@@ -10,6 +10,9 @@
 
 namespace venn::blueprint_detail {
 
+// Saídas `exec` de um nó: o catálogo recusa mais que isso.
+constexpr std::size_t kMaxExits = 3;
+
 [[noreturn]] void fail(std::string message);
 std::string display(const nlohmann::json& value);
 void checkObject(const nlohmann::json& value, const std::string& where);
@@ -90,7 +93,7 @@ struct Node {
     Input a, b;
     std::uint32_t extra = 0; // Entradas de valor a partir do terceiro pino: em Program::extraInputs.
     std::uint8_t extraCount = 0;
-    OutRef outs[2]; // Saídas `exec`, na ordem do catálogo.
+    OutRef outs[kMaxExits]; // Saídas `exec`, na ordem do catálogo.
     std::uint32_t data = 0; // Primeira saída de valor: em Instance::cache se o nó é de valor; senão, em Wire::data.
     std::uint8_t dataCount = 0;
     std::uint32_t variable = Machine::kNoInstance;

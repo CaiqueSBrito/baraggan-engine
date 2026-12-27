@@ -39,6 +39,22 @@ std::string saveSession(const std::filesystem::path& path, const SessionScene& s
     }
 }
 
+bool payReceipt(const std::filesystem::path& path, std::string_view id, std::string_view receipt, double value) {
+    try {
+        std::error_code error;
+        if (path.empty() || !std::filesystem::exists(path, error)) return true;
+        std::ifstream file(path, std::ios::binary | std::ios::ate);
+        expect(bool(file));
+        auto document = readDocument(file);
+        const auto saved = Json::json_pointer("/mundo/caso/partida");
+        if (!document.contains(saved) || document[saved] != id) return true;
+        document["mundo"]["caso"]["recibos"][std::string(receipt)] = value;
+        return writeDocument(path, document);
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 std::string loadSession(const std::filesystem::path& path, const SessionScene& scene) {
     std::error_code error;
     const auto status = std::filesystem::status(path, error);

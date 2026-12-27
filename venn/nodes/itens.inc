@@ -16,12 +16,6 @@ VENN_BLUEPRINT_NODE("item.recolher", "Recolher item", "Itens", action, "cena", "
     "Tira da cena o que foi colocado e devolve a unidade à mão. Com a mão cheia, segue por recusado.")
 VENN_BLUEPRINT_NODE("item.painel", "Abrir inventário", "Itens", action, "cena", "entrada:exec,deposito:bool!|saida:exec",
     "Abre o inventário e para o jogo até ele fechar. Com depósito, o jogador também retira e guarda.")
-VENN_BLUEPRINT_NODE("jogador.pode", "Jogador pode usar", "Jogador", value, "", "item:text!|resultado:bool",
-    "Informa se o personagem jogado sabe carregar este equipamento. Item criado no projeto, todos sabem.")
-VENN_BLUEPRINT_NODE("jogador.lanterna", "Lanterna do jogador", "Jogador", action, "cena", "entrada:exec,ligada:bool!|saida:exec",
-    "Acende ou apaga a lanterna do jogador.")
-VENN_BLUEPRINT_NODE("jogador.lanterna_acesa", "Lanterna acesa", "Jogador", value, "", "|resultado:bool",
-    "Informa se a lanterna do jogador está acesa.")
 VENN_BLUEPRINT_NODE("golpe.desferir", "Desferir golpe", "Golpes", action, "cena", "entrada:exec,alcance:number!,projeteis:number!,abertura:number!,tremor:number|saida:exec",
     "Atinge o que está à frente do jogador, com um ou mais projéteis. A abertura espalha os projéteis e o tremor desvia a mira, os dois em metros a cada metro.")
 VENN_BLUEPRINT_PIN("golpe.desferir", "alcance", "0.1..200")

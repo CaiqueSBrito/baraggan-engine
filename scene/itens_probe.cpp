@@ -161,7 +161,7 @@ struct ItemsBench : Bench {
             return out;
         }
         if (verb == "ruido") return scene.sounds->noise(the(with[0]),with[1]), Json();
-        if (verb == "lanterna") return items.torch();
+        if (verb == "lanterna") return view.flashlight;
         if (verb == "firme") return items.braced();
         if (verb == "destaques") {
             Json state;

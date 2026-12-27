@@ -19,7 +19,8 @@ LEFT_OUT = {'main.cpp', 'menu.cpp', 'title.cpp', 'camera.cpp', 'gamepad.cpp', 'r
 SOURCES = ('scene/case_probe.cpp', *(f'venn/{p.name}' for p in sorted((ENGINE / 'venn').glob('*.cpp'))
                                       if p.name not in LEFT_OUT and not p.name.startswith('editor')),
            *(f'venn/{folder}/{p.name}' for folder in ('nodes', 'domains')
-             for p in sorted((ENGINE / 'venn' / folder).glob('*.cpp'))))
+             for p in sorted((ENGINE / 'venn' / folder).glob('*.cpp'))),
+*(f'build/_deps/imgui-src/{name}.cpp' for name in ('imgui', 'imgui_draw', 'imgui_tables', 'imgui_widgets', 'misc/cpp/imgui_stdlib')))
 FLAGS = ('-I', ENGINE / 'build', '-I', ENGINE / 'build/_deps/jolt-src', '-iquote', ENGINE / 'venn')
 
 
@@ -53,9 +54,9 @@ class CaseSave(unittest.TestCase):
             self.assertAlmostEqual(got, want, places=3)
 
     def test_carrega_o_personagem_salvo(self):
-        self.assertEqual(self.run_probe('salvar', 'ana')['feedback'], 'Sessão salva.')
+        self.assertEqual(self.run_probe('salvar', 'ana')['feedback'], '')
         loaded = self.run_probe('carregar', 'bane')
-        self.assertEqual(loaded['feedback'], 'Sessão carregada.')
+        self.assertEqual(loaded['feedback'], '')
         self.assertEqual(loaded['caso_jogador'], 'ana')
         self.assertEqual(loaded['jogador'], 'ana')
         ana = self.run_probe('novo', 'ana')['inventario']
@@ -72,7 +73,7 @@ class CaseSave(unittest.TestCase):
         del document['caso']['jogador']
         path.write_text(json.dumps(document), encoding='utf-8')
         loaded = self.run_probe('carregar', 'bane')
-        self.assertEqual(loaded['feedback'], 'Sessão carregada.')
+        self.assertEqual(loaded['feedback'], '')
         self.assertEqual(loaded['caso_jogador'], 'bane')
         self.assertEqual(loaded['jogador'], 'bane')
 
@@ -105,7 +106,7 @@ class CaseSave(unittest.TestCase):
         # Sem regra nenhuma, o arquivo tem os campos de sempre.
         self.assertNotIn('mundo', json.loads(self.save_file().read_text(encoding='utf-8')))
         old = self.run_probe('carregar', 'bane', 'nota=desta partida')
-        self.assertEqual((old['feedback'], old['nota']), ('Sessão carregada.', ''))
+        self.assertEqual((old['feedback'], old['nota']), ('', ''))
         self.run_probe('salvar', 'bane', 'nota=guardada')
         self.assertEqual(json.loads(self.save_file().read_text(encoding='utf-8'))['mundo'], {'nota': 'guardada'})
         self.assertEqual(self.run_probe('carregar', 'bane', 'nota=desta partida')['nota'], 'guardada')

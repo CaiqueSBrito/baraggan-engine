@@ -163,14 +163,16 @@ json CaseControl::state() const {
     const auto* machine = player.blueprintMachine();
     if (player.trigger >= 0) s["player"]["target"] = room.triggers[player.trigger].object;
     // Personagens criados no editor e controlados por blueprint.
-    if (machine) for (const auto& npc : machine->npcs())
+    if (machine) for (const auto& npc : machine->npcs()) {
+        if (player.claimed(npc.id)) continue; // Quem a ocorrência encena está em residents.
         s["npcs"][npc.id] = {{"position",xyz(npc.feet)},{"room",roomAt(room,npc.feet+vec3(0,1,0))},{"walking",npc.walking},
                              {"speech",npc.speechRemaining > 0.f && npc.speech ? json(*npc.speech) : json()}};
+    }
     for (int i = 0; i < room.doors; ++i) {
         const auto& door = player.doors[i];
         const float goal = door.open ? std::numbers::pi_v<float>*.5f : 0.f;
         s["doors"].push_back({{"state",door.blocked ? "blocked" : std::abs(door.angle-goal) > .01f ? "moving" : door.open ? "open" : "closed"},
-                              {"locked",game ? bool(game->locked_[i]) : player.locked(i)}});
+                              {"locked",player.locked(i)}});
     }
     for (const auto& thing : room.things) if (thing.kind == Target::Kind::Door) s["doors"][size_t(thing.body)]["id"] = thing.id;
     if (const auto* wild = port.creatures())
@@ -201,18 +203,18 @@ void CaseControl::occurrence(json& s) const {
     s["inventory"].update({{"loaded",game->loaded_},{"reserve",game->reserve_},
                            {"medical",game->clinic_.bandages()+game->clinic_.antiseptic()}});
     const std::pair<const char*,bool> panels[]{
-        {"inventory",game->inventoryOpen_},{"notebook",game->notebook_.visible()},{"guide",game->guideOpen_},
-        {"report",game->reportOpen_},{"clinic",game->clinicOpen_},{"monitor",game->cameras_.monitorOpen()},
+        {"inventory",game->inventoryOpen_},{"notebook",game->page() == "caderno"},{"guide",game->page() == "guia"},
+        {"report",game->page() == "relatorio"},{"clinic",game->clinicOpen_},{"monitor",game->cameras_.monitorOpen()},
         {"photo",game->cameras_.photoMode()},{"gadgets",game->electronics_.windowOpen()}};
     json open = json::array();
     for (const auto& [id,shown] : panels) if (shown) open.push_back(id);
     const auto box = game->electronics_.carried(DeviceKind::Amplifier);
-    s["interface"] = {{"panels",std::move(open)},{"difficulty",difficulties[int(game->tutorial_.difficulty)]},
-                      {"photos",game->notebook_.photoCount()},{"carried",box.empty() ? json() : json(box)}};
+    s["interface"] = {{"panels",std::move(open)},{"difficulty",difficulties[game->story().difficulty()]},
+                      {"photos",game->story().notebook().photoCount()},{"carried",box.empty() ? json() : json(box)}};
     const int payout = !game->finished() ? 0 : game->vennCast()
         ? game->agreedPayment*game->consequences_.evaluateOutcome().paidPercent/100 : game->spec_.payout(game->state.damaged);
-    s["contract"] = {{"outcome",outcomes[int(game->outcome_)]},{"payment",game->agreedPayment},
-                     {"payout",payout},{"received",game->received_}};
+    s["contract"] = {{"outcome",outcomes[int(game->outcome())]},{"payment",game->agreedPayment},
+                     {"payout",payout},{"received",game->received()}};
     s["evidence"] = json::array();
     if (game->vennCast()) {
         static_assert(std::size(evidence) == size_t(Case::Evidence::Count));
@@ -229,7 +231,7 @@ void CaseControl::occurrence(json& s) const {
             {"section",game->interview_ ? json(Case::interviewSectionName(game->interviewSection_)) : json()},
             {"topics",std::move(topics)}};
     } else for (size_t i = 0; i < game->spec_.traces.size(); ++i)
-        if (game->traceCollected_[i]) s["evidence"].push_back(game->spec_.traces[i].id);
+        if (game->collected(i)) s["evidence"].push_back(game->spec_.traces[i].id);
 }
 
 json CaseControl::why(const std::string& target) const {
