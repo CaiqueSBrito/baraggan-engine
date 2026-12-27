@@ -33,7 +33,7 @@ static Json heardClips = Json::array();
 static std::map<int, std::pair<std::string, float>> loops; // Laço que toca: som e volume.
 
 namespace venn {
-void Audio::effect(int, glm::vec3) {}
+void Audio::effect(int kind, glm::vec3, float) { heardClips.push_back(std::string(effectNames[std::size_t(kind)])); }
 bool Audio::has(std::string_view) const { return true; }
 bool Audio::play(std::string_view clip, glm::vec3, float, float) { return heardClips.push_back(clip), true; }
 bool Audio::ui(std::string_view clip, float) { return heardClips.push_back(clip), true; }

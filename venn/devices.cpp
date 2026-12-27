@@ -23,7 +23,6 @@ constexpr double saveBudgetBytes = 3100000.0;
 // Ids de saves anteriores à lista de aparelhos da casa.
 constexpr const char* legacyTvId = "__tv_default__";
 constexpr const char* legacyAmpId = "__amp_default__";
-constexpr const char* portableRecorderId = "__gravador_portatil__";
 
 float clamp01(float value) { return std::clamp(value, 0.f, 1.f); }
 
@@ -394,14 +393,6 @@ nlohmann::json saveItem(const Item& item) {
     return j;
 }
 
-glm::vec3 centerOf(const Item& item) {
-    switch (item.kind) {
-    case DeviceKind::Television: return tv::screen(item.position, item.yaw, item.scale, 0, false).center;
-    case DeviceKind::Amplifier: return item.position + glm::vec3{0.f, .27f * item.scale.y, 0.f};
-    case DeviceKind::Recorder: return item.position + glm::vec3{0.f, .03f * item.scale.y, 0.f};
-    }
-    return item.position;
-}
 } // namespace
 
 DeviceKind deviceKind(std::string_view name) {
@@ -432,6 +423,7 @@ struct Devices::State {
     float pendingUiLevel = .3f;
     std::string message;
     double messageHold = 0.0;
+    float feedback = 0.f;
 
     Item* find(std::string_view id) {
         for (auto& item : items) if (item.id == id) return &item;
@@ -572,7 +564,7 @@ void Devices::setDevices(const std::vector<DevicePlacement>& placements, bool in
         } else {
             item.id = p.id;
             item.kind = p.kind;
-            item.portable = (p.id == portableRecorderId && p.kind == DeviceKind::Recorder);
+            item.portable = (p.id == Devices::portable && p.kind == DeviceKind::Recorder);
             item.recorder.carried = item.portable;
         }
         if (!item.moved) {
@@ -583,13 +575,13 @@ void Devices::setDevices(const std::vector<DevicePlacement>& placements, bool in
         next.push_back(std::move(item));
     }
 
-    if (includePortableRecorder && !seen.contains(portableRecorderId)) {
+    if (includePortableRecorder && !seen.contains(Devices::portable)) {
         Item rec;
-        if (Item* existing = state_->find(portableRecorderId, DeviceKind::Recorder)) {
+        if (Item* existing = state_->find(Devices::portable, DeviceKind::Recorder)) {
             rec = std::move(*existing);
-            reused.insert(portableRecorderId);
+            reused.insert(Devices::portable);
         } else {
-            rec.id = portableRecorderId;
+            rec.id = Devices::portable;
             rec.kind = DeviceKind::Recorder;
             rec.portable = true;
             rec.recorder.carried = true;
@@ -747,11 +739,11 @@ void Devices::liveAmplifiers(std::vector<glm::vec3>& out) const {
 }
 
 bool Devices::recorderPlaced() const {
-    const Item* item = state_->find(portableRecorderId, DeviceKind::Recorder);
+    const Item* item = state_->find(Devices::portable, DeviceKind::Recorder);
     return item && item->moved && !item->recorder.carried;
 }
 void Devices::setRecorderCarried(bool carried) {
-    Item* item = state_->find(portableRecorderId, DeviceKind::Recorder);
+    Item* item = state_->find(Devices::portable, DeviceKind::Recorder);
     if (!item) return;
     item->recorder.carried = carried;
     item->moved = false;
@@ -906,12 +898,11 @@ bool Devices::recordEvent(CueKind kind, glm::vec3 position, float strength, cons
     return recorded;
 }
 
-void Devices::advance(const Acoustics& acoustics, const View& view, GameState& state, Audio& audio, float dt, bool mains) {
-    state.feedback = std::max(state.feedback, advance(acoustics, view, double(state.elapsed), audio, dt, mains));
-}
+float Devices::feedback() const { return state_->feedback; }
 
-float Devices::advance(const Acoustics& acoustics, const View& view, double elapsed, Audio& audio, float dt, bool mains) {
-    float feedback = 0.f;
+void Devices::advance(const Acoustics& acoustics, const View& view, double elapsed, Audio& audio, float dt, bool mains) {
+    float& feedback = state_->feedback;
+    feedback = 0.f;
     if (!(dt > 0.f) || !std::isfinite(dt)) dt = 0.f;
     dt = std::min(dt, .25f);
     state_->mains = mains;
@@ -1075,7 +1066,6 @@ float Devices::advance(const Acoustics& acoustics, const View& view, double elap
         state_->panelOpen = false;
     }
     if (state_->messageHold <= 0.0) state_->message.clear();
-    return feedback;
 }
 
 void Devices::setContext(bool inCab, bool notebook, bool help) {
@@ -1418,7 +1408,7 @@ void Devices::load(const nlohmann::json& data) {
         };
         section("tv", legacyTvId, DeviceKind::Television, loadTvFields);
         section("amplificador", legacyAmpId, DeviceKind::Amplifier, loadAmpFields);
-        section("gravador", portableRecorderId, DeviceKind::Recorder, loadRecorderFields);
+        section("gravador", Devices::portable, DeviceKind::Recorder, loadRecorderFields);
     } else {
         require(data.contains("itens") && data.at("itens").is_array(), "aparelhos: lista de itens ausente");
         std::unordered_set<std::string> seen;

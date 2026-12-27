@@ -34,17 +34,33 @@ void emitir(NodeCall& call) {
 void miraAlvo(NodeCall& call) {
     const Targets* targets = alvos(call, "mira.alvo");
     if (!targets) return;
-    const Aim& aim = targets->aim();
-    if (!aim.target || aim.metres > call.number(0) || (call.given(1) && !call.in(aim.target, call.text(1)))) return;
+    Target found;
+    float metres = float(call.number(0));
+    if (const float angle = float(call.number(2)); angle > 0) {
+        const Target who = targets->player();
+        const glm::vec3 from = *targets->at(who);
+        float nearest = HUGE_VALF;
+        call.each(call.text(1), [&](const Target& one) {
+            const float away = glm::distance(targets->at(one).value_or(from), from);
+            if (away >= nearest || !targets->sees(who, one, metres, angle)) return;
+            nearest = away;
+            found = one;
+        });
+        metres = nearest;
+    } else if (const Aim& aim = targets->aim(); aim.metres <= metres && (!call.given(1) || call.in(aim.target, call.text(1)))) {
+        found = aim.target;
+        metres = aim.metres;
+    }
+    if (!found) return;
     call.out(0, true);
-    call.out(1, aim.target);
-    call.out(2, double(aim.metres));
+    call.out(1, found);
+    call.out(2, double(metres));
 }
 
 void miraSuperficie(NodeCall& call) {
     const Targets* targets = alvos(call, "mira.superficie");
     if (!targets) return;
-    const Aim& aim = targets->aim();
+    const Aim& aim = targets->surface();
     if (!aim.surface || aim.metres > call.number(0)) return;
     call.out(0, true);
     call.out(1, Target{.kind = Target::Kind::Point, .point = aim.point, .normal = aim.normal});

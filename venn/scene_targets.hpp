@@ -25,6 +25,10 @@ struct Being {
     bool alive = true;
     std::string_view note = {}; // O que se descobre ali.
     float reach = 0;            // Só é visto até aqui, em metros; 0: de qualquer lugar.
+    std::optional<glm::vec3> grip = std::nullopt; // Onde a mão o pega por cima; sem ele, o que se vê do olho.
+    bool trappable = true;      // Falso: a armadilha não o pega agora, como a uma aparição.
+    int body = -1;              // O corpo da casa que ele é: a mira e o golpe ali pegam nele.
+    bool shaped = false;        // O golpe pergunta à fonte onde pega nele; preenchido por SceneTargets.
 };
 
 // A cena como os blueprints a escolhem: as entidades da planta, o jogador e quem outros sistemas põem nela.
@@ -41,14 +45,31 @@ public:
     // Avisa o novo quadro: a mira e a lista de `add` se refazem no próximo uso. Depois do que pode refazer a casa e antes
     // de qualquer leitura do jogador.
     void frame(View& view);
+    // Onde um golpe pega quem a fonte põe na cena. `part`: a parte da espécie; -1, o corpo.
+    struct Touch { Target who; float metres{}; int part = -1; };
+    using Strike = std::function<std::optional<Touch>(glm::vec3 from, glm::vec3 way, float reach)>;
     // Quem mais está na cena, por quadro e só se um blueprint consulta. Vale até `close`.
-    void add(std::function<void(std::vector<Being>&)> source);
+    // Sem `strike`, o golpe usa o volume de cada um, como a mira.
+    void add(std::function<void(std::vector<Being>&)> source, Strike strike = {});
     // O que uma fonte de `add` põe na cena mudou no meio do quadro.
     void changed();
-    // O primeiro contato deste raio com a casa, a gente e as coisas; `way` tem comprimento um.
-    Aim cast(glm::vec3 from, glm::vec3 way, float reach) const;
+    // Leva a peça da Biblioteca a este ponto exato, sem procurar o piso.
+    void put(const Thing& owner, glm::vec3 feet);
+    // O primeiro contato deste raio com a casa, as coisas e, com `others`, a gente e o que outros sistemas põem na cena.
+    // `way` tem comprimento um.
+    Aim cast(glm::vec3 from, glm::vec3 way, float reach, bool others = true) const;
+    // O caminho de um projétil: para na casa ou num corpo e atravessa as peças sem colisão, que entrega a `through`.
+    struct Shot {
+        Aim met;
+        float solid{};       // A distância até a casa, mesmo com alguém na frente.
+        int part = -1;
+        bool structure = false; // Parou na casa, e não numa coisa ou em alguém.
+    };
+    Shot shoot(glm::vec3 from, glm::vec3 way, float reach, const std::function<void(const Target&, const Aim&)>& through) const;
+    const Being* being(const Target&) const; // Nulo: não é um dos de `add`. Vale até a cena mudar.
     // Para onde se olha ao procurar por ele; nulo: já não existe.
     std::optional<glm::vec3> middle(const Target&) const;
+    std::optional<glm::vec3> grip(const Target&) const override;
 
     std::optional<Target> named(std::string_view entity) const override;
     std::string saved(const Target&) const override;
@@ -61,6 +82,7 @@ public:
     bool reaches(const Target& from, const Target& to) const override;
     Target player() const override;
     const Aim& aim() const override;
+    const Aim& surface() const override;
     std::string_view show(const Target&, bool visible) override;
     std::string_view move(const Target&, const Target& to) override;
 
@@ -83,10 +105,12 @@ private:
         std::vector<int> npcs;   // Linhas dos NPCs com modelo ou gatilho; os outros não aparecem.
     };
     struct Person { glm::vec3 feet; float yaw, height; };
+    Target ownerOf(const RayHit&) const; // A coisa do corpo em que o raio parou; vazio: parede, piso ou nada.
+    // `shaped` falso: deixa de fora quem responde a golpes por conta própria.
+    void meetOthers(glm::vec3 from, glm::vec3 way, float reach, bool shaped, RayHit& hit, Target& found) const;
 
     const Thing* thing(const Target&) const; // Nulo: não é da planta.
     const std::vector<Being>& beings() const;
-    const Being* being(const Target&) const; // Nulo: não é um dos de `add`.
     std::optional<Person> person(const Target&) const; // Nulo: não é gente nem criatura.
     bool visible(const Target&) const;
     const Index& index() const;
@@ -103,10 +127,11 @@ private:
     std::uint32_t revision_{}; // A de `room_` ao abrir ou no último quadro.
     std::map<std::string, Piece, std::less<>> pieces_; // Fica aqui mesmo de volta à planta.
     std::set<std::string, std::less<>> led_;           // NPCs fora dos blueprints que uma regra moveu.
-    std::vector<std::function<void(std::vector<Being>&)>> sources_;
+    struct Source { std::function<void(std::vector<Being>&)> beings; Strike strike; };
+    std::vector<Source> sources_;
     mutable std::optional<std::vector<Being>> beings_;
     mutable std::optional<Index> index_;
-    mutable std::optional<Aim> aim_;
+    mutable std::optional<Aim> aim_, surface_;
 };
 
 } // namespace venn

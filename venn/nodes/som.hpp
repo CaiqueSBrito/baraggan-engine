@@ -12,7 +12,7 @@ namespace venn {
 // Os sons que as regras fazem. O sistema da cena implementa e liga em Systems::sounds.
 struct Sounds {
     virtual ~Sounds() = default;
-    virtual bool known(std::string_view clip) const = 0;
+    virtual bool known(std::string_view clip, bool held) const = 0; // `held`: para um som contínuo.
     // Alvo vazio: direto para o jogador.
     virtual void play(std::string_view clip, const Target& at, float volume) = 0;
     virtual bool hold(std::string_view name, std::string_view clip, float volume, const Target& at) = 0; // Falso: já são 8.

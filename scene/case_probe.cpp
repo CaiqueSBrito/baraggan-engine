@@ -29,9 +29,9 @@
 #include "../venn/rubble.hpp"
 #undef private
 #include "../venn/domains/all.hpp"
-#include "../venn/domains/caso.hpp"
 #include "../venn/dust.hpp"
 #include "../venn/scene_targets.hpp"
+#include "fake_renderer.hpp"
 
 // compile_probe() liga com --wrap=_Znwm.
 extern "C" void* __real__Znwm(size_t size);
@@ -53,6 +53,7 @@ extern "C" SDL_Surface* SDL_CreateSurfaceFrom(int, int, SDL_PixelFormat, void*, 
 extern "C" void SDL_DestroySurface(SDL_Surface*) {}
 extern "C" SDL_Surface* SDL_ConvertSurface(SDL_Surface*, SDL_PixelFormat) { return nullptr; }
 extern "C" bool SDL_SavePNG(SDL_Surface*, const char*) { return false; }
+extern "C" std::uint64_t SDL_GetTicksNS() { return 0; }
 extern "C" SDL_Surface* SDL_LoadPNG(const char*) { return nullptr; }
 
 namespace venn {
@@ -81,12 +82,17 @@ void Falls::load(const nlohmann::json&, const std::function<const Rig*(std::stri
 namespace venn {
 Audio::Audio() = default;
 Audio::~Audio() = default;
+void Audio::effect(int, glm::vec3, float) {}
+bool Audio::play(std::string_view, glm::vec3, float, float) { return true; }
 bool Audio::ui(std::string_view, float) { return true; }
+int Audio::loop(std::string_view, glm::vec3, bool) { return 0; }
+bool Audio::setLoop(int, float, float, glm::vec3) { return true; }
+void Audio::stopLoop(int) {}
 float Audio::seconds(int, std::string_view) const { return 0.f; }
+const char* padHint(const char* text) { return text; }
 const char* padHint(const char* keyboard, const char*) { return keyboard; }
 const char* padKeys(const char* text) { return text; }
 const char* padGuide() { return nullptr; }
-std::uint64_t Renderer::uploadFeedTexture(std::uint32_t, std::uint32_t, std::uint32_t, const std::uint8_t*) { return 0; }
 
 namespace {
 // Sala de 40 x 60 m. `ana` é a escolhida da cena quando `comAna`; ela não carrega a câmera de vigilância.
@@ -100,6 +106,7 @@ Room cena(bool comAna) {
             "carries": ["lanterna", "sensor", "gravador", "microfone", "uv", "termica", "kit_amostras",
                         "espingarda", "martelo", "armadilha", "pessoa"]}})"));
     }
+    room.items = itemsOf(nlohmann::json::parse(R"({"municao": {"nome": "Munição"}})"));
     room.reindex();
     return room;
 }
@@ -113,8 +120,9 @@ const Room& scenario() {
 
 // Dublê de ligação do Incident: o real precisa de GPU e de som. A carga só pede o rebuild, que aqui não muda nada.
 Incident::Incident(const std::filesystem::path&, Renderer& target, Acoustics& paths, Audio&, const OccurrenceSpec& spec)
-    : game(scenario(), spec, usualPlayable()), renderer(target), acoustics(paths), ruins(target, Demolition(std::unique_ptr<Demolition::Impl>{}), 0) {}
+    : game(scenario(), spec, usualPlayable()), renderer(target), acoustics(paths), ruins_(target, Demolition(std::unique_ptr<Demolition::Impl>{}), 0) {}
 void Incident::rebuild(std::vector<Case::Impact>&, bool, const Rubble::Snapshot*) {}
+std::optional<bool> Incident::strike(glm::vec3&, glm::vec3, int, float, const Target&) { return std::nullopt; }
 } // namespace venn
 
 namespace {
@@ -185,49 +193,55 @@ int main(int argc, char** argv) try {
             comNota = true;
         } else throw std::runtime_error("argumento desconhecido: " + std::string(extra));
     }
-    const Room room = cena(comAna);
+    Room room = cena(comAna);
     const OccurrenceSpec spec = occurrence();
     Case game(room, spec, Case::playerIn(room, argv[2]));
     ProbeSession session(game);
     View view = mode == "carregar" ? viewAt(12, 20) : viewAt(5, 5);
     Exploration player(room, view, game.who());
-    // Renderer, acústica, poeira e alvos o domínio só guarda por referência: ficam em espaço sem construtor.
-    alignas(Renderer) std::byte rendererSlot[sizeof(Renderer)];
+    // Acústica e poeira o domínio só guarda por referência: ficam em espaço sem construtor.
     alignas(Acoustics) std::byte acousticsSlot[sizeof(Acoustics)];
     alignas(DustEffects) std::byte dustSlot[sizeof(DustEffects)];
-    alignas(SceneTargets) std::byte targetsSlot[sizeof(SceneTargets)];
-    Renderer& gpu = *reinterpret_cast<Renderer*>(rendererSlot);
+    Renderer gpu(nullptr, false, false);
     Acoustics& acoustics = *reinterpret_cast<Acoustics*>(acousticsSlot);
     DustEffects& dust = *reinterpret_cast<DustEffects*>(dustSlot);
-    SceneTargets& targets = *reinterpret_cast<SceneTargets*>(targetsSlot);
+    SceneTargets targets;
+    targets.open(player, room, view, [](std::string_view, glm::vec3, float, float) {});
     Audio audio;
     Systems systems;
     systems.session = &session;
     if (comNota) systems.domains.push_back(&note);
-    // O domínio `caso` abre com o SceneStage da cena. `arrive` só roda com `systems.house`: esta sala não tem casa, e o save não o chama.
     const std::filesystem::path package;
-    const auto caso = openStory(SceneStage{systems, player, gpu, acoustics, audio, view, dust, package, targets, nullptr});
-    systems.domains.push_back(caso.get());
+    const SceneStage stage{systems, player, gpu, acoustics, audio, view, dust, package, targets, nullptr};
+    std::vector<std::unique_ptr<Domain>> opened;
+    for (const OpenDomain make : {openItems, openStory}) {
+        opened.push_back(make(stage));
+        systems.domains.push_back(opened.back().get());
+    }
     player.join(&systems);
     // Como no jogo: `arrive` liga o Case ao sistema da cena antes do save e do load.
     game.arrive(player);
+    systems.items->change("camera", Items::hand, 1); // Ana não a carrega.
     Json out{{"quem", game.who().id}};
     if (mode == "salvar") {
         out["feedback"] = game.save(player, view, nullptr);
     } else if (mode == "carregar") {
         // Sem GPU nem acústica: o Incident dublê só guarda as referências, e a carga não as usa.
         Incident incident({}, gpu, acoustics, audio, spec);
-        out["inventario_antes"] = game.inventory_.toJson();
+        out["inventario_antes"] = game.inventory();
         const glm::vec3 before = player.feet();
         out["feedback"] = game.load(player, view, incident);
         out["caso_jogador"] = game.who().id;
         out["jogador"] = player.who().id;
-        out["inventario"] = game.inventory_.toJson();
+        out["inventario"] = game.inventory();
         out["posicao_antes"] = vec2(before);
         out["posicao_depois"] = vec2(player.feet());
         out["nota"] = note.text;
+        Json left;
+        opened.front()->save(left);
+        out["postos"] = left.value("colocados", Json::array());
     } else if (mode == "novo") {
-        out["inventario"] = game.inventory_.toJson();
+        out["inventario"] = game.inventory();
     } else {
         throw std::runtime_error("modo desconhecido: " + mode);
     }

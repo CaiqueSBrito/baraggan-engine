@@ -114,6 +114,8 @@ public:
 
     // Entrega um fato já e diz se alguém o recebeu.
     bool emit(const Signal& signal, Host& host);
+    // Entrega já o que os sistemas avisaram desde o último avanço, em vez de no próximo quadro.
+    void hear(Host& host);
     // Oferece a ação às regras, da maior prioridade à menor, e diz se alguma ficou com ela.
     // `early`: só as acima de 100, que vêm antes do uso normal da casa; senão, só as outras.
     bool request(ActionId action, const Aim& aim, Host& host, bool early);

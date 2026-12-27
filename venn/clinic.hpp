@@ -1,6 +1,7 @@
 #pragma once
 
 #include "occurrence.hpp"
+#include "systems.hpp"
 #include <SDL3/SDL_scancode.h>
 #include <glm/vec3.hpp>
 #include <nlohmann/json.hpp>
@@ -14,7 +15,7 @@ namespace venn {
 // Clínica de Bane (P06): ferimentos, estoque, procedimentos e cuidados em casa.
 // Não depende de Case/View; o integrador chama advance/exert/selfRescue por quadro
 // e trata os ganchos de início de cuidado, derrota, saída/retorno e avisos.
-class Clinic {
+class Clinic final : public Health {
 public:
     enum class Region : uint8_t { LeftArm, RightArm, LeftLeg, RightLeg, Ribs };
     enum class Severity : uint8_t { Light, Moderate, Severe, Critical };
@@ -113,8 +114,8 @@ public:
     float speedDivisor(bool running) const;
     float speedFactor(bool running) const;
     float staminaDelta(float realSeconds, bool effort) const;
-    float aimShake(bool aiming) const;
-    float reloadDivisor() const;
+    float aimShake(bool aiming) const override;
+    float reloadDivisor() const override;
     float selfRescueStrain() const;
     float breathVolume(bool breathing, bool busy, bool awayOrPanel) const;
     int blurLevel(bool fieldVisible = true) const;
@@ -140,6 +141,7 @@ public:
     bool canBeAttacked(bool inCabin = false) const { return !atHome_ && !inCabin && !buried_; }
     bool canUseShotgun() const { return !atHome_ && !busy() && !externalBusy_; }
     int openWounds() const;
+    State state() const override;
     // O que se vê dos ferimentos no corpo, do mais novo ao mais velho.
     MarkList marks() const;
 

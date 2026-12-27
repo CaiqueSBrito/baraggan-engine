@@ -642,6 +642,9 @@ struct Place final : Power, Screen, Clock, Domain, Session {
     }
     double now() const override { return game ? game->seconds() : seconds; }
     double start() const override { return game ? game->startSecond() : first; }
+    std::string_view shown() const override { return game ? game->shown() : left > 0 ? std::string_view(text) : std::string_view{}; }
+    double played() const override { return game ? double(game->state.elapsed) : seconds; }
+    double pace() const override { return game ? game->pace() : times; }
     // Hora do dia, de 0 a 24.
     float hour() const { return game ? game->hours() : float(std::fmod((first+seconds)/3600,24)); }
     // Começa a partida nesta hora do dia, em segundos.
@@ -784,6 +787,7 @@ public:
         systems.items = nullptr;
         systems.sounds = nullptr;
         systems.people = nullptr;
+        systems.health = nullptr;
         systems.beasts = nullptr;
         systems.story = nullptr;
         systems.domains.resize(systems.domains.size()-opened.size());
@@ -1283,10 +1287,12 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
         game = &incident->game;
         if (fallen) game->attachFallen(*fallen);
         player->reserve([game](std::string_view id) { return game->claims(id); });
-        targets.add([game](std::vector<Being>& out) { game->beings(out); });
+        targets.add([game](std::vector<Being>& out) { game->beings(out); },
+                    [game](glm::vec3 from, glm::vec3 way, float reach) { return game->touch(from,way,reach); });
         shapeCreatures(game->creatures,*actors);
-        place.systems.house->share(incident->structure());
+        place.systems.house->share(*incident);
         game->arrive(*player);
+        player->circuits(camera.view,0); // As regras de início enchem o depósito antes de alguém olhar.
     };
     if (incident) enterCase();
     CreaturePoses creaturePoses;
@@ -1382,7 +1388,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
 
     // O menu, um painel, um exame ou a pausa recebem as teclas, e não as regras.
     const auto blocked = [&](SDL_Scancode key = SDL_SCANCODE_UNKNOWN) {
-        if (game && Case::instant(key)) return game->interviewing() && !Case::always(key);
+        if (game && Case::instant(key)) return game->blocks(key);
         return !player || player->focused() || menu.open() || domains.cover() >= Cover::Finder ||
                (game && (game->pointerOpen() || game->paused() || game->photoMode() || game->seated()));
     };
@@ -1402,7 +1408,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
         if (domains.cover() >= Cover::Finder && !menu.open()) {
             if (domains.key(key)) return true;
             // O painel pode ter se fechado para o da tecla abrir.
-            if (domains.cover() >= Cover::Panel && !(game && Case::always(key))) return true;
+            if (domains.cover() >= Cover::Panel && !(game && (game->operating() || Case::always(key)))) return true;
         }
         if (offer(key,shift)) {
             actions.take(key);
@@ -1563,6 +1569,10 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
         menu.close();
         unsaved = false;
     };
+    // Atende já o pedido de salvar ou carregar que o menu fez.
+    const auto settleCase = [&] {
+        incident->advance(*player,camera.view,*audio,0.f,[&] { domains.advance(0.f); });
+    };
     auto enterOccurrence = [&](int index, bool loadSave) {
         if (!gameSpec || index < 0 || std::size_t(index) >= gameSpec->occurrences.size()) return;
         const auto& occ = gameSpec->occurrences[std::size_t(index)];
@@ -1589,7 +1599,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
         if (loadSave) {
             game->setExternalPause(true);
             game->requestLoad();
-            incident->advance(*player, camera.view, *audio, 0.f);
+            settleCase();
             game->setExternalPause(false);
             if (game->loadRevision == 0) {
                 const std::string err = game->feedback();
@@ -1616,7 +1626,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
                 const uint64_t before = game->saveRevision();
                 game->setExternalPause(true);
                 game->requestSave();
-                incident->advance(*player, camera.view, *audio, 0.f);
+                settleCase();
                 menu.setNotice(game->feedback());
                 if (game->saveRevision() != before) {
                     lastSaveRev = game->saveRevision();
@@ -1632,7 +1642,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
                 const uint64_t before = game->loadRevision;
                 game->setExternalPause(true);
                 game->requestLoad();
-                incident->advance(*player, camera.view, *audio, 0.f);
+                settleCase();
                 if (game->loadRevision != before) {
                     lastLoadRev = game->loadRevision;
                     initialElapsed = place.now();
@@ -1978,7 +1988,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
         const People* bodies = place.systems.people;
         if (bodies) bodies->restrain(controls.movement);
         if (!menu.open() && controls.interact && !(bodies && bodies->pinned()) && (!game || (!game->paused() && game->allowsInteraction(*player)))) player->interact();
-        const bool held = domains.cover() == Cover::Pause; // Um painel parou o jogo.
+        const bool held = !game && domains.cover() == Cover::Pause; // Um painel parou o jogo; a ocorrência para sozinha.
         const bool running = !menu.inPause() && !held && (!paused || single) && (!editor || editor->mode == Editor::Playing);
         const auto cameraStart = profile ? SDL_GetTicksNS() : 0;
         if (menu.inTitle()) {
@@ -1997,7 +2007,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
             if (running) place.follow();
             if (population && running && (!game || !game->paused())) {
                 Population::Scene scene = streetScene(game ? game->people(*player) : player->npcs());
-                if (game) scene.shots = game->shots();
+                if (game) scene.shots = place.systems.items->strikes(); // Cada aumento é um tiro para a rua.
                 population->advance(float(dt),scene);
             }
             if (player && running) {
@@ -2011,10 +2021,8 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
                         player->advance(camera.view,controls.movement,float(dt),*audio);
                         if (const float jolt = player->balance().jolt; jolt > 0) gamepad.rumble(.7f*jolt,.5f*jolt,.18f);
                     }
-                    // Numa ocorrência, `Case` lê neste quadro as portas como o passo do jogador as deixou.
-                    if (game) domains.advance(float(dt));
                 }
-                if (incident) incident->advance(*player,camera.view,*audio,float(dt));
+                if (incident) incident->advance(*player,camera.view,*audio,float(dt),[&] { domains.advance(float(dt)); });
                 else acoustics->update(camera.view);
                 if (game && !game->paused()) feel(gamepad,*game,camera.view.eye);
                 if (dt > 0. && (!game || !game->paused()) && place.now() > initialElapsed) unsaved = true;
@@ -2099,11 +2107,10 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
                 lens.follow(v,focus,(framing ? Lens::photo : Lens::talk)*blur(),step);
             }
         }
-        if (game && !menu.inPause()) {
-            Span span(Slice::Feed);
-            game->captureDevices(renderer,camera.view);
+        if (!menu.open()) {
+            domains.render(camera.view);
+            if (player) player->hear(); // A foto deste quadro.
         }
-        if (!menu.open()) domains.render(camera.view);
         if (opts.cast && !player) {
             fallen->advance(downedIn(renderer.room().npcs), renderer.room(), camera.view, float(dt));
             actors->animate(camera.view.eye,float(dt),{},renderer.room().npcs);

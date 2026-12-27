@@ -35,8 +35,7 @@ constexpr int blowFrames = 2;         // O golpe de um quadro só fere o morador
 
 bool Case::claims(std::string_view id) const {
     return spec_.embodies(id) ||
-           std::ranges::any_of(victims_,[&](const Victim& v) { return v.wound >= 1 && v.id == id; }) ||
-           std::ranges::any_of(room_.devices,[&](const DevicePlacement& d) { return d.id == id; });
+           std::ranges::any_of(victims_,[&](const Victim& v) { return v.wound >= 1 && v.id == id; });
 }
 
 std::string_view Case::bodyId(int slot) const {
@@ -221,7 +220,7 @@ void Case::batter(const Exploration& house, const Creature& creature, const Crea
     for (const float radius : {0.f,.9f*std::min(model.radius,.5f*model.height)}) {
         const auto hit = house.sweep(from,direction,model.radius+followThrough,radius);
         const vec3 contact = from+direction*hit.distance-hit.normal*(radius+.015f);
-        if (!structural(house,hit.body,contact)) continue;
+        if (!structural(contact)) continue;
         // Numa parede ao alcance do piso, o rombo desce até ele para dar passagem a quem o abriu.
         float half = .5f*model.height;
         const auto* zone = room_.zone(contact);
@@ -302,45 +301,54 @@ bool Case::heedCreatures(const Exploration& house, const View& view, std::span<c
     return urgent;
 }
 
-void Case::saveCreatures(Json& out) const {
-    creatures.save(out["estado"]);
-    out["feridos"] = Json::array();
-    for (const auto& v : victims_)
-        out["feridos"].push_back({{"id",v.id},{"ferida",v.wound},{"dor",v.pain},{"tempo",v.body.seconds},
-                                  {"pes",{v.body.feet.x,v.body.feet.y,v.body.feet.z}},{"direcao",v.body.yaw}});
+void Case::saveCreatures(Json& document) const {
+    if (!creatures.empty()) {
+        Json& out = document["criaturas"];
+        creatures.save(out["estado"]);
+        out["feridos"] = Json::array();
+        for (const auto& v : victims_)
+            out["feridos"].push_back({{"id",v.id},{"ferida",v.wound},{"dor",v.pain},{"tempo",v.body.seconds},
+                                      {"pes",{v.body.feet.x,v.body.feet.y,v.body.feet.z}},{"direcao",v.body.yaw}});
+    }
     // Os pontos estão em `impactos`, na ordem entre os tiros; aqui fica o que os distingue de um tiro.
-    for (size_t i = 0; i < impacts.size(); ++i) if (impacts[i].creature)
-        out["rombos"].push_back({{"impacto",i},{"pd",impacts[i].destruction},{"centimetros",impacts[i].centimeters}});
+    for (size_t i = 0; i < impacts.size(); ++i) {
+        const auto& hit = impacts[i];
+        if (!hit.creature && hit.destruction == Impact{}.destruction && hit.centimeters == Impact{}.centimeters) continue;
+        auto& saved = document["criaturas"]["rombos"].emplace_back(Json{{"impacto",i},{"pd",hit.destruction},{"centimetros",hit.centimeters}});
+        if (!hit.creature) saved["jogador"] = true;
+    }
 }
 
 void Case::loadCreatures(const Json& in) {
-    creatures.restore(in.at("estado"));
-    for (const auto& item : in.at("feridos")) {
-        const auto id = item.at("id").get<std::string>();
-        const auto placed = std::ranges::find(room_.npcs,id,&PlacedActor::id);
-        if (placed == room_.npcs.end()) broken("o personagem \""+id+"\" não está mais nesta ocorrência");
-        const auto number = [&](const Json& value) {
-            const float read = value.get<float>();
-            if (!std::isfinite(read)) broken("ferimento inválido em \""+id+"\"");
-            return read;
-        };
-        Victim v{id,number(item.at("ferida")),number(item.at("dor")),*placed};
-        const auto& feet = item.at("pes");
-        v.body.feet = {number(feet.at(0)),number(feet.at(1)),number(feet.at(2))};
-        v.body.yaw = number(item.at("direcao"));
-        v.body.seconds = number(item.at("tempo"));
-        v.body.motion = ResidentMotion::Die;
-        v.body.walking = false;
-        v.body.talk = 0;
-        victims_.push_back(std::move(v));
+    if (!creatures.empty() || in.contains("estado")) { // Uma regra também rompe casa sem criatura.
+        creatures.restore(in.at("estado"));
+        for (const auto& item : in.at("feridos")) {
+            const auto id = item.at("id").get<std::string>();
+            const auto placed = std::ranges::find(room_.npcs,id,&PlacedActor::id);
+            if (placed == room_.npcs.end()) broken("o personagem \""+id+"\" não está mais nesta ocorrência");
+            const auto number = [&](const Json& value) {
+                const float read = value.get<float>();
+                if (!std::isfinite(read)) broken("ferimento inválido em \""+id+"\"");
+                return read;
+            };
+            Victim v{id,number(item.at("ferida")),number(item.at("dor")),*placed};
+            const auto& feet = item.at("pes");
+            v.body.feet = {number(feet.at(0)),number(feet.at(1)),number(feet.at(2))};
+            v.body.yaw = number(item.at("direcao"));
+            v.body.seconds = number(item.at("tempo"));
+            v.body.motion = ResidentMotion::Die;
+            v.body.walking = false;
+            v.body.talk = 0;
+            victims_.push_back(std::move(v));
+        }
     }
-    // Sem o campo, nenhuma criatura tinha rompido a casa.
+    // Sem o campo, só tiros tinham rompido a casa.
     if (const auto breaches = in.find("rombos"); breaches != in.end()) for (const auto& item : *breaches) {
         const auto index = item.at("impacto").get<size_t>();
         const auto destruction = item.at("pd").get<int64_t>(), centimeters = item.at("centimetros").get<int64_t>();
         if (index >= impacts.size() || impacts[index].creature || destruction < 1 || destruction > 5 ||
-            centimeters < 100*smallestHole || centimeters > 100*largestHole) broken("rombo de criatura inválido");
-        impacts[index] = {impacts[index].point,uint32_t(destruction),uint32_t(centimeters),true};
+            centimeters < 100*smallestHole || centimeters > 100*largestHole) broken("rombo inválido");
+        impacts[index] = {impacts[index].point,uint32_t(destruction),uint32_t(centimeters),!item.value("jogador",false)};
     }
 }
 } // namespace venn

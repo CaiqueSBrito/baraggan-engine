@@ -6,6 +6,7 @@
 #include "../exploration.hpp"
 #include "../fallen.hpp"
 #include "../navigation.hpp"
+#include "../nodes/itens.hpp"
 #include "../nodes/pessoas.hpp"
 #include "../nodes/som.hpp"
 #include "../nodes/tela.hpp"
@@ -104,6 +105,8 @@ public:
         for (Actor& one : cast_.actors) one.visible = false;
     }
 
+    const Health& clinic() const { return clinic_; }
+
     // People: os nós.
 
     std::optional<State> state(const Target& who) const override {
@@ -201,11 +204,6 @@ public:
         systems_.signals.push({.event = wounded_, .out = {Value{.text = regionId(int(region))}, Value{.number = double(wound.severity)}}});
     }
     void heal(float life, float breath, bool close) override { clinic_.heal(life, breath, close); }
-    Health health() const override {
-        int bleeding = 0;
-        for (const auto& injury : clinic_.injuries()) if (!injury.healed) bleeding = std::max(bleeding, injury.bleeding);
-        return {clinic_.life(), clinic_.stamina(), bleeding, clinic_.openWounds()};
-    }
     void restrain(Movement& wish) const override {
         if (pinned_) {
             wish = {};
@@ -621,7 +619,9 @@ private:
 
     void nurse(float dt, float passed) {
         const float speed = glm::length(player_.balance().velocity);
-        clinic_.setStamina(clinic_.stamina() + clinic_.staminaDelta(dt, speed > hurried));
+        Items* const items = systems_.items;
+        clinic_.setStamina(clinic_.stamina() + clinic_.staminaDelta(dt, speed > hurried || (items && items->braced())));
+        if (items && clinic_.stamina() <= 0) items->brace(false);
         if (speed > 0) clinic_.exert(dt, load() ? .6f : .4f * speed / player_.who().run, speed / player_.who().run, .35f * speed / player_.who().run);
         clinic_.setAtHome(player_.blueprintMachine()->property("jogador", homeFlag) != 0);
         const int parts = std::max(1, int(std::ceil(passed / longestStep)));
@@ -643,7 +643,7 @@ private:
         for (const auto& graph : all->at("graphs"))
             for (const auto& node : graph.at("nodes")) {
                 const auto& type = node.at("type").get_ref<const std::string&>();
-                nursing_ |= type == "jogador.ferir" || type == "jogador.saude" || type == "jogador.curar";
+                nursing_ |= type == "jogador.ferir" || type == "jogador.saude" || type == "jogador.curar" || type == "golpe.firmar";
                 if (type != "npc.percebeu") continue;
                 const Json& values = node.at("values");
                 const auto literal = [&](const char* pin) { return values.contains(pin) ? values[pin].get<std::string>() : std::string(); };
@@ -773,6 +773,7 @@ private:
 std::unique_ptr<Domain> openPeople(const SceneStage& stage) {
     auto crowd = std::make_unique<SceneCrowd>(stage);
     stage.systems.people = crowd.get();
+    stage.systems.health = &crowd->clinic();
     return crowd;
 }
 

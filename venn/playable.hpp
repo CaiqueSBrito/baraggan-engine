@@ -19,6 +19,7 @@ struct ItemDef {
     std::string id, name;
     std::string model; // Aparelho do elenco que o mostra na mão e na cena; vazio: não aparece.
     int limit = 99;    // Quantos cabem na mão.
+    bool visible = true; // Falso: posto na cena, ninguém o vê, e ele não precisa de modelo.
 };
 // Os de gear.inc mais a seção `items` da planta, já validada. O mesmo id troca o nome, o modelo e o limite.
 std::vector<ItemDef> itemsOf(const nlohmann::json& items);

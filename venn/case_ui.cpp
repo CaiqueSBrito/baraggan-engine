@@ -3,16 +3,15 @@
 #include "dialogue.hpp"
 #include "gamepad.hpp"
 #include "audio.hpp"
+#include "theme.hpp"
 #include <imgui.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <format>
 
 namespace venn {
 namespace {
-constexpr ImVec4 ink{.93f, .90f, .84f, 1.f};
-constexpr ImVec4 muted{.73f, .75f, .71f, 1.f};
-constexpr ImVec4 amber{.96f, .76f, .48f, 1.f};
 constexpr ImU32 hudInk = IM_COL32(245, 237, 220, 239);
 constexpr ImU32 hudAmber = IM_COL32(249, 199, 131, 245);
 
@@ -21,49 +20,6 @@ struct Clock { int hour, minute; };
 Clock clockAt(double seconds) {
     const int minute = int(std::fmod(seconds, 86400.) / 60.);
     return {minute / 60, minute % 60};
-}
-
-void hint(const char* text) {
-    ImGui::PushStyleColor(ImGuiCol_Text, muted);
-    ImGui::TextWrapped("%s", text);
-    ImGui::PopStyleColor();
-}
-
-// Caderno e inventário são janelas do mesmo painel: tamanho, cores, espaçamento e flags são os mesmos.
-constexpr ImGuiWindowFlags panelFlags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
-                                        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
-                                        ImGuiWindowFlags_NoNavInputs;
-
-void pushPanelStyle(const ImGuiViewport& viewport) {
-    const ImVec2 work = viewport.WorkSize;
-    const float edge = std::clamp(work.x * .025f, 6.f, 24.f);
-    ImGui::SetNextWindowPos({viewport.WorkPos.x + edge, viewport.WorkPos.y + edge});
-    ImGui::SetNextWindowSize({std::max(1.f, std::min(work.x - 2.f * edge, 640.f)),
-                              std::max(1.f, work.y - 2.f * edge)});
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, {.082f, .102f, .101f, .98f});
-    ImGui::PushStyleColor(ImGuiCol_Text, ink);
-    ImGui::PushStyleColor(ImGuiCol_Button, {.17f, .24f, .24f, 1.f});
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, {.25f, .34f, .33f, 1.f});
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, {.38f, .29f, .20f, 1.f});
-    ImGui::PushStyleColor(ImGuiCol_Header, {.32f, .25f, .17f, 1.f});
-    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, {.25f, .34f, .33f, 1.f});
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {15.f, 12.f});
-}
-
-void popPanelStyle() {
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor(7);
-}
-
-// Nome da ferramenta na mão; sem nada equipado, as mãos estão livres.
-std::string_view handName(const Inventory& inventory) {
-    const auto equipped = inventory.equipped();
-    return equipped ? toolSpec(*equipped).name : "Mãos livres";
-}
-
-void heading(const char* text) {
-    ImGui::Spacing();
-    ImGui::SeparatorText(text);
 }
 
 void hudText(ImDrawList& list, ImVec2 position, const char* text, ImU32 color, float width = 0.f, float scale = 1.f) {
@@ -84,12 +40,9 @@ float hudCaption(ImDrawList& list, float center, float bottom, float width, cons
 } // namespace
 
 float Case::draw(glm::vec2 reticle, float subtitleScale) {
-    electronics_.draw();
-    settleRecorder(); // o painel do gravador apoia e recolhe
-    cameras_.draw();
     CameraSurveillance::Export exported;
-    while (cameras_.takeExport(exported)) {
-        const Sample candidate{DeviceKind::Camera, exported.origin, exported.target,
+    while (cameras().takeExport(exported)) {
+        const Sample candidate{0, exported.origin, exported.target,
                                exported.elapsed, exported.actor};
         const bool duplicate = std::ranges::any_of(album_, [&](const Sample& other) {
             return candidate.elapsed == other.elapsed && candidate.origin == other.origin &&
@@ -97,41 +50,20 @@ float Case::draw(glm::vec2 reticle, float subtitleScale) {
         });
         const bool ok = !duplicate && album_.size() < maximumSamples;
         if (ok) album_.push_back(candidate);
-        cameras_.exportResult(ok);
+        cameras().exportResult(ok);
     }
-    if (auto photo = cameras_.takePhoto())
-    {
-        story().notebook().addPhoto({std::move(photo->caption), photo->width, photo->height, std::move(photo->rgba)});
-        story().notebook().takeNotice(); // Quem avisa é a câmera.
-    }
-    if (audio_) for (std::string clip; !(clip = cameras_.takeSound()).empty();) audio_->ui(clip);
     const auto* viewport = ImGui::GetMainViewport();
     if (interview_) {
         const int resident = interviewResident_;
         int section = interviewSection_;
         bool closeRequested = false;
-        const ImVec2 work = viewport->WorkSize;
-        const float edge = std::clamp(work.x * .025f, 6.f, 24.f);
-        ImGui::SetNextWindowPos({viewport->WorkPos.x + edge, viewport->WorkPos.y + edge});
-        ImGui::SetNextWindowSize({std::max(1.f, std::min(work.x - 2.f * edge, 640.f)),
-                                  std::max(1.f, work.y - 2.f * edge)});
-        ImGui::PushStyleColor(ImGuiCol_WindowBg, {.082f, .102f, .101f, .98f});
-        ImGui::PushStyleColor(ImGuiCol_Text, ink);
-        ImGui::PushStyleColor(ImGuiCol_Button, {.17f, .24f, .24f, 1.f});
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, {.25f, .34f, .33f, 1.f});
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, {.38f, .29f, .20f, 1.f});
-        ImGui::PushStyleColor(ImGuiCol_Header, {.32f, .25f, .17f, 1.f});
-        ImGui::PushStyleColor(ImGuiCol_HeaderHovered, {.25f, .34f, .33f, 1.f});
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {15.f, 12.f});
-        constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
-                                           ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
-                                           ImGuiWindowFlags_NoNavInputs;
-        if (ImGui::Begin("Entrevista###venn_case_interview", nullptr, flags)) {
-            ImGui::TextColored(amber, "Entrevista   ·   %s", speakers[resident]);
+        theme::pushField();
+        if (ImGui::Begin("Entrevista###venn_case_interview", nullptr, theme::fieldFlags)) {
+            ImGui::TextColored(theme::fieldAmber, "Entrevista   ·   %s", speakers[resident]);
             ImGui::SameLine();
             if (ImGui::Button(padHint("Encerrar [Esc / E]", "Encerrar [{B}]"))) closeRequested = true;
-            heading("Depoimento");
-            if (interviewAnswer_.empty()) hint("Escolha uma pergunta abaixo.");
+            theme::fieldHeading("Depoimento");
+            if (interviewAnswer_.empty()) theme::fieldHint("Escolha uma pergunta abaixo.");
             else ImGui::TextWrapped("%s", interviewAnswer_.c_str());
             ImGui::Spacing();
 
@@ -151,7 +83,7 @@ float Case::draw(glm::vec2 reticle, float subtitleScale) {
                 }
                 if (active) ImGui::PopStyleColor();
             }
-            hint(padHint("Esq./Dir.: trocar seção · Cima/Baixo + Enter ou 1 a 9: falar · Esc/E: encerrar",
+            theme::fieldHint(padHint("Esq./Dir.: trocar seção · Cima/Baixo + Enter ou 1 a 9: falar · Esc/E: encerrar",
                          "{LB}/{RB}: trocar seção · D-pad + {A}: falar · {B}: encerrar"));
             ImGui::Separator();
 
@@ -159,11 +91,11 @@ float Case::draw(glm::vec2 reticle, float subtitleScale) {
             if (ImGui::BeginChild("perguntas", {0.f, 0.f}, ImGuiChildFlags_None)) {
                 const int count = interviewTopicCount(resident, section);
                 if (count == 0) {
-                    if (section == int(Section::Evidence)) hint("Nenhum vestígio ou amostra para apresentar.");
-                    else if (section == int(Section::Photo)) hint("Nenhuma fotografia para mostrar.");
-                    else hint("Nenhuma pergunta disponível.");
+                    if (section == int(Section::Evidence)) theme::fieldHint("Nenhum vestígio ou amostra para apresentar.");
+                    else if (section == int(Section::Photo)) theme::fieldHint("Nenhuma fotografia para mostrar.");
+                    else theme::fieldHint("Nenhuma pergunta disponível.");
                 } else {
-                    hint(padHint("Clique em uma pergunta ou use as teclas numéricas.", "Escolha uma pergunta com o D-pad."));
+                    theme::fieldHint(padHint("Clique em uma pergunta ou use as teclas numéricas.", "Escolha uma pergunta com o D-pad."));
                     for (int i = 0; i < count; ++i) {
                         const auto* topic = interviewTopicAt(resident, section, i);
                         if (!topic || !topic->line) continue;
@@ -182,8 +114,7 @@ float Case::draw(glm::vec2 reticle, float subtitleScale) {
             ImGui::PopID();
         }
         ImGui::End();
-        ImGui::PopStyleVar();
-        ImGui::PopStyleColor(7);
+        theme::popField();
         if (closeRequested) closeInterview();
         return viewport->WorkPos.y + viewport->WorkSize.y;
     }
@@ -191,10 +122,9 @@ float Case::draw(glm::vec2 reticle, float subtitleScale) {
     const auto until = clockAt(watchTarget_);
     constexpr int rate[] = {1, 12, 60, 240};
 
-    if (inventoryOpen_) drawInventory();
     if (clinicOpen_) clinic_.draw();
     tutorial_.draw(*ImGui::GetForegroundDrawList(), viewport->Pos, viewport->Size);
-    if (inventoryOpen_ || clinicOpen_ || !page().empty())
+    if (items().bagOpen() || clinicOpen_ || !page().empty())
         return viewport->WorkPos.y + viewport->WorkSize.y;
 
     auto& list = *ImGui::GetForegroundDrawList();
@@ -210,19 +140,19 @@ float Case::draw(glm::vec2 reticle, float subtitleScale) {
                       time.hour, time.minute, rate[speed_], until.hour, until.minute);
     else if (inCab_)
         std::snprintf(status, sizeof status, "%02d:%02d   Cabine da F-1000", time.hour, time.minute);
-    else if (inventory_.equipped() == Tool::Shotgun)
+    else if (items().wielded() == "espingarda")
         std::snprintf(status, sizeof status, "%02d:%02d   Espingarda   %d / %d%s",
-                      time.hour, time.minute, loaded_, reserve_,
-                      reloading_ > 0.f ? "   Recarregando" : braced_ ? "   Mira firme" : "");
+                      time.hour, time.minute, loaded(), reserve(),
+                      items().reloading().left > 0.f ? "   Recarregando" : items().braced() ? "   Mira firme" : "");
     else {
-        const std::string_view hand = handName(inventory_);
+        const std::string_view held = items().wielded(), hand = held.empty() ? "Mãos livres" : items().title(held);
         std::snprintf(status, sizeof status, "%02d:%02d   %.*s", time.hour, time.minute, int(hand.size()), hand.data());
     }
     hudText(list, {top.x + gutter, top.y + gutter}, status, hudInk, textWidth);
 
     if (!inCab_ && !finished()) {
-        const bool gun = inventory_.equipped() == Tool::Shotgun;
-        const bool aimed = gun && braced_;
+        const bool gun = items().wielded() == "espingarda";
+        const bool aimed = gun && items().braced();
         const float offset = aimed ? 3.f : gun ? 5.f + 4.f * (1.f - clinic_.stamina()) : 5.f;
         const float length = aimed ? 4.f : 3.f;
         for (int sign : {-1, 1}) {
@@ -261,98 +191,30 @@ float Case::draw(glm::vec2 reticle, float subtitleScale) {
     return bottom;
 }
 
-void Case::drawInventory() {
-    pushPanelStyle(*ImGui::GetMainViewport());
-    if (ImGui::Begin("Inventário###venn_case_inventory", nullptr, panelFlags)) {
-        ImGui::TextColored(amber, "Inventário da %s   ·   %s", spec_.upperId().c_str(),
-                           padHint("Tab ou Esc fecha", "{B} fecha"));
-        if (!feedback_.empty() && feedbackHold_ > 0.f) ImGui::TextWrapped("%s", padHint(feedback_.c_str()));
-        if (!cargoReach_ && spec_.deposit) hint("Para retirar ou pôr na caçamba, vá até a caçamba, do outro lado da rua.");
-        ImGui::Spacing();
+std::string Case::bagTitle() const { return "Inventário da " + spec_.upperId(); }
 
-        heading("Ferramentas");
-        const auto equipped = inventory_.equipped();
-        if (ImGui::BeginTable("ferramentas", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
-            const ImGuiStyle& style = ImGui::GetStyle();
-            const auto button = [&](const char* label) { return ImGui::CalcTextSize(label).x + 2.f * style.FramePadding.x; };
-            const float actions = button("Retirar") + button("Pôr na caçamba") + button("Equipar") + 2.f * style.ItemSpacing.x + 2.f * style.CellPadding.x;
-            ImGui::TableSetupColumn("Item", ImGuiTableColumnFlags_WidthStretch);
-            ImGui::TableSetupColumn("Comigo", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("Comigo").x + 2.f * style.CellPadding.x);
-            ImGui::TableSetupColumn("Na caçamba", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("sem quantidade").x + 2.f * style.CellPadding.x);
-            ImGui::TableSetupColumn("Ações", ImGuiTableColumnFlags_WidthFixed, actions);
-            ImGui::TableHeadersRow();
-            std::array<Tool, kToolCount> order{};
-            std::size_t orderCount = 0;
-            if (equipped) order[orderCount++] = *equipped;
-            for (std::size_t index = 0; index < kToolCount; ++index) {
-                const Tool tool = static_cast<Tool>(index);
-                if (equipped && *equipped == tool) continue;
-                if (tool == Tool::Shotgun && !who_.can(Gear::Shotgun)) continue;
-                if (tool == Tool::Hammer && !who_.can(Gear::Hammer)) continue;
-                order[orderCount++] = tool;
-            }
-            for (std::size_t position = 0; position < orderCount; ++position) {
-                const Tool tool = order[position];
-                const ToolSpec& spec = toolSpec(tool);
-                const bool stockable = std::size_t(tool) < kStockableCount;
-                const bool equippedRow = equipped && *equipped == tool;
-                const int inHand = stockable ? inventory_.inHand(tool) : 0;
-                const int inDepot = stockable ? inventory_.inDepot(tool) : 0;
-                ImGui::PushID(int(tool));
-                ImGui::TableNextRow();
-                if (equippedRow) ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, ImGui::GetColorU32(ImGuiCol_Header));
-                ImGui::TableSetColumnIndex(0);
-                ImGui::TextWrapped("%.*s", int(spec.name.size()), spec.name.data());
-                ImGui::TableSetColumnIndex(1);
-                if (stockable) ImGui::Text("%d", inHand);
-                else ImGui::TextUnformatted(equippedRow ? "Equipado" : "");
-                ImGui::TableSetColumnIndex(2);
-                if (stockable) ImGui::Text("%d", inDepot);
-                else ImGui::TextUnformatted("sem quantidade");
-                ImGui::TableSetColumnIndex(3);
-                if (stockable) {
-                    ImGui::BeginDisabled(!cargoReach_ || inDepot <= 0);
-                    if (ImGui::Button("Retirar")) withdrawItem(tool);
-                    ImGui::EndDisabled();
-                    ImGui::SameLine();
-                    ImGui::BeginDisabled(!cargoReach_ || inHand <= 0);
-                    if (ImGui::Button("Pôr na caçamba")) storeItem(tool);
-                    ImGui::EndDisabled();
-                    ImGui::SameLine();
-                }
-                ImGui::BeginDisabled(equippedRow || inHand <= 0 || (tool == Tool::Shotgun && !supplied_));
-                if (ImGui::Button("Equipar")) equipItem(tool);
-                ImGui::EndDisabled();
-                ImGui::PopID();
-            }
-            ImGui::EndTable();
-        }
-        std::string noFunction;
-        for (std::size_t index = 0; index < kToolCount; ++index) {
-            const Tool tool = static_cast<Tool>(index);
-            if (toolHasFunction(tool)) continue;
-            if (!noFunction.empty()) noFunction += ", ";
-            noFunction += toolSpec(tool).name;
-        }
-        if (!noFunction.empty()) hint(("Ainda não funciona nesta versão: " + noFunction + ".").c_str());
+BagSheet::Row Case::bagRow(std::string_view item, int held) const {
+    if (item == "espingarda") return who_.can(Gear::Shotgun) ? Row::Apart : Row::Hidden;
+    if (item == "martelo") return who_.can(Gear::Hammer) ? Row::Apart : Row::Hidden;
+    if (item == "armadilha" || item == "municao") return Row::Hidden; // A folha os conta mais abaixo e no canto da tela.
+    return held > 0 || gearNamed(item) ? Row::Counted : Row::Hidden;
+}
 
-        heading("Preparo");
-        ImGui::Text("Curativos: %d   ·   Antisséptico: %d   ·   Torniquete: %d",
-                    clinic_.bandages(), clinic_.antiseptic(), clinic_.tourniquets());
-        hint(padHint("I abre a clínica de campo para diagnóstico e procedimentos.",
-                     "{LB}, Clínica: diagnóstico e procedimentos em campo."));
-        heading("Dispositivos");
-        ImGui::Text("Armadilha em estoque: %d", inventory_.trapStock());
-        hint(padHint("Y na parede arma a armadilha.", "{LB}, Vedar / armadilha: na parede, arma a armadilha."));
-
-        heading("Equipado");
-        const std::string_view hand = handName(inventory_);
-        ImGui::Text("%.*s", int(hand.size()), hand.data());
-        ImGui::BeginDisabled(!inventory_.equipped());
-        if (ImGui::Button("Desequipar")) stowTool();
-        ImGui::EndDisabled();
+std::vector<Dossier::Line> Case::bagLines() const {
+    using enum Line::Kind;
+    std::string unused;
+    for (const ItemDef& one : room_.items) if (!toolHasFunction(one.id)) {
+        if (!unused.empty()) unused += ", ";
+        unused += one.name;
     }
-    ImGui::End();
-    popPanelStyle();
+    return {
+        {Quiet, "Ainda não funciona nesta versão: " + unused + "."},
+        {Section, "Preparo"},
+        {Text, std::format("Curativos: {}   ·   Antisséptico: {}   ·   Torniquete: {}", clinic_.bandages(), clinic_.antiseptic(), clinic_.tourniquets())},
+        {Quiet, padHint("I abre a clínica de campo para diagnóstico e procedimentos.", "{LB}, Clínica: diagnóstico e procedimentos em campo.")},
+        {Section, "Dispositivos"},
+        {Text, std::format("Armadilha em estoque: {}", items().count("armadilha", Items::hand))},
+        {Quiet, padHint("Y na parede arma a armadilha.", "{LB}, Vedar / armadilha: na parede, arma a armadilha.")},
+    };
 }
 } // namespace venn

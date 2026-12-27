@@ -285,7 +285,11 @@ struct Bench {
         if (verb == "refazer") return studio.update(room,{},with), Json(); // O editor mexeu na casa com a partida aberta.
         if (verb == "fechar") return targets.close(), Json();
         if (verb == "salvar") return saveSession(with.get<std::string>(),{*player,view,nullptr});
-        if (verb == "carregar") return loadSession(with.get<std::string>(),{*player,view,nullptr});
+        if (verb == "carregar") {
+            const std::string problem = loadSession(with.get<std::string>(),{*player,view,nullptr});
+            if (problem.empty()) player->returned(view);
+            return problem;
+        }
         if (verb == "arquivo") return sessionPath(with[0].get<std::string>(),with[1]).string();
         if (verb == "partida") { // Tudo o que iria para o arquivo agora.
             Json out;

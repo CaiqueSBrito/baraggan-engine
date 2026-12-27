@@ -1,7 +1,7 @@
 {
   "formato": 1,
   "id": "amplificador",
-  "versao": 1,
+  "versao": 2,
   "titulo": "Amplificador",
   "grupo": "Aparelhos",
   "descricao": "O jogador liga a caixa de som, abre os controles, leva a caixa nas mãos e a apoia noutro lugar. Ligada, ela faz um ruído que se ouve de longe.",
@@ -9,129 +9,1003 @@
   "refs": {},
   "dados": {},
   "ajustes": {
-    "alcance": {"titulo": "Alcance", "descricao": "A que distância o jogador usa a caixa.", "min": 0.5, "max": 10, "unidade": "m"},
-    "ruido": {"titulo": "Ruído da caixa", "descricao": "Força do ruído da caixa ligada para gente, criaturas e gravadores.", "min": 0, "max": 1},
-    "aviso_ligou": {"titulo": "Aviso ao ligar", "descricao": "Texto quando a caixa liga."},
-    "aviso_desligou": {"titulo": "Aviso ao desligar", "descricao": "Texto quando a caixa desliga."},
-    "aviso_energia": {"titulo": "Aviso sem energia", "descricao": "Texto quando a caixa não recebe energia."},
-    "aviso_pegou": {"titulo": "Aviso ao pegar", "descricao": "Texto quando o jogador levanta a caixa."},
-    "aviso_pesada": {"titulo": "Aviso de recusa", "descricao": "Texto quando as mãos estão ocupadas ou a caixa é fixa."},
-    "aviso_apoio": {"titulo": "Aviso sem apoio", "descricao": "Texto quando a caixa não cabe no lugar da mira."},
-    "aviso_apoiou": {"titulo": "Aviso ao apoiar", "descricao": "Texto quando a caixa fica no lugar."},
-    "tempo_aviso": {"titulo": "Tempo dos avisos", "descricao": "Quanto tempo cada aviso fica na tela.", "min": 0, "max": 30, "unidade": "s"}
+    "alcance": {
+      "titulo": "Alcance",
+      "descricao": "A que distância o jogador usa a caixa.",
+      "min": 0.5,
+      "max": 10,
+      "unidade": "m"
+    },
+    "ruido": {
+      "titulo": "Ruído da caixa",
+      "descricao": "Força do ruído da caixa ligada para gente, criaturas e gravadores. Zero: nenhum.",
+      "min": 0,
+      "max": 1
+    },
+    "aviso_ligou": {
+      "titulo": "Aviso ao ligar",
+      "descricao": "Texto quando a caixa liga."
+    },
+    "aviso_desligou": {
+      "titulo": "Aviso ao desligar",
+      "descricao": "Texto quando a caixa desliga."
+    },
+    "aviso_energia": {
+      "titulo": "Aviso sem energia",
+      "descricao": "Texto quando a caixa não recebe energia."
+    },
+    "aviso_pegou": {
+      "titulo": "Aviso ao pegar",
+      "descricao": "Texto quando o jogador levanta a caixa."
+    },
+    "aviso_pesada": {
+      "titulo": "Aviso de recusa",
+      "descricao": "Texto quando as mãos estão ocupadas ou a caixa é fixa."
+    },
+    "aviso_apoio": {
+      "titulo": "Aviso sem apoio",
+      "descricao": "Texto quando a caixa não cabe no lugar da mira."
+    },
+    "aviso_apoiou": {
+      "titulo": "Aviso ao apoiar",
+      "descricao": "Texto quando a caixa fica no lugar."
+    },
+    "tempo_aviso": {
+      "titulo": "Tempo dos avisos",
+      "descricao": "Quanto tempo cada aviso fica na tela.",
+      "min": 0,
+      "max": 30,
+      "unidade": "s"
+    },
+    "angulo": {
+      "titulo": "Ângulo da mira",
+      "descricao": "Quanto a mira pode errar o aparelho, em graus de abertura. Zero: só com ele no centro da visão. 360: basta estar perto e à vista.",
+      "min": 0,
+      "max": 360,
+      "unidade": "°"
+    },
+    "painel_da_casa": {
+      "titulo": "Painel da casa toda",
+      "descricao": "Ligado, o painel mostra também os outros aparelhos da casa."
+    },
+    "alcance_apoio": {
+      "titulo": "Alcance para apoiar",
+      "descricao": "A que distância o jogador apoia a caixa que leva.",
+      "min": 0.5,
+      "max": 10,
+      "unidade": "m"
+    },
+    "tecla_levanta": {
+      "titulo": "Levantar com a tecla de uso",
+      "descricao": "Desligado, a caixa só se levanta pelo painel dela."
+    },
+    "aviso_perto": {
+      "titulo": "Aviso sem caixa",
+      "descricao": "Texto quando a tecla do som não acha caixa ao alcance. Vazio: nenhum."
+    },
+    "aviso_apoie": {
+      "titulo": "Aviso com a caixa nas mãos",
+      "descricao": "Texto quando a tecla do som é usada com a caixa nas mãos. Vazio: nenhum."
+    },
+    "aviso_tomada": {
+      "titulo": "Aviso fora da tomada",
+      "descricao": "Texto quando a caixa está fora da tomada. Vazio: nenhum."
+    }
   },
   "graph": {
     "formato": 2,
     "nodes": [
-      {"id": "pedir_som", "type": "acao.pedida", "values": {"acao": "feedback", "grupo": "aparelho:amplificador"}, "x": 292, "y": 12},
-      {"id": "estado", "type": "aparelho.estado", "values": {}, "x": 292, "y": 1342},
-      {"id": "tem_energia", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 12},
-      {"id": "trocar", "type": "valor.nao", "values": {}, "x": 572, "y": 1342},
-      {"id": "ligar", "type": "aparelho.ligar", "values": {}, "x": 852, "y": 12},
-      {"id": "ficou", "type": "aparelho.estado", "values": {}, "x": 852, "y": 1342},
-      {"id": "ligou", "type": "fluxo.condicao", "values": {}, "x": 1132, "y": 12},
-      {"id": "avisar_ligou", "type": "tela.avisar", "values": {}, "x": 1412, "y": 12},
-      {"id": "avisar_desligou", "type": "tela.avisar", "values": {}, "x": 1412, "y": 202},
-      {"id": "avisar_energia", "type": "tela.avisar", "values": {}, "x": 852, "y": 202},
-      {"id": "avisar_apoiou", "type": "tela.avisar", "values": {}, "x": 1412, "y": 392},
-      {"id": "pedir_caixa", "type": "acao.pedida", "values": {"acao": "interact", "grupo": "aparelho:amplificador"}, "x": 292, "y": 202},
-      {"id": "pegar", "type": "aparelho.pegar", "values": {}, "x": 572, "y": 202},
-      {"id": "avisar_pegou", "type": "tela.avisar", "values": {}, "x": 852, "y": 392},
-      {"id": "avisar_pesada", "type": "tela.avisar", "values": {}, "x": 852, "y": 582},
-      {"id": "pedir_apoio", "type": "acao.pedida", "values": {"acao": "place-box", "prioridade": 110.0}, "x": 292, "y": 392},
-      {"id": "maos", "type": "aparelho.nas_maos", "values": {}, "x": 292, "y": 1532},
-      {"id": "leva", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 392},
-      {"id": "outra_regra", "type": "acao.passar", "values": {}, "x": 852, "y": 772},
-      {"id": "superficie", "type": "mira.superficie", "values": {}, "x": 572, "y": 1532},
-      {"id": "ha_onde", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 962},
-      {"id": "apoiar", "type": "aparelho.apoiar", "values": {}, "x": 1132, "y": 202},
-      {"id": "avisar_apoio", "type": "tela.avisar", "values": {}, "x": 1412, "y": 582},
-      {"id": "pedir_painel", "type": "acao.pedida", "values": {"acao": "amplifier", "grupo": "aparelho:amplificador"}, "x": 292, "y": 582},
-      {"id": "abrir", "type": "aparelho.painel", "values": {}, "x": 572, "y": 582},
-      {"id": "cada_segundo", "type": "evento.intervalo", "values": {"segundos": 1.0}, "x": 292, "y": 772},
-      {"id": "cada_caixa", "type": "fluxo.para_cada", "values": {"grupo": "aparelho:amplificador"}, "x": 572, "y": 772},
-      {"id": "agora", "type": "aparelho.estado", "values": {}, "x": 572, "y": 1722},
-      {"id": "soa", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 1152},
-      {"id": "fazer_ruido", "type": "som.ruido", "values": {}, "x": 1132, "y": 392},
-      {"id": "ler_ruido", "type": "variavel.ler", "variavel": "ruido", "values": {}, "x": 852, "y": 1532},
-      {"id": "ler_alcance", "type": "variavel.ler", "variavel": "alcance", "values": {}, "x": 12, "y": 1342},
-      {"id": "ler_aviso_ligou", "type": "variavel.ler", "variavel": "aviso_ligou", "values": {}, "x": 1132, "y": 1342},
-      {"id": "ler_aviso_desligou", "type": "variavel.ler", "variavel": "aviso_desligou", "values": {}, "x": 1132, "y": 1532},
-      {"id": "ler_aviso_energia", "type": "variavel.ler", "variavel": "aviso_energia", "values": {}, "x": 572, "y": 1912},
-      {"id": "ler_aviso_pegou", "type": "variavel.ler", "variavel": "aviso_pegou", "values": {}, "x": 572, "y": 2102},
-      {"id": "ler_aviso_pesada", "type": "variavel.ler", "variavel": "aviso_pesada", "values": {}, "x": 572, "y": 2292},
-      {"id": "ler_aviso_apoio", "type": "variavel.ler", "variavel": "aviso_apoio", "values": {}, "x": 1132, "y": 1722},
-      {"id": "ler_aviso_apoiou", "type": "variavel.ler", "variavel": "aviso_apoiou", "values": {}, "x": 1132, "y": 1912},
-      {"id": "ler_tempo_aviso", "type": "variavel.ler", "variavel": "tempo_aviso", "values": {}, "x": 572, "y": 2482}
+      {
+        "id": "pedir_som",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "feedback"
+        },
+        "x": 292,
+        "y": 12
+      },
+      {
+        "id": "estado",
+        "type": "aparelho.estado",
+        "values": {},
+        "x": 292,
+        "y": 1342
+      },
+      {
+        "id": "tem_energia",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 572,
+        "y": 12
+      },
+      {
+        "id": "trocar",
+        "type": "valor.nao",
+        "values": {},
+        "x": 572,
+        "y": 1342
+      },
+      {
+        "id": "ligar",
+        "type": "aparelho.ligar",
+        "values": {},
+        "x": 852,
+        "y": 12
+      },
+      {
+        "id": "ficou",
+        "type": "aparelho.estado",
+        "values": {},
+        "x": 852,
+        "y": 1342
+      },
+      {
+        "id": "ligou",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1132,
+        "y": 12
+      },
+      {
+        "id": "avisar_ligou",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1412,
+        "y": 12
+      },
+      {
+        "id": "avisar_desligou",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1412,
+        "y": 202
+      },
+      {
+        "id": "avisar_energia",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 852,
+        "y": 202
+      },
+      {
+        "id": "avisar_apoiou",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1412,
+        "y": 392
+      },
+      {
+        "id": "pedir_caixa",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "interact"
+        },
+        "x": 292,
+        "y": 202
+      },
+      {
+        "id": "pegar",
+        "type": "aparelho.pegar",
+        "values": {},
+        "x": 572,
+        "y": 202
+      },
+      {
+        "id": "avisar_pegou",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 852,
+        "y": 392
+      },
+      {
+        "id": "avisar_pesada",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 852,
+        "y": 582
+      },
+      {
+        "id": "pedir_apoio",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "place-box",
+          "prioridade": 90.0
+        },
+        "x": 292,
+        "y": 392
+      },
+      {
+        "id": "maos",
+        "type": "aparelho.nas_maos",
+        "values": {
+          "grupo": "aparelho:amplificador"
+        },
+        "x": 292,
+        "y": 1532
+      },
+      {
+        "id": "leva",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 572,
+        "y": 392
+      },
+      {
+        "id": "outra_regra",
+        "type": "acao.passar",
+        "values": {},
+        "x": 852,
+        "y": 772
+      },
+      {
+        "id": "superficie",
+        "type": "mira.superficie",
+        "values": {},
+        "x": 572,
+        "y": 1532
+      },
+      {
+        "id": "ha_onde",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 852,
+        "y": 962
+      },
+      {
+        "id": "apoiar",
+        "type": "aparelho.apoiar",
+        "values": {},
+        "x": 1132,
+        "y": 202
+      },
+      {
+        "id": "avisar_apoio",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1412,
+        "y": 582
+      },
+      {
+        "id": "pedir_painel",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "amplifier"
+        },
+        "x": 292,
+        "y": 582
+      },
+      {
+        "id": "abrir",
+        "type": "aparelho.painel",
+        "values": {},
+        "x": 572,
+        "y": 582
+      },
+      {
+        "id": "cada_segundo",
+        "type": "evento.intervalo",
+        "values": {
+          "segundos": 1.0
+        },
+        "x": 292,
+        "y": 772
+      },
+      {
+        "id": "cada_caixa",
+        "type": "fluxo.para_cada",
+        "values": {
+          "grupo": "aparelho:amplificador"
+        },
+        "x": 572,
+        "y": 772
+      },
+      {
+        "id": "agora",
+        "type": "aparelho.estado",
+        "values": {},
+        "x": 572,
+        "y": 1722
+      },
+      {
+        "id": "soa",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 852,
+        "y": 1152
+      },
+      {
+        "id": "fazer_ruido",
+        "type": "som.ruido",
+        "values": {},
+        "x": 1132,
+        "y": 392
+      },
+      {
+        "id": "ler_ruido",
+        "type": "variavel.ler",
+        "variavel": "ruido",
+        "values": {},
+        "x": 852,
+        "y": 1532
+      },
+      {
+        "id": "ler_alcance",
+        "type": "variavel.ler",
+        "variavel": "alcance",
+        "values": {},
+        "x": 12,
+        "y": 1342
+      },
+      {
+        "id": "ler_aviso_ligou",
+        "type": "variavel.ler",
+        "variavel": "aviso_ligou",
+        "values": {},
+        "x": 1132,
+        "y": 1342
+      },
+      {
+        "id": "ler_aviso_desligou",
+        "type": "variavel.ler",
+        "variavel": "aviso_desligou",
+        "values": {},
+        "x": 1132,
+        "y": 1532
+      },
+      {
+        "id": "ler_aviso_energia",
+        "type": "variavel.ler",
+        "variavel": "aviso_energia",
+        "values": {},
+        "x": 572,
+        "y": 1912
+      },
+      {
+        "id": "ler_aviso_pegou",
+        "type": "variavel.ler",
+        "variavel": "aviso_pegou",
+        "values": {},
+        "x": 572,
+        "y": 2102
+      },
+      {
+        "id": "ler_aviso_pesada",
+        "type": "variavel.ler",
+        "variavel": "aviso_pesada",
+        "values": {},
+        "x": 572,
+        "y": 2292
+      },
+      {
+        "id": "ler_aviso_apoio",
+        "type": "variavel.ler",
+        "variavel": "aviso_apoio",
+        "values": {},
+        "x": 1132,
+        "y": 1722
+      },
+      {
+        "id": "ler_aviso_apoiou",
+        "type": "variavel.ler",
+        "variavel": "aviso_apoiou",
+        "values": {},
+        "x": 1132,
+        "y": 1912
+      },
+      {
+        "id": "ler_tempo_aviso",
+        "type": "variavel.ler",
+        "variavel": "tempo_aviso",
+        "values": {},
+        "x": 572,
+        "y": 2482
+      },
+      {
+        "id": "mira",
+        "type": "mira.alvo",
+        "values": {
+          "grupo": "aparelho:amplificador"
+        },
+        "x": 292,
+        "y": 2589.0
+      },
+      {
+        "id": "ler_angulo",
+        "type": "variavel.ler",
+        "variavel": "angulo",
+        "values": {},
+        "x": 12,
+        "y": 2589.0
+      },
+      {
+        "id": "ler_alcance_apoio",
+        "type": "variavel.ler",
+        "variavel": "alcance_apoio",
+        "values": {},
+        "x": 12,
+        "y": 2684.0
+      },
+      {
+        "id": "ha_som",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 572,
+        "y": 2589.0
+      },
+      {
+        "id": "leva_som",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 852,
+        "y": 2779.0
+      },
+      {
+        "id": "avisar_apoie",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1132,
+        "y": 2779.0
+      },
+      {
+        "id": "ler_aviso_apoie",
+        "type": "variavel.ler",
+        "variavel": "aviso_apoie",
+        "values": {},
+        "x": 852,
+        "y": 2874.0
+      },
+      {
+        "id": "avisar_perto",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1132,
+        "y": 2969.0
+      },
+      {
+        "id": "ler_aviso_perto",
+        "type": "variavel.ler",
+        "variavel": "aviso_perto",
+        "values": {},
+        "x": 852,
+        "y": 3063.9999999999995
+      },
+      {
+        "id": "na_tomada",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 852,
+        "y": 2589.0
+      },
+      {
+        "id": "avisar_tomada",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1412,
+        "y": 2589.0
+      },
+      {
+        "id": "ler_aviso_tomada",
+        "type": "variavel.ler",
+        "variavel": "aviso_tomada",
+        "values": {},
+        "x": 1132,
+        "y": 2684.0
+      },
+      {
+        "id": "sem_caixa",
+        "type": "acao.passar",
+        "values": {},
+        "x": 1692,
+        "y": 2874.0
+      },
+      {
+        "id": "mao_som",
+        "type": "jogador.usar_mao",
+        "values": {
+          "gesto": "apertar"
+        },
+        "x": 1132,
+        "y": 2589.0
+      },
+      {
+        "id": "pode",
+        "type": "valor.e",
+        "values": {},
+        "x": 572,
+        "y": 3158.9999999999995
+      },
+      {
+        "id": "ha_caixa",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 852,
+        "y": 3158.9999999999995
+      },
+      {
+        "id": "sem_levantar",
+        "type": "acao.passar",
+        "values": {},
+        "x": 1132,
+        "y": 3253.9999999999995
+      },
+      {
+        "id": "ler_tecla_levanta",
+        "type": "variavel.ler",
+        "variavel": "tecla_levanta",
+        "values": {},
+        "x": 292,
+        "y": 3158.9999999999995
+      },
+      {
+        "id": "ha_painel",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 572,
+        "y": 3443.9999999999995
+      },
+      {
+        "id": "mao_painel",
+        "type": "jogador.usar_mao",
+        "values": {
+          "gesto": "apertar"
+        },
+        "x": 852,
+        "y": 3443.9999999999995
+      },
+      {
+        "id": "sem_painel",
+        "type": "acao.passar",
+        "values": {},
+        "x": 852,
+        "y": 3538.9999999999995
+      },
+      {
+        "id": "ler_painel_da_casa",
+        "type": "variavel.ler",
+        "variavel": "painel_da_casa",
+        "values": {},
+        "x": 572,
+        "y": 3633.9999999999995
+      },
+      {
+        "id": "mao_apoiar",
+        "type": "jogador.usar_mao",
+        "values": {
+          "gesto": "apertar"
+        },
+        "x": 1412,
+        "y": 3158.9999999999995
+      }
     ],
     "edges": [
-      ["pedir_som.saida", "tem_energia.entrada"],
-      ["pedir_som.alvo", "estado.aparelho"],
-      ["estado.energia", "tem_energia.teste"],
-      ["tem_energia.verdadeiro", "ligar.entrada"],
-      ["pedir_som.alvo", "ligar.aparelho"],
-      ["estado.ligado", "trocar.a"],
-      ["trocar.resultado", "ligar.ligado"],
-      ["ligar.saida", "ligou.entrada"],
-      ["pedir_som.alvo", "ficou.aparelho"],
-      ["ficou.ligado", "ligou.teste"],
-      ["ligou.verdadeiro", "avisar_ligou.entrada"],
-      ["ligou.falso", "avisar_desligou.entrada"],
-      ["tem_energia.falso", "avisar_energia.entrada"],
-      ["pedir_caixa.saida", "pegar.entrada"],
-      ["pedir_caixa.alvo", "pegar.aparelho"],
-      ["pegar.feito", "avisar_pegou.entrada"],
-      ["pegar.recusado", "avisar_pesada.entrada"],
-      ["pedir_apoio.saida", "leva.entrada"],
-      ["maos.tem", "leva.teste"],
-      ["leva.falso", "outra_regra.entrada"],
-      ["leva.verdadeiro", "ha_onde.entrada"],
-      ["superficie.achou", "ha_onde.teste"],
-      ["ha_onde.verdadeiro", "apoiar.entrada"],
-      ["superficie.ponto", "apoiar.em"],
-      ["ha_onde.falso", "avisar_apoio.entrada"],
-      ["apoiar.recusado", "avisar_apoio.entrada"],
-      ["apoiar.feito", "avisar_apoiou.entrada"],
-      ["pedir_painel.saida", "abrir.entrada"],
-      ["pedir_painel.alvo", "abrir.aparelho"],
-      ["cada_segundo.saida", "cada_caixa.entrada"],
-      ["cada_caixa.corpo", "soa.entrada"],
-      ["cada_caixa.alvo", "agora.aparelho"],
-      ["agora.ligado", "soa.teste"],
-      ["soa.verdadeiro", "fazer_ruido.entrada"],
-      ["cada_caixa.alvo", "fazer_ruido.em"],
-      ["ler_ruido.valor", "fazer_ruido.intensidade"],
-      ["ler_alcance.valor", "pedir_som.alcance"],
-      ["ler_alcance.valor", "pedir_caixa.alcance"],
-      ["ler_alcance.valor", "pedir_painel.alcance"],
-      ["ler_alcance.valor", "superficie.alcance"],
-      ["ler_aviso_ligou.valor", "avisar_ligou.texto"],
-      ["ler_aviso_desligou.valor", "avisar_desligou.texto"],
-      ["ler_aviso_energia.valor", "avisar_energia.texto"],
-      ["ler_aviso_pegou.valor", "avisar_pegou.texto"],
-      ["ler_aviso_pesada.valor", "avisar_pesada.texto"],
-      ["ler_aviso_apoio.valor", "avisar_apoio.texto"],
-      ["ler_aviso_apoiou.valor", "avisar_apoiou.texto"],
-      ["ler_tempo_aviso.valor", "avisar_ligou.segundos"],
-      ["ler_tempo_aviso.valor", "avisar_desligou.segundos"],
-      ["ler_tempo_aviso.valor", "avisar_energia.segundos"],
-      ["ler_tempo_aviso.valor", "avisar_pegou.segundos"],
-      ["ler_tempo_aviso.valor", "avisar_pesada.segundos"],
-      ["ler_tempo_aviso.valor", "avisar_apoio.segundos"],
-      ["ler_tempo_aviso.valor", "avisar_apoiou.segundos"]
+      [
+        "mira.alvo",
+        "estado.aparelho"
+      ],
+      [
+        "estado.energia",
+        "tem_energia.teste"
+      ],
+      [
+        "mira.alvo",
+        "ligar.aparelho"
+      ],
+      [
+        "estado.ligado",
+        "trocar.a"
+      ],
+      [
+        "trocar.resultado",
+        "ligar.ligado"
+      ],
+      [
+        "ligar.saida",
+        "ligou.entrada"
+      ],
+      [
+        "mira.alvo",
+        "ficou.aparelho"
+      ],
+      [
+        "ficou.ligado",
+        "ligou.teste"
+      ],
+      [
+        "ligou.verdadeiro",
+        "avisar_ligou.entrada"
+      ],
+      [
+        "ligou.falso",
+        "avisar_desligou.entrada"
+      ],
+      [
+        "mira.alvo",
+        "pegar.aparelho"
+      ],
+      [
+        "pegar.feito",
+        "avisar_pegou.entrada"
+      ],
+      [
+        "pegar.recusado",
+        "avisar_pesada.entrada"
+      ],
+      [
+        "pedir_apoio.saida",
+        "leva.entrada"
+      ],
+      [
+        "maos.tem",
+        "leva.teste"
+      ],
+      [
+        "leva.falso",
+        "outra_regra.entrada"
+      ],
+      [
+        "leva.verdadeiro",
+        "ha_onde.entrada"
+      ],
+      [
+        "superficie.achou",
+        "ha_onde.teste"
+      ],
+      [
+        "ha_onde.verdadeiro",
+        "apoiar.entrada"
+      ],
+      [
+        "superficie.ponto",
+        "apoiar.em"
+      ],
+      [
+        "ha_onde.falso",
+        "avisar_apoio.entrada"
+      ],
+      [
+        "apoiar.recusado",
+        "avisar_apoio.entrada"
+      ],
+      [
+        "mira.alvo",
+        "abrir.aparelho"
+      ],
+      [
+        "cada_segundo.saida",
+        "cada_caixa.entrada"
+      ],
+      [
+        "cada_caixa.corpo",
+        "soa.entrada"
+      ],
+      [
+        "cada_caixa.alvo",
+        "agora.aparelho"
+      ],
+      [
+        "agora.ligado",
+        "soa.teste"
+      ],
+      [
+        "soa.verdadeiro",
+        "fazer_ruido.entrada"
+      ],
+      [
+        "cada_caixa.alvo",
+        "fazer_ruido.em"
+      ],
+      [
+        "ler_ruido.valor",
+        "fazer_ruido.intensidade"
+      ],
+      [
+        "ler_aviso_ligou.valor",
+        "avisar_ligou.texto"
+      ],
+      [
+        "ler_aviso_desligou.valor",
+        "avisar_desligou.texto"
+      ],
+      [
+        "ler_aviso_energia.valor",
+        "avisar_energia.texto"
+      ],
+      [
+        "ler_aviso_pegou.valor",
+        "avisar_pegou.texto"
+      ],
+      [
+        "ler_aviso_pesada.valor",
+        "avisar_pesada.texto"
+      ],
+      [
+        "ler_aviso_apoio.valor",
+        "avisar_apoio.texto"
+      ],
+      [
+        "ler_aviso_apoiou.valor",
+        "avisar_apoiou.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_ligou.segundos"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_desligou.segundos"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_energia.segundos"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_pegou.segundos"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_pesada.segundos"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_apoio.segundos"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_apoiou.segundos"
+      ],
+      [
+        "ler_alcance.valor",
+        "mira.alcance"
+      ],
+      [
+        "ler_angulo.valor",
+        "mira.angulo"
+      ],
+      [
+        "ler_alcance_apoio.valor",
+        "superficie.alcance"
+      ],
+      [
+        "ler_aviso_apoie.valor",
+        "avisar_apoie.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_apoie.segundos"
+      ],
+      [
+        "ler_aviso_perto.valor",
+        "avisar_perto.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_perto.segundos"
+      ],
+      [
+        "ler_aviso_tomada.valor",
+        "avisar_tomada.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_tomada.segundos"
+      ],
+      [
+        "pedir_som.saida",
+        "ha_som.entrada"
+      ],
+      [
+        "mira.achou",
+        "ha_som.teste"
+      ],
+      [
+        "ha_som.verdadeiro",
+        "tem_energia.entrada"
+      ],
+      [
+        "ha_som.falso",
+        "leva_som.entrada"
+      ],
+      [
+        "maos.tem",
+        "leva_som.teste"
+      ],
+      [
+        "leva_som.verdadeiro",
+        "avisar_apoie.entrada"
+      ],
+      [
+        "leva_som.falso",
+        "avisar_perto.entrada"
+      ],
+      [
+        "avisar_apoie.saida",
+        "sem_caixa.entrada"
+      ],
+      [
+        "avisar_perto.saida",
+        "sem_caixa.entrada"
+      ],
+      [
+        "tem_energia.verdadeiro",
+        "mao_som.entrada"
+      ],
+      [
+        "mira.alvo",
+        "mao_som.alvo"
+      ],
+      [
+        "mao_som.saida",
+        "ligar.entrada"
+      ],
+      [
+        "tem_energia.falso",
+        "na_tomada.entrada"
+      ],
+      [
+        "estado.tomada",
+        "na_tomada.teste"
+      ],
+      [
+        "na_tomada.verdadeiro",
+        "avisar_energia.entrada"
+      ],
+      [
+        "na_tomada.falso",
+        "avisar_tomada.entrada"
+      ],
+      [
+        "pedir_caixa.saida",
+        "ha_caixa.entrada"
+      ],
+      [
+        "mira.achou",
+        "pode.a"
+      ],
+      [
+        "ler_tecla_levanta.valor",
+        "pode.b"
+      ],
+      [
+        "pode.resultado",
+        "ha_caixa.teste"
+      ],
+      [
+        "ha_caixa.verdadeiro",
+        "pegar.entrada"
+      ],
+      [
+        "ha_caixa.falso",
+        "sem_levantar.entrada"
+      ],
+      [
+        "pedir_painel.saida",
+        "ha_painel.entrada"
+      ],
+      [
+        "mira.achou",
+        "ha_painel.teste"
+      ],
+      [
+        "ha_painel.verdadeiro",
+        "mao_painel.entrada"
+      ],
+      [
+        "ha_painel.falso",
+        "sem_painel.entrada"
+      ],
+      [
+        "mira.alvo",
+        "mao_painel.alvo"
+      ],
+      [
+        "mao_painel.saida",
+        "abrir.entrada"
+      ],
+      [
+        "ler_painel_da_casa.valor",
+        "abrir.todos"
+      ],
+      [
+        "apoiar.feito",
+        "mao_apoiar.entrada"
+      ],
+      [
+        "superficie.ponto",
+        "mao_apoiar.alvo"
+      ],
+      [
+        "mao_apoiar.saida",
+        "avisar_apoiou.entrada"
+      ]
     ],
     "parameters": {},
     "variables": {
-      "alcance": {"tipo": "number", "valor": 2.5, "ajustavel": true},
-      "ruido": {"tipo": "number", "valor": 0.8, "ajustavel": true},
-      "aviso_ligou": {"tipo": "text", "valor": "Caixa ligada.", "ajustavel": true},
-      "aviso_desligou": {"tipo": "text", "valor": "Caixa desligada.", "ajustavel": true},
-      "aviso_energia": {"tipo": "text", "valor": "A caixa está sem energia.", "ajustavel": true},
-      "aviso_pegou": {"tipo": "text", "valor": "Caixa nas mãos. Mire onde apoiar e use a mesma tecla.", "ajustavel": true},
-      "aviso_pesada": {"tipo": "text", "valor": "Não dá para levantar isso agora.", "ajustavel": true},
-      "aviso_apoio": {"tipo": "text", "valor": "Não há onde apoiar aqui. Mire no piso ou num móvel perto.", "ajustavel": true},
-      "aviso_apoiou": {"tipo": "text", "valor": "Caixa apoiada.", "ajustavel": true},
-      "tempo_aviso": {"tipo": "number", "valor": 4.0, "ajustavel": true}
+      "alcance": {
+        "tipo": "number",
+        "valor": 2.5,
+        "ajustavel": true
+      },
+      "ruido": {
+        "tipo": "number",
+        "valor": 0.8,
+        "ajustavel": true
+      },
+      "aviso_ligou": {
+        "tipo": "text",
+        "valor": "Caixa ligada.",
+        "ajustavel": true
+      },
+      "aviso_desligou": {
+        "tipo": "text",
+        "valor": "Caixa desligada.",
+        "ajustavel": true
+      },
+      "aviso_energia": {
+        "tipo": "text",
+        "valor": "A caixa está sem energia.",
+        "ajustavel": true
+      },
+      "aviso_pegou": {
+        "tipo": "text",
+        "valor": "Caixa nas mãos. Mire onde apoiar e use a mesma tecla.",
+        "ajustavel": true
+      },
+      "aviso_pesada": {
+        "tipo": "text",
+        "valor": "Não dá para levantar isso agora.",
+        "ajustavel": true
+      },
+      "aviso_apoio": {
+        "tipo": "text",
+        "valor": "Não há onde apoiar aqui. Mire no piso ou num móvel perto.",
+        "ajustavel": true
+      },
+      "aviso_apoiou": {
+        "tipo": "text",
+        "valor": "Caixa apoiada.",
+        "ajustavel": true
+      },
+      "tempo_aviso": {
+        "tipo": "number",
+        "valor": 4.0,
+        "ajustavel": true
+      },
+      "angulo": {
+        "tipo": "number",
+        "valor": 0.0,
+        "ajustavel": true
+      },
+      "painel_da_casa": {
+        "tipo": "bool",
+        "valor": false,
+        "ajustavel": true
+      },
+      "alcance_apoio": {
+        "tipo": "number",
+        "valor": 2.5,
+        "ajustavel": true
+      },
+      "tecla_levanta": {
+        "tipo": "bool",
+        "valor": true,
+        "ajustavel": true
+      },
+      "aviso_perto": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      },
+      "aviso_apoie": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      },
+      "aviso_tomada": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      }
     }
   }
 }

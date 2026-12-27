@@ -1,7 +1,7 @@
 {
   "formato": 1,
   "id": "camera-de-vigilancia",
-  "versao": 1,
+  "versao": 2,
   "titulo": "Câmera de vigilância",
   "grupo": "Aparelhos",
   "descricao": "O jogador fixa a câmera numa superfície e a recolhe. Ela filma, avisa quem aparece à frente e, entre as horas escolhidas, anota no caderno.",
@@ -9,163 +9,1026 @@
   "refs": {},
   "dados": {},
   "ajustes": {
-    "comeca_com": {"titulo": "Câmeras ao começar", "descricao": "Quantos o jogador já leva quando a partida começa.", "min": 0, "max": 99},
-    "grupo": {"titulo": "Quem registra", "descricao": "O grupo que ele procura: npc, criatura, jogador ou uma propriedade sua."},
-    "alcance": {"titulo": "Alcance", "descricao": "Até onde o aparelho registra alguém.", "min": 0.1, "max": 100, "unidade": "m"},
-    "angulo": {"titulo": "Ângulo", "descricao": "Abertura do que ele cobre à frente. Em 360 graus, tudo em volta.", "min": 1, "max": 360, "unidade": "°"},
-    "intervalo": {"titulo": "Intervalo", "descricao": "Tempo até o mesmo aparelho registrar de novo.", "min": 0.1, "max": 3600, "unidade": "s"},
-    "movimento": {"titulo": "Movimento mínimo", "descricao": "Velocidade a partir da qual alguém é registrado. Com 0, parado também conta.", "min": 0, "max": 50, "unidade": "m/s"},
-    "alcance_da_mao": {"titulo": "Alcance da mão", "descricao": "A que distância o jogador fixa e recolhe o aparelho.", "min": 0.5, "max": 10, "unidade": "m"},
-    "som_fixar": {"titulo": "Som ao fixar", "descricao": "Som ao fixar e ao recolher."},
-    "aviso_na_mao": {"titulo": "Aviso ao empunhar", "descricao": "Texto quando o aparelho vai para a mão."},
-    "aviso_fixou": {"titulo": "Aviso ao fixar", "descricao": "Texto quando o aparelho fica no lugar."},
-    "aviso_longe": {"titulo": "Aviso sem superfície", "descricao": "Texto quando não há onde fixar."},
-    "aviso_recolheu": {"titulo": "Aviso ao recolher", "descricao": "Texto quando o aparelho volta para a mão."},
-    "aviso_cheia": {"titulo": "Aviso de mão cheia", "descricao": "Texto quando não cabe mais um na mão."},
-    "aviso_registro": {"titulo": "Aviso de registro", "descricao": "Texto quando ele registra alguém. {a} vira o nome."},
-    "tempo_aviso": {"titulo": "Tempo dos avisos", "descricao": "Quanto tempo cada aviso fica na tela.", "min": 0, "max": 30, "unidade": "s"},
-    "anotar_de": {"titulo": "Anotar a partir de", "descricao": "Segundos desde a meia-noite. Fora destas horas, só avisa.", "min": 0, "max": 86399, "unidade": "s"},
-    "anotar_ate": {"titulo": "Anotar até", "descricao": "Segundos desde a meia-noite. Pode passar da meia-noite.", "min": 0, "max": 86399, "unidade": "s"}
+    "comeca_com": {
+      "titulo": "Câmeras ao começar",
+      "descricao": "Quantos o jogador já leva quando a partida começa.",
+      "min": 0,
+      "max": 99
+    },
+    "grupo": {
+      "titulo": "Quem registra",
+      "descricao": "O grupo que ele procura: npc, criatura, jogador ou uma propriedade sua. Separe mais de um com vírgula: ele registra o primeiro em que houver alguém."
+    },
+    "alcance": {
+      "titulo": "Alcance",
+      "descricao": "Até onde o aparelho registra alguém.",
+      "min": 0.1,
+      "max": 100,
+      "unidade": "m"
+    },
+    "angulo": {
+      "titulo": "Ângulo",
+      "descricao": "Abertura do que ele cobre à frente. Em 360 graus, tudo em volta.",
+      "min": 1,
+      "max": 360,
+      "unidade": "°"
+    },
+    "intervalo": {
+      "titulo": "Intervalo",
+      "descricao": "Tempo até o mesmo aparelho registrar de novo.",
+      "min": 0.1,
+      "max": 3600,
+      "unidade": "s"
+    },
+    "movimento": {
+      "titulo": "Movimento mínimo",
+      "descricao": "Velocidade a partir da qual alguém é registrado. Com 0, parado também conta.",
+      "min": 0,
+      "max": 50,
+      "unidade": "m/s"
+    },
+    "alcance_da_mao": {
+      "titulo": "Alcance da mão",
+      "descricao": "A que distância o jogador fixa e recolhe o aparelho.",
+      "min": 0.5,
+      "max": 10,
+      "unidade": "m"
+    },
+    "som_fixar": {
+      "titulo": "Som ao fixar",
+      "descricao": "Som ao fixar e ao recolher."
+    },
+    "aviso_na_mao": {
+      "titulo": "Aviso ao empunhar",
+      "descricao": "Texto quando o aparelho vai para a mão."
+    },
+    "aviso_fixou": {
+      "titulo": "Aviso ao fixar",
+      "descricao": "Texto quando o aparelho fica no lugar."
+    },
+    "aviso_longe": {
+      "titulo": "Aviso sem superfície",
+      "descricao": "Texto quando não há onde fixar."
+    },
+    "aviso_recolheu": {
+      "titulo": "Aviso ao recolher",
+      "descricao": "Texto quando o aparelho volta para a mão."
+    },
+    "aviso_cheia": {
+      "titulo": "Aviso de mão cheia",
+      "descricao": "Texto quando não cabe mais um na mão."
+    },
+    "aviso_registro": {
+      "titulo": "Aviso de registro",
+      "descricao": "Texto quando ele registra alguém. {a} vira o nome."
+    },
+    "tempo_aviso": {
+      "titulo": "Tempo dos avisos",
+      "descricao": "Quanto tempo cada aviso fica na tela.",
+      "min": 0,
+      "max": 30,
+      "unidade": "s"
+    },
+    "anotar_de": {
+      "titulo": "Anotar a partir de",
+      "descricao": "Segundos desde a meia-noite. Fora destas horas, só avisa.",
+      "min": 0,
+      "max": 86399,
+      "unidade": "s"
+    },
+    "anotar_ate": {
+      "titulo": "Anotar até",
+      "descricao": "Segundos desde a meia-noite. Pode passar da meia-noite.",
+      "min": 0,
+      "max": 86399,
+      "unidade": "s"
+    },
+    "alcance_recolher": {
+      "titulo": "Alcance para recolher",
+      "descricao": "A que distância o jogador recolhe o que pôs.",
+      "min": 0.5,
+      "max": 10,
+      "unidade": "m"
+    },
+    "angulo_recolher": {
+      "titulo": "Ângulo para recolher",
+      "descricao": "Quanto a mira pode errar o aparelho, em graus de abertura. Zero: só com ele no centro da visão.",
+      "min": 0,
+      "max": 180,
+      "unidade": "°"
+    },
+    "vigiar_de": {
+      "titulo": "Vigiar a partir de",
+      "descricao": "Hora do jogo em que o aparelho começa a registrar.",
+      "min": 0,
+      "max": 86399,
+      "unidade": "s"
+    },
+    "vigiar_ate": {
+      "titulo": "Vigiar até",
+      "descricao": "Hora do jogo em que ele para. Igual à primeira, vigia o dia todo.",
+      "min": 0,
+      "max": 86399,
+      "unidade": "s"
+    },
+    "empunhar_sozinho": {
+      "titulo": "Empunhar com a mesma tecla",
+      "descricao": "De mãos livres, a tecla empunha um; e recolhe sem ter outro na mão. Desligado, ela só vale com ele empunhado."
+    }
   },
   "graph": {
     "formato": 2,
     "nodes": [
-      {"id": "inicio", "type": "evento.inicio", "values": {}, "x": 292, "y": 12},
-      {"id": "dar", "type": "item.mudar", "values": {"item": "camera", "onde": "mao"}, "x": 572, "y": 12},
-      {"id": "ler_comeca_com", "type": "variavel.ler", "variavel": "comeca_com", "values": {}, "x": 292, "y": 772},
-      {"id": "pedida", "type": "acao.pedida", "values": {"acao": "install"}, "x": 292, "y": 202},
-      {"id": "mira", "type": "mira.alvo", "values": {"grupo": "item:camera"}, "x": 292, "y": 962},
-      {"id": "ha_um", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 202},
-      {"id": "recolher", "type": "item.recolher", "values": {}, "x": 852, "y": 12},
-      {"id": "avisar_recolheu", "type": "tela.avisar", "values": {}, "x": 1412, "y": 12},
-      {"id": "avisar_cheia", "type": "tela.avisar", "values": {}, "x": 1132, "y": 12},
-      {"id": "empunhado", "type": "item.empunhado", "values": {}, "x": 292, "y": 1152},
-      {"id": "na_mao", "type": "valor.comparar_texto", "values": {"b": "camera"}, "x": 572, "y": 772},
-      {"id": "empunha", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 202},
-      {"id": "superficie", "type": "mira.superficie", "values": {}, "x": 852, "y": 772},
-      {"id": "ha_onde", "type": "fluxo.condicao", "values": {}, "x": 1132, "y": 202},
-      {"id": "colocar", "type": "item.colocar", "values": {"item": "camera"}, "x": 1412, "y": 202},
-      {"id": "vigiar", "type": "sensor.vigiar", "values": {}, "x": 1692, "y": 12},
-      {"id": "tocar", "type": "som.tocar", "values": {"volume": 0.5}, "x": 1972, "y": 12},
-      {"id": "avisar_fixou", "type": "tela.avisar", "values": {}, "x": 2252, "y": 12},
-      {"id": "avisar_longe", "type": "tela.avisar", "values": {}, "x": 1412, "y": 392},
-      {"id": "maos_livres", "type": "valor.comparar_texto", "values": {"b": ""}, "x": 572, "y": 962},
-      {"id": "tem", "type": "item.quantidade", "values": {"item": "camera", "onde": "mao"}, "x": 292, "y": 1342},
-      {"id": "tem_um", "type": "valor.comparar", "operacao": ">", "values": {"b": 0.0}, "x": 572, "y": 1152},
-      {"id": "livre_e_tem", "type": "valor.e", "values": {}, "x": 852, "y": 962},
-      {"id": "pode_empunhar", "type": "fluxo.condicao", "values": {}, "x": 1132, "y": 392},
-      {"id": "empunhar", "type": "item.empunhar", "values": {"item": "camera"}, "x": 1412, "y": 582},
-      {"id": "avisar_na_mao", "type": "tela.avisar", "values": {}, "x": 1692, "y": 202},
-      {"id": "outra_regra", "type": "acao.passar", "values": {}, "x": 1692, "y": 392},
-      {"id": "tocar_recolher", "type": "som.tocar", "values": {"volume": 0.5}, "x": 1132, "y": 582},
-      {"id": "ler_alcance_da_mao", "type": "variavel.ler", "variavel": "alcance_da_mao", "values": {}, "x": 12, "y": 772},
-      {"id": "ler_som_fixar", "type": "variavel.ler", "variavel": "som_fixar", "values": {}, "x": 852, "y": 1152},
-      {"id": "ler_grupo", "type": "variavel.ler", "variavel": "grupo", "values": {}, "x": 1412, "y": 772},
-      {"id": "ler_alcance", "type": "variavel.ler", "variavel": "alcance", "values": {}, "x": 1412, "y": 962},
-      {"id": "ler_intervalo", "type": "variavel.ler", "variavel": "intervalo", "values": {}, "x": 1412, "y": 1152},
-      {"id": "ler_angulo", "type": "variavel.ler", "variavel": "angulo", "values": {}, "x": 1412, "y": 1342},
-      {"id": "ler_movimento", "type": "variavel.ler", "variavel": "movimento", "values": {}, "x": 1412, "y": 1532},
-      {"id": "registrou", "type": "sensor.registrou", "values": {"item": "camera"}, "x": 292, "y": 392},
-      {"id": "quem", "type": "alvo.nome", "values": {}, "x": 12, "y": 962},
-      {"id": "contar", "type": "valor.texto", "values": {}, "x": 292, "y": 1532},
-      {"id": "avisar_registro", "type": "tela.avisar", "values": {}, "x": 572, "y": 392},
-      {"id": "ler_aviso_registro", "type": "variavel.ler", "variavel": "aviso_registro", "values": {}, "x": 12, "y": 1152},
-      {"id": "ler_aviso_na_mao", "type": "variavel.ler", "variavel": "aviso_na_mao", "values": {}, "x": 1412, "y": 1722},
-      {"id": "ler_aviso_fixou", "type": "variavel.ler", "variavel": "aviso_fixou", "values": {}, "x": 1972, "y": 772},
-      {"id": "ler_aviso_longe", "type": "variavel.ler", "variavel": "aviso_longe", "values": {}, "x": 1132, "y": 772},
-      {"id": "ler_aviso_recolheu", "type": "variavel.ler", "variavel": "aviso_recolheu", "values": {}, "x": 1132, "y": 962},
-      {"id": "ler_aviso_cheia", "type": "variavel.ler", "variavel": "aviso_cheia", "values": {}, "x": 852, "y": 1342},
-      {"id": "ler_tempo_aviso", "type": "variavel.ler", "variavel": "tempo_aviso", "values": {}, "x": 292, "y": 1722},
-      {"id": "ler_anotar_de", "type": "variavel.ler", "values": {}, "variavel": "anotar_de", "x": 12, "y": 1902},
-      {"id": "ler_anotar_ate", "type": "variavel.ler", "values": {}, "variavel": "anotar_ate", "x": 12, "y": 2000},
-      {"id": "na_hora", "type": "relogio.entre", "values": {}, "x": 292, "y": 1902},
-      {"id": "se_na_hora", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 1902},
-      {"id": "anotar", "type": "caderno.registrar", "values": {"tipo": "nota"}, "x": 852, "y": 1902}
+      {
+        "id": "inicio",
+        "type": "evento.inicio",
+        "values": {},
+        "x": 292,
+        "y": 12
+      },
+      {
+        "id": "dar",
+        "type": "item.mudar",
+        "values": {
+          "item": "camera",
+          "onde": "mao"
+        },
+        "x": 572,
+        "y": 12
+      },
+      {
+        "id": "ler_comeca_com",
+        "type": "variavel.ler",
+        "variavel": "comeca_com",
+        "values": {},
+        "x": 292,
+        "y": 772
+      },
+      {
+        "id": "pedida",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "install"
+        },
+        "x": 292,
+        "y": 202
+      },
+      {
+        "id": "mira",
+        "type": "mira.alvo",
+        "values": {
+          "grupo": "item:camera"
+        },
+        "x": 292,
+        "y": 962
+      },
+      {
+        "id": "ha_um",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 572,
+        "y": 202
+      },
+      {
+        "id": "recolher",
+        "type": "item.recolher",
+        "values": {},
+        "x": 852,
+        "y": 12
+      },
+      {
+        "id": "avisar_recolheu",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1412,
+        "y": 12
+      },
+      {
+        "id": "avisar_cheia",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1132,
+        "y": 12
+      },
+      {
+        "id": "empunhado",
+        "type": "item.empunhado",
+        "values": {},
+        "x": 292,
+        "y": 1152
+      },
+      {
+        "id": "na_mao",
+        "type": "valor.comparar_texto",
+        "values": {
+          "b": "camera"
+        },
+        "x": 572,
+        "y": 772
+      },
+      {
+        "id": "empunha",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 852,
+        "y": 202
+      },
+      {
+        "id": "superficie",
+        "type": "mira.superficie",
+        "values": {},
+        "x": 852,
+        "y": 772
+      },
+      {
+        "id": "ha_onde",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1132,
+        "y": 202
+      },
+      {
+        "id": "colocar",
+        "type": "item.colocar",
+        "values": {
+          "item": "camera"
+        },
+        "x": 1412,
+        "y": 202
+      },
+      {
+        "id": "vigiar",
+        "type": "sensor.vigiar",
+        "values": {},
+        "x": 1692,
+        "y": 12
+      },
+      {
+        "id": "tocar",
+        "type": "som.tocar",
+        "values": {
+          "volume": 0.5
+        },
+        "x": 1972,
+        "y": 12
+      },
+      {
+        "id": "avisar_fixou",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 2252,
+        "y": 12
+      },
+      {
+        "id": "avisar_longe",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1412,
+        "y": 392
+      },
+      {
+        "id": "maos_livres",
+        "type": "valor.comparar_texto",
+        "values": {
+          "b": ""
+        },
+        "x": 572,
+        "y": 962
+      },
+      {
+        "id": "tem",
+        "type": "item.quantidade",
+        "values": {
+          "item": "camera",
+          "onde": "mao"
+        },
+        "x": 292,
+        "y": 1342
+      },
+      {
+        "id": "tem_um",
+        "type": "valor.comparar",
+        "operacao": ">",
+        "values": {
+          "b": 0.0
+        },
+        "x": 572,
+        "y": 1152
+      },
+      {
+        "id": "livre_e_tem",
+        "type": "valor.e",
+        "values": {},
+        "x": 852,
+        "y": 962
+      },
+      {
+        "id": "pode_empunhar",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1132,
+        "y": 392
+      },
+      {
+        "id": "empunhar",
+        "type": "item.empunhar",
+        "values": {
+          "item": "camera"
+        },
+        "x": 1412,
+        "y": 582
+      },
+      {
+        "id": "avisar_na_mao",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1692,
+        "y": 202
+      },
+      {
+        "id": "outra_regra",
+        "type": "acao.passar",
+        "values": {},
+        "x": 1692,
+        "y": 392
+      },
+      {
+        "id": "tocar_recolher",
+        "type": "som.tocar",
+        "values": {
+          "volume": 0.5
+        },
+        "x": 1132,
+        "y": 582
+      },
+      {
+        "id": "ler_alcance_da_mao",
+        "type": "variavel.ler",
+        "variavel": "alcance_da_mao",
+        "values": {},
+        "x": 12,
+        "y": 772
+      },
+      {
+        "id": "ler_som_fixar",
+        "type": "variavel.ler",
+        "variavel": "som_fixar",
+        "values": {},
+        "x": 852,
+        "y": 1152
+      },
+      {
+        "id": "ler_grupo",
+        "type": "variavel.ler",
+        "variavel": "grupo",
+        "values": {},
+        "x": 1412,
+        "y": 772
+      },
+      {
+        "id": "ler_alcance",
+        "type": "variavel.ler",
+        "variavel": "alcance",
+        "values": {},
+        "x": 1412,
+        "y": 962
+      },
+      {
+        "id": "ler_intervalo",
+        "type": "variavel.ler",
+        "variavel": "intervalo",
+        "values": {},
+        "x": 1412,
+        "y": 1152
+      },
+      {
+        "id": "ler_angulo",
+        "type": "variavel.ler",
+        "variavel": "angulo",
+        "values": {},
+        "x": 1412,
+        "y": 1342
+      },
+      {
+        "id": "ler_movimento",
+        "type": "variavel.ler",
+        "variavel": "movimento",
+        "values": {},
+        "x": 1412,
+        "y": 1532
+      },
+      {
+        "id": "registrou",
+        "type": "sensor.registrou",
+        "values": {
+          "item": "camera"
+        },
+        "x": 292,
+        "y": 392
+      },
+      {
+        "id": "quem",
+        "type": "alvo.nome",
+        "values": {},
+        "x": 12,
+        "y": 962
+      },
+      {
+        "id": "contar",
+        "type": "valor.texto",
+        "values": {},
+        "x": 292,
+        "y": 1532
+      },
+      {
+        "id": "avisar_registro",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 572,
+        "y": 392
+      },
+      {
+        "id": "ler_aviso_registro",
+        "type": "variavel.ler",
+        "variavel": "aviso_registro",
+        "values": {},
+        "x": 12,
+        "y": 1152
+      },
+      {
+        "id": "ler_aviso_na_mao",
+        "type": "variavel.ler",
+        "variavel": "aviso_na_mao",
+        "values": {},
+        "x": 1412,
+        "y": 1722
+      },
+      {
+        "id": "ler_aviso_fixou",
+        "type": "variavel.ler",
+        "variavel": "aviso_fixou",
+        "values": {},
+        "x": 1972,
+        "y": 772
+      },
+      {
+        "id": "ler_aviso_longe",
+        "type": "variavel.ler",
+        "variavel": "aviso_longe",
+        "values": {},
+        "x": 1132,
+        "y": 772
+      },
+      {
+        "id": "ler_aviso_recolheu",
+        "type": "variavel.ler",
+        "variavel": "aviso_recolheu",
+        "values": {},
+        "x": 1132,
+        "y": 962
+      },
+      {
+        "id": "ler_aviso_cheia",
+        "type": "variavel.ler",
+        "variavel": "aviso_cheia",
+        "values": {},
+        "x": 852,
+        "y": 1342
+      },
+      {
+        "id": "ler_tempo_aviso",
+        "type": "variavel.ler",
+        "variavel": "tempo_aviso",
+        "values": {},
+        "x": 292,
+        "y": 1722
+      },
+      {
+        "id": "ler_anotar_de",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "anotar_de",
+        "x": 12,
+        "y": 1902
+      },
+      {
+        "id": "ler_anotar_ate",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "anotar_ate",
+        "x": 12,
+        "y": 2000
+      },
+      {
+        "id": "na_hora",
+        "type": "relogio.entre",
+        "values": {},
+        "x": 292,
+        "y": 1902
+      },
+      {
+        "id": "se_na_hora",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 572,
+        "y": 1902
+      },
+      {
+        "id": "anotar",
+        "type": "caderno.registrar",
+        "values": {
+          "tipo": "nota"
+        },
+        "x": 852,
+        "y": 1902
+      },
+      {
+        "id": "ler_alcance_recolher",
+        "type": "variavel.ler",
+        "variavel": "alcance_recolher",
+        "values": {},
+        "x": 12,
+        "y": 1342
+      },
+      {
+        "id": "ler_angulo_recolher",
+        "type": "variavel.ler",
+        "variavel": "angulo_recolher",
+        "values": {},
+        "x": 12,
+        "y": 1437
+      },
+      {
+        "id": "ler_vigiar_de",
+        "type": "variavel.ler",
+        "variavel": "vigiar_de",
+        "values": {},
+        "x": 1132,
+        "y": 772
+      },
+      {
+        "id": "ler_vigiar_ate",
+        "type": "variavel.ler",
+        "variavel": "vigiar_ate",
+        "values": {},
+        "x": 1132,
+        "y": 867
+      },
+      {
+        "id": "serve",
+        "type": "valor.ou",
+        "values": {},
+        "x": 572,
+        "y": 1057
+      },
+      {
+        "id": "se_serve",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 292,
+        "y": 297
+      },
+      {
+        "id": "ler_empunhar_sozinho",
+        "type": "variavel.ler",
+        "variavel": "empunhar_sozinho",
+        "values": {},
+        "x": 292,
+        "y": 1057
+      },
+      {
+        "id": "mao_recolher",
+        "type": "jogador.usar_mao",
+        "values": {
+          "gesto": "pegar"
+        },
+        "x": 852,
+        "y": 107
+      },
+      {
+        "id": "mao_fixar",
+        "type": "jogador.usar_mao",
+        "values": {
+          "gesto": "apertar"
+        },
+        "x": 1692,
+        "y": 297
+      }
     ],
     "edges": [
-      ["inicio.saida", "dar.entrada"],
-      ["ler_comeca_com.valor", "dar.quantidade"],
-      ["pedida.saida", "ha_um.entrada"],
-      ["mira.achou", "ha_um.teste"],
-      ["ha_um.verdadeiro", "recolher.entrada"],
-      ["mira.alvo", "recolher.objeto"],
-      ["recolher.feito", "tocar_recolher.entrada"],
-      ["tocar_recolher.saida", "avisar_recolheu.entrada"],
-      ["recolher.recusado", "avisar_cheia.entrada"],
-      ["ha_um.falso", "empunha.entrada"],
-      ["empunhado.item", "na_mao.a"],
-      ["na_mao.resultado", "empunha.teste"],
-      ["empunha.verdadeiro", "ha_onde.entrada"],
-      ["superficie.achou", "ha_onde.teste"],
-      ["ha_onde.verdadeiro", "colocar.entrada"],
-      ["superficie.ponto", "colocar.em"],
-      ["colocar.feito", "vigiar.entrada"],
-      ["colocar.objeto", "vigiar.aparelho"],
-      ["vigiar.saida", "tocar.entrada"],
-      ["colocar.objeto", "tocar.em"],
-      ["tocar.saida", "avisar_fixou.entrada"],
-      ["ha_onde.falso", "avisar_longe.entrada"],
-      ["empunha.falso", "pode_empunhar.entrada"],
-      ["empunhado.item", "maos_livres.a"],
-      ["tem.quantidade", "tem_um.a"],
-      ["maos_livres.resultado", "livre_e_tem.a"],
-      ["tem_um.resultado", "livre_e_tem.b"],
-      ["livre_e_tem.resultado", "pode_empunhar.teste"],
-      ["pode_empunhar.verdadeiro", "empunhar.entrada"],
-      ["empunhar.feito", "avisar_na_mao.entrada"],
-      ["pode_empunhar.falso", "outra_regra.entrada"],
-      ["empunhar.recusado", "outra_regra.entrada"],
-      ["ler_alcance_da_mao.valor", "mira.alcance"],
-      ["ler_alcance_da_mao.valor", "superficie.alcance"],
-      ["ler_som_fixar.valor", "tocar.som"],
-      ["ler_som_fixar.valor", "tocar_recolher.som"],
-      ["ler_grupo.valor", "vigiar.grupo"],
-      ["ler_alcance.valor", "vigiar.alcance"],
-      ["ler_intervalo.valor", "vigiar.intervalo"],
-      ["ler_angulo.valor", "vigiar.angulo"],
-      ["ler_movimento.valor", "vigiar.movimento"],
-      ["registrou.saida", "avisar_registro.entrada"],
-      ["registrou.quem", "quem.alvo"],
-      ["quem.nome", "contar.a"],
-      ["contar.texto", "avisar_registro.texto"],
-      ["ler_aviso_registro.valor", "contar.modelo"],
-      ["ler_aviso_na_mao.valor", "avisar_na_mao.texto"],
-      ["ler_aviso_fixou.valor", "avisar_fixou.texto"],
-      ["ler_aviso_longe.valor", "avisar_longe.texto"],
-      ["ler_aviso_recolheu.valor", "avisar_recolheu.texto"],
-      ["ler_aviso_cheia.valor", "avisar_cheia.texto"],
-      ["ler_tempo_aviso.valor", "avisar_na_mao.segundos"],
-      ["ler_tempo_aviso.valor", "avisar_fixou.segundos"],
-      ["ler_tempo_aviso.valor", "avisar_longe.segundos"],
-      ["ler_tempo_aviso.valor", "avisar_recolheu.segundos"],
-      ["ler_tempo_aviso.valor", "avisar_cheia.segundos"],
-      ["ler_tempo_aviso.valor", "avisar_registro.segundos"],
-      ["ler_anotar_de.valor", "na_hora.de"],
-      ["ler_anotar_ate.valor", "na_hora.ate"],
-      ["na_hora.resultado", "se_na_hora.teste"],
-      ["contar.texto", "anotar.texto"],
-      ["avisar_registro.saida", "se_na_hora.entrada"],
-      ["se_na_hora.verdadeiro", "anotar.entrada"]
+      [
+        "inicio.saida",
+        "dar.entrada"
+      ],
+      [
+        "ler_comeca_com.valor",
+        "dar.quantidade"
+      ],
+      [
+        "mira.achou",
+        "ha_um.teste"
+      ],
+      [
+        "mira.alvo",
+        "recolher.objeto"
+      ],
+      [
+        "recolher.feito",
+        "tocar_recolher.entrada"
+      ],
+      [
+        "tocar_recolher.saida",
+        "avisar_recolheu.entrada"
+      ],
+      [
+        "recolher.recusado",
+        "avisar_cheia.entrada"
+      ],
+      [
+        "ha_um.falso",
+        "empunha.entrada"
+      ],
+      [
+        "empunhado.item",
+        "na_mao.a"
+      ],
+      [
+        "na_mao.resultado",
+        "empunha.teste"
+      ],
+      [
+        "empunha.verdadeiro",
+        "ha_onde.entrada"
+      ],
+      [
+        "superficie.achou",
+        "ha_onde.teste"
+      ],
+      [
+        "ha_onde.verdadeiro",
+        "colocar.entrada"
+      ],
+      [
+        "superficie.ponto",
+        "colocar.em"
+      ],
+      [
+        "colocar.feito",
+        "vigiar.entrada"
+      ],
+      [
+        "colocar.objeto",
+        "vigiar.aparelho"
+      ],
+      [
+        "vigiar.saida",
+        "tocar.entrada"
+      ],
+      [
+        "colocar.objeto",
+        "tocar.em"
+      ],
+      [
+        "ha_onde.falso",
+        "avisar_longe.entrada"
+      ],
+      [
+        "empunha.falso",
+        "pode_empunhar.entrada"
+      ],
+      [
+        "empunhado.item",
+        "maos_livres.a"
+      ],
+      [
+        "tem.quantidade",
+        "tem_um.a"
+      ],
+      [
+        "maos_livres.resultado",
+        "livre_e_tem.a"
+      ],
+      [
+        "tem_um.resultado",
+        "livre_e_tem.b"
+      ],
+      [
+        "livre_e_tem.resultado",
+        "pode_empunhar.teste"
+      ],
+      [
+        "pode_empunhar.verdadeiro",
+        "empunhar.entrada"
+      ],
+      [
+        "empunhar.feito",
+        "avisar_na_mao.entrada"
+      ],
+      [
+        "pode_empunhar.falso",
+        "outra_regra.entrada"
+      ],
+      [
+        "empunhar.recusado",
+        "outra_regra.entrada"
+      ],
+      [
+        "ler_alcance_da_mao.valor",
+        "superficie.alcance"
+      ],
+      [
+        "ler_som_fixar.valor",
+        "tocar.som"
+      ],
+      [
+        "ler_som_fixar.valor",
+        "tocar_recolher.som"
+      ],
+      [
+        "ler_grupo.valor",
+        "vigiar.grupo"
+      ],
+      [
+        "ler_alcance.valor",
+        "vigiar.alcance"
+      ],
+      [
+        "ler_intervalo.valor",
+        "vigiar.intervalo"
+      ],
+      [
+        "ler_angulo.valor",
+        "vigiar.angulo"
+      ],
+      [
+        "ler_movimento.valor",
+        "vigiar.movimento"
+      ],
+      [
+        "registrou.saida",
+        "avisar_registro.entrada"
+      ],
+      [
+        "registrou.quem",
+        "quem.alvo"
+      ],
+      [
+        "quem.nome",
+        "contar.a"
+      ],
+      [
+        "contar.texto",
+        "avisar_registro.texto"
+      ],
+      [
+        "ler_aviso_registro.valor",
+        "contar.modelo"
+      ],
+      [
+        "ler_aviso_na_mao.valor",
+        "avisar_na_mao.texto"
+      ],
+      [
+        "ler_aviso_fixou.valor",
+        "avisar_fixou.texto"
+      ],
+      [
+        "ler_aviso_longe.valor",
+        "avisar_longe.texto"
+      ],
+      [
+        "ler_aviso_recolheu.valor",
+        "avisar_recolheu.texto"
+      ],
+      [
+        "ler_aviso_cheia.valor",
+        "avisar_cheia.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_na_mao.segundos"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_fixou.segundos"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_longe.segundos"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_recolheu.segundos"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_cheia.segundos"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_registro.segundos"
+      ],
+      [
+        "ler_anotar_de.valor",
+        "na_hora.de"
+      ],
+      [
+        "ler_anotar_ate.valor",
+        "na_hora.ate"
+      ],
+      [
+        "na_hora.resultado",
+        "se_na_hora.teste"
+      ],
+      [
+        "contar.texto",
+        "anotar.texto"
+      ],
+      [
+        "avisar_registro.saida",
+        "se_na_hora.entrada"
+      ],
+      [
+        "se_na_hora.verdadeiro",
+        "anotar.entrada"
+      ],
+      [
+        "ler_alcance_recolher.valor",
+        "mira.alcance"
+      ],
+      [
+        "ler_angulo_recolher.valor",
+        "mira.angulo"
+      ],
+      [
+        "ler_vigiar_de.valor",
+        "vigiar.de"
+      ],
+      [
+        "ler_vigiar_ate.valor",
+        "vigiar.ate"
+      ],
+      [
+        "pedida.saida",
+        "se_serve.entrada"
+      ],
+      [
+        "na_mao.resultado",
+        "serve.a"
+      ],
+      [
+        "ler_empunhar_sozinho.valor",
+        "serve.b"
+      ],
+      [
+        "serve.resultado",
+        "se_serve.teste"
+      ],
+      [
+        "se_serve.verdadeiro",
+        "ha_um.entrada"
+      ],
+      [
+        "se_serve.falso",
+        "outra_regra.entrada"
+      ],
+      [
+        "ha_um.verdadeiro",
+        "mao_recolher.entrada"
+      ],
+      [
+        "mira.alvo",
+        "mao_recolher.alvo"
+      ],
+      [
+        "mao_recolher.saida",
+        "recolher.entrada"
+      ],
+      [
+        "tocar.saida",
+        "mao_fixar.entrada"
+      ],
+      [
+        "superficie.ponto",
+        "mao_fixar.alvo"
+      ],
+      [
+        "mao_fixar.saida",
+        "avisar_fixou.entrada"
+      ]
     ],
     "parameters": {},
     "variables": {
-      "comeca_com": {"tipo": "number", "valor": 2.0, "ajustavel": true},
-      "grupo": {"tipo": "text", "valor": "npc", "ajustavel": true},
-      "alcance": {"tipo": "number", "valor": 10.0, "ajustavel": true},
-      "angulo": {"tipo": "number", "valor": 106.0, "ajustavel": true},
-      "intervalo": {"tipo": "number", "valor": 2.0, "ajustavel": true},
-      "movimento": {"tipo": "number", "valor": 0.0, "ajustavel": true},
-      "alcance_da_mao": {"tipo": "number", "valor": 2.6, "ajustavel": true},
-      "som_fixar": {"tipo": "text", "valor": "field_mount", "ajustavel": true},
-      "aviso_na_mao": {"tipo": "text", "valor": "Câmera na mão. Mire numa superfície e use a mesma tecla.", "ajustavel": true},
-      "aviso_fixou": {"tipo": "text", "valor": "Câmera fixada.", "ajustavel": true},
-      "aviso_longe": {"tipo": "text", "valor": "Mire numa parede ou móvel mais perto.", "ajustavel": true},
-      "aviso_recolheu": {"tipo": "text", "valor": "Câmera recolhida.", "ajustavel": true},
-      "aviso_cheia": {"tipo": "text", "valor": "Suas mãos estão cheias.", "ajustavel": true},
-      "aviso_registro": {"tipo": "text", "valor": "Câmera: {a} no quadro.", "ajustavel": true},
-      "tempo_aviso": {"tipo": "number", "valor": 4.0, "ajustavel": true},
-      "anotar_de": {"tipo": "number", "valor": 0, "ajustavel": true},
-      "anotar_ate": {"tipo": "number", "valor": 86399, "ajustavel": true}
+      "comeca_com": {
+        "tipo": "number",
+        "valor": 2.0,
+        "ajustavel": true
+      },
+      "grupo": {
+        "tipo": "text",
+        "valor": "npc",
+        "ajustavel": true
+      },
+      "alcance": {
+        "tipo": "number",
+        "valor": 10.0,
+        "ajustavel": true
+      },
+      "angulo": {
+        "tipo": "number",
+        "valor": 106.0,
+        "ajustavel": true
+      },
+      "intervalo": {
+        "tipo": "number",
+        "valor": 2.0,
+        "ajustavel": true
+      },
+      "movimento": {
+        "tipo": "number",
+        "valor": 0.0,
+        "ajustavel": true
+      },
+      "alcance_da_mao": {
+        "tipo": "number",
+        "valor": 2.6,
+        "ajustavel": true
+      },
+      "som_fixar": {
+        "tipo": "text",
+        "valor": "field_mount",
+        "ajustavel": true
+      },
+      "aviso_na_mao": {
+        "tipo": "text",
+        "valor": "Câmera na mão. Mire numa superfície e use a mesma tecla.",
+        "ajustavel": true
+      },
+      "aviso_fixou": {
+        "tipo": "text",
+        "valor": "Câmera fixada.",
+        "ajustavel": true
+      },
+      "aviso_longe": {
+        "tipo": "text",
+        "valor": "Mire numa parede ou móvel mais perto.",
+        "ajustavel": true
+      },
+      "aviso_recolheu": {
+        "tipo": "text",
+        "valor": "Câmera recolhida.",
+        "ajustavel": true
+      },
+      "aviso_cheia": {
+        "tipo": "text",
+        "valor": "Suas mãos estão cheias.",
+        "ajustavel": true
+      },
+      "aviso_registro": {
+        "tipo": "text",
+        "valor": "Câmera: {a} no quadro.",
+        "ajustavel": true
+      },
+      "tempo_aviso": {
+        "tipo": "number",
+        "valor": 4.0,
+        "ajustavel": true
+      },
+      "anotar_de": {
+        "tipo": "number",
+        "valor": 0,
+        "ajustavel": true
+      },
+      "anotar_ate": {
+        "tipo": "number",
+        "valor": 86399,
+        "ajustavel": true
+      },
+      "alcance_recolher": {
+        "tipo": "number",
+        "valor": 2.6,
+        "ajustavel": true
+      },
+      "angulo_recolher": {
+        "tipo": "number",
+        "valor": 0.0,
+        "ajustavel": true
+      },
+      "vigiar_de": {
+        "tipo": "number",
+        "valor": 0.0,
+        "ajustavel": true
+      },
+      "vigiar_ate": {
+        "tipo": "number",
+        "valor": 0.0,
+        "ajustavel": true
+      },
+      "empunhar_sozinho": {
+        "tipo": "bool",
+        "valor": true,
+        "ajustavel": true
+      }
     }
   }
 }

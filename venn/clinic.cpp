@@ -902,6 +902,13 @@ float Clinic::aimShake(bool aiming) const
         + (aiming ? impairment().arms * 1.35f + std::max(0.f, .25f - stamina_) : 0.f);
 }
 
+Health::State Clinic::state() const
+{
+    int bleeding = 0;
+    for (const auto& injury : injuries_) if (!injury.healed) bleeding = std::max(bleeding, injury.bleeding);
+    return {life_, stamina_, bleeding, openWounds()};
+}
+
 float Clinic::reloadDivisor() const
 {
     return 1.f + impairment().arms;

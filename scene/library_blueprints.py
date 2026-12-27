@@ -74,6 +74,14 @@ def _faixa(name, ajuste):
     return f'{ajuste["titulo"]} ({name}): use {faixa}{unidade}'
 
 
+def _check_data(data, where):
+    for section, table in blueprint._object(data, where).items():
+        if section not in _DATA_SECTIONS:
+            raise ValueError(f'{where}: seção desconhecida: {section}')
+        for name, definition in blueprint._object(table, f'{where}.{section}').items():
+            blueprint._object(definition, f'{where}.{section}.{name}')
+
+
 def load(identifier):
     """Lê um blueprint pronto da engine e confere o formato antes de usar."""
     if not isinstance(identifier, str) or '/' in identifier or not (FOLDER / f'{identifier}.json').is_file():
@@ -92,11 +100,7 @@ def load(identifier):
         _text(entry[field], f'{where}.{field}')
     if entry['dono'] not in _OWNER_NAMES:
         raise ValueError(f'{where}.dono: esperado asset, switch, npc ou regra')
-    for section, table in blueprint._object(entry['dados'], f'{where}.dados').items():
-        if section not in _DATA_SECTIONS:
-            raise ValueError(f'{where}.dados: seção desconhecida: {section}')
-        for name, definition in blueprint._object(table, f'{where}.dados.{section}').items():
-            blueprint._object(definition, f'{where}.dados.{section}.{name}')
+    _check_data(entry['dados'], f'{where}.dados')
 
     graph = blueprint._graph(entry['graph'], f'{where}.graph', entry['dados'].get('actions', ()))
     types = blueprint.catalog()
@@ -134,7 +138,7 @@ def sets():
     result = []
     for name, entry in json.loads((FOLDER / SETS).read_text(encoding='utf-8')).items():
         where = f'Conjunto {name}'
-        blueprint._shape(entry, where, ('titulo', 'descricao', 'prontos'), ('valores',))
+        blueprint._shape(entry, where, ('titulo', 'descricao', 'prontos'), ('valores', 'dados'))
         for field in ('titulo', 'descricao'):
             _text(entry[field], f'{where}.{field}')
         for identifier in entry['prontos']:
@@ -146,9 +150,11 @@ def sets():
             if identifier not in entry['prontos']:
                 raise ValueError(f'{where}.valores: {identifier} não está no conjunto')
             _checked(load(identifier), blueprint._object(values, f'{where}.valores.{identifier}'), f'{where}.valores.{identifier}')
+        data = entry.get('dados', {})
+        _check_data(data, f'{where}.dados')
         # Na forma de um pronto, para as listas do editor e do terminal.
         result.append(dict(id=f'@{name}', titulo=entry['titulo'], grupo='Conjuntos', descricao=entry['descricao'], dono='conjunto',
-                           prontos=entry['prontos'], valores=chosen))
+                           prontos=entry['prontos'], valores=chosen, dados=data))
     return result
 
 
@@ -164,6 +170,13 @@ def missing(d, root, name):
     if not found:
         raise ValueError(f'{root}: a casa já tem todos os blueprints de {name}')
     return found
+
+
+def fill(d, data):
+    """Põe no projeto as definições de `data`; as que ele já tem ficam como estão."""
+    for section, table in data.items():
+        if table:
+            d[section] = copy.deepcopy(table) | d.get(section, {})
 
 
 def fingerprint(graph):
@@ -219,9 +232,7 @@ def insert(d, items, library, owner, refs, values):
             if d.get(section, {}).get(name, definition) != definition:
                 raise ValueError(f'{owner}: o projeto já define {section}.{name} de outro jeito. '
                                  'Use o blueprint com a sua definição ou troque a dela antes')
-    for section, table in entry['dados'].items():
-        if table:
-            d[section] = copy.deepcopy(table) | d.get(section, {})
+    fill(d, entry['dados'])
 
     impressao = fingerprint(entry['graph'])
     graphs = d['graphs']

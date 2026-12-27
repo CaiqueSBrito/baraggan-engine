@@ -116,6 +116,15 @@ bool ItemsPanel::draw(Json& items, const Actors* actors, bool& ended) {
     }
     ended |= ImGui::IsItemDeactivatedAfterEdit();
     ImGui::SetItemTooltip("Quantos deste item cabem na mão do personagem, de 1 a 999.");
+
+    bool visible = row.value("visivel",true);
+    label("Aparece na cena");
+    if (ImGui::Checkbox("##visivel",&visible)) {
+        if (visible) row.erase("visivel");
+        else row["visivel"] = false;
+        changed = ended = true;
+    }
+    ImGui::SetItemTooltip("Desligado, o item posto na cena funciona sem que ninguém o veja.");
     return changed;
 }
 

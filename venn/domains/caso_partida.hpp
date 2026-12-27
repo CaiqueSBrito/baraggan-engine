@@ -34,7 +34,10 @@ public:
     bool record(std::string_view kind, std::string_view id, std::string_view text) override;
     bool recorded(std::string_view id) const override;
     int records(std::string_view kind) const override;
-    void album(Photo photo) override { album_.push_back(std::move(photo)); }
+    void album(Photo photo) override {
+        notebook_.addPhoto(std::move(photo));
+        notebook_.takeNotice(); // Quem avisa é o blueprint.
+    }
     std::string talk(const Target& npc) override;
     std::string release(const Target& npc, std::string_view topic, bool free) override;
     bool speaking(const Target& npc) const override;
@@ -66,7 +69,6 @@ public:
     static constexpr std::string_view pages[]{"caderno", "guia", "relatorio"};
     Dossier* dossier() const { return dossier_; } // Nulo: as folhas são as da partida.
     const std::vector<Record>& notes() const { return records_; }
-    std::vector<Photo> takePhotos() { return std::exchange(album_, {}); } // As que ainda não foram para o caderno.
     const std::string& objective() const { return objective_; }
     const std::string& objectiveAction() const { return objectiveAction_; }
     const Lesson* lesson() const; // A que se mostra agora.
@@ -96,7 +98,6 @@ private:
     Exploration& player_;
     std::string id_; // Desta partida: o recibo só entra no arquivo dela.
     std::vector<Record> records_;
-    std::vector<Photo> album_; // Só até o caderno pegá-las, no mesmo quadro.
     Topics hidden_, heard_;
     std::string talking_;
     std::string speaker_, topic_, speech_; // O último assunto escolhido, até o fim da fala.

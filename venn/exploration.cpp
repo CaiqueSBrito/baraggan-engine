@@ -618,6 +618,12 @@ void Exploration::returned(View& view) {
     machine->emit({.event = eventNamed("partida.carregou"), .out = {}, .filter = {}, .about = {}},host);
 }
 
+void Exploration::hear() {
+    if (!machine) return;
+    Lights host(*this);
+    machine->hear(host);
+}
+
 void Exploration::circuits(View& view, float dt) {
     if (!machine) return;
     if (navigation) navigation->updateGeometry(view);

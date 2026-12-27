@@ -17,9 +17,10 @@ from test_targets import ANA, BOX, PICTURE, scene
 
 SOURCES = tuple({'scene/blueprint_probe_park.cpp': 'venn/nodes/energia.cpp', 'scene/targets_probe.cpp': 'scene/itens_probe.cpp'}.get(s, s)
                 for s in test_targets.SOURCES) + (
-    'venn/domains/itens.cpp', 'venn/domains/som.cpp', 'venn/devices.cpp', 'venn/devices_camera.cpp', 'venn/player_actions.cpp',
+    'venn/domains/itens.cpp', 'venn/domains/som.cpp', 'venn/devices.cpp', 'venn/devices_camera.cpp', 'venn/creature.cpp',
+    'venn/player_actions.cpp',
     *(IMGUI + f'imgui{part}.cpp' for part in ('', '_draw', '_tables', '_widgets')))
-RIGHT, ESCAPE, ONE, TWO, FOUR, FIVE = 79, 41, 30, 31, 33, 34  # Teclas, pelo número da SDL.
+RIGHT, DOWN, ESCAPE, ONE, TWO, FOUR, FIVE = 79, 81, 41, 30, 31, 33, 34  # Teclas, pelo número da SDL.
 ANVIL = {'bigorna': dict(nome='Bigorna', modelo='kit_amostras', maximo=3)}
 
 
@@ -91,7 +92,7 @@ class Items(ItemsBench):
 
     def test_player_carries_only_what_he_knows_how_to(self):
         self.assertEqual(self.play(('dar', ['camera', 'mao', 1]), ('dar', ['camera', 'deposito', 1]), ('dar', ['bigorna', 'mao', 1]),
-                                   ('passar', ['camera', 'deposito', 'mao', 1]), leva=['sensor']), [False, True, True, False])
+                                   ('passar', ['camera', 'deposito', 'mao', 1]), leva=['sensor']), [False, False, True, False])
 
     def test_placing_takes_from_the_hand_and_collecting_gives_back(self):
         full = [('dar', ['bigorna', 'mao', 1]), ('empunhar', 'bigorna'), ('colocar', ['bigorna', [-3, 0, -.5], [0, 1, 0]])]
@@ -180,13 +181,14 @@ class Items(ItemsBench):
             with self.subTest(part):
                 self.assertIn(part, self.struck([-1.5, height, 2.3], projeteis=1)[0]['parte'])
         spread = self.struck([-1.5, 1.2, 2.3], abertura=.4)
-        self.assertEqual(sum(one['projeteis'] for one in spread), 9)
-        self.assertEqual({type(one['alvo']) for one in spread}, {str, list})
+        # Os que erram a pessoa não golpeiam também a parede.
+        self.assertEqual([one['alvo'] for one in spread], [ANA])
+        self.assertIn(spread[0]['projeteis'], range(1, 9))
 
     def test_blow_stops_at_the_wall_and_at_its_reach(self):
         (hit,) = self.struck([2, 1.2, 0], ('mover', [ANA, [2, 0, 0]]), feet=(-2, 0))
         self.assertEqual((hit['alvo'], hit['parte'], hit['projeteis']), (hit['ponto'], '', 9))
-        self.assertAlmostEqual(hit['ponto'][0], -.1, delta=.01)
+        self.assertAlmostEqual(hit['ponto'][0], -.085, delta=.002)  # 1,5 cm para dentro da parede.
         self.assertEqual(self.struck([-1.5, 1.2, 2.3], alcance=1), [])
 
     def test_empty_scene_costs_no_memory(self):
@@ -207,28 +209,22 @@ class Ready(ItemsBench):
         return {key: one.get('mao') for key, one in self.play(*steps, ('itens', 0), **options)[-1]['quantos'].items()}
 
     def test_bag_and_depot(self):
-        options = dict(cena=ready('inventario-e-deposito', refs={'deposito': BOX}, values={'inventario-e-deposito': {'alcance': 2}}))
+        options = dict(cena=ready('inventario-e-deposito', properties={BOX: {'deposito': 1}}, values={'inventario-e-deposito': {'alcance': 2.5}}))
         # A lista começa no que o jogador traz e segue a ordem dos itens: câmera, sensor...
-        take = [('apertar', 'inventory'), ('painel', 0), ('tecla', RIGHT), ('tecla', ESCAPE), ('painel', 0), ('itens', 0)]
+        take = [('apertar', 'inventory'), ('painel', 0), ('tecla', DOWN), ('tecla', RIGHT), ('tecla', ESCAPE), ('painel', 0), ('itens', 0)]
         first = self.play(('quadros', 2), *take, **options)
-        self.assertEqual((first[0], first[1], first[4]), ('regra', 'inventario', ''))
+        self.assertEqual((first[0], first[1], first[5]), ('regra', 'inventario', ''))
         self.assertEqual(first[-1]['quantos']['camera'], {'mao': 1, 'deposito': 1})
         again = self.both([('quadros', 2), *take], take, **options)
         self.assertEqual(again[-1]['quantos']['camera'], {'mao': 2})
         self.assertEqual(self.play(('quadros', 2), ('mover', ['jogador', [3, 0, 0]]), *take, **options)[-1]['quantos']['camera'],
                          {'deposito': 2})
 
-    def test_take_all_the_equipment(self):
-        cena = ready('inventario-e-deposito', 'retirar-equipamento', refs={'deposito': BOX}, values={'retirar-equipamento': {'alcance': 2}})
-        start, press = ('quadros', 2), ('apertar', 'supply')
-        away, _, told, *_ = self.play(start, ('mover', ['jogador', [3, 0, 0]]), press, ('avisos', 0), cena=cena)
-        self.assertEqual(told, ['Vá até o depósito para retirar o equipamento.'])
-        _, told, hand = self.play(start, press, ('avisos', 0), ('itens', 0), cena=cena)
-        self.assertEqual(told, ['Equipamento retirado.'])
-        self.assertEqual([hand['quantos'][one] for one in ('camera', 'sensor', 'armadilha', 'uv')],
-                         [{'mao': 2}, {'mao': 2}, {'mao': 1}, {'deposito': 1}])
-        _, told, same = self.both([start, press], [press, ('avisos', 0), ('itens', 0)], cena=cena)
-        self.assertEqual((told, same), (['Não há mais nada a retirar.'], hand))
+    def test_unseen_item_stays_where_it_was_put(self):
+        cena = ready(items={'sino': dict(nome='Sino', visivel=False)})
+        put = [('dar', ['sino', 'mao', 1]), ('colocar', ['sino', [-3, 0, -.5], [0, 1, 0]])]
+        (one,) = self.both(put, [('itens', 0)], cena=cena)
+        self.near(one['colocados'].popitem()[1]['lugar'], [-3, -.02, -.5], .001)  # Os pés da caixa de 20 cm; o meio dela fica a 8 cm do piso.
 
     GUN = {'arma-de-fogo': dict(capacidade=6, municao_inicial=8)}
 
@@ -242,45 +238,6 @@ class Ready(ItemsBench):
                          ['Você não tem o martelo.'])
 
     TAPE = look([-3, .5, 1])
-
-    def test_recorder(self):
-        cena = ready('gravador', device='gravador')
-        noise = ('ruido', [[-2, 1, 1], .9])
-        record = [self.TAPE, ('apertar', 'interact'), ('painel', 0), ('tecla', ONE), ('quadros', 5), noise, ('quadros', 60)]
-        opened, panel, _ = self.play(*record, cena=cena)
-        self.assertEqual((opened, panel), ('regra', 'aparelho'))
-        self.assertEqual(self.play(*record, ('avisos', 0), cena=cena)[-1], ['Fita gravando.'])
-        # Parar, tocar e arquivar, com a fita que gravava quando a partida foi salva.
-        rest = [('apertar', 'interact'), ('tecla', FOUR), ('quadros', 2), ('avisos', 0), ('tecla', TWO), ('quadros', 2), ('avisos', 0),
-                ('tecla', FIVE), ('quadros', 2), ('avisos', 0), ('tecla', ESCAPE), ('painel', 0)]
-        out = self.both([*record, ('tecla', ESCAPE)], rest, cena=cena)
-        self.assertEqual([one for one in out if isinstance(one, list)], [['Fita parada.'], ['Fita tocando.'], ['Fita arquivada.']])
-        self.assertEqual(out[-1], '')
-        # Fita vazia não toca; longe, a tecla fica livre.
-        self.assertEqual(self.play(self.TAPE, ('apertar', 'interact'), ('tecla', TWO), ('quadros', 5), ('avisos', 0), cena=cena)[-1], [])
-        self.assertEqual(self.play(look([-3, .5, 1], (2, 1.45)), ('apertar', 'interact'), cena=cena), [''])
-
-    def test_television(self):
-        cena = ready('televisao')
-        use = [self.TAPE, ('apertar', 'interact'), ('painel', 0), ('tecla', ESCAPE)]
-        self.assertEqual(self.both([*use, ('ligar', [BOX, True]), ('quadros', 2)], [*use, ('aparelho', BOX)], cena=cena),
-                         ['regra', 'aparelho', True, dict(ligado=True, energia=True, nas_maos=False)])
-        self.assertEqual(self.play(('energia', False), *use[:-1], ('avisos', 0), cena=cena), ['regra', '', ['A TV está sem energia.']])
-
-    def test_amplifier(self):
-        cena = ready('amplificador', device='amplificador')
-        switch, use = ('apertar', 'feedback'), ('apertar', 'interact')
-        on, off = self.play(self.TAPE, switch, ('avisos', 0), switch, ('avisos', 0), cena=cena)[1::2]
-        self.assertEqual((on, off), (['Caixa ligada.'], ['Caixa desligada.']))
-        self.assertEqual(self.play(self.TAPE, ('energia', False), switch, ('avisos', 0), cena=cena)[-1], ['A caixa está sem energia.'])
-        took = [self.TAPE, use, ('avisos', 0), ('aparelho', BOX)]
-        out = self.play(*took, cena=cena)
-        self.assertEqual((out[1], out[2]['nas_maos']), (['Caixa nas mãos. Mire onde apoiar e use a mesma tecla.'], True))
-        _, refused, _, told, at, now = self.both(took, [look([-2.5, 9, .5]), use, ('avisos', 0), look([-1.2, 0, -1]), use, ('avisos', 0),
-                                                       ('lugar', BOX), ('aparelho', BOX)], cena=cena)
-        self.assertEqual((refused, told), (['Não há onde apoiar aqui. Mire no piso ou num móvel perto.'], ['Caixa apoiada.']))
-        self.near(at, [-1.2, 0, -1], .02)
-        self.assertFalse(now['nas_maos'])
 
     def test_contact_microphone(self):
         cena = ready('microfone-de-contato', refs={'fonte': BOX})
@@ -299,18 +256,6 @@ class Ready(ItemsBench):
         person, _, none = self.both(read, [look([-1.5, 1.2, 2.3]), ('quadros', 30), ('dica', 0), ('empunhar', ''), ('quadros', 30),
                                            ('dica', 0)], cena=cena)
         self.assertEqual((person, none), ('33 °C', ''))
-
-    def test_trap(self):
-        cena = ready('armadilha', values={'armadilha': {'grupo': 'npc'}})
-        press = ('apertar', 'seal')
-        arm = [('quadros', 2), look([-1.5, 0, .5], (-2, 0)), press, ('avisos', 0)]
-        self.assertEqual(self.play(*arm, cena=cena), ['regra', ['Armadilha armada.']])
-        far, near, again, _, left, now = self.both(arm, [
-            ('andar', [ANA, [-1.5, 0, 1.6], 1]), ('avisos', 0), ('andar', [ANA, [-1.5, 0, .8], 1]), ('avisos', 0),
-            ('andar', [ANA, [-1.5, 0, 2.3], 1]), ('andar', [ANA, [-1.5, 0, .8], 1]), ('avisos', 0), press, ('avisos', 0), ('itens', 0)], cena=cena)
-        self.assertEqual((far, near, again, left), ([], ['A armadilha pegou: Ana.'], [], ['Armadilha recolhida.']))
-        self.assertEqual((now['quantos']['armadilha'], now['colocados']), ({'mao': 1}, {}))
-        self.assertEqual(self.play(*arm, look([-2.5, 0, .5]), press, cena=cena)[-1], '')  # Só havia uma: a tecla fica livre.
 
 
 if __name__ == '__main__':

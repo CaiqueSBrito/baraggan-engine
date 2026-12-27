@@ -101,14 +101,52 @@ class CaseSave(unittest.TestCase):
                 self.assertEqual(loaded['inventario'], loaded['inventario_antes'])
                 self.assertEqual(loaded['posicao_depois'], loaded['posicao_antes'])
 
+    def test_save_sem_inventario_converte_ferramenta_e_estoque(self):
+        self.run_probe('salvar', 'bane')
+        path = self.save_file()
+        document = json.loads(path.read_text(encoding='utf-8'))
+        del document['mundo'], document['caso']['inventario']
+        recorder = next(one for one in document['aparelhos']['itens'] if one['id'] == '__gravador_portatil__')
+
+        def opened(taken, tool, stock, held):
+            recorder['emMaos'] = held
+            document['caso'].update(equipado=taken, ferramenta=tool, estoque=stock)
+            path.write_text(json.dumps(document), encoding='utf-8')
+            loaded = self.run_probe('carregar', 'bane')
+            return loaded['feedback'], loaded['inventario']
+
+        told, bag = opened(True, 2, [1, 2, 0], True)
+        self.assertEqual((told, bag['equipado'], bag['armadilha']), ('', 'camera', 0))
+        self.assertEqual([bag['itens'][one] for one in ('camera', 'sensor', 'gravador', 'uv', 'kit_amostras')],
+                         [dict(mao=1, cacamba=1), dict(mao=2, cacamba=0), dict(mao=1, cacamba=0), dict(mao=0, cacamba=1), dict(mao=1, cacamba=0)])
+        told, bag = opened(False, 0, [2, 2, 1], False)
+        self.assertEqual((told, bag['equipado'], bag['armadilha']), ('', 'kit_amostras', 1))
+        self.assertEqual([bag['itens'][one] for one in ('camera', 'sensor', 'gravador')],
+                         [dict(mao=0, cacamba=3), dict(mao=0, cacamba=2), dict(mao=0, cacamba=0)])
+        self.assertEqual(opened(True, 5, [2, 2, 1], True)[0], 'Sessão salva inválida. A partida atual foi mantida.')
+
+    def test_aparelhos_postos_voltam_de_uma_sessao_anterior(self):
+        self.run_probe('salvar', 'bane')
+        path = self.save_file()
+        document = json.loads(path.read_text(encoding='utf-8'))
+        document['caso']['estado']['tempo'] = 200
+        lens = dict(posicao=[1, 1.5, 2], frente=[0, 0, 1])
+        document['caso']['dispositivos'] = [lens | dict(tipo=0, proxima_amostra=201.5, usado=False), lens | dict(tipo=2, proxima_amostra=0, usado=True)]
+        path.write_text(json.dumps(document), encoding='utf-8')
+        loaded = self.run_probe('carregar', 'bane')
+        self.assertEqual(loaded['feedback'], '')
+        camera, trap = loaded['postos']
+        self.assertEqual((camera['item'], camera['posicao'], camera['vigia']['espera'], camera['vigia']['alcance']), ('camera', [1, 1.5, 2], 1.5, 10))
+        self.assertEqual((trap['item'], 'vigia' in trap), ('armadilha', False))
+
     def test_estado_dos_sistemas_da_cena(self):
         self.run_probe('salvar', 'bane', 'nota=')
-        # Sem regra nenhuma, o arquivo tem os campos de sempre.
-        self.assertNotIn('mundo', json.loads(self.save_file().read_text(encoding='utf-8')))
+        # Sem regra nenhuma, só o que o inventário não conta, e aqui não há nada.
+        self.assertEqual(json.loads(self.save_file().read_text(encoding='utf-8'))['mundo'], {'itens': {'itens': {}}})
         old = self.run_probe('carregar', 'bane', 'nota=desta partida')
         self.assertEqual((old['feedback'], old['nota']), ('', ''))
         self.run_probe('salvar', 'bane', 'nota=guardada')
-        self.assertEqual(json.loads(self.save_file().read_text(encoding='utf-8'))['mundo'], {'nota': 'guardada'})
+        self.assertEqual(json.loads(self.save_file().read_text(encoding='utf-8'))['mundo']['nota'], 'guardada')
         self.assertEqual(self.run_probe('carregar', 'bane', 'nota=desta partida')['nota'], 'guardada')
 
     def test_estado_que_a_cena_recusa_nao_muda_a_partida(self):

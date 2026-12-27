@@ -85,7 +85,6 @@ public:
         bool wounded = false;               // s.wounds > 0
         bool canDepart = false;             // P06DepartureAvailable
         bool corpseResting = false;         // s.killed && P03CorpseResting && CreatureHit
-        bool hammerEquipped = false;        // HammerEquipped && kit.hammer
         bool hammerCut = false;             // ContextualHammerCutInFocus
         bool canProbe = false;              // CanProbe
         bool hammerDiscount = false;        // ContextualDiscountApplies (troca a frase do Martelo)

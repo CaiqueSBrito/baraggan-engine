@@ -308,12 +308,8 @@ private:
         if (auto notice = book.takeNotice(); notice && systems_.screen) systems_.screen->notice(*notice, 3);
     }
 
-    // Os registros e as fotos novas entram no caderno no mesmo quadro: a partida salva leva os dois.
+    // Os registros novos entram no caderno no mesmo quadro: a partida salva leva os dois.
     void write() {
-        for (Photo& photo : state_.takePhotos()) {
-            state_.notebook().addPhoto(std::move(photo));
-            state_.notebook().takeNotice(); // Quem avisa é o blueprint.
-        }
         for (; written_ < state_.notes().size(); ++written_) {
             const auto& one = state_.notes()[written_];
             if (one.kind == "nota") state_.notebook().note(one.text);

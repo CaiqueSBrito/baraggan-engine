@@ -741,6 +741,7 @@ struct EffectInbox {
     Path path{};
     std::uint32_t seed = 1;
     int kind = 0;
+    float level = 1.f;
     bool active = false;
     std::uint32_t serial = 0;
 };
@@ -1486,7 +1487,8 @@ struct Audio::State {
                 else if (effect.kind == 1) sample = (.65f * n * std::exp(-35.f * t) + .65f * low * env * env);
                 else if (effect.kind == 2) sample = (.9f * low + .12f * n) * env * (.7f + .3f * std::sin(13.f * t));
                 else sample = (.35f * n + .25f * std::sin(effect.phase)) * env * env;
-                outputCase(buffer, i, channels, sample * .45f * vol.effects, effect.path, snap.effects[e].path, effect.filter, dt, slew);
+                outputCase(buffer, i, channels, sample * .45f * vol.effects * snap.effects[e].level, effect.path, snap.effects[e].path,
+                           effect.filter, dt, slew);
             }
         }
 
@@ -1774,7 +1776,7 @@ void Audio::setRoom(const Room& room, const Acoustics& acoustics)
     s.placeSoundsLocked();
 }
 
-void Audio::effect(int kind, glm::vec3 position)
+void Audio::effect(int kind, glm::vec3 position, float level)
 {
     if (!state_ || kind < 0 || kind > 3) return;
     auto& s = *state_;
@@ -1793,6 +1795,7 @@ void Audio::effect(int kind, glm::vec3 position)
             effect = EffectInbox{};
             effect.active = true;
             effect.kind = kind;
+            effect.level = level;
             effect.seed = s.inbox.effectSeed;
             noise(s.inbox.effectSeed);
             effect.position = position;

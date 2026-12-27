@@ -344,7 +344,6 @@ std::uint32_t Tutorial::relevantLessons(const Context& c) const {
         if (c.canDepart) relevant |= lessonBit(Lesson::Departure);
         if (c.corpseResting) relevant |= lessonBit(Lesson::Corpse);
     }
-    if (c.hammerEquipped) relevant |= lessonBit(Lesson::Hammer);
     if (c.hammerCut) {
         relevant |= lessonBit(Lesson::Seal);
         if (c.canProbe) relevant |= lessonBit(Lesson::Probe) | lessonBit(Lesson::Net);

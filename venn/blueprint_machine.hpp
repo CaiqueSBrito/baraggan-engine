@@ -111,6 +111,9 @@ struct NpcRuntime {
 // Números gravados nos alvos: nome → ID → valor. Zero não ocupa lugar.
 using Properties = std::map<std::string, std::map<std::string, double, std::less<>>, std::less<>>;
 bool grouped(const Properties& properties, const Targets& targets, const Target& target, std::string_view group);
+// Quem é do grupo, do sistema ou por propriedade; cada um uma vez.
+void every(const Properties& properties, const Targets& targets, std::string_view group,
+           const std::function<void(const Target&)>& visit);
 
 struct Deadline {
     std::string id, name;

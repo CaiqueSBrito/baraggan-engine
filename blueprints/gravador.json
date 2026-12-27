@@ -1,7 +1,7 @@
 {
   "formato": 1,
   "id": "gravador",
-  "versao": 1,
+  "versao": 2,
   "titulo": "Gravador de fita",
   "grupo": "Aparelhos",
   "descricao": "O jogador usa o gravador da casa para gravar o que se ouve em volta, tocar, repetir e arquivar fitas.",
@@ -9,37 +9,325 @@
   "refs": {},
   "dados": {},
   "ajustes": {
-    "alcance": {"titulo": "Alcance", "descricao": "A que distância o jogador usa o gravador.", "min": 0.5, "max": 10, "unidade": "m"},
-    "aviso": {"titulo": "Aviso da fita", "descricao": "Texto quando a fita muda. {a} vira a situação dela."},
-    "tempo_aviso": {"titulo": "Tempo dos avisos", "descricao": "Quanto tempo cada aviso fica na tela.", "min": 0, "max": 30, "unidade": "s"}
+    "alcance": {
+      "titulo": "Alcance",
+      "descricao": "A que distância o jogador usa o gravador.",
+      "min": 0.5,
+      "max": 10,
+      "unidade": "m"
+    },
+    "aviso": {
+      "titulo": "Aviso da fita",
+      "descricao": "Texto quando a fita muda. {a} vira a situação dela. Vazio: nenhum."
+    },
+    "tempo_aviso": {
+      "titulo": "Tempo dos avisos",
+      "descricao": "Quanto tempo cada aviso fica na tela.",
+      "min": 0,
+      "max": 30,
+      "unidade": "s"
+    },
+    "angulo": {
+      "titulo": "Ângulo da mira",
+      "descricao": "Quanto a mira pode errar o aparelho, em graus de abertura. Zero: só com ele no centro da visão. 360: basta estar perto e à vista.",
+      "min": 0,
+      "max": 360,
+      "unidade": "°"
+    },
+    "painel_da_casa": {
+      "titulo": "Painel da casa toda",
+      "descricao": "Ligado, o painel mostra também os outros aparelhos da casa."
+    },
+    "vez_na_mao": {
+      "titulo": "Vez do que está na mão",
+      "descricao": "Sem gravador na mira, a tecla abre o que o jogador leva. Entre as regras que querem a tecla, a de maior número vem antes.",
+      "min": -1000,
+      "max": 100
+    }
   },
   "graph": {
     "formato": 2,
     "nodes": [
-      {"id": "pedida", "type": "acao.pedida", "values": {"acao": "interact", "grupo": "aparelho:gravador"}, "x": 292, "y": 12},
-      {"id": "abrir", "type": "aparelho.painel", "values": {}, "x": 572, "y": 12},
-      {"id": "mudou", "type": "fita.mudou", "values": {}, "x": 292, "y": 202},
-      {"id": "contar", "type": "valor.texto", "values": {}, "x": 292, "y": 392},
-      {"id": "avisar", "type": "tela.avisar", "values": {}, "x": 572, "y": 202},
-      {"id": "ler_alcance", "type": "variavel.ler", "variavel": "alcance", "values": {}, "x": 12, "y": 392},
-      {"id": "ler_aviso", "type": "variavel.ler", "variavel": "aviso", "values": {}, "x": 12, "y": 582},
-      {"id": "ler_tempo_aviso", "type": "variavel.ler", "variavel": "tempo_aviso", "values": {}, "x": 292, "y": 582}
+      {
+        "id": "pedida",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "interact",
+          "prioridade": 96.0
+        },
+        "x": 292,
+        "y": 12
+      },
+      {
+        "id": "abrir",
+        "type": "aparelho.painel",
+        "values": {},
+        "x": 572,
+        "y": 12
+      },
+      {
+        "id": "mudou",
+        "type": "fita.mudou",
+        "values": {},
+        "x": 292,
+        "y": 202
+      },
+      {
+        "id": "contar",
+        "type": "valor.texto",
+        "values": {},
+        "x": 292,
+        "y": 392
+      },
+      {
+        "id": "avisar",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 572,
+        "y": 202
+      },
+      {
+        "id": "ler_alcance",
+        "type": "variavel.ler",
+        "variavel": "alcance",
+        "values": {},
+        "x": 12,
+        "y": 392
+      },
+      {
+        "id": "ler_aviso",
+        "type": "variavel.ler",
+        "variavel": "aviso",
+        "values": {},
+        "x": 12,
+        "y": 582
+      },
+      {
+        "id": "ler_tempo_aviso",
+        "type": "variavel.ler",
+        "variavel": "tempo_aviso",
+        "values": {},
+        "x": 292,
+        "y": 582
+      },
+      {
+        "id": "mira",
+        "type": "mira.alvo",
+        "values": {
+          "grupo": "aparelho:gravador"
+        },
+        "x": 292,
+        "y": 772
+      },
+      {
+        "id": "ha_um",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 292,
+        "y": 12
+      },
+      {
+        "id": "outra_regra",
+        "type": "acao.passar",
+        "values": {},
+        "x": 572,
+        "y": 392
+      },
+      {
+        "id": "mao",
+        "type": "jogador.usar_mao",
+        "values": {
+          "gesto": "apertar"
+        },
+        "x": 572,
+        "y": 12
+      },
+      {
+        "id": "pedida_na_mao",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "interact"
+        },
+        "x": 12,
+        "y": 1152
+      },
+      {
+        "id": "meu",
+        "type": "aparelho.nas_maos",
+        "values": {
+          "grupo": "aparelho:gravador"
+        },
+        "x": 12,
+        "y": 1342
+      },
+      {
+        "id": "leva",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 292,
+        "y": 1152
+      },
+      {
+        "id": "abrir_meu",
+        "type": "aparelho.painel",
+        "values": {},
+        "x": 572,
+        "y": 1152
+      },
+      {
+        "id": "sem_gravador",
+        "type": "acao.passar",
+        "values": {},
+        "x": 572,
+        "y": 1342
+      },
+      {
+        "id": "ler_painel_da_casa",
+        "type": "variavel.ler",
+        "variavel": "painel_da_casa",
+        "values": {},
+        "x": 292,
+        "y": 962
+      },
+      {
+        "id": "ler_angulo",
+        "type": "variavel.ler",
+        "variavel": "angulo",
+        "values": {},
+        "x": 12,
+        "y": 867
+      },
+      {
+        "id": "ler_vez_na_mao",
+        "type": "variavel.ler",
+        "variavel": "vez_na_mao",
+        "values": {},
+        "x": 12,
+        "y": 1532
+      }
     ],
     "edges": [
-      ["pedida.saida", "abrir.entrada"],
-      ["pedida.alvo", "abrir.aparelho"],
-      ["mudou.saida", "avisar.entrada"],
-      ["mudou.situacao", "contar.a"],
-      ["contar.texto", "avisar.texto"],
-      ["ler_alcance.valor", "pedida.alcance"],
-      ["ler_aviso.valor", "contar.modelo"],
-      ["ler_tempo_aviso.valor", "avisar.segundos"]
+      [
+        "mira.alvo",
+        "abrir.aparelho"
+      ],
+      [
+        "mudou.saida",
+        "avisar.entrada"
+      ],
+      [
+        "mudou.situacao",
+        "contar.a"
+      ],
+      [
+        "contar.texto",
+        "avisar.texto"
+      ],
+      [
+        "ler_alcance.valor",
+        "mira.alcance"
+      ],
+      [
+        "ler_aviso.valor",
+        "contar.modelo"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar.segundos"
+      ],
+      [
+        "ler_angulo.valor",
+        "mira.angulo"
+      ],
+      [
+        "pedida.saida",
+        "ha_um.entrada"
+      ],
+      [
+        "mira.achou",
+        "ha_um.teste"
+      ],
+      [
+        "ha_um.verdadeiro",
+        "mao.entrada"
+      ],
+      [
+        "ha_um.falso",
+        "outra_regra.entrada"
+      ],
+      [
+        "mira.alvo",
+        "mao.alvo"
+      ],
+      [
+        "mao.saida",
+        "abrir.entrada"
+      ],
+      [
+        "ler_painel_da_casa.valor",
+        "abrir.todos"
+      ],
+      [
+        "ler_vez_na_mao.valor",
+        "pedida_na_mao.prioridade"
+      ],
+      [
+        "pedida_na_mao.saida",
+        "leva.entrada"
+      ],
+      [
+        "meu.tem",
+        "leva.teste"
+      ],
+      [
+        "leva.verdadeiro",
+        "abrir_meu.entrada"
+      ],
+      [
+        "meu.aparelho",
+        "abrir_meu.aparelho"
+      ],
+      [
+        "ler_painel_da_casa.valor",
+        "abrir_meu.todos"
+      ],
+      [
+        "leva.falso",
+        "sem_gravador.entrada"
+      ]
     ],
     "parameters": {},
     "variables": {
-      "alcance": {"tipo": "number", "valor": 2.5, "ajustavel": true},
-      "aviso": {"tipo": "text", "valor": "Fita {a}.", "ajustavel": true},
-      "tempo_aviso": {"tipo": "number", "valor": 3.0, "ajustavel": true}
+      "alcance": {
+        "tipo": "number",
+        "valor": 2.5,
+        "ajustavel": true
+      },
+      "aviso": {
+        "tipo": "text",
+        "valor": "Fita {a}.",
+        "ajustavel": true
+      },
+      "tempo_aviso": {
+        "tipo": "number",
+        "valor": 3.0,
+        "ajustavel": true
+      },
+      "angulo": {
+        "tipo": "number",
+        "valor": 0.0,
+        "ajustavel": true
+      },
+      "painel_da_casa": {
+        "tipo": "bool",
+        "valor": false,
+        "ajustavel": true
+      },
+      "vez_na_mao": {
+        "tipo": "number",
+        "valor": -10.0,
+        "ajustavel": true
+      }
     }
   }
 }

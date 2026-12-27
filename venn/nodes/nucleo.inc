@@ -23,8 +23,9 @@ VENN_BLUEPRINT_PIN("fluxo.para_cada", "raio", "0..1000")
 VENN_BLUEPRINT_NODE("relogio.chegou", "Chegou a hora", "Relógio", event, "", "hora:number!|saida:exec",
     "Começa todo dia quando o relógio do jogo passa da hora, em segundos desde a meia-noite.")
 VENN_BLUEPRINT_PIN("relogio.chegou", "hora", "0..86399")
-VENN_BLUEPRINT_NODE("mira.alvo", "Alvo na mira", "Mira", value, "", "alcance:number!,grupo:text|achou:bool,alvo:alvo,metros:number",
-    "Informa o que está no centro da visão, até o alcance em metros.")
+VENN_BLUEPRINT_NODE("mira.alvo", "Alvo na mira", "Mira", value, "", "alcance:number!,grupo:text,angulo:number|achou:bool,alvo:alvo,metros:number",
+    "Informa o que está no centro da visão, até o alcance em metros. Com o ângulo, vale do grupo o mais perto que o jogador vê dentro dele.")
+VENN_BLUEPRINT_PIN("mira.alvo", "angulo", "0..360")
 VENN_BLUEPRINT_PIN("mira.alvo", "alcance", "0..1000")
 VENN_BLUEPRINT_NODE("mira.mudou", "Mira mudou", "Mira", event, "", "alcance:number!,grupo:text,angulo:number|saida:exec,achou:bool,alvo:alvo",
     "Começa quando a mira entra ou sai de um alvo do grupo. Com o ângulo, vale o mais perto que o jogador vê dentro dele, até um ponto sem volume.")

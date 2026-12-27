@@ -148,7 +148,7 @@ struct SceneBench final : ItemsBench, Session {
         if (verb == "cansar") return scene.people->heal(0,-1,false), Json();
         if (verb == "ferir") return scene.people->wound({.loss = with[0],.severity = with[1],.bleeding = with[2]}), pass(2), Json();
         if (verb == "saude") {
-            const auto now = scene.people->health();
+            const auto now = scene.health->state();
             return {{"vida",now.life},{"folego",now.breath},{"feridas",now.wounds},{"sangramento",now.bleeding},{"preso",scene.people->pinned()}};
         }
         if (verb == "porta") {

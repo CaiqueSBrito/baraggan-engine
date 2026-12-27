@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <string_view>
 
@@ -50,6 +51,7 @@ public:
     void stop(std::string reason);
     // Grupos do sistema e propriedades gravadas no alvo.
     bool in(const Target&, std::string_view group) const;
+    void each(std::string_view group, const std::function<void(const Target&)>& visit) const;
 
 private:
     blueprint_detail::Slot* slot(std::size_t pin); // Nulo: o catálogo não dá esta saída ao nó, e o grafo parou.

@@ -1,6 +1,8 @@
 #pragma once
 #include "utterance.hpp"
 #include <glm/vec3.hpp>
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <string_view>
 
@@ -17,7 +19,13 @@ public:
     void thunder(float delay, float volume);
     // Liga as fontes de som da casa e o caminho do som até o ouvinte.
     void setRoom(const Room& room, const Acoustics& acoustics);
-    void effect(int kind, glm::vec3 position);
+    // Sons que a engine faz sem gravação, pelo lugar em `effectNames`.
+    static constexpr std::array<std::string_view, 4> effectNames{"batida", "tiro", "desabamento", "estalo"};
+    static int effectNamed(std::string_view name) { // -1: nenhum deles.
+        const auto found = std::ranges::find(effectNames, name);
+        return found == effectNames.end() ? -1 : int(found - effectNames.begin());
+    }
+    void effect(int kind, glm::vec3 position, float level = 1.f);
     void feedback(glm::vec3 position, float strength);
     // Duração da gravação de uma fala, ou 0 sem ela.
     float seconds(int actor, std::string_view text) const;

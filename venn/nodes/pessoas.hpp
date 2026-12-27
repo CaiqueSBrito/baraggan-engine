@@ -37,7 +37,6 @@ struct People {
         bool walks = true; // De pé e livre para andar.
         bool buried{};
     };
-    struct Health { float life, breath; int bleeding, wounds; }; // Vida de 0 a 100 e fôlego de 0 a 1.
     struct Wound {
         float loss{};
         int severity{}, bleeding{};
@@ -56,7 +55,6 @@ struct People {
 
     virtual void wound(const Wound&) = 0;
     virtual void heal(float life, float breath, bool close) = 0;
-    virtual Health health() const = 0;
     virtual void pin(bool pinned) = 0;
     virtual bool pinned() const = 0;
     // O que o corpo deixa fazer do que o jogador quer andar.

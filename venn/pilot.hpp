@@ -1,11 +1,12 @@
 #pragma once
 
 #include "exploration.hpp"
-#include "inventory.hpp"
 #include <SDL3/SDL_scancode.h>
 #include <array>
 #include <functional>
 #include <optional>
+#include <string>
+#include <string_view>
 
 namespace venn {
 class Case;
@@ -31,8 +32,9 @@ private:
  // Estado da etapa Stock: item atual, fase dentro dele, passo final e a mão e o equipado de antes do J.
  std::size_t stockItem_ = 0;
  int stockPhase_ = 0, stockTail_ = 0;
- std::array<int, kStockableCount> handBefore_{};
- std::optional<Tool> equippedBefore_;
+ static constexpr std::array<std::string_view, 7> stocked{"camera","sensor","gravador","microfone","uv","termica","kit_amostras"};
+ std::array<int, stocked.size()> handBefore_{};
+ std::string equippedBefore_;
  // Etapa Probe: fase da prova (0 caçamba longe; 1 a 3 armadilha), a direção da parede onde a armadilha foi armada
  // e a próxima direção candidata à segunda recusa.
  int waiting_ = 0; // Quadros à espera da dica do vestígio.

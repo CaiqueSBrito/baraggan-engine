@@ -1,7 +1,7 @@
 {
   "formato": 1,
   "id": "armadilha",
-  "versao": 1,
+  "versao": 2,
   "titulo": "Armadilha",
   "grupo": "Equipamento",
   "descricao": "O jogador arma a armadilha numa superfície e a recolhe. Ela dispara uma vez quando alguém do grupo chega perto, e segura a criatura no lugar.",
@@ -9,136 +9,1027 @@
   "refs": {},
   "dados": {},
   "ajustes": {
-    "comeca_com": {"titulo": "Armadilhas ao começar", "descricao": "Quantas o jogador já leva quando a partida começa.", "min": 0, "max": 99},
-    "grupo": {"titulo": "Quem a dispara", "descricao": "O grupo que ela pega: criatura, npc ou uma propriedade sua."},
-    "alcance": {"titulo": "Alcance da armadilha", "descricao": "A que distância ela pega alguém.", "min": 0.1, "max": 5, "unidade": "m"},
-    "alcance_da_mao": {"titulo": "Alcance da mão", "descricao": "A que distância o jogador arma e recolhe.", "min": 0.5, "max": 10, "unidade": "m"},
-    "som_armar": {"titulo": "Som ao armar", "descricao": "Som ao armar e ao recolher."},
-    "som_disparo": {"titulo": "Som do disparo", "descricao": "Som quando ela pega alguém."},
-    "aviso_armou": {"titulo": "Aviso ao armar", "descricao": "Texto quando ela fica pronta."},
-    "aviso_recolheu": {"titulo": "Aviso ao recolher", "descricao": "Texto quando ela volta para a mão."},
-    "aviso_cheia": {"titulo": "Aviso de mão cheia", "descricao": "Texto quando não cabe mais uma na mão."},
-    "aviso_disparou": {"titulo": "Aviso do disparo", "descricao": "Texto quando ela dispara. {a} vira o nome."},
-    "tempo_aviso": {"titulo": "Tempo dos avisos", "descricao": "Quanto tempo cada aviso fica na tela.", "min": 0, "max": 30, "unidade": "s"},
-    "tempo_presa": {"titulo": "Tempo presa", "descricao": "Quanto tempo a criatura fica presa. Gente não fica.", "min": 0, "max": 3600, "unidade": "s"}
+    "comeca_com": {
+      "titulo": "Armadilhas ao começar",
+      "descricao": "Quantas o jogador já leva quando a partida começa.",
+      "min": 0,
+      "max": 99
+    },
+    "grupo": {
+      "titulo": "Quem a dispara",
+      "descricao": "O grupo que ela pega: criatura, npc ou uma propriedade sua."
+    },
+    "alcance": {
+      "titulo": "Alcance da armadilha",
+      "descricao": "A que distância ela pega alguém.",
+      "min": 0.1,
+      "max": 5,
+      "unidade": "m"
+    },
+    "alcance_da_mao": {
+      "titulo": "Alcance da mão",
+      "descricao": "A que distância o jogador arma e recolhe.",
+      "min": 0.5,
+      "max": 10,
+      "unidade": "m"
+    },
+    "som_armar": {
+      "titulo": "Som ao armar",
+      "descricao": "Som ao armar e ao recolher."
+    },
+    "som_disparo": {
+      "titulo": "Som do disparo",
+      "descricao": "Som quando ela pega alguém."
+    },
+    "aviso_armou": {
+      "titulo": "Aviso ao armar",
+      "descricao": "Texto quando ela fica pronta."
+    },
+    "aviso_recolheu": {
+      "titulo": "Aviso ao recolher",
+      "descricao": "Texto quando ela volta para a mão."
+    },
+    "aviso_cheia": {
+      "titulo": "Aviso de mão cheia",
+      "descricao": "Texto quando não cabe mais uma na mão."
+    },
+    "aviso_disparou": {
+      "titulo": "Aviso do disparo",
+      "descricao": "Texto quando ela dispara. {a} vira o nome."
+    },
+    "tempo_aviso": {
+      "titulo": "Tempo dos avisos",
+      "descricao": "Quanto tempo cada aviso fica na tela.",
+      "min": 0,
+      "max": 30,
+      "unidade": "s"
+    },
+    "tempo_presa": {
+      "titulo": "Tempo presa",
+      "descricao": "Quanto tempo a criatura fica presa. Gente não fica. Zero: não a segura.",
+      "min": 0,
+      "max": 3600,
+      "unidade": "s"
+    },
+    "alcance_recolher": {
+      "titulo": "Alcance para recolher",
+      "descricao": "A que distância o jogador recolhe o que pôs.",
+      "min": 0.5,
+      "max": 10,
+      "unidade": "m"
+    },
+    "angulo_recolher": {
+      "titulo": "Ângulo para recolher",
+      "descricao": "Quanto a mira pode errar o aparelho, em graus de abertura. Zero: só com ele no centro da visão.",
+      "min": 0,
+      "max": 180,
+      "unidade": "°"
+    },
+    "vigiar_de": {
+      "titulo": "Vigiar a partir de",
+      "descricao": "Hora do jogo em que o aparelho começa a registrar.",
+      "min": 0,
+      "max": 86399,
+      "unidade": "s"
+    },
+    "vigiar_ate": {
+      "titulo": "Vigiar até",
+      "descricao": "Hora do jogo em que ele para. Igual à primeira, vigia o dia todo.",
+      "min": 0,
+      "max": 86399,
+      "unidade": "s"
+    },
+    "so_parede": {
+      "titulo": "Só em parede",
+      "descricao": "Ligado, ela não se arma no piso nem em cima de móvel."
+    },
+    "aviso_longe": {
+      "titulo": "Aviso sem superfície",
+      "descricao": "Texto quando não há onde armar. Vazio: nenhum."
+    },
+    "aviso_sem": {
+      "titulo": "Aviso sem armadilha",
+      "descricao": "Texto quando não há armadilha na mão. Vazio: nenhum."
+    },
+    "ruido": {
+      "titulo": "Ruído do disparo",
+      "descricao": "O quanto o disparo chama a atenção. Zero: nada.",
+      "min": 0,
+      "max": 1
+    },
+    "movimento": {
+      "titulo": "Movimento mínimo",
+      "descricao": "Velocidade a partir da qual ela dispara. Zero pega também quem está parado.",
+      "min": 0,
+      "max": 50,
+      "unidade": "m/s"
+    }
   },
   "graph": {
     "formato": 2,
     "nodes": [
-      {"id": "inicio", "type": "evento.inicio", "values": {}, "x": 292, "y": 12},
-      {"id": "dar", "type": "item.mudar", "values": {"item": "armadilha", "onde": "mao"}, "x": 572, "y": 12},
-      {"id": "ler_comeca_com", "type": "variavel.ler", "variavel": "comeca_com", "values": {}, "x": 292, "y": 772},
-      {"id": "pedida", "type": "acao.pedida", "values": {"acao": "seal", "prioridade": -10.0}, "x": 292, "y": 202},
-      {"id": "mira", "type": "mira.alvo", "values": {"grupo": "item:armadilha"}, "x": 292, "y": 962},
-      {"id": "ha_uma", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 202},
-      {"id": "recolher", "type": "item.recolher", "values": {}, "x": 852, "y": 12},
-      {"id": "tocar_recolher", "type": "som.tocar", "values": {"volume": 0.5}, "x": 1132, "y": 12},
-      {"id": "avisar_recolheu", "type": "tela.avisar", "values": {}, "x": 1412, "y": 12},
-      {"id": "avisar_cheia", "type": "tela.avisar", "values": {}, "x": 1132, "y": 202},
-      {"id": "superficie", "type": "mira.superficie", "values": {}, "x": 292, "y": 1152},
-      {"id": "tem", "type": "item.quantidade", "values": {"item": "armadilha", "onde": "mao"}, "x": 12, "y": 772},
-      {"id": "tem_uma", "type": "valor.comparar", "operacao": ">", "values": {"b": 0.0}, "x": 292, "y": 1342},
-      {"id": "da_para", "type": "valor.e", "values": {}, "x": 572, "y": 772},
-      {"id": "arma", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 202},
-      {"id": "colocar", "type": "item.colocar", "values": {"item": "armadilha"}, "x": 1132, "y": 392},
-      {"id": "vigiar", "type": "sensor.vigiar", "values": {"intervalo": 1.0}, "x": 1412, "y": 202},
-      {"id": "tocar_armar", "type": "som.tocar", "values": {"volume": 0.5}, "x": 1692, "y": 12},
-      {"id": "avisar_armou", "type": "tela.avisar", "values": {}, "x": 1972, "y": 12},
-      {"id": "outra_regra", "type": "acao.passar", "values": {}, "x": 1412, "y": 392},
-      {"id": "disparou", "type": "sensor.registrou", "values": {"item": "armadilha"}, "x": 292, "y": 392},
-      {"id": "desarmar", "type": "sensor.vigiar", "values": {"alcance": 0.0, "intervalo": 1.0}, "x": 572, "y": 392},
-      {"id": "tocar_disparo", "type": "som.tocar", "values": {"volume": 1.0}, "x": 852, "y": 392},
-      {"id": "fazer_ruido", "type": "som.ruido", "values": {"intensidade": 0.8}, "x": 1132, "y": 582},
-      {"id": "quem", "type": "alvo.nome", "values": {}, "x": 852, "y": 772},
-      {"id": "contar", "type": "valor.texto", "values": {}, "x": 1132, "y": 772},
-      {"id": "avisar_disparou", "type": "tela.avisar", "values": {}, "x": 1412, "y": 582},
-      {"id": "ler_grupo", "type": "variavel.ler", "variavel": "grupo", "values": {}, "x": 292, "y": 1532},
-      {"id": "ler_alcance", "type": "variavel.ler", "variavel": "alcance", "values": {}, "x": 1132, "y": 962},
-      {"id": "ler_alcance_da_mao", "type": "variavel.ler", "variavel": "alcance_da_mao", "values": {}, "x": 12, "y": 962},
-      {"id": "ler_som_armar", "type": "variavel.ler", "variavel": "som_armar", "values": {}, "x": 852, "y": 962},
-      {"id": "ler_som_disparo", "type": "variavel.ler", "variavel": "som_disparo", "values": {}, "x": 572, "y": 962},
-      {"id": "ler_aviso_disparou", "type": "variavel.ler", "variavel": "aviso_disparou", "values": {}, "x": 852, "y": 1152},
-      {"id": "ler_aviso_armou", "type": "variavel.ler", "variavel": "aviso_armou", "values": {}, "x": 1692, "y": 772},
-      {"id": "ler_aviso_recolheu", "type": "variavel.ler", "variavel": "aviso_recolheu", "values": {}, "x": 1132, "y": 1152},
-      {"id": "ler_aviso_cheia", "type": "variavel.ler", "variavel": "aviso_cheia", "values": {}, "x": 852, "y": 1342},
-      {"id": "ler_tempo_aviso", "type": "variavel.ler", "variavel": "tempo_aviso", "values": {}, "x": 852, "y": 1532},
-      {"id": "e_criatura", "type": "alvo.do_grupo", "values": {"grupo": "criatura"}, "x": 12, "y": 1712},
-      {"id": "se_criatura", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 1712},
-      {"id": "ler_tempo_presa", "type": "variavel.ler", "values": {}, "variavel": "tempo_presa", "x": 292, "y": 1834},
-      {"id": "segurar", "type": "criatura.prender", "values": {}, "x": 572, "y": 1712}
+      {
+        "id": "inicio",
+        "type": "evento.inicio",
+        "values": {},
+        "x": 292,
+        "y": 12
+      },
+      {
+        "id": "dar",
+        "type": "item.mudar",
+        "values": {
+          "item": "armadilha",
+          "onde": "mao"
+        },
+        "x": 572,
+        "y": 12
+      },
+      {
+        "id": "ler_comeca_com",
+        "type": "variavel.ler",
+        "variavel": "comeca_com",
+        "values": {},
+        "x": 292,
+        "y": 772
+      },
+      {
+        "id": "pedida",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "seal",
+          "prioridade": -10.0
+        },
+        "x": 292,
+        "y": 202
+      },
+      {
+        "id": "mira",
+        "type": "mira.alvo",
+        "values": {
+          "grupo": "item:armadilha"
+        },
+        "x": 292,
+        "y": 962
+      },
+      {
+        "id": "ha_uma",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 572,
+        "y": 202
+      },
+      {
+        "id": "recolher",
+        "type": "item.recolher",
+        "values": {},
+        "x": 852,
+        "y": 12
+      },
+      {
+        "id": "tocar_recolher",
+        "type": "som.tocar",
+        "values": {
+          "volume": 0.5
+        },
+        "x": 1132,
+        "y": 12
+      },
+      {
+        "id": "avisar_recolheu",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1412,
+        "y": 12
+      },
+      {
+        "id": "avisar_cheia",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1132,
+        "y": 202
+      },
+      {
+        "id": "superficie",
+        "type": "mira.superficie",
+        "values": {},
+        "x": 292,
+        "y": 1152
+      },
+      {
+        "id": "tem",
+        "type": "item.quantidade",
+        "values": {
+          "item": "armadilha",
+          "onde": "mao"
+        },
+        "x": 12,
+        "y": 772
+      },
+      {
+        "id": "tem_uma",
+        "type": "valor.comparar",
+        "operacao": ">",
+        "values": {
+          "b": 0.0
+        },
+        "x": 292,
+        "y": 1342
+      },
+      {
+        "id": "arma",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 852,
+        "y": 202
+      },
+      {
+        "id": "colocar",
+        "type": "item.colocar",
+        "values": {
+          "item": "armadilha"
+        },
+        "x": 1132,
+        "y": 392
+      },
+      {
+        "id": "vigiar",
+        "type": "sensor.vigiar",
+        "values": {
+          "intervalo": 1.0
+        },
+        "x": 1412,
+        "y": 202
+      },
+      {
+        "id": "tocar_armar",
+        "type": "som.tocar",
+        "values": {
+          "volume": 0.5
+        },
+        "x": 1692,
+        "y": 12
+      },
+      {
+        "id": "avisar_armou",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1972,
+        "y": 12
+      },
+      {
+        "id": "outra_regra",
+        "type": "acao.passar",
+        "values": {},
+        "x": 1412,
+        "y": 392
+      },
+      {
+        "id": "disparou",
+        "type": "sensor.registrou",
+        "values": {
+          "item": "armadilha"
+        },
+        "x": 292,
+        "y": 392
+      },
+      {
+        "id": "desarmar",
+        "type": "sensor.vigiar",
+        "values": {
+          "alcance": 0.0,
+          "intervalo": 1.0
+        },
+        "x": 572,
+        "y": 392
+      },
+      {
+        "id": "tocar_disparo",
+        "type": "som.tocar",
+        "values": {
+          "volume": 1.0
+        },
+        "x": 852,
+        "y": 392
+      },
+      {
+        "id": "fazer_ruido",
+        "type": "som.ruido",
+        "values": {},
+        "x": 1132,
+        "y": 582
+      },
+      {
+        "id": "quem",
+        "type": "alvo.nome",
+        "values": {},
+        "x": 852,
+        "y": 772
+      },
+      {
+        "id": "contar",
+        "type": "valor.texto",
+        "values": {},
+        "x": 1132,
+        "y": 772
+      },
+      {
+        "id": "avisar_disparou",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1412,
+        "y": 582
+      },
+      {
+        "id": "ler_grupo",
+        "type": "variavel.ler",
+        "variavel": "grupo",
+        "values": {},
+        "x": 292,
+        "y": 1532
+      },
+      {
+        "id": "ler_alcance",
+        "type": "variavel.ler",
+        "variavel": "alcance",
+        "values": {},
+        "x": 1132,
+        "y": 962
+      },
+      {
+        "id": "ler_alcance_da_mao",
+        "type": "variavel.ler",
+        "variavel": "alcance_da_mao",
+        "values": {},
+        "x": 12,
+        "y": 962
+      },
+      {
+        "id": "ler_som_armar",
+        "type": "variavel.ler",
+        "variavel": "som_armar",
+        "values": {},
+        "x": 852,
+        "y": 962
+      },
+      {
+        "id": "ler_som_disparo",
+        "type": "variavel.ler",
+        "variavel": "som_disparo",
+        "values": {},
+        "x": 572,
+        "y": 962
+      },
+      {
+        "id": "ler_aviso_disparou",
+        "type": "variavel.ler",
+        "variavel": "aviso_disparou",
+        "values": {},
+        "x": 852,
+        "y": 1152
+      },
+      {
+        "id": "ler_aviso_armou",
+        "type": "variavel.ler",
+        "variavel": "aviso_armou",
+        "values": {},
+        "x": 1692,
+        "y": 772
+      },
+      {
+        "id": "ler_aviso_recolheu",
+        "type": "variavel.ler",
+        "variavel": "aviso_recolheu",
+        "values": {},
+        "x": 1132,
+        "y": 1152
+      },
+      {
+        "id": "ler_aviso_cheia",
+        "type": "variavel.ler",
+        "variavel": "aviso_cheia",
+        "values": {},
+        "x": 852,
+        "y": 1342
+      },
+      {
+        "id": "ler_tempo_aviso",
+        "type": "variavel.ler",
+        "variavel": "tempo_aviso",
+        "values": {},
+        "x": 852,
+        "y": 1532
+      },
+      {
+        "id": "e_criatura",
+        "type": "alvo.do_grupo",
+        "values": {
+          "grupo": "criatura"
+        },
+        "x": 12,
+        "y": 1712
+      },
+      {
+        "id": "se_criatura",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 292,
+        "y": 1712
+      },
+      {
+        "id": "ler_tempo_presa",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_presa",
+        "x": 292,
+        "y": 1834
+      },
+      {
+        "id": "segurar",
+        "type": "criatura.prender",
+        "values": {},
+        "x": 572,
+        "y": 1712
+      },
+      {
+        "id": "ler_alcance_recolher",
+        "type": "variavel.ler",
+        "variavel": "alcance_recolher",
+        "values": {},
+        "x": 12,
+        "y": 1342
+      },
+      {
+        "id": "ler_angulo_recolher",
+        "type": "variavel.ler",
+        "variavel": "angulo_recolher",
+        "values": {},
+        "x": 12,
+        "y": 1437
+      },
+      {
+        "id": "ler_vigiar_de",
+        "type": "variavel.ler",
+        "variavel": "vigiar_de",
+        "values": {},
+        "x": 1132,
+        "y": 772
+      },
+      {
+        "id": "ler_vigiar_ate",
+        "type": "variavel.ler",
+        "variavel": "vigiar_ate",
+        "values": {},
+        "x": 1132,
+        "y": 867
+      },
+      {
+        "id": "piso_vale",
+        "type": "valor.nao",
+        "values": {},
+        "x": 292,
+        "y": 1057
+      },
+      {
+        "id": "vale",
+        "type": "valor.ou",
+        "values": {},
+        "x": 572,
+        "y": 1057
+      },
+      {
+        "id": "onde",
+        "type": "valor.e",
+        "values": {},
+        "x": 852,
+        "y": 1057
+      },
+      {
+        "id": "ha_onde",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 572,
+        "y": 297
+      },
+      {
+        "id": "avisar_longe",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 852,
+        "y": 487
+      },
+      {
+        "id": "avisar_sem",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1132,
+        "y": 582
+      },
+      {
+        "id": "ler_so_parede",
+        "type": "variavel.ler",
+        "variavel": "so_parede",
+        "values": {},
+        "x": 12,
+        "y": 1532
+      },
+      {
+        "id": "ler_aviso_longe",
+        "type": "variavel.ler",
+        "variavel": "aviso_longe",
+        "values": {},
+        "x": 572,
+        "y": 1342
+      },
+      {
+        "id": "ler_aviso_sem",
+        "type": "variavel.ler",
+        "variavel": "aviso_sem",
+        "values": {},
+        "x": 852,
+        "y": 1342
+      },
+      {
+        "id": "mao_recolher",
+        "type": "jogador.usar_mao",
+        "values": {
+          "gesto": "pegar"
+        },
+        "x": 572,
+        "y": 107
+      },
+      {
+        "id": "mao_armar",
+        "type": "jogador.usar_mao",
+        "values": {
+          "gesto": "apertar"
+        },
+        "x": 1692,
+        "y": 202
+      },
+      {
+        "id": "ler_ruido",
+        "type": "variavel.ler",
+        "variavel": "ruido",
+        "values": {},
+        "x": 1412,
+        "y": 1342
+      },
+      {
+        "id": "segura",
+        "type": "valor.comparar",
+        "operacao": ">",
+        "values": {
+          "b": 0.0
+        },
+        "x": 1972,
+        "y": 1247
+      },
+      {
+        "id": "prende",
+        "type": "valor.e",
+        "values": {},
+        "x": 2252,
+        "y": 1247
+      },
+      {
+        "id": "ler_movimento",
+        "type": "variavel.ler",
+        "variavel": "movimento",
+        "values": {},
+        "x": 1132,
+        "y": 1342
+      }
     ],
     "edges": [
-      ["inicio.saida", "dar.entrada"],
-      ["ler_comeca_com.valor", "dar.quantidade"],
-      ["pedida.saida", "ha_uma.entrada"],
-      ["mira.achou", "ha_uma.teste"],
-      ["ha_uma.verdadeiro", "recolher.entrada"],
-      ["mira.alvo", "recolher.objeto"],
-      ["recolher.feito", "tocar_recolher.entrada"],
-      ["tocar_recolher.saida", "avisar_recolheu.entrada"],
-      ["recolher.recusado", "avisar_cheia.entrada"],
-      ["ha_uma.falso", "arma.entrada"],
-      ["superficie.achou", "da_para.a"],
-      ["tem.quantidade", "tem_uma.a"],
-      ["tem_uma.resultado", "da_para.b"],
-      ["da_para.resultado", "arma.teste"],
-      ["arma.verdadeiro", "colocar.entrada"],
-      ["superficie.ponto", "colocar.em"],
-      ["colocar.feito", "vigiar.entrada"],
-      ["colocar.objeto", "vigiar.aparelho"],
-      ["vigiar.saida", "tocar_armar.entrada"],
-      ["colocar.objeto", "tocar_armar.em"],
-      ["tocar_armar.saida", "avisar_armou.entrada"],
-      ["arma.falso", "outra_regra.entrada"],
-      ["colocar.recusado", "outra_regra.entrada"],
-      ["disparou.saida", "desarmar.entrada"],
-      ["disparou.aparelho", "desarmar.aparelho"],
-      ["disparou.aparelho", "tocar_disparo.em"],
-      ["tocar_disparo.saida", "fazer_ruido.entrada"],
-      ["disparou.aparelho", "fazer_ruido.em"],
-      ["fazer_ruido.saida", "avisar_disparou.entrada"],
-      ["disparou.quem", "quem.alvo"],
-      ["quem.nome", "contar.a"],
-      ["contar.texto", "avisar_disparou.texto"],
-      ["ler_grupo.valor", "vigiar.grupo"],
-      ["ler_grupo.valor", "desarmar.grupo"],
-      ["ler_alcance.valor", "vigiar.alcance"],
-      ["ler_alcance_da_mao.valor", "mira.alcance"],
-      ["ler_alcance_da_mao.valor", "superficie.alcance"],
-      ["ler_som_armar.valor", "tocar_armar.som"],
-      ["ler_som_armar.valor", "tocar_recolher.som"],
-      ["ler_som_disparo.valor", "tocar_disparo.som"],
-      ["ler_aviso_disparou.valor", "contar.modelo"],
-      ["ler_aviso_armou.valor", "avisar_armou.texto"],
-      ["ler_aviso_recolheu.valor", "avisar_recolheu.texto"],
-      ["ler_aviso_cheia.valor", "avisar_cheia.texto"],
-      ["ler_tempo_aviso.valor", "avisar_armou.segundos"],
-      ["ler_tempo_aviso.valor", "avisar_recolheu.segundos"],
-      ["ler_tempo_aviso.valor", "avisar_cheia.segundos"],
-      ["ler_tempo_aviso.valor", "avisar_disparou.segundos"],
-      ["disparou.quem", "e_criatura.alvo"],
-      ["e_criatura.resultado", "se_criatura.teste"],
-      ["disparou.quem", "segurar.criatura"],
-      ["ler_tempo_presa.valor", "segurar.segundos"],
-      ["desarmar.saida", "se_criatura.entrada"],
-      ["se_criatura.verdadeiro", "segurar.entrada"],
-      ["segurar.saida", "tocar_disparo.entrada"],
-      ["se_criatura.falso", "tocar_disparo.entrada"]
+      [
+        "inicio.saida",
+        "dar.entrada"
+      ],
+      [
+        "ler_comeca_com.valor",
+        "dar.quantidade"
+      ],
+      [
+        "pedida.saida",
+        "ha_uma.entrada"
+      ],
+      [
+        "mira.achou",
+        "ha_uma.teste"
+      ],
+      [
+        "mira.alvo",
+        "recolher.objeto"
+      ],
+      [
+        "recolher.feito",
+        "tocar_recolher.entrada"
+      ],
+      [
+        "tocar_recolher.saida",
+        "avisar_recolheu.entrada"
+      ],
+      [
+        "recolher.recusado",
+        "avisar_cheia.entrada"
+      ],
+      [
+        "tem.quantidade",
+        "tem_uma.a"
+      ],
+      [
+        "arma.verdadeiro",
+        "colocar.entrada"
+      ],
+      [
+        "superficie.ponto",
+        "colocar.em"
+      ],
+      [
+        "colocar.feito",
+        "vigiar.entrada"
+      ],
+      [
+        "colocar.objeto",
+        "vigiar.aparelho"
+      ],
+      [
+        "vigiar.saida",
+        "tocar_armar.entrada"
+      ],
+      [
+        "colocar.objeto",
+        "tocar_armar.em"
+      ],
+      [
+        "disparou.saida",
+        "desarmar.entrada"
+      ],
+      [
+        "disparou.aparelho",
+        "desarmar.aparelho"
+      ],
+      [
+        "disparou.aparelho",
+        "tocar_disparo.em"
+      ],
+      [
+        "tocar_disparo.saida",
+        "fazer_ruido.entrada"
+      ],
+      [
+        "disparou.aparelho",
+        "fazer_ruido.em"
+      ],
+      [
+        "fazer_ruido.saida",
+        "avisar_disparou.entrada"
+      ],
+      [
+        "disparou.quem",
+        "quem.alvo"
+      ],
+      [
+        "quem.nome",
+        "contar.a"
+      ],
+      [
+        "contar.texto",
+        "avisar_disparou.texto"
+      ],
+      [
+        "ler_grupo.valor",
+        "vigiar.grupo"
+      ],
+      [
+        "ler_grupo.valor",
+        "desarmar.grupo"
+      ],
+      [
+        "ler_alcance.valor",
+        "vigiar.alcance"
+      ],
+      [
+        "ler_alcance_da_mao.valor",
+        "superficie.alcance"
+      ],
+      [
+        "ler_som_armar.valor",
+        "tocar_armar.som"
+      ],
+      [
+        "ler_som_armar.valor",
+        "tocar_recolher.som"
+      ],
+      [
+        "ler_som_disparo.valor",
+        "tocar_disparo.som"
+      ],
+      [
+        "ler_aviso_disparou.valor",
+        "contar.modelo"
+      ],
+      [
+        "ler_aviso_armou.valor",
+        "avisar_armou.texto"
+      ],
+      [
+        "ler_aviso_recolheu.valor",
+        "avisar_recolheu.texto"
+      ],
+      [
+        "ler_aviso_cheia.valor",
+        "avisar_cheia.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_armou.segundos"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_recolheu.segundos"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_cheia.segundos"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_disparou.segundos"
+      ],
+      [
+        "disparou.quem",
+        "e_criatura.alvo"
+      ],
+      [
+        "disparou.quem",
+        "segurar.criatura"
+      ],
+      [
+        "ler_tempo_presa.valor",
+        "segurar.segundos"
+      ],
+      [
+        "desarmar.saida",
+        "se_criatura.entrada"
+      ],
+      [
+        "se_criatura.verdadeiro",
+        "segurar.entrada"
+      ],
+      [
+        "segurar.saida",
+        "tocar_disparo.entrada"
+      ],
+      [
+        "se_criatura.falso",
+        "tocar_disparo.entrada"
+      ],
+      [
+        "ler_alcance_recolher.valor",
+        "mira.alcance"
+      ],
+      [
+        "ler_angulo_recolher.valor",
+        "mira.angulo"
+      ],
+      [
+        "ler_vigiar_de.valor",
+        "vigiar.de"
+      ],
+      [
+        "ler_vigiar_ate.valor",
+        "vigiar.ate"
+      ],
+      [
+        "ler_so_parede.valor",
+        "piso_vale.a"
+      ],
+      [
+        "superficie.parede",
+        "vale.a"
+      ],
+      [
+        "piso_vale.resultado",
+        "vale.b"
+      ],
+      [
+        "superficie.achou",
+        "onde.a"
+      ],
+      [
+        "vale.resultado",
+        "onde.b"
+      ],
+      [
+        "ha_uma.falso",
+        "ha_onde.entrada"
+      ],
+      [
+        "onde.resultado",
+        "ha_onde.teste"
+      ],
+      [
+        "ha_onde.verdadeiro",
+        "arma.entrada"
+      ],
+      [
+        "tem_uma.resultado",
+        "arma.teste"
+      ],
+      [
+        "ha_onde.falso",
+        "avisar_longe.entrada"
+      ],
+      [
+        "ler_aviso_longe.valor",
+        "avisar_longe.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_longe.segundos"
+      ],
+      [
+        "avisar_longe.saida",
+        "outra_regra.entrada"
+      ],
+      [
+        "arma.falso",
+        "avisar_sem.entrada"
+      ],
+      [
+        "colocar.recusado",
+        "avisar_sem.entrada"
+      ],
+      [
+        "ler_aviso_sem.valor",
+        "avisar_sem.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_sem.segundos"
+      ],
+      [
+        "avisar_sem.saida",
+        "outra_regra.entrada"
+      ],
+      [
+        "ha_uma.verdadeiro",
+        "mao_recolher.entrada"
+      ],
+      [
+        "mira.alvo",
+        "mao_recolher.alvo"
+      ],
+      [
+        "mao_recolher.saida",
+        "recolher.entrada"
+      ],
+      [
+        "tocar_armar.saida",
+        "mao_armar.entrada"
+      ],
+      [
+        "superficie.ponto",
+        "mao_armar.alvo"
+      ],
+      [
+        "mao_armar.saida",
+        "avisar_armou.entrada"
+      ],
+      [
+        "ler_ruido.valor",
+        "fazer_ruido.intensidade"
+      ],
+      [
+        "ler_tempo_presa.valor",
+        "segura.a"
+      ],
+      [
+        "e_criatura.resultado",
+        "prende.a"
+      ],
+      [
+        "segura.resultado",
+        "prende.b"
+      ],
+      [
+        "prende.resultado",
+        "se_criatura.teste"
+      ],
+      [
+        "ler_movimento.valor",
+        "vigiar.movimento"
+      ]
     ],
     "parameters": {},
     "variables": {
-      "comeca_com": {"tipo": "number", "valor": 1.0, "ajustavel": true},
-      "grupo": {"tipo": "text", "valor": "criatura", "ajustavel": true},
-      "alcance": {"tipo": "number", "valor": 0.65, "ajustavel": true},
-      "alcance_da_mao": {"tipo": "number", "valor": 2.6, "ajustavel": true},
-      "som_armar": {"tipo": "text", "valor": "field_mount", "ajustavel": true},
-      "som_disparo": {"tipo": "text", "valor": "field_impact_metal", "ajustavel": true},
-      "aviso_armou": {"tipo": "text", "valor": "Armadilha armada.", "ajustavel": true},
-      "aviso_recolheu": {"tipo": "text", "valor": "Armadilha recolhida.", "ajustavel": true},
-      "aviso_cheia": {"tipo": "text", "valor": "Suas mãos estão cheias.", "ajustavel": true},
-      "aviso_disparou": {"tipo": "text", "valor": "A armadilha pegou: {a}.", "ajustavel": true},
-      "tempo_aviso": {"tipo": "number", "valor": 4.0, "ajustavel": true},
-      "tempo_presa": {"tipo": "number", "valor": 12, "ajustavel": true}
+      "comeca_com": {
+        "tipo": "number",
+        "valor": 1.0,
+        "ajustavel": true
+      },
+      "grupo": {
+        "tipo": "text",
+        "valor": "criatura",
+        "ajustavel": true
+      },
+      "alcance": {
+        "tipo": "number",
+        "valor": 0.65,
+        "ajustavel": true
+      },
+      "alcance_da_mao": {
+        "tipo": "number",
+        "valor": 2.6,
+        "ajustavel": true
+      },
+      "som_armar": {
+        "tipo": "text",
+        "valor": "field_mount",
+        "ajustavel": true
+      },
+      "som_disparo": {
+        "tipo": "text",
+        "valor": "field_impact_metal",
+        "ajustavel": true
+      },
+      "aviso_armou": {
+        "tipo": "text",
+        "valor": "Armadilha armada.",
+        "ajustavel": true
+      },
+      "aviso_recolheu": {
+        "tipo": "text",
+        "valor": "Armadilha recolhida.",
+        "ajustavel": true
+      },
+      "aviso_cheia": {
+        "tipo": "text",
+        "valor": "Suas mãos estão cheias.",
+        "ajustavel": true
+      },
+      "aviso_disparou": {
+        "tipo": "text",
+        "valor": "A armadilha pegou: {a}.",
+        "ajustavel": true
+      },
+      "tempo_aviso": {
+        "tipo": "number",
+        "valor": 4.0,
+        "ajustavel": true
+      },
+      "tempo_presa": {
+        "tipo": "number",
+        "valor": 12,
+        "ajustavel": true
+      },
+      "alcance_recolher": {
+        "tipo": "number",
+        "valor": 2.6,
+        "ajustavel": true
+      },
+      "angulo_recolher": {
+        "tipo": "number",
+        "valor": 0.0,
+        "ajustavel": true
+      },
+      "vigiar_de": {
+        "tipo": "number",
+        "valor": 0.0,
+        "ajustavel": true
+      },
+      "vigiar_ate": {
+        "tipo": "number",
+        "valor": 0.0,
+        "ajustavel": true
+      },
+      "so_parede": {
+        "tipo": "bool",
+        "valor": false,
+        "ajustavel": true
+      },
+      "aviso_longe": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      },
+      "aviso_sem": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      },
+      "ruido": {
+        "tipo": "number",
+        "valor": 0.8,
+        "ajustavel": true
+      },
+      "movimento": {
+        "tipo": "number",
+        "valor": 0.0,
+        "ajustavel": true
+      }
     }
   }
 }

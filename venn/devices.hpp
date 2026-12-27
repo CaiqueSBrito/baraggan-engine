@@ -9,6 +9,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -17,15 +19,31 @@ namespace venn {
 class Acoustics;
 class Audio;
 struct Exploration;
-struct GameState;
 struct Room;
 struct View;
+
+// Onde fica o que o aparelho mostra, toca ou ouve: a tela, o alto-falante ou o microfone. O meio do modelo é outro lugar.
+inline glm::vec3 centerOf(const DevicePlacement& one) {
+    switch (one.kind) {
+    case DeviceKind::Television: return tv::screen(one.position, one.yaw, one.scale, 0, false).center;
+    case DeviceKind::Amplifier: return one.position + glm::vec3{0.f, .27f * one.scale.y, 0.f};
+    case DeviceKind::Recorder: return one.position + glm::vec3{0.f, .03f * one.scale.y, 0.f};
+    }
+    return one.position;
+}
+// Do objeto `id`, com a base em `base`; nulo se ele não é um aparelho da casa.
+inline std::optional<glm::vec3> centerOf(std::span<const DevicePlacement> all, std::string_view id, glm::vec3 base) {
+    for (const DevicePlacement& one : all)
+        if (one.id == id) return centerOf(one) + base - one.position;
+    return std::nullopt;
+}
 
 // Eletrônicos domésticos da ocorrência: TVs, amplificadores com microfone e
 // gravadores de fita. Opera sobre uma lista de aparelhos identificada por id.
 // Zero aparelhos é válido. Não contém posições nem nomes de nenhuma casa.
 class Devices {
 public:
+    static constexpr const char* portable = "__gravador_portatil__"; // O gravador que o jogador traz: fora da planta e sem modelo.
     static constexpr int channelCount = 3;
     static constexpr int dialCount = 5;
     static constexpr int maxTapeCues = 512;
@@ -125,10 +143,9 @@ public:
     // Eventos do mundo filtrados por alcance/oclusão em cada gravador ativo.
     bool recordEvent(CueKind kind, glm::vec3 position, float strength, const char* label = nullptr);
 
-    // Tick da simulação, uma vez por avanço do jogo. `elapsed`: segundos do jogo, para datar as fitas. Devolve a força
-    // da microfonia que alguma fita toca agora.
-    float advance(const Acoustics& acoustics, const View& view, double elapsed, Audio& audio, float dt, bool mains);
-    void advance(const Acoustics& acoustics, const View& view, GameState& state, Audio& audio, float dt, bool mains);
+    // Tick da simulação, uma vez por avanço do jogo. `elapsed`: segundos do jogo, para datar as fitas.
+    void advance(const Acoustics& acoustics, const View& view, double elapsed, Audio& audio, float dt, bool mains);
+    float feedback() const; // A força da microfonia que alguma fita tocou no último avanço.
     // Fecha o painel quando o jogador muda de contexto (cabine/caderno/ajuda).
     void setContext(bool inCab, bool notebook, bool help);
 

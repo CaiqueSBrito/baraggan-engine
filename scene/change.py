@@ -583,6 +583,7 @@ def _studio_catalog():
                 nome=dict(type='string'),
                 modelo=dict(values=sorted(studio.item_models())),
                 maximo=dict(min=studio.ITEM_LIMIT[0], max=studio.ITEM_LIMIT[1]),
+                visivel=dict(type='bool', default=True),
             ),
         ),
         actions=dict(

@@ -6,6 +6,7 @@
 #include "renderer.hpp"
 #include "snapshot.hpp"
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -68,24 +69,46 @@ constexpr auto debris = [](auto& ar, auto& v) {
     }));
 };
 
-// Save antigo: o gravador portátil vem em `aparelhos.itens` com "emMaos". Em mãos, a unidade sai da caçamba para a mão;
-// apoiado no mundo, sai da carga, para não existirem dois gravadores (um no mundo e outro na caçamba).
-void settleLegacyRecorder(const Json& document, Inventory& inventory) {
-    if (!document.contains("aparelhos")) return;
-    const auto& devices = document.at("aparelhos");
-    const bool single = !devices.contains("itens"); // Versão 1: um aparelho de cada tipo, sem lista.
-    for (const auto& item : single ? Json::array({devices.at("gravador")}) : devices.at("itens")) {
-        if (!single && item.at("id") != "__gravador_portatil__") continue;
-        expect(item.at("emMaos").is_boolean());
-        if (item.at("emMaos").get<bool>()) {
-            if (inventory.inHand(Tool::Recorder) == 0 && inventory.withdraw(Tool::Recorder) != Refusal::None)
-                throw std::runtime_error("gravador em mãos sem unidade na carga");
-        } else {
-            while (inventory.withdraw(Tool::Recorder) == Refusal::None) inventory.consume(Tool::Recorder);
-            while (inventory.consume(Tool::Recorder) == Refusal::None) {}
-        }
-        return;
+constexpr std::array stocked{"camera","sensor","gravador","microfone","uv","termica","kit_amostras"}; // Os de `caso.inventario.itens`.
+
+// Sessão sem `inventario`: `ferramenta` numérica (0 kit, 1 espingarda, 2 câmera, 3 sensor, 4 armadilha), `estoque` (câmera,
+// sensor e armadilha ainda não gastos, de 2, 2 e 1) e `equipado`, se o kit já tinha saído da caçamba.
+Json legacyStock(const Json& document, const Playable& who) {
+    const Json& caso = document.at("caso");
+    Json out{{"itens",Json::object()},{"armadilha",int(who.can(Gear::Trap))},{"equipado",nullptr}};
+    for (const char* item : stocked) {
+        const bool knows = who.can(*gearNamed(item)), kit = item == std::string_view("kit_amostras");
+        const int all = item == std::string_view("camera") ? 3 : item == std::string_view("sensor") ? 2 : 1;
+        out["itens"][item] = {{"mao",knows && kit ? all : 0},{"cacamba",knows && !kit ? all : 0}};
     }
+    const Json& tool = caso.at("ferramenta");
+    const Json& stock = caso.at("estoque");
+    expect(tool.is_number_integer() && tool >= 0 && tool <= 4 && stock.is_array() && stock.size() == 3);
+    constexpr int capacity[]{2,2,1};
+    for (std::size_t i = 0; i < 3; ++i) expect(stock[i].is_number_integer() && stock[i] >= 0 && stock[i] <= capacity[i]);
+    if (caso.at("equipado").get<bool>()) {
+        for (std::size_t i = 0; i < 2; ++i) {
+            Json& item = out["itens"][stocked[i]];
+            const int left = item["cacamba"].get<int>() - capacity[i];
+            expect(left >= 0);
+            item = {{"mao",stock[i]},{"cacamba",left}};
+        }
+        out["armadilha"] = stock[2];
+    }
+    // O gravador portátil em mãos sai da caçamba para a mão; apoiado na casa, sai da carga.
+    if (const auto devices = document.find("aparelhos"); devices != document.end()) {
+        const bool single = !devices->contains("itens"); // Versão 1: um aparelho de cada tipo, sem lista.
+        for (const Json& one : single ? Json::array({devices->at("gravador")}) : devices->at("itens"))
+            if (single || one.at("id") == "__gravador_portatil__") {
+                out["itens"]["gravador"] = {{"mao",int(one.at("emMaos").get<bool>())},{"cacamba",0}};
+                break;
+            }
+    }
+    // Sem unidade na mão, a sessão abre sem nada empunhado.
+    const int held = tool.get<int>();
+    const char* item = held == 1 ? "espingarda" : held == 2 ? "camera" : held == 3 ? "sensor" : "kit_amostras";
+    if (held == 1 ? who.can(Gear::Shotgun) : out["itens"][item]["mao"] > 0) out["equipado"] = item;
+    return out;
 }
 
 constexpr const char* receipt = "pagamento"; // O do pronto Pagamento.
@@ -135,12 +158,116 @@ void toOccurrence(Json& document, const Room& room, const OccurrenceSpec& spec) 
     drop("caso", {"caderno","dificuldade","partida","resultado"}); // A dificuldade está em `tutorial`.
     drop("casa", {"trancadas","vedadas"});
     drop("lugar", {"energia"});
+    Json& items = world.at("itens");
+    for (const char* part : {"aparelhos","cameras"})
+        if (const auto found = items.find(part); found != items.end()) document[part] = std::move(*found);
+    document["caso"]["mira_firme"] = items.value("firme",false);
+    document["caso"]["recarga"] = items.value("recarga",0.f);
+    drop("itens", {"aparelhos","cameras","equipado","firme","recarga"});
+    // Lista que versões anteriores do jogo leem; o que cada aparelho vigia só está em `colocados`.
+    Json& placed = document["caso"]["dispositivos"];
+    placed = Json::array();
+    if (const auto left = items.find("colocados"); left != items.end()) for (const Json& one : *left) {
+        const auto kind = std::ranges::find(Case::watchers, one.at("item").get_ref<const std::string&>()) - Case::watchers.begin();
+        if (kind == std::ssize(Case::watchers)) continue;
+        const auto watch = one.find("vigia");
+        const float rest = watch == one.end() ? 0.f : watch->at("espera").get<float>();
+        placed.push_back({{"tipo",kind},{"posicao",one.at("posicao")},{"frente",one.at("frente")},
+                          {"proxima_amostra",rest > 0.f ? document["caso"]["estado"]["tempo"].get<float>()+rest : 0.f},{"usado",watch == one.end()}});
+    }
+    // O que `inventario` e a munição contam; o resto do estoque não tem chave em `caso`.
+    Json& stock = world["itens"]["itens"];
+    const auto forget = [&](const char* item, std::initializer_list<std::string_view> places) {
+        const auto found = stock.find(item);
+        if (found == stock.end()) return;
+        for (const std::string_view place : places) found->erase(std::string(place));
+        if (found->empty()) stock.erase(found);
+    };
+    for (const char* item : stocked) forget(item, {Items::hand,Items::depot});
+    forget("armadilha", {Items::hand});
+    forget("municao", {Items::hand,Items::chamber});
     if (!world.empty()) document["mundo"] = std::move(world);
 }
-void toScene(Json& document, const Room& room, const OccurrenceSpec& spec) {
+// Sessão anterior à lista de aparelhos: uma caixa só, com a posição 12 cm acima do apoio.
+Json legacyDevices(Json& caso, const Room& room) {
+    Devices devices;
+    devices.setDevices(room.devices, true);
+    devices.setMains(caso.at("disjuntor").get<bool>());
+    const std::string box(devices.find(DeviceKind::Amplifier, [](glm::vec3) { return true; }));
+    if (!box.empty()) {
+        Archive<true> legacy{caso};
+        glm::vec3 position{};
+        bool on{}, carried{};
+        legacy.field("posicao_amplificador", position);
+        legacy.field("amplificador", on);
+        legacy.field("amplificador_em_maos", carried);
+        expect(worldPoint(position));
+        if (glm::distance(position, devices.center(box)) > .35f) devices.placeAmplifier(box, position - glm::vec3(0, .12f, 0));
+        devices.setAmpCarried(box, carried);
+        devices.setAmpOn(box, on);
+    }
+    return devices.save();
+}
+
+void toScene(Json& document, const Room& room, const OccurrenceSpec& spec, const Playable& who) {
     if (const auto world = document.find("mundo"); world != document.end() && !world->is_object()) return; // Snapshot recusa com a causa.
-    const Json& caso = document.at("caso");
+    Json& caso = document.at("caso");
+    const Json bag = caso.contains("inventario") ? caso.at("inventario") : legacyStock(document, who); // Lê os aparelhos antes de eles mudarem de lugar.
     Json& world = document["mundo"];
+    Json& items = world["itens"];
+    if (const auto devices = document.find("aparelhos"); devices != document.end()) {
+        expect(devices->is_object());
+        items["aparelhos"] = std::move(*devices);
+    } else items["aparelhos"] = legacyDevices(caso, room);
+    if (const auto cameras = document.find("cameras"); cameras != document.end() && !cameras->is_null()) {
+        expect(cameras->is_object());
+        items["cameras"] = std::move(*cameras);
+    }
+    const bool taken = caso.at("equipado").get<bool>();
+    const bool early = !items.contains("itens"); // Sessão anterior aos itens da cena: a espingarda e o martelo não tinham conta.
+    Json& stock = items["itens"];
+    const auto put = [&](const std::string& item, std::string_view place, const Json& many) {
+        expect(many.is_number_integer() && many >= 0);
+        if (many > 0) stock[item][std::string(place)] = many;
+    };
+    if (early) {
+        stock = Json::object();
+        if (who.can(Gear::Shotgun)) put("espingarda", taken ? Items::hand : Items::depot, 1);
+        if (who.can(Gear::Hammer)) put("martelo", Items::hand, 1);
+        if (!taken) put("municao", Items::depot, Case::shotLimit);
+    }
+    for (const auto& [item, many] : bag.at("itens").items()) {
+        put(item, Items::hand, many.at("mao"));
+        put(item, Items::depot, many.at("cacamba"));
+    }
+    put("armadilha", Items::hand, bag.at("armadilha"));
+    put("municao", Items::hand, caso.at("municao_reserva"));
+    put("municao", Items::chamber, caso.at("municao_carregada"));
+    if (const Json& held = bag.at("equipado"); !held.is_null()) items["equipado"] = held;
+    if (caso.at("mira_firme").get<bool>()) items["firme"] = true;
+    if (const float left = caso.at("recarga"); left > 0.f) items["recarga"] = left;
+    if (!items.contains("colocados")) { // Sessão anterior aos aparelhos do domínio, com os alcances de então.
+        const Json watches[]{
+            {{"grupo","criatura,npc"},{"alcance",10},{"angulo",106.26},{"intervalo",2},{"movimento",0}},
+            {{"grupo","criatura,npc"},{"alcance",3.4},{"angulo",360},{"intervalo",1.2},{"movimento",.08}},
+            {{"grupo","criatura"},{"alcance",.65},{"angulo",360},{"intervalo",1.2},{"movimento",.08}},
+        };
+        const Json& placed = caso.at("dispositivos");
+        expect(placed.is_array() && placed.size() <= 5);
+        unsigned number = items.value("proximo",0u);
+        for (const Json& one : placed) {
+            const auto kind = one.at("tipo").get<std::size_t>();
+            const float next = one.at("proxima_amostra");
+            expect(kind < Case::watchers.size() && next >= 0.f);
+            Json made{{"id",++number},{"item",Case::watchers[kind]},{"posicao",one.at("posicao")},{"normal",{0,1,0}},{"frente",one.at("frente")}};
+            if (!one.at("usado").get<bool>()) {
+                made["vigia"] = watches[kind];
+                made["vigia"].update({{"de",21*3600},{"ate",6*3600},{"espera",std::max(0.f,next-caso.at("estado").at("tempo").get<float>())}});
+            }
+            items["colocados"].push_back(std::move(made));
+        }
+        if (number) items["proximo"] = number;
+    }
     world["lugar"]["energia"] = caso.at("disjuntor");
     const auto doors = [&](const char* from, const char* to) {
         const Json& leaves = caso.at(from);
@@ -158,11 +285,11 @@ void toScene(Json& document, const Room& room, const OccurrenceSpec& spec) {
     };
     doors("trancas","trancadas");
     doors("vedacoes","vedadas");
-    const bool early = document.at("versao") < 4; // Sem caderno nem tutorial próprios.
+    const bool old = document.at("versao") < 4; // Sem caderno nem tutorial próprios.
     Json& story = world["caso"];
     story["partida"] = document.at("ocorrencia_id");
-    story["caderno"] = early ? Json::object() : document.at("caderno");
-    story["dificuldade"] = early ? 1 : document.at("tutorial").value("dificuldade",1);
+    story["caderno"] = old ? Json::object() : document.at("caderno");
+    story["dificuldade"] = old ? 1 : document.at("tutorial").value("dificuldade",1);
     const Json& outcome = caso.at("desfecho");
     expect(outcome.is_number_integer() && outcome >= 0 && outcome <= int(Case::outcomeNames.size()));
     if (outcome != 0) story["resultado"] = {{"tipo",Case::outcomeNames[outcome.get<std::size_t>() - 1]},{"motivo",""}};
@@ -183,13 +310,6 @@ void toScene(Json& document, const Room& room, const OccurrenceSpec& spec) {
 struct CaseSnapshot {
     template<class C, class A>
     static void fields(C& c, A& ar) {
-        constexpr auto device = [](auto& a, auto& v) {
-            a.field("tipo", v.kind);
-            a.field("posicao", v.position);
-            a.field("frente", v.forward);
-            a.field("proxima_amostra", v.nextSample);
-            a.field("usado", v.spent);
-        };
         constexpr auto sample = [](auto& a, auto& v) {
             a.field("tipo", v.kind);
             a.field("origem", v.origin);
@@ -205,14 +325,11 @@ struct CaseSnapshot {
         });
         field("ponto_colapso", &Case::collapsePoint_);
         field("ponto_armadilha", &Case::trapHold_);
-        field("dispositivos", &Case::devices_, arrayOf(5, device));
         field("gravacoes", &Case::samples_, arrayOf(Case::maximumSamples, sample));
         field("album", &Case::album_, arrayOf(Case::maximumSamples, sample));
         field("entrevistas", &Case::interviews_, arrayOf(Parasite));
         field("pistas", &Case::evidence_);
         field("recepcao", &Case::visit_);
-        field("municao_carregada", &Case::loaded_);
-        field("municao_reserva", &Case::reserve_);
         field("acertos", &Case::parasiteHits_);
         field("velocidade_vigilia", &Case::speed_);
         field("vigiar_ate", &Case::watchTarget_);
@@ -220,7 +337,6 @@ struct CaseSnapshot {
         field("fala_restante", &Case::talkRemaining_);
         field("espera_porta", &Case::doorWait_);
         field("vulnerabilidade", &Case::vulnerable_);
-        field("recarga", &Case::reloading_);
         field("aviso_colapso", &Case::collapseGrace_);
         field("tempo_contido", &Case::trapped_);
         field("alerta", &Case::alertTime_);
@@ -228,16 +344,14 @@ struct CaseSnapshot {
         field("na_cabine", &Case::inCab_);
         field("rota_pendente", &Case::routePending_);
         field("passo_rota", &Case::routeStep_);
-        field("equipado", &Case::supplied_);
         field("vigiando", &Case::watch_);
-        field("mira_firme", &Case::braced_);
         field("aviso_estrutura", &Case::weakWarned_);
         field("estrutura_comprometida", &Case::structureFailed_);
         field("legenda", &Case::subtitle_);
         // Campo opcional: saves anteriores aos vestígios por dados começam sem nenhum registrado.
     }
 
-    static void validate(Case& c) {
+    static void validate(Case& c, const Json& caso) {
         const auto& s = c.state;
         expect(s.elapsed >= 0.f && s.elapsed <= 1e8f && between(s.speaking, -1, int(Parasite) - 1));
         expect(c.talkRemaining_ >= 0.f && (s.speaking >= 0) == (c.talkRemaining_ > 0.f));
@@ -245,11 +359,10 @@ struct CaseSnapshot {
         for (const auto& hit : c.impacts) expect(worldPoint(hit.point));
         expect(worldPoint(c.collapsePoint_) && worldPoint(c.trapHold_));
         expect(c.visit_ <= Case::DoorVisit::Received);
-        // Cada tiro consome um dos doze cartuchos.
         const auto breaches = std::size_t(std::ranges::count(c.impacts, true, &Case::Impact::creature));
-        expect(breaches <= Case::breachLimit);
-        expect(between(c.loaded_, 0, 4) && between(c.reserve_, 0, 12) &&
-               c.loaded_ + c.reserve_ + c.impacts.size() - breaches <= Case::shotLimit && c.parasiteHits_ >= 0);
+        expect(breaches <= Case::breachLimit && c.impacts.size() - breaches <= Case::shotLimit);
+        const int loaded = caso.at("municao_carregada"), reserve = caso.at("municao_reserva");
+        expect(between(loaded, 0, 4) && between(reserve, 0, 12) && c.parasiteHits_ >= 0);
         expect(between(c.speed_, 0, 3) && between(c.watchTarget_, 0, 86399));
         const auto validPayment = [&c](int amount) {
             return amount == 0 || amount == c.agreedPayment || amount == c.agreedPayment * (100 - c.spec_.damageDiscount) / 100;
@@ -257,16 +370,14 @@ struct CaseSnapshot {
         expect(validPayment(c.received_));
         constexpr int count = int(Case::Evidence::Count);
         expect(c.evidence_ < (1u << count));
-        for (const auto& v : c.devices_)
-            expect(v.kind <= Case::DeviceKind::Trap && worldPoint(v.position) && unit(v.forward) && v.nextSample >= 0.f);
         const auto checkSample = [&](const Case::Sample& v) {
-            expect(v.kind <= Case::DeviceKind::Trap && between(v.elapsed, 0.f, s.elapsed) &&
+            expect(v.kind < Case::watchers.size() && between(v.elapsed, 0.f, s.elapsed) &&
                    between(v.actor, -1, int(ActorCount + c.creatures.size()) - 1) && worldPoint(v.origin) && worldPoint(v.position));
         };
         for (const auto& v : c.samples_) checkSample(v);
         for (const auto& v : c.album_) {
             checkSample(v);
-            expect(v.kind == Case::DeviceKind::Camera);
+            expect(v.kind == 0); // Só as câmeras têm quadros.
         }
         c.sampleCursor_ = std::clamp(c.sampleCursor_, 0, std::max(0, int(c.samples_.size()) - 1));
     }
@@ -315,6 +426,13 @@ bool Case::recordPayment(int amount) const {
     }
 }
 
+Json Case::inventory() const {
+    Json tools = Json::object();
+    for (const char* item : stocked) tools[item] = {{"mao",items().count(item,Items::hand)},{"cacamba",items().count(item,Items::depot)}};
+    const std::string_view held = items().wielded();
+    return {{"itens",std::move(tools)},{"armadilha",items().count("armadilha",Items::hand)},{"equipado",held.empty() ? Json() : Json(held)}};
+}
+
 fs::path Case::file() const { return savePath(spec_.id); }
 
 std::string Case::save(const Exploration& player, const View& view, const Rubble* rubble) {
@@ -324,7 +442,10 @@ std::string Case::save(const Exploration& player, const View& view, const Rubble
                       {"ocorrencia_id", occurrenceId_}, {"valor_recebido", received()}};
         Archive<false> occurrence{document["caso"]};
         CaseSnapshot::fields(std::as_const(*this), occurrence);
-        document["caso"]["inventario"] = inventory_.toJson();
+        document["caso"]["inventario"] = inventory();
+        document["caso"]["municao_carregada"] = loaded();
+        document["caso"]["municao_reserva"] = reserve();
+        document["caso"]["equipado"] = supplied();
         document["caso"]["jogador"] = who_.id;
         document["caso"]["disjuntor"] = view.mains;
         // Módulos da ocorrência: consequências, clínica, tutorial e caderno de papel.
@@ -333,11 +454,8 @@ std::string Case::save(const Exploration& player, const View& view, const Rubble
         tutorial_.save(document["tutorial"]);
         Snapshot::save(document, player, view);
         toOccurrence(document,room_,spec_);
-        document["aparelhos"] = electronics_.save();
-        if (!creatures.empty()) saveCreatures(document["criaturas"]);
+        saveCreatures(document);
         if (fallen_ && !fallen_->empty()) document["quedas"] = fallen_->save();
-        if (auto surveillance = cameras_.save(); !surveillance.is_null())
-            document["cameras"] = std::move(surveillance);
         if (rubble) {
             const auto saved = rubble->snapshot();
             Archive<false>{document}.field("escombros", saved, debris);
@@ -382,38 +500,16 @@ std::string Case::load(Exploration& player, View& view, Incident& incident) {
 
         // O recibo é gravado na hora: voltar ao último salvamento não devolve o direito de receber.
         if (auto& paid = document.at("valor_recebido"); id == occurrenceId_ && paid == 0) paid = received();
-        toScene(document,room_,spec_);
-
         const std::string savedWho = document.at("caso").value("jogador", std::string(Playable::usual));
         const auto who = playableFrom(room_.players, savedWho);
         if (!who) {
             return "Sessão salva recusada: o personagem jogável \"" + savedWho + "\" não existe neste lugar. A partida atual foi mantida.";
         }
+        toScene(document,room_,spec_,*who);
         Case next(room_, spec_, *who);
         root.field("valor_recebido", next.received_);
         Archive<true> occurrence{document.at("caso")};
         CaseSnapshot::fields(next, occurrence);
-        // Inventário atual: chave "inventario". Save antigo: `ferramenta` e `estoque` (com `equipado` dizendo se abasteceu) viram inventário.
-        if (document.at("caso").contains("inventario")) {
-            next.inventory_.fromJson(document.at("caso").at("inventario"));
-        } else {
-            const auto& caso = document.at("caso");
-            expect(caso.at("ferramenta").is_number_integer());
-            const int oldTool = caso.at("ferramenta").get<int>();
-            const auto& stock = caso.at("estoque");
-            std::array<int, 3> oldStock{};
-            expect(stock.is_array() && stock.size() == oldStock.size());
-            for (std::size_t i = 0; i < oldStock.size(); ++i) {
-                expect(stock[i].is_number_integer());
-                oldStock[i] = stock[i].get<int>();
-            }
-            try {
-                Inventory::fromLegacy(oldTool, oldStock, caso.at("equipado").get<bool>(), Case::loadoutOf(next.who_), next.inventory_);
-                settleLegacyRecorder(document, next.inventory_);
-            } catch (const std::runtime_error& error) {
-                return std::string("Sessão salva recusada: ") + error.what() + ". A partida atual foi mantida.";
-            }
-        }
         Exploration restored = Snapshot::player(document, player);
         try {
             Snapshot::world(document, restored);
@@ -429,34 +525,7 @@ std::string Case::load(Exploration& player, View& view, Incident& incident) {
             }
         }
         const View camera = Snapshot::view(document, view);
-        CaseSnapshot::validate(next);
-        if (document.contains("aparelhos")) {
-            expect(document.at("aparelhos").is_object());
-            next.electronics_.load(document.at("aparelhos"));
-        } else {
-            next.electronics_.setMains(document.at("caso").at("disjuntor").get<bool>());
-            // Sessão anterior à lista de aparelhos: uma caixa só, com a posição 12 cm acima do apoio.
-            const std::string box(next.electronics_.find(venn::DeviceKind::Amplifier, [](glm::vec3) { return true; }));
-            if (!box.empty()) {
-                Archive<true> legacy{document.at("caso")};
-                glm::vec3 position{};
-                bool on{}, carried{};
-                legacy.field("posicao_amplificador", position);
-                legacy.field("amplificador", on);
-                legacy.field("amplificador_em_maos", carried);
-                expect(worldPoint(position));
-                if (glm::distance(position, next.electronics_.center(box)) > .35f)
-                    next.electronics_.placeAmplifier(box, position - glm::vec3(0, .12f, 0));
-                next.electronics_.setAmpCarried(box, carried);
-                next.electronics_.setAmpOn(box, on);
-            }
-        }
-        const bool hasCameras = document.contains("cameras") && !document.at("cameras").is_null();
-        if (hasCameras) {
-            expect(document.at("cameras").is_object());
-            next.cameras_.load(document.at("cameras"));
-        }
-
+        CaseSnapshot::validate(next, document.at("caso"));
         Snapshot::check(player, restored, camera);
 
         // A v2 gravava apenas os impactos. A v3 distingue queda, repouso e remoção.
@@ -495,12 +564,7 @@ std::string Case::load(Exploration& player, View& view, Incident& incident) {
         if (spec_.venn()) received_ = next.received_;
         Commit occurrenceCommit{next};
         CaseSnapshot::fields(*this, occurrenceCommit);
-        inventory_ = next.inventory_;
         who_ = next.who_;
-        electronics_ = std::move(next.electronics_);
-        settleRecorder();
-        electronics_.closePanel();
-        cameras_.adopt(std::move(next.cameras_));
         creatures.adopt(std::move(next.creatures));
         victims_ = std::move(next.victims_);
         noises_.clear();
@@ -510,7 +574,6 @@ std::string Case::load(Exploration& player, View& view, Incident& incident) {
         if (spec_.venn()) consequences_.setPayee(Mara);
         state.difficulty = tutorial_.difficulty;
         Snapshot::adopt(document, player, restored, view, camera);
-        electronics_.setMains(view.mains);
         player.become(who_);
         // Portas, móveis e escombros já estão no lugar em que os corpos os encontraram.
         if (fallen_) {
@@ -518,6 +581,13 @@ std::string Case::load(Exploration& player, View& view, Incident& incident) {
             else fallen_->clear();
         }
         blows_.clear();
+        falling_.reset();
+        // O apoio estalou numa sessão anterior à regra: ela ouve o golpe agora, e a espera recomeça.
+        const Target support{.kind = Target::Kind::Placed,.index = supportPoint()};
+        const Machine* const rules = player.blueprintMachine();
+        if (collapseGrace_ > 0 && props(support) && rules && rules->property(systems_->targets->saved(support),"abalado") == 0)
+            systems_->signals.push({.event = eventNamed("golpe.acertou"),
+                                    .out = {Value{.target = support},Value{.target = {.kind = Target::Kind::Point,.point = collapsePoint_}}},.about = support});
         rested_ = true;
         inputCount_ = 0;
         prompt_.clear();

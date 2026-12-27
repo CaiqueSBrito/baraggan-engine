@@ -89,9 +89,8 @@ void ferir(NodeCall& call) {
 }
 
 void saude(NodeCall& call) {
-    People* all = people(call, "jogador.saude");
-    if (!all) return;
-    const auto now = all->health();
+    if (!call.systems.health) return call.stop("jogador.saude: esta cena não tem saúde. Remova o nó ou abra uma cena com pessoas.");
+    const auto now = call.systems.health->state();
     call.out(0, double(now.life));
     call.out(1, double(now.breath));
     call.out(2, double(now.bleeding));

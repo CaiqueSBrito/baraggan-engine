@@ -1,141 +1,1215 @@
 {
   "formato": 1,
   "id": "retirar-equipamento",
-  "versao": 1,
+  "versao": 2,
   "titulo": "Retirar equipamento",
   "grupo": "Equipamento",
-  "descricao": "Perto do depósito, uma tecla passa o equipamento de uma vez para as mãos do jogador.",
+  "descricao": "Perto do depósito, uma tecla passa o equipamento de uma vez para as mãos do jogador. Numa ocorrência, o depósito é o ponto dela; num projeto, ponha a propriedade deposito num objeto.",
   "dono": "regra",
-  "refs": {
-    "deposito": {"titulo": "Depósito", "descricao": "O objeto onde o equipamento fica guardado."}
+  "refs": {},
+  "dados": {
+    "items": {
+      "municao": {
+        "nome": "Munição"
+      }
+    }
   },
-  "dados": {},
   "ajustes": {
-    "alcance": {"titulo": "Alcance do depósito", "descricao": "A que distância o jogador alcança o depósito.", "min": 0.5, "max": 10, "unidade": "m"},
-    "aviso_retirou": {"titulo": "Aviso ao retirar", "descricao": "Texto quando o equipamento passa para as mãos."},
-    "aviso_vazio": {"titulo": "Aviso sem equipamento", "descricao": "Texto quando nada do que se pede está no depósito ou cabe nas mãos."},
-    "aviso_longe": {"titulo": "Aviso longe do depósito", "descricao": "Texto quando o depósito está fora do alcance."},
-    "leva_camera": {"titulo": "Câmeras a retirar", "descricao": "Quantas unidades passam de cada vez, se houver.", "min": 0, "max": 99},
-    "leva_sensor": {"titulo": "Sensores a retirar", "descricao": "Quantas unidades passam de cada vez, se houver.", "min": 0, "max": 99},
-    "leva_armadilha": {"titulo": "Armadilhas a retirar", "descricao": "Quantas unidades passam de cada vez, se houver.", "min": 0, "max": 99},
-    "tempo_aviso": {"titulo": "Tempo dos avisos", "descricao": "Quanto tempo cada aviso fica na tela.", "min": 0, "max": 30, "unidade": "s"}
+    "alcance": {
+      "titulo": "Alcance do depósito",
+      "descricao": "A que distância o jogador alcança o depósito.",
+      "min": 0.5,
+      "max": 10,
+      "unidade": "m"
+    },
+    "uma_vez": {
+      "titulo": "Retirar uma só vez",
+      "descricao": "Depois que a munição sai do depósito, a tecla só avisa que o equipamento já saiu."
+    },
+    "aviso_retirou": {
+      "titulo": "Aviso ao retirar",
+      "descricao": "Texto quando o equipamento passa para as mãos de quem sabe usar a espingarda."
+    },
+    "aviso_sem_arma": {
+      "titulo": "Aviso de quem não usa a espingarda",
+      "descricao": "O mesmo aviso para o personagem que não a carrega."
+    },
+    "aviso_armadilha": {
+      "titulo": "Aviso sobre a armadilha",
+      "descricao": "Texto que vem depois do aviso para quem sabe armá-la. Vazio: nenhum."
+    },
+    "aviso_vazio": {
+      "titulo": "Aviso sem equipamento",
+      "descricao": "Texto quando nada do que se pede está no depósito ou cabe nas mãos."
+    },
+    "aviso_longe": {
+      "titulo": "Aviso longe do depósito",
+      "descricao": "Texto quando o depósito está fora do alcance."
+    },
+    "aviso_sem_deposito": {
+      "titulo": "Aviso sem depósito",
+      "descricao": "Texto quando a cena não tem depósito."
+    },
+    "leva_camera": {
+      "titulo": "Câmeras a retirar",
+      "descricao": "Quantas unidades passam de cada vez, se houver.",
+      "min": 0,
+      "max": 99
+    },
+    "leva_sensor": {
+      "titulo": "Sensores a retirar",
+      "descricao": "Quantas unidades passam de cada vez, se houver.",
+      "min": 0,
+      "max": 99
+    },
+    "leva_armadilha": {
+      "titulo": "Armadilhas a retirar",
+      "descricao": "Quantas unidades passam de cada vez, se houver.",
+      "min": 0,
+      "max": 99
+    },
+    "leva_espingarda": {
+      "titulo": "Espingardas a retirar",
+      "descricao": "Quantas unidades passam de cada vez, se houver.",
+      "min": 0,
+      "max": 99
+    },
+    "leva_municao": {
+      "titulo": "Munição a retirar",
+      "descricao": "Quantas unidades passam de cada vez, se houver.",
+      "min": 0,
+      "max": 99
+    },
+    "tempo_aviso": {
+      "titulo": "Tempo dos avisos",
+      "descricao": "Quanto tempo cada aviso fica na tela.",
+      "min": 0.5,
+      "max": 60,
+      "unidade": "s"
+    }
   },
   "graph": {
     "formato": 2,
     "nodes": [
-      {"id": "pedida", "type": "acao.pedida", "values": {"acao": "supply"}, "x": 572, "y": 12},
-      {"id": "eu", "type": "jogador.quem", "values": {}, "x": 12, "y": 392},
-      {"id": "longe", "type": "alvo.distancia", "values": {"b": "deposito"}, "x": 292, "y": 392},
-      {"id": "perto", "type": "valor.comparar", "operacao": "≤", "values": {}, "x": 572, "y": 392},
-      {"id": "alcanca", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 12},
-      {"id": "zerar", "type": "variavel.gravar", "variavel": "retirados", "values": {}, "x": 1132, "y": 12},
-      {"id": "nada", "type": "valor.somar", "values": {"a": 0.0, "b": 0.0}, "x": 852, "y": 392},
-      {"id": "ler_alcance", "type": "variavel.ler", "variavel": "alcance", "values": {}, "x": 292, "y": 582},
-      {"id": "ha_camera", "type": "item.quantidade", "values": {"item": "camera", "onde": "deposito"}, "x": 852, "y": 582},
-      {"id": "leva_quanto_camera", "type": "valor.calcular", "operacao": "menor", "values": {}, "x": 1132, "y": 392},
-      {"id": "passar_camera", "type": "item.passar", "values": {"item": "camera", "de": "deposito", "para": "mao"}, "x": 1692, "y": 12},
-      {"id": "soma_camera", "type": "valor.somar", "values": {}, "x": 1692, "y": 392},
-      {"id": "contar_camera", "type": "variavel.gravar", "variavel": "retirados", "values": {}, "x": 1972, "y": 12},
-      {"id": "separar_camera", "type": "variavel.gravar", "variavel": "vai_camera", "values": {}, "x": 1412, "y": 12},
-      {"id": "ler_leva_camera", "type": "variavel.ler", "variavel": "leva_camera", "values": {}, "x": 852, "y": 772},
-      {"id": "ler_vai_camera", "type": "variavel.ler", "variavel": "vai_camera", "values": {}, "x": 1412, "y": 392},
-      {"id": "ler_retirados", "type": "variavel.ler", "variavel": "retirados", "values": {}, "x": 1412, "y": 582},
-      {"id": "ha_sensor", "type": "item.quantidade", "values": {"item": "sensor", "onde": "deposito"}, "x": 1692, "y": 582},
-      {"id": "leva_quanto_sensor", "type": "valor.calcular", "operacao": "menor", "values": {}, "x": 1972, "y": 392},
-      {"id": "passar_sensor", "type": "item.passar", "values": {"item": "sensor", "de": "deposito", "para": "mao"}, "x": 2532, "y": 12},
-      {"id": "soma_sensor", "type": "valor.somar", "values": {}, "x": 2532, "y": 392},
-      {"id": "contar_sensor", "type": "variavel.gravar", "variavel": "retirados", "values": {}, "x": 2812, "y": 12},
-      {"id": "separar_sensor", "type": "variavel.gravar", "variavel": "vai_sensor", "values": {}, "x": 2252, "y": 12},
-      {"id": "ler_leva_sensor", "type": "variavel.ler", "variavel": "leva_sensor", "values": {}, "x": 1692, "y": 772},
-      {"id": "ler_vai_sensor", "type": "variavel.ler", "variavel": "vai_sensor", "values": {}, "x": 2252, "y": 392},
-      {"id": "ha_armadilha", "type": "item.quantidade", "values": {"item": "armadilha", "onde": "deposito"}, "x": 2532, "y": 582},
-      {"id": "leva_quanto_armadilha", "type": "valor.calcular", "operacao": "menor", "values": {}, "x": 2812, "y": 392},
-      {"id": "passar_armadilha", "type": "item.passar", "values": {"item": "armadilha", "de": "deposito", "para": "mao"}, "x": 3372, "y": 12},
-      {"id": "soma_armadilha", "type": "valor.somar", "values": {}, "x": 3372, "y": 392},
-      {"id": "contar_armadilha", "type": "variavel.gravar", "variavel": "retirados", "values": {}, "x": 3652, "y": 12},
-      {"id": "separar_armadilha", "type": "variavel.gravar", "variavel": "vai_armadilha", "values": {}, "x": 3092, "y": 12},
-      {"id": "ler_leva_armadilha", "type": "variavel.ler", "variavel": "leva_armadilha", "values": {}, "x": 2532, "y": 772},
-      {"id": "ler_vai_armadilha", "type": "variavel.ler", "variavel": "vai_armadilha", "values": {}, "x": 3092, "y": 392},
-      {"id": "houve", "type": "valor.comparar", "operacao": ">", "values": {"b": 0.0}, "x": 3652, "y": 392},
-      {"id": "retirou", "type": "fluxo.condicao", "values": {}, "x": 3932, "y": 12},
-      {"id": "avisar_retirou", "type": "tela.avisar", "values": {}, "x": 4212, "y": 12},
-      {"id": "avisar_vazio", "type": "tela.avisar", "values": {}, "x": 4212, "y": 202},
-      {"id": "avisar_longe", "type": "tela.avisar", "values": {}, "x": 1132, "y": 202},
-      {"id": "ler_aviso_retirou", "type": "variavel.ler", "variavel": "aviso_retirou", "values": {}, "x": 3932, "y": 392},
-      {"id": "ler_aviso_vazio", "type": "variavel.ler", "variavel": "aviso_vazio", "values": {}, "x": 3932, "y": 582},
-      {"id": "ler_aviso_longe", "type": "variavel.ler", "variavel": "aviso_longe", "values": {}, "x": 852, "y": 962},
-      {"id": "ler_tempo_aviso", "type": "variavel.ler", "variavel": "tempo_aviso", "values": {}, "x": 852, "y": 1152}
+      {
+        "id": "pedida",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "supply"
+        },
+        "x": 12,
+        "y": 12
+      },
+      {
+        "id": "zerar",
+        "type": "variavel.gravar",
+        "variavel": "estado",
+        "values": {},
+        "x": 292,
+        "y": 12
+      },
+      {
+        "id": "nada",
+        "type": "valor.somar",
+        "values": {
+          "a": 0.0,
+          "b": 0.0
+        },
+        "x": 12,
+        "y": 452
+      },
+      {
+        "id": "cada",
+        "type": "fluxo.para_cada",
+        "values": {
+          "grupo": "deposito"
+        },
+        "x": 572,
+        "y": 12
+      },
+      {
+        "id": "se_ve",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 852,
+        "y": 12
+      },
+      {
+        "id": "eu",
+        "type": "jogador.quem",
+        "values": {},
+        "x": 292,
+        "y": 452
+      },
+      {
+        "id": "ve",
+        "type": "alvo.ve",
+        "values": {
+          "angulo": 360
+        },
+        "x": 572,
+        "y": 452
+      },
+      {
+        "id": "ler_alcance",
+        "type": "variavel.ler",
+        "variavel": "alcance",
+        "values": {},
+        "x": 292,
+        "y": 562
+      },
+      {
+        "id": "ha_um",
+        "type": "valor.calcular",
+        "operacao": "maior",
+        "values": {
+          "b": 1.0
+        },
+        "x": 572,
+        "y": 672
+      },
+      {
+        "id": "existe",
+        "type": "variavel.gravar",
+        "variavel": "estado",
+        "values": {},
+        "x": 1132,
+        "y": 122
+      },
+      {
+        "id": "ler_estado",
+        "type": "variavel.ler",
+        "variavel": "estado",
+        "values": {},
+        "x": 292,
+        "y": 672
+      },
+      {
+        "id": "se_livre",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1132,
+        "y": 12
+      },
+      {
+        "id": "livre",
+        "type": "valor.comparar",
+        "operacao": "<",
+        "values": {
+          "b": 2.0
+        },
+        "x": 852,
+        "y": 452
+      },
+      {
+        "id": "chegou",
+        "type": "variavel.gravar",
+        "variavel": "estado",
+        "values": {},
+        "x": 1412,
+        "y": 12
+      },
+      {
+        "id": "dois",
+        "type": "valor.somar",
+        "values": {
+          "a": 1.0,
+          "b": 1.0
+        },
+        "x": 1132,
+        "y": 452
+      },
+      {
+        "id": "ha_camera",
+        "type": "item.quantidade",
+        "values": {
+          "item": "camera",
+          "onde": "deposito"
+        },
+        "x": 1412,
+        "y": 672
+      },
+      {
+        "id": "quanto_camera",
+        "type": "valor.calcular",
+        "operacao": "menor",
+        "values": {},
+        "x": 1692,
+        "y": 562
+      },
+      {
+        "id": "ler_leva_camera",
+        "type": "variavel.ler",
+        "variavel": "leva_camera",
+        "values": {},
+        "x": 1412,
+        "y": 782
+      },
+      {
+        "id": "ha_sensor",
+        "type": "item.quantidade",
+        "values": {
+          "item": "sensor",
+          "onde": "deposito"
+        },
+        "x": 1692,
+        "y": 672
+      },
+      {
+        "id": "quanto_sensor",
+        "type": "valor.calcular",
+        "operacao": "menor",
+        "values": {},
+        "x": 1972,
+        "y": 562
+      },
+      {
+        "id": "ler_leva_sensor",
+        "type": "variavel.ler",
+        "variavel": "leva_sensor",
+        "values": {},
+        "x": 1692,
+        "y": 782
+      },
+      {
+        "id": "mais_sensor",
+        "type": "valor.somar",
+        "values": {},
+        "x": 1972,
+        "y": 672
+      },
+      {
+        "id": "ha_armadilha",
+        "type": "item.quantidade",
+        "values": {
+          "item": "armadilha",
+          "onde": "deposito"
+        },
+        "x": 1972,
+        "y": 672
+      },
+      {
+        "id": "quanto_armadilha",
+        "type": "valor.calcular",
+        "operacao": "menor",
+        "values": {},
+        "x": 2252,
+        "y": 562
+      },
+      {
+        "id": "ler_leva_armadilha",
+        "type": "variavel.ler",
+        "variavel": "leva_armadilha",
+        "values": {},
+        "x": 1972,
+        "y": 782
+      },
+      {
+        "id": "mais_armadilha",
+        "type": "valor.somar",
+        "values": {},
+        "x": 2252,
+        "y": 672
+      },
+      {
+        "id": "ha_espingarda",
+        "type": "item.quantidade",
+        "values": {
+          "item": "espingarda",
+          "onde": "deposito"
+        },
+        "x": 2252,
+        "y": 672
+      },
+      {
+        "id": "quanto_espingarda",
+        "type": "valor.calcular",
+        "operacao": "menor",
+        "values": {},
+        "x": 2532,
+        "y": 562
+      },
+      {
+        "id": "ler_leva_espingarda",
+        "type": "variavel.ler",
+        "variavel": "leva_espingarda",
+        "values": {},
+        "x": 2252,
+        "y": 782
+      },
+      {
+        "id": "mais_espingarda",
+        "type": "valor.somar",
+        "values": {},
+        "x": 2532,
+        "y": 672
+      },
+      {
+        "id": "ha_municao",
+        "type": "item.quantidade",
+        "values": {
+          "item": "municao",
+          "onde": "deposito"
+        },
+        "x": 2532,
+        "y": 672
+      },
+      {
+        "id": "quanto_municao",
+        "type": "valor.calcular",
+        "operacao": "menor",
+        "values": {},
+        "x": 2812,
+        "y": 562
+      },
+      {
+        "id": "ler_leva_municao",
+        "type": "variavel.ler",
+        "variavel": "leva_municao",
+        "values": {},
+        "x": 2532,
+        "y": 782
+      },
+      {
+        "id": "mais_municao",
+        "type": "valor.somar",
+        "values": {},
+        "x": 2812,
+        "y": 672
+      },
+      {
+        "id": "ha_algo",
+        "type": "valor.comparar",
+        "operacao": ">",
+        "values": {
+          "b": 0.0
+        },
+        "x": 3092,
+        "y": 562
+      },
+      {
+        "id": "ha_municao_ainda",
+        "type": "valor.comparar",
+        "operacao": ">",
+        "values": {
+          "b": 0.0
+        },
+        "x": 3092,
+        "y": 672
+      },
+      {
+        "id": "repete",
+        "type": "valor.nao",
+        "values": {},
+        "x": 3092,
+        "y": 782
+      },
+      {
+        "id": "vale",
+        "type": "valor.ou",
+        "values": {},
+        "x": 3372,
+        "y": 672
+      },
+      {
+        "id": "disponivel",
+        "type": "valor.e",
+        "values": {},
+        "x": 3652,
+        "y": 562
+      },
+      {
+        "id": "ler_uma_vez",
+        "type": "variavel.ler",
+        "variavel": "uma_vez",
+        "values": {},
+        "x": 2812,
+        "y": 892
+      },
+      {
+        "id": "se_ha",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1692,
+        "y": 12
+      },
+      {
+        "id": "contar",
+        "type": "variavel.gravar",
+        "variavel": "antes",
+        "values": {},
+        "x": 1972,
+        "y": 12
+      },
+      {
+        "id": "passar_camera",
+        "type": "item.passar",
+        "values": {
+          "item": "camera",
+          "de": "deposito",
+          "para": "mao"
+        },
+        "x": 2252,
+        "y": 12
+      },
+      {
+        "id": "passar_sensor",
+        "type": "item.passar",
+        "values": {
+          "item": "sensor",
+          "de": "deposito",
+          "para": "mao"
+        },
+        "x": 2532,
+        "y": 12
+      },
+      {
+        "id": "passar_armadilha",
+        "type": "item.passar",
+        "values": {
+          "item": "armadilha",
+          "de": "deposito",
+          "para": "mao"
+        },
+        "x": 2812,
+        "y": 12
+      },
+      {
+        "id": "passar_espingarda",
+        "type": "item.passar",
+        "values": {
+          "item": "espingarda",
+          "de": "deposito",
+          "para": "mao"
+        },
+        "x": 3092,
+        "y": 12
+      },
+      {
+        "id": "passar_municao",
+        "type": "item.passar",
+        "values": {
+          "item": "municao",
+          "de": "deposito",
+          "para": "mao"
+        },
+        "x": 3372,
+        "y": 12
+      },
+      {
+        "id": "houve",
+        "type": "valor.comparar",
+        "operacao": "<",
+        "values": {},
+        "x": 3372,
+        "y": 562
+      },
+      {
+        "id": "retirou",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 3652,
+        "y": 12
+      },
+      {
+        "id": "ler_antes",
+        "type": "variavel.ler",
+        "variavel": "antes",
+        "values": {},
+        "x": 3092,
+        "y": 892
+      },
+      {
+        "id": "mao",
+        "type": "jogador.usar_mao",
+        "values": {
+          "gesto": "pegar"
+        },
+        "x": 3932,
+        "y": 12
+      },
+      {
+        "id": "usa_arma",
+        "type": "jogador.pode",
+        "values": {
+          "item": "espingarda"
+        },
+        "x": 3932,
+        "y": 452
+      },
+      {
+        "id": "se_arma",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 4212,
+        "y": 12
+      },
+      {
+        "id": "com_arma",
+        "type": "variavel.gravar",
+        "variavel": "texto",
+        "values": {},
+        "x": 4492,
+        "y": 12
+      },
+      {
+        "id": "sem_arma",
+        "type": "variavel.gravar",
+        "variavel": "texto",
+        "values": {},
+        "x": 4492,
+        "y": 122
+      },
+      {
+        "id": "ler_aviso_retirou",
+        "type": "variavel.ler",
+        "variavel": "aviso_retirou",
+        "values": {},
+        "x": 4212,
+        "y": 452
+      },
+      {
+        "id": "ler_aviso_sem_arma",
+        "type": "variavel.ler",
+        "variavel": "aviso_sem_arma",
+        "values": {},
+        "x": 4212,
+        "y": 562
+      },
+      {
+        "id": "usa_armadilha",
+        "type": "jogador.pode",
+        "values": {
+          "item": "armadilha"
+        },
+        "x": 4492,
+        "y": 452
+      },
+      {
+        "id": "se_armadilha",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 4772,
+        "y": 12
+      },
+      {
+        "id": "juntar",
+        "type": "valor.texto",
+        "values": {
+          "modelo": "{a}{b}"
+        },
+        "x": 4772,
+        "y": 452
+      },
+      {
+        "id": "emendar",
+        "type": "variavel.gravar",
+        "variavel": "texto",
+        "values": {},
+        "x": 5052,
+        "y": 12
+      },
+      {
+        "id": "ler_texto",
+        "type": "variavel.ler",
+        "variavel": "texto",
+        "values": {},
+        "x": 4492,
+        "y": 562
+      },
+      {
+        "id": "ler_aviso_armadilha",
+        "type": "variavel.ler",
+        "variavel": "aviso_armadilha",
+        "values": {},
+        "x": 4492,
+        "y": 672
+      },
+      {
+        "id": "avisar_retirou",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 5332,
+        "y": 12
+      },
+      {
+        "id": "ler_tempo_aviso",
+        "type": "variavel.ler",
+        "variavel": "tempo_aviso",
+        "values": {},
+        "x": 12,
+        "y": 1002
+      },
+      {
+        "id": "se_nenhum",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 852,
+        "y": 232
+      },
+      {
+        "id": "nenhum",
+        "type": "valor.comparar",
+        "operacao": "<",
+        "values": {
+          "b": 1.0
+        },
+        "x": 572,
+        "y": 782
+      },
+      {
+        "id": "se_longe",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1132,
+        "y": 232
+      },
+      {
+        "id": "se_ainda",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1412,
+        "y": 232
+      },
+      {
+        "id": "avisar_sem_deposito",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1132,
+        "y": 342
+      },
+      {
+        "id": "ler_aviso_sem_deposito",
+        "type": "variavel.ler",
+        "variavel": "aviso_sem_deposito",
+        "values": {},
+        "x": 852,
+        "y": 1332
+      },
+      {
+        "id": "avisar_longe",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1692,
+        "y": 232
+      },
+      {
+        "id": "ler_aviso_longe",
+        "type": "variavel.ler",
+        "variavel": "aviso_longe",
+        "values": {},
+        "x": 1412,
+        "y": 1222
+      },
+      {
+        "id": "avisar_vazio",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 3932,
+        "y": 122
+      },
+      {
+        "id": "ler_aviso_vazio",
+        "type": "variavel.ler",
+        "variavel": "aviso_vazio",
+        "values": {},
+        "x": 3652,
+        "y": 1112
+      }
     ],
     "edges": [
-      ["pedida.saida", "alcanca.entrada"],
-      ["eu.jogador", "longe.a"],
-      ["longe.metros", "perto.a"],
-      ["perto.resultado", "alcanca.teste"],
-      ["alcanca.verdadeiro", "zerar.entrada"],
-      ["nada.resultado", "zerar.valor"],
-      ["ler_alcance.valor", "perto.b"],
-      ["ler_leva_camera.valor", "leva_quanto_camera.a"],
-      ["ler_vai_camera.valor", "passar_camera.quantidade"],
-      ["ler_vai_camera.valor", "soma_camera.b"],
-      ["ler_retirados.valor", "soma_camera.a"],
-      ["ha_camera.quantidade", "leva_quanto_camera.b"],
-      ["leva_quanto_camera.resultado", "separar_camera.valor"],
-      ["zerar.saida", "separar_camera.entrada"],
-      ["separar_camera.saida", "passar_camera.entrada"],
-      ["passar_camera.feito", "contar_camera.entrada"],
-      ["soma_camera.resultado", "contar_camera.valor"],
-      ["ler_leva_sensor.valor", "leva_quanto_sensor.a"],
-      ["ler_vai_sensor.valor", "passar_sensor.quantidade"],
-      ["ler_vai_sensor.valor", "soma_sensor.b"],
-      ["ler_retirados.valor", "soma_sensor.a"],
-      ["ha_sensor.quantidade", "leva_quanto_sensor.b"],
-      ["leva_quanto_sensor.resultado", "separar_sensor.valor"],
-      ["contar_camera.saida", "separar_sensor.entrada"],
-      ["passar_camera.recusado", "separar_sensor.entrada"],
-      ["separar_sensor.saida", "passar_sensor.entrada"],
-      ["passar_sensor.feito", "contar_sensor.entrada"],
-      ["soma_sensor.resultado", "contar_sensor.valor"],
-      ["ler_leva_armadilha.valor", "leva_quanto_armadilha.a"],
-      ["ler_vai_armadilha.valor", "passar_armadilha.quantidade"],
-      ["ler_vai_armadilha.valor", "soma_armadilha.b"],
-      ["ler_retirados.valor", "soma_armadilha.a"],
-      ["ha_armadilha.quantidade", "leva_quanto_armadilha.b"],
-      ["leva_quanto_armadilha.resultado", "separar_armadilha.valor"],
-      ["contar_sensor.saida", "separar_armadilha.entrada"],
-      ["passar_sensor.recusado", "separar_armadilha.entrada"],
-      ["separar_armadilha.saida", "passar_armadilha.entrada"],
-      ["passar_armadilha.feito", "contar_armadilha.entrada"],
-      ["soma_armadilha.resultado", "contar_armadilha.valor"],
-      ["ler_retirados.valor", "houve.a"],
-      ["contar_armadilha.saida", "retirou.entrada"],
-      ["passar_armadilha.recusado", "retirou.entrada"],
-      ["houve.resultado", "retirou.teste"],
-      ["retirou.verdadeiro", "avisar_retirou.entrada"],
-      ["retirou.falso", "avisar_vazio.entrada"],
-      ["alcanca.falso", "avisar_longe.entrada"],
-      ["ler_aviso_retirou.valor", "avisar_retirou.texto"],
-      ["ler_aviso_vazio.valor", "avisar_vazio.texto"],
-      ["ler_aviso_longe.valor", "avisar_longe.texto"],
-      ["ler_tempo_aviso.valor", "avisar_retirou.segundos"],
-      ["ler_tempo_aviso.valor", "avisar_vazio.segundos"],
-      ["ler_tempo_aviso.valor", "avisar_longe.segundos"]
+      [
+        "pedida.saida",
+        "zerar.entrada"
+      ],
+      [
+        "nada.resultado",
+        "zerar.valor"
+      ],
+      [
+        "zerar.saida",
+        "cada.entrada"
+      ],
+      [
+        "cada.corpo",
+        "se_ve.entrada"
+      ],
+      [
+        "eu.jogador",
+        "ve.de"
+      ],
+      [
+        "cada.alvo",
+        "ve.ate"
+      ],
+      [
+        "ler_alcance.valor",
+        "ve.alcance"
+      ],
+      [
+        "ve.resultado",
+        "se_ve.teste"
+      ],
+      [
+        "ler_estado.valor",
+        "ha_um.a"
+      ],
+      [
+        "ha_um.resultado",
+        "existe.valor"
+      ],
+      [
+        "se_ve.falso",
+        "existe.entrada"
+      ],
+      [
+        "ler_estado.valor",
+        "livre.a"
+      ],
+      [
+        "livre.resultado",
+        "se_livre.teste"
+      ],
+      [
+        "se_ve.verdadeiro",
+        "se_livre.entrada"
+      ],
+      [
+        "se_livre.verdadeiro",
+        "chegou.entrada"
+      ],
+      [
+        "dois.resultado",
+        "chegou.valor"
+      ],
+      [
+        "ler_leva_camera.valor",
+        "quanto_camera.a"
+      ],
+      [
+        "ha_camera.quantidade",
+        "quanto_camera.b"
+      ],
+      [
+        "ler_leva_sensor.valor",
+        "quanto_sensor.a"
+      ],
+      [
+        "ha_sensor.quantidade",
+        "quanto_sensor.b"
+      ],
+      [
+        "quanto_camera.resultado",
+        "mais_sensor.a"
+      ],
+      [
+        "quanto_sensor.resultado",
+        "mais_sensor.b"
+      ],
+      [
+        "ler_leva_armadilha.valor",
+        "quanto_armadilha.a"
+      ],
+      [
+        "ha_armadilha.quantidade",
+        "quanto_armadilha.b"
+      ],
+      [
+        "mais_sensor.resultado",
+        "mais_armadilha.a"
+      ],
+      [
+        "quanto_armadilha.resultado",
+        "mais_armadilha.b"
+      ],
+      [
+        "ler_leva_espingarda.valor",
+        "quanto_espingarda.a"
+      ],
+      [
+        "ha_espingarda.quantidade",
+        "quanto_espingarda.b"
+      ],
+      [
+        "mais_armadilha.resultado",
+        "mais_espingarda.a"
+      ],
+      [
+        "quanto_espingarda.resultado",
+        "mais_espingarda.b"
+      ],
+      [
+        "ler_leva_municao.valor",
+        "quanto_municao.a"
+      ],
+      [
+        "ha_municao.quantidade",
+        "quanto_municao.b"
+      ],
+      [
+        "mais_espingarda.resultado",
+        "mais_municao.a"
+      ],
+      [
+        "quanto_municao.resultado",
+        "mais_municao.b"
+      ],
+      [
+        "mais_municao.resultado",
+        "ha_algo.a"
+      ],
+      [
+        "ha_municao.quantidade",
+        "ha_municao_ainda.a"
+      ],
+      [
+        "ler_uma_vez.valor",
+        "repete.a"
+      ],
+      [
+        "repete.resultado",
+        "vale.a"
+      ],
+      [
+        "ha_municao_ainda.resultado",
+        "vale.b"
+      ],
+      [
+        "ha_algo.resultado",
+        "disponivel.a"
+      ],
+      [
+        "vale.resultado",
+        "disponivel.b"
+      ],
+      [
+        "chegou.saida",
+        "se_ha.entrada"
+      ],
+      [
+        "disponivel.resultado",
+        "se_ha.teste"
+      ],
+      [
+        "se_ha.verdadeiro",
+        "contar.entrada"
+      ],
+      [
+        "mais_municao.resultado",
+        "contar.valor"
+      ],
+      [
+        "quanto_camera.resultado",
+        "passar_camera.quantidade"
+      ],
+      [
+        "contar.saida",
+        "passar_camera.entrada"
+      ],
+      [
+        "quanto_sensor.resultado",
+        "passar_sensor.quantidade"
+      ],
+      [
+        "passar_camera.feito",
+        "passar_sensor.entrada"
+      ],
+      [
+        "passar_camera.recusado",
+        "passar_sensor.entrada"
+      ],
+      [
+        "quanto_armadilha.resultado",
+        "passar_armadilha.quantidade"
+      ],
+      [
+        "passar_sensor.feito",
+        "passar_armadilha.entrada"
+      ],
+      [
+        "passar_sensor.recusado",
+        "passar_armadilha.entrada"
+      ],
+      [
+        "quanto_espingarda.resultado",
+        "passar_espingarda.quantidade"
+      ],
+      [
+        "passar_armadilha.feito",
+        "passar_espingarda.entrada"
+      ],
+      [
+        "passar_armadilha.recusado",
+        "passar_espingarda.entrada"
+      ],
+      [
+        "quanto_municao.resultado",
+        "passar_municao.quantidade"
+      ],
+      [
+        "passar_espingarda.feito",
+        "passar_municao.entrada"
+      ],
+      [
+        "passar_espingarda.recusado",
+        "passar_municao.entrada"
+      ],
+      [
+        "mais_municao.resultado",
+        "houve.a"
+      ],
+      [
+        "ler_antes.valor",
+        "houve.b"
+      ],
+      [
+        "houve.resultado",
+        "retirou.teste"
+      ],
+      [
+        "passar_municao.feito",
+        "retirou.entrada"
+      ],
+      [
+        "passar_municao.recusado",
+        "retirou.entrada"
+      ],
+      [
+        "retirou.verdadeiro",
+        "mao.entrada"
+      ],
+      [
+        "cada.alvo",
+        "mao.alvo"
+      ],
+      [
+        "mao.saida",
+        "se_arma.entrada"
+      ],
+      [
+        "usa_arma.resultado",
+        "se_arma.teste"
+      ],
+      [
+        "se_arma.verdadeiro",
+        "com_arma.entrada"
+      ],
+      [
+        "se_arma.falso",
+        "sem_arma.entrada"
+      ],
+      [
+        "ler_aviso_retirou.valor",
+        "com_arma.valor"
+      ],
+      [
+        "ler_aviso_sem_arma.valor",
+        "sem_arma.valor"
+      ],
+      [
+        "com_arma.saida",
+        "se_armadilha.entrada"
+      ],
+      [
+        "sem_arma.saida",
+        "se_armadilha.entrada"
+      ],
+      [
+        "usa_armadilha.resultado",
+        "se_armadilha.teste"
+      ],
+      [
+        "ler_texto.valor",
+        "juntar.a"
+      ],
+      [
+        "ler_aviso_armadilha.valor",
+        "juntar.b"
+      ],
+      [
+        "juntar.texto",
+        "emendar.valor"
+      ],
+      [
+        "se_armadilha.verdadeiro",
+        "emendar.entrada"
+      ],
+      [
+        "emendar.saida",
+        "avisar_retirou.entrada"
+      ],
+      [
+        "se_armadilha.falso",
+        "avisar_retirou.entrada"
+      ],
+      [
+        "ler_texto.valor",
+        "avisar_retirou.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_retirou.segundos"
+      ],
+      [
+        "cada.fim",
+        "se_nenhum.entrada"
+      ],
+      [
+        "ler_estado.valor",
+        "nenhum.a"
+      ],
+      [
+        "nenhum.resultado",
+        "se_nenhum.teste"
+      ],
+      [
+        "se_nenhum.falso",
+        "se_longe.entrada"
+      ],
+      [
+        "livre.resultado",
+        "se_longe.teste"
+      ],
+      [
+        "se_longe.verdadeiro",
+        "se_ainda.entrada"
+      ],
+      [
+        "disponivel.resultado",
+        "se_ainda.teste"
+      ],
+      [
+        "ler_aviso_sem_deposito.valor",
+        "avisar_sem_deposito.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_sem_deposito.segundos"
+      ],
+      [
+        "ler_aviso_longe.valor",
+        "avisar_longe.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_longe.segundos"
+      ],
+      [
+        "ler_aviso_vazio.valor",
+        "avisar_vazio.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_vazio.segundos"
+      ],
+      [
+        "se_nenhum.verdadeiro",
+        "avisar_sem_deposito.entrada"
+      ],
+      [
+        "se_ainda.verdadeiro",
+        "avisar_longe.entrada"
+      ],
+      [
+        "se_ainda.falso",
+        "avisar_vazio.entrada"
+      ],
+      [
+        "se_ha.falso",
+        "avisar_vazio.entrada"
+      ],
+      [
+        "retirou.falso",
+        "avisar_vazio.entrada"
+      ]
     ],
-    "parameters": {
-      "deposito": "asset"
-    },
+    "parameters": {},
     "variables": {
-      "alcance": {"tipo": "number", "valor": 3.0, "ajustavel": true},
-      "aviso_retirou": {"tipo": "text", "valor": "Equipamento retirado.", "ajustavel": true},
-      "aviso_vazio": {"tipo": "text", "valor": "Não há mais nada a retirar.", "ajustavel": true},
-      "aviso_longe": {"tipo": "text", "valor": "Vá até o depósito para retirar o equipamento.", "ajustavel": true},
-      "retirados": {"tipo": "number", "valor": 0.0, "ajustavel": false},
-      "leva_camera": {"tipo": "number", "valor": 2.0, "ajustavel": true},
-      "vai_camera": {"tipo": "number", "valor": 0.0, "ajustavel": false},
-      "leva_sensor": {"tipo": "number", "valor": 2.0, "ajustavel": true},
-      "vai_sensor": {"tipo": "number", "valor": 0.0, "ajustavel": false},
-      "leva_armadilha": {"tipo": "number", "valor": 1.0, "ajustavel": true},
-      "vai_armadilha": {"tipo": "number", "valor": 0.0, "ajustavel": false},
-      "tempo_aviso": {"tipo": "number", "valor": 4.0, "ajustavel": true}
+      "alcance": {
+        "tipo": "number",
+        "valor": 3.0,
+        "ajustavel": true
+      },
+      "uma_vez": {
+        "tipo": "bool",
+        "valor": false,
+        "ajustavel": true
+      },
+      "aviso_retirou": {
+        "tipo": "text",
+        "valor": "Equipamento retirado.",
+        "ajustavel": true
+      },
+      "aviso_sem_arma": {
+        "tipo": "text",
+        "valor": "Equipamento retirado.",
+        "ajustavel": true
+      },
+      "aviso_armadilha": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      },
+      "aviso_vazio": {
+        "tipo": "text",
+        "valor": "Não há mais nada a retirar.",
+        "ajustavel": true
+      },
+      "aviso_longe": {
+        "tipo": "text",
+        "valor": "Vá até o depósito para retirar o equipamento.",
+        "ajustavel": true
+      },
+      "aviso_sem_deposito": {
+        "tipo": "text",
+        "valor": "Este lugar não tem depósito.",
+        "ajustavel": true
+      },
+      "estado": {
+        "tipo": "number",
+        "valor": 0.0,
+        "ajustavel": false
+      },
+      "antes": {
+        "tipo": "number",
+        "valor": 0.0,
+        "ajustavel": false
+      },
+      "texto": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": false
+      },
+      "leva_camera": {
+        "tipo": "number",
+        "valor": 2.0,
+        "ajustavel": true
+      },
+      "leva_sensor": {
+        "tipo": "number",
+        "valor": 2.0,
+        "ajustavel": true
+      },
+      "leva_armadilha": {
+        "tipo": "number",
+        "valor": 1.0,
+        "ajustavel": true
+      },
+      "leva_espingarda": {
+        "tipo": "number",
+        "valor": 1.0,
+        "ajustavel": true
+      },
+      "leva_municao": {
+        "tipo": "number",
+        "valor": 99.0,
+        "ajustavel": true
+      },
+      "tempo_aviso": {
+        "tipo": "number",
+        "valor": 4.0,
+        "ajustavel": true
+      }
     }
   }
 }

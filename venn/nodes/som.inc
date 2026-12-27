@@ -1,5 +1,5 @@
 VENN_BLUEPRINT_NODE("som.tocar", "Tocar som", "Sons", action, "cena", "entrada:exec,som:text!,em:alvo,volume:number|saida:exec",
-    "Toca o som uma vez, no alvo ou direto para o jogador. Texto vazio não toca nada.")
+    "Toca o som uma vez, no alvo ou direto para o jogador. Além dos sons do projeto, a engine traz batida, tiro, desabamento e estalo. Texto vazio não toca nada.")
 VENN_BLUEPRINT_PIN("som.tocar", "volume", "0..1")
 VENN_BLUEPRINT_NODE("som.continuo", "Som contínuo", "Sons", action, "cena", "entrada:exec,nome:text!,som:text!,volume:number!,em:alvo|saida:exec",
     "Mantém um som tocando com este nome, no alvo ou direto para o jogador. Repetir o nome troca o volume, e volume zero o encerra.")

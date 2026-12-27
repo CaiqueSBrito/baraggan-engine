@@ -109,7 +109,19 @@ bool NodeCall::in(const Target& target, std::string_view group) const {
     return grouped(frame_.properties, *systems.targets, target, group);
 }
 
+void NodeCall::each(std::string_view group, const std::function<void(const Target&)>& visit) const {
+    every(frame_.properties, *systems.targets, group, visit);
+}
+
 namespace blueprint_detail {
+
+void every(const Properties& properties, const Targets& targets, std::string_view group,
+           const std::function<void(const Target&)>& visit) {
+    targets.each(group, visit);
+    if (const auto owners = properties.find(group); owners != properties.end())
+        for (const auto& [id, value] : owners->second)
+            if (const auto target = targets.named(id); target && !targets.in(*target, group)) visit(*target);
+}
 
 bool grouped(const Properties& properties, const Targets& targets, const Target& target, std::string_view group) {
     if (!target) return false;
@@ -208,10 +220,7 @@ void Machine::Impl::gather(const Targets& targets, std::string_view group, glm::
             if (metres <= radius) found.emplace_back(metres, target);
         }
     } const search{targets, found, from, radius};
-    targets.each(group, [&search](const Target& target) { search.add(target); });
-    if (const auto owners = properties.find(group); owners != properties.end())
-        for (const auto& [id, value] : owners->second)
-            if (const auto target = targets.named(id); target && !targets.in(*target, group)) search.add(*target);
+    every(properties, targets, group, [&search](const Target& target) { search.add(target); });
     std::ranges::sort(found, {}, &std::pair<double, Target>::first);
 }
 

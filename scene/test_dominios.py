@@ -108,6 +108,96 @@ class Scene(test_casa.Walls):
         return again
 
 
+    def test_take_all_the_equipment(self):
+        def depot(**values):
+            return indoors('inventario-e-deposito', 'retirar-equipamento', properties={BOX: {'deposito': 1}}, values=values | {'retirar-equipamento': {
+                'alcance': 2.5, 'aviso_armadilha': ' Leve a armadilha.'} | values.get('retirar-equipamento', {})})
+        cena = depot()
+        start, press = ('quadros', 2), ('apertar', 'supply')
+        away, _, told, *_ = self.play(start, ('mover', ['jogador', [3, 0, 0]]), press, ('avisos', 0), cena=cena)
+        self.assertEqual(told, ['Vá até o depósito para retirar o equipamento.'])
+        _, told, hand = self.play(start, press, ('avisos', 0), ('itens', 0), cena=cena)
+        self.assertEqual(told, ['Equipamento retirado. Leve a armadilha.'])
+        self.assertEqual(self.play(start, press, ('avisos', 0), cena=indoors('retirar-equipamento'))[-1], ['Este lugar não tem depósito.'])
+        self.assertEqual([hand['quantos'][one] for one in ('camera', 'sensor', 'armadilha', 'uv')],
+                         [{'mao': 2}, {'mao': 2}, {'mao': 1}, {'deposito': 1}])
+        _, told, same = self.both([start, press], [press, ('avisos', 0), ('itens', 0)], cena=cena)
+        self.assertEqual((told, same), (['Não há mais nada a retirar.'], hand))
+        # Uma só vez: o que o jogador guardou depois fica no depósito.
+        once = depot(**{'inventario-e-deposito': {'estoque_municao': 12}, 'retirar-equipamento': {'uma_vez': True}})
+        *_, told, after = self.both([start, press, ('passar', ['camera', 'mao', 'deposito', 1])], [press, ('avisos', 0), ('itens', 0)], cena=once)
+        self.assertEqual((told, after['quantos']['camera'], after['quantos']['municao']),
+                         (['Não há mais nada a retirar.'], {'mao': 1, 'deposito': 1}, {'mao': 12}))
+
+    TAPE = test_itens.look([-3, .5, 1])
+
+    def test_recorder(self):
+        cena = indoors('gravador', device='gravador')
+        noise = ('ruido', [[-2, 1, 1], .9])
+        record = [self.TAPE, ('apertar', 'interact'), ('painel', 0), ('tecla', test_itens.ONE), ('quadros', 5), noise, ('quadros', 60)]
+        opened, panel, _ = self.play(*record, cena=cena)
+        self.assertEqual((opened, panel), ('regra', 'aparelho'))
+        self.assertEqual(self.play(*record, ('avisos', 0), cena=cena)[-1], ['Fita gravando.'])
+        # Parar, tocar e arquivar, com a fita que gravava quando a partida foi salva.
+        rest = [('apertar', 'interact'), ('tecla', test_itens.FOUR), ('quadros', 2), ('avisos', 0), ('tecla', test_itens.TWO), ('quadros', 2), ('avisos', 0),
+                ('tecla', test_itens.FIVE), ('quadros', 2), ('avisos', 0), ('tecla', test_itens.ESCAPE), ('painel', 0)]
+        out = self.both([*record, ('tecla', test_itens.ESCAPE)], rest, cena=cena)
+        self.assertEqual([one for one in out if isinstance(one, list)], [['Fita parada.'], ['Fita tocando.'], ['Fita arquivada.']])
+        self.assertEqual(out[-1], '')
+        # Fita vazia não toca; longe, a tecla fica livre.
+        self.assertEqual(self.play(self.TAPE, ('apertar', 'interact'), ('tecla', test_itens.TWO), ('quadros', 5), ('avisos', 0), cena=cena)[-1], [])
+        self.assertEqual(self.play(test_itens.look([-3, .5, 1], (2, 1.45)), ('apertar', 'interact'), cena=cena), [''])
+
+    def test_recorder_the_player_carries(self):
+        rest = graph({'p': ('acao.pedida', {'acao': 'collect'}), 's': ('mira.superficie', {'alcance': 5}), 'a': ('aparelho.apoiar', {})},
+                     'p.saida a.entrada', 's.ponto a.em')
+        cena = indoors('gravador', rules={'A/regra/apoia': (rest, {})})
+        use, floor = ('apertar', 'interact'), test_itens.look([-1.2, 0, -1])
+        opened = [use, ('painel', 0), ('tecla', test_itens.ESCAPE)]
+        self.assertEqual(self.play(floor, *opened[:2], cena=cena), ['', ''])
+        held = [('dar', ['gravador', 'mao', 1]), ('quadros', 1), floor]
+        self.assertEqual(self.play(*held, *opened, cena=cena)[-3:], ['regra', 'aparelho', True])
+        # Apoiado, ele é um alvo da cena e deixa de contar na mão.
+        out = self.both([*held, ('apertar', 'collect')], [*opened, ('itens', 0), test_itens.look([-3, 1, -2]), use], cena=cena)
+        self.assertEqual((out[0], out[1], out[-1]), ('regra', 'aparelho', ''))
+        self.assertNotIn('mao', out[3]['quantos'].get('gravador', {}))
+
+    def test_television(self):
+        cena = indoors('televisao')
+        use = [self.TAPE, ('apertar', 'interact'), ('painel', 0), ('tecla', test_itens.ESCAPE)]
+        self.assertEqual(self.both([*use, ('ligar', [BOX, True]), ('quadros', 2)], [*use, ('aparelho', BOX)], cena=cena),
+                         ['regra', 'aparelho', True, dict(ligado=True, energia=True, nas_maos=False)])
+        self.assertEqual(self.play(('energia', False), *use[:-1], ('avisos', 0), cena=cena), ['regra', '', ['A TV está sem energia.']])
+        cena = indoors('televisao', values={'televisao': {'aviso': ''}})
+        self.assertEqual(self.play(('energia', False), *use[:-1], cena=cena), ['regra', 'aparelho'])
+
+    def test_amplifier(self):
+        cena = indoors('amplificador', device='amplificador')
+        switch, use = ('apertar', 'feedback'), ('apertar', 'interact')
+        on, off = self.play(self.TAPE, switch, ('avisos', 0), switch, ('avisos', 0), cena=cena)[1::2]
+        self.assertEqual((on, off), (['Caixa ligada.'], ['Caixa desligada.']))
+        self.assertEqual(self.play(self.TAPE, ('energia', False), switch, ('avisos', 0), cena=cena)[-1], ['A caixa está sem energia.'])
+        took = [self.TAPE, use, ('avisos', 0), ('aparelho', BOX)]
+        out = self.play(*took, cena=cena)
+        self.assertEqual((out[1], out[2]['nas_maos']), (['Caixa nas mãos. Mire onde apoiar e use a mesma tecla.'], True))
+        _, refused, _, told, at, now = self.both(took, [test_itens.look([-2.5, 9, .5]), use, ('avisos', 0), test_itens.look([-1.2, 0, -1]), use, ('avisos', 0),
+                                                       ('lugar', BOX), ('aparelho', BOX)], cena=cena)
+        self.assertEqual((refused, told), (['Não há onde apoiar aqui. Mire no piso ou num móvel perto.'], ['Caixa apoiada.']))
+        self.near(at, [-1.2, 0, -1], .02)
+        self.assertFalse(now['nas_maos'])
+        # Numa parede, ela desce até o piso em frente. A tecla do som diz por que não serve, e desligada a de uso não a levanta.
+        wall, told, at = self.play(*took, AT_WALL, use, ('avisos', 0), ('lugar', BOX), cena=cena)[-3:]
+        self.assertEqual((wall, told), ('regra', ['Caixa apoiada.']))
+        self.near(at, [-.34, 0, -1], .03)
+        told = {'aviso_apoie': 'Apoie antes.', 'aviso_perto': 'Longe.', 'angulo': 360}
+        cena = indoors('amplificador', device='amplificador', values={'amplificador': told})
+        behind = test_itens.look([-1, .5, -1])
+        self.assertEqual(self.play(*took, ('avisos', 0), switch, ('avisos', 0), cena=cena)[-1], ['Apoie antes.'])
+        self.assertEqual(self.play(behind, switch, ('avisos', 0), ('ir', [[4, 0, -1], [4.9, 1.6, -1]]), switch, ('avisos', 0), cena=cena)[1::2],
+                         [['Caixa ligada.'], ['Longe.']])
+        cena = indoors('amplificador', device='amplificador', values={'amplificador': {'tecla_levanta': False}})
+        self.assertEqual(self.play(self.TAPE, use, ('aparelho', BOX), cena=cena)[-1]['nas_maos'], False)
+
     # Itens e aparelhos que escrevem no caderno.
 
     def notes(self, *steps, **options):
@@ -126,7 +216,7 @@ class Scene(test_casa.Walls):
 
     def test_the_key_that_opens_a_panel_closes_it_even_when_changed(self):
         cena = world('saude-do-jogador', 'inventario-e-deposito', 'camera-de-vigilancia', 'monitor', 'caderno',
-                     refs={'inventario-e-deposito': dict(deposito=TABLE)})
+                     properties={TABLE: {'deposito': 1}})
         opened = [('quadros', 2), ('ir', [[-1.4, 0, .3], [-.1, 1.4, .3]]), ('apertar', 'install'), ('apertar', 'install'), ('quadros', 5)]
         for action in ('clinic', 'inventory', 'monitor', 'notebook'):
             for changed in ({}, {action: dict(rotulo='Painel', tecla='U')}):
@@ -292,21 +382,21 @@ class Scene(test_casa.Walls):
         options = dict(cena=world('arma-de-fogo', values=self.GUN, rules={'ouve': test_itens.told_hits()}))
         aim, count = ('ir', [[-1.5, 0, .6], [-1.5, 1.2, 2.3]]), ('itens', 0)
         *_, told, clips, now = self.play(*self.DRAW, aim, self.FIRE, SHOWN, ('sons', 0), count, **options)
-        self.assertEqual((told, clips), (['Ana com 9', 'Tronco'], ['field_impact_stone']))
-        self.assertEqual((now['empunhado'], now['quantos']['municao']), ('arma', {'mao': 8, 'arma': 5}))
+        self.assertEqual((told, clips), (['Ana com 9', 'Tronco'], ['tiro']))
+        self.assertEqual((now['empunhado'], now['quantos']['municao']), ('espingarda', {'mao': 8, 'arma': 5}))
         empty = [*self.DRAW, aim, *[self.FIRE] * 6]
         self.assertEqual(self.play(*empty, SHOWN, ('sons', 0), self.FIRE, SHOWN, ('sons', 0), **options)[-2:],
                          [['A arma está vazia. Recarregue.'], ['trigger_click']])
         # No meio da recarga ela não atira; no fim dela, a munição passou.
         _, early, told, now = self.both([*empty, self.RELOAD, ('quadros', 40)], [self.FIRE, count, ('quadros', 100), SHOWN, count], **options)
-        self.assertEqual((early['quantos']['municao'], told, now['quantos']['municao']), ({'mao': 8}, ['Na arma: 6.'], {'mao': 2, 'arma': 6}))
+        self.assertEqual((early['quantos']['municao'], told, now['quantos']['municao']), ({'mao': 8}, ['Aguarde o fim da recarga.', 'Na arma: 6.'], {'mao': 2, 'arma': 6}))
 
     def test_a_tired_player_misses_more(self):
         # Sem abertura, os nove projéteis vão juntos: o que muda é a mira.
         def miss(*before):
             out = []
             for wait in range(0, 60, 7):
-                cena = world('arma-de-fogo', values={'arma-de-fogo': {'projeteis': 1, 'abertura': 0, 'tremor': .05}}, rules={'ouve': ACROSS})
+                cena = world('arma-de-fogo', values={'arma-de-fogo': {'projeteis': 1, 'abertura': 0, 'tremor': 5}}, rules={'ouve': ACROSS})
                 shown = self.play(*before, *self.DRAW, ('ir', [[-4.4, 0, -1], [0, 1.6, -1]]), ('quadros', wait), self.FIRE, SHOWN, cena=cena)[-1]
                 out += [abs(float(one.replace(',', '.')) - 4.3) for one in shown if one[0].isdigit()]
             return max(out)
@@ -314,10 +404,14 @@ class Scene(test_casa.Walls):
 
     def test_gun_refusals_and_steady_aim(self):
         options = dict(cena=world('arma-de-fogo', values=self.GUN))
-        self.assertEqual(self.play(*self.DRAW, self.RELOAD, SHOWN, **options)[-1], ['Não há o que recarregar.'])
+        self.assertEqual(self.play(*self.DRAW, self.RELOAD, SHOWN, **options)[-1], ['A arma já está cheia.'])
+        dry = world('arma-de-fogo', values={'arma-de-fogo': dict(municao_na_arma=0, municao_inicial=0, guardar_ao_repetir=False, aviso_na_mao='Na mão.')})
+        self.assertEqual(self.play(*self.DRAW, self.RELOAD, SHOWN, cena=dry)[-1], ['Na mão.', 'Não há munição para recarregar.'])
+        *_, told, now = self.play(*self.DRAW, ('avisos', 0), self.DRAW[-1], SHOWN, ('itens', 0), cena=dry)
+        self.assertEqual((told, now['empunhado']), (['Na mão.'], 'espingarda'))
         self.assertEqual(self.play(('quadros', 2), self.FIRE, **options), [''])  # Sem ela na mão, a tecla fica livre.
         self.assertEqual(self.play(*self.DRAW, SHOWN, cena=world('arma-de-fogo', values={'arma-de-fogo': {'comeca_com': 0}}))[-1], ['Você não tem uma arma.'])
-        self.assertEqual(self.play(*self.DRAW, ('apertar', 'brace'), ('firme', 0), ('quadros', 360), ('firme', 0), **options)[-2:], [True, False])
+        self.assertEqual(self.play(*self.DRAW, ('apertar', 'brace'), ('firme', 0), ('quadros', 480), ('firme', 0), **options)[-2:], [True, False])
 
     def test_the_wound_tells_a_shot_from_a_blow(self):
         cena = world('arma-de-fogo', 'ferramenta-de-golpe', 'ferimento-de-pessoa', 'luto-e-desconfianca')
@@ -363,11 +457,11 @@ class Scene(test_casa.Walls):
 
     def test_support_gives_way_after_the_warning(self):
         support = 'A/switch/parede'
-        cena = world('ferramenta-de-golpe', 'estrutura-danificada', 'apoio-que-cede', refs={'apoio-que-cede': {'apoio': support}},
+        cena = world('ferramenta-de-golpe', 'estrutura-danificada', 'apoio-que-cede', properties={support: {'apoio': 1}},
                      values={'estrutura-danificada': {'raio': .2}, 'apoio-que-cede': {'espera': 1}}, layout={support: [-.11, 1.4, -.6]},
                      rules={'queda': heard('desabou')})
         hit = [('quadros', 2), ('apertar', 'hammer'), AT_WALL, self.FIRE]
-        warned, small, early, large, texts = self.play(*hit, ('quadros', 30), SHOWN, ('casa', WALL), ('quadros', 50), ('casa', WALL), ('quadros', 18),
+        warned, small, early, large, texts = self.play(*hit, ('quadros', 30), SHOWN, ('casa', WALL), ('quadros', 24), ('casa', WALL), ('quadros', 18),
                                                        ('casa', WALL), SHOWN, cena=cena)[2:]
         self.assertEqual(warned, ['O golpe abriu a estrutura da casa.', 'O apoio estalou! Afaste-se.'])
         self.assertEqual(early['pedras'], small['pedras'])
@@ -579,6 +673,33 @@ class Scene(test_casa.Walls):
         far, near, again, _, left, now = self.both(arm, [walk(1.6), SHOWN, walk(.8), SHOWN, walk(2.3), walk(.8), SHOWN, press, SHOWN, ('itens', 0)], cena=cena)
         self.assertEqual((far, near, again, left), ([], ['A armadilha pegou: Ana.'], [], ['Armadilha recolhida.']))
         self.assertEqual((now['quantos']['armadilha'], now['colocados']), ({'mao': 1}, {}))
+        only = ('ir', [[-2, 0, 0], [-2.5, 0, .5]])
+        self.assertEqual(self.play(*arm, only, press, cena=cena)[-1], '')  # Só havia uma: a tecla fica livre.
+        cena = world('armadilha', values={'armadilha': {'so_parede': True, 'aviso_longe': 'Mire numa parede.', 'aviso_sem': 'Sem armadilha.'}})
+        wall = ('ir', [[-1.4, 0, .3], [-.1, 1.4, .3]])
+        self.assertEqual(self.play(*arm, wall, press, SHOWN, only, wall, ('ir', [[-1.4, 0, 1.5], [-.1, 1.4, 1.5]]), press, SHOWN, cena=cena)[1::2][:3],
+                         [['Mire numa parede.'], ['Armadilha armada.'], ['Sem armadilha.']])
+
+    def test_a_device_registers_one_at_a_time_in_the_order_of_its_groups_and_within_its_hours(self):
+        fix = [('mover', [ANA, [-2, 0, 1.8]]), ('mover', [RUI, [-2.6, 0, 1.8]]), ('quadros', 2), ('ir', [[-1.4, 0, .3], [-.1, 1.4, .3]]),
+               ('apertar', 'install'), SHOWN, ('apertar', 'install'), ('quadros', 30), SHOWN]
+        def seen(**values):
+            return self.play(*fix, cena=world('camera-de-vigilancia', values={'camera-de-vigilancia': values}))[-1]
+        self.assertEqual(len(seen(grupo='npc')), 2)  # O aviso de que fixou e um registro, com dois no quadro.
+        self.assertEqual(seen(grupo='criatura,jogador,npc')[1:], ['Câmera: bane no quadro.'])
+        # A partida começa à meia-noite; o turno pode atravessá-la.
+        self.assertEqual(len(seen(grupo='npc', vigiar_de=21 * HOUR, vigiar_ate=6 * HOUR)), 2)
+        self.assertEqual(seen(grupo='npc', vigiar_de=6 * HOUR, vigiar_ate=21 * HOUR), ['Câmera fixada.'])
+
+    def test_a_device_that_does_not_come_to_the_hand_alone_waits_for_it(self):
+        cena = world('camera-de-vigilancia', values={'camera-de-vigilancia': {'empunhar_sozinho': False, 'angulo_recolher': 54}})
+        wall, beside = ('ir', [[-1.4, 0, .3], [-.1, 1.4, .3]]), ('ir', [[-1.4, 0, .3], [-.1, 1.4, .8]])
+        install = ('apertar', 'install')
+        out = self.play(('quadros', 2), wall, install, ('empunhar', 'camera'), install, ('empunhar', ''), install, ('itens', 0),
+                        ('empunhar', 'camera'), beside, install, ('itens', 0), cena=cena)
+        kept, taken = [one for one in out if isinstance(one, dict)]
+        self.assertEqual((len(kept['colocados']), taken['colocados'], taken['quantos']['camera']), (1, {}, {'mao': 2}))
+        self.assertEqual([one for one in out if one in ('', 'regra')].count('regra'), 2)
 
     def test_a_change_of_form_in_sight_is_noted(self):
         feed = (graph({'e': ('acao.pedida', {'acao': 'evacuate'}), 'dar': ('criatura.alimentar', {'criatura': 'c', 'alimento': 'carne', 'quantidade': 1})},

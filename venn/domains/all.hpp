@@ -34,7 +34,8 @@ struct SceneStage {
     Actors* actors;        // Nulo: o jogo abriu sem elenco.
 };
 // Cria o sistema de um domínio e liga o ponteiro dele em Systems. Nunca devolve nulo. O jogo põe o sistema em
-// Systems::domains, avança-o depois dos blueprints e zera o ponteiro ao fechar; numa ocorrência, só depois de o jogador andar.
+// Systems::domains, avança-o depois dos blueprints e zera o ponteiro ao fechar; numa ocorrência, é ela quem o avança,
+// depois das teclas do quadro.
 // Quando um sistema fecha, o jogador ainda existe, mas o editor já pode ter refeito a casa.
 using OpenDomain = std::unique_ptr<Domain> (*)(const SceneStage&);
 
@@ -88,6 +89,9 @@ inline constexpr std::initializer_list<OpenDomain> domainOpeners = {
 inline constexpr std::initializer_list<OpenDomain> occurrenceOpeners = {
 #if __has_include("casa.hpp")
     openHouse,
+#endif
+#if __has_include("itens.hpp")
+    openItems,
 #endif
 #if __has_include("som.hpp")
     openSounds,

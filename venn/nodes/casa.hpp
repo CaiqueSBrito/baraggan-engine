@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -11,6 +12,16 @@
 namespace venn {
 
 class Ruins;
+
+// A estrutura de uma ocorrência, que é quem grava os rombos e os escombros dela.
+struct Structure {
+    static constexpr float reach = .6f; // Metros do ponto pedido até a parede ou o piso golpeado.
+    virtual ~Structure() = default;
+    virtual Ruins& ruins() = 0;
+    // `normal` zero: `point` não é uma superfície, e vai para a parede ou o piso mais perto. Vazio: não há nenhum;
+    // falso: o golpe não abriu nada.
+    virtual std::optional<bool> strike(glm::vec3& point, glm::vec3 normal, int force, float radius, const Target& by) = 0;
+};
 
 // Portas, móveis, estrutura e assentos da casa. A cena implementa e liga em Systems::house.
 // Os textos devolvidos são a causa de não ter feito, com o que fazer; vazio: fez.
@@ -34,7 +45,7 @@ struct House {
     // `at` pode ser qualquer lugar da cena; vale a parede ou o piso mais perto dele.
     virtual std::string strike(const Target& at, int force, float radius, const Target& by) = 0;
     // Numa ocorrência a estrutura já é dela: a casa usa a mesma, sem abrir outra.
-    virtual void share(Ruins& structure) = 0;
+    virtual void share(Structure& structure) = 0;
     virtual bool clear(float reach) = 0; // Falso: não há escombro parado na mira.
     virtual std::string_view sit(const Target& seat, float eyes) = 0;
     virtual Target seat() const = 0; // Vazio: de pé.

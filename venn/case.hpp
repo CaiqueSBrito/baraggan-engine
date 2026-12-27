@@ -8,15 +8,17 @@
 #include "exploration.hpp"
 #include "fallen.hpp"
 #include "habitat.hpp"
-#include "inventory.hpp"
 #include "nodes/caso.hpp"
+#include "nodes/itens.hpp"
 #include "occurrence.hpp"
 #include "occurrence_spec.hpp"
+#include "scene_targets.hpp"
 #include "tutorial.hpp"
 #include <SDL3/SDL_scancode.h>
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -34,20 +36,22 @@ struct Stance;
 struct View;
 namespace dialogue { struct Line; struct Topic; }
 
-// Ferramentas que o caso ainda não usa; o painel e a mensagem da retirada de escombro leem esta função.
-bool toolHasFunction(Tool tool);
+// Falso: ferramenta que o caso ainda não usa; o inventário e a tecla E dizem isso.
+bool toolHasFunction(std::string_view tool);
 
-class Case : public Dossier {
+class Case : public Dossier, public BagSheet {
 public:
     std::string reportTitle() const override;
     std::vector<Line> reportLines() const override;
     Notebook::Sources sources() override;
     std::string controls() const override;
     std::string stakes() const override;
+    std::string bagTitle() const override;
+    std::vector<Line> bagLines() const override;
+    Row bagRow(std::string_view item, int held) const override;
     std::string tip() const override { return "F2 pula a rota guiada"; }
     Story& story() const { return *systems_->story; }
     std::string_view page() const { return systems_ ? systems_->story->page() : std::string_view{}; } // Folha aberta; vazio: nenhuma.
-    bool interviewing() const { return interview_; }
     std::filesystem::path file() const; // Do save desta ocorrência.
     explicit Case(const Room& room, const OccurrenceSpec& spec, Playable who);
     bool vennCast() const { return spec_.venn(); }
@@ -55,11 +59,12 @@ public:
     float hours() const;
     // O mesmo relógio em segundos: quanto correu nesta partida e a hora do dia em que ela começou.
     double seconds() const { return double(state.elapsed)*clockScale; }
+    float pace() const; // Quantas vezes a vigília apressa o relógio agora.
     double startSecond() const { return startSeconds; }
     // Moradores do elenco, mortos e criaturas, para os alvos dos blueprints.
     void beings(std::vector<Being>& out) const;
-    // Disparos desde a abertura; cada aumento é um tiro para a população da rua.
-    unsigned shots() const { return shots_; }
+    // Onde um golpe pega o elenco ou uma criatura do manifesto.
+    std::optional<SceneTargets::Touch> touch(glm::vec3 from, glm::vec3 way, float reach) const;
     const Playable& who() const { return who_; }
     // Quem joga num lugar pelo id; id inexistente é erro de dados.
     static Playable playerIn(const Room& room, std::string_view id);
@@ -70,12 +75,17 @@ public:
     struct Impact {
         glm::vec3 point;
         uint32_t destruction = 5, centimeters = 46; // PD e raio do rombo.
-        bool creature = false;
+        bool creature = false; // Não foi o jogador.
         glm::vec3 normal{}; // Só para a poeira; não vai para o save.
     };
+    bool props(const Target& who) const; // É o apoio que ainda não cedeu.
+    glm::vec3 giveWay(int force, float radius); // O apoio cede neste quadro; devolve onde.
+    // O ponto está dentro de uma parede ou de um piso da casa, e não de móvel, porta ou terreno.
+    bool structural(glm::vec3 contact) const;
     static constexpr size_t shotLimit = 12, breachLimit = 12; // Os mesmos de scene/incident.py.
     std::vector<Impact> impacts;
-    // O golpe de uma criatura rompeu a casa.
+    void ruptured(const Impact& impact); // A casa se abriu: a poeira, o som e o prejuízo.
+    // O golpe de uma criatura do manifesto rompeu a casa.
     void breached(const Impact& impact, const View& view);
     struct WallImpact { glm::vec3 point, normal; bool mineral, collapse; };
     std::vector<WallImpact> wallImpacts;
@@ -86,12 +96,14 @@ public:
     static bool queues(SDL_Scancode key);
     // Chegam às regras na hora, até sentado, pausado ou com um painel do caso aberto.
     static bool instant(SDL_Scancode key);
+    bool blocks(SDL_Scancode key) const; // Uma destas não chega às regras agora.
     // Valem até na conversa e com qualquer folha aberta.
     static bool always(SDL_Scancode key);
     void key(SDL_Scancode scancode);
     void release(SDL_Scancode scancode);
     bool escape();
-    void advance(Exploration&, View&, Audio&, Incident&, float dt);
+    // `scene`: os sistemas da cena andam no meio do quadro, depois das teclas e do relógio. Parada ou recém-carregada, não andam.
+    void advance(Exploration&, View&, Audio&, Incident&, float dt, const std::function<void()>& scene);
     // `passed`: segundos decorridos neste quadro, já com a pressa da vigília.
     void advanceCreatures(Exploration&, const View&, const Acoustics&, float passed);
     // NPCs dos blueprints como as criaturas os deixaram.
@@ -106,13 +118,13 @@ public:
     bool lying(int slot) const { return fallen_ && fallen_->hips(bodyId(slot)).has_value(); }
     // Atualiza as marcas nos corpos do elenco; chamar antes de cada Actors::animate.
     void dress();
-    // O que não obedece mais aos blueprints: o NPC que é do elenco ou morreu, e o aparelho que captureDevices desenha.
+    // O NPC que é do elenco ou morreu: não obedece mais aos blueprints.
     bool claims(std::string_view id) const;
     // `reticle`: posição da mira na tela, de 0 a 1. Devolve o topo das legendas, em pixels.
     float draw(glm::vec2 reticle = glm::vec2(.5f), float subtitleScale = 1.f);
     // O que o corpo do jogador e a câmera precisam saber do caso neste quadro.
     Stance stance(const View&) const;
-    bool paused() const { return (inventoryOpen_ && page().empty()) || externalPause_; }
+    bool paused() const { return (items().bagOpen() && page().empty()) || externalPause_; }
     void setExternalPause(bool paused) { externalPause_ = paused; }
     void requestSave() { store({},true); }
     void requestLoad() { store({},false); }
@@ -125,6 +137,7 @@ public:
     enum class Outcome : uint8_t { Open, Success, Partial, Failure };
     // Os de `Story`, na ordem de Outcome, sem Open.
     static constexpr std::array<std::string_view, 3> outcomeNames{"sucesso", "parcial", "fracasso"};
+    static constexpr std::array<std::string_view,3> watchers{"camera","sensor","armadilha"}; // Itens que registram; o save guarda o lugar deles aqui.
     Outcome outcome() const;
     bool finished() const { return systems_ && !story().result().empty(); }
     double fact(std::string_view name) const; // Ver partida.dado.
@@ -134,22 +147,18 @@ public:
     bool allowsInteraction(const Exploration&) const;
     bool seated() const { return inCab_; }
     void rebuild();
-    void captureDevices(Renderer&, View&);
+    // Um aparelho com o painel aberto: as teclas que ele não usa seguem para a ocorrência.
+    bool operating() const;
     bool pointerOpen() const;
     bool monitorOpen() const;
     bool photoMode() const;
     bool openInterview(int resident);
-    bool inventoryOpen() const { return inventoryOpen_; }
-    Refusal withdrawItem(Tool tool); // caçamba -> mão; exige estar junto à caçamba
-    Refusal storeItem(Tool tool);    // mão -> caçamba; exige estar junto à caçamba
-    Refusal equipItem(Tool tool);    // equipa a unidade da mão ou o equipamento à parte
-    void stowTool();                 // guarda a ferramenta equipada; a unidade fica na mão
+    std::string_view shown() const { return feedbackHold_ > 0.f ? std::string_view(feedback_) : std::string_view{}; }
 
 private:
     friend struct Pilot;
     friend class CaseControl;
     friend struct CaseSnapshot;
-    enum class DeviceKind : uint8_t { Camera, Sensor, Trap };
     enum class Evidence : uint8_t { Denial, Appetite, Fever, Television, Party, Clock, Laundry, Bed,
                                    Seal, Trail, Work, DarenRecovered, Body, Meal, Count };
     enum class DoorVisit : uint8_t { Waiting, Knocked, Open, Received };
@@ -157,14 +166,8 @@ private:
     enum class Section : uint8_t { Report, Matters, People, Routine, Evidence, Photo, After, Count };
     static constexpr std::array sectionNames{"Relato", "Assuntos", "Pessoas", "Rotina",
                                              "Provas", "Foto", "Depois"};
-    struct Device {
-        DeviceKind kind{};
-        glm::vec3 position{}, forward{};
-        float nextSample{};
-        bool spent{};
-    };
     struct Sample {
-        DeviceKind kind{};
+        uint8_t kind{}; // Em `watchers`.
         glm::vec3 origin{}, position{};
         float elapsed{};
         int actor = -1; // A partir de ActorCount, uma das `creatures`.
@@ -180,7 +183,6 @@ private:
     struct Blow { std::string id; ragdoll::Impulse impulse; int frames{}; };
 
     static constexpr float clockScale = 12.f;
-    static constexpr float cargoRange = 2.2f; // alcance da caçamba em metros: J, prompt e painel
     static constexpr std::size_t maximumSamples = 512;
     static constexpr std::array speakers{"Mara", "Daren", "Lia", "Nilo", "Parasita"};
     static constexpr std::array residentIds{"mara", "daren", "lia", "nilo", "parasite"};
@@ -196,9 +198,6 @@ private:
     static constexpr glm::vec3 sofa{.65f,1.10f,.89f}; // Ponto de alcance acima do assento para não bloquear a linha de visão.
     static constexpr glm::vec3 money{1.4f, 1.0f, 1.7f}; // Reserva junto à mesa de cabeceira.
     static constexpr std::array deviceNames{"Câmera", "Sensor", "Armadilha"};
-    // Carga da VIG-001 que o inventário começa com: caçamba, mão, armadilhas e martelo.
-    static constexpr Loadout startingLoadout{{3, 2, 1, 1, 1, 1, 0}, {0, 0, 0, 0, 0, 0, 1}, 1, true};
-    static Loadout loadoutOf(const Playable& who); // Carga de quem joga: a da VIG-001 sem o que ele não carrega.
     static constexpr std::array evidenceTitles{"A denúncia", "Apetite e perda de peso", "Febre no sofá",
         "A televisão", "A festa", "Relógio caído", "Manchas na lavanderia", "Rastro junto à cama",
         "Fechadura e fresta", "Rastro recente", "Registro da obra", "Depois da queda", "Corpo do VIG-001",
@@ -231,7 +230,7 @@ private:
         }
     };
     Gates interviewGates(int resident) const;
-    Gates actionGates(SDL_Scancode, const View&) const;
+    Gates actionGates(SDL_Scancode) const;
     Gate topicGate(const dialogue::Topic&) const;
     static std::span<const char* const> interviewTerms(std::string_view title);
     static const dialogue::Topic* topic(std::string_view id);
@@ -239,7 +238,6 @@ private:
     // Personagem mais próximo no raio, até limit; -1 quando não há.
     std::pair<int,float> figure(glm::vec3 origin, glm::vec3 direction, float limit) const;
     bool at(const View&, glm::vec3 point, float reach) const;
-    bool nearCargo(const View&) const; // junto à caçamba: mesma distância do J
     int nearbyResident(const View&, float reach, bool aliveOnly = true) const;
     int casualtyAimed(const View&) const;
     bool atPassengerDoor(const View&) const; // a pé, ao lado do banco do passageiro da F-1000
@@ -247,11 +245,8 @@ private:
     bool atWatchPoint(const View&, float reach) const; // pontos de vigília do manifesto
     bool focusedOnHouse(const Exploration&) const; // A mira está em algo da casa que responde ao E.
     void updatePrompt(const Exploration&, const View&);
-    void drawInventory(); // painel do inventário; lê cargoReach_ e chama as funções do caso
     bool placingCamera() const; // câmera na mão, pronta para fixar onde mira
-    void updateCameraPlacement(const Exploration&, const View&);
     void act(Exploration&, View&, Audio&, SDL_Scancode);
-    void placeTrap(Exploration&, const View&);
 
     // Vazio: feito; senão, a causa, e nada mudou.
     std::string save(const Exploration&, const View&, const Rubble*);
@@ -259,7 +254,6 @@ private:
     void showNotice();
     static std::string newOccurrenceId();
     void talk(const dialogue::Line&, Evidence = Evidence::Count);
-    void settleRecorder(); // a unidade do inventário acompanha o gravador: em mãos, na caçamba ou apoiado no cenário
     void addEvidence(Evidence);
     void stopTalking();
     void closeInterview();
@@ -274,23 +268,22 @@ private:
     const dialogue::Topic* interviewTopicAt(int resident, int section, int index) const;
     bool interviewTopicVisible(int resident, const dialogue::Topic&) const;
     bool interviewTermsMatch(const char* title) const;
-    void sample(const View&, Audio&);
+    void sample(Audio&);
+    int slotOf(const Target& who) const;
+    const Thing* castOf(int resident) const; // O NPC da planta que ele é; nulo: não há.
     bool sees(const View&, const Creature&, float reach) const;
     // Fere e avisa conforme o que as criaturas fizeram; true se o jogador precisa reagir.
     bool heedCreatures(const Exploration&, const View&, std::span<const PlacedActor> persons);
     // O golpe com PD segue até a parede ou o piso adiante.
     void batter(const Exploration&, const Creature&, const CreatureEvent&);
-    // O corpo é parede ou piso de uma casa, e não móvel, porta ou terreno.
-    bool structural(const Exploration&, int body, glm::vec3 contact) const;
     void saveCreatures(nlohmann::json&) const;
     void loadCreatures(const nlohmann::json&);
     // Quem uma criatura percebeu; vazio quando é um som sem dono.
     std::string presenceName(int presence) const;
-    std::string_view amplifierNear(const View&, float reach) const; // a caixa na mira ou, sem mira, a que está ao alcance
     void advanceSound(const Exploration&, const View&, Audio&, float);
     void advanceReception(Exploration&, const View&, float);
-    void strike(const Exploration&, const View&, Audio&);
-    void advanceStructure(Exploration&, const View&, Audio&, float);
+    void struck(std::span<const Items::Pellet> pellets);
+    void collapse(Exploration&, const View&, Audio&);
     // Integração dos módulos de gameplay.
     void wireModules();                // vínculos do ctor: consequências, clínica e rota do tutorial
     void feedConsequences(const Exploration&, const View&); // pose, caminhonete, móveis, reserva e habitabilidade
@@ -304,6 +297,15 @@ private:
     std::size_t tracesCollected() const;
     void bolt(Exploration&, int door, bool shut);
 
+    Items& items() const { return *systems_->items; }
+    Devices& gadgets() const { return items().gadgets(); }
+    CameraSurveillance& cameras() const { return items().cameras(); }
+    int loaded() const { return items().count("municao",Items::chamber); }
+    int reserve() const { return items().count("municao",Items::hand); }
+    bool supplied() const { return items().count("municao",Items::depot) == 0; } // O kit já saiu da caçamba.
+    nlohmann::json inventory() const; // Como o save e o controle local o escrevem.
+    void unequip();
+
     const Room& room_;
     Systems* systems_ = nullptr; // Os da cena, desde `arrive`.
     OccurrenceSpec spec_;      // manifesto da ocorrência: relógio, pagamento e pontos da casa
@@ -314,12 +316,10 @@ private:
     glm::vec3 collapsePoint_{}, trapHold_{};
     int frontDoor_ = -1;
     int backDoor_ = -1;
+    uint32_t supportPoint() const; // O índice do apoio entre os pontos do manifesto.
     int weakBody_ = -1;
-    std::vector<Device> devices_;
-    Devices electronics_;
     std::vector<glm::vec3> speakers_; // caixas tocando neste quadro
     glm::vec3 loudest_{};             // a que mais alcança a criatura
-    CameraSurveillance cameras_;
     std::vector<Sample> samples_;
     std::vector<Sample> album_;
     std::vector<Victim> victims_;
@@ -335,7 +335,6 @@ private:
     std::array<MarkList, ActorCount> castMarks_; // O que `state.actors[i].marks` mostra.
     std::array<uint8_t, Parasite> interviews_{};
     Playable who_;         // Quem joga: define a carga, o porte e a espingarda.
-    Inventory inventory_;  // ferramentas da caçamba e da mão; o save grava pelo id textual
     Consequences consequences_; // ferimentos, socorro, transporte, desfecho e pagamento
     Clinic clinic_;             // saúde do jogador e procedimentos de campo
     Tutorial tutorial_;          // lições contextuais, dificuldade e rota guiada
@@ -345,16 +344,16 @@ private:
     DoorVisit visit_{};
     Request request_{};
     Ticket ticket_{};
-    int loaded_{}, reserve_{}, parasiteHits_{}, received_{}, speed_{}; // `received_`: só do elenco; sem ele, os recibos estão em `Story`.
-    unsigned shots_{}; // disparos desde a abertura; o corpo toca o recuo quando muda
+    int parasiteHits_{}, received_{}, speed_{}; // `received_`: só do elenco; sem ele, os recibos estão em `Story`.
     int watchTarget_ = 2 * 3600, sampleCursor_{};
     float talkRemaining_{}, doorWait_{}, vulnerable_{};
-    float reloading_{}, collapseGrace_{}, alertTime_{}, soundBeat_{}, trapped_{};
+    float collapseGrace_{}; // Acima de zero, o apoio estalou e vai cair; quem conta a espera é a regra.
+    std::optional<Impact> falling_; // O golpe do apoio que cede neste quadro.
+    float alertTime_{}, soundBeat_{}, trapped_{};
     float feedbackHold_ = 6.f;
     std::string notice_; // Aviso de blueprint, aplicado depois das teclas do quadro.
     float noticeHold_{};
-    bool supplied_{}, watch_{}, braced_{};
-    bool inventoryOpen_{}, cargoReach_{}; // painel Inventário (Tab); cargoReach_: junto à caçamba, atualizado a cada quadro
+    bool watch_{};
     bool externalPause_{};
     uint64_t saveRevision_{};
     bool weakWarned_{}, structureFailed_{};

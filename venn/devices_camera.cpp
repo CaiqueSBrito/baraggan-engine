@@ -48,7 +48,6 @@ constexpr std::size_t saveFrameBudget = 4'300'000;
 constexpr std::uint64_t maximumPersistBytes = 8ull * 1024ull * 1024ull;
 constexpr int saveVersion = 1;
 constexpr double maximumCoordinate = 10000.0;
-constexpr std::uint64_t toggleSuppressionNs = 80'000'000ull;
 
 constexpr std::array<const char*, ActorCount> residentNames{"Mara", "Daren", "Lia", "Nilo", "Parasita"};
 constexpr std::array<float, ActorCount> residentHeights{1.62f, 1.76f, 1.63f, 1.23f, .43f};
@@ -301,14 +300,14 @@ int detectSubject(const Room& room, const View& view, const GameState& game,
 } // namespace
 
 struct CameraSurveillance::State {
-    bool album = true;
+    const GameState* cast = nullptr;
     std::vector<Record> records;
     std::uint64_t nextSerial = 1;
     std::uint64_t nextFrameId = 1;
     std::unordered_map<std::uint64_t, glm::vec3> targets;
     std::vector<std::pair<std::uint64_t, double>> lastCapture;
 
-    bool previewActive = false;
+    bool previewActive = false, previewAllowed = true;
     Placement previewPlacement;
     std::uint64_t previewTex = 0;
     double lastPreviewCapture = -1.0;
@@ -330,7 +329,6 @@ struct CameraSurveillance::State {
     Export pendingExport;
     std::string exportMessage;
     bool exportOk = false;
-    std::uint64_t suppressToggleUntil = 0;
 
     // Estado transiente do modo foto: não vai para save()/load().
     bool photoActive = false;
@@ -577,7 +575,6 @@ bool CameraSurveillance::Frame::valid() const {
 }
 
 CameraSurveillance::CameraSurveillance() : state(std::make_unique<State>()) {}
-CameraSurveillance::CameraSurveillance(bool album) : CameraSurveillance() { state->album = album; }
 CameraSurveillance::~CameraSurveillance() = default;
 CameraSurveillance::CameraSurveillance(CameraSurveillance&&) noexcept = default;
 CameraSurveillance& CameraSurveillance::operator=(CameraSurveillance&&) noexcept = default;
@@ -657,10 +654,15 @@ void CameraSurveillance::reconcile(const std::vector<Placement>& installed) {
     }
 }
 
+void CameraSurveillance::allowPreview(bool allowed) {
+    state->previewAllowed = allowed;
+    if (!allowed) setPreview(false, {});
+}
+
 void CameraSurveillance::setPreview(bool active, const Placement& placement) {
     if (!state) state = std::make_unique<State>();
     auto& data = *state;
-    if (!active) {
+    if (!active || !data.previewAllowed) {
         data.previewActive = false;
         data.previewPlacement = {};
         data.previewTex = 0;
@@ -683,25 +685,14 @@ void CameraSurveillance::setPreview(bool active, const Placement& placement) {
     }
 }
 
-void CameraSurveillance::capture(Renderer& renderer, View& view, const GameState& state,
-                                 double clockSeconds, bool record) {
-    shoot(renderer, view, double(state.elapsed), clockSeconds, record,
-          [&](const Placement& camera, Frame& frame, glm::vec3& target) {
-              View feedView = view;
-              feedView.eye = camera.position;
-              feedView.forward = unit(camera.forward);
-              frame.subject = detectSubject(renderer.room(), feedView, state, camera, target);
-          });
-}
+void CameraSurveillance::attach(const GameState& cast) { state->cast = &cast; }
+
+bool CameraSurveillance::attached() const { return state && state->cast; }
+
+bool CameraSurveillance::previewing() const { return state && state->previewActive; }
 
 void CameraSurveillance::capture(Renderer& renderer, View& view, double elapsed, double clockSeconds, bool record,
                                  const Framed& who) {
-    shoot(renderer, view, elapsed, clockSeconds, record,
-          [&](const Placement& camera, Frame& frame, glm::vec3&) { frame.name = who(camera); });
-}
-
-void CameraSurveillance::shoot(Renderer& renderer, View& view, double elapsed, double clockSeconds, bool record,
-                               const Subject& subject) {
     if (!this->state) this->state = std::make_unique<State>();
     auto& data = *this->state;
     applyPhotoView(renderer, view);
@@ -764,7 +755,12 @@ void CameraSurveillance::shoot(Renderer& renderer, View& view, double elapsed, d
             pending.frame.width = feedWidth;
             pending.frame.height = feedHeight;
             pending.target = camera.placement.position + unit(camera.placement.forward) * 2.f;
-            subject(camera.placement, pending.frame, pending.target);
+            if (data.cast) {
+                View feedView = view;
+                feedView.eye = camera.placement.position;
+                feedView.forward = unit(camera.placement.forward);
+                pending.frame.subject = detectSubject(renderer.room(), feedView, *data.cast, camera.placement, pending.target);
+            } else pending.frame.name = who(camera.placement);
         }
     }
     if (!data.pendingFeed && data.previewActive && now - data.lastPreviewCapture >= previewPeriod &&
@@ -815,12 +811,6 @@ void CameraSurveillance::shoot(Renderer& renderer, View& view, double elapsed, d
 void CameraSurveillance::draw() {
     if (!state) return;
     auto& data = *state;
-    const double wall = double(SDL_GetTicksNS()) * 1e-9;
-    const ImGuiIO& io = ImGui::GetIO();
-    if (data.album && !io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_M, false) &&
-        std::uint64_t(SDL_GetTicksNS()) >= data.suppressToggleUntil) {
-        data.setMonitorOpen(!data.monitorOpen);
-    }
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const ImVec2 workPos = viewport->WorkPos;
@@ -849,8 +839,6 @@ void CameraSurveillance::draw() {
             } else {
                 const ImVec2 origin = ImGui::GetCursorScreenPos();
                 ImGui::Dummy({256.f, 144.f});
-                ImGuiIO& mutableIo = ImGui::GetIO();
-                (void)mutableIo;
                 auto* drawList = ImGui::GetWindowDrawList();
                 drawList->AddRectFilled(origin, {origin.x + 256.f, origin.y + 144.f}, IM_COL32(8, 13, 18, 255));
                 drawList->AddRect(origin, {origin.x + 256.f, origin.y + 144.f}, IM_COL32(117, 124, 131, 255));
@@ -859,7 +847,7 @@ void CameraSurveillance::draw() {
                 drawList->AddText({origin.x + (256.f - text.x) * .5f, origin.y + (144.f - text.y) * .5f},
                                   IM_COL32(225, 219, 207, 230), label);
             }
-            if (data.album) {
+            if (data.cast) {
                 ImGui::TextColored({.96f, .76f, .48f, 1.f}, "%s", padHint("[P] Instalar câmera"));
                 ImGui::TextDisabled("Mire numa superfície a até 2,6 m.");
                 ImGui::TextDisabled("%s", padHint("[M] Monitor de câmeras"));
@@ -889,7 +877,7 @@ void CameraSurveillance::draw() {
 
     if (data.records.empty()) {
         ImGui::TextUnformatted("Nenhuma câmera instalada.");
-        if (data.album) {
+        if (data.cast) {
             ImGui::TextDisabled("%s", padHint("Equipe a câmera [3] e fixe com [P] numa parede.",
                                               "Equipe a câmera no inventário e fixe com {D-pad baixo} numa parede."));
             ImGui::TextDisabled("%s", padHint("[M] abre/fecha este monitor."));
@@ -951,7 +939,7 @@ void CameraSurveillance::draw() {
             else
                 ImGui::TextColored(muted, "Enquadramento: %s", residentNames[std::size_t(subject)]);
         } else {
-            if (data.album) ImGui::TextDisabled("Enquadramento: sem residente em linha de vista");
+            if (data.cast) ImGui::TextDisabled("Enquadramento: sem residente em linha de vista");
             else if (frame->name.empty()) ImGui::TextDisabled("Ninguém no quadro");
             else ImGui::TextColored(amber, "No quadro: %s", frame->name.c_str());
         }
@@ -1150,7 +1138,7 @@ void CameraSurveillance::draw() {
         : "Sincronizando quadro...";
     drawFrame(primary, data.primaryTex, data.shownPrimaryId, primarySize, primaryEmpty);
     drawFrameInfo(primary, "A:");
-    if (data.album) {
+    if (data.cast) {
         const bool canExport = primary && data.primaryTex != 0 && data.shownPrimaryId == primary->id;
         ImGui::BeginDisabled(!canExport);
         if (ImGui::Button("Exportar quadro ao Álbum")) {
@@ -1185,12 +1173,12 @@ void CameraSurveillance::draw() {
             ImGui::TextColored(amber, "Intervalo: %s",
                                intervalLabel(primary->clockSeconds, compared->clockSeconds).c_str());
         ImGui::EndGroup();
-    } else if (data.album && !data.compareView && data.exportMessage.empty()) {
+    } else if (data.cast && !data.compareView && data.exportMessage.empty()) {
         ImGui::TextDisabled("Exportação independente: o quadro vai ao Álbum do Caderno.");
     }
 
     ImGui::Separator();
-    if (!data.album) ImGui::TextDisabled("%s", padHint("Esc fecha - Esquerda/Direita quadro - Espaço reproduz",
+    if (!data.cast) ImGui::TextDisabled("%s", padHint("Esc fecha - Esquerda/Direita quadro - Espaço reproduz",
                                                        "{B} fecha - {LB}/{RB} quadro - {Y} reproduz"));
     else ImGui::TextDisabled("%s", padHint("Teclas: M abre/fecha - Esc fecha - Esquerda/Direita quadro - Espaço reproduz",
                                       "{B} fecha - {LB}/{RB} quadro - {Y} reproduz"));
@@ -1201,12 +1189,6 @@ void CameraSurveillance::draw() {
 bool CameraSurveillance::key(int scancode) {
     if (!state) return false;
     auto& data = *state;
-    const std::uint64_t now = SDL_GetTicksNS();
-    if (data.album && scancode == SDL_SCANCODE_M) {
-        data.setMonitorOpen(!data.monitorOpen);
-        data.suppressToggleUntil = now + toggleSuppressionNs;
-        return true;
-    }
     if (!data.monitorOpen) return false;
     if (scancode == SDL_SCANCODE_ESCAPE) {
         data.setMonitorOpen(false);
@@ -1418,7 +1400,6 @@ void CameraSurveillance::load(const nlohmann::json& data) {
         if (nextSerial == 0) throw std::runtime_error("proximo_registro inválido");
 
         auto fresh = std::make_unique<State>();
-        fresh->album = !state || state->album;
         fresh->nextSerial = nextSerial;
         std::uint64_t maximumSerial = 0;
         std::uint64_t maximumFrameId = 0;
@@ -1508,11 +1489,13 @@ void CameraSurveillance::load(const nlohmann::json& data) {
 void CameraSurveillance::adopt(CameraSurveillance&& staged) {
     if (this == &staged) return;
     const bool wasOpen = state && state->monitorOpen;
+    const GameState* const cast = state ? state->cast : nullptr;
     if (staged.state)
         state = std::move(staged.state);
     else
         state = std::make_unique<State>();
     auto& data = *state;
+    data.cast = cast;
     data.previewActive = false;
     data.previewPlacement = {};
     data.previewTex = 0;
@@ -1528,7 +1511,6 @@ void CameraSurveillance::adopt(CameraSurveillance&& staged) {
     data.exportMessage.clear();
     data.exportOk = false;
     data.lastCapture.clear();
-    data.suppressToggleUntil = 0;
     data.resetPhotoTransient();
     data.monitorOpen = wasOpen;
     if (data.monitorOpen) {

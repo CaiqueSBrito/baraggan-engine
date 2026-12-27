@@ -419,6 +419,7 @@ public:
                 {},
                 c.alive(),
             });
+            out.back().trappable = !s.bodiless;
         }
     }
 

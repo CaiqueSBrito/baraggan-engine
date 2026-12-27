@@ -1,6 +1,7 @@
 #include "all.hpp"
 #include "../audio.hpp"
 #include "../avatar.hpp"
+#include "../devices.hpp"
 #include "../dust.hpp"
 #include "../navigation.hpp"
 #include "../nodes/casa.hpp"
@@ -21,7 +22,6 @@ using glm::vec3;
 using snapshot::Json;
 
 constexpr float shutAngle = .03f, sealAngle = .05f; // Radianos: até onde a folha encosta, e até onde a vedação aguenta.
-constexpr float strikeReach = .6f;                  // Metros do ponto pedido até a parede ou o piso golpeado.
 constexpr float collapseHole = 1;                   // Rombo a partir do qual a poeira é a de um desabamento.
 constexpr std::string_view unset = "a parte \"casa\" do arquivo está errada";
 
@@ -128,23 +128,30 @@ public:
     }
 
     std::string strike(const Target& at, int force, float radius, const Target& by) override {
-        if (shared_) return "nesta ocorrência, os golpes na estrutura ainda não passam por blueprint. Remova o nó.";
         const vec3 asked = at.kind == Target::Kind::Point ? at.point : middle(at);
         vec3 point = asked;
         bool open = false;
         try {
-            if (!ruins().embed(point, strikeReach)) return {};
-            auto blows = blows_;
-            blows.push_back({point, std::uint32_t(force), std::uint32_t(std::lround(100 * radius)), 1});
-            open = ruins().rebuild(blows, false).kind == Ruins::Outcome::Kind::Broken;
-            if (open) blows_ = std::move(blows);
+            if (shared_) {
+                const auto struck = shared_->strike(point, at.kind == Target::Kind::Point ? at.normal : vec3(0), force, radius, by);
+                if (!struck) return {};
+                open = *struck;
+            } else {
+                if (!ruins().embed(point, Structure::reach)) return {};
+                auto blows = blows_;
+                blows.push_back({point, std::uint32_t(force), std::uint32_t(std::lround(100 * radius)), 1});
+                open = ruins().rebuild(blows, false).kind == Ruins::Outcome::Kind::Broken;
+                if (open) blows_ = std::move(blows);
+            }
         } catch (const std::runtime_error& cause) { // A estrutura não acompanha o pacote.
             return cause.what();
         }
         const vec3 way = at.kind == Target::Kind::Point && at.normal != vec3(0) ? at.normal : asked - point;
         const vec3 normal = glm::length(way) > 1e-3f ? glm::normalize(way) : vec3(0, 1, 0);
-        dust_.breach(point, normal, true, open && radius >= collapseHole, view_.time);
-        if (open) audio_.effect(2, point);
+        if (!shared_) { // Numa ocorrência, a poeira e o som são da estrutura dela.
+            dust_.breach(point, normal, true, open && radius >= collapseHole, view_.time);
+            if (open) audio_.effect(2, point);
+        }
         static const EventId struck = eventNamed("casa.golpeada");
         Signal fact{struck, {}, {}, {}};
         fact.out[0].target = {.kind = Target::Kind::Point, .point = point, .normal = normal};
@@ -155,10 +162,10 @@ public:
         return {};
     }
 
-    void share(Ruins& structure) override { shared_ = &structure; }
+    void share(Structure& structure) override { shared_ = &structure; }
     bool clear(float reach) override {
         const vec3 ahead = glm::normalize(view_.forward);
-        Ruins* const all = shared_ ? shared_ : ruins_ ? &*ruins_ : nullptr;
+        Ruins* const all = shared_ ? &shared_->ruins() : ruins_ ? &*ruins_ : nullptr;
         if (!all || !all->clear(view_.eye, ahead, reach)) return false;
         const float behind = reach + .4f; // A mão vai até o que estava atrás do escombro.
         player_.used(Handling::Take, {view_.eye + ahead * player_.gaze(view_, behind), -ahead});
@@ -180,7 +187,8 @@ public:
             auto grip = player_.knob(i, view_.eye);
             grip->point.y += lift;
             player_.used(how, *grip, i);
-        } else player_.used(how, player_.contact(view_, middle(at)));
+        } else if (const auto grip = systems_.targets->grip(at)) player_.used(how, {*grip, {0, 1, 0}});
+        else player_.used(how, player_.contact(view_, middle(at)));
     }
     bool can(Gear gear) const override { return player_.who().can(gear); }
     void torch(bool on) override { view_.flashlight = on && can(Gear::Flashlight); }
@@ -361,6 +369,8 @@ private:
     vec3 middle(const Target& target) const {
         const auto at = systems_.targets->at(target);
         const Thing* owner = thing(target);
+        if (owner && !owner->device.empty())
+            if (const auto center = centerOf(room_.devices, owner->id, *at)) return *center;
         if (owner && owner->body >= 0) {
             const Body& box = player_.solid(owner->body);
             return point(box.center, (box.bottom + box.top) * .5f);
@@ -412,7 +422,7 @@ private:
     float eyes_ = 0;
     std::vector<Ruins::Blow> blows_;
     mutable std::optional<Ruins> ruins_;
-    Ruins* shared_ = nullptr; // A da ocorrência, que a grava e avança.
+    Structure* shared_ = nullptr; // A da ocorrência, que a grava e avança.
 };
 
 } // namespace

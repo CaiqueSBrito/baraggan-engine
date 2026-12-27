@@ -210,7 +210,7 @@ Notebook::Sources Case::sources() {
         sources.floors.push_back(std::move(floor));
     }
     // Fitas arquivadas pelo gravador; a que toca fica marcada.
-    const auto tapes = electronics_.archivedTapes();
+    const auto tapes = gadgets().archivedTapes();
     for (std::size_t i = 0; i < tapes.size(); ++i) {
         char title[40];
         std::snprintf(title, sizeof title, "Fita %02zu · %s", i + 1,
@@ -219,12 +219,12 @@ Notebook::Sources Case::sources() {
     }
     bool playing = false;
     double position = 0.0;
-    const int transport = electronics_.tapeInTransport(playing, position);
+    const int transport = gadgets().tapeInTransport(playing, position);
     sources.playingTape = playing && transport >= 0 ? transport : -1;
     sources.tapeTime = position;
     sources.playTape = [this](int index) {
-        if (index < 0) electronics_.stopTransport();
-        else if (electronics_.loadArchiveTape(index)) electronics_.startPlayback(false);
+        if (index < 0) gadgets().stopTransport();
+        else if (gadgets().loadArchiveTape(index)) gadgets().startPlayback(false);
     };
     return sources;
 }
@@ -234,18 +234,17 @@ Tutorial::Context Case::tutorialContext(const Exploration& player) const {
     ctx.guideContext = true;
     ctx.inField = !inCab_;
     ctx.fieldFocused = !player.focused();
-    ctx.capturing = ctx.photo = cameras_.photoMode();
+    ctx.capturing = ctx.photo = cameras().photoMode();
     ctx.pageClinic = clinicOpen_;
-    ctx.pageKit = inventoryOpen_;
+    ctx.pageKit = items().bagOpen();
     ctx.cabin = ctx.seated = inCab_;
-    const auto equipped = inventory_.equipped();
-    ctx.aiming = equipped == Tool::Shotgun;
+    const auto equipped = items().wielded();
+    ctx.aiming = equipped == "espingarda";
     ctx.probing = player.inspection >= 0;
     ctx.handsOccupied = ctx.carrying = consequences_.carrying();
-    ctx.usingInstrument = equipped.has_value() || player.held >= 0;
+    ctx.usingInstrument = !equipped.empty() || player.held >= 0;
     ctx.watching = watch_;
-    ctx.cameraPreview = !inCab_ && page() != "caderno" && !finished() &&
-        equipped == Tool::Camera && inventory_.inHand(Tool::Camera) > 0;
+    ctx.cameraPreview = placingCamera();
     ctx.openingRoutePending = routePending_;
     ctx.openingStep = routePending_ ? routeStep_ : -1;
     ctx.away = clinic_.atHome();
@@ -256,7 +255,6 @@ Tutorial::Context Case::tutorialContext(const Exploration& player) const {
     ctx.wounded = clinic_.openWounds() > 0;
     ctx.canDepart = finished();
     ctx.corpseResting = !state.actors[Parasite].alive && consequences_.creatureBuried();
-    ctx.hammerEquipped = equipped == Tool::Hammer && inventory_.inHand(Tool::Hammer) > 0;
     ctx.hammerCut = weakBody_ >= 0 && player.target == weakBody_;
     ctx.canProbe = ctx.hammerCut && ctx.usingInstrument;
     const int victim = consequences_.fieldVictim();
@@ -287,8 +285,7 @@ void Case::advanceRoute() {
         if (interviews_[Mara] > 0) routeStep_ = 4;
         break;
     case 4: { // Instalação da câmera.
-        const auto installed = [this](const Device& device) { return device.kind == DeviceKind::Camera; };
-        if (std::any_of(devices_.begin(), devices_.end(), installed)) routeStep_ = 5;
+        systems_->targets->each("item:camera", [this](const Target&) { routeStep_ = 5; });
         break;
     }
     case 5: // Vigia na cabine encerra a rota.
@@ -309,7 +306,7 @@ std::string Case::controls() const {
         text += action.label;
         line = action.line;
     }
-    return text + "\n" + electronics_.controlsHelp();
+    return text + "\n" + gadgets().controlsHelp();
 }
 
 std::string Case::stakes() const {

@@ -1355,6 +1355,11 @@ bool Machine::emit(const Signal& signal, Host& host) {
     return heard;
 }
 
+void Machine::hear(Host& host) {
+    const Impl::Turn turn(*impl_, host);
+    impl_->drain(host);
+}
+
 bool Machine::request(ActionId action, const Aim& aim, Host& host, bool early) {
     return impl_->request(action, aim, host, early);
 }

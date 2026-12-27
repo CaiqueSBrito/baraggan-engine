@@ -1,23 +1,18 @@
 {
   "formato": 1,
   "id": "apoio-que-cede",
-  "versao": 1,
+  "versao": 2,
   "titulo": "Apoio que cede",
   "grupo": "Casa",
-  "descricao": "Um golpe na estrutura perto do apoio dá um aviso, e segundos depois o trecho desaba e o evento desabou é emitido com o apoio.",
+  "descricao": "Um golpe no apoio ou na estrutura perto dele dá um aviso, e segundos depois o trecho desaba e o evento desabou é emitido com o apoio. Um apoio cai por vez. Ponha a propriedade apoio no objeto ou na porta junto da parede ou do piso que vai ceder; numa ocorrência, o apoio pode ser um ponto dela.",
   "dono": "regra",
-  "refs": {
-    "apoio": {
-      "titulo": "Apoio",
-      "descricao": "O objeto, a porta ou o ponto junto da parede ou do piso que vai ceder."
-    }
-  },
+  "refs": {},
   "dados": {},
   "ajustes": {
     "raio_do_apoio": {
       "titulo": "Alcance do apoio",
-      "descricao": "Distância até o apoio em que um golpe o abala.",
-      "min": 0.2,
+      "descricao": "Distância até o apoio em que um rombo na estrutura o abala. Zero: só um golpe nele mesmo.",
+      "min": 0,
       "max": 10,
       "unidade": "m"
     },
@@ -45,51 +40,430 @@
       "min": 0,
       "max": 30,
       "unidade": "s"
+    },
+    "som_aviso": {
+      "titulo": "Som do estalo",
+      "descricao": "Som que o apoio faz ao ser abalado. Vazio: nenhum."
     }
   },
   "graph": {
     "formato": 2,
     "nodes": [
-      {"id": "golpeada", "type": "casa.golpeada", "values": {}, "x": 12, "y": 12},
-      {"id": "distancia", "type": "alvo.distancia", "values": {"b": "apoio"}, "x": 292, "y": 232},
-      {"id": "perto", "type": "valor.comparar", "values": {}, "operacao": "≤", "x": 572, "y": 232},
-      {"id": "no_apoio", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 12},
-      {"id": "uma_vez", "type": "fluxo.uma_vez", "values": {}, "x": 572, "y": 12},
-      {"id": "estalar", "type": "fluxo.esperar", "values": {"segundos": 0.4}, "x": 852, "y": 12},
-      {"id": "avisar", "type": "tela.avisar", "values": {}, "x": 1132, "y": 12},
-      {"id": "esperar", "type": "fluxo.esperar", "values": {}, "x": 1412, "y": 12},
-      {"id": "desabar", "type": "casa.golpear", "values": {"ponto": "apoio", "forca": 5}, "x": 1692, "y": 12},
-      {"id": "emitir", "type": "evento.emitir", "values": {"nome": "desabou", "alvo": "apoio"}, "x": 1972, "y": 12},
-      {"id": "ler_raio_do_apoio", "type": "variavel.ler", "values": {}, "variavel": "raio_do_apoio", "x": 292, "y": 342},
-      {"id": "ler_aviso", "type": "variavel.ler", "values": {}, "variavel": "aviso", "x": 852, "y": 342},
-      {"id": "ler_tempo_aviso", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 852, "y": 452},
-      {"id": "ler_espera", "type": "variavel.ler", "values": {}, "variavel": "espera", "x": 1132, "y": 342},
-      {"id": "ler_raio_da_queda", "type": "variavel.ler", "values": {}, "variavel": "raio_da_queda", "x": 1412, "y": 342}
+      {
+        "id": "golpeado",
+        "type": "golpe.acertou",
+        "values": {},
+        "x": 12,
+        "y": 12
+      },
+      {
+        "id": "e_apoio",
+        "type": "alvo.do_grupo",
+        "values": {
+          "grupo": "apoio"
+        },
+        "x": 292,
+        "y": 202
+      },
+      {
+        "id": "se_apoio",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 292,
+        "y": 12
+      },
+      {
+        "id": "dizer_golpeado",
+        "type": "evento.emitir",
+        "values": {
+          "nome": "apoio_abalado"
+        },
+        "x": 572,
+        "y": 12
+      },
+      {
+        "id": "golpeada",
+        "type": "casa.golpeada",
+        "values": {},
+        "x": 12,
+        "y": 487
+      },
+      {
+        "id": "cada",
+        "type": "fluxo.para_cada",
+        "values": {
+          "grupo": "apoio"
+        },
+        "x": 292,
+        "y": 487
+      },
+      {
+        "id": "dizer_perto",
+        "type": "evento.emitir",
+        "values": {
+          "nome": "apoio_abalado"
+        },
+        "x": 572,
+        "y": 487
+      },
+      {
+        "id": "ler_raio_do_apoio",
+        "type": "variavel.ler",
+        "variavel": "raio_do_apoio",
+        "values": {},
+        "x": 12,
+        "y": 772
+      },
+      {
+        "id": "estalou",
+        "type": "evento.recebido",
+        "values": {
+          "nome": "apoio_abalado"
+        },
+        "x": 12,
+        "y": 962
+      },
+      {
+        "id": "estado",
+        "type": "alvo.valor",
+        "values": {
+          "nome": "abalado"
+        },
+        "x": 292,
+        "y": 1152
+      },
+      {
+        "id": "de_pe",
+        "type": "valor.comparar",
+        "operacao": "<",
+        "values": {
+          "b": 2.0
+        },
+        "x": 572,
+        "y": 1152
+      },
+      {
+        "id": "se_de_pe",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 572,
+        "y": 962
+      },
+      {
+        "id": "avisar",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 852,
+        "y": 962
+      },
+      {
+        "id": "ler_aviso",
+        "type": "variavel.ler",
+        "variavel": "aviso",
+        "values": {},
+        "x": 572,
+        "y": 1342
+      },
+      {
+        "id": "ler_tempo_aviso",
+        "type": "variavel.ler",
+        "variavel": "tempo_aviso",
+        "values": {},
+        "x": 572,
+        "y": 1437
+      },
+      {
+        "id": "cede",
+        "type": "evento.recebido",
+        "values": {
+          "nome": "apoio_abalado"
+        },
+        "x": 12,
+        "y": 1627
+      },
+      {
+        "id": "estado_antes",
+        "type": "alvo.valor",
+        "values": {
+          "nome": "abalado"
+        },
+        "x": 292,
+        "y": 1817
+      },
+      {
+        "id": "inteiro",
+        "type": "valor.comparar",
+        "operacao": "=",
+        "values": {
+          "b": 0.0
+        },
+        "x": 572,
+        "y": 1817
+      },
+      {
+        "id": "se_inteiro",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 572,
+        "y": 1627
+      },
+      {
+        "id": "marcar",
+        "type": "alvo.gravar",
+        "values": {
+          "nome": "abalado",
+          "valor": 1
+        },
+        "x": 852,
+        "y": 1627
+      },
+      {
+        "id": "tocar",
+        "type": "som.tocar",
+        "values": {
+          "volume": 1
+        },
+        "x": 1132,
+        "y": 1627
+      },
+      {
+        "id": "esperar",
+        "type": "fluxo.esperar",
+        "values": {},
+        "x": 1412,
+        "y": 1627
+      },
+      {
+        "id": "caiu",
+        "type": "alvo.gravar",
+        "values": {
+          "nome": "abalado",
+          "valor": 2
+        },
+        "x": 1692,
+        "y": 1627
+      },
+      {
+        "id": "desabar",
+        "type": "casa.golpear",
+        "values": {
+          "forca": 5
+        },
+        "x": 1972,
+        "y": 1627
+      },
+      {
+        "id": "emitir",
+        "type": "evento.emitir",
+        "values": {
+          "nome": "desabou"
+        },
+        "x": 2252,
+        "y": 1627
+      },
+      {
+        "id": "ler_som_aviso",
+        "type": "variavel.ler",
+        "variavel": "som_aviso",
+        "values": {},
+        "x": 852,
+        "y": 1817
+      },
+      {
+        "id": "ler_espera",
+        "type": "variavel.ler",
+        "variavel": "espera",
+        "values": {},
+        "x": 1132,
+        "y": 1817
+      },
+      {
+        "id": "ler_raio_da_queda",
+        "type": "variavel.ler",
+        "variavel": "raio_da_queda",
+        "values": {},
+        "x": 1692,
+        "y": 1817
+      }
     ],
     "edges": [
-      ["golpeada.saida", "no_apoio.entrada"],
-      ["golpeada.ponto", "distancia.a"],
-      ["distancia.metros", "perto.a"],
-      ["ler_raio_do_apoio.valor", "perto.b"],
-      ["perto.resultado", "no_apoio.teste"],
-      ["no_apoio.verdadeiro", "uma_vez.entrada"],
-      ["uma_vez.saida", "estalar.entrada"],
-      ["estalar.saida", "avisar.entrada"],
-      ["avisar.saida", "esperar.entrada"],
-      ["esperar.saida", "desabar.entrada"],
-      ["desabar.saida", "emitir.entrada"],
-      ["ler_aviso.valor", "avisar.texto"],
-      ["ler_tempo_aviso.valor", "avisar.segundos"],
-      ["ler_espera.valor", "esperar.segundos"],
-      ["ler_raio_da_queda.valor", "desabar.raio"]
+      [
+        "golpeado.saida",
+        "se_apoio.entrada"
+      ],
+      [
+        "golpeado.alvo",
+        "e_apoio.alvo"
+      ],
+      [
+        "e_apoio.resultado",
+        "se_apoio.teste"
+      ],
+      [
+        "se_apoio.verdadeiro",
+        "dizer_golpeado.entrada"
+      ],
+      [
+        "golpeado.alvo",
+        "dizer_golpeado.alvo"
+      ],
+      [
+        "golpeada.saida",
+        "cada.entrada"
+      ],
+      [
+        "golpeada.ponto",
+        "cada.centro"
+      ],
+      [
+        "ler_raio_do_apoio.valor",
+        "cada.raio"
+      ],
+      [
+        "cada.corpo",
+        "dizer_perto.entrada"
+      ],
+      [
+        "cada.alvo",
+        "dizer_perto.alvo"
+      ],
+      [
+        "estalou.saida",
+        "se_de_pe.entrada"
+      ],
+      [
+        "estalou.alvo",
+        "estado.alvo"
+      ],
+      [
+        "estado.valor",
+        "de_pe.a"
+      ],
+      [
+        "de_pe.resultado",
+        "se_de_pe.teste"
+      ],
+      [
+        "se_de_pe.verdadeiro",
+        "avisar.entrada"
+      ],
+      [
+        "ler_aviso.valor",
+        "avisar.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar.segundos"
+      ],
+      [
+        "cede.saida",
+        "se_inteiro.entrada"
+      ],
+      [
+        "cede.alvo",
+        "estado_antes.alvo"
+      ],
+      [
+        "estado_antes.valor",
+        "inteiro.a"
+      ],
+      [
+        "inteiro.resultado",
+        "se_inteiro.teste"
+      ],
+      [
+        "se_inteiro.verdadeiro",
+        "marcar.entrada"
+      ],
+      [
+        "cede.alvo",
+        "marcar.alvo"
+      ],
+      [
+        "marcar.saida",
+        "tocar.entrada"
+      ],
+      [
+        "ler_som_aviso.valor",
+        "tocar.som"
+      ],
+      [
+        "cede.alvo",
+        "tocar.em"
+      ],
+      [
+        "tocar.saida",
+        "esperar.entrada"
+      ],
+      [
+        "ler_espera.valor",
+        "esperar.segundos"
+      ],
+      [
+        "esperar.saida",
+        "caiu.entrada"
+      ],
+      [
+        "cede.alvo",
+        "caiu.alvo"
+      ],
+      [
+        "caiu.saida",
+        "desabar.entrada"
+      ],
+      [
+        "cede.alvo",
+        "desabar.ponto"
+      ],
+      [
+        "cede.alvo",
+        "desabar.quem"
+      ],
+      [
+        "ler_raio_da_queda.valor",
+        "desabar.raio"
+      ],
+      [
+        "desabar.saida",
+        "emitir.entrada"
+      ],
+      [
+        "cede.alvo",
+        "emitir.alvo"
+      ]
     ],
-    "parameters": {"apoio": "alvo"},
+    "parameters": {},
     "variables": {
-      "raio_do_apoio": {"tipo": "number", "valor": 2, "ajustavel": true},
-      "espera": {"tipo": "number", "valor": 2.4, "ajustavel": true},
-      "raio_da_queda": {"tipo": "number", "valor": 1.2, "ajustavel": true},
-      "aviso": {"tipo": "text", "valor": "O apoio estalou! Afaste-se.", "ajustavel": true},
-      "tempo_aviso": {"tipo": "number", "valor": 4, "ajustavel": true}
+      "raio_do_apoio": {
+        "tipo": "number",
+        "valor": 2,
+        "ajustavel": true
+      },
+      "espera": {
+        "tipo": "number",
+        "valor": 2.4,
+        "ajustavel": true
+      },
+      "raio_da_queda": {
+        "tipo": "number",
+        "valor": 1.2,
+        "ajustavel": true
+      },
+      "aviso": {
+        "tipo": "text",
+        "valor": "O apoio estalou! Afaste-se.",
+        "ajustavel": true
+      },
+      "tempo_aviso": {
+        "tipo": "number",
+        "valor": 4,
+        "ajustavel": true
+      },
+      "som_aviso": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      }
     }
   }
 }

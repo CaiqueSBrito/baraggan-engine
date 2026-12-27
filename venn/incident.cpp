@@ -5,14 +5,16 @@
 #include "trace.hpp"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <ranges>
+#include <utility>
 
 namespace venn {
 
 Incident::Incident(const std::filesystem::path& packagePath, Renderer& target, Acoustics& paths, Audio& audio, const OccurrenceSpec& spec)
     : game(target.room(), spec, Case::playerIn(target.room(), spec.player)),
       renderer(target), acoustics(paths),
-      ruins(target, Demolition::load(std::filesystem::path(packagePath).replace_extension(".estrutura"), packagePath),
+      ruins_(target, Demolition::load(std::filesystem::path(packagePath).replace_extension(".estrutura"), packagePath),
             Case::shotLimit),
       parasite(spec.parasite) {
     game.attachMedia(target, audio);
@@ -29,12 +31,33 @@ void Incident::rebuild(std::vector<Case::Impact>& impacts, bool restore, const R
     blows.reserve(impacts.size());
     for (const auto& i : impacts) blows.push_back({i.point,i.destruction,i.centimeters,i.creature});
     using Kind = Ruins::Outcome::Kind;
-    const auto [kind,inert] = ruins.rebuild(blows,restore,saved);
+    const auto [kind,inert] = ruins_.rebuild(blows,restore,saved);
     for (const uint32_t i : std::views::reverse(inert)) impacts.erase(impacts.begin()+std::ptrdiff_t(i));
     if (kind == Kind::Same) return;
     game.rebuild();
     if (restore || kind == Kind::Whole) game.creatures.invalidate(); // `behavior` recomeça com a sessão carregada.
     else reroute();
+}
+
+std::optional<bool> Incident::strike(glm::vec3& point, glm::vec3 normal, int force, float radius, const Target& by) {
+    constexpr float skin = .02f; // Metros da superfície atingida até o miolo da parede.
+    const bool surface = normal != glm::vec3(0);
+    if (game.props(by)) {
+        point = game.giveWay(force,radius);
+        return true;
+    }
+    if (!(surface && game.structural(point)) && !ruins_.embed(point,surface ? skin : reach)) return std::nullopt;
+    const bool own = by.kind == Target::Kind::Player;
+    const auto past = size_t(std::ranges::count(game.impacts,!own,&Case::Impact::creature));
+    if (past >= (own ? Case::shotLimit : Case::breachLimit)) return false;
+    const Case::Impact blow{point,uint32_t(force),uint32_t(std::lround(100*radius)),!own,normal};
+    const size_t before = game.impacts.size();
+    game.impacts.push_back(blow);
+    rebuild(game.impacts,false);
+    if (game.impacts.size() == before) return false;
+    broken_ = true;
+    game.ruptured(blow);
+    return true;
 }
 
 void Incident::clearBreaches() {
@@ -62,7 +85,7 @@ void Incident::clearBreaches() {
     }
 }
 
-void Incident::advance(Exploration& player, View& view, Audio& audio, float dt) {
+void Incident::advance(Exploration& player, View& view, Audio& audio, float dt, const std::function<void()>& scene) {
     if (rubble) rubble->follow(renderer.world());
     auto& state = game.state;
     const auto revision = game.loadRevision;
@@ -70,17 +93,17 @@ void Incident::advance(Exploration& player, View& view, Audio& audio, float dt) 
     const float before = state.elapsed;
     {
         Span span(Slice::Game);
-        game.advance(player,view,audio,*this,dt);
+        game.advance(player,view,audio,*this,dt,scene);
     }
     const bool restored = revision != game.loadRevision;
-    const bool ruptured = ruins.applied() != game.impacts.size();
-    if (ruptured) rebuild(game.impacts,false);
+    const bool unapplied = ruins_.applied() != game.impacts.size(), ruptured = std::exchange(broken_,false) || unapplied;
+    if (unapplied) rebuild(game.impacts,false);
     if (restored) {
         if (parasite) behavior.emplace(renderer.room(),*parasite,acoustics,state);
         audio.reset();
     }
     const float step = game.paused() || restored ? 0.f : dt;
-    if (step > 0 && ruins.advance(step)) reroute();
+    if (step > 0 && ruins_.advance(step)) reroute();
     // O quadro da ruptura já paga o recorte; o som passa pelo rombo no seguinte.
     if (!ruptured) {
         Span span(Slice::Audio);
@@ -111,7 +134,7 @@ void Incident::advance(Exploration& player, View& view, Audio& audio, float dt) 
         game.advanceCreatures(player,view,acoustics,state.elapsed-before);
     }
     // Ainda neste quadro: um F5 no seguinte grava os rombos junto dos escombros deles.
-    if (const size_t first = ruins.applied(); first != game.impacts.size()) {
+    if (const size_t first = ruins_.applied(); first != game.impacts.size()) {
         rebuild(game.impacts,false);
         for (size_t i = first; i < game.impacts.size(); ++i) game.breached(game.impacts[i],view);
     } else if (step > 0 && rubble) clearBreaches();

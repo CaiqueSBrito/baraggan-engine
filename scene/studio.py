@@ -64,7 +64,7 @@ COUNTED_GEAR = ('camera', 'sensor', 'gravador', 'microfone', 'uv', 'termica', 'k
 PLAYER_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,31}')
 # Itens do jogo, em `studio.items`: id, campos e quantos cabem na mão, no limite de ITEM_LIMIT.
 ITEM_ID = re.compile(r'[a-z0-9][a-z0-9_-]{0,31}')
-ITEM_FIELDS = ('nome', 'modelo', 'maximo')
+ITEM_FIELDS = ('nome', 'modelo', 'maximo', 'visivel')
 ITEM_LIMIT = (1, 999)
 
 
@@ -687,6 +687,8 @@ def _validate_items(table):
         if 'maximo' in item and (type(item['maximo']) is not int or not ITEM_LIMIT[0] <= item['maximo'] <= ITEM_LIMIT[1]):
             raise Invalid(ident, 'items.maximo', 'valor fora do intervalo',
                           f'Use um inteiro de {ITEM_LIMIT[0]} a {ITEM_LIMIT[1]}')
+        if not isinstance(item.get('visivel', True), bool):
+            raise Invalid(ident, 'items.visivel', 'valor inválido', 'Use true ou false')
 
 
 def _validate_treatments(table):
@@ -1191,10 +1193,11 @@ def _arrange(doc, d, root, action):
         created = []
         items = entities(doc, d)
         found = library_blueprints.missing(d, root, action['library'])
-        values = next(entry for entry in library_blueprints.sets() if entry['id'] == action['library'])['valores']
+        chosen = next(entry for entry in library_blueprints.sets() if entry['id'] == action['library'])
+        library_blueprints.fill(d, chosen['dados'])
         for ident, title in found:
             owner, = _arrange(doc, d, root, dict(op='create_rule', name=title))
-            library_blueprints.insert(d, items | {owner: dict(kind='regra')}, ident, owner, {}, values.get(ident, {}))
+            library_blueprints.insert(d, items | {owner: dict(kind='regra')}, ident, owner, {}, chosen['valores'].get(ident, {}))
             created.append(owner)
         return created
     if op == 'create_light':

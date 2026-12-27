@@ -36,6 +36,7 @@ struct Targets {
     virtual std::optional<Target> named(std::string_view entity) const = 0; // Pelo ID da cena; nulo: não existe.
     virtual std::string saved(const Target&) const = 0;                     // O ID que volta por `named`; vazio se saiu da cena.
     virtual std::optional<glm::vec3> at(const Target&) const = 0;           // Nulo: já não existe. Point: o próprio ponto.
+    virtual std::optional<glm::vec3> grip(const Target&) const { return std::nullopt; } // Onde a mão o pega por cima; nulo: o ponto que se vê.
     virtual std::string_view name(const Target&) const = 0;                 // Como aparece para o jogador; vale até a cena mudar.
     // O que o caderno anota deste alvo; vale até a cena mudar. Vazio: saiu da cena.
     struct About { std::string_view id, name, note; };
@@ -46,6 +47,7 @@ struct Targets {
     virtual bool reaches(const Target& from, const Target& to) const = 0;
     virtual Target player() const = 0;
     virtual const Aim& aim() const = 0; // Uma consulta por quadro; vale até o próximo.
+    virtual const Aim& surface() const { return aim(); } // A mira só na casa e nas coisas dela: gente e item posto não contam.
     // As duas devolvem vazio quando fizeram e, quando não, a causa e o que fazer, sem mudar nada. O nó para com
     // "alvo.mostrar: <causa>" ou "alvo.mover: <causa>". O texto vale até a próxima chamada.
     virtual std::string_view show(const Target&, bool visible) = 0;

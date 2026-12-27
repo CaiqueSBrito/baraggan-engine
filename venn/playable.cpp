@@ -57,6 +57,7 @@ std::vector<ItemDef> itemsOf(const Json& items) {
         found->name = item.at("nome").get<std::string>();
         found->model = item.value("modelo",found->model);
         found->limit = item.value("maximo",found->limit);
+        found->visible = item.value("visivel",found->visible);
     }
     return out;
 }

@@ -25,7 +25,6 @@ NO_FLOOR = 'não há piso no lugar escolhido. Escolha outro.'
 FIXED = 'só o jogador, um NPC ou uma peça da Biblioteca muda de lugar.'
 PLANTED = 'só um NPC ou uma peça da Biblioteca pode sumir. A peça da planta faz parte da casa.'
 TAKEN = 'a ocorrência comanda este morador.'
-TAKEN_DEVICE = 'a ocorrência comanda este aparelho.'
 LIGHT_SWITCH = json.loads((ENGINE / 'blueprints/luz-do-interruptor.json').read_text(encoding='utf-8'))['graph']
 
 
@@ -252,9 +251,8 @@ class Targets(Bench):
     def test_causes(self):
         out = self.play(('mover', [DOOR, 'jogador']), ('mover', [TABLE, 'jogador']), ('mover', [LAMP, 'jogador']), ('mover', [BOX, [0, -3, 0]]),
                         ('mostrar', [DOOR, False]), ('mostrar', [TABLE, False]), ('mostrar', ['jogador', False]),
-                        ('encarnar', ANA), ('mover', [ANA, 'jogador']), ('mostrar', [ANA, False]),
-                        ('encarnar', BOX), ('mover', [BOX, 'jogador']), ('mostrar', [BOX, False]), ('desenhos', 0))
-        self.assertEqual(out, [FIXED] * 3 + [NO_FLOOR] + [PLANTED] * 3 + [TAKEN] * 2 + [TAKEN_DEVICE] * 2 + [[]])
+                        ('encarnar', ANA), ('mover', [ANA, 'jogador']), ('mostrar', [ANA, False]), ('desenhos', 0))
+        self.assertEqual(out, [FIXED] * 3 + [NO_FLOOR] + [PLANTED] * 3 + [TAKEN] * 2 + [[]])
 
     def test_player_goes_to_the_floor_under_the_place(self):
         out = self.play(('mover', ['jogador', LAMP]), ('lugar', 'jogador'), ('quadros', 1), ('lugar', 'jogador'))

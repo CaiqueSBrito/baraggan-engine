@@ -77,9 +77,19 @@ void colocar(NodeCall& call) {
 void recolher(NodeCall& call) {
     if (Items* items = comColocado(call, "item.recolher")) seguir(call, items->collect(call.target(0)));
 }
+void deposito(NodeCall& call) {
+    Items* items = itens(call, "item.deposito");
+    if (!items) return;
+    const std::string_view name = call.text(0);
+    for (const std::string_view article : {"o ", "a ", "os ", "as "}) if (name.starts_with(article) && name.size() > article.size()) {
+        items->setDepot(name, float(call.number(1)), call.text(2));
+        return call.go();
+    }
+    call.stop("item.deposito: comece o nome pelo artigo, como o depósito ou a caçamba.");
+}
 void painel(NodeCall& call) {
     if (Items* items = itens(call, "item.painel")) {
-        items->openBag(call.flag(0));
+        items->openBag();
         call.go();
     }
 }
@@ -109,7 +119,7 @@ void recarregar(NodeCall& call) {
 void vigiar(NodeCall& call) {
     if (Items* items = comColocado(call, "sensor.vigiar")) {
         items->watch(call.target(0), {std::string(call.text(1)), float(call.number(2)), float(call.number(3)),
-                                      float(call.number(4, 360)), float(call.number(5))});
+                                      float(call.number(4, 360)), float(call.number(5)), int(call.number(6)), int(call.number(7))});
         call.go();
     }
 }
@@ -126,6 +136,7 @@ void estado(NodeCall& call) {
         call.out(0, now.on);
         call.out(1, now.powered);
         call.out(2, now.held);
+        call.out(3, now.plugged);
     }
 }
 void pegar(NodeCall& call) {
@@ -136,14 +147,14 @@ void apoiar(NodeCall& call) {
 }
 void nasMaos(NodeCall& call) {
     if (const Items* items = itens(call, "aparelho.nas_maos")) {
-        const Target held = items->held();
+        const Target held = items->held(call.text(0));
         call.out(0, bool(held));
         if (held) call.out(1, held);
     }
 }
 void controles(NodeCall& call) {
     if (Items* items = comAparelho(call, "aparelho.painel")) {
-        items->openControls(call.target(0));
+        items->openControls(call.target(0), call.flag(1));
         call.go();
     }
 }
@@ -184,6 +195,7 @@ constexpr auto kEntries = std::to_array<NodeEntry>({
     {"item.empunhado", empunhado},
     {"item.colocar", colocar},
     {"item.recolher", recolher},
+    {"item.deposito", deposito},
     {"item.painel", painel},
     {"golpe.desferir", desferir},
     {"golpe.firmar", firmar},

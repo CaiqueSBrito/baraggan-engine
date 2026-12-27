@@ -143,7 +143,7 @@ struct Room {
     // Traz de `now`, a mesma casa mais tarde, as peças que uma regra moveu ou escondeu.
     void follow(const Room& now);
     uint32_t revision{}; // Outro a cada Studio::update, que refaz `triggers` e `things`.
-    uint32_t shifted{};  // Cresce quando uma regra move, esconde ou mostra uma peça; os navegadores se refazem.
+    uint32_t shifted{};  // Cresce quando uma peça sólida muda de lugar, some ou volta; os navegadores se refazem.
     // Pontos de pega dos objetos que os definem, no mundo; a mão vai até eles.
     std::map<std::string, glm::vec3, std::less<>> grips;
     // Puxador da folha `leaf` da porta `door`, do lado de `from`; `leaf` é o corpo que se move com ela.
@@ -244,6 +244,7 @@ public:
     // A partida acabou de voltar do arquivo: os nós que esperavam rodam outra vez, e as regras ouvem partida.carregou.
     void returned(View& view);
     void circuits(View& view, float dt);
+    void hear(); // As regras respondem já ao que os sistemas avisaram, sem esperar o próximo quadro.
     // Liga a gravação das falas, para a duração real.
     void attach(const Audio* audio) { sound = audio; }
     // Sistemas da cena para os blueprints; nulo: nenhum.
@@ -295,7 +296,7 @@ public:
     Body volume(const Thing& npc) const;
     // As marcas de um NPC da planta: as da máquina, se ele está nela; senão as da planta.
     std::span<const Mark> marks(const PlacedActor& placed) const;
-    // NPCs e aparelhos que a ocorrência comanda por conta própria: os blueprints não os mudam, e os NPCs saem de npcs().
+    // NPCs que a ocorrência comanda por conta própria: os blueprints não os mudam, e eles saem de npcs().
     void reserve(std::function<bool(std::string_view)> cast);
     // Varre uma esfera (raio zero: um raio) pela casa sólida, com portas e móveis onde estão.
     // `through`: os corpos desta peça não contam.
@@ -352,6 +353,7 @@ public:
     glm::vec3 feet() const { return {position.x, floor, position.y}; }
     // Desequilíbrio de quem anda; dura instantes e não é salvo.
     const Footing& balance() const { return footing; }
+    float exertion() const { return effort; } // De quem corre, de 0 a 1.
     static constexpr float standing = 1.78f; // olho em pé, do piso, qualquer que seja o ponto de partida
 
 private:

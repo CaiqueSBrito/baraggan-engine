@@ -312,7 +312,6 @@ void StoryState::check(const Json& in) const {
 
 void StoryState::clear() {
     records_.clear();
-    album_.clear();
     hidden_.clear();
     heard_.clear();
     talking_.clear();

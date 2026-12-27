@@ -1,4 +1,5 @@
 #include "scene_targets.hpp"
+#include "devices.hpp"
 #include "navigation.hpp"
 #include "view.hpp"
 
@@ -31,11 +32,10 @@ Kind kindOf(std::string_view group) {
     return found == std::end(groups) ? Kind::None : found->second;
 }
 
+vec3 unit(vec3 v) { return v / std::sqrt(glm::dot(v, v)); }
 vec3 middleOf(const Body& box) { return point(box.center, (box.bottom + box.top) * .5f); }
 
-std::string_view commanded(const Thing& owner) {
-    return owner.kind == Kind::Npc ? "a ocorrência comanda este morador." : "a ocorrência comanda este aparelho.";
-}
+constexpr std::string_view commanded = "a ocorrência comanda este morador.";
 
 Target row(const Room& room, const Thing& thing) { return {thing.kind, std::uint32_t(&thing - room.things.data()), 0}; }
 } // namespace
@@ -61,6 +61,7 @@ void SceneTargets::close() {
     sources_.clear();
     beings_.reset();
     aim_.reset();
+    surface_.reset();
     draw_ = nullptr;
     player_ = nullptr;
     room_ = nullptr;
@@ -77,6 +78,7 @@ void SceneTargets::frame(View& view) {
     if (!player_) return;
     view_ = &view;
     aim_.reset();
+    surface_.reset();
     beings_.reset();
     if (room_->revision != revision_) {
         for (const auto& [id, piece] : pieces_) player_->show(id, true);
@@ -86,7 +88,9 @@ void SceneTargets::frame(View& view) {
     }
 }
 
-void SceneTargets::add(std::function<void(std::vector<Being>&)> source) { sources_.push_back(std::move(source)); }
+void SceneTargets::add(std::function<void(std::vector<Being>&)> source, Strike strike) {
+    sources_.push_back({std::move(source), std::move(strike)});
+}
 
 const Thing* SceneTargets::thing(const Target& target) const {
     if (target.index >= room_->things.size() || target.serial) return nullptr;
@@ -97,12 +101,17 @@ const Thing* SceneTargets::thing(const Target& target) const {
 void SceneTargets::changed() {
     beings_.reset();
     aim_.reset();
+    surface_.reset();
 }
 
 const std::vector<Being>& SceneTargets::beings() const {
     if (beings_) return *beings_;
     auto& all = beings_.emplace();
-    for (const auto& source : sources_) source(all);
+    for (const auto& source : sources_) {
+        const std::size_t before = all.size();
+        source.beings(all);
+        if (source.strike) for (Being& one : std::span(all).subspan(before)) one.shaped = true;
+    }
     std::erase_if(all, [&](Being& one) {
         if (one.kind != Kind::Npc) return false;
         const Thing* placed = room_->thing(one.id);
@@ -158,10 +167,18 @@ Body SceneTargets::box(const Thing& owner) const {
 std::optional<vec3> SceneTargets::middle(const Target& target) const {
     if (const auto who = person(target)) return who->feet + vec3(0, chest * who->height, 0);
     if (const Thing* owner = thing(target)) {
+        if (!owner->device.empty())
+            if (const auto center = centerOf(room_->devices, owner->id, *at(target))) return center;
         if (owner->box) return middleOf(box(*owner));
         if (owner->body >= 0) return middleOf(player_->solid(owner->body));
     }
+    if (const Being* one = being(target)) return one->feet + vec3(0, one->height * .5f, 0);
     return at(target);
+}
+
+std::optional<vec3> SceneTargets::grip(const Target& target) const {
+    const Being* one = being(target);
+    return one ? one->grip : std::nullopt;
 }
 
 const SceneTargets::Index& SceneTargets::index() const {
@@ -234,8 +251,7 @@ std::string_view SceneTargets::name(const Target& target) const {
 
 bool SceneTargets::in(const Target& target, std::string_view group) const {
     if (group.starts_with(device)) {
-        const Thing* owner = thing(target);
-        return owner && !owner->device.empty() && owner->device == group.substr(device.size());
+        if (const Thing* owner = thing(target)) return !owner->device.empty() && owner->device == group.substr(device.size());
     }
     const Kind kind = kindOf(group);
     if (kind == Kind::None) {
@@ -253,9 +269,9 @@ void SceneTargets::each(std::string_view group, const std::function<void(const T
         for (const Being& one : beings()) if (one.kind == kind) visit({one.kind, one.index, one.serial});
         return;
     }
-    if (kind == Kind::None && !group.starts_with(device)) {
+    if (kind == Kind::None) {
         for (const Being& one : beings()) if (!one.group.empty() && one.group == group) visit({one.kind, one.index, one.serial});
-        return;
+        if (!group.starts_with(device)) return;
     }
     for (const Thing& one : room_->things)
         if (kind != Kind::None ? one.kind == kind : !one.device.empty() && one.device == group.substr(device.size()))
@@ -265,26 +281,44 @@ void SceneTargets::each(std::string_view group, const std::function<void(const T
 Target SceneTargets::player() const { return {.kind = Kind::Player}; }
 
 const Aim& SceneTargets::aim() const {
-    return aim_ ? *aim_ : aim_.emplace(cast(view_->eye, view_->forward, sight));
+    return aim_ ? *aim_ : aim_.emplace(cast(view_->eye, unit(view_->forward), sight));
 }
 
-Aim SceneTargets::cast(vec3 eye, vec3 way, float reach) const {
+const Aim& SceneTargets::surface() const {
+    return surface_ ? *surface_ : surface_.emplace(cast(view_->eye, unit(view_->forward), sight, false));
+}
+
+namespace {
+// O contato do raio com uma caixa, se vem antes do que já se achou. Na mesma distância, a coisa vence a parede em que está.
+// Quem está dentro do volume olha através dele.
+bool meet(const Body& box, vec3 eye, vec3 way, float reach, RayHit& hit) {
+    const RayHit next = rayBody(box, eye, way, reach);
+    if (next.distance <= 0 || next.distance >= reach || next.distance > hit.distance + .001f) return false;
+    hit = next;
+    return true;
+}
+Aim aimed(const Target& target, const RayHit& hit, vec3 eye, vec3 way, float reach) {
+    Aim found{.target = target, .metres = hit.distance, .point = eye + way * hit.distance,
+              .normal = glm::length(hit.normal) > 0 ? hit.normal : -way, .surface = hit.distance < reach};
+    found.wall = found.surface && std::abs(found.normal.y) < .5f;
+    return found;
+}
+} // namespace
+
+Target SceneTargets::ownerOf(const RayHit& hit) const {
     const Index& all = index();
-    Aim found;
-    RayHit hit = player_->sweep(eye, way, reach);
-    if (hit.body >= 0 && std::size_t(hit.body) < all.owners.size() && all.owners[hit.body] >= 0)
-        found.target = row(*room_, room_->things[all.owners[hit.body]]);
-    const auto meet = [&](const Body& box, const Target& owner) {
-        // Na mesma distância, a coisa vence a parede em que está. Quem está dentro do volume olha através dele.
-        const RayHit next = rayBody(box, eye, way, reach);
-        if (next.distance <= 0 || next.distance >= reach || next.distance > hit.distance + .001f) return;
-        hit = next;
-        found.target = owner;
-    };
-    for (const int i : all.npcs) {
+    if (hit.body < 0 || std::size_t(hit.body) >= all.owners.size() || all.owners[hit.body] < 0) return {};
+    return row(*room_, room_->things[all.owners[hit.body]]);
+}
+
+void SceneTargets::meetOthers(vec3 eye, vec3 way, float reach, bool shaped, RayHit& hit, Target& found) const {
+    for (const Being& one : beings())
+        if (one.body >= 0 && one.body == hit.body) found = {one.kind, one.index, one.serial};
+    for (const int i : index().npcs) {
         const Thing& npc = room_->things[i];
         const Target owner = row(*room_, npc);
-        if (!player_->hidden(npc.id) && !player_->claimed(npc.id) && !being(owner)) meet(player_->volume(npc), owner);
+        if (!player_->hidden(npc.id) && !player_->claimed(npc.id) && !being(owner) && meet(player_->volume(npc), eye, way, reach, hit))
+            found = owner;
     }
     const auto volume = [](const Being& one) {
         return Body{xz(one.feet), vec2(one.radius), {1, 0}, one.feet.y, one.feet.y + one.height};
@@ -292,34 +326,60 @@ Aim SceneTargets::cast(vec3 eye, vec3 way, float reach) const {
     const Being* first = nullptr;
     for (const Being& one : beings()) {
         const Target owner{one.kind, one.index, one.serial};
-        if (one.radius <= 0 || !visible(owner)) continue;
-        meet(volume(one), owner);
-        if (same(found.target, owner)) first = &one;
+        if (one.radius <= 0 || (one.shaped && !shaped) || !visible(owner)) continue;
+        if (meet(volume(one), eye, way, reach, hit)) found = owner;
+        if (same(found, owner)) first = &one;
     }
     // O volume de quem caiu é folgado, e uma criatura pequena em cima da pessoa cabe inteira dentro dele: vale ela, enquanto vive.
-    if (first) {
-        const Body around = volume(*first);
-        float nearest = reach;
-        for (const Being& one : beings()) {
-            const Target owner{one.kind, one.index, one.serial};
-            if (&one == first || !one.alive || one.radius >= first->radius || !visible(owner)) continue;
-            const RayHit inner = rayBody(volume(one), eye, way, reach);
-            const vec3 at = eye + way * inner.distance;
-            if (inner.distance <= 0 || inner.distance >= nearest || at.y < around.bottom || at.y > around.top ||
-                glm::any(glm::greaterThan(glm::abs(xz(at) - around.center), around.half))) continue;
-            nearest = inner.distance;
-            hit = inner;
-            found.target = owner;
-        }
+    if (!first) return;
+    const Body around = volume(*first);
+    float nearest = reach;
+    for (const Being& one : beings()) {
+        const Target owner{one.kind, one.index, one.serial};
+        if (&one == first || !one.alive || one.radius >= first->radius || (one.shaped && !shaped) || !visible(owner)) continue;
+        const RayHit inner = rayBody(volume(one), eye, way, reach);
+        const vec3 at = eye + way * inner.distance;
+        if (inner.distance <= 0 || inner.distance >= nearest || at.y < around.bottom || at.y > around.top ||
+            glm::any(glm::greaterThan(glm::abs(xz(at) - around.center), around.half))) continue;
+        nearest = inner.distance;
+        hit = inner;
+        found = owner;
     }
-    for (const int i : all.boxes)
-        if (const Thing& piece = room_->things[i]; !player_->hidden(piece.id)) meet(box(piece), row(*room_, piece));
-    found.metres = hit.distance;
-    found.point = eye + way * hit.distance;
-    found.surface = hit.distance < reach;
-    found.normal = glm::length(hit.normal) > 0 ? hit.normal : -way;
-    found.wall = found.surface && std::abs(found.normal.y) < .5f;
-    return found;
+}
+
+Aim SceneTargets::cast(vec3 eye, vec3 way, float reach, bool others) const {
+    RayHit hit = player_->sweep(eye, way, reach);
+    Target found = ownerOf(hit);
+    if (others) meetOthers(eye, way, reach, true, hit, found);
+    for (const int i : index().boxes)
+        if (const Thing& piece = room_->things[i]; !player_->hidden(piece.id) && meet(box(piece), eye, way, reach, hit))
+            found = row(*room_, piece);
+    return aimed(found, hit, eye, way, reach);
+}
+
+SceneTargets::Shot SceneTargets::shoot(vec3 eye, vec3 way, float reach,
+                                       const std::function<void(const Target&, const Aim&)>& through) const {
+    RayHit hit = player_->sweep(eye, way, reach);
+    Target found = ownerOf(hit);
+    Shot shot{.solid = hit.distance, .structure = !found};
+    meetOthers(eye, way, reach, false, hit, found);
+    shot.structure &= hit.distance == shot.solid;
+    for (const auto& source : sources_) if (source.strike)
+        if (const auto touch = source.strike(eye, way, hit.distance)) {
+            hit = {touch->metres};
+            shot.structure = false;
+            found = touch->who;
+            shot.part = touch->part;
+        }
+    for (const int i : index().boxes) {
+        const Thing& piece = room_->things[i];
+        RayHit crossed{hit.distance};
+        if (player_->hidden(piece.id) || !meet(box(piece), eye, way, reach, crossed)) continue;
+        const Target owner = row(*room_, piece);
+        through(owner, aimed(owner, crossed, eye, way, reach));
+    }
+    shot.met = aimed(found, hit, eye, way, reach);
+    return shot;
 }
 
 bool SceneTargets::sees(const Target& from, const Target& to, float reach, float degrees) const {
@@ -389,8 +449,10 @@ void SceneTargets::apply(const Thing& owner, const Piece& piece) {
             trigger.volume = now;
             trigger.grip = grip;
         }
-    room_->reindex();
-    ++room_->shifted;
+    if (owner.body >= 0) { // Quem só se vê não muda o caminho de ninguém.
+        room_->reindex();
+        ++room_->shifted;
+    }
     draw_(owner.id, piece.at, owner.yaw, hidden ? 0.f : owner.scale);
 }
 
@@ -398,7 +460,7 @@ std::string_view SceneTargets::show(const Target& target, bool visible) {
     const Thing* owner = thing(target);
     if (!owner || !(owner->kind == Kind::Npc || owner->placed))
         return "só um NPC ou uma peça da Biblioteca pode sumir. A peça da planta faz parte da casa.";
-    if (player_->claimed(owner->id)) return commanded(*owner);
+    if (player_->claimed(owner->id)) return commanded;
     if (player_->hidden(owner->id) != visible) return {};
     player_->show(owner->id, visible);
     if (owner->placed) apply(*owner, touch(*owner));
@@ -410,7 +472,7 @@ std::string_view SceneTargets::move(const Target& target, const Target& to) {
     const bool self = same(target, player());
     if (!self && (!owner || !(owner->kind == Kind::Npc || owner->placed)))
         return "só o jogador, um NPC ou uma peça da Biblioteca muda de lugar.";
-    if (!self && player_->claimed(owner->id)) return commanded(*owner);
+    if (!self && player_->claimed(owner->id)) return commanded;
     const auto goal = at(to);
     const auto floor = goal ? player_->ground(*goal) : std::nullopt;
     if (!floor) return "não há piso no lugar escolhido. Escolha outro.";
@@ -418,12 +480,14 @@ std::string_view SceneTargets::move(const Target& target, const Target& to) {
     if (self) player_->put(*view_, feet);
     else if (owner->kind == Kind::Npc) {
         if (!player_->put(owner->id, feet)) led_.insert(owner->id);
-    } else {
-        Piece& piece = touch(*owner);
-        piece.at = feet;
-        apply(*owner, piece);
-    }
+    } else put(*owner, feet);
     return {};
+}
+
+void SceneTargets::put(const Thing& owner, vec3 feet) {
+    Piece& piece = touch(owner);
+    piece.at = feet;
+    apply(owner, piece);
 }
 
 void SceneTargets::save(nlohmann::json& out) const {

@@ -78,7 +78,7 @@ void Pilot::next(Stage stage, const char* mark) {
     const auto& mara = game.state.actors[Mara].feet;
     const auto& bug = game.state.actors[Parasite].feet;
     char message[1024];
-    const auto box = game.electronics_.center(speaker_);
+    const auto box = game.gadgets().center(speaker_);
     std::snprintf(message,sizeof message,
         "resgate [%s, quadro %u, etapa %u, ponto %u]: %s. "
         "Olho=(%.2f,%.2f,%.2f), piso=%.2f, %s, alvo=%d, visita=%d; "
@@ -89,7 +89,7 @@ void Pilot::next(Stage stage, const char* mark) {
         player.floor,zone ? zone->name : "Exterior",player.target,int(game.visit_),
         host.x,host.y,host.z,mara.x,mara.y,mara.z,bug.x,bug.y,bug.z,
         box.x,box.y,box.z,game.state.feedback,game.vulnerable_,
-        game.loaded_,game.reserve_,int(game.outcome()),game.received(),game.feedback_.c_str());
+        game.loaded(),game.reserve(),int(game.outcome()),game.received(),game.feedback_.c_str());
     throw std::runtime_error(message);
 }
 
@@ -296,7 +296,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
     if (!game.vennCast()) return inspect(game,player,view);
     label_ = phases[int(stage_)];
     const auto require = [&](bool ok, const char* message) { if (!ok) fail(message,game,player,view); };
-    const auto carrying = [&] { return game.electronics_.carried(venn::DeviceKind::Amplifier) == speaker_; };
+    const auto carrying = [&] { return game.gadgets().carried(venn::DeviceKind::Amplifier) == speaker_; };
     require(ticks_ <= (stage_ == Stage::Interview || stage_ == Stage::Evacuate || stage_ == Stage::Climb ? 3200 : 1800) &&
             frame_ <= 12000,"tempo esgotado aguardando a etapa");
     require(game.state.actors[Daren].alive && game.state.actors[Mara].alive,
@@ -391,7 +391,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
 
     switch (stage_) {
     case Cabin:
-        require(&room == &game.room_ && &room == &player.room && game.seated() && !game.supplied_ &&
+        require(&room == &game.room_ && &room == &player.room && game.seated() && !game.supplied() &&
                 squared(view.eye-cabinEye) < .08f*.08f &&
                 !game.finished() && room.stairs.y-room.stairs.x > 1.f && room.stairs.w-room.stairs.z > 4.f,
                 "esperava a ocorrência nova na picape e a planta Venn com escada");
@@ -408,57 +408,57 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         break;
     case Tailgate: {
         static constexpr vec2 route[]{gardenCorner,railingCorner,bedPickup};
-        if (game.supplied_) {
-            require(game.reserve_ == 12 && game.loaded_ == 0,"kit sem os cartuchos esperados");
+        if (game.supplied()) {
+            require(game.reserve() == 12 && game.loaded() == 0,"kit sem os cartuchos esperados");
         next(Stock,"03-kit");
         } else if (path(route,true)) {
             look(view,game.tailgate_);
             require(game.at(view,game.tailgate_,2.2f),"sem acesso à caçamba pelo lado esquerdo da picape");
             require(attempts_++ == 0,"J não retirou o kit");
-            game.key(SDL_SCANCODE_J);
+            press(SDL_SCANCODE_J);
         }
         break;
     }
     case Stock: {
         // Caçamba aberta junto da picape: cada item sai, vai à mão, é equipado e guardado; depois espingarda, escape e a mão do J.
-        static constexpr Tool order[]{Tool::Camera, Tool::Sensor, Tool::Recorder, Tool::ContactMic,
-            Tool::Ultraviolet, Tool::Thermal, Tool::SampleKit};
-        const auto& inv = game.inventory_;
+        Items& inv = game.items();
+        const auto held = [&](std::string_view item) { return inv.count(item,Items::hand); };
+        const auto stored = [&](std::string_view item) { return inv.count(item,Items::depot); };
         if (ticks_ == 1) {
-            for (std::size_t i = 0; i < kStockableCount; ++i) handBefore_[i] = inv.inHand(Tool(i));
-            equippedBefore_ = inv.equipped();
-            game.key(SDL_SCANCODE_TAB);
-            require(game.inventoryOpen(),"TAB não abriu o inventário");
+            for (std::size_t i = 0; i < stocked.size(); ++i) handBefore_[i] = held(stocked[i]);
+            equippedBefore_ = inv.wielded();
+            press(SDL_SCANCODE_TAB);
+            require(inv.bagOpen(),"TAB não abriu o inventário");
             capture_ = "inventario";
-        } else if (stockItem_ < std::size(order)) {
-            const Tool tool = order[stockItem_];
-            const int total = inv.inHand(tool) + inv.inDepot(tool);
+        } else if (stockItem_ < stocked.size()) {
+            const std::string_view tool = stocked[stockItem_];
+            const int total = held(tool) + stored(tool);
             if (stockPhase_ == 0) {
-                const int hand = inv.inHand(tool);
-                if (inv.inDepot(tool) > 0)
-                    require(game.withdrawItem(tool) == Refusal::None && inv.inHand(tool) == hand + 1,"a retirada da caçamba não passou para a mão");
-                require(game.equipItem(tool) == Refusal::None && inv.equipped() == tool,"o item não ficou equipado na mão");
-                require(inv.inHand(tool) + inv.inDepot(tool) == total,"o total do item mudou ao equipar");
+                const int hand = held(tool);
+                if (stored(tool) > 0)
+                    require(inv.withdraw(tool).empty() && held(tool) == hand + 1,"a retirada da caçamba não passou para a mão");
+                require(inv.equip(tool).empty() && inv.wielded() == tool,"o item não ficou equipado na mão");
+                require(held(tool) + stored(tool) == total,"o total do item mudou ao equipar");
                 if (stockItem_ == 0) capture_ = "inventario-equipado";
                 stockPhase_ = 1;
             } else {
-                if (inv.equipped() == tool) game.stowTool();
-                require(game.storeItem(tool) == Refusal::None && inv.equipped() != tool,"o item não foi guardado");
-                require(inv.inHand(tool) + inv.inDepot(tool) == total,"o total do item mudou ao guardar");
+                if (inv.wielded() == tool) game.unequip();
+                require(inv.store(tool).empty() && inv.wielded() != tool,"o item não foi guardado");
+                require(held(tool) + stored(tool) == total,"o total do item mudou ao guardar");
                 ++stockItem_;
                 stockPhase_ = 0;
             }
         } else if (stockTail_ == 0) {
-            require(game.equipItem(Tool::Shotgun) == Refusal::None && inv.equipped() == Tool::Shotgun,"a espingarda não equipou junto da caçamba");
-            game.stowTool();
-            require(!inv.equipped(),"stowTool não guardou a espingarda");
+            require(inv.equip("espingarda").empty() && inv.wielded() == "espingarda","a espingarda não equipou junto da caçamba");
+            game.unequip();
+            require(inv.wielded().empty(),"unequip não guardou a espingarda");
             ++stockTail_;
         } else if (stockTail_ == 1) {
-            require(game.equipItem(Tool::Camera) == Refusal::None && inv.equipped() == Tool::Camera,"a câmera não equipou com o painel aberto");
-            require(game.escape() && !game.inventoryOpen(),"o primeiro escape não fechou o painel");
+            require(inv.equip("camera").empty() && inv.wielded() == "camera","a câmera não equipou com o painel aberto");
+            require(game.escape() && !inv.bagOpen(),"o primeiro escape não fechou o painel");
             ++stockTail_;
         } else if (stockTail_ == 2) {
-            require(game.escape() && !inv.equipped(),"o segundo escape não guardou a ferramenta");
+            require(game.escape() && inv.wielded().empty(),"o segundo escape não guardou a ferramenta");
             ++stockTail_;
         } else if (stockTail_ == 3) {
             require(!game.escape(),"o terceiro escape devolveu true sem nada aberto ou equipado");
@@ -466,28 +466,27 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
             ++stockTail_;
         } else if (stockTail_ == 4) {
             // Lanterna UV sem alvo: retirada e equipada; E pede escombro que não existe aqui, e a mensagem diz que a ferramenta ainda não funciona.
-            const Tool uv = Tool::Ultraviolet;
-            const int uvHand = inv.inHand(uv);
-            require(game.withdrawItem(uv) == Refusal::None && inv.inHand(uv) == uvHand+1,"a lanterna UV não saiu da caçamba");
-            require(game.equipItem(uv) == Refusal::None && inv.equipped() == uv,"a lanterna UV não ficou equipada");
+            const int uvHand = held("uv");
+            require(inv.withdraw("uv").empty() && held("uv") == uvHand+1,"a lanterna UV não saiu da caçamba");
+            require(inv.equip("uv").empty() && inv.wielded() == "uv","a lanterna UV não ficou equipada");
             game.key(SDL_SCANCODE_E);
             ++stockTail_;
         } else if (stockTail_ == 5) {
-            const std::string expected = std::string(toolSpec(Tool::Ultraviolet).name) + ": ainda não funciona nesta versão.";
+            const std::string expected = std::string(inv.title("uv")) + ": ainda não funciona nesta versão.";
             require(game.feedback_ == expected,"E sem alvo não mostrou que a lanterna UV ainda não funciona");
-            game.stowTool();
-            require(game.storeItem(Tool::Ultraviolet) == Refusal::None && inv.inHand(Tool::Ultraviolet) == 0,"a lanterna UV não voltou à caçamba");
+            game.unequip();
+            require(inv.store("uv").empty() && held("uv") == 0,"a lanterna UV não voltou à caçamba");
             std::printf("Etapa 04-uv-sem-alvo: concluída.\n");
             ++stockTail_;
         } else {
-            for (std::size_t i = 0; i < kStockableCount; ++i) {
-                const Tool tool = Tool(i);
-                const int hand = inv.inHand(tool);
+            for (std::size_t i = 0; i < stocked.size(); ++i) {
+                const std::string_view tool = stocked[i];
+                const int hand = held(tool);
                 if (hand < handBefore_[i])
-                    require(game.withdrawItem(tool) == Refusal::None && inv.inHand(tool) == hand + 1,"não devolveu o item à mão do J");
-                require(inv.inHand(tool) == handBefore_[i],"a mão não voltou ao estado do J");
+                    require(inv.withdraw(tool).empty() && held(tool) == hand + 1,"não devolveu o item à mão do J");
+                require(held(tool) == handBefore_[i],"a mão não voltou ao estado do J");
             }
-            if (equippedBefore_) require(game.equipItem(*equippedBefore_) == Refusal::None,"a ferramenta de antes do J não voltou à mão");
+            if (!equippedBefore_.empty()) require(inv.equip(equippedBefore_).empty(),"a ferramenta de antes do J não voltou à mão");
             next(Front,"03a-inventario");
         }
         break;
@@ -504,25 +503,27 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
 
     case Probe: {
         // Prova da caçamba longe e da armadilha: uma parede, uma segunda recusada e a recolha. Depois a captura das teclas do HUD.
-        const auto& inv = game.inventory_;
+        Items& inv = game.items();
+        const auto traps = [&] { return inv.count("armadilha",Items::hand); };
         if (probe_ == 0) {
-            require(!game.nearCargo(view),"a rota ainda estava junto à caçamba");
-            const int hand = inv.inHand(Tool::Recorder), depot = inv.inDepot(Tool::Recorder);
-            require(game.withdrawItem(Tool::Recorder) == Refusal::NotNearCargo,"a caçamba longe não recusou a retirada");
-            require(inv.inHand(Tool::Recorder) == hand && inv.inDepot(Tool::Recorder) == depot,"a recusa longe mudou as quantidades");
+            const auto held = [&] { return std::pair(inv.count("gravador",Items::hand),inv.count("gravador",Items::depot)); };
+            const auto before = held();
+            require(!inv.atDepot(),"a rota ainda estava junto à caçamba");
+            require(inv.withdraw("gravador") == "Fique junto à caçamba para mexer no estoque.","a caçamba longe não recusou a retirada");
+            require(held() == before,"a recusa longe mudou as quantidades");
             std::printf("Etapa 03b-caçamba-longe: concluída.\n");
             capture_ = "hud-teclas";
             ++probe_;
         } else if (probe_ == 1) {
             // Y é enfileirado e só age no advance: a checagem fica no quadro seguinte.
             if (attempts_ == 0) {
-                require(inv.trapStock() == 1,"a armadilha não estava no estoque");
+                require(traps() == 1,"a armadilha não estava no estoque");
                 require(aimWall(player,view,{0,0,0}),"sem parede válida diante da rota");
                 trapWall_ = view.forward;
                 game.key(SDL_SCANCODE_Y);
                 ++attempts_;
             } else {
-                require(inv.trapStock() == 0,"Y diante da parede não instalou a armadilha");
+                require(traps() == 0,"Y diante da parede não instalou a armadilha");
                 std::printf("Etapa 03b-armadilha-instalada: concluída.\n");
                 ++probe_;
                 attempts_ = 0;
@@ -547,7 +548,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
                 if (doorAimed) { attempts_ = 0; }
                 else { game.key(SDL_SCANCODE_Y); attempts_ = 2; }
             } else {
-                require(inv.trapStock() == 0 && game.feedback_ == std::string(refusalText(Refusal::NoTrap)),"a segunda armadilha não foi recusada sem estoque");
+                require(traps() == 0 && game.feedback_ == "Não há armadilha na caçamba.","a segunda armadilha não foi recusada sem estoque");
                 std::printf("Etapa 03b-armadilha-recusada: concluída.\n");
                 ++probe_;
                 attempts_ = 0;
@@ -559,7 +560,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
                 game.key(SDL_SCANCODE_Y);
                 ++attempts_;
             } else {
-                require(inv.trapStock() == 1 && game.feedback_ == "Armadilha recolhida; volta ao estoque.","Y na armadilha não a recolheu");
+                require(traps() == 1 && game.feedback_ == "Armadilha recolhida; volta ao estoque.","Y na armadilha não a recolheu");
                 probe_ = 0;
                 next(Knock,"03b-armadilha-recolhida");
             }
@@ -571,17 +572,17 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         if (probe_ == 0) {
             // Prova H em campo: equipa o martelo e mostra a mensagem honesta de ferramenta sem uso.
             if (attempts_ == 0) {
-                require(game.inventory_.equipped() != Tool::Hammer,"o martelo já estava equipado antes da prova");
+                require(game.items().wielded() != "martelo","o martelo já estava equipado antes da prova");
                 game.key(SDL_SCANCODE_H);
                 ++attempts_;
             } else {
-                require(game.inventory_.equipped() == Tool::Hammer,"H não equipou o martelo em campo");
+                require(game.items().wielded() == "martelo","H não equipou o martelo em campo");
                 require(game.feedback_ == "Martelo: ainda não funciona nesta versão.",
                         "H não respondeu que o martelo ainda não funciona");
                 std::printf("Prova H em campo: equipa o martelo e responde que ainda não funciona nesta versão: concluída.\n");
                 std::printf("Etapa 03c-martelo: concluída.\n");
-                game.stowTool();
-                require(!game.inventory_.equipped(),"o martelo não foi guardado após a prova");
+                game.unequip();
+                require(game.items().wielded().empty(),"o martelo não foi guardado após a prova");
                 probe_ = 1;
                 attempts_ = 0;
             }
@@ -677,18 +678,18 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
                     "o socorro não retomou do mesmo ponto após soltar E");
             if (game.consequences_.fieldProgress() >= frozen_+.5f) {
                 frozen_ = game.consequences_.fieldProgress();
-                game.key(SDL_SCANCODE_TAB);
+                press(SDL_SCANCODE_TAB);
                 probe_ = 4;
                 attempts_ = 0;
             }
             break;
         }
         if (probe_ == 4) {
-            require(game.paused() && game.inventoryOpen_ && game.consequences_.fieldProgress() == frozen_,
+            require(game.paused() && game.items().bagOpen() && game.consequences_.fieldProgress() == frozen_,
                     "abrir o painel com Tab não suspendeu o socorro no mesmo ponto");
             if (++attempts_ >= 12) {
                 std::printf("Prova socorro suspenso pelo painel de inventário: concluída.\n");
-                game.key(SDL_SCANCODE_TAB);
+                press(SDL_SCANCODE_TAB);
                 probe_ = 5;
             }
             break;
@@ -927,11 +928,11 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
             }
             break;
         }
-        if (speaker_.empty()) speaker_ = game.electronics_.find(venn::DeviceKind::Amplifier,[](vec3) { return true; });
+        if (speaker_.empty()) speaker_ = game.gadgets().find(venn::DeviceKind::Amplifier,[](vec3) { return true; });
         require(!speaker_.empty(),"a casa não tem amplificador");
-        const auto box = game.electronics_.center(speaker_);
+        const auto box = game.gadgets().center(speaker_);
         if (carrying()) {
-            require(!game.electronics_.windowOpen(),"o painel do amplificador não fechou ao passar a caixa à mão");
+            require(!game.gadgets().windowOpen(),"o painel do amplificador não fechou ao passar a caixa à mão");
             std::printf("Prova T amplificador: painel aberto e caixa recolhida: concluída.\n");
             next(Save,"08-amplificador-recolhido");
         } else if (path(route)) {
@@ -941,13 +942,13 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
                 game.key(SDL_SCANCODE_T);
                 ++attempts_;
             } else if (attempts_ == 1) {
-                require(game.electronics_.windowOpen(),"T não abriu o painel do amplificador");
+                require(game.gadgets().windowOpen(),"T não abriu o painel do amplificador");
                 capture_ = "08a-painel-amplificador";
                 ++attempts_;
             } else {
-                require(game.electronics_.windowOpen(),"o painel do amplificador fechou antes de pegar a caixa");
-                game.electronics_.setAmpCarried(speaker_,true);
-                game.electronics_.closePanel();
+                require(game.gadgets().windowOpen(),"o painel do amplificador fechou antes de pegar a caixa");
+                game.gadgets().setAmpCarried(speaker_,true);
+                game.gadgets().closePanel();
                 ++attempts_;
             }
         }
@@ -955,12 +956,12 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
     }
     case Save:
         if (ticks_ == 1) {
-            require(game.inventory_.equipped() == Tool::Shotgun && game.loaded_ >= 2 && carrying(),
+            require(game.items().wielded() == "espingarda" && game.loaded() >= 2 && carrying(),
                     "checkpoint sem equipamento pronto");
             savedPosition_ = player.position;
             savedForward_ = view.forward;
-            savedAmplifier_ = game.electronics_.center(speaker_);
-            savedLoaded_ = game.loaded_;
+            savedAmplifier_ = game.gadgets().center(speaker_);
+            savedLoaded_ = game.loaded();
             revision_ = game.loadRevision;
             press(SDL_SCANCODE_F5);
         } else {
@@ -984,7 +985,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
             game.key(SDL_SCANCODE_Z);
             game.key(SDL_SCANCODE_RETURN);
         } else if (ticks_ == 3) {
-            require(game.loaded_ == savedLoaded_-1 && game.impacts.size() == 1 && game.state.damaged &&
+            require(game.loaded() == savedLoaded_-1 && game.impacts.size() == 1 && game.state.damaged &&
                     !room.collides(wall_), "a carga não removeu a parede original");
             brokenBodies_ = room.bodies.size();
         } else if (ticks_ == 16) {
@@ -1000,9 +1001,9 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         break;
     }
     case Change:
-        if (ticks_ == 1) require(game.equipItem(Tool::SampleKit) == Refusal::None,"o kit não entrou na mão pelo caso");
+        if (ticks_ == 1) require(game.items().equip("kit_amostras").empty(),"o kit não entrou na mão pelo caso");
         if (go(liaApproach-vec2(0,.60f))) {
-            require(game.inventory_.equipped() == Tool::SampleKit && squared(player.position-savedPosition_) > .40f*.40f,
+            require(game.items().wielded() == "kit_amostras" && squared(player.position-savedPosition_) > .40f*.40f,
                     "faltou alteração real da ferramenta e da posição após F5");
             next(Restore,"10-estado-alterado");
         }
@@ -1013,8 +1014,8 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
             require(game.impacts.empty() && !game.state.damaged && room.bodies.size() == originalBodies_ &&
                     room.collides(wall_) && !visible(room,view,view.eye,bedroomWall+vec3(.32f,0,0)),
                     "F9 não restaurou a divisória intacta ou deixou colisores dos escombros");
-            require(game.loadRevision == revision_+1 && game.inventory_.equipped() == Tool::Shotgun &&
-                    game.loaded_ == savedLoaded_ && carrying() && game.electronics_.center(speaker_) == savedAmplifier_ &&
+            require(game.loadRevision == revision_+1 && game.items().wielded() == "espingarda" &&
+                    game.loaded() == savedLoaded_ && carrying() && game.gadgets().center(speaker_) == savedAmplifier_ &&
                     player.position == savedPosition_ && squared(view.forward-savedForward_) < 1e-6f,
                     "F9 não restaurou o checkpoint de posição, mira, arma e amplificador");
             require(game.consequences_.residentSheltered(Mara) &&
@@ -1040,7 +1041,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
     }
     case Place:
         if (!carrying()) {
-            const auto box = game.electronics_.center(speaker_);
+            const auto box = game.gadgets().center(speaker_);
             require(game.at(view,box,2.25f),"a caixa apoiada ficou fora de alcance");
             look(view,box);
             next(Sound,"12-amplificador-junto-a-daren");
@@ -1056,12 +1057,12 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
     case Sound:
         if (ticks_ == 1) game.key(SDL_SCANCODE_Q);
         else if (game.state.expelled) {
-            require(game.electronics_.ampOn(speaker_) && game.state.actors[Parasite].visible && game.vulnerable_ < 0,
+            require(game.gadgets().ampOn(speaker_) && game.state.actors[Parasite].visible && game.vulnerable_ < 0,
                     "a expulsão não iniciou a queda do VIG-001");
             look(view,game.state.actors[Parasite].feet+up*.22f);
             next(Shoot,"14-expulsao");
         } else {
-            require(game.electronics_.ampOn(speaker_),"Q não ativou a microfonia");
+            require(game.gadgets().ampOn(speaker_),"Q não ativou a microfonia");
             resident(Daren);
             if (game.state.feedback > 0 && !attempts_) {
                 ++attempts_;
@@ -1072,7 +1073,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
     case Shoot: {
         const auto& bug = game.state.actors[Parasite];
         if (shotLoaded_ > 0) {
-            require(game.loaded_ == shotLoaded_-1,"o disparo não consumiu um cartucho");
+            require(game.loaded() == shotLoaded_-1,"o disparo não consumiu um cartucho");
             require(game.parasiteHits_ == int(attempts_),"a carga não atingiu o VIG-001");
             for (int i = Mara; i < Parasite; ++i)
                 require(game.consequences_.physical(i) != Physical::Critical &&
@@ -1088,20 +1089,20 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
                     game.consequences_.paymentRoute() == P06PaymentRoute::Mara,
                     "o abate não encerrou o contrato com Daren a salvo e pagamento pendente com Mara");
             look(view,bug.feet+up*.22f);
-            if (game.electronics_.ampOn(speaker_) && game.at(view,game.electronics_.center(speaker_),2.25f))
+            if (game.gadgets().ampOn(speaker_) && game.at(view,game.gadgets().center(speaker_),2.25f))
                 game.key(SDL_SCANCODE_Q);
             next(Pay,"15-daren-resgatado");
             break;
         }
         require(game.vulnerable_ != 0.f,"a janela passou sem uma linha livre de tiro");
-        require(game.loaded_ > 0 && game.inventory_.equipped() == Tool::Shotgun && game.reloading_ <= 0.f,
+        require(game.loaded() > 0 && game.items().wielded() == "espingarda" && game.items().reloading().left <= 0.f,
                 "espingarda indisponível na janela de tiro");
         const auto target = game.trapHold_+up*.28f;
         look(view,game.vulnerable_ < 0.f ? bug.feet+up*.22f : target);
-        if (!game.braced_) game.key(SDL_SCANCODE_Z);
+        if (!game.items().braced()) game.key(SDL_SCANCODE_Z);
         const bool clear = clearShot(game,player,view.eye,target);
-        if (game.vulnerable_ > 0.f && game.braced_ && clear) {
-            shotLoaded_ = game.loaded_;
+        if (game.vulnerable_ > 0.f && game.items().braced() && clear) {
+            shotLoaded_ = game.loaded();
             ++attempts_;
             game.key(SDL_SCANCODE_RETURN);
         } else if (!clear) {

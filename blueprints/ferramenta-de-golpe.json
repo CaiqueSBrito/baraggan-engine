@@ -1,7 +1,7 @@
 {
   "formato": 1,
   "id": "ferramenta-de-golpe",
-  "versao": 1,
+  "versao": 2,
   "titulo": "Ferramenta de golpe",
   "grupo": "Equipamento",
   "descricao": "Empunha o martelo e golpeia o que está à frente, a curta distância. Quem ele atinge vira o evento golpe_na_pessoa, com valor 0 por ser uma pancada, e a parede ou o piso, golpe_na_estrutura.",
@@ -9,97 +9,558 @@
   "refs": {},
   "dados": {},
   "ajustes": {
-    "comeca_com": {"titulo": "Martelos ao começar", "descricao": "Quantos o jogador já leva quando a partida começa.", "min": 0, "max": 9},
-    "alcance": {"titulo": "Alcance do golpe", "descricao": "Até onde a ferramenta atinge, a partir dos olhos.", "min": 0.5, "max": 4, "unidade": "m"},
-    "ruido": {"titulo": "Ruído do golpe", "descricao": "Força do ruído que gente, criaturas e gravadores ouvem quando o golpe acerta.", "min": 0, "max": 1},
-    "som_golpe": {"titulo": "Som do golpe", "descricao": "Som ao golpear. Vazio não toca nada."},
-    "aviso_sem": {"titulo": "Aviso sem ferramenta", "descricao": "Texto quando o jogador pede a ferramenta e não a tem."},
-    "tempo_aviso": {"titulo": "Tempo dos avisos", "descricao": "Quanto tempo cada aviso fica na tela.", "min": 0, "max": 30, "unidade": "s"}
+    "comeca_com": {
+      "titulo": "Martelos ao começar",
+      "descricao": "Quantos o jogador já leva quando a partida começa.",
+      "min": 0,
+      "max": 9
+    },
+    "alcance": {
+      "titulo": "Alcance do golpe",
+      "descricao": "Até onde a ferramenta atinge, a partir dos olhos.",
+      "min": 0.5,
+      "max": 4,
+      "unidade": "m"
+    },
+    "ruido": {
+      "titulo": "Ruído do golpe",
+      "descricao": "Força do ruído que gente, criaturas e gravadores ouvem quando o golpe acerta.",
+      "min": 0,
+      "max": 1
+    },
+    "som_golpe": {
+      "titulo": "Som do golpe",
+      "descricao": "Som ao golpear. Vazio não toca nada."
+    },
+    "aviso_sem": {
+      "titulo": "Aviso sem ferramenta",
+      "descricao": "Texto quando o jogador pede a ferramenta e não a tem."
+    },
+    "tempo_aviso": {
+      "titulo": "Tempo dos avisos",
+      "descricao": "Quanto tempo cada aviso fica na tela.",
+      "min": 0,
+      "max": 30,
+      "unidade": "s"
+    },
+    "guardar_ao_repetir": {
+      "titulo": "Guardar com a mesma tecla",
+      "descricao": "A tecla guarda o que já está na mão. Desligado, ele continua na mão."
+    },
+    "aviso_na_mao": {
+      "titulo": "Aviso na mão",
+      "descricao": "Texto quando ele vai para a mão ou já está nela. Vazio não avisa."
+    }
   },
   "graph": {
     "formato": 2,
     "nodes": [
-      {"id": "inicio", "type": "evento.inicio", "values": {}, "x": 292, "y": 12},
-      {"id": "dar", "type": "item.mudar", "values": {"item": "martelo", "onde": "mao"}, "x": 572, "y": 12},
-      {"id": "ler_comeca_com", "type": "variavel.ler", "variavel": "comeca_com", "values": {}, "x": 292, "y": 962},
-      {"id": "empunhado", "type": "item.empunhado", "values": {}, "x": 12, "y": 962},
-      {"id": "na_mao", "type": "valor.comparar_texto", "values": {"b": "martelo"}, "x": 292, "y": 1152},
-      {"id": "pedir", "type": "acao.pedida", "values": {"acao": "hammer"}, "x": 292, "y": 202},
-      {"id": "ja_empunha", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 202},
-      {"id": "guardar", "type": "item.empunhar", "values": {"item": ""}, "x": 852, "y": 12},
-      {"id": "empunhar", "type": "item.empunhar", "values": {"item": "martelo"}, "x": 852, "y": 202},
-      {"id": "avisar", "type": "tela.avisar", "values": {}, "x": 1132, "y": 12},
-      {"id": "pedir_golpe", "type": "acao.pedida", "values": {"acao": "fire"}, "x": 292, "y": 392},
-      {"id": "golpeia_com_ele", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 392},
-      {"id": "outra_regra", "type": "acao.passar", "values": {}, "x": 852, "y": 392},
-      {"id": "golpear", "type": "golpe.desferir", "values": {"projeteis": 1.0, "abertura": 0.0}, "x": 852, "y": 582},
-      {"id": "eu", "type": "jogador.quem", "values": {}, "x": 852, "y": 962},
-      {"id": "tocar", "type": "som.tocar", "values": {"volume": 0.7}, "x": 1132, "y": 202},
-      {"id": "mira", "type": "mira.superficie", "values": {}, "x": 1132, "y": 962},
-      {"id": "acerta", "type": "fluxo.condicao", "values": {}, "x": 1412, "y": 12},
-      {"id": "fazer_ruido", "type": "som.ruido", "values": {}, "x": 1692, "y": 12},
-      {"id": "ler_aviso_sem", "type": "variavel.ler", "variavel": "aviso_sem", "values": {}, "x": 852, "y": 1152},
-      {"id": "ler_alcance", "type": "variavel.ler", "variavel": "alcance", "values": {}, "x": 572, "y": 962},
-      {"id": "ler_som_golpe", "type": "variavel.ler", "variavel": "som_golpe", "values": {}, "x": 852, "y": 1342},
-      {"id": "ler_ruido", "type": "variavel.ler", "variavel": "ruido", "values": {}, "x": 1412, "y": 962},
-      {"id": "acertou", "type": "golpe.acertou", "values": {}, "x": 292, "y": 582},
-      {"id": "foi_ela", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 582},
-      {"id": "mesmo_ponto", "type": "alvo.igual", "values": {}, "x": 572, "y": 1152},
-      {"id": "na_estrutura", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 772},
-      {"id": "e_gente", "type": "alvo.do_grupo", "values": {"grupo": "npc"}, "x": 852, "y": 1532},
-      {"id": "na_pessoa", "type": "fluxo.condicao", "values": {}, "x": 1132, "y": 392},
-      {"id": "dizer_estrutura", "type": "evento.emitir", "values": {"nome": "golpe_na_estrutura"}, "x": 1132, "y": 582},
-      {"id": "dizer_pessoa", "type": "evento.emitir", "values": {"nome": "golpe_na_pessoa", "valor": 0}, "x": 1412, "y": 202},
-      {"id": "ler_tempo_aviso", "type": "variavel.ler", "variavel": "tempo_aviso", "values": {}, "x": 852, "y": 1722}
+      {
+        "id": "inicio",
+        "type": "evento.inicio",
+        "values": {},
+        "x": 292,
+        "y": 12
+      },
+      {
+        "id": "dar",
+        "type": "item.mudar",
+        "values": {
+          "item": "martelo",
+          "onde": "mao"
+        },
+        "x": 572,
+        "y": 12
+      },
+      {
+        "id": "ler_comeca_com",
+        "type": "variavel.ler",
+        "variavel": "comeca_com",
+        "values": {},
+        "x": 292,
+        "y": 962
+      },
+      {
+        "id": "empunhado",
+        "type": "item.empunhado",
+        "values": {},
+        "x": 12,
+        "y": 962
+      },
+      {
+        "id": "na_mao",
+        "type": "valor.comparar_texto",
+        "values": {
+          "b": "martelo"
+        },
+        "x": 292,
+        "y": 1152
+      },
+      {
+        "id": "pedir",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "hammer"
+        },
+        "x": 292,
+        "y": 202
+      },
+      {
+        "id": "ja_empunha",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 572,
+        "y": 202
+      },
+      {
+        "id": "guardar",
+        "type": "item.empunhar",
+        "values": {
+          "item": ""
+        },
+        "x": 852,
+        "y": 12
+      },
+      {
+        "id": "empunhar",
+        "type": "item.empunhar",
+        "values": {
+          "item": "martelo"
+        },
+        "x": 852,
+        "y": 202
+      },
+      {
+        "id": "avisar",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1132,
+        "y": 12
+      },
+      {
+        "id": "pedir_golpe",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "fire"
+        },
+        "x": 292,
+        "y": 392
+      },
+      {
+        "id": "golpeia_com_ele",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 572,
+        "y": 392
+      },
+      {
+        "id": "outra_regra",
+        "type": "acao.passar",
+        "values": {},
+        "x": 852,
+        "y": 392
+      },
+      {
+        "id": "golpear",
+        "type": "golpe.desferir",
+        "values": {
+          "projeteis": 1.0,
+          "abertura": 0.0
+        },
+        "x": 852,
+        "y": 582
+      },
+      {
+        "id": "eu",
+        "type": "jogador.quem",
+        "values": {},
+        "x": 852,
+        "y": 962
+      },
+      {
+        "id": "tocar",
+        "type": "som.tocar",
+        "values": {
+          "volume": 0.7
+        },
+        "x": 1132,
+        "y": 202
+      },
+      {
+        "id": "mira",
+        "type": "mira.superficie",
+        "values": {},
+        "x": 1132,
+        "y": 962
+      },
+      {
+        "id": "acerta",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1412,
+        "y": 12
+      },
+      {
+        "id": "fazer_ruido",
+        "type": "som.ruido",
+        "values": {},
+        "x": 1692,
+        "y": 12
+      },
+      {
+        "id": "ler_aviso_sem",
+        "type": "variavel.ler",
+        "variavel": "aviso_sem",
+        "values": {},
+        "x": 852,
+        "y": 1152
+      },
+      {
+        "id": "ler_alcance",
+        "type": "variavel.ler",
+        "variavel": "alcance",
+        "values": {},
+        "x": 572,
+        "y": 962
+      },
+      {
+        "id": "ler_som_golpe",
+        "type": "variavel.ler",
+        "variavel": "som_golpe",
+        "values": {},
+        "x": 852,
+        "y": 1342
+      },
+      {
+        "id": "ler_ruido",
+        "type": "variavel.ler",
+        "variavel": "ruido",
+        "values": {},
+        "x": 1412,
+        "y": 962
+      },
+      {
+        "id": "acertou",
+        "type": "golpe.acertou",
+        "values": {},
+        "x": 292,
+        "y": 582
+      },
+      {
+        "id": "foi_ela",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 572,
+        "y": 582
+      },
+      {
+        "id": "mesmo_ponto",
+        "type": "alvo.igual",
+        "values": {},
+        "x": 572,
+        "y": 1152
+      },
+      {
+        "id": "na_estrutura",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 852,
+        "y": 772
+      },
+      {
+        "id": "e_gente",
+        "type": "alvo.do_grupo",
+        "values": {
+          "grupo": "npc"
+        },
+        "x": 852,
+        "y": 1532
+      },
+      {
+        "id": "na_pessoa",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1132,
+        "y": 392
+      },
+      {
+        "id": "dizer_estrutura",
+        "type": "evento.emitir",
+        "values": {
+          "nome": "golpe_na_estrutura"
+        },
+        "x": 1132,
+        "y": 582
+      },
+      {
+        "id": "dizer_pessoa",
+        "type": "evento.emitir",
+        "values": {
+          "nome": "golpe_na_pessoa",
+          "valor": 0
+        },
+        "x": 1412,
+        "y": 202
+      },
+      {
+        "id": "ler_tempo_aviso",
+        "type": "variavel.ler",
+        "variavel": "tempo_aviso",
+        "values": {},
+        "x": 852,
+        "y": 1722
+      },
+      {
+        "id": "repetir",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 852,
+        "y": 1912
+      },
+      {
+        "id": "avisar_na_mao",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1132,
+        "y": 1912
+      },
+      {
+        "id": "ler_guardar_ao_repetir",
+        "type": "variavel.ler",
+        "variavel": "guardar_ao_repetir",
+        "values": {},
+        "x": 572,
+        "y": 2007
+      },
+      {
+        "id": "ler_aviso_na_mao",
+        "type": "variavel.ler",
+        "variavel": "aviso_na_mao",
+        "values": {},
+        "x": 852,
+        "y": 2102
+      }
     ],
     "edges": [
-      ["inicio.saida", "dar.entrada"],
-      ["ler_comeca_com.valor", "dar.quantidade"],
-      ["empunhado.item", "na_mao.a"],
-      ["pedir.saida", "ja_empunha.entrada"],
-      ["na_mao.resultado", "ja_empunha.teste"],
-      ["ja_empunha.verdadeiro", "guardar.entrada"],
-      ["ja_empunha.falso", "empunhar.entrada"],
-      ["empunhar.recusado", "avisar.entrada"],
-      ["pedir_golpe.saida", "golpeia_com_ele.entrada"],
-      ["na_mao.resultado", "golpeia_com_ele.teste"],
-      ["golpeia_com_ele.falso", "outra_regra.entrada"],
-      ["golpeia_com_ele.verdadeiro", "golpear.entrada"],
-      ["golpear.saida", "tocar.entrada"],
-      ["eu.jogador", "tocar.em"],
-      ["tocar.saida", "acerta.entrada"],
-      ["mira.achou", "acerta.teste"],
-      ["acerta.verdadeiro", "fazer_ruido.entrada"],
-      ["mira.ponto", "fazer_ruido.em"],
-      ["ler_aviso_sem.valor", "avisar.texto"],
-      ["ler_alcance.valor", "golpear.alcance"],
-      ["ler_alcance.valor", "mira.alcance"],
-      ["ler_som_golpe.valor", "tocar.som"],
-      ["ler_ruido.valor", "fazer_ruido.intensidade"],
-      ["acertou.saida", "foi_ela.entrada"],
-      ["na_mao.resultado", "foi_ela.teste"],
-      ["foi_ela.verdadeiro", "na_estrutura.entrada"],
-      ["acertou.alvo", "mesmo_ponto.a"],
-      ["acertou.ponto", "mesmo_ponto.b"],
-      ["mesmo_ponto.resultado", "na_estrutura.teste"],
-      ["na_estrutura.verdadeiro", "dizer_estrutura.entrada"],
-      ["acertou.ponto", "dizer_estrutura.alvo"],
-      ["acertou.projeteis", "dizer_estrutura.valor"],
-      ["na_estrutura.falso", "na_pessoa.entrada"],
-      ["acertou.alvo", "e_gente.alvo"],
-      ["e_gente.resultado", "na_pessoa.teste"],
-      ["na_pessoa.verdadeiro", "dizer_pessoa.entrada"],
-      ["acertou.alvo", "dizer_pessoa.alvo"],
-      ["ler_tempo_aviso.valor", "avisar.segundos"]
+      [
+        "inicio.saida",
+        "dar.entrada"
+      ],
+      [
+        "ler_comeca_com.valor",
+        "dar.quantidade"
+      ],
+      [
+        "empunhado.item",
+        "na_mao.a"
+      ],
+      [
+        "pedir.saida",
+        "ja_empunha.entrada"
+      ],
+      [
+        "na_mao.resultado",
+        "ja_empunha.teste"
+      ],
+      [
+        "ja_empunha.falso",
+        "empunhar.entrada"
+      ],
+      [
+        "empunhar.recusado",
+        "avisar.entrada"
+      ],
+      [
+        "pedir_golpe.saida",
+        "golpeia_com_ele.entrada"
+      ],
+      [
+        "na_mao.resultado",
+        "golpeia_com_ele.teste"
+      ],
+      [
+        "golpeia_com_ele.falso",
+        "outra_regra.entrada"
+      ],
+      [
+        "golpeia_com_ele.verdadeiro",
+        "golpear.entrada"
+      ],
+      [
+        "golpear.saida",
+        "tocar.entrada"
+      ],
+      [
+        "eu.jogador",
+        "tocar.em"
+      ],
+      [
+        "tocar.saida",
+        "acerta.entrada"
+      ],
+      [
+        "mira.achou",
+        "acerta.teste"
+      ],
+      [
+        "acerta.verdadeiro",
+        "fazer_ruido.entrada"
+      ],
+      [
+        "mira.ponto",
+        "fazer_ruido.em"
+      ],
+      [
+        "ler_aviso_sem.valor",
+        "avisar.texto"
+      ],
+      [
+        "ler_alcance.valor",
+        "golpear.alcance"
+      ],
+      [
+        "ler_alcance.valor",
+        "mira.alcance"
+      ],
+      [
+        "ler_som_golpe.valor",
+        "tocar.som"
+      ],
+      [
+        "ler_ruido.valor",
+        "fazer_ruido.intensidade"
+      ],
+      [
+        "acertou.saida",
+        "foi_ela.entrada"
+      ],
+      [
+        "na_mao.resultado",
+        "foi_ela.teste"
+      ],
+      [
+        "foi_ela.verdadeiro",
+        "na_estrutura.entrada"
+      ],
+      [
+        "acertou.alvo",
+        "mesmo_ponto.a"
+      ],
+      [
+        "acertou.ponto",
+        "mesmo_ponto.b"
+      ],
+      [
+        "mesmo_ponto.resultado",
+        "na_estrutura.teste"
+      ],
+      [
+        "na_estrutura.verdadeiro",
+        "dizer_estrutura.entrada"
+      ],
+      [
+        "acertou.ponto",
+        "dizer_estrutura.alvo"
+      ],
+      [
+        "acertou.projeteis",
+        "dizer_estrutura.valor"
+      ],
+      [
+        "na_estrutura.falso",
+        "na_pessoa.entrada"
+      ],
+      [
+        "acertou.alvo",
+        "e_gente.alvo"
+      ],
+      [
+        "e_gente.resultado",
+        "na_pessoa.teste"
+      ],
+      [
+        "na_pessoa.verdadeiro",
+        "dizer_pessoa.entrada"
+      ],
+      [
+        "acertou.alvo",
+        "dizer_pessoa.alvo"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar.segundos"
+      ],
+      [
+        "ja_empunha.verdadeiro",
+        "repetir.entrada"
+      ],
+      [
+        "ler_guardar_ao_repetir.valor",
+        "repetir.teste"
+      ],
+      [
+        "repetir.verdadeiro",
+        "guardar.entrada"
+      ],
+      [
+        "repetir.falso",
+        "avisar_na_mao.entrada"
+      ],
+      [
+        "empunhar.feito",
+        "avisar_na_mao.entrada"
+      ],
+      [
+        "ler_aviso_na_mao.valor",
+        "avisar_na_mao.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_na_mao.segundos"
+      ]
     ],
     "parameters": {},
     "variables": {
-      "comeca_com": {"tipo": "number", "valor": 1.0, "ajustavel": true},
-      "alcance": {"tipo": "number", "valor": 1.9, "ajustavel": true},
-      "ruido": {"tipo": "number", "valor": 0.5, "ajustavel": true},
-      "som_golpe": {"tipo": "text", "valor": "field_strike", "ajustavel": true},
-      "aviso_sem": {"tipo": "text", "valor": "Você não tem o martelo.", "ajustavel": true},
-      "tempo_aviso": {"tipo": "number", "valor": 4.0, "ajustavel": true}
+      "comeca_com": {
+        "tipo": "number",
+        "valor": 1.0,
+        "ajustavel": true
+      },
+      "alcance": {
+        "tipo": "number",
+        "valor": 1.9,
+        "ajustavel": true
+      },
+      "ruido": {
+        "tipo": "number",
+        "valor": 0.5,
+        "ajustavel": true
+      },
+      "som_golpe": {
+        "tipo": "text",
+        "valor": "field_strike",
+        "ajustavel": true
+      },
+      "aviso_sem": {
+        "tipo": "text",
+        "valor": "Você não tem o martelo.",
+        "ajustavel": true
+      },
+      "tempo_aviso": {
+        "tipo": "number",
+        "valor": 4.0,
+        "ajustavel": true
+      },
+      "guardar_ao_repetir": {
+        "tipo": "bool",
+        "valor": true,
+        "ajustavel": true
+      },
+      "aviso_na_mao": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      }
     }
   }
 }

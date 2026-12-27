@@ -199,16 +199,16 @@ void CaseControl::occurrence(json& s) const {
         fallen(game->bodyId(i),one);
         s["residents"][Case::residentIds[i]] = std::move(one);
     }
-    s["inventory"] = game->inventory_.toJson();
-    s["inventory"].update({{"loaded",game->loaded_},{"reserve",game->reserve_},
+    s["inventory"] = game->inventory();
+    s["inventory"].update({{"loaded",game->loaded()},{"reserve",game->reserve()},
                            {"medical",game->clinic_.bandages()+game->clinic_.antiseptic()}});
     const std::pair<const char*,bool> panels[]{
-        {"inventory",game->inventoryOpen_},{"notebook",game->page() == "caderno"},{"guide",game->page() == "guia"},
-        {"report",game->page() == "relatorio"},{"clinic",game->clinicOpen_},{"monitor",game->cameras_.monitorOpen()},
-        {"photo",game->cameras_.photoMode()},{"gadgets",game->electronics_.windowOpen()}};
+        {"inventory",game->items().bagOpen()},{"notebook",game->page() == "caderno"},{"guide",game->page() == "guia"},
+        {"report",game->page() == "relatorio"},{"clinic",game->clinicOpen_},{"monitor",game->cameras().monitorOpen()},
+        {"photo",game->cameras().photoMode()},{"gadgets",game->gadgets().windowOpen()}};
     json open = json::array();
     for (const auto& [id,shown] : panels) if (shown) open.push_back(id);
-    const auto box = game->electronics_.carried(DeviceKind::Amplifier);
+    const auto box = game->gadgets().carried(DeviceKind::Amplifier);
     s["interface"] = {{"panels",std::move(open)},{"difficulty",difficulties[game->story().difficulty()]},
                       {"photos",game->story().notebook().photoCount()},{"carried",box.empty() ? json() : json(box)}};
     const int payout = !game->finished() ? 0 : game->vennCast()
@@ -279,7 +279,7 @@ json CaseControl::why(const std::string& target) const {
                 const bool free = !game->paused() && !game->pointerOpen();
                 add("free",free,true,free,"Feche o painel ou o inventário aberto.");
             }
-            gates(game->actionGates(found->key,view));
+            gates(game->actionGates(found->key));
         }
     } else if (kind == "outcome" && id == "success") {
         if (game->vennCast()) {
@@ -349,28 +349,23 @@ void CaseControl::key(const json& args) {
 
 void CaseControl::item(const json& args) {
     const auto verb = args.at("do").get<std::string>();
-    if (!game) return fail("item","do","a partida não tem ocorrência","Abra uma ocorrência com live start --case");
+    Items& items = *player.systems->items;
     if (verb == "stow") {
-        if (!game->inventory_.equipped()) return fail("item","do","nada está equipado","Equipe antes com act item equip ID");
-        game->stowTool();
+        if (items.wielded().empty()) return fail("item","do","nada está equipado","Equipe antes com act item equip ID");
+        items.unequip();
         return begin(Job::Look,0);
     }
     const auto id = args.value("id",std::string());
     if (verb == "carry") {
-        if (!game->electronics_.setAmpCarried(id,true))
+        if (!items.gadgets().setAmpCarried(id,true))
             return fail(id,"id","o aparelho não existe ou há outro nas mãos","Consulte live state --section interface e apoie a outra caixa");
         return begin(Job::Look,0);
     }
-    const auto tool = [&]() -> std::optional<Tool> {
-        for (size_t i = 0; i < kToolCount; ++i) if (toolSpec(Tool(i)).id == id) return Tool(i);
-        return {};
-    }();
-    if (!tool) return fail(id,"id","item inexistente: "+id,"Consulte os IDs em live state --section inventory");
-    const Refusal refusal = verb == "take" ? game->withdrawItem(*tool) : verb == "store" ? game->storeItem(*tool)
-                          : verb == "equip" ? game->equipItem(*tool) : Refusal::NotStockable;
     if (verb != "take" && verb != "store" && verb != "equip")
         return fail("item","do","operação desconhecida: "+verb,"Use take, store, equip, stow ou carry");
-    if (refusal != Refusal::None) return fail(id,"do",std::string(refusalText(refusal)),"Confira live state --section inventory");
+    if (!items.known(id)) return fail(id,"id","item inexistente: "+id,"Consulte os IDs em live state --section inventory");
+    if (auto refused = verb == "take" ? items.withdraw(id) : verb == "store" ? items.store(id) : items.equip(id); !refused.empty())
+        return fail(id,"do",std::move(refused),"Confira live state --section inventory");
     begin(Job::Look,0);
 }
 
@@ -638,7 +633,7 @@ bool CaseControl::settle(json& result) {
             reply["pad"] = {{"connected",device != 0},{"prompt",padHint(prompt ? prompt : "")},
                             {"message",padHint(port.message().c_str())},{"guide",padGuide() ? json(padGuide()) : json()},
                             {"rumble",{{"count",rumble.count},{"low",rumble.low},{"high",rumble.high},{"strongest",rumble.strongest}}}};
-            if (game) reply["pad"].update({{"aiming",game->braced_},{"photo",game->photoMode()},
+            if (game) reply["pad"].update({{"aiming",game->items().braced()},{"photo",game->photoMode()},
                                            {"panel",game->pointerOpen() || game->paused()},{"holding",game->holdingE_}});
             rumble.strongest = 0;
             break;

@@ -64,7 +64,7 @@ struct PeopleBench : Bench {
             return frames(1), Json();
         }
         if (verb == "saude") {
-            const auto now = scene.people->health();
+            const auto now = scene.health->state();
             return {{"vida",now.life},{"folego",now.breath},{"sangramento",now.bleeding},{"feridas",now.wounds},
                     {"preso",scene.people->pinned()}};
         }

@@ -4,6 +4,7 @@
 #include "../audio.hpp"
 #include "../nodes/som.hpp"
 #include "../scene_targets.hpp"
+#include "../view.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -25,15 +26,18 @@ constexpr std::size_t maxHeld = 8;
 class SceneSounds final : public Sounds, public Domain {
 public:
     explicit SceneSounds(const SceneStage& stage)
-        : systems_(stage.systems), targets_(stage.targets), acoustics_(stage.acoustics), audio_(stage.audio) {
+        : systems_(stage.systems), targets_(stage.targets), acoustics_(stage.acoustics), audio_(stage.audio), view_(stage.view) {
         systems_.sounds = this;
     }
     ~SceneSounds() override { hush(); }
 
-    bool known(std::string_view clip) const override { return audio_.has(clip); }
+    bool known(std::string_view clip, bool held) const override { return audio_.has(clip) || (!held && Audio::effectNamed(clip) >= 0); }
     void play(std::string_view clip, const Target& at, float volume) override {
-        if (!at) audio_.ui(clip, volume);
-        else if (const auto place = targets_.middle(at)) audio_.play(clip, *place, volume);
+        const auto place = at ? source(at) : view_.eye;
+        if (const int effect = Audio::effectNamed(clip); effect >= 0) {
+            if (place) audio_.effect(effect, *place, volume);
+        } else if (!at) audio_.ui(clip, volume);
+        else if (place) audio_.play(clip, *place, volume);
     }
     bool hold(std::string_view name, std::string_view clip, float volume, const Target& at) override {
         const auto found = std::ranges::find(held_, name, &Held::name);
@@ -53,7 +57,7 @@ public:
         return true;
     }
     void noise(const Target& at, float strength) override {
-        if (const auto place = targets_.middle(at); place && strength > 0) next_.push_back({*place, strength, at});
+        if (const auto place = source(at); place && strength > 0) next_.push_back({*place, strength, at});
     }
     float received(const Target& source, const Target& ear, float reach) const override {
         const auto from = targets_.middle(source), to = targets_.middle(ear);
@@ -104,6 +108,9 @@ public:
     }
 
 private:
+    // De onde o som sai. O do jogador, da altura dos olhos: é o que ele tem nas mãos ou na frente do rosto.
+    std::optional<vec3> source(const Target& at) const { return at.kind == Target::Kind::Player ? view_.eye : targets_.middle(at); }
+
     struct Held {
         std::string name, clip;
         float volume{};
@@ -155,6 +162,7 @@ private:
     SceneTargets& targets_;
     Acoustics& acoustics_;
     Audio& audio_;
+    const View& view_;
     std::vector<Held> held_;
     std::vector<Noise> now_, next_;
     struct Ear { Acoustics::Field field; float reach{}; };

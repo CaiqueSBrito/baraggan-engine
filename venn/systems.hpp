@@ -40,6 +40,9 @@ struct Clock {
     // Segundos desde a meia-noite quando `now()` era zero; a hora do dia é a soma dos dois. Quem acerta a hora durante a
     // partida muda este, e nunca `now()`: assim nenhuma espera nem prazo vence por isso.
     virtual double start() const = 0;
+    // Segundos jogados, sem a marcha do relógio quando ela é de uma ocorrência: datam as fitas e os quadros das câmeras.
+    virtual double played() const { return now(); }
+    virtual double pace() const { return 1; } // Quantas vezes corre mais que o normal agora, como numa vigília.
 };
 
 // Valor que corre num fio. O texto aponta para um lugar que vale até o fim da chamada.
@@ -53,6 +56,15 @@ struct Value {
 using EventId = std::uint16_t;
 // Evento do catálogo pelo ID do nó; falha se não existe. Guarde o resultado: a busca percorre o catálogo.
 EventId eventNamed(std::string_view node);
+
+// O corpo do jogador, e o que os ferimentos e o cansaço fazem com as mãos dele.
+struct Health {
+    struct State { float life, breath; int bleeding, wounds; }; // Vida de 0 a 100 e fôlego de 0 a 1.
+    virtual ~Health() = default;
+    virtual State state() const = 0;
+    virtual float aimShake(bool aiming) const = 0; // Quanto a mira balança além do normal.
+    virtual float reloadDivisor() const = 0;       // Quantas vezes a recarga demora mais.
+};
 
 // Um fato para os grafos: `out` na ordem das saídas de valor do evento.
 struct Signal {
@@ -95,6 +107,7 @@ struct Systems {
     Items* items{};
     Sounds* sounds{};
     People* people{};
+    const Health* health{};
     Beasts* beasts{};
     Story* story{};
     Session* session{};

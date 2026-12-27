@@ -12,7 +12,7 @@
 #include <chrono>
 
 namespace venn {
-void Audio::effect(int, glm::vec3) {}
+void Audio::effect(int, glm::vec3, float) {}
 
 struct HouseBench : Bench {
     // Ações pelo nome, e a que o jogador segura.

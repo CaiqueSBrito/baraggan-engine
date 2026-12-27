@@ -1,7 +1,7 @@
 {
   "formato": 1,
   "id": "televisao",
-  "versao": 1,
+  "versao": 2,
   "titulo": "Televisão",
   "grupo": "Aparelhos",
   "descricao": "O jogador abre os controles da TV: liga, troca de canal e muda o volume.",
@@ -9,38 +9,271 @@
   "refs": {},
   "dados": {},
   "ajustes": {
-    "alcance": {"titulo": "Alcance", "descricao": "A que distância o jogador usa a TV.", "min": 0.5, "max": 10, "unidade": "m"},
-    "aviso": {"titulo": "Aviso sem energia", "descricao": "Texto quando a TV não recebe energia."},
-    "tempo_aviso": {"titulo": "Tempo dos avisos", "descricao": "Quanto tempo cada aviso fica na tela.", "min": 0, "max": 30, "unidade": "s"}
+    "alcance": {
+      "titulo": "Alcance",
+      "descricao": "A que distância o jogador usa a TV.",
+      "min": 0.5,
+      "max": 10,
+      "unidade": "m"
+    },
+    "aviso": {
+      "titulo": "Aviso sem energia",
+      "descricao": "Texto quando a TV não recebe energia. Vazio: o painel abre e mostra isso."
+    },
+    "tempo_aviso": {
+      "titulo": "Tempo dos avisos",
+      "descricao": "Quanto tempo cada aviso fica na tela.",
+      "min": 0,
+      "max": 30,
+      "unidade": "s"
+    },
+    "angulo": {
+      "titulo": "Ângulo da mira",
+      "descricao": "Quanto a mira pode errar o aparelho, em graus de abertura. Zero: só com ele no centro da visão. 360: basta estar perto e à vista.",
+      "min": 0,
+      "max": 360,
+      "unidade": "°"
+    },
+    "painel_da_casa": {
+      "titulo": "Painel da casa toda",
+      "descricao": "Ligado, o painel mostra também os outros aparelhos da casa."
+    }
   },
   "graph": {
     "formato": 2,
     "nodes": [
-      {"id": "pedida", "type": "acao.pedida", "values": {"acao": "interact", "grupo": "aparelho:tv"}, "x": 292, "y": 12},
-      {"id": "estado", "type": "aparelho.estado", "values": {}, "x": 292, "y": 392},
-      {"id": "tem_energia", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 12},
-      {"id": "abrir", "type": "aparelho.painel", "values": {}, "x": 852, "y": 12},
-      {"id": "avisar", "type": "tela.avisar", "values": {}, "x": 852, "y": 202},
-      {"id": "ler_alcance", "type": "variavel.ler", "variavel": "alcance", "values": {}, "x": 12, "y": 392},
-      {"id": "ler_aviso", "type": "variavel.ler", "variavel": "aviso", "values": {}, "x": 572, "y": 392},
-      {"id": "ler_tempo_aviso", "type": "variavel.ler", "variavel": "tempo_aviso", "values": {}, "x": 572, "y": 582}
+      {
+        "id": "pedida",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "interact",
+          "prioridade": 100.0
+        },
+        "x": 292,
+        "y": 12
+      },
+      {
+        "id": "estado",
+        "type": "aparelho.estado",
+        "values": {},
+        "x": 292,
+        "y": 392
+      },
+      {
+        "id": "tem_energia",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 572,
+        "y": 12
+      },
+      {
+        "id": "abrir",
+        "type": "aparelho.painel",
+        "values": {},
+        "x": 852,
+        "y": 12
+      },
+      {
+        "id": "avisar",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 852,
+        "y": 202
+      },
+      {
+        "id": "ler_alcance",
+        "type": "variavel.ler",
+        "variavel": "alcance",
+        "values": {},
+        "x": 12,
+        "y": 392
+      },
+      {
+        "id": "ler_aviso",
+        "type": "variavel.ler",
+        "variavel": "aviso",
+        "values": {},
+        "x": 572,
+        "y": 392
+      },
+      {
+        "id": "ler_tempo_aviso",
+        "type": "variavel.ler",
+        "variavel": "tempo_aviso",
+        "values": {},
+        "x": 572,
+        "y": 582
+      },
+      {
+        "id": "mira",
+        "type": "mira.alvo",
+        "values": {
+          "grupo": "aparelho:tv"
+        },
+        "x": 292,
+        "y": 772
+      },
+      {
+        "id": "ha_uma",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 292,
+        "y": 12
+      },
+      {
+        "id": "outra_regra",
+        "type": "acao.passar",
+        "values": {},
+        "x": 572,
+        "y": 582
+      },
+      {
+        "id": "sem_aviso",
+        "type": "valor.comparar_texto",
+        "values": {
+          "b": ""
+        },
+        "x": 572,
+        "y": 772
+      },
+      {
+        "id": "abre",
+        "type": "valor.ou",
+        "values": {},
+        "x": 852,
+        "y": 772
+      },
+      {
+        "id": "mao",
+        "type": "jogador.usar_mao",
+        "values": {
+          "gesto": "apertar"
+        },
+        "x": 1132,
+        "y": 12
+      },
+      {
+        "id": "ler_angulo",
+        "type": "variavel.ler",
+        "variavel": "angulo",
+        "values": {},
+        "x": 12,
+        "y": 867
+      },
+      {
+        "id": "ler_painel_da_casa",
+        "type": "variavel.ler",
+        "variavel": "painel_da_casa",
+        "values": {},
+        "x": 852,
+        "y": 962
+      }
     ],
     "edges": [
-      ["pedida.saida", "tem_energia.entrada"],
-      ["pedida.alvo", "estado.aparelho"],
-      ["estado.energia", "tem_energia.teste"],
-      ["tem_energia.verdadeiro", "abrir.entrada"],
-      ["pedida.alvo", "abrir.aparelho"],
-      ["tem_energia.falso", "avisar.entrada"],
-      ["ler_alcance.valor", "pedida.alcance"],
-      ["ler_aviso.valor", "avisar.texto"],
-      ["ler_tempo_aviso.valor", "avisar.segundos"]
+      [
+        "mira.alvo",
+        "estado.aparelho"
+      ],
+      [
+        "mira.alvo",
+        "abrir.aparelho"
+      ],
+      [
+        "tem_energia.falso",
+        "avisar.entrada"
+      ],
+      [
+        "ler_alcance.valor",
+        "mira.alcance"
+      ],
+      [
+        "ler_aviso.valor",
+        "avisar.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar.segundos"
+      ],
+      [
+        "ler_angulo.valor",
+        "mira.angulo"
+      ],
+      [
+        "pedida.saida",
+        "ha_uma.entrada"
+      ],
+      [
+        "mira.achou",
+        "ha_uma.teste"
+      ],
+      [
+        "ha_uma.verdadeiro",
+        "tem_energia.entrada"
+      ],
+      [
+        "ha_uma.falso",
+        "outra_regra.entrada"
+      ],
+      [
+        "ler_aviso.valor",
+        "sem_aviso.a"
+      ],
+      [
+        "estado.energia",
+        "abre.a"
+      ],
+      [
+        "sem_aviso.resultado",
+        "abre.b"
+      ],
+      [
+        "abre.resultado",
+        "tem_energia.teste"
+      ],
+      [
+        "tem_energia.verdadeiro",
+        "mao.entrada"
+      ],
+      [
+        "mira.alvo",
+        "mao.alvo"
+      ],
+      [
+        "mao.saida",
+        "abrir.entrada"
+      ],
+      [
+        "ler_painel_da_casa.valor",
+        "abrir.todos"
+      ]
     ],
     "parameters": {},
     "variables": {
-      "alcance": {"tipo": "number", "valor": 2.5, "ajustavel": true},
-      "aviso": {"tipo": "text", "valor": "A TV está sem energia.", "ajustavel": true},
-      "tempo_aviso": {"tipo": "number", "valor": 4.0, "ajustavel": true}
+      "alcance": {
+        "tipo": "number",
+        "valor": 2.5,
+        "ajustavel": true
+      },
+      "aviso": {
+        "tipo": "text",
+        "valor": "A TV está sem energia.",
+        "ajustavel": true
+      },
+      "tempo_aviso": {
+        "tipo": "number",
+        "valor": 4.0,
+        "ajustavel": true
+      },
+      "angulo": {
+        "tipo": "number",
+        "valor": 0.0,
+        "ajustavel": true
+      },
+      "painel_da_casa": {
+        "tipo": "bool",
+        "valor": false,
+        "ajustavel": true
+      }
     }
   }
 }

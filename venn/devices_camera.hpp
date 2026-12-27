@@ -19,8 +19,6 @@ struct View;
 // tempo/comparação e exportação de quadros ao Álbum legado.
 class CameraSurveillance {
 public:
-    // `album`: a tecla M abre o monitor, e ele manda quadros ao Álbum. Sem isso, quem abre e fecha é o jogo.
-    explicit CameraSurveillance(bool album);
     // Mesma pose usada pela prévia e pela instalação física (Exploration::sweep).
     struct Placement { glm::vec3 position{}, forward{}; };
 
@@ -66,15 +64,18 @@ public:
 
     // Reconcilia as câmeras instaladas preservando ID/gravações por pose.
     void reconcile(const std::vector<Placement>& installed);
+    // O elenco que as câmeras reconhecem. Quem o tem também recebe quadros no Álbum dele.
+    void attach(const GameState& cast);
+    bool attached() const;
+    // Falso: nenhuma prévia aparece, mesmo pedida, até voltar a verdadeiro.
+    void allowPreview(bool allowed);
     // Prévia antes de fixar; active=false limpa a captura pendente.
     void setPreview(bool active, const Placement& placement);
+    bool previewing() const;
 
     // Captura offscreen (chamado antes da interface, uma vez por tick). Grava os
     // feeds ativos até ~2 Hz; record=false pausa só a gravação (ex.: caderno).
-    void capture(Renderer& renderer, View& view, const GameState& state,
-                 double clockSeconds, bool record);
-
-    // O mesmo sem ocorrência: `who` diz quem esta câmera enquadra agora, ou vazio.
+    // `who`: quem esta câmera enquadra agora, ou vazio; com um elenco, vale quem ela reconhece nele.
     using Framed = std::function<std::string(const Placement&)>;
     void capture(Renderer& renderer, View& view, double elapsed, double clockSeconds, bool record, const Framed& who);
 
@@ -112,9 +113,6 @@ public:
     bool empty() const;
 
 private:
-    // Preenche quem está no quadro e para onde ele olha.
-    using Subject = std::function<void(const Placement&, Frame&, glm::vec3& target)>;
-    void shoot(Renderer& renderer, View& view, double elapsed, double clockSeconds, bool record, const Subject& subject);
     struct State;
     std::unique_ptr<State> state;
 };
