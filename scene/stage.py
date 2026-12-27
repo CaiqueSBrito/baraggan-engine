@@ -152,6 +152,8 @@ def prepare(doc, d, root, entities, index, previous=None, *, ready=True):
     slip = acoustics.slips(d, index, root)
     if any(slip):
         data['slips'] = slip
+    if root in d.get('start', {}):
+        data['start'] = d['start'][root]
     if table:
         data['creatures'] = table
         data['species'] = species(table, ready)

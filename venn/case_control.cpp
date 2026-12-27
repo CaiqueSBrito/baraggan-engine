@@ -653,6 +653,7 @@ bool CaseControl::settle(json& result) {
             // Uma rota parcial para perto do destino, talvez no andar errado: dali procura o resto.
             const bool ended = norm2(xz(route->points.back().p)-xz(feet)) <= arrival*arrival;
             if (ended && !route->partial) done();
+            else if (ticks-moved >= stalled && port.covered()) fail("walk","to","há um painel aberto","Escolha uma opção ou feche o painel com live act key");
             else if (ticks-moved >= stalled) fail("walk","to","bloqueado em "+at,"Abra a porta ou contorne o obstáculo");
             else if (ticks >= limit) fail("walk","timeout","o tempo acabou em "+at,"Aumente --timeout");
             else if (ended && !search(feet)) fail("walk","to","sem caminho a partir de "+at,"Abra as portas do caminho ou escolha um ponto livre");

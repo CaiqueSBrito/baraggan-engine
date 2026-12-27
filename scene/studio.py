@@ -367,6 +367,18 @@ def _validate_properties(properties, items):
                 raise ValueError(f'{owner}: propriedade {name!r} precisa de um número finito e diferente de zero')
 
 
+def _validate_start(doc, table):
+    """Onde a partida começa em cada casa: os pés, no espaço da casa, e a direção do olhar (0 = +Z)."""
+    if not isinstance(table, dict):
+        raise Invalid('começo', 'start', 'bloco inválido', 'Informe um mapa por casa')
+    for house, item in table.items():
+        if house not in doc.buildings or doc.buildings[house].entities[house].components['classification'] != 'playable':
+            raise Invalid(house, 'start', 'casa jogável não encontrada', 'Use o ID de uma casa jogável')
+        _finish_object(item, house, 'start', ('position', 'yaw'), required=True)
+        _finite_vec3(item['position'], house, 'start.position')
+        _finite_number(item['yaw'], house, 'start.yaw')
+
+
 def _validate_ambients(doc, table):
     known = rooms(doc)
     for name, item in table.items():
@@ -838,7 +850,7 @@ def entities(doc, d):
     if (not isinstance(d, dict) or
             set(d) - {'treatments', 'removed', 'finishes', 'npcs', 'devices', 'objects',
                       'lights', 'sounds', 'acoustics', 'exterior', 'motion', 'ambients', 'players', 'life', 'origins',
-                      'rules', 'properties', 'items', 'actions', 'creatures'} != set(SECTIONS) or
+                      'rules', 'properties', 'items', 'actions', 'creatures', 'start'} != set(SECTIONS) or
             not all(isinstance(v, dict) for k, v in d.items() if k != 'finishes')):
         raise ValueError('Estrutura de biblioteca inválida')
     result = originals(doc)
@@ -995,6 +1007,7 @@ def validate(doc, d, *, layers=None):
     _validate_treatments(d.get('treatments', {}))
     player_actions.validate(d.get('actions', {}))
     _validate_creatures(doc, d.get('creatures', {}))
+    _validate_start(doc, d.get('start', {}))
     if 'life' in d:
         life.validate(d['life'])
     validate_finishes(doc, d, items, layers=layers)
@@ -1055,6 +1068,7 @@ def affected(old, new):
     targets.update(changed('items'))
     targets.update(changed('actions'))
     targets.update(changed('creatures'))
+    targets.update(changed('start'))
     if old.get('life') != new.get('life'):
         targets.add('life')
     for d in (old, new):

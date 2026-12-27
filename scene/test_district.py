@@ -196,6 +196,23 @@ class DistrictTests(unittest.TestCase):
                              {'criatura-1': [1, 0, 2], 'criatura-3': [1-lot[0], -lot[1], 2-lot[2]]})
         self.assertEqual(content, before)
 
+    def test_start_belongs_to_its_house(self):
+        content = studio.contents(self.doc.data)
+        content.pop('finishes', None)
+        content['start'] = {'B': dict(position=[1., 0., 2.], yaw=90.)}
+        entities = studio.validate(self.doc, content)
+        index = dict(layers=[], lamps=[], objects=[], sound=dict(bodies=[], floors=[], panes=[]))
+        lot = self.doc.buildings['B'].entities['B'].components['position']
+        there = dict(position=[1+lot[0], lot[1], 2+lot[2]], yaw=90.)
+        for primary, expected in (('A', None), ('B', there), (None, None)):
+            with self.subTest(primary=primary):
+                data = neighborhood.table(self.doc, content, entities, index, primary, ready=False)[0]
+                self.assertEqual(data.get('start'), expected)
+        self.assertEqual(stage.prepare(self.doc, content, 'B', entities, index, ready=False)[0]['start'], content['start']['B'])
+        for wrong in ({'Z': dict(position=[0, 0, 0], yaw=0)}, {'B': dict(position=[0, 0], yaw=0)}, {'B': dict(position=[0, 0, 0])}):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                studio.validate(self.doc, dict(content, start=wrong))
+
     def test_creature_follows_its_house_when_copied_removed_and_undone(self):
         beast = dict(especie='fera', posicao=[1., 0., 2.], direcao=0., casa='B')
         content = studio.contents(self.doc.data)

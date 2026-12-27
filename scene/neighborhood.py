@@ -776,6 +776,9 @@ def table(doc, d, entities, index, primary=None, previous=None, *, ready=True, f
     slip = acoustics.slips(d, index, root)
     if any(slip):
         data['slips'] = slip
+    if primary in d.get('start', {}):
+        start = d['start'][primary]
+        data['start'] = dict(start, position=[a + b for a, b in zip(start['position'], positions[primary])])
     if creatures := stage.creatures(d, positions):
         data['creatures'] = creatures
         data['species'] = stage.species(creatures, ready)

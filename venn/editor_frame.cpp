@@ -15,7 +15,6 @@ namespace venn {
 using glm::vec3;
 using namespace ui;
 namespace {
-constexpr float standingEye = 1.48f;
 constexpr const char* sizes[] = {"100%","125%","150%"};
 
 struct Tab { Space space; const char *name, *shortcut; };

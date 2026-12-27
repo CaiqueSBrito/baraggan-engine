@@ -1139,7 +1139,16 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
     std::optional<Fallen> fallen;
     if (actors) fallen.emplace(*actors);
     Replay replay(opts.routeMode,opts.routePath,renderer.room(),renderer.initial);
-    auto start = [&]() -> const View& { return replay.active() ? replay.startingView() : renderer.initial; };
+    // De onde a partida livre parte: o começo que o autor marcou ou a câmera do pacote.
+    auto opened = [&] {
+        View view = renderer.initial;
+        if (const auto& chosen = renderer.room().start) {
+            view.eye = chosen->eye;
+            view.forward = chosen->forward;
+        }
+        return view;
+    };
+    auto start = [&] { return replay.active() ? replay.startingView() : opened(); };
     Camera camera(start(), opts);
     if (gameSpec) {
         camera.view.eye = gameSpec->bgEye;
@@ -1220,7 +1229,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
         player.emplace(renderer.room(),camera.view,Case::playerIn(renderer.room(),occurrenceSpec ? std::string_view(occurrenceSpec->player) : std::string_view{}),
                        occurrenceSpec ? occurrenceSpec->rules : std::vector<std::string>{});
         if (editor && editor->playHere) player->stand(camera.view);
-        else if (!occurrenceSpec) player->clearStart(camera.view.eye);
+        else if (!occurrenceSpec) player->clearStart(camera.view);
         // As luzes que uma regra citada comanda só se conhecem com a máquina desta partida.
         const Machine* machine = player->blueprintMachine();
         renderer.world().controlled = machine ? machine->controlled() : LightMask{};
@@ -1419,7 +1428,13 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
         control.reset();
         if (player) {
             control.emplace(game,*player,renderer.room(),camera.view,
-                            [&](std::string_view id) { return live->locate(camera.view,renderer.room(),id); },
+                            [&](std::string_view id) {
+                                // Móvel, luz ou som posto pelo editor não está no índice do pacote.
+                                if (!live->packaged(id))
+                                    if (const auto one = targets.named(id))
+                                        if (const auto at = targets.middle(*one)) return *at;
+                                return live->locate(camera.view,renderer.room(),id);
+                            },
                             [&] { gamepad.start(window,padMap(),true); },
                             PlayPort{
                                 .action = [&](std::string_view id) { return actions.named(id); },
@@ -1440,6 +1455,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
                                 .daySecond = [&] { return std::fmod(place.start()+place.now(),86400); },
                                 .message = [&] { return game ? game->feedback() : place.left > 0 ? place.text : std::string(); },
                                 .hint = [&] { return place.tip; },
+                                .covered = [&] { return domains.cover() >= Cover::Panel; },
                                 .creatures = [&]() -> const Habitat* {
                                     if (game) return &game->creatures;
                                     return place.systems.beasts ? beastsHabitat(*place.systems.beasts) : nullptr;
@@ -1510,7 +1526,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
         clearSession();
         if (gameSpec) ensurePackage(gameSpec->bgPackage, true);
         hadSession = true;
-        camera.view = renderer.initial;
+        camera.view = opened();
         camera.period = camera.destination = gameSpec ? gameSpec->bgPeriod : opts.period;
         camera.progress = 1;
         camera.view.daylight = glm::vec3(0);
@@ -2130,7 +2146,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
                 options.upscale = Upscale(editor->preview.upscale);
                 options.rays = camera.view.rays;
                 // Só o lugar vem da câmera do editor: os ajustes da vista dela não entram no teste.
-                View from = renderer.initial;
+                View from = opened();
                 if (editor->playHere) {
                     from.eye = camera.view.eye;
                     from.forward = camera.view.forward;

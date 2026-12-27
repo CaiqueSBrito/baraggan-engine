@@ -72,7 +72,7 @@ CONTENT_OPS = tuple(CONTENT_SPECS)
 STUDIO_SECTIONS = (
     'finishes', 'ambients', 'exterior', 'acoustics', 'motion', 'treatments',
     'npcs', 'lights', 'sounds', 'objects', 'instances', 'devices',
-    'players', 'life', 'rules', 'properties', 'items', 'actions', 'creatures',
+    'players', 'life', 'rules', 'properties', 'items', 'actions', 'creatures', 'start',
 )
 
 
@@ -609,6 +609,12 @@ def _studio_catalog():
                 adaptacoes=dict(type='list'),
                 territorio=dict(type='object'),
                 hospedeiro=dict(type='string'),
+            ),
+        ),
+        start=dict(
+            fields=dict(
+                position=dict(type='vec3', unit='m'),
+                yaw=dict(type='number', unit='deg'),
             ),
         ),
         players=dict(

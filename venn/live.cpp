@@ -89,6 +89,11 @@ Live::Span Live::bodies(const Room& room, std::string_view id) const {
     return {first,count,object};
 }
 
+bool Live::packaged(std::string_view id) const {
+    if (id.starts_with("A/")) id.remove_prefix(2);
+    return std::ranges::any_of(index,[id](const auto& o) { return o.at("path") == id; });
+}
+
 glm::vec3 Live::locate(const View& view, const Room& room, std::string_view id) const {
     const auto [first,count,object] = bodies(room,id);
     if (!count) throw std::runtime_error("Objeto sem colisor: " + std::string(id));

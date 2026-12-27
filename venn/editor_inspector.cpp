@@ -974,6 +974,59 @@ void Editor::ambientSection(const View& view) {
     request("show",house);
 }
 
+void Editor::startSection(View& view) {
+    if (!section("Começo da partida",false)) return;
+    const std::string id = houses[house];
+    const auto* now = entry(draft,"start",id);
+    const auto* was = entry(saved,"start",id);
+    const bool fresh = (now && was) ? *now != *was : bool(now) != bool(was);
+    const auto place = [&](Json value) {
+        if (value.is_null()) {
+            draft.at("start").erase(id);
+            if (draft.at("start").empty()) draft.erase("start");
+        } else draft["start"][id] = std::move(value);
+        request("show",house);
+    };
+    const auto round = [](double value) { return std::round(value*100)/100; };
+    const float half = std::floor((ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ItemSpacing.x)*.5f);
+    if (act("Usar esta vista","","O jogador começa embaixo da câmera, olhando para onde ela aponta",half)) {
+        const vec3 feet = camera(view).stand()-vec3(0,standingEye,0);
+        const double yaw = round(glm::degrees(std::atan2(view.forward.x,view.forward.z)));
+        place({{"position",{round(feet.x),round(feet.y),round(feet.z)}},{"yaw",yaw}});
+        return;
+    }
+    ImGui::SameLine();
+    if (act("Voltar ao padrão",now ? "" : "Esta casa já usa o começo de fábrica.","Tira o começo marcado",half)) {
+        place(nullptr);
+        return;
+    }
+    if (!now) return;
+    Json own = *now;
+    bool changed = false;
+    if (label("Posição",fresh) && was) {
+        own = *was;
+        changed = true;
+    }
+    float feet[]{own.at("position")[0].get<float>(),own.at("position")[1].get<float>(),own.at("position")[2].get<float>()};
+    if (ImGui::DragFloat3("##comeco",feet,.02f,0,0,"%.2f m") && std::ranges::all_of(feet,[](float v) { return std::isfinite(v); })) {
+        own["position"] = {round(feet[0]),round(feet[1]),round(feet[2])};
+        changed = true;
+    }
+    ImGui::SetItemTooltip("Onde ficam os pés. Se houver um móvel ali, o jogo usa o ponto livre mais perto.");
+    label("Direção");
+    float yaw = own.at("yaw").get<float>();
+    if (ImGui::DragFloat("##olhar",&yaw,1,-360,360,"%.0f°",ImGuiSliderFlags_AlwaysClamp) && std::isfinite(yaw)) {
+        own["yaw"] = round(yaw);
+        changed = true;
+    }
+    if (ImGui::Button("Ver do começo",{-1,0})) {
+        const float turn = glm::radians(own.at("yaw").get<float>());
+        view.eye = vec3(feet[0],feet[1]+standingEye,feet[2]);
+        view.forward = {std::sin(turn),0,std::cos(turn)};
+    }
+    if (changed) place(std::move(own));
+}
+
 // Vida do bairro (sem rua escolhida) ou da rua escolhida: edita `draft["life"]` e refaz o Studio como as outras seções.
 void Editor::lifeSection(bool street) {
     if (district.empty() || !district.contains("options")) return;
@@ -1315,6 +1368,7 @@ void Editor::houseInspector(View& view) {
             return;
         }
     }
+    startSection(view);
     rulesSection();
     treatmentFields();
     ambientSection(view);

@@ -154,6 +154,9 @@ struct Room {
     std::shared_ptr<const nlohmann::json> profiles;
     // Criaturas soltas desta cena e as fichas delas: {creatures, species}; nulo quando não há nenhuma.
     std::shared_ptr<const nlohmann::json> creatures;
+    // Onde a partida livre começa; vazio, vale a câmera do pacote.
+    struct Start { glm::vec3 eye, forward; };
+    std::optional<Start> start;
     // Personagens jogáveis desta cena além do de sempre.
     std::vector<Playable> players;
     std::vector<ItemDef> items; // Os que existem nesta cena: os de fábrica e os dela.
@@ -234,7 +237,7 @@ public:
     void stand(View& view);
     // O ponto de partida padrão vale para qualquer planta, e pode haver uma parede ou um móvel nele: começa então no
     // lugar livre mais perto, no mesmo cômodo e no mesmo piso. O de uma ocorrência é do autor e não muda.
-    void clearStart(glm::vec3 eye);
+    void clearStart(View& view);
     // Leva o jogador a outro lugar: em pé no piso `feet`, sem o móvel que arrastava nem o que examinava.
     void put(View& view, glm::vec3 feet);
     // Tempo dos blueprints: corre mesmo sem controle do jogador e só para na pausa.

@@ -32,6 +32,7 @@ struct PlayPort {
     std::function<bool()> power;
     std::function<double()> daySecond; // Segundos desde a meia-noite.
     std::function<std::string()> message, hint; // O aviso e a dica na tela; vazio: nenhum.
+    std::function<bool()> covered; // Um painel ou uma pergunta segura o jogador.
     std::function<const Habitat*()> creatures; // As que vivem na partida; nulo: nenhuma.
 };
 

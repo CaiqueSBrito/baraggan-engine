@@ -55,6 +55,8 @@ struct EditMesh {
     glm::vec3 lamp{};
     float fov{};
 };
+// Olho em pé na abertura de uma ocorrência e no começo da partida, do piso, em metros.
+constexpr float standingEye = 1.48f;
 struct Overlay;
 // Lote mais próximo no raio, ou -1; `depth` entra com o alcance e sai com a distância.
 int pick(const EditMesh& mesh, glm::vec3 eye, glm::vec3 ray, float& depth);
@@ -227,6 +229,7 @@ private:
     // Cômodo na seção Ambiente: acompanha a câmera ou a superfície até o autor escolher outro na lista.
     struct { std::string seen, chosen; } ambience;
     void ambientSection(const View& view);
+    void startSection(View& view);
     void lifeSection(bool street); // Vida do bairro, ou da rua escolhida.
     void creaturesSection(const View& view); // Criaturas soltas, da casa aberta ou do bairro inteiro.
     // Prévia de movimento: só existe ligada; não grava nada. `built` guarda a cidade e o Room de que a população saiu.

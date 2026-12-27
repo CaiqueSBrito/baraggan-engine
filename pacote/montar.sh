@@ -47,7 +47,7 @@ export LD_LIBRARY_PATH="$here/runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 exec "$here/engine/run" "$@"
 X
 chmod +x "$pack/umbra"
-mv "$pack"/engine/{README.md,LICENSE,TERCEIROS.md} "$pack/" 2>/dev/null
+mv "$pack"/engine/{README.md,GUIA.md,docs,LICENSE,TERCEIROS.md} "$pack/" 2>/dev/null
 ln -s ../LICENSE "$pack/engine/LICENSE"; ln -s ../TERCEIROS.md "$pack/engine/TERCEIROS.md"
 chmod -R a+rX "$pack" # Os geradores gravam só para o dono; o pacote pode ser instalado por outro usuário.
 tar -C "$out" -czf "$out/$name.tar.gz" "$name"

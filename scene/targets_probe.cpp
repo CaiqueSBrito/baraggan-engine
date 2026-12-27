@@ -140,7 +140,7 @@ struct Bench {
         Playable who;
         who.id = who.name = plan.value("jogador","bane");
         player.emplace(room,view,who,plan.value("citadas",std::vector<std::string>{}));
-        player->clearStart(view.eye);
+        player->clearStart(view);
         const auto* machine = player->blueprintMachine();
         room.controlled = machine ? machine->controlled() : LightMask{};
         original = room;

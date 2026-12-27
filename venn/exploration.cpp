@@ -233,7 +233,8 @@ Exploration::Exploration(const Room& scene, const View& start, Playable playable
     aim(start);
 }
 
-void Exploration::clearStart(vec3 eye) {
+void Exploration::clearStart(View& view) {
+    const vec3 eye = view.eye;
     const auto* home = room.zone(eye);
     const auto free = [&](vec2 at) {
         within(at-radius,at+radius,close);
@@ -251,6 +252,8 @@ void Exploration::clearStart(vec3 eye) {
             const vec2 at = position+reach*vec2(std::cos(turn),std::sin(turn));
             if (room.zone({at.x,eye.y,at.y}) != home || !free(at) || std::abs(surface(at,floor+1e-4f)-floor) > .02f) continue;
             position = at;
+            view.eye.x = at.x;
+            view.eye.z = at.y;
             return;
         }
 }

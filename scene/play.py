@@ -1,5 +1,6 @@
 """Monta o arquivo de definição do jogo e inicia o executável."""
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -40,6 +41,17 @@ def stale(manifest_path):
     return occurrence_editing.Desk(project.BUILD / 'dev').stale(manifest)
 
 
+def _background_pose():
+    """Olho e alvo atrás do título: o começo da partida ou, sem ele, a câmera de fábrica."""
+    start = _read_json_object(project.PLAN, 'planta').get('studio', {}).get('start', {}).get('A')
+    if start is None:
+        pose = _read_json_object(SCENE, 'scene.json')
+        return pose['camera'], pose['target']
+    x, y, z = start['position']
+    turn, height = math.radians(start['yaw']), y + 1.6
+    return [x, height, z], [x + math.sin(turn), height, z + math.cos(turn)]
+
+
 def build_game(output_path, *, name=None):
     """Monta a definição do jogo do projeto ativo e devolve (dicionário, avisos)."""
     output_dir = Path(output_path).resolve().parent
@@ -75,11 +87,11 @@ def build_game(output_path, *, name=None):
     credits_file = project.BUILD / 'audio_credits.txt'
     if credits_file.is_file():
         game['creditos'] = _relative_posix(credits_file, output_dir)
-    pose = _read_json_object(SCENE, 'scene.json')
+    eye, target = _background_pose()
     game['fundo'] = {
         'pacote': _relative_posix(bg_package, output_dir),
-        'olho': pose['camera'],
-        'alvo': pose['target'],
+        'olho': eye,
+        'alvo': target,
         'periodo': 'dusk',
         'clima': 'rain',
     }

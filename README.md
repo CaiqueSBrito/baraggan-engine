@@ -4,12 +4,14 @@ Engine 3D em C++23 e Vulkan para jogos de casas, bairros e investigação, com e
 
 Está em desenvolvimento: formatos de arquivo ainda podem mudar. Hoje só funciona no Linux e foi testada numa GeForce RTX 4050.
 
+![Editor com a Casa de exemplo](docs/editor.jpg)
+
 ## O que faz
 
 - **Casas e bairros:** desenhe cômodos, paredes, portas, escadas e ruas na planta ou direto na cena 3D.
 - **Luz:** iluminação indireta calculada no preparo, sol, chuva, tempestade, lanterna e luz volumétrica nas janelas.
 - **Destruição:** paredes, lajes e escadas quebram de verdade durante o jogo.
-- **Blueprints:** ligue objetos, luzes, sons e personagens sem escrever código.
+- **Blueprints:** ligue objetos, luzes, sons e personagens sem escrever código. A Biblioteca traz 60 mecânicas prontas, como vestígios, conversa, câmeras, criaturas e pagamento.
 - **Personagens e criaturas:** andar por captura de movimento, rotinas, percepção e um criador de criaturas.
 - **Terminal:** o que o editor grava também se faz por comando, com a mesma validação e o mesmo desfazer.
 - **Exportação:** gera uma pasta com o jogo, que abre sem a engine e sem Python.
@@ -36,7 +38,7 @@ Deixe `slangc` no `PATH`. `./engine/run doctor` mostra o que falta.
 ./engine/run projects
 ```
 
-1. Escolha **Novo projeto**, dê um nome e comece por **Casa de exemplo** (mobiliada), **Casa vazia** ou **Bairro inicial**. O primeiro preparo leva cerca de um minuto.
+1. Escolha **Novo projeto**, dê um nome e comece por **Casa de exemplo** (uma investigação curta, já jogável), **Casa vazia** ou **Bairro inicial**. O primeiro preparo leva cerca de um minuto.
 2. Na aba **Cena**, mova a câmera com o botão direito e `W A S D`. Arraste um modelo da **Biblioteca** para o cômodo.
 3. Na aba **Planta**, puxe uma parede para mudar o tamanho do cômodo.
 4. Em **Biblioteca > Blueprints > Prontos**, arraste o **Quadro de luz** até um objeto: acioná-lo no jogo corta e religa a energia. Também dá para criar um blueprint do zero.
@@ -50,6 +52,10 @@ O mesmo começo pelo terminal:
 ./engine/run --project ~/jogos/"Meu Jogo" editor
 ./engine/run --project ~/jogos/"Meu Jogo" project export --dir ~/saida
 ```
+
+O [guia de primeiros passos](GUIA.md) joga, muda e exporta a Casa de exemplo.
+
+![A investigação da Casa de exemplo](docs/jogo.jpg)
 
 ## Como um projeto é organizado
 
@@ -68,6 +74,6 @@ MeuJogo/
 
 - O editor e o jogo são só em português.
 - Exportação só para Linux.
-- Parte das regras de investigação ainda está em C++ e não em blueprints.
+- Dentro de uma ocorrência (pasta `ocorrencias/`), a maior parte dos blueprints prontos ainda não funciona. Para usá-los, jogue a cena do projeto, como na Casa de exemplo.
 
 Componentes de terceiros e suas licenças: [TERCEIROS.md](TERCEIROS.md).

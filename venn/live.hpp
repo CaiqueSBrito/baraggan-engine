@@ -21,6 +21,7 @@ public:
     std::function<bool(const std::string& command, const nlohmann::json& args)> extension;
     std::function<bool(nlohmann::json& result)> settle;
     // Centro de um objeto pelo caminho no editor ou pelo número do colisor.
+    bool packaged(std::string_view id) const; // Peça da planta, com colisor no pacote.
     glm::vec3 locate(const View&, const Room&, std::string_view id) const;
     void poll(Renderer&, View&, int& period, int& sky);
     const View& display(const View& player);

@@ -56,6 +56,7 @@ class PlayTests(unittest.TestCase):
                                      ('caso-02', 'Segundo caso', {'bairro': 'b.json', 'casa': 'A'}),
                                      ('caso-03', 'Terceiro caso', {'bairro': 'b.json', 'casa': 'B'})):
             _write_json(self.root / 'ocorrencias' / f'{occ_id}.json', _manifest(occ_id, title, 'Pedido', local))
+        _write_json(self.root / 'cenas' / 'plan.json', {'rooms': {}})
         env = mock.patch.dict(os.environ, {'UMBRA_PROJECT': str(self.root)})
         env.start()
         self.addCleanup(env.stop)
@@ -80,6 +81,14 @@ class PlayTests(unittest.TestCase):
             item.unlink()
         game, warnings = play.build_game(self.build / 'jogo.json', name='Outro nome')
         self.assertEqual((game['nome'], game['ocorrencias'], warnings), ('Outro nome', [], []))
+
+    def test_marked_start_is_the_title_background(self):
+        _write_json(self.root / 'cenas' / 'plan.json',
+                    {'rooms': {}, 'studio': {'start': {'A': {'position': [2, 0, 3], 'yaw': 90}}}})
+        back = play.build_game(self.build / 'jogo.json')[0]['fundo']
+        self.assertEqual(back['olho'], [2, 1.6, 3])
+        for got, expected in zip(back['alvo'], (3, 1.6, 3)):
+            self.assertAlmostEqual(got, expected)
 
     def test_missing_background_says_how_to_fix(self):
         (self.build / 'casa.vig').unlink()

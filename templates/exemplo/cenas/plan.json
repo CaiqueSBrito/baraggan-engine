@@ -67,8 +67,3636 @@
     }
   },
   "studio": {
-    "bindings": {},
-    "graphs": {},
+    "bindings": {
+      "A/regra/caderno": {
+        "graph": "Caderno",
+        "refs": {}
+      },
+      "A/regra/desfecho-por-vestigios": {
+        "graph": "Desfecho por vestígios",
+        "refs": {},
+        "values": {
+          "total": 3
+        }
+      },
+      "A/regra/guia-e-dificuldade": {
+        "graph": "Guia e dificuldade",
+        "refs": {}
+      },
+      "A/regra/lanterna": {
+        "graph": "Lanterna",
+        "refs": {}
+      },
+      "A/regra/pagamento": {
+        "graph": "Pagamento",
+        "refs": {}
+      },
+      "A/regra/relatorio": {
+        "graph": "Relatório",
+        "refs": {}
+      },
+      "A/regra/salvar-e-carregar": {
+        "graph": "Salvar e carregar",
+        "refs": {}
+      },
+      "A/regra/tranca-de-porta": {
+        "graph": "Tranca de porta",
+        "refs": {}
+      },
+      "A/npc/npc-001": {
+        "graph": "Conversa por assuntos",
+        "refs": {}
+      },
+      "A/instance/livros": {
+        "graph": "Vestígio",
+        "refs": {},
+        "values": {
+          "texto": "Livros empilhados de novo. A poeira da mesa mostra o lugar antigo."
+        }
+      },
+      "A/instance/comoda": {
+        "graph": "Vestígio",
+        "refs": {},
+        "values": {
+          "texto": "Gaveta da cômoda forçada por dentro."
+        }
+      },
+      "A/instance/armario": {
+        "graph": "Vestígio",
+        "refs": {},
+        "values": {
+          "texto": "Migalhas frescas atrás da porta do armário."
+        }
+      },
+      "A/regra/foto": {
+        "graph": "Fotografia",
+        "refs": {}
+      },
+      "A/regra/rota": {
+        "graph": "Rota guiada",
+        "refs": {},
+        "values": {
+          "objetivo_1": "Registre o primeiro vestígio, na sala.",
+          "objetivo_2": "Converse com Tomás e registre os vestígios do quarto e da cozinha.",
+          "objetivo_3": "Receba o pagamento com Tomás."
+        }
+      },
+      "A/instance/estante": {
+        "graph": "Quadro de luz",
+        "refs": {}
+      }
+    },
+    "graphs": {
+      "Caderno": {
+        "edges": [
+          [
+            "pedida.saida",
+            "abrir.entrada"
+          ]
+        ],
+        "formato": 2,
+        "nodes": [
+          {
+            "id": "pedida",
+            "type": "acao.pedida",
+            "values": {
+              "acao": "notebook"
+            },
+            "x": 12,
+            "y": 12
+          },
+          {
+            "id": "abrir",
+            "type": "tela.painel",
+            "values": {
+              "aberto": true,
+              "nome": "caderno"
+            },
+            "x": 292,
+            "y": 12
+          }
+        ],
+        "parameters": {},
+        "variables": {}
+      },
+      "Desfecho por vestígios": {
+        "edges": [
+          [
+            "provas.quantidade",
+            "basta.a"
+          ],
+          [
+            "ler_total.valor",
+            "basta.b"
+          ],
+          [
+            "registrado.saida",
+            "se_basta.entrada"
+          ],
+          [
+            "basta.resultado",
+            "se_basta.teste"
+          ],
+          [
+            "se_basta.verdadeiro",
+            "se_encerrada.entrada"
+          ],
+          [
+            "resultado.encerrada",
+            "se_encerrada.teste"
+          ],
+          [
+            "se_encerrada.falso",
+            "encerrar.entrada"
+          ],
+          [
+            "ler_motivo.valor",
+            "encerrar.motivo"
+          ],
+          [
+            "encerrar.saida",
+            "avisar.entrada"
+          ],
+          [
+            "ler_aviso.valor",
+            "avisar.texto"
+          ],
+          [
+            "ler_tempo_aviso.valor",
+            "avisar.segundos"
+          ]
+        ],
+        "formato": 2,
+        "nodes": [
+          {
+            "id": "registrado",
+            "type": "evento.recebido",
+            "values": {
+              "nome": "registrado"
+            },
+            "x": 292,
+            "y": 12
+          },
+          {
+            "id": "provas",
+            "type": "caderno.quantos",
+            "values": {
+              "tipo": "prova"
+            },
+            "x": 12,
+            "y": 12
+          },
+          {
+            "id": "basta",
+            "operacao": "≥",
+            "type": "valor.comparar",
+            "values": {},
+            "x": 292,
+            "y": 158
+          },
+          {
+            "id": "ler_total",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "total",
+            "x": 12,
+            "y": 110
+          },
+          {
+            "id": "se_basta",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 572,
+            "y": 12
+          },
+          {
+            "id": "resultado",
+            "type": "partida.resultado",
+            "values": {},
+            "x": 572,
+            "y": 134
+          },
+          {
+            "id": "se_encerrada",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 852,
+            "y": 12
+          },
+          {
+            "id": "encerrar",
+            "type": "partida.encerrar",
+            "values": {
+              "resultado": "sucesso"
+            },
+            "x": 1132,
+            "y": 12
+          },
+          {
+            "id": "ler_motivo",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "motivo",
+            "x": 852,
+            "y": 134
+          },
+          {
+            "id": "avisar",
+            "type": "tela.avisar",
+            "values": {},
+            "x": 1412,
+            "y": 12
+          },
+          {
+            "id": "ler_aviso",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "aviso",
+            "x": 1132,
+            "y": 158
+          },
+          {
+            "id": "ler_tempo_aviso",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "tempo_aviso",
+            "x": 1132,
+            "y": 256
+          }
+        ],
+        "parameters": {},
+        "variables": {
+          "aviso": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "Investigação concluída."
+          },
+          "motivo": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "As provas bastam."
+          },
+          "tempo_aviso": {
+            "ajustavel": true,
+            "tipo": "number",
+            "valor": 4
+          },
+          "total": {
+            "ajustavel": true,
+            "tipo": "number",
+            "valor": 2
+          }
+        }
+      },
+      "Guia e dificuldade": {
+        "edges": [
+          [
+            "pedida.saida",
+            "abrir.entrada"
+          ],
+          [
+            "inicio.saida",
+            "definir.entrada"
+          ],
+          [
+            "ler_nivel.valor",
+            "definir.nivel"
+          ],
+          [
+            "definir.saida",
+            "se_perguntar.entrada"
+          ],
+          [
+            "ler_perguntar.valor",
+            "se_perguntar.teste"
+          ],
+          [
+            "se_perguntar.verdadeiro",
+            "escolher.entrada"
+          ],
+          [
+            "ler_titulo.valor",
+            "escolher.titulo"
+          ],
+          [
+            "escolher.opcao",
+            "nivel_escolhido.a"
+          ],
+          [
+            "escolher.escolheu",
+            "mudar.entrada"
+          ],
+          [
+            "nivel_escolhido.resultado",
+            "mudar.nivel"
+          ]
+        ],
+        "formato": 2,
+        "nodes": [
+          {
+            "id": "pedida",
+            "type": "acao.pedida",
+            "values": {
+              "acao": "guide"
+            },
+            "x": 12,
+            "y": 12
+          },
+          {
+            "id": "abrir",
+            "type": "tela.painel",
+            "values": {
+              "aberto": true,
+              "nome": "guia"
+            },
+            "x": 292,
+            "y": 12
+          },
+          {
+            "id": "inicio",
+            "type": "evento.inicio",
+            "values": {},
+            "x": 12,
+            "y": 212
+          },
+          {
+            "id": "definir",
+            "type": "partida.mudar_dificuldade",
+            "values": {},
+            "x": 292,
+            "y": 212
+          },
+          {
+            "id": "ler_nivel",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "nivel",
+            "x": 12,
+            "y": 310
+          },
+          {
+            "id": "se_perguntar",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 572,
+            "y": 212
+          },
+          {
+            "id": "ler_perguntar",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "perguntar",
+            "x": 292,
+            "y": 334
+          },
+          {
+            "id": "escolher",
+            "type": "tela.escolher",
+            "values": {
+              "a": "Fácil",
+              "b": "Normal",
+              "c": "Difícil"
+            },
+            "x": 852,
+            "y": 212
+          },
+          {
+            "id": "ler_titulo",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "titulo",
+            "x": 572,
+            "y": 334
+          },
+          {
+            "id": "nivel_escolhido",
+            "operacao": "menos",
+            "type": "valor.calcular",
+            "values": {
+              "b": 1
+            },
+            "x": 852,
+            "y": 406
+          },
+          {
+            "id": "mudar",
+            "type": "partida.mudar_dificuldade",
+            "values": {},
+            "x": 1132,
+            "y": 212
+          }
+        ],
+        "parameters": {},
+        "variables": {
+          "nivel": {
+            "ajustavel": true,
+            "tipo": "number",
+            "valor": 1
+          },
+          "perguntar": {
+            "ajustavel": true,
+            "tipo": "bool",
+            "valor": true
+          },
+          "titulo": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "Escolha a dificuldade"
+          }
+        }
+      },
+      "Lanterna": {
+        "edges": [
+          [
+            "pedida.saida",
+            "leva.entrada"
+          ],
+          [
+            "pode.resultado",
+            "leva.teste"
+          ],
+          [
+            "leva.verdadeiro",
+            "acender.entrada"
+          ],
+          [
+            "acesa.resultado",
+            "trocar.a"
+          ],
+          [
+            "trocar.resultado",
+            "acender.ligada"
+          ],
+          [
+            "acender.saida",
+            "clique.entrada"
+          ],
+          [
+            "leva.falso",
+            "avisar.entrada"
+          ],
+          [
+            "ler_som.valor",
+            "clique.som"
+          ],
+          [
+            "ler_aviso.valor",
+            "avisar.texto"
+          ]
+        ],
+        "formato": 2,
+        "nodes": [
+          {
+            "id": "pedida",
+            "type": "acao.pedida",
+            "values": {
+              "acao": "flashlight"
+            },
+            "x": 12,
+            "y": 12
+          },
+          {
+            "id": "pode",
+            "type": "jogador.pode",
+            "values": {
+              "item": "lanterna"
+            },
+            "x": 12,
+            "y": 392
+          },
+          {
+            "id": "leva",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 292,
+            "y": 12
+          },
+          {
+            "id": "acesa",
+            "type": "jogador.lanterna_acesa",
+            "values": {},
+            "x": 12,
+            "y": 582
+          },
+          {
+            "id": "trocar",
+            "type": "valor.nao",
+            "values": {},
+            "x": 292,
+            "y": 392
+          },
+          {
+            "id": "acender",
+            "type": "jogador.lanterna",
+            "values": {},
+            "x": 572,
+            "y": 12
+          },
+          {
+            "id": "clique",
+            "type": "som.tocar",
+            "values": {
+              "volume": 0.3
+            },
+            "x": 852,
+            "y": 12
+          },
+          {
+            "id": "avisar",
+            "type": "tela.avisar",
+            "values": {
+              "segundos": 4.0
+            },
+            "x": 572,
+            "y": 202
+          },
+          {
+            "id": "ler_som",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "som",
+            "x": 572,
+            "y": 392
+          },
+          {
+            "id": "ler_aviso",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "aviso",
+            "x": 292,
+            "y": 582
+          }
+        ],
+        "parameters": {},
+        "variables": {
+          "aviso": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "Você não leva lanterna."
+          },
+          "som": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "field_switch"
+          }
+        }
+      },
+      "Pagamento": {
+        "edges": [
+          [
+            "ler_alcance.valor",
+            "pedida.alcance"
+          ],
+          [
+            "resultado.resultado",
+            "sucesso.a"
+          ],
+          [
+            "pedida.saida",
+            "se_sucesso.entrada"
+          ],
+          [
+            "sucesso.resultado",
+            "se_sucesso.teste"
+          ],
+          [
+            "resultado.resultado",
+            "parcial.a"
+          ],
+          [
+            "se_sucesso.falso",
+            "se_parcial.entrada"
+          ],
+          [
+            "parcial.resultado",
+            "se_parcial.teste"
+          ],
+          [
+            "se_sucesso.verdadeiro",
+            "guardar.entrada"
+          ],
+          [
+            "ler_valor.valor",
+            "guardar.valor"
+          ],
+          [
+            "se_parcial.verdadeiro",
+            "guardar_parcial.entrada"
+          ],
+          [
+            "ler_valor_parcial.valor",
+            "guardar_parcial.valor"
+          ],
+          [
+            "guardar.saida",
+            "se_danificada.entrada"
+          ],
+          [
+            "guardar_parcial.saida",
+            "se_danificada.entrada"
+          ],
+          [
+            "ler_danificada.valor",
+            "se_danificada.teste"
+          ],
+          [
+            "ler_desconto.valor",
+            "resta.b"
+          ],
+          [
+            "resta.resultado",
+            "fracao.a"
+          ],
+          [
+            "ler_combinado.valor",
+            "descontado.a"
+          ],
+          [
+            "fracao.resultado",
+            "descontado.b"
+          ],
+          [
+            "se_danificada.verdadeiro",
+            "descontar.entrada"
+          ],
+          [
+            "descontado.resultado",
+            "descontar.valor"
+          ],
+          [
+            "se_danificada.falso",
+            "receber.entrada"
+          ],
+          [
+            "descontar.saida",
+            "receber.entrada"
+          ],
+          [
+            "ler_recibo.valor",
+            "receber.recibo"
+          ],
+          [
+            "ler_combinado.valor",
+            "receber.valor"
+          ],
+          [
+            "receber.repetido",
+            "se_soube.entrada"
+          ],
+          [
+            "ler_pago.valor",
+            "se_soube.teste"
+          ],
+          [
+            "se_soube.falso",
+            "marcar_volta.entrada"
+          ],
+          [
+            "sabido.resultado",
+            "marcar_volta.valor"
+          ],
+          [
+            "marcar_volta.saida",
+            "emitir_volta.entrada"
+          ],
+          [
+            "se_parcial.falso",
+            "passar.entrada"
+          ],
+          [
+            "se_soube.verdadeiro",
+            "passar.entrada"
+          ],
+          [
+            "emitir_volta.saida",
+            "passar.entrada"
+          ],
+          [
+            "ler_aviso.valor",
+            "escrever.modelo"
+          ],
+          [
+            "ler_combinado.valor",
+            "escrever.n"
+          ],
+          [
+            "receber.feito",
+            "avisar.entrada"
+          ],
+          [
+            "escrever.texto",
+            "avisar.texto"
+          ],
+          [
+            "ler_tempo_aviso.valor",
+            "avisar.segundos"
+          ],
+          [
+            "avisar.saida",
+            "marcar.entrada"
+          ],
+          [
+            "sabido.resultado",
+            "marcar.valor"
+          ],
+          [
+            "marcar.saida",
+            "emitir.entrada"
+          ]
+        ],
+        "formato": 2,
+        "nodes": [
+          {
+            "id": "pedida",
+            "type": "acao.pedida",
+            "values": {
+              "acao": "talk",
+              "grupo": "pagador",
+              "prioridade": 60
+            },
+            "x": 292,
+            "y": 12
+          },
+          {
+            "id": "ler_alcance",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "alcance",
+            "x": 12,
+            "y": 12
+          },
+          {
+            "id": "resultado",
+            "type": "partida.resultado",
+            "values": {},
+            "x": 12,
+            "y": 110
+          },
+          {
+            "id": "sucesso",
+            "type": "valor.comparar_texto",
+            "values": {
+              "b": "sucesso"
+            },
+            "x": 292,
+            "y": 182
+          },
+          {
+            "id": "se_sucesso",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 572,
+            "y": 12
+          },
+          {
+            "id": "parcial",
+            "type": "valor.comparar_texto",
+            "values": {
+              "b": "parcial"
+            },
+            "x": 572,
+            "y": 134
+          },
+          {
+            "id": "se_parcial",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 852,
+            "y": 12
+          },
+          {
+            "id": "guardar",
+            "type": "variavel.gravar",
+            "values": {},
+            "variavel": "combinado",
+            "x": 852,
+            "y": 134
+          },
+          {
+            "id": "ler_valor",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "valor",
+            "x": 572,
+            "y": 256
+          },
+          {
+            "id": "guardar_parcial",
+            "type": "variavel.gravar",
+            "values": {},
+            "variavel": "combinado",
+            "x": 1132,
+            "y": 12
+          },
+          {
+            "id": "ler_valor_parcial",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "valor_parcial",
+            "x": 852,
+            "y": 256
+          },
+          {
+            "id": "se_danificada",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 1412,
+            "y": 12
+          },
+          {
+            "id": "ler_danificada",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "danificada",
+            "x": 1132,
+            "y": 134
+          },
+          {
+            "id": "resta",
+            "operacao": "menos",
+            "type": "valor.calcular",
+            "values": {
+              "a": 100
+            },
+            "x": 852,
+            "y": 354
+          },
+          {
+            "id": "ler_desconto",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "desconto",
+            "x": 572,
+            "y": 354
+          },
+          {
+            "id": "fracao",
+            "operacao": "dividido",
+            "type": "valor.calcular",
+            "values": {
+              "b": 100
+            },
+            "x": 1132,
+            "y": 232
+          },
+          {
+            "id": "descontado",
+            "operacao": "vezes",
+            "type": "valor.calcular",
+            "values": {},
+            "x": 1412,
+            "y": 134
+          },
+          {
+            "id": "ler_combinado",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "combinado",
+            "x": 1132,
+            "y": 354
+          },
+          {
+            "id": "descontar",
+            "type": "variavel.gravar",
+            "values": {},
+            "variavel": "combinado",
+            "x": 1692,
+            "y": 12
+          },
+          {
+            "id": "receber",
+            "type": "partida.receber",
+            "values": {},
+            "x": 1972,
+            "y": 12
+          },
+          {
+            "id": "ler_recibo",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "recibo",
+            "x": 1692,
+            "y": 134
+          },
+          {
+            "id": "se_soube",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 2252,
+            "y": 12
+          },
+          {
+            "id": "ler_pago",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "pago",
+            "x": 1972,
+            "y": 158
+          },
+          {
+            "id": "marcar_volta",
+            "type": "variavel.gravar",
+            "values": {},
+            "variavel": "pago",
+            "x": 2532,
+            "y": 12
+          },
+          {
+            "id": "sabido",
+            "type": "valor.nao",
+            "values": {
+              "a": false
+            },
+            "x": 2252,
+            "y": 280
+          },
+          {
+            "id": "emitir_volta",
+            "type": "evento.emitir",
+            "values": {
+              "nome": "pago"
+            },
+            "x": 2812,
+            "y": 12
+          },
+          {
+            "id": "passar",
+            "type": "acao.passar",
+            "values": {},
+            "x": 3092,
+            "y": 12
+          },
+          {
+            "id": "escrever",
+            "type": "valor.texto",
+            "values": {},
+            "x": 1972,
+            "y": 256
+          },
+          {
+            "id": "ler_aviso",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "aviso",
+            "x": 1692,
+            "y": 232
+          },
+          {
+            "id": "avisar",
+            "type": "tela.avisar",
+            "values": {},
+            "x": 2252,
+            "y": 134
+          },
+          {
+            "id": "ler_tempo_aviso",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "tempo_aviso",
+            "x": 1972,
+            "y": 402
+          },
+          {
+            "id": "marcar",
+            "type": "variavel.gravar",
+            "values": {},
+            "variavel": "pago",
+            "x": 2532,
+            "y": 134
+          },
+          {
+            "id": "emitir",
+            "type": "evento.emitir",
+            "values": {
+              "nome": "pago"
+            },
+            "x": 2812,
+            "y": 182
+          }
+        ],
+        "parameters": {},
+        "variables": {
+          "alcance": {
+            "ajustavel": true,
+            "tipo": "number",
+            "valor": 2.5
+          },
+          "aviso": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "Pagamento recebido: {n}."
+          },
+          "combinado": {
+            "ajustavel": false,
+            "tipo": "number",
+            "valor": 0
+          },
+          "danificada": {
+            "ajustavel": false,
+            "escopo": "partida",
+            "tipo": "bool",
+            "valor": false
+          },
+          "desconto": {
+            "ajustavel": true,
+            "tipo": "number",
+            "valor": 10
+          },
+          "pago": {
+            "ajustavel": false,
+            "tipo": "bool",
+            "valor": false
+          },
+          "recibo": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "pagamento"
+          },
+          "tempo_aviso": {
+            "ajustavel": true,
+            "tipo": "number",
+            "valor": 4
+          },
+          "valor": {
+            "ajustavel": true,
+            "tipo": "number",
+            "valor": 500
+          },
+          "valor_parcial": {
+            "ajustavel": true,
+            "tipo": "number",
+            "valor": 250
+          }
+        }
+      },
+      "Relatório": {
+        "edges": [
+          [
+            "provas.quantidade",
+            "texto_provas.n"
+          ],
+          [
+            "pedida.saida",
+            "linha_provas.entrada"
+          ],
+          [
+            "ler_titulo_provas.valor",
+            "linha_provas.titulo"
+          ],
+          [
+            "texto_provas.texto",
+            "linha_provas.texto"
+          ],
+          [
+            "relatos.quantidade",
+            "texto_relatos.n"
+          ],
+          [
+            "linha_provas.saida",
+            "linha_relatos.entrada"
+          ],
+          [
+            "ler_titulo_relatos.valor",
+            "linha_relatos.titulo"
+          ],
+          [
+            "texto_relatos.texto",
+            "linha_relatos.texto"
+          ],
+          [
+            "linha_relatos.saida",
+            "abrir.entrada"
+          ],
+          [
+            "ler_texto_fim.valor",
+            "texto_dia.modelo"
+          ],
+          [
+            "agora.dia",
+            "texto_dia.n"
+          ],
+          [
+            "encerrou.saida",
+            "linha_fim.entrada"
+          ],
+          [
+            "ler_titulo_fim.valor",
+            "linha_fim.titulo"
+          ],
+          [
+            "texto_dia.texto",
+            "linha_fim.texto"
+          ],
+          [
+            "mudou.pessoa",
+            "nome.alvo"
+          ],
+          [
+            "ler_texto_pessoa.valor",
+            "texto_estado.modelo"
+          ],
+          [
+            "mudou.estado",
+            "texto_estado.a"
+          ],
+          [
+            "nome.nome",
+            "linha_pessoa.titulo"
+          ],
+          [
+            "texto_estado.texto",
+            "linha_pessoa.texto"
+          ],
+          [
+            "mudou.estado",
+            "e_critica.a"
+          ],
+          [
+            "e_critica.resultado",
+            "se_critica.teste"
+          ],
+          [
+            "ler_texto_pessoa_2.valor",
+            "texto_critica.modelo"
+          ],
+          [
+            "ler_nome_critica.valor",
+            "texto_critica.a"
+          ],
+          [
+            "nome.nome",
+            "linha_critica.titulo"
+          ],
+          [
+            "texto_critica.texto",
+            "linha_critica.texto"
+          ],
+          [
+            "mudou.saida",
+            "se_critica.entrada"
+          ],
+          [
+            "se_critica.verdadeiro",
+            "linha_critica.entrada"
+          ],
+          [
+            "mudou.estado",
+            "e_estavel.a"
+          ],
+          [
+            "e_estavel.resultado",
+            "se_estavel.teste"
+          ],
+          [
+            "ler_texto_pessoa_2.valor",
+            "texto_estavel.modelo"
+          ],
+          [
+            "ler_nome_estavel.valor",
+            "texto_estavel.a"
+          ],
+          [
+            "nome.nome",
+            "linha_estavel.titulo"
+          ],
+          [
+            "texto_estavel.texto",
+            "linha_estavel.texto"
+          ],
+          [
+            "se_critica.falso",
+            "se_estavel.entrada"
+          ],
+          [
+            "se_estavel.verdadeiro",
+            "linha_estavel.entrada"
+          ],
+          [
+            "mudou.estado",
+            "e_saudavel.a"
+          ],
+          [
+            "e_saudavel.resultado",
+            "se_saudavel.teste"
+          ],
+          [
+            "ler_texto_pessoa_2.valor",
+            "texto_saudavel.modelo"
+          ],
+          [
+            "ler_nome_saudavel.valor",
+            "texto_saudavel.a"
+          ],
+          [
+            "nome.nome",
+            "linha_saudavel.titulo"
+          ],
+          [
+            "texto_saudavel.texto",
+            "linha_saudavel.texto"
+          ],
+          [
+            "se_estavel.falso",
+            "se_saudavel.entrada"
+          ],
+          [
+            "se_saudavel.verdadeiro",
+            "linha_saudavel.entrada"
+          ],
+          [
+            "se_saudavel.falso",
+            "linha_pessoa.entrada"
+          ]
+        ],
+        "formato": 2,
+        "nodes": [
+          {
+            "id": "pedida",
+            "type": "acao.pedida",
+            "values": {
+              "acao": "report"
+            },
+            "x": 292,
+            "y": 12
+          },
+          {
+            "id": "provas",
+            "type": "caderno.quantos",
+            "values": {
+              "tipo": "prova"
+            },
+            "x": 12,
+            "y": 12
+          },
+          {
+            "id": "texto_provas",
+            "type": "valor.texto",
+            "values": {
+              "modelo": "{n}"
+            },
+            "x": 292,
+            "y": 182
+          },
+          {
+            "id": "linha_provas",
+            "type": "relatorio.linha",
+            "values": {},
+            "x": 572,
+            "y": 12
+          },
+          {
+            "id": "ler_titulo_provas",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "titulo_provas",
+            "x": 292,
+            "y": 328
+          },
+          {
+            "id": "relatos",
+            "type": "caderno.quantos",
+            "values": {
+              "tipo": "relato"
+            },
+            "x": 292,
+            "y": 426
+          },
+          {
+            "id": "texto_relatos",
+            "type": "valor.texto",
+            "values": {
+              "modelo": "{n}"
+            },
+            "x": 572,
+            "y": 158
+          },
+          {
+            "id": "linha_relatos",
+            "type": "relatorio.linha",
+            "values": {},
+            "x": 852,
+            "y": 12
+          },
+          {
+            "id": "ler_titulo_relatos",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "titulo_relatos",
+            "x": 572,
+            "y": 304
+          },
+          {
+            "id": "abrir",
+            "type": "tela.painel",
+            "values": {
+              "aberto": true,
+              "nome": "relatorio"
+            },
+            "x": 1132,
+            "y": 12
+          },
+          {
+            "id": "encerrou",
+            "type": "partida.encerrou",
+            "values": {},
+            "x": 292,
+            "y": 554
+          },
+          {
+            "id": "agora",
+            "type": "relogio.agora",
+            "values": {},
+            "x": 12,
+            "y": 554
+          },
+          {
+            "id": "texto_dia",
+            "type": "valor.texto",
+            "values": {},
+            "x": 292,
+            "y": 676
+          },
+          {
+            "id": "ler_texto_fim",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "texto_fim",
+            "x": 12,
+            "y": 700
+          },
+          {
+            "id": "linha_fim",
+            "type": "relatorio.linha",
+            "values": {},
+            "x": 572,
+            "y": 554
+          },
+          {
+            "id": "ler_titulo_fim",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "titulo_fim",
+            "x": 292,
+            "y": 822
+          },
+          {
+            "id": "mudou",
+            "type": "pessoa.mudou",
+            "values": {},
+            "x": 292,
+            "y": 950
+          },
+          {
+            "id": "nome",
+            "type": "alvo.nome",
+            "values": {},
+            "x": 292,
+            "y": 1120
+          },
+          {
+            "id": "texto_estado",
+            "type": "valor.texto",
+            "values": {},
+            "x": 292,
+            "y": 1218
+          },
+          {
+            "id": "ler_texto_pessoa",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "texto_pessoa",
+            "x": 12,
+            "y": 950
+          },
+          {
+            "id": "linha_pessoa",
+            "type": "relatorio.linha",
+            "values": {},
+            "x": 572,
+            "y": 950
+          },
+          {
+            "id": "e_critica",
+            "type": "valor.comparar_texto",
+            "values": {
+              "b": "critica"
+            },
+            "x": 12,
+            "y": 1398
+          },
+          {
+            "id": "se_critica",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 292,
+            "y": 1398
+          },
+          {
+            "id": "ler_texto_pessoa_2",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "texto_pessoa",
+            "x": 12,
+            "y": 1520
+          },
+          {
+            "id": "ler_nome_critica",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "nome_critica",
+            "x": 12,
+            "y": 1618
+          },
+          {
+            "id": "texto_critica",
+            "type": "valor.texto",
+            "values": {},
+            "x": 292,
+            "y": 1520
+          },
+          {
+            "id": "linha_critica",
+            "type": "relatorio.linha",
+            "values": {},
+            "x": 572,
+            "y": 1398
+          },
+          {
+            "id": "e_estavel",
+            "type": "valor.comparar_texto",
+            "values": {
+              "b": "estavel"
+            },
+            "x": 292,
+            "y": 1690
+          },
+          {
+            "id": "se_estavel",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 572,
+            "y": 1544
+          },
+          {
+            "id": "ler_nome_estavel",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "nome_estavel",
+            "x": 292,
+            "y": 1812
+          },
+          {
+            "id": "texto_estavel",
+            "type": "valor.texto",
+            "values": {},
+            "x": 572,
+            "y": 1666
+          },
+          {
+            "id": "linha_estavel",
+            "type": "relatorio.linha",
+            "values": {},
+            "x": 852,
+            "y": 1398
+          },
+          {
+            "id": "e_saudavel",
+            "type": "valor.comparar_texto",
+            "values": {
+              "b": "saudavel"
+            },
+            "x": 572,
+            "y": 1836
+          },
+          {
+            "id": "se_saudavel",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 852,
+            "y": 1544
+          },
+          {
+            "id": "ler_nome_saudavel",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "nome_saudavel",
+            "x": 572,
+            "y": 1958
+          },
+          {
+            "id": "texto_saudavel",
+            "type": "valor.texto",
+            "values": {},
+            "x": 852,
+            "y": 1666
+          },
+          {
+            "id": "linha_saudavel",
+            "type": "relatorio.linha",
+            "values": {},
+            "x": 1132,
+            "y": 1398
+          }
+        ],
+        "parameters": {},
+        "variables": {
+          "nome_critica": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "crítica"
+          },
+          "nome_estavel": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "estável"
+          },
+          "nome_saudavel": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "saudável"
+          },
+          "texto_fim": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "Dia {n}"
+          },
+          "texto_pessoa": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "Estado: {a}"
+          },
+          "titulo_fim": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "Encerrado"
+          },
+          "titulo_provas": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "Provas"
+          },
+          "titulo_relatos": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "Relatos"
+          }
+        }
+      },
+      "Salvar e carregar": {
+        "edges": [
+          [
+            "salvar_pedido.saida",
+            "salvar.entrada"
+          ],
+          [
+            "salvar.feito",
+            "se_voltou.entrada"
+          ],
+          [
+            "salvar.carregada",
+            "se_voltou.teste"
+          ],
+          [
+            "se_voltou.verdadeiro",
+            "avisar_carregou.entrada"
+          ],
+          [
+            "ler_aviso_carregou.valor",
+            "avisar_carregou.texto"
+          ],
+          [
+            "ler_tempo_aviso.valor",
+            "avisar_carregou.segundos"
+          ],
+          [
+            "se_voltou.falso",
+            "avisar_salvou.entrada"
+          ],
+          [
+            "ler_aviso_salvou.valor",
+            "avisar_salvou.texto"
+          ],
+          [
+            "ler_tempo_aviso.valor",
+            "avisar_salvou.segundos"
+          ],
+          [
+            "salvar.falhou",
+            "avisar_falha.entrada"
+          ],
+          [
+            "salvar.motivo",
+            "avisar_falha.texto"
+          ],
+          [
+            "ler_tempo_aviso.valor",
+            "avisar_falha.segundos"
+          ],
+          [
+            "carregar_pedido.saida",
+            "carregar.entrada"
+          ],
+          [
+            "carregar.falhou",
+            "avisar_recusa.entrada"
+          ],
+          [
+            "carregar.motivo",
+            "avisar_recusa.texto"
+          ],
+          [
+            "ler_tempo_aviso_2.valor",
+            "avisar_recusa.segundos"
+          ]
+        ],
+        "formato": 2,
+        "nodes": [
+          {
+            "id": "salvar_pedido",
+            "type": "acao.pedida",
+            "values": {
+              "acao": "save"
+            },
+            "x": 12,
+            "y": 12
+          },
+          {
+            "id": "salvar",
+            "type": "partida.salvar",
+            "values": {},
+            "x": 292,
+            "y": 12
+          },
+          {
+            "id": "se_voltou",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 572,
+            "y": 12
+          },
+          {
+            "id": "avisar_carregou",
+            "type": "tela.avisar",
+            "values": {},
+            "x": 852,
+            "y": 12
+          },
+          {
+            "id": "ler_aviso_carregou",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "aviso_carregou",
+            "x": 572,
+            "y": 280
+          },
+          {
+            "id": "ler_tempo_aviso",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "tempo_aviso",
+            "x": 292,
+            "y": 182
+          },
+          {
+            "id": "avisar_salvou",
+            "type": "tela.avisar",
+            "values": {},
+            "x": 852,
+            "y": 158
+          },
+          {
+            "id": "ler_aviso_salvou",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "aviso_salvou",
+            "x": 572,
+            "y": 378
+          },
+          {
+            "id": "avisar_falha",
+            "type": "tela.avisar",
+            "values": {},
+            "x": 572,
+            "y": 134
+          },
+          {
+            "id": "carregar_pedido",
+            "type": "acao.pedida",
+            "values": {
+              "acao": "load"
+            },
+            "x": 12,
+            "y": 506
+          },
+          {
+            "id": "carregar",
+            "type": "partida.carregar",
+            "values": {},
+            "x": 292,
+            "y": 506
+          },
+          {
+            "id": "avisar_recusa",
+            "type": "tela.avisar",
+            "values": {},
+            "x": 572,
+            "y": 506
+          },
+          {
+            "id": "ler_tempo_aviso_2",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "tempo_aviso",
+            "x": 292,
+            "y": 628
+          }
+        ],
+        "parameters": {},
+        "variables": {
+          "aviso_carregou": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "Partida carregada."
+          },
+          "aviso_salvou": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "Partida salva."
+          },
+          "tempo_aviso": {
+            "ajustavel": true,
+            "tipo": "number",
+            "valor": 4
+          }
+        }
+      },
+      "Tranca de porta": {
+        "edges": [
+          [
+            "pedida.saida",
+            "encostada.entrada"
+          ],
+          [
+            "pedida.alvo",
+            "estado.porta"
+          ],
+          [
+            "estado.encostada",
+            "encostada.teste"
+          ],
+          [
+            "encostada.verdadeiro",
+            "trancar.entrada"
+          ],
+          [
+            "pedida.alvo",
+            "trancar.porta"
+          ],
+          [
+            "estado.trancada",
+            "nao.a"
+          ],
+          [
+            "nao.resultado",
+            "trancar.trancada"
+          ],
+          [
+            "trancar.saida",
+            "ficou.entrada"
+          ],
+          [
+            "estado.trancada",
+            "ficou.teste"
+          ],
+          [
+            "ficou.verdadeiro",
+            "avisar_trancou.entrada"
+          ],
+          [
+            "ficou.falso",
+            "avisar_destrancou.entrada"
+          ],
+          [
+            "encostada.falso",
+            "avisar_aberta.entrada"
+          ],
+          [
+            "travada.saida",
+            "avisar_travada.entrada"
+          ],
+          [
+            "ler_alcance.valor",
+            "pedida.alcance"
+          ],
+          [
+            "ler_aviso_trancou.valor",
+            "avisar_trancou.texto"
+          ],
+          [
+            "ler_aviso_destrancou.valor",
+            "avisar_destrancou.texto"
+          ],
+          [
+            "ler_aviso_aberta.valor",
+            "avisar_aberta.texto"
+          ],
+          [
+            "ler_aviso_travada.valor",
+            "avisar_travada.texto"
+          ],
+          [
+            "ler_tempo_aviso.valor",
+            "avisar_trancou.segundos"
+          ],
+          [
+            "ler_tempo_aviso.valor",
+            "avisar_destrancou.segundos"
+          ],
+          [
+            "ler_tempo_aviso.valor",
+            "avisar_aberta.segundos"
+          ],
+          [
+            "ler_tempo_aviso.valor",
+            "avisar_travada.segundos"
+          ]
+        ],
+        "formato": 2,
+        "nodes": [
+          {
+            "id": "pedida",
+            "type": "acao.pedida",
+            "values": {
+              "acao": "lock",
+              "grupo": "porta"
+            },
+            "x": 12,
+            "y": 12
+          },
+          {
+            "id": "estado",
+            "type": "porta.estado",
+            "values": {},
+            "x": 292,
+            "y": 232
+          },
+          {
+            "id": "encostada",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 292,
+            "y": 12
+          },
+          {
+            "id": "nao",
+            "type": "valor.nao",
+            "values": {},
+            "x": 572,
+            "y": 232
+          },
+          {
+            "id": "trancar",
+            "type": "porta.trancar",
+            "values": {},
+            "x": 572,
+            "y": 12
+          },
+          {
+            "id": "ficou",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 852,
+            "y": 12
+          },
+          {
+            "id": "avisar_trancou",
+            "type": "tela.avisar",
+            "values": {},
+            "x": 1132,
+            "y": 12
+          },
+          {
+            "id": "avisar_destrancou",
+            "type": "tela.avisar",
+            "values": {},
+            "x": 1132,
+            "y": 122
+          },
+          {
+            "id": "avisar_aberta",
+            "type": "tela.avisar",
+            "values": {},
+            "x": 1132,
+            "y": 232
+          },
+          {
+            "id": "travada",
+            "type": "porta.travada",
+            "values": {},
+            "x": 852,
+            "y": 342
+          },
+          {
+            "id": "avisar_travada",
+            "type": "tela.avisar",
+            "values": {},
+            "x": 1132,
+            "y": 342
+          },
+          {
+            "id": "ler_alcance",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "alcance",
+            "x": 12,
+            "y": 452
+          },
+          {
+            "id": "ler_aviso_trancou",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "aviso_trancou",
+            "x": 852,
+            "y": 452
+          },
+          {
+            "id": "ler_aviso_destrancou",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "aviso_destrancou",
+            "x": 852,
+            "y": 562
+          },
+          {
+            "id": "ler_aviso_aberta",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "aviso_aberta",
+            "x": 852,
+            "y": 672
+          },
+          {
+            "id": "ler_aviso_travada",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "aviso_travada",
+            "x": 852,
+            "y": 782
+          },
+          {
+            "id": "ler_tempo_aviso",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "tempo_aviso",
+            "x": 852,
+            "y": 892
+          }
+        ],
+        "parameters": {},
+        "variables": {
+          "alcance": {
+            "ajustavel": true,
+            "tipo": "number",
+            "valor": 2.2
+          },
+          "aviso_aberta": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "A porta está aberta. Encoste antes de trancar."
+          },
+          "aviso_destrancou": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "Porta destrancada."
+          },
+          "aviso_trancou": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "Porta trancada."
+          },
+          "aviso_travada": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "A porta está trancada. Destranque antes de abrir."
+          },
+          "tempo_aviso": {
+            "ajustavel": true,
+            "tipo": "number",
+            "valor": 4
+          }
+        }
+      },
+      "Conversa por assuntos": {
+        "edges": [
+          [
+            "ler_alcance.valor",
+            "pedida.alcance"
+          ],
+          [
+            "pedida.alvo",
+            "igual_dono.a"
+          ],
+          [
+            "dono_dono.dono",
+            "igual_dono.b"
+          ],
+          [
+            "pedida.saida",
+            "se_dono.entrada"
+          ],
+          [
+            "igual_dono.resultado",
+            "se_dono.teste"
+          ],
+          [
+            "se_dono.falso",
+            "passar.entrada"
+          ],
+          [
+            "dono_dono.dono",
+            "estado.pessoa"
+          ],
+          [
+            "se_dono.verdadeiro",
+            "se_anda.entrada"
+          ],
+          [
+            "estado.anda",
+            "se_anda.teste"
+          ],
+          [
+            "se_anda.falso",
+            "passar.entrada"
+          ],
+          [
+            "dono_dono.dono",
+            "falando.npc"
+          ],
+          [
+            "se_anda.verdadeiro",
+            "se_falando.entrada"
+          ],
+          [
+            "falando.resultado",
+            "se_falando.teste"
+          ],
+          [
+            "ler_assunto_restrito.valor",
+            "sem_restrito.a"
+          ],
+          [
+            "se_falando.falso",
+            "se_sem_restrito.entrada"
+          ],
+          [
+            "sem_restrito.resultado",
+            "se_sem_restrito.teste"
+          ],
+          [
+            "ler_registro_exigido.valor",
+            "tem.id"
+          ],
+          [
+            "se_sem_restrito.falso",
+            "liberar.entrada"
+          ],
+          [
+            "dono_dono.dono",
+            "liberar.npc"
+          ],
+          [
+            "ler_assunto_restrito.valor",
+            "liberar.assunto"
+          ],
+          [
+            "tem.resultado",
+            "liberar.liberado"
+          ],
+          [
+            "se_sem_restrito.verdadeiro",
+            "olhar.entrada"
+          ],
+          [
+            "liberar.saida",
+            "olhar.entrada"
+          ],
+          [
+            "dono_dono.dono",
+            "olhar.npc"
+          ],
+          [
+            "olhar.saida",
+            "abrir.entrada"
+          ],
+          [
+            "dono_dono.dono",
+            "abrir.npc"
+          ],
+          [
+            "escolheu.npc",
+            "igual_perguntado.a"
+          ],
+          [
+            "dono_perguntado.dono",
+            "igual_perguntado.b"
+          ],
+          [
+            "escolheu.saida",
+            "se_perguntado.entrada"
+          ],
+          [
+            "igual_perguntado.resultado",
+            "se_perguntado.teste"
+          ],
+          [
+            "se_perguntado.verdadeiro",
+            "falar.entrada"
+          ],
+          [
+            "dono_perguntado.dono",
+            "falar.npc"
+          ],
+          [
+            "escolheu.qual",
+            "falar.fala"
+          ],
+          [
+            "disse.npc",
+            "igual_falou.a"
+          ],
+          [
+            "dono_falou.dono",
+            "igual_falou.b"
+          ],
+          [
+            "disse.saida",
+            "se_falou.entrada"
+          ],
+          [
+            "igual_falou.resultado",
+            "se_falou.teste"
+          ],
+          [
+            "se_falou.verdadeiro",
+            "se_registrar.entrada"
+          ],
+          [
+            "ler_registrar.valor",
+            "se_registrar.teste"
+          ],
+          [
+            "se_registrar.verdadeiro",
+            "relatar.entrada"
+          ],
+          [
+            "disse.relato",
+            "relatar.texto"
+          ],
+          [
+            "relatar.novo",
+            "emitir.entrada"
+          ],
+          [
+            "dono_falou.dono",
+            "emitir.alvo"
+          ],
+          [
+            "ler_alcance_2.valor",
+            "mirou.alcance"
+          ],
+          [
+            "mirou.saida",
+            "se_mirou.entrada"
+          ],
+          [
+            "mirou.achou",
+            "se_mirou.teste"
+          ],
+          [
+            "mirou.alvo",
+            "e_dono.a"
+          ],
+          [
+            "dono_mirado.dono",
+            "e_dono.b"
+          ],
+          [
+            "se_mirou.verdadeiro",
+            "se_e_dono.entrada"
+          ],
+          [
+            "e_dono.resultado",
+            "se_e_dono.teste"
+          ],
+          [
+            "ler_dica.valor",
+            "escrever_dica.modelo"
+          ],
+          [
+            "tecla.tecla",
+            "escrever_dica.a"
+          ],
+          [
+            "se_e_dono.verdadeiro",
+            "mostrar_dica.entrada"
+          ],
+          [
+            "escrever_dica.texto",
+            "mostrar_dica.texto"
+          ],
+          [
+            "se_mirou.falso",
+            "tirar_dica.entrada"
+          ],
+          [
+            "se_e_dono.falso",
+            "tirar_dica.entrada"
+          ]
+        ],
+        "formato": 2,
+        "nodes": [
+          {
+            "id": "pedida",
+            "type": "acao.pedida",
+            "values": {
+              "acao": "talk",
+              "grupo": "npc",
+              "prioridade": 50
+            },
+            "x": 292,
+            "y": 12
+          },
+          {
+            "id": "ler_alcance",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "alcance",
+            "x": 12,
+            "y": 12
+          },
+          {
+            "id": "dono_dono",
+            "type": "alvo.dono",
+            "values": {},
+            "x": 12,
+            "y": 110
+          },
+          {
+            "id": "igual_dono",
+            "type": "alvo.igual",
+            "values": {},
+            "x": 292,
+            "y": 182
+          },
+          {
+            "id": "se_dono",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 572,
+            "y": 12
+          },
+          {
+            "id": "passar",
+            "type": "acao.passar",
+            "values": {},
+            "x": 1132,
+            "y": 12
+          },
+          {
+            "id": "estado",
+            "type": "pessoa.estado",
+            "values": {},
+            "x": 572,
+            "y": 134
+          },
+          {
+            "id": "se_anda",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 852,
+            "y": 12
+          },
+          {
+            "id": "falando",
+            "type": "npc.falando",
+            "values": {},
+            "x": 852,
+            "y": 134
+          },
+          {
+            "id": "se_falando",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 1132,
+            "y": 110
+          },
+          {
+            "id": "sem_restrito",
+            "type": "valor.comparar_texto",
+            "values": {
+              "b": ""
+            },
+            "x": 1132,
+            "y": 232
+          },
+          {
+            "id": "ler_assunto_restrito",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "assunto_restrito",
+            "x": 852,
+            "y": 232
+          },
+          {
+            "id": "se_sem_restrito",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 1412,
+            "y": 12
+          },
+          {
+            "id": "tem",
+            "type": "caderno.tem",
+            "values": {},
+            "x": 1412,
+            "y": 134
+          },
+          {
+            "id": "ler_registro_exigido",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "registro_exigido",
+            "x": 1132,
+            "y": 354
+          },
+          {
+            "id": "liberar",
+            "type": "conversa.liberar",
+            "values": {},
+            "x": 1692,
+            "y": 12
+          },
+          {
+            "id": "olhar",
+            "type": "npc.olhar_jogador",
+            "values": {},
+            "x": 1972,
+            "y": 12
+          },
+          {
+            "id": "abrir",
+            "type": "conversa.abrir",
+            "values": {},
+            "x": 2252,
+            "y": 12
+          },
+          {
+            "id": "escolheu",
+            "type": "conversa.escolheu",
+            "values": {},
+            "x": 292,
+            "y": 482
+          },
+          {
+            "id": "dono_perguntado",
+            "type": "alvo.dono",
+            "values": {},
+            "x": 12,
+            "y": 482
+          },
+          {
+            "id": "igual_perguntado",
+            "type": "alvo.igual",
+            "values": {},
+            "x": 292,
+            "y": 628
+          },
+          {
+            "id": "se_perguntado",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 572,
+            "y": 482
+          },
+          {
+            "id": "falar",
+            "type": "npc.falar",
+            "values": {},
+            "x": 852,
+            "y": 482
+          },
+          {
+            "id": "disse",
+            "type": "conversa.disse",
+            "values": {},
+            "x": 292,
+            "y": 780
+          },
+          {
+            "id": "dono_falou",
+            "type": "alvo.dono",
+            "values": {},
+            "x": 12,
+            "y": 780
+          },
+          {
+            "id": "igual_falou",
+            "type": "alvo.igual",
+            "values": {},
+            "x": 292,
+            "y": 950
+          },
+          {
+            "id": "se_falou",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 572,
+            "y": 780
+          },
+          {
+            "id": "se_registrar",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 852,
+            "y": 780
+          },
+          {
+            "id": "ler_registrar",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "registrar",
+            "x": 572,
+            "y": 902
+          },
+          {
+            "id": "relatar",
+            "type": "caderno.registrar",
+            "values": {
+              "tipo": "relato"
+            },
+            "x": 1132,
+            "y": 780
+          },
+          {
+            "id": "emitir",
+            "type": "evento.emitir",
+            "values": {
+              "nome": "relatado"
+            },
+            "x": 1412,
+            "y": 780
+          },
+          {
+            "id": "mirou",
+            "type": "mira.mudou",
+            "values": {
+              "grupo": "npc"
+            },
+            "x": 292,
+            "y": 1102
+          },
+          {
+            "id": "ler_alcance_2",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "alcance",
+            "x": 12,
+            "y": 1102
+          },
+          {
+            "id": "se_mirou",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 572,
+            "y": 1102
+          },
+          {
+            "id": "dono_mirado",
+            "type": "alvo.dono",
+            "values": {},
+            "x": 292,
+            "y": 1248
+          },
+          {
+            "id": "e_dono",
+            "type": "alvo.igual",
+            "values": {},
+            "x": 572,
+            "y": 1224
+          },
+          {
+            "id": "se_e_dono",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 852,
+            "y": 1102
+          },
+          {
+            "id": "tecla",
+            "type": "acao.tecla",
+            "values": {
+              "acao": "talk"
+            },
+            "x": 572,
+            "y": 1346
+          },
+          {
+            "id": "escrever_dica",
+            "type": "valor.texto",
+            "values": {},
+            "x": 852,
+            "y": 1224
+          },
+          {
+            "id": "ler_dica",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "dica",
+            "x": 572,
+            "y": 1444
+          },
+          {
+            "id": "mostrar_dica",
+            "type": "tela.dica",
+            "values": {},
+            "x": 1132,
+            "y": 1102
+          },
+          {
+            "id": "tirar_dica",
+            "type": "tela.dica",
+            "values": {
+              "texto": ""
+            },
+            "x": 1132,
+            "y": 1224
+          }
+        ],
+        "parameters": {},
+        "variables": {
+          "alcance": {
+            "ajustavel": true,
+            "tipo": "number",
+            "valor": 2.5
+          },
+          "assunto_restrito": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": ""
+          },
+          "dica": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "[{a}] Conversar"
+          },
+          "registrar": {
+            "ajustavel": true,
+            "tipo": "bool",
+            "valor": true
+          },
+          "registro_exigido": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": ""
+          }
+        }
+      },
+      "Vestígio": {
+        "edges": [
+          [
+            "ler_alcance.valor",
+            "pedida.alcance"
+          ],
+          [
+            "pedida.alvo",
+            "igual_dono.a"
+          ],
+          [
+            "dono_dono.dono",
+            "igual_dono.b"
+          ],
+          [
+            "pedida.saida",
+            "se_dono.entrada"
+          ],
+          [
+            "igual_dono.resultado",
+            "se_dono.teste"
+          ],
+          [
+            "se_dono.falso",
+            "passar.entrada"
+          ],
+          [
+            "se_dono.verdadeiro",
+            "registrar.entrada"
+          ],
+          [
+            "ler_identificador.valor",
+            "registrar.id"
+          ],
+          [
+            "ler_texto.valor",
+            "registrar.texto"
+          ],
+          [
+            "registrar.novo",
+            "marcar.entrada"
+          ],
+          [
+            "dono_dono.dono",
+            "marcar.alvo"
+          ],
+          [
+            "marcar.saida",
+            "sem_dica.entrada"
+          ],
+          [
+            "sem_dica.saida",
+            "avisar.entrada"
+          ],
+          [
+            "ler_aviso.valor",
+            "avisar.texto"
+          ],
+          [
+            "ler_tempo_aviso.valor",
+            "avisar.segundos"
+          ],
+          [
+            "avisar.saida",
+            "emitir.entrada"
+          ],
+          [
+            "dono_dono.dono",
+            "emitir.alvo"
+          ],
+          [
+            "registrar.repetido",
+            "avisar_repetido.entrada"
+          ],
+          [
+            "ler_aviso_repetido.valor",
+            "avisar_repetido.texto"
+          ],
+          [
+            "ler_tempo_aviso.valor",
+            "avisar_repetido.segundos"
+          ],
+          [
+            "ler_alcance_2.valor",
+            "mirou.alcance"
+          ],
+          [
+            "mirou.saida",
+            "se_mirou.entrada"
+          ],
+          [
+            "mirou.achou",
+            "se_mirou.teste"
+          ],
+          [
+            "mirou.alvo",
+            "e_dono.a"
+          ],
+          [
+            "dono_mirado.dono",
+            "e_dono.b"
+          ],
+          [
+            "se_mirou.verdadeiro",
+            "se_e_dono.entrada"
+          ],
+          [
+            "e_dono.resultado",
+            "se_e_dono.teste"
+          ],
+          [
+            "dono_mirado.dono",
+            "coletado.alvo"
+          ],
+          [
+            "se_e_dono.verdadeiro",
+            "se_coletado.entrada"
+          ],
+          [
+            "coletado.resultado",
+            "se_coletado.teste"
+          ],
+          [
+            "ler_dica.valor",
+            "escrever_dica.modelo"
+          ],
+          [
+            "tecla.tecla",
+            "escrever_dica.a"
+          ],
+          [
+            "se_coletado.falso",
+            "mostrar_dica.entrada"
+          ],
+          [
+            "escrever_dica.texto",
+            "mostrar_dica.texto"
+          ],
+          [
+            "se_mirou.falso",
+            "tirar_dica.entrada"
+          ],
+          [
+            "se_e_dono.falso",
+            "tirar_dica.entrada"
+          ],
+          [
+            "se_coletado.verdadeiro",
+            "tirar_dica.entrada"
+          ]
+        ],
+        "formato": 2,
+        "nodes": [
+          {
+            "id": "pedida",
+            "type": "acao.pedida",
+            "values": {
+              "acao": "collect",
+              "grupo": "objeto"
+            },
+            "x": 292,
+            "y": 12
+          },
+          {
+            "id": "ler_alcance",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "alcance",
+            "x": 12,
+            "y": 12
+          },
+          {
+            "id": "dono_dono",
+            "type": "alvo.dono",
+            "values": {},
+            "x": 12,
+            "y": 110
+          },
+          {
+            "id": "igual_dono",
+            "type": "alvo.igual",
+            "values": {},
+            "x": 292,
+            "y": 182
+          },
+          {
+            "id": "se_dono",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 572,
+            "y": 12
+          },
+          {
+            "id": "passar",
+            "type": "acao.passar",
+            "values": {},
+            "x": 852,
+            "y": 12
+          },
+          {
+            "id": "registrar",
+            "type": "caderno.registrar",
+            "values": {
+              "tipo": "prova"
+            },
+            "x": 852,
+            "y": 110
+          },
+          {
+            "id": "ler_identificador",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "identificador",
+            "x": 572,
+            "y": 134
+          },
+          {
+            "id": "ler_texto",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "texto",
+            "x": 572,
+            "y": 232
+          },
+          {
+            "id": "marcar",
+            "type": "alvo.gravar",
+            "values": {
+              "nome": "coletado",
+              "valor": 1
+            },
+            "x": 1132,
+            "y": 12
+          },
+          {
+            "id": "sem_dica",
+            "type": "tela.dica",
+            "values": {
+              "texto": ""
+            },
+            "x": 1412,
+            "y": 12
+          },
+          {
+            "id": "avisar",
+            "type": "tela.avisar",
+            "values": {},
+            "x": 1692,
+            "y": 12
+          },
+          {
+            "id": "ler_aviso",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "aviso",
+            "x": 1412,
+            "y": 134
+          },
+          {
+            "id": "ler_tempo_aviso",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "tempo_aviso",
+            "x": 852,
+            "y": 280
+          },
+          {
+            "id": "emitir",
+            "type": "evento.emitir",
+            "values": {
+              "nome": "registrado"
+            },
+            "x": 1972,
+            "y": 12
+          },
+          {
+            "id": "avisar_repetido",
+            "type": "tela.avisar",
+            "values": {},
+            "x": 1132,
+            "y": 182
+          },
+          {
+            "id": "ler_aviso_repetido",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "aviso_repetido",
+            "x": 852,
+            "y": 378
+          },
+          {
+            "id": "mirou",
+            "type": "mira.mudou",
+            "values": {
+              "grupo": "objeto"
+            },
+            "x": 292,
+            "y": 506
+          },
+          {
+            "id": "ler_alcance_2",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "alcance",
+            "x": 12,
+            "y": 506
+          },
+          {
+            "id": "se_mirou",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 572,
+            "y": 506
+          },
+          {
+            "id": "dono_mirado",
+            "type": "alvo.dono",
+            "values": {},
+            "x": 292,
+            "y": 652
+          },
+          {
+            "id": "e_dono",
+            "type": "alvo.igual",
+            "values": {},
+            "x": 572,
+            "y": 628
+          },
+          {
+            "id": "se_e_dono",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 852,
+            "y": 506
+          },
+          {
+            "id": "coletado",
+            "type": "alvo.do_grupo",
+            "values": {
+              "grupo": "coletado"
+            },
+            "x": 852,
+            "y": 628
+          },
+          {
+            "id": "se_coletado",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 1132,
+            "y": 506
+          },
+          {
+            "id": "tecla",
+            "type": "acao.tecla",
+            "values": {
+              "acao": "collect"
+            },
+            "x": 852,
+            "y": 750
+          },
+          {
+            "id": "escrever_dica",
+            "type": "valor.texto",
+            "values": {},
+            "x": 1132,
+            "y": 628
+          },
+          {
+            "id": "ler_dica",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "dica",
+            "x": 852,
+            "y": 848
+          },
+          {
+            "id": "mostrar_dica",
+            "type": "tela.dica",
+            "values": {},
+            "x": 1412,
+            "y": 506
+          },
+          {
+            "id": "tirar_dica",
+            "type": "tela.dica",
+            "values": {
+              "texto": ""
+            },
+            "x": 1412,
+            "y": 628
+          }
+        ],
+        "parameters": {},
+        "variables": {
+          "alcance": {
+            "ajustavel": true,
+            "tipo": "number",
+            "valor": 2.5
+          },
+          "aviso": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "Vestígio registrado no caderno."
+          },
+          "aviso_repetido": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "Este vestígio já está no caderno."
+          },
+          "dica": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "[{a}] Registrar vestígio"
+          },
+          "identificador": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": ""
+          },
+          "tempo_aviso": {
+            "ajustavel": true,
+            "tipo": "number",
+            "valor": 4
+          },
+          "texto": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "Um vestígio."
+          }
+        }
+      },
+      "Fotografia": {
+        "edges": [
+          [
+            "pedida.saida",
+            "abrir.entrada"
+          ],
+          [
+            "tirada.saida",
+            "guardar.entrada"
+          ],
+          [
+            "guardar.saida",
+            "avisar.entrada"
+          ],
+          [
+            "ler_aviso.valor",
+            "avisar.texto"
+          ],
+          [
+            "ler_tempo_aviso.valor",
+            "avisar.segundos"
+          ]
+        ],
+        "formato": 2,
+        "nodes": [
+          {
+            "id": "pedida",
+            "type": "acao.pedida",
+            "values": {
+              "acao": "photo"
+            },
+            "x": 12,
+            "y": 12
+          },
+          {
+            "id": "abrir",
+            "type": "foto.modo",
+            "values": {
+              "ligado": true
+            },
+            "x": 292,
+            "y": 12
+          },
+          {
+            "id": "tirada",
+            "type": "foto.tirada",
+            "values": {},
+            "x": 12,
+            "y": 202
+          },
+          {
+            "id": "guardar",
+            "type": "caderno.foto",
+            "values": {},
+            "x": 292,
+            "y": 202
+          },
+          {
+            "id": "avisar",
+            "type": "tela.avisar",
+            "values": {},
+            "x": 572,
+            "y": 202
+          },
+          {
+            "id": "ler_aviso",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "aviso",
+            "x": 292,
+            "y": 324
+          },
+          {
+            "id": "ler_tempo_aviso",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "tempo_aviso",
+            "x": 292,
+            "y": 422
+          }
+        ],
+        "parameters": {},
+        "variables": {
+          "aviso": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "Foto tirada."
+          },
+          "tempo_aviso": {
+            "ajustavel": true,
+            "tipo": "number",
+            "valor": 3.0
+          }
+        }
+      },
+      "Rota guiada": {
+        "edges": [
+          [
+            "inicio.saida",
+            "mostrar_1.entrada"
+          ],
+          [
+            "ler_objetivo_1.valor",
+            "mostrar_1.texto"
+          ],
+          [
+            "ler_evento_1.valor",
+            "cumpriu_1.nome"
+          ],
+          [
+            "ler_passo.valor",
+            "antes_2.a"
+          ],
+          [
+            "cumpriu_1.saida",
+            "se_antes_2.entrada"
+          ],
+          [
+            "antes_2.resultado",
+            "se_antes_2.teste"
+          ],
+          [
+            "se_antes_2.verdadeiro",
+            "avancar_2.entrada"
+          ],
+          [
+            "numero_2.resultado",
+            "avancar_2.valor"
+          ],
+          [
+            "avancar_2.saida",
+            "mostrar_2.entrada"
+          ],
+          [
+            "ler_objetivo_2.valor",
+            "mostrar_2.texto"
+          ],
+          [
+            "ler_passo_2.valor",
+            "antes_3.a"
+          ],
+          [
+            "cumpriu_2.saida",
+            "se_antes_3.entrada"
+          ],
+          [
+            "antes_3.resultado",
+            "se_antes_3.teste"
+          ],
+          [
+            "se_antes_3.verdadeiro",
+            "avancar_3.entrada"
+          ],
+          [
+            "numero_3.resultado",
+            "avancar_3.valor"
+          ],
+          [
+            "avancar_3.saida",
+            "mostrar_3.entrada"
+          ],
+          [
+            "ler_objetivo_3.valor",
+            "mostrar_3.texto"
+          ],
+          [
+            "ler_evento_3.valor",
+            "cumpriu_3.nome"
+          ],
+          [
+            "ler_passo_3.valor",
+            "no_terceiro.a"
+          ],
+          [
+            "cumpriu_3.saida",
+            "se_no_terceiro.entrada"
+          ],
+          [
+            "no_terceiro.resultado",
+            "se_no_terceiro.teste"
+          ],
+          [
+            "se_no_terceiro.verdadeiro",
+            "avancar_4.entrada"
+          ],
+          [
+            "numero_4.resultado",
+            "avancar_4.valor"
+          ],
+          [
+            "avancar_4.saida",
+            "tirar.entrada"
+          ]
+        ],
+        "formato": 2,
+        "nodes": [
+          {
+            "id": "inicio",
+            "type": "evento.inicio",
+            "values": {},
+            "x": 292,
+            "y": 12
+          },
+          {
+            "id": "mostrar_1",
+            "type": "tela.objetivo",
+            "values": {
+              "tecla": "collect"
+            },
+            "x": 572,
+            "y": 12
+          },
+          {
+            "id": "ler_objetivo_1",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "objetivo_1",
+            "x": 292,
+            "y": 110
+          },
+          {
+            "id": "cumpriu_1",
+            "type": "evento.recebido",
+            "values": {},
+            "x": 292,
+            "y": 238
+          },
+          {
+            "id": "ler_evento_1",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "evento_1",
+            "x": 12,
+            "y": 238
+          },
+          {
+            "id": "antes_2",
+            "operacao": "<",
+            "type": "valor.comparar",
+            "values": {
+              "b": 2
+            },
+            "x": 292,
+            "y": 384
+          },
+          {
+            "id": "ler_passo",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "passo",
+            "x": 12,
+            "y": 336
+          },
+          {
+            "id": "se_antes_2",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 572,
+            "y": 238
+          },
+          {
+            "id": "numero_2",
+            "type": "valor.somar",
+            "values": {
+              "a": 2,
+              "b": 0
+            },
+            "x": 572,
+            "y": 360
+          },
+          {
+            "id": "avancar_2",
+            "type": "variavel.gravar",
+            "values": {},
+            "variavel": "passo",
+            "x": 852,
+            "y": 238
+          },
+          {
+            "id": "mostrar_2",
+            "type": "tela.objetivo",
+            "values": {},
+            "x": 1132,
+            "y": 238
+          },
+          {
+            "id": "ler_objetivo_2",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "objetivo_2",
+            "x": 852,
+            "y": 360
+          },
+          {
+            "id": "cumpriu_2",
+            "type": "partida.encerrou",
+            "values": {},
+            "x": 292,
+            "y": 536
+          },
+          {
+            "id": "antes_3",
+            "operacao": "<",
+            "type": "valor.comparar",
+            "values": {
+              "b": 3
+            },
+            "x": 292,
+            "y": 658
+          },
+          {
+            "id": "ler_passo_2",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "passo",
+            "x": 12,
+            "y": 536
+          },
+          {
+            "id": "se_antes_3",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 572,
+            "y": 536
+          },
+          {
+            "id": "numero_3",
+            "type": "valor.somar",
+            "values": {
+              "a": 3,
+              "b": 0
+            },
+            "x": 572,
+            "y": 658
+          },
+          {
+            "id": "avancar_3",
+            "type": "variavel.gravar",
+            "values": {},
+            "variavel": "passo",
+            "x": 852,
+            "y": 536
+          },
+          {
+            "id": "mostrar_3",
+            "type": "tela.objetivo",
+            "values": {
+              "tecla": "talk"
+            },
+            "x": 1132,
+            "y": 536
+          },
+          {
+            "id": "ler_objetivo_3",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "objetivo_3",
+            "x": 852,
+            "y": 658
+          },
+          {
+            "id": "cumpriu_3",
+            "type": "evento.recebido",
+            "values": {},
+            "x": 292,
+            "y": 810
+          },
+          {
+            "id": "ler_evento_3",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "evento_3",
+            "x": 12,
+            "y": 810
+          },
+          {
+            "id": "no_terceiro",
+            "operacao": "=",
+            "type": "valor.comparar",
+            "values": {
+              "b": 3
+            },
+            "x": 292,
+            "y": 956
+          },
+          {
+            "id": "ler_passo_3",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "passo",
+            "x": 12,
+            "y": 908
+          },
+          {
+            "id": "se_no_terceiro",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 572,
+            "y": 810
+          },
+          {
+            "id": "numero_4",
+            "type": "valor.somar",
+            "values": {
+              "a": 4,
+              "b": 0
+            },
+            "x": 572,
+            "y": 932
+          },
+          {
+            "id": "avancar_4",
+            "type": "variavel.gravar",
+            "values": {},
+            "variavel": "passo",
+            "x": 852,
+            "y": 810
+          },
+          {
+            "id": "tirar",
+            "type": "tela.objetivo",
+            "values": {
+              "texto": ""
+            },
+            "x": 1132,
+            "y": 810
+          }
+        ],
+        "parameters": {},
+        "variables": {
+          "evento_1": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "registrado"
+          },
+          "evento_3": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "pago"
+          },
+          "objetivo_1": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "Encontre um vestígio."
+          },
+          "objetivo_2": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "Encontre os outros vestígios."
+          },
+          "objetivo_3": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "Receba o pagamento."
+          },
+          "passo": {
+            "ajustavel": false,
+            "tipo": "number",
+            "valor": 1
+          }
+        }
+      },
+      "Quadro de luz": {
+        "edges": [
+          [
+            "acionado.saida",
+            "trocar.entrada"
+          ],
+          [
+            "energia_ligada.resultado",
+            "nao.a"
+          ],
+          [
+            "nao.resultado",
+            "trocar.ligada"
+          ],
+          [
+            "trocar.saida",
+            "condicao.entrada"
+          ],
+          [
+            "energia_ligada.resultado",
+            "condicao.teste"
+          ],
+          [
+            "condicao.verdadeiro",
+            "avisar_ligou.entrada"
+          ],
+          [
+            "condicao.falso",
+            "avisar_desligou.entrada"
+          ],
+          [
+            "ler_ligou.valor",
+            "avisar_ligou.texto"
+          ],
+          [
+            "ler_desligou.valor",
+            "avisar_desligou.texto"
+          ],
+          [
+            "ler_tempo.valor",
+            "avisar_ligou.segundos"
+          ],
+          [
+            "ler_tempo.valor",
+            "avisar_desligou.segundos"
+          ]
+        ],
+        "formato": 2,
+        "nodes": [
+          {
+            "id": "acionado",
+            "type": "objeto.acionado",
+            "values": {},
+            "x": 12,
+            "y": 12
+          },
+          {
+            "id": "energia_ligada",
+            "type": "energia.ligada",
+            "values": {},
+            "x": 12,
+            "y": 110
+          },
+          {
+            "id": "trocar",
+            "type": "energia.mudar",
+            "values": {},
+            "x": 572,
+            "y": 12
+          },
+          {
+            "id": "nao",
+            "type": "valor.nao",
+            "values": {},
+            "x": 292,
+            "y": 110
+          },
+          {
+            "id": "condicao",
+            "type": "fluxo.condicao",
+            "values": {},
+            "x": 852,
+            "y": 12
+          },
+          {
+            "id": "ler_ligou",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "aviso_ligou",
+            "x": 852,
+            "y": 134
+          },
+          {
+            "id": "ler_desligou",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "aviso_desligou",
+            "x": 852,
+            "y": 232
+          },
+          {
+            "id": "ler_tempo",
+            "type": "variavel.ler",
+            "values": {},
+            "variavel": "tempo_aviso",
+            "x": 852,
+            "y": 330
+          },
+          {
+            "id": "avisar_ligou",
+            "type": "tela.avisar",
+            "values": {},
+            "x": 1132,
+            "y": 12
+          },
+          {
+            "id": "avisar_desligou",
+            "type": "tela.avisar",
+            "values": {},
+            "x": 1132,
+            "y": 158
+          }
+        ],
+        "parameters": {},
+        "variables": {
+          "aviso_desligou": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "Energia desligada."
+          },
+          "aviso_ligou": {
+            "ajustavel": true,
+            "tipo": "text",
+            "valor": "Energia ligada."
+          },
+          "tempo_aviso": {
+            "ajustavel": true,
+            "tipo": "number",
+            "valor": 4
+          }
+        }
+      }
+    },
     "imports": {
       "armario": {
         "bounds": [
@@ -411,25 +4039,25 @@
       },
       "A/instance/cadeira-1": {
         "position": [
-          2.35,
+          3.7,
           0,
-          7.6
+          6.75
         ],
         "resource": "cadeira",
         "scale": 1,
         "solid": true,
-        "yaw": 90
+        "yaw": 0
       },
       "A/instance/cadeira-2": {
         "position": [
-          4.05,
+          3.7,
           0,
-          7.6
+          8.45
         ],
         "resource": "cadeira",
         "scale": 1,
         "solid": true,
-        "yaw": -90
+        "yaw": 180
       },
       "A/instance/cama": {
         "position": [
@@ -466,7 +4094,7 @@
       },
       "A/instance/estante": {
         "position": [
-          0.95,
+          1.4,
           0,
           4.93
         ],
@@ -499,14 +4127,14 @@
       },
       "A/instance/mesa": {
         "position": [
-          3.2,
+          3.7,
           0,
           7.6
         ],
         "resource": "mesa",
         "scale": 1,
         "solid": true,
-        "yaw": 0
+        "yaw": 90
       },
       "A/instance/mesa-centro": {
         "position": [
@@ -532,14 +4160,14 @@
       },
       "A/instance/poltrona": {
         "position": [
-          -1.3,
+          -1.85,
           0,
-          4.4
+          0.0
         ],
         "resource": "poltrona",
         "scale": 1,
         "solid": true,
-        "yaw": 150
+        "yaw": 40
       },
       "A/instance/sofa": {
         "position": [
@@ -603,6 +4231,471 @@
           7.6
         ],
         "power": 1.0
+      }
+    },
+    "npcs": {
+      "A/npc/npc-001": {
+        "categories": [],
+        "height": 1.7,
+        "model": "corpo",
+        "name": "Tomás",
+        "position": [
+          1.7,
+          0.0,
+          3.9
+        ],
+        "radius": 0.25,
+        "yaw": 180.0,
+        "uncategorized": [
+          {
+            "text": "Acordo e as coisas estão fora do lugar. Moro sozinho.",
+            "title": "O que aconteceu"
+          },
+          {
+            "text": "Passos no quarto, depois a porta do armário da cozinha.",
+            "title": "Os barulhos"
+          },
+          {
+            "text": "Só eu. Troquei a fechadura no mês passado.",
+            "title": "Quem tem a chave"
+          }
+        ]
+      }
+    },
+    "rules": {
+      "A/regra/foto": {
+        "auto": true,
+        "name": "foto"
+      },
+      "A/regra/rota": {
+        "auto": true,
+        "name": "rota"
+      },
+      "A/regra/caderno": {
+        "auto": true,
+        "name": "Caderno"
+      },
+      "A/regra/desfecho-por-vestigios": {
+        "auto": true,
+        "name": "Desfecho por vestígios"
+      },
+      "A/regra/guia-e-dificuldade": {
+        "auto": true,
+        "name": "Guia e dificuldade"
+      },
+      "A/regra/lanterna": {
+        "auto": true,
+        "name": "Lanterna"
+      },
+      "A/regra/pagamento": {
+        "auto": true,
+        "name": "Pagamento"
+      },
+      "A/regra/relatorio": {
+        "auto": true,
+        "name": "Relatório"
+      },
+      "A/regra/salvar-e-carregar": {
+        "auto": true,
+        "name": "Salvar e carregar"
+      },
+      "A/regra/tranca-de-porta": {
+        "auto": true,
+        "name": "Tranca de porta"
+      }
+    },
+    "properties": {
+      "A/npc/npc-001": {
+        "pagador": 1
+      }
+    },
+    "origins": {
+      "Caderno": {
+        "ajustes": {},
+        "blueprint": "caderno",
+        "impressao": "83de9da0cea7c5e5",
+        "refs": {},
+        "titulo": "Caderno",
+        "versao": 1
+      },
+      "Desfecho por vestígios": {
+        "ajustes": {
+          "aviso": {
+            "descricao": "Texto na tela quando a partida se encerra.",
+            "titulo": "Aviso"
+          },
+          "motivo": {
+            "descricao": "Texto do resultado no relatório.",
+            "titulo": "Motivo"
+          },
+          "tempo_aviso": {
+            "descricao": "Quanto tempo cada aviso fica na tela.",
+            "max": 30,
+            "min": 0,
+            "titulo": "Tempo dos avisos",
+            "unidade": "s"
+          },
+          "total": {
+            "descricao": "Quantas provas encerram a partida.",
+            "max": 100,
+            "min": 1,
+            "titulo": "Provas necessárias"
+          }
+        },
+        "blueprint": "desfecho-por-vestigios",
+        "impressao": "b3fba9326e59a9c7",
+        "refs": {},
+        "titulo": "Desfecho por vestígios",
+        "versao": 1
+      },
+      "Guia e dificuldade": {
+        "ajustes": {
+          "nivel": {
+            "descricao": "0 é Fácil, 1 é Normal, 2 é Difícil e 3 é Extrema.",
+            "max": 3,
+            "min": 0,
+            "titulo": "Dificuldade de partida"
+          },
+          "perguntar": {
+            "descricao": "Desligado, vale a dificuldade de partida.",
+            "titulo": "Perguntar no começo"
+          },
+          "titulo": {
+            "descricao": "Texto acima das opções.",
+            "titulo": "Pergunta"
+          }
+        },
+        "blueprint": "guia-e-dificuldade",
+        "impressao": "ed955924159f3d21",
+        "refs": {},
+        "titulo": "Guia e dificuldade",
+        "versao": 1
+      },
+      "Lanterna": {
+        "ajustes": {
+          "aviso": {
+            "descricao": "Texto quando o personagem não sabe usar uma.",
+            "titulo": "Aviso sem lanterna"
+          },
+          "som": {
+            "descricao": "Som ao acender e apagar. Vazio não toca nada.",
+            "titulo": "Som do botão"
+          }
+        },
+        "blueprint": "lanterna",
+        "impressao": "0bb4f8489402ff0f",
+        "refs": {},
+        "titulo": "Lanterna",
+        "versao": 1
+      },
+      "Pagamento": {
+        "ajustes": {
+          "alcance": {
+            "descricao": "De quão longe dá para receber.",
+            "max": 10,
+            "min": 0.5,
+            "titulo": "Alcance",
+            "unidade": "m"
+          },
+          "aviso": {
+            "descricao": "{n} é o valor pago.",
+            "titulo": "Aviso"
+          },
+          "desconto": {
+            "descricao": "Quanto sai do valor se a estrutura foi danificada na partida.",
+            "max": 100,
+            "min": 0,
+            "titulo": "Desconto por dano",
+            "unidade": "%"
+          },
+          "recibo": {
+            "descricao": "Nome do recibo. Outra regra com o mesmo recibo divide este pagamento, sem pagar de novo.",
+            "titulo": "Recibo"
+          },
+          "tempo_aviso": {
+            "descricao": "Quanto tempo cada aviso fica na tela.",
+            "max": 30,
+            "min": 0,
+            "titulo": "Tempo dos avisos",
+            "unidade": "s"
+          },
+          "valor": {
+            "descricao": "Quanto o jogador recebe com o resultado sucesso.",
+            "max": 1000000000,
+            "min": 0,
+            "titulo": "Valor do sucesso"
+          },
+          "valor_parcial": {
+            "descricao": "Quanto o jogador recebe com o resultado parcial.",
+            "max": 1000000000,
+            "min": 0,
+            "titulo": "Valor do resultado parcial"
+          }
+        },
+        "blueprint": "pagamento",
+        "impressao": "5e71445ed862cd1d",
+        "refs": {},
+        "titulo": "Pagamento",
+        "versao": 1
+      },
+      "Relatório": {
+        "ajustes": {
+          "nome_critica": {
+            "descricao": "Como o relatório escreve que a pessoa está crítica.",
+            "titulo": "Nome do estado crítica"
+          },
+          "nome_estavel": {
+            "descricao": "Como o relatório escreve que a pessoa está estável.",
+            "titulo": "Nome do estado estável"
+          },
+          "nome_saudavel": {
+            "descricao": "Como o relatório escreve que a pessoa está saudável.",
+            "titulo": "Nome do estado saudável"
+          },
+          "texto_fim": {
+            "descricao": "{n} é o dia da partida.",
+            "titulo": "Texto do encerramento"
+          },
+          "texto_pessoa": {
+            "descricao": "{a} é o estado dela.",
+            "titulo": "Texto da pessoa"
+          },
+          "titulo_fim": {
+            "descricao": "Título da linha com o dia do resultado.",
+            "titulo": "Linha do encerramento"
+          },
+          "titulo_provas": {
+            "descricao": "Título da linha com o número de provas.",
+            "titulo": "Linha das provas"
+          },
+          "titulo_relatos": {
+            "descricao": "Título da linha com o número de relatos.",
+            "titulo": "Linha dos relatos"
+          }
+        },
+        "blueprint": "relatorio",
+        "impressao": "073767598ccf6d0a",
+        "refs": {},
+        "titulo": "Relatório",
+        "versao": 1
+      },
+      "Salvar e carregar": {
+        "ajustes": {
+          "aviso_carregou": {
+            "descricao": "Texto que aparece quando a partida volta ao ponto gravado.",
+            "titulo": "Aviso ao carregar"
+          },
+          "aviso_salvou": {
+            "descricao": "Texto que aparece quando a partida foi gravada.",
+            "titulo": "Aviso ao salvar"
+          },
+          "tempo_aviso": {
+            "descricao": "Quanto tempo cada aviso fica na tela.",
+            "max": 30,
+            "min": 0,
+            "titulo": "Tempo dos avisos",
+            "unidade": "s"
+          }
+        },
+        "blueprint": "salvar-e-carregar",
+        "impressao": "10a72be5a10510e9",
+        "refs": {},
+        "titulo": "Salvar e carregar",
+        "versao": 1
+      },
+      "Tranca de porta": {
+        "ajustes": {
+          "alcance": {
+            "descricao": "Distância máxima do jogador até a porta.",
+            "max": 10,
+            "min": 0.5,
+            "titulo": "Alcance",
+            "unidade": "m"
+          },
+          "aviso_aberta": {
+            "descricao": "Texto que aparece quando a porta não está encostada.",
+            "titulo": "Aviso de porta aberta"
+          },
+          "aviso_destrancou": {
+            "descricao": "Texto que aparece quando a porta fica livre.",
+            "titulo": "Aviso ao destrancar"
+          },
+          "aviso_trancou": {
+            "descricao": "Texto que aparece quando a porta fica trancada.",
+            "titulo": "Aviso ao trancar"
+          },
+          "aviso_travada": {
+            "descricao": "Texto que aparece quando o jogador tenta abrir a porta trancada.",
+            "titulo": "Aviso ao tentar abrir"
+          },
+          "tempo_aviso": {
+            "descricao": "Quanto tempo o aviso fica na tela.",
+            "max": 30,
+            "min": 0,
+            "titulo": "Tempo do aviso",
+            "unidade": "s"
+          }
+        },
+        "blueprint": "porta-tranca",
+        "impressao": "a156aabca4f93c60",
+        "refs": {},
+        "titulo": "Tranca de porta",
+        "versao": 1
+      },
+      "Conversa por assuntos": {
+        "ajustes": {
+          "alcance": {
+            "descricao": "De quão longe dá para conversar.",
+            "max": 10,
+            "min": 0.5,
+            "titulo": "Alcance",
+            "unidade": "m"
+          },
+          "assunto_restrito": {
+            "descricao": "ID ou título de uma fala que só aparece com o registro exigido. Vazio, todas aparecem.",
+            "titulo": "Assunto restrito"
+          },
+          "dica": {
+            "descricao": "Texto no centro da tela com o NPC na mira. {a} é a tecla.",
+            "titulo": "Dica"
+          },
+          "registrar": {
+            "descricao": "Põe no caderno o que o NPC conta.",
+            "titulo": "Registrar relatos"
+          },
+          "registro_exigido": {
+            "descricao": "ID do registro do caderno que libera o assunto restrito.",
+            "titulo": "Registro exigido"
+          }
+        },
+        "blueprint": "conversa-por-assuntos",
+        "impressao": "ca34fedca0eeea6b",
+        "refs": {},
+        "titulo": "Conversa por assuntos",
+        "versao": 1
+      },
+      "Vestígio": {
+        "ajustes": {
+          "alcance": {
+            "descricao": "De quão longe dá para registrar.",
+            "max": 10,
+            "min": 0.5,
+            "titulo": "Alcance",
+            "unidade": "m"
+          },
+          "aviso": {
+            "descricao": "Texto que aparece na primeira vez.",
+            "titulo": "Aviso ao registrar"
+          },
+          "aviso_repetido": {
+            "descricao": "Texto que aparece quando já foi registrado.",
+            "titulo": "Aviso ao repetir"
+          },
+          "dica": {
+            "descricao": "Texto no centro da tela com o objeto na mira. {a} é a tecla.",
+            "titulo": "Dica"
+          },
+          "identificador": {
+            "descricao": "Só se outro blueprint pergunta por este registro. Vazio, vale o próprio objeto.",
+            "titulo": "ID no caderno"
+          },
+          "tempo_aviso": {
+            "descricao": "Quanto tempo cada aviso fica na tela.",
+            "max": 30,
+            "min": 0,
+            "titulo": "Tempo dos avisos",
+            "unidade": "s"
+          },
+          "texto": {
+            "descricao": "O que o jogador descobriu aqui.",
+            "titulo": "Texto no caderno"
+          }
+        },
+        "blueprint": "vestigio",
+        "impressao": "511d11d83371e639",
+        "refs": {},
+        "titulo": "Vestígio",
+        "versao": 1
+      },
+      "Fotografia": {
+        "ajustes": {
+          "aviso": {
+            "descricao": "Texto quando a foto fica pronta.",
+            "titulo": "Aviso da foto"
+          },
+          "tempo_aviso": {
+            "descricao": "Quanto tempo cada aviso fica na tela.",
+            "max": 30,
+            "min": 0,
+            "titulo": "Tempo dos avisos",
+            "unidade": "s"
+          }
+        },
+        "blueprint": "foto",
+        "impressao": "446d54a4ec8474fc",
+        "refs": {},
+        "titulo": "Fotografia",
+        "versao": 1
+      },
+      "Rota guiada": {
+        "ajustes": {
+          "evento_1": {
+            "descricao": "O evento que cumpre o primeiro objetivo.",
+            "titulo": "Evento do primeiro"
+          },
+          "evento_3": {
+            "descricao": "O evento que cumpre o terceiro objetivo.",
+            "titulo": "Evento do terceiro"
+          },
+          "objetivo_1": {
+            "titulo": "Primeiro objetivo"
+          },
+          "objetivo_2": {
+            "titulo": "Segundo objetivo"
+          },
+          "objetivo_3": {
+            "titulo": "Terceiro objetivo"
+          }
+        },
+        "blueprint": "rota-guiada",
+        "impressao": "5228f75e9bdb6f79",
+        "refs": {},
+        "titulo": "Rota guiada",
+        "versao": 1
+      },
+      "Quadro de luz": {
+        "ajustes": {
+          "aviso_desligou": {
+            "descricao": "Texto que aparece quando a energia cai.",
+            "titulo": "Aviso ao cortar"
+          },
+          "aviso_ligou": {
+            "descricao": "Texto que aparece quando a energia volta.",
+            "titulo": "Aviso ao ligar"
+          },
+          "tempo_aviso": {
+            "descricao": "Quanto tempo o aviso fica na tela.",
+            "max": 30,
+            "min": 0,
+            "titulo": "Tempo do aviso",
+            "unidade": "s"
+          }
+        },
+        "blueprint": "quadro-de-luz",
+        "impressao": "89766598fe43f146",
+        "refs": {},
+        "titulo": "Quadro de luz",
+        "versao": 1
+      }
+    },
+    "start": {
+      "A": {
+        "position": [
+          2.6,
+          0,
+          0
+        ],
+        "yaw": -13
       }
     }
   }

@@ -477,6 +477,13 @@ void Studio::update(Room& room, std::span<Batch> batches, const Json& data) {
         exterior.detail = std::clamp(it->value("detail",exterior.detail),.25f,4.f);
         exterior.budget = uint32_t(std::clamp(it->value("budget",int(exterior.budget)),32,1024));
     }
+    room.start.reset();
+    if (const auto start = data.find("start"); start != data.end()) {
+        const auto& feet = start->at("position");
+        const float turn = glm::radians(start->at("yaw").get<float>());
+        room.start = Room::Start{{feet[0].get<float>(),feet[1].get<float>()+Exploration::standing,feet[2].get<float>()},
+                                 {std::sin(turn),0,std::cos(turn)}};
+    }
     // As criaturas já vêm nas coordenadas deste pacote; sem nenhuma, o pacote não traz a chave.
     room.creatures.reset();
     if (data.contains("creatures"))
