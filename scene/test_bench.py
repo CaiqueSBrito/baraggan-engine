@@ -62,6 +62,10 @@ class TestBench(unittest.TestCase):
         self.env_patch = patch.dict(os.environ, {'XDG_CACHE_HOME': str(self.cache)})
         self.env_patch.start()
         self.addCleanup(self.env_patch.stop)
+        # O editor do criador pode estar aberto durante a suíte.
+        self.open_patch = patch.object(bench, '_find_open_processes', return_value=[])
+        self.open_patch.start()
+        self.addCleanup(self.open_patch.stop)
 
     def _base_env(self) -> dict[str, str]:
         env = dict(os.environ)
@@ -278,6 +282,8 @@ class TestBench(unittest.TestCase):
             start_new_session=True,
         )
         self.addCleanup(lambda: (fake_editor.terminate(), fake_editor.wait(timeout=5)) if fake_editor.poll() is None else None)
+        # Este teste precisa do detector real de processos, então desfaz o patch do setUp.
+        self.open_patch.stop()
 
         src = self.root / 'src_blocked'
         src.mkdir()
