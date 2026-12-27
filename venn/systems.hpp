@@ -42,6 +42,7 @@ struct Clock {
     virtual double start() const = 0;
     // Segundos jogados, sem a marcha do relógio quando ela é de uma ocorrência: datam as fitas e os quadros das câmeras.
     virtual double played() const { return now(); }
+    virtual double step() const = 0; // Segundos do relógio que passaram neste quadro, com os que uma regra pulou.
     virtual double pace() const { return 1; } // Quantas vezes corre mais que o normal agora, como numa vigília.
 };
 
@@ -59,11 +60,14 @@ EventId eventNamed(std::string_view node);
 
 // O corpo do jogador, e o que os ferimentos e o cansaço fazem com as mãos dele.
 struct Health {
-    struct State { float life, breath; int bleeding, wounds; }; // Vida de 0 a 100 e fôlego de 0 a 1.
+    struct State { float life, breath; int bleeding, wounds; bool tending; }; // Vida de 0 a 100 e fôlego de 0 a 1.
     virtual ~Health() = default;
     virtual State state() const = 0;
     virtual float aimShake(bool aiming) const = 0; // Quanto a mira balança além do normal.
     virtual float reloadDivisor() const = 0;       // Quantas vezes a recarga demora mais.
+    // Quantos há do material de socorro com este ID, para ler e mudar; nulo: não é um. São os itens que o jogador tem na mão.
+    virtual int* supply(std::string_view item) = 0;
+    const int* supply(std::string_view item) const { return const_cast<Health*>(this)->supply(item); }
 };
 
 // Um fato para os grafos: `out` na ordem das saídas de valor do evento.
@@ -107,7 +111,7 @@ struct Systems {
     Items* items{};
     Sounds* sounds{};
     People* people{};
-    const Health* health{};
+    Health* health{};
     Beasts* beasts{};
     Story* story{};
     Session* session{};

@@ -69,6 +69,13 @@ constexpr auto debris = [](auto& ar, auto& v) {
     }));
 };
 
+// Variáveis de partida do pronto `vigilia`.
+constexpr const char* watchHour = "hora_da_vigilia";
+constexpr const char* watchPace = "velocidade_da_vigilia";
+constexpr const char* watchOn = "vigiando";
+constexpr const char* leaving = "evacuando"; // Do pronto `evacuacao`.
+constexpr const char* visitStage = "recepcao"; // Do pronto `bater-e-ser-recebido`.
+constexpr std::array paces{1.,12.,60.,240.}; // `velocidade_vigilia` é a posição aqui.
 constexpr std::array stocked{"camera","sensor","gravador","microfone","uv","termica","kit_amostras"}; // Os de `caso.inventario.itens`.
 
 // Sessão sem `inventario`: `ferramenta` numérica (0 kit, 1 espingarda, 2 câmera, 3 sensor, 4 armadilha), `estoque` (câmera,
@@ -112,6 +119,7 @@ Json legacyStock(const Json& document, const Playable& who) {
 }
 
 constexpr const char* receipt = "pagamento"; // O do pronto Pagamento.
+constexpr const char* cabin = "colocado/cabine"; // O assento que Case::beings põe na cena.
 
 // O arquivo da ocorrência guarda em `caso` o que os sistemas da cena guardam em `mundo`; estas duas trocam um pelo outro.
 void toOccurrence(Json& document, const Room& room, const OccurrenceSpec& spec) {
@@ -153,10 +161,44 @@ void toOccurrence(Json& document, const Room& room, const OccurrenceSpec& spec) 
             if (receipts->empty()) story->erase("recibos");
         }
     }
+    const auto seat = house.find("assento");
+    const bool aboard = seat != house.end() && seat->at("em") == cabin;
+    document["caso"]["na_cabine"] = aboard;
+    // A regra da vigília guarda a hora de parar em horas.
+    Json& rules = document["blueprints"];
+    const auto shared = rules.find("partida");
+    const auto kept = [&](const char* name, double otherwise) {
+        if (shared == rules.end() || !shared->contains(name)) return otherwise;
+        const double value = shared->at(name);
+        shared->erase(name);
+        return value;
+    };
+    const double until = kept(watchHour,-1), pace = kept(watchPace,1);
+    if (shared != rules.end()) for (const char* name : {watchOn,leaving}) shared->erase(name);
+    document["caso"]["vigiar_ate"] = until < 0 ? 2*3600 : int(std::lround(until*3600));
+    document["caso"]["velocidade_vigilia"] = document["caso"]["vigiando"].get<bool>() ? int(std::ranges::find(paces,pace)-paces.begin())%int(paces.size()) : 0;
+    const int visit = int(kept(visitStage,0));
+    document["caso"]["recepcao"] = visit;
+    if (!visit) document["caso"]["espera_porta"] = 0.f;
+    document["caso"]["alerta"] = 0.f; // Só versões anteriores do jogo leem.
+    if (aboard) drop("casa", {"assento"});
+    Json& people = document["consequencias"];
+    people.update({{"fonte_campo",-1},{"acao_campo",0},{"progresso_campo",0.f}});
+    if (const auto body = world.find("pessoas"); body != world.end() && body->contains("socorro")) {
+        const Json& aid = body->at("socorro");
+        const auto who = aid.at("quem").get<std::string>();
+        for (std::size_t i = 0; spec.embodies(who) && i < Consequences::kResidentCount; ++i) if (who.ends_with(Case::residentIds[i])) {
+            people.update({{"fonte_campo",int(i)},{"acao_campo",people.at("moradores").at(i).at("soterrado").get<bool>() ? 2 : 1},
+                           {"progresso_campo",aid.at("feito")}});
+            drop("pessoas",{"socorro"});
+            break;
+        }
+    }
     document["caso"]["desfecho"] = outcome;
     document["caso"]["vestigios"] = collected;
     drop("caso", {"caderno","dificuldade","partida","resultado"}); // A dificuldade está em `tutorial`.
     drop("casa", {"trancadas","vedadas"});
+    drop("pessoas", {"saude"}); // É a `clinica`.
     drop("lugar", {"energia"});
     Json& items = world.at("itens");
     for (const char* part : {"aparelhos","cameras"})
@@ -269,6 +311,20 @@ void toScene(Json& document, const Room& room, const OccurrenceSpec& spec, const
         if (number) items["proximo"] = number;
     }
     world["lugar"]["energia"] = caso.at("disjuntor");
+    const int until = caso.at("vigiar_ate"), gear = caso.at("velocidade_vigilia");
+    const int visit = caso.at("recepcao");
+    expect(until >= 0 && until < 86400 && gear >= 0 && gear <= 3 && visit >= 0 && visit <= int(Case::DoorVisit::Received));
+    if (const auto rules = document.find("blueprints"); rules != document.end() && rules->is_object())
+        (*rules)["partida"].update({{watchHour,until/3600.},{watchPace,paces[std::size_t(gear)]},{watchOn,caso.at("vigiando").get<bool>()},{visitStage,visit},
+                                      {leaving,caso.at("estado").at("evacuada").get<bool>()}});
+    if (const auto health = document.find("clinica"); health != document.end() && health->is_object()) {
+        // De antes das regras da saúde: quem estava preso ou em casa continua.
+        if (health->value("soterrado",false) && (!world.contains("pessoas") || !world["pessoas"].contains("cava")))
+            world["pessoas"]["cava"] = {{"acao","rescue"},{"segundos",Clinic::selfRescueSeconds}};
+        if (const auto rules = document.find("blueprints"); health->value("em_casa",false) && rules != document.end() && rules->is_object())
+            (*rules)["alvos"]["jogador"]["em_casa"] = 1.;
+    }
+    if (caso.at("na_cabine").get<bool>()) world["casa"]["assento"] = {{"em",cabin},{"olhos",Case::cabEyes}};
     const auto doors = [&](const char* from, const char* to) {
         const Json& leaves = caso.at(from);
         expect(leaves.is_array() && leaves.size() == std::size_t(room.doors));
@@ -285,7 +341,15 @@ void toScene(Json& document, const Room& room, const OccurrenceSpec& spec, const
     };
     doors("trancas","trancadas");
     doors("vedacoes","vedadas");
-    const bool old = document.at("versao") < 4; // Sem caderno nem tutorial próprios.
+    const bool old = document.at("versao") < 4; // Sem caderno, clínica nem tutorial próprios.
+    if (!old) world["pessoas"]["saude"] = document.at("clinica");
+    if (const auto people = document.find("consequencias"); people != document.end()) {
+        const int who = people->value("fonte_campo",-1);
+        if (who >= 0 && who < Consequences::kResidentCount && people->value("acao_campo",0) != 0)
+            for (const Thing& one : room.things)
+                if (one.kind == Target::Kind::Npc && spec.embodies(one.id) && one.id.ends_with(Case::residentIds[std::size_t(who)]))
+                    world["pessoas"]["socorro"] = {{"quem",one.id},{"feito",people->at("progresso_campo")},{"total",0}};
+    }
     Json& story = world["caso"];
     story["partida"] = document.at("ocorrencia_id");
     story["caderno"] = old ? Json::object() : document.at("caderno");
@@ -329,22 +393,16 @@ struct CaseSnapshot {
         field("album", &Case::album_, arrayOf(Case::maximumSamples, sample));
         field("entrevistas", &Case::interviews_, arrayOf(Parasite));
         field("pistas", &Case::evidence_);
-        field("recepcao", &Case::visit_);
         field("acertos", &Case::parasiteHits_);
-        field("velocidade_vigilia", &Case::speed_);
-        field("vigiar_ate", &Case::watchTarget_);
         field("revisao", &Case::sampleCursor_);
         field("fala_restante", &Case::talkRemaining_);
         field("espera_porta", &Case::doorWait_);
         field("vulnerabilidade", &Case::vulnerable_);
         field("aviso_colapso", &Case::collapseGrace_);
         field("tempo_contido", &Case::trapped_);
-        field("alerta", &Case::alertTime_);
         field("pulso_sonoro", &Case::soundBeat_);
-        field("na_cabine", &Case::inCab_);
         field("rota_pendente", &Case::routePending_);
         field("passo_rota", &Case::routeStep_);
-        field("vigiando", &Case::watch_);
         field("aviso_estrutura", &Case::weakWarned_);
         field("estrutura_comprometida", &Case::structureFailed_);
         field("legenda", &Case::subtitle_);
@@ -358,12 +416,10 @@ struct CaseSnapshot {
         for (const auto& a : s.actors) expect(worldPoint(a.feet));
         for (const auto& hit : c.impacts) expect(worldPoint(hit.point));
         expect(worldPoint(c.collapsePoint_) && worldPoint(c.trapHold_));
-        expect(c.visit_ <= Case::DoorVisit::Received);
         const auto breaches = std::size_t(std::ranges::count(c.impacts, true, &Case::Impact::creature));
         expect(breaches <= Case::breachLimit && c.impacts.size() - breaches <= Case::shotLimit);
         const int loaded = caso.at("municao_carregada"), reserve = caso.at("municao_reserva");
         expect(between(loaded, 0, 4) && between(reserve, 0, 12) && c.parasiteHits_ >= 0);
-        expect(between(c.speed_, 0, 3) && between(c.watchTarget_, 0, 86399));
         const auto validPayment = [&c](int amount) {
             return amount == 0 || amount == c.agreedPayment || amount == c.agreedPayment * (100 - c.spec_.damageDiscount) / 100;
         };
@@ -448,9 +504,10 @@ std::string Case::save(const Exploration& player, const View& view, const Rubble
         document["caso"]["equipado"] = supplied();
         document["caso"]["jogador"] = who_.id;
         document["caso"]["disjuntor"] = view.mains;
-        // Módulos da ocorrência: consequências, clínica, tutorial e caderno de papel.
+        document["caso"]["vigiando"] = watching();
+        // Módulos da ocorrência e a saúde do jogador, que é do sistema de pessoas.
         consequences_.save(document);
-        clinic_.save(document["clinica"]);
+        clinic().save(document["clinica"]);
         tutorial_.save(document["tutorial"]);
         Snapshot::save(document, player, view);
         toOccurrence(document,room_,spec_);
@@ -550,12 +607,7 @@ std::string Case::load(Exploration& player, View& view, Incident& incident) {
         const auto loadModules = [&](Case& game) {
             // Antes da v4, ferimentos e mortes ficavam junto dos campos do caso.
             game.consequences_.load(format >= 4 ? document : document.at("caso"));
-            if (format >= 4) {
-                game.clinic_.load(document.at("clinica"));
-                game.tutorial_.load(document.at("tutorial"));
-            } else {
-                game.clinic_.load(Json::object());
-            }
+            if (format >= 4) game.tutorial_.load(document.at("tutorial"));
         };
         loadModules(next); // Ensaio: o que falta ou não se lê recusa o arquivo antes de a casa mudar.
         incident.rebuild(next.impacts,true,saved ? &*saved : nullptr);
@@ -591,6 +643,10 @@ std::string Case::load(Exploration& player, View& view, Incident& incident) {
         rested_ = true;
         inputCount_ = 0;
         prompt_.clear();
+        aboard_ = seated();
+        wasBuried_ = clinic().buried();
+        wasAway_ = clinic().atHome();
+        wasNursing_ = clinic().busy() && !clinic().buried();
         ++loadRevision;
         return {};
     } catch (const std::exception&) {

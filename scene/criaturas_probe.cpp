@@ -102,10 +102,11 @@ struct Hands final : Actions {
 struct Place final : Clock, Screen, Domain {
     double now() const override { return seconds; }
     double start() const override { return 0; }
+    double step() const override { return passed_; }
     void notice(std::string_view text, float) override { shown.push_back(std::string(text)); }
     void hint(std::string_view text, std::string_view) override { tip = text; }
     std::string_view key() const override { return "lugar"; }
-    void advance(float passed) override { seconds += passed; }
+    void advance(float passed) override { seconds += passed_ = passed; }
     void save(Json& out) const override { out = {{"dica", tip}, {"segundos", seconds}}; }
     void check(const Json& in) const override {
         if (!in.contains("segundos")) throw std::invalid_argument("falta a hora");
@@ -115,7 +116,7 @@ struct Place final : Clock, Screen, Domain {
         seconds = in.is_null() ? 0.0 : in.at("segundos").get<double>();
     }
     std::string tip;
-    double seconds = 0;
+    double seconds = 0, passed_ = 0;
     Json shown = Json::array();
 };
 

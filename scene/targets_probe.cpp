@@ -72,22 +72,21 @@ struct Place final : Clock, Screen, Domain {
     double start() const override { return 0; }
     void notice(std::string_view text, float) override { shown.push_back(std::string(text)); }
     void hint(std::string_view text, std::string_view owner) override {
-        if (text.empty() && owner != tipOwner) return;
-        tip = text;
-        tipOwner = owner;
+        tips.put(text,owner);
     }
     std::string_view key() const override { return "lugar"; }
-    void advance(float passed) override { seconds += 12.*passed; }
-    void save(Json& out) const override { out = {{"dica",tip},{"segundos",seconds}}; }
+    double step() const override { return seconds - before; }
+    void advance(float passed) override { before = last; last = seconds += 12.*passed; }
+    void save(Json& out) const override { out = {{"dicas",tips.all},{"segundos",seconds}}; }
     void check(const Json& in) const override {
         if (!in.contains("segundos")) throw std::invalid_argument("falta a hora");
     }
     void load(const Json& in) override {
-        tip = in.is_null() ? std::string() : in.at("dica").get<std::string>();
+        tips.all = in.is_null() ? decltype(tips.all){} : in.at("dicas").get<decltype(tips.all)>();
         seconds = in.is_null() ? 0 : in.at("segundos").get<double>();
     }
-    std::string tip, tipOwner;
-    double seconds = 0;
+    Tips tips;
+    double seconds = 0, last = 0, before = 0; // `last`: ao fim do quadro anterior.
     Json shown = Json::array();
 };
 
@@ -301,7 +300,7 @@ struct Bench {
             return {leaf.center.x,leaf.center.y};
         }
         if (verb == "avisos") return place.shown;
-        if (verb == "dica") return place.tip;
+        if (verb == "dica") return place.tips.top();
         throw std::runtime_error("passo desconhecido: " + verb);
     }
 

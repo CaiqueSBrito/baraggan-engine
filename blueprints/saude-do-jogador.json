@@ -1,7 +1,7 @@
 {
   "formato": 1,
   "id": "saude-do-jogador",
-  "versao": 1,
+  "versao": 2,
   "titulo": "Saúde do jogador",
   "grupo": "Jogador",
   "descricao": "O evento golpe_no_jogador e o ataque de uma criatura tiram vida e abrem uma ferida. O valor do evento é a gravidade, de 0, leve, a 3, crítica. A ferida sangra, infecciona e atrapalha até ser cuidada no painel de saúde, que a tecla dele abre.",
@@ -11,19 +11,49 @@
   "ajustes": {
     "perda_leve": {
       "titulo": "Vida perdida no golpe leve",
-      "descricao": "Quanto da vida, que vai até 100, some num golpe de gravidade 0.",
+      "descricao": "Quanto da vida, que vai até 100, um golpe leve tira.",
       "min": 0,
       "max": 100
     },
     "perda_por_grau": {
       "titulo": "Vida a mais por grau",
-      "descricao": "Quanto a perda cresce a cada grau de gravidade.",
+      "descricao": "Quanto cada grau de gravidade soma à perda. Os graus vão de 0, leve, a 3, crítico.",
       "min": 0,
       "max": 100
     },
+    "perda_crescente": {
+      "titulo": "Vida a mais por grau, crescente",
+      "descricao": "Quanto cada grau pesa a mais que o anterior.",
+      "min": 0,
+      "max": 50
+    },
+    "peso_da_dificuldade": {
+      "titulo": "Peso da dificuldade",
+      "descricao": "Quanto cada nível acima ou abaixo do normal muda a perda.",
+      "min": 0,
+      "max": 1
+    },
+    "gravidade_do_ataque": {
+      "titulo": "Gravidade do ataque",
+      "descricao": "Quantos graus tem o ataque de uma criatura com força total.",
+      "min": 0,
+      "max": 3
+    },
+    "nivel_mortal": {
+      "titulo": "Dificuldade mortal",
+      "descricao": "A partir deste nível, de 0 a 3, um golpe pode matar. Abaixo dele sobra sempre um fio de vida.",
+      "min": 0,
+      "max": 4
+    },
+    "grau_a_mais": {
+      "titulo": "Graus a mais na dificuldade mortal",
+      "descricao": "Quanto a gravidade sobe a partir dela.",
+      "min": 0,
+      "max": 3
+    },
     "aviso_ferido": {
-      "titulo": "Aviso de ferimento",
-      "descricao": "Texto que aparece quando o jogador ganha uma ferida."
+      "titulo": "Aviso ao se ferir",
+      "descricao": "Texto a cada ferida. Vazio, fica só o que o corpo sente."
     },
     "tempo_aviso": {
       "titulo": "Tempo do aviso",
@@ -31,92 +61,762 @@
       "min": 0,
       "max": 30,
       "unidade": "s"
-    },
-    "peso_da_dificuldade": {
-      "titulo": "Peso da dificuldade",
-      "descricao": "Quanto a perda cresce a cada nível acima do Normal, e cai abaixo dele. Com 0, todos os níveis ferem igual.",
-      "min": 0,
-      "max": 0.9
-    },
-    "gravidade_do_ataque": {
-      "titulo": "Gravidade do ataque",
-      "descricao": "Multiplica o dano da ficha da criatura. Um dano de 0,4 com 2,5 dá gravidade 1.",
-      "min": 0,
-      "max": 20
     }
   },
   "graph": {
     "formato": 2,
     "nodes": [
-      {"id": "golpe", "type": "evento.recebido", "values": {"nome": "golpe_no_jogador"}, "x": 12, "y": 12},
-      {"id": "ate_critica", "type": "valor.calcular", "values": {"b": 3}, "operacao": "menor", "x": 12, "y": 340},
-      {"id": "gravidade", "type": "valor.calcular", "values": {"b": 0}, "operacao": "maior", "x": 12, "y": 478},
-      {"id": "a_mais", "type": "valor.calcular", "values": {}, "operacao": "vezes", "x": 12, "y": 616},
-      {"id": "soma", "type": "valor.somar", "values": {}, "x": 12, "y": 754},
-      {"id": "perda", "type": "valor.calcular", "values": {"b": 100}, "operacao": "menor", "x": 12, "y": 892},
-      {"id": "ferir", "type": "jogador.ferir", "values": {}, "x": 292, "y": 12},
-      {"id": "ferido", "type": "jogador.ferido", "values": {}, "x": 12, "y": 176},
-      {"id": "avisar", "type": "tela.avisar", "values": {}, "x": 292, "y": 254},
-      {"id": "ler_perda_por_grau", "type": "variavel.ler", "values": {}, "variavel": "perda_por_grau", "x": 12, "y": 1030},
-      {"id": "ler_perda_leve", "type": "variavel.ler", "values": {}, "variavel": "perda_leve", "x": 12, "y": 1142},
-      {"id": "ler_aviso_ferido", "type": "variavel.ler", "values": {}, "variavel": "aviso_ferido", "x": 12, "y": 1254},
-      {"id": "ler_tempo_aviso", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 12, "y": 1366},
-      {"id": "partida", "type": "partida.dificuldade", "values": {}, "x": 292, "y": 1910},
-      {"id": "acima", "type": "valor.calcular", "values": {"b": 1}, "operacao": "menos", "x": 292, "y": 2008},
-      {"id": "ler_peso_da_dificuldade", "type": "variavel.ler", "values": {}, "variavel": "peso_da_dificuldade", "x": 292, "y": 2130},
-      {"id": "a_pesar", "type": "valor.calcular", "values": {}, "operacao": "vezes", "x": 292, "y": 2228},
-      {"id": "peso", "type": "valor.somar", "values": {"b": 1}, "x": 292, "y": 2350},
-      {"id": "pesada", "type": "valor.calcular", "values": {}, "operacao": "vezes", "x": 292, "y": 2472},
-      {"id": "atacou", "type": "criatura.fez", "values": {"o_que": "acertou"}, "x": 292, "y": 1546},
-      {"id": "jogador", "type": "jogador.quem", "values": {}, "x": 12, "y": 1546},
-      {"id": "nele", "type": "alvo.igual", "values": {}, "x": 292, "y": 2594},
-      {"id": "se_nele", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 1546},
-      {"id": "ler_gravidade_do_ataque", "type": "variavel.ler", "values": {}, "variavel": "gravidade_do_ataque", "x": 292, "y": 2716},
-      {"id": "quanto", "type": "valor.calcular", "values": {}, "operacao": "vezes", "x": 572, "y": 1814},
-      {"id": "dizer", "type": "evento.emitir", "values": {"nome": "golpe_no_jogador"}, "x": 852, "y": 1546},
-      {"id": "pedida", "type": "acao.pedida", "values": {"acao": "clinic"}, "x": 292, "y": 1740},
-      {"id": "abrir", "type": "tela.painel", "values": {"nome": "saude", "aberto": true}, "x": 572, "y": 1668}
+      {
+        "id": "atacou",
+        "type": "criatura.fez",
+        "values": {
+          "o_que": "acertou"
+        },
+        "x": 12,
+        "y": 12
+      },
+      {
+        "id": "se_nele",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 12
+      },
+      {
+        "id": "se_nele_teste",
+        "type": "alvo.igual",
+        "values": {},
+        "x": 312,
+        "y": 120
+      },
+      {
+        "id": "se_nele_teste_b",
+        "type": "jogador.quem",
+        "values": {},
+        "x": 312,
+        "y": 228
+      },
+      {
+        "id": "dizer",
+        "type": "evento.emitir",
+        "values": {
+          "nome": "golpe_no_jogador"
+        },
+        "x": 612,
+        "y": 12
+      },
+      {
+        "id": "dizer_valor",
+        "type": "valor.calcular",
+        "values": {},
+        "operacao": "vezes",
+        "x": 612,
+        "y": 168
+      },
+      {
+        "id": "ler_gravidade_do_ataque",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "gravidade_do_ataque",
+        "x": 612,
+        "y": 276
+      },
+      {
+        "id": "golpe",
+        "type": "evento.recebido",
+        "values": {
+          "nome": "golpe_no_jogador"
+        },
+        "x": 12,
+        "y": 384
+      },
+      {
+        "id": "se_mortal",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 384
+      },
+      {
+        "id": "se_mortal_teste",
+        "type": "valor.comparar",
+        "values": {},
+        "operacao": "≥",
+        "x": 312,
+        "y": 492
+      },
+      {
+        "id": "se_mortal_teste_a",
+        "type": "partida.dificuldade",
+        "values": {},
+        "x": 312,
+        "y": 600
+      },
+      {
+        "id": "ler_nivel_mortal",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "nivel_mortal",
+        "x": 312,
+        "y": 684
+      },
+      {
+        "id": "agravar",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "grau",
+        "x": 612,
+        "y": 384
+      },
+      {
+        "id": "agravar_valor",
+        "type": "valor.somar",
+        "values": {},
+        "x": 612,
+        "y": 492
+      },
+      {
+        "id": "ler_grau_a_mais",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "grau_a_mais",
+        "x": 612,
+        "y": 600
+      },
+      {
+        "id": "sem_teto",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "teto",
+        "x": 912,
+        "y": 384
+      },
+      {
+        "id": "sem_teto_valor",
+        "type": "valor.somar",
+        "values": {
+          "a": 100,
+          "b": 0
+        },
+        "x": 912,
+        "y": 492
+      },
+      {
+        "id": "medir",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "grau",
+        "x": 612,
+        "y": 684
+      },
+      {
+        "id": "medir_valor",
+        "type": "valor.somar",
+        "values": {
+          "b": 0
+        },
+        "x": 612,
+        "y": 792
+      },
+      {
+        "id": "poupar",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "teto",
+        "x": 912,
+        "y": 600
+      },
+      {
+        "id": "poupar_valor",
+        "type": "valor.calcular",
+        "values": {
+          "b": 0
+        },
+        "operacao": "maior",
+        "x": 912,
+        "y": 708
+      },
+      {
+        "id": "poupar_valor_a",
+        "type": "valor.calcular",
+        "values": {
+          "b": 1
+        },
+        "operacao": "menos",
+        "x": 912,
+        "y": 816
+      },
+      {
+        "id": "poupar_valor_a_a",
+        "type": "jogador.saude",
+        "values": {},
+        "x": 912,
+        "y": 924
+      },
+      {
+        "id": "ferir",
+        "type": "jogador.ferir",
+        "values": {},
+        "x": 1212,
+        "y": 384
+      },
+      {
+        "id": "ferir_perda",
+        "type": "valor.calcular",
+        "values": {},
+        "operacao": "menor",
+        "x": 1212,
+        "y": 588
+      },
+      {
+        "id": "ferir_perda_a",
+        "type": "valor.calcular",
+        "values": {},
+        "operacao": "vezes",
+        "x": 1212,
+        "y": 696
+      },
+      {
+        "id": "ferir_perda_a_a",
+        "type": "valor.somar",
+        "values": {},
+        "x": 1212,
+        "y": 804
+      },
+      {
+        "id": "ler_perda_leve",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "perda_leve",
+        "x": 1212,
+        "y": 912
+      },
+      {
+        "id": "ferir_perda_a_a_b",
+        "type": "valor.calcular",
+        "values": {},
+        "operacao": "vezes",
+        "x": 1212,
+        "y": 996
+      },
+      {
+        "id": "ferir_perda_a_a_b_a",
+        "type": "valor.calcular",
+        "values": {
+          "b": 0
+        },
+        "operacao": "maior",
+        "x": 1212,
+        "y": 1104
+      },
+      {
+        "id": "ferir_perda_a_a_b_a_a",
+        "type": "valor.calcular",
+        "values": {
+          "b": 3
+        },
+        "operacao": "menor",
+        "x": 1212,
+        "y": 1212
+      },
+      {
+        "id": "ler_grau",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "grau",
+        "x": 1212,
+        "y": 1320
+      },
+      {
+        "id": "ferir_perda_a_a_b_b",
+        "type": "valor.somar",
+        "values": {},
+        "x": 1212,
+        "y": 1404
+      },
+      {
+        "id": "ler_perda_por_grau",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "perda_por_grau",
+        "x": 1212,
+        "y": 1512
+      },
+      {
+        "id": "ferir_perda_a_a_b_b_b",
+        "type": "valor.calcular",
+        "values": {},
+        "operacao": "vezes",
+        "x": 1212,
+        "y": 1596
+      },
+      {
+        "id": "ferir_perda_a_a_b_b_b_a",
+        "type": "valor.calcular",
+        "values": {
+          "b": 0
+        },
+        "operacao": "maior",
+        "x": 1212,
+        "y": 1704
+      },
+      {
+        "id": "ferir_perda_a_a_b_b_b_a_a",
+        "type": "valor.calcular",
+        "values": {
+          "b": 3
+        },
+        "operacao": "menor",
+        "x": 1212,
+        "y": 1812
+      },
+      {
+        "id": "ler_perda_crescente",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "perda_crescente",
+        "x": 1212,
+        "y": 1920
+      },
+      {
+        "id": "ferir_perda_a_b",
+        "type": "valor.somar",
+        "values": {
+          "a": 1
+        },
+        "x": 1212,
+        "y": 2004
+      },
+      {
+        "id": "ferir_perda_a_b_b",
+        "type": "valor.calcular",
+        "values": {},
+        "operacao": "vezes",
+        "x": 1212,
+        "y": 2112
+      },
+      {
+        "id": "ferir_perda_a_b_b_a",
+        "type": "valor.calcular",
+        "values": {
+          "b": 1
+        },
+        "operacao": "menos",
+        "x": 1212,
+        "y": 2220
+      },
+      {
+        "id": "ferir_perda_a_b_b_a_a",
+        "type": "partida.dificuldade",
+        "values": {},
+        "x": 1212,
+        "y": 2328
+      },
+      {
+        "id": "ler_peso_da_dificuldade",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "peso_da_dificuldade",
+        "x": 1212,
+        "y": 2412
+      },
+      {
+        "id": "ler_teto",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "teto",
+        "x": 1212,
+        "y": 2496
+      },
+      {
+        "id": "ferir_gravidade",
+        "type": "valor.calcular",
+        "values": {
+          "b": 0
+        },
+        "operacao": "maior",
+        "x": 1212,
+        "y": 2580
+      },
+      {
+        "id": "ferir_gravidade_a",
+        "type": "valor.calcular",
+        "values": {
+          "b": 3
+        },
+        "operacao": "menor",
+        "x": 1212,
+        "y": 2688
+      },
+      {
+        "id": "ferir_sangramento",
+        "type": "valor.calcular",
+        "values": {
+          "b": 0
+        },
+        "operacao": "maior",
+        "x": 1212,
+        "y": 2796
+      },
+      {
+        "id": "ferir_sangramento_a",
+        "type": "valor.calcular",
+        "values": {
+          "b": 3
+        },
+        "operacao": "menor",
+        "x": 1212,
+        "y": 2904
+      },
+      {
+        "id": "ferido",
+        "type": "jogador.ferido",
+        "values": {},
+        "x": 12,
+        "y": 3036
+      },
+      {
+        "id": "avisar",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 312,
+        "y": 3036
+      },
+      {
+        "id": "ler_aviso_ferido",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_ferido",
+        "x": 312,
+        "y": 3168
+      },
+      {
+        "id": "ler_tempo_aviso",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 312,
+        "y": 3252
+      },
+      {
+        "id": "pedida",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "clinic"
+        },
+        "x": 12,
+        "y": 3360
+      },
+      {
+        "id": "abrir",
+        "type": "tela.painel",
+        "values": {
+          "nome": "saude",
+          "aberto": true
+        },
+        "x": 312,
+        "y": 3360
+      }
     ],
     "edges": [
-      ["golpe.valor", "ate_critica.a"],
-      ["ate_critica.resultado", "gravidade.a"],
-      ["gravidade.resultado", "a_mais.a"],
-      ["a_mais.resultado", "soma.a"],
-      ["golpe.saida", "ferir.entrada"],
-      ["perda.resultado", "ferir.perda"],
-      ["gravidade.resultado", "ferir.gravidade"],
-      ["gravidade.resultado", "ferir.sangramento"],
-      ["ferido.saida", "avisar.entrada"],
-      ["ler_perda_por_grau.valor", "a_mais.b"],
-      ["ler_perda_leve.valor", "soma.b"],
-      ["ler_aviso_ferido.valor", "avisar.texto"],
-      ["ler_tempo_aviso.valor", "avisar.segundos"],
-      ["partida.nivel", "acima.a"],
-      ["acima.resultado", "a_pesar.a"],
-      ["ler_peso_da_dificuldade.valor", "a_pesar.b"],
-      ["a_pesar.resultado", "peso.a"],
-      ["soma.resultado", "pesada.a"],
-      ["peso.resultado", "pesada.b"],
-      ["pesada.resultado", "perda.a"],
-      ["atacou.alvo", "nele.a"],
-      ["jogador.jogador", "nele.b"],
-      ["nele.resultado", "se_nele.teste"],
-      ["atacou.valor", "quanto.a"],
-      ["ler_gravidade_do_ataque.valor", "quanto.b"],
-      ["jogador.jogador", "dizer.alvo"],
-      ["quanto.resultado", "dizer.valor"],
-      ["atacou.saida", "se_nele.entrada"],
-      ["se_nele.verdadeiro", "dizer.entrada"],
-      ["pedida.saida", "abrir.entrada"]
+      [
+        "atacou.saida",
+        "se_nele.entrada"
+      ],
+      [
+        "atacou.alvo",
+        "se_nele_teste.a"
+      ],
+      [
+        "se_nele_teste_b.jogador",
+        "se_nele_teste.b"
+      ],
+      [
+        "se_nele_teste.resultado",
+        "se_nele.teste"
+      ],
+      [
+        "se_nele.verdadeiro",
+        "dizer.entrada"
+      ],
+      [
+        "atacou.ponto",
+        "dizer.alvo"
+      ],
+      [
+        "atacou.valor",
+        "dizer_valor.a"
+      ],
+      [
+        "ler_gravidade_do_ataque.valor",
+        "dizer_valor.b"
+      ],
+      [
+        "dizer_valor.resultado",
+        "dizer.valor"
+      ],
+      [
+        "golpe.saida",
+        "se_mortal.entrada"
+      ],
+      [
+        "se_mortal_teste_a.nivel",
+        "se_mortal_teste.a"
+      ],
+      [
+        "ler_nivel_mortal.valor",
+        "se_mortal_teste.b"
+      ],
+      [
+        "se_mortal_teste.resultado",
+        "se_mortal.teste"
+      ],
+      [
+        "se_mortal.verdadeiro",
+        "agravar.entrada"
+      ],
+      [
+        "se_mortal.falso",
+        "medir.entrada"
+      ],
+      [
+        "golpe.valor",
+        "agravar_valor.a"
+      ],
+      [
+        "ler_grau_a_mais.valor",
+        "agravar_valor.b"
+      ],
+      [
+        "agravar_valor.resultado",
+        "agravar.valor"
+      ],
+      [
+        "agravar.saida",
+        "sem_teto.entrada"
+      ],
+      [
+        "sem_teto_valor.resultado",
+        "sem_teto.valor"
+      ],
+      [
+        "sem_teto.saida",
+        "ferir.entrada"
+      ],
+      [
+        "golpe.valor",
+        "medir_valor.a"
+      ],
+      [
+        "medir_valor.resultado",
+        "medir.valor"
+      ],
+      [
+        "medir.saida",
+        "poupar.entrada"
+      ],
+      [
+        "poupar_valor_a_a.vida",
+        "poupar_valor_a.a"
+      ],
+      [
+        "poupar_valor_a.resultado",
+        "poupar_valor.a"
+      ],
+      [
+        "poupar_valor.resultado",
+        "poupar.valor"
+      ],
+      [
+        "poupar.saida",
+        "ferir.entrada"
+      ],
+      [
+        "ler_perda_leve.valor",
+        "ferir_perda_a_a.a"
+      ],
+      [
+        "ler_grau.valor",
+        "ferir_perda_a_a_b_a_a.a"
+      ],
+      [
+        "ferir_perda_a_a_b_a_a.resultado",
+        "ferir_perda_a_a_b_a.a"
+      ],
+      [
+        "ferir_perda_a_a_b_a.resultado",
+        "ferir_perda_a_a_b.a"
+      ],
+      [
+        "ler_perda_por_grau.valor",
+        "ferir_perda_a_a_b_b.a"
+      ],
+      [
+        "ler_grau.valor",
+        "ferir_perda_a_a_b_b_b_a_a.a"
+      ],
+      [
+        "ferir_perda_a_a_b_b_b_a_a.resultado",
+        "ferir_perda_a_a_b_b_b_a.a"
+      ],
+      [
+        "ferir_perda_a_a_b_b_b_a.resultado",
+        "ferir_perda_a_a_b_b_b.a"
+      ],
+      [
+        "ler_perda_crescente.valor",
+        "ferir_perda_a_a_b_b_b.b"
+      ],
+      [
+        "ferir_perda_a_a_b_b_b.resultado",
+        "ferir_perda_a_a_b_b.b"
+      ],
+      [
+        "ferir_perda_a_a_b_b.resultado",
+        "ferir_perda_a_a_b.b"
+      ],
+      [
+        "ferir_perda_a_a_b.resultado",
+        "ferir_perda_a_a.b"
+      ],
+      [
+        "ferir_perda_a_a.resultado",
+        "ferir_perda_a.a"
+      ],
+      [
+        "ferir_perda_a_b_b_a_a.nivel",
+        "ferir_perda_a_b_b_a.a"
+      ],
+      [
+        "ferir_perda_a_b_b_a.resultado",
+        "ferir_perda_a_b_b.a"
+      ],
+      [
+        "ler_peso_da_dificuldade.valor",
+        "ferir_perda_a_b_b.b"
+      ],
+      [
+        "ferir_perda_a_b_b.resultado",
+        "ferir_perda_a_b.b"
+      ],
+      [
+        "ferir_perda_a_b.resultado",
+        "ferir_perda_a.b"
+      ],
+      [
+        "ferir_perda_a.resultado",
+        "ferir_perda.a"
+      ],
+      [
+        "ler_teto.valor",
+        "ferir_perda.b"
+      ],
+      [
+        "ferir_perda.resultado",
+        "ferir.perda"
+      ],
+      [
+        "ler_grau.valor",
+        "ferir_gravidade_a.a"
+      ],
+      [
+        "ferir_gravidade_a.resultado",
+        "ferir_gravidade.a"
+      ],
+      [
+        "ferir_gravidade.resultado",
+        "ferir.gravidade"
+      ],
+      [
+        "ler_grau.valor",
+        "ferir_sangramento_a.a"
+      ],
+      [
+        "ferir_sangramento_a.resultado",
+        "ferir_sangramento.a"
+      ],
+      [
+        "ferir_sangramento.resultado",
+        "ferir.sangramento"
+      ],
+      [
+        "golpe.alvo",
+        "ferir.ponto"
+      ],
+      [
+        "ferido.saida",
+        "avisar.entrada"
+      ],
+      [
+        "ler_aviso_ferido.valor",
+        "avisar.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar.segundos"
+      ],
+      [
+        "pedida.saida",
+        "abrir.entrada"
+      ]
     ],
     "parameters": {},
     "variables": {
-      "perda_leve": {"tipo": "number", "valor": 12, "ajustavel": true},
-      "perda_por_grau": {"tipo": "number", "valor": 15, "ajustavel": true},
-      "aviso_ferido": {"tipo": "text", "valor": "Você está ferido. O sangue e a dor pioram sem cuidado.", "ajustavel": true},
-      "tempo_aviso": {"tipo": "number", "valor": 4, "ajustavel": true},
-      "peso_da_dificuldade": {"tipo": "number", "valor": 0.25, "ajustavel": true},
-      "gravidade_do_ataque": {"tipo": "number", "valor": 2.5, "ajustavel": true}
+      "perda_leve": {
+        "tipo": "number",
+        "valor": 12,
+        "ajustavel": true
+      },
+      "perda_por_grau": {
+        "tipo": "number",
+        "valor": 15,
+        "ajustavel": true
+      },
+      "perda_crescente": {
+        "tipo": "number",
+        "valor": 0,
+        "ajustavel": true
+      },
+      "peso_da_dificuldade": {
+        "tipo": "number",
+        "valor": 0.25,
+        "ajustavel": true
+      },
+      "gravidade_do_ataque": {
+        "tipo": "number",
+        "valor": 2.5,
+        "ajustavel": true
+      },
+      "nivel_mortal": {
+        "tipo": "number",
+        "valor": 0,
+        "ajustavel": true
+      },
+      "grau_a_mais": {
+        "tipo": "number",
+        "valor": 0,
+        "ajustavel": true
+      },
+      "aviso_ferido": {
+        "tipo": "text",
+        "valor": "Você está ferido. O sangue e a dor pioram sem cuidado.",
+        "ajustavel": true
+      },
+      "tempo_aviso": {
+        "tipo": "number",
+        "valor": 4,
+        "ajustavel": true
+      },
+      "grau": {
+        "tipo": "number",
+        "valor": 0,
+        "ajustavel": false
+      },
+      "teto": {
+        "tipo": "number",
+        "valor": 100,
+        "ajustavel": false
+      }
     }
   }
 }

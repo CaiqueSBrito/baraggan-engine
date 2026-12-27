@@ -1,38 +1,50 @@
 {
   "formato": 1,
   "id": "evacuacao",
-  "versao": 1,
+  "versao": 2,
   "titulo": "Evacuação",
   "grupo": "Pessoas",
-  "descricao": "Ao pedido do jogador a alguém, as portas com a propriedade saida destrancam e abrem, e todos os que andam vão para os pontos de reunião. Marque cada ponto com a propriedade reuniao: um por pessoa.",
+  "descricao": "O jogador pede a evacuação a quem está perto: as saídas destrancam e abrem, e quem consegue andar vai para um ponto de reunião. Pedir de novo cancela. Marque as portas com a propriedade saida e os lugares, um por pessoa, com reuniao.",
   "dono": "regra",
   "refs": {},
   "dados": {},
   "ajustes": {
     "alcance": {
       "titulo": "Alcance",
-      "descricao": "De quão longe dá para pedir.",
+      "descricao": "Distância máxima até alguém que ouça o pedido.",
       "min": 0.5,
       "max": 20,
       "unidade": "m"
     },
     "ritmo": {
-      "titulo": "Pressa",
-      "descricao": "Quantas vezes mais rápido que o passo normal as pessoas saem.",
-      "min": 0.25,
+      "titulo": "Ritmo",
+      "descricao": "Quanto mais rápido que o passo normal eles andam.",
+      "min": 0.5,
       "max": 3
+    },
+    "ao_desabar": {
+      "titulo": "Ao desabar",
+      "descricao": "Um desabamento também manda todos para fora."
     },
     "aviso": {
       "titulo": "Aviso",
       "descricao": "Texto que aparece ao pedir a evacuação."
     },
+    "aviso_cancelou": {
+      "titulo": "Aviso ao cancelar",
+      "descricao": "Texto que aparece ao pedir de novo, com a evacuação em curso."
+    },
+    "aviso_longe": {
+      "titulo": "Aviso sem ninguém",
+      "descricao": "Texto que aparece quando não há ninguém perto para ouvir. Vazio, a tecla vale para outra regra."
+    },
     "aviso_sem_ponto": {
       "titulo": "Aviso sem ponto",
-      "descricao": "{a} é o nome de quem ficou sem ponto de reunião livre no caminho."
+      "descricao": "Texto que aparece quando falta ponto de reunião livre. {a} vira o nome da pessoa. Vazio, não aparece nada."
     },
     "tempo_aviso": {
       "titulo": "Tempo do aviso",
-      "descricao": "Quanto tempo o aviso fica na tela.",
+      "descricao": "Quanto tempo os avisos ficam na tela.",
       "min": 0,
       "max": 30,
       "unidade": "s"
@@ -41,83 +53,1002 @@
   "graph": {
     "formato": 2,
     "nodes": [
-      {"id": "pedida", "type": "acao.pedida", "values": {"acao": "evacuate", "grupo": "npc", "prioridade": 50}, "x": 12, "y": 12},
-      {"id": "ja", "type": "variavel.ler", "values": {}, "variavel": "evacuando", "x": 12, "y": 202},
-      {"id": "se_ja", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 12},
-      {"id": "passar", "type": "acao.passar", "values": {}, "x": 572, "y": 12},
-      {"id": "marcar", "type": "variavel.gravar", "values": {}, "variavel": "evacuando", "x": 572, "y": 124},
-      {"id": "avisar", "type": "tela.avisar", "values": {}, "x": 852, "y": 12},
-      {"id": "cada", "type": "fluxo.para_cada", "values": {"grupo": "npc"}, "x": 1132, "y": 12},
-      {"id": "estado", "type": "pessoa.estado", "values": {}, "x": 1132, "y": 202},
-      {"id": "se_anda", "type": "fluxo.condicao", "values": {}, "x": 1412, "y": 12},
-      {"id": "ponto", "type": "alvo.escolher", "values": {"grupo": "reuniao"}, "x": 1412, "y": 340},
-      {"id": "se_ponto", "type": "fluxo.condicao", "values": {}, "x": 1692, "y": 12},
-      {"id": "andar", "type": "npc.andar", "values": {}, "x": 1972, "y": 12},
-      {"id": "ocupar", "type": "alvo.gravar", "values": {"nome": "reuniao", "valor": 0}, "x": 2252, "y": 12},
-      {"id": "nome", "type": "alvo.nome", "values": {}, "x": 1412, "y": 530},
-      {"id": "texto", "type": "valor.texto", "values": {}, "x": 1692, "y": 150},
-      {"id": "sem_ponto", "type": "tela.avisar", "values": {}, "x": 1972, "y": 202},
-      {"id": "emitir", "type": "evento.emitir", "values": {"nome": "evacuacao"}, "x": 1412, "y": 150},
-      {"id": "ler_alcance", "type": "variavel.ler", "values": {}, "variavel": "alcance", "x": 12, "y": 314},
-      {"id": "ler_aviso", "type": "variavel.ler", "values": {}, "variavel": "aviso", "x": 572, "y": 262},
-      {"id": "ler_tempo_aviso", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 572, "y": 374},
-      {"id": "ler_ritmo", "type": "variavel.ler", "values": {}, "variavel": "ritmo", "x": 1692, "y": 314},
-      {"id": "ler_aviso_sem_ponto", "type": "variavel.ler", "values": {}, "variavel": "aviso_sem_ponto", "x": 1412, "y": 642},
-      {"id": "marcar_valor", "type": "valor.nao", "values": {"a": false}, "x": 292, "y": 150},
-      {"id": "saidas", "type": "fluxo.para_cada", "values": {"grupo": "saida"}, "x": 12, "y": 822},
-      {"id": "e_porta", "type": "alvo.do_grupo", "values": {"grupo": "porta"}, "x": 12, "y": 992},
-      {"id": "se_porta", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 822},
-      {"id": "destrancar", "type": "porta.trancar", "values": {"trancada": false}, "x": 572, "y": 822},
-      {"id": "abrir_saida", "type": "porta.abrir", "values": {"aberta": true}, "x": 852, "y": 822}
+      {
+        "id": "pedida",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "evacuate",
+          "prioridade": 50
+        },
+        "x": 12,
+        "y": 12
+      },
+      {
+        "id": "esquecer",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "ouviu",
+        "x": 312,
+        "y": 12
+      },
+      {
+        "id": "esquecer_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": true
+        },
+        "x": 312,
+        "y": 120
+      },
+      {
+        "id": "cada_ouvinte",
+        "type": "fluxo.para_cada",
+        "values": {
+          "grupo": "npc"
+        },
+        "x": 612,
+        "y": 12
+      },
+      {
+        "id": "se_ouve",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 912,
+        "y": 12
+      },
+      {
+        "id": "se_ouve_teste",
+        "type": "valor.e",
+        "values": {},
+        "x": 912,
+        "y": 120
+      },
+      {
+        "id": "se_ouve_teste_a",
+        "type": "valor.e",
+        "values": {},
+        "x": 912,
+        "y": 228
+      },
+      {
+        "id": "se_ouve_teste_a_a",
+        "type": "valor.nao",
+        "values": {},
+        "x": 912,
+        "y": 336
+      },
+      {
+        "id": "ler_ouviu",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "ouviu",
+        "x": 912,
+        "y": 420
+      },
+      {
+        "id": "se_ouve_teste_a_b",
+        "type": "pessoa.estado",
+        "values": {},
+        "x": 912,
+        "y": 504
+      },
+      {
+        "id": "se_ouve_teste_b",
+        "type": "alvo.ve",
+        "values": {},
+        "x": 912,
+        "y": 684
+      },
+      {
+        "id": "se_ouve_teste_b_de",
+        "type": "jogador.quem",
+        "values": {},
+        "x": 912,
+        "y": 840
+      },
+      {
+        "id": "ler_alcance",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance",
+        "x": 912,
+        "y": 924
+      },
+      {
+        "id": "ouvir",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "ouviu",
+        "x": 1212,
+        "y": 12
+      },
+      {
+        "id": "ouvir_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": false
+        },
+        "x": 1212,
+        "y": 120
+      },
+      {
+        "id": "se_alguem",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 912,
+        "y": 1008
+      },
+      {
+        "id": "ler_ouviu_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "ouviu",
+        "x": 912,
+        "y": 1116
+      },
+      {
+        "id": "se_avisa",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1212,
+        "y": 396
+      },
+      {
+        "id": "se_avisa_teste",
+        "type": "valor.comparar_texto",
+        "values": {
+          "b": ""
+        },
+        "x": 1212,
+        "y": 504
+      },
+      {
+        "id": "ler_aviso_longe",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_longe",
+        "x": 1212,
+        "y": 612
+      },
+      {
+        "id": "passar",
+        "type": "acao.passar",
+        "values": {},
+        "x": 1512,
+        "y": 396
+      },
+      {
+        "id": "avisar_longe",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1512,
+        "y": 480
+      },
+      {
+        "id": "ler_aviso_longe_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_longe",
+        "x": 1512,
+        "y": 612
+      },
+      {
+        "id": "ler_tempo_aviso",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 1512,
+        "y": 696
+      },
+      {
+        "id": "se_ja",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1212,
+        "y": 204
+      },
+      {
+        "id": "ler_evacuando",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "evacuando",
+        "x": 1212,
+        "y": 312
+      },
+      {
+        "id": "marcar",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "evacuando",
+        "x": 1512,
+        "y": 204
+      },
+      {
+        "id": "marcar_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": false
+        },
+        "x": 1512,
+        "y": 312
+      },
+      {
+        "id": "avisar",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1812,
+        "y": 312
+      },
+      {
+        "id": "ler_aviso",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso",
+        "x": 1812,
+        "y": 444
+      },
+      {
+        "id": "ler_tempo_aviso_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 1812,
+        "y": 528
+      },
+      {
+        "id": "saidas",
+        "type": "fluxo.para_cada",
+        "values": {
+          "grupo": "saida"
+        },
+        "x": 2112,
+        "y": 168
+      },
+      {
+        "id": "se_porta",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 2412,
+        "y": 360
+      },
+      {
+        "id": "se_porta_teste",
+        "type": "alvo.do_grupo",
+        "values": {
+          "grupo": "porta"
+        },
+        "x": 2412,
+        "y": 468
+      },
+      {
+        "id": "destrancar",
+        "type": "porta.trancar",
+        "values": {
+          "trancada": false
+        },
+        "x": 2712,
+        "y": 276
+      },
+      {
+        "id": "abrir_saida",
+        "type": "porta.abrir",
+        "values": {
+          "aberta": true
+        },
+        "x": 3012,
+        "y": 168
+      },
+      {
+        "id": "cada",
+        "type": "fluxo.para_cada",
+        "values": {
+          "grupo": "npc"
+        },
+        "x": 2412,
+        "y": 576
+      },
+      {
+        "id": "se_anda",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 2712,
+        "y": 408
+      },
+      {
+        "id": "se_anda_teste",
+        "type": "pessoa.estado",
+        "values": {},
+        "x": 2712,
+        "y": 516
+      },
+      {
+        "id": "se_ponto",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 3012,
+        "y": 300
+      },
+      {
+        "id": "se_ponto_teste",
+        "type": "alvo.escolher",
+        "values": {
+          "grupo": "reuniao"
+        },
+        "x": 3012,
+        "y": 408
+      },
+      {
+        "id": "andar",
+        "type": "npc.andar",
+        "values": {},
+        "x": 3312,
+        "y": 12
+      },
+      {
+        "id": "andar_destino",
+        "type": "alvo.escolher",
+        "values": {
+          "grupo": "reuniao"
+        },
+        "x": 3312,
+        "y": 168
+      },
+      {
+        "id": "ler_ritmo",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "ritmo",
+        "x": 3312,
+        "y": 324
+      },
+      {
+        "id": "ocupar",
+        "type": "alvo.gravar",
+        "values": {
+          "nome": "reuniao_ocupada",
+          "valor": 1
+        },
+        "x": 3612,
+        "y": 12
+      },
+      {
+        "id": "ocupar_alvo",
+        "type": "alvo.escolher",
+        "values": {
+          "grupo": "reuniao"
+        },
+        "x": 3612,
+        "y": 168
+      },
+      {
+        "id": "lembrar",
+        "type": "alvo.gravar",
+        "values": {
+          "nome": "reuniao",
+          "valor": 0
+        },
+        "x": 3912,
+        "y": 12
+      },
+      {
+        "id": "lembrar_alvo",
+        "type": "alvo.escolher",
+        "values": {
+          "grupo": "reuniao"
+        },
+        "x": 3912,
+        "y": 168
+      },
+      {
+        "id": "sem_ponto",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 3312,
+        "y": 408
+      },
+      {
+        "id": "sem_ponto_texto",
+        "type": "valor.texto",
+        "values": {},
+        "x": 3312,
+        "y": 540
+      },
+      {
+        "id": "sem_ponto_texto_a",
+        "type": "alvo.nome",
+        "values": {},
+        "x": 3312,
+        "y": 696
+      },
+      {
+        "id": "ler_aviso_sem_ponto",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_sem_ponto",
+        "x": 3312,
+        "y": 780
+      },
+      {
+        "id": "ler_tempo_aviso_3",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 3312,
+        "y": 864
+      },
+      {
+        "id": "emitir",
+        "type": "evento.emitir",
+        "values": {
+          "nome": "evacuacao"
+        },
+        "x": 2712,
+        "y": 696
+      },
+      {
+        "id": "emitir_alvo",
+        "type": "jogador.quem",
+        "values": {},
+        "x": 2712,
+        "y": 852
+      },
+      {
+        "id": "desistir",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "evacuando",
+        "x": 1512,
+        "y": 12
+      },
+      {
+        "id": "desistir_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": true
+        },
+        "x": 1512,
+        "y": 120
+      },
+      {
+        "id": "avisar_cancelou",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1812,
+        "y": 12
+      },
+      {
+        "id": "ler_aviso_cancelou",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_cancelou",
+        "x": 1812,
+        "y": 144
+      },
+      {
+        "id": "ler_tempo_aviso_4",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 1812,
+        "y": 228
+      },
+      {
+        "id": "cada_volta",
+        "type": "fluxo.para_cada",
+        "values": {
+          "grupo": "npc"
+        },
+        "x": 2112,
+        "y": 12
+      },
+      {
+        "id": "se_andando",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 2412,
+        "y": 12
+      },
+      {
+        "id": "se_andando_teste",
+        "type": "npc.andando",
+        "values": {},
+        "x": 2412,
+        "y": 120
+      },
+      {
+        "id": "parar",
+        "type": "npc.parar",
+        "values": {},
+        "x": 2712,
+        "y": 12
+      },
+      {
+        "id": "cada_ponto",
+        "type": "fluxo.para_cada",
+        "values": {
+          "grupo": "reuniao_ocupada"
+        },
+        "x": 2412,
+        "y": 204
+      },
+      {
+        "id": "desocupar",
+        "type": "alvo.gravar",
+        "values": {
+          "nome": "reuniao_ocupada",
+          "valor": 0
+        },
+        "x": 2712,
+        "y": 120
+      },
+      {
+        "id": "liberar",
+        "type": "alvo.gravar",
+        "values": {
+          "nome": "reuniao",
+          "valor": 1
+        },
+        "x": 3012,
+        "y": 12
+      },
+      {
+        "id": "desabou",
+        "type": "evento.recebido",
+        "values": {
+          "nome": "desabou"
+        },
+        "x": 12,
+        "y": 1224
+      },
+      {
+        "id": "se_foge",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 1224
+      },
+      {
+        "id": "ler_ao_desabar",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "ao_desabar",
+        "x": 312,
+        "y": 1332
+      },
+      {
+        "id": "marcar_queda",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "evacuando",
+        "x": 612,
+        "y": 1224
+      },
+      {
+        "id": "marcar_queda_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": false
+        },
+        "x": 612,
+        "y": 1332
+      },
+      {
+        "id": "respirar",
+        "type": "fluxo.esperar",
+        "values": {
+          "segundos": 0.01
+        },
+        "x": 912,
+        "y": 1224
+      }
     ],
     "edges": [
-      ["pedida.saida", "se_ja.entrada"],
-      ["ja.valor", "se_ja.teste"],
-      ["se_ja.verdadeiro", "passar.entrada"],
-      ["se_ja.falso", "marcar.entrada"],
-      ["marcar.saida", "avisar.entrada"],
-      ["cada.alvo", "estado.pessoa"],
-      ["cada.corpo", "se_anda.entrada"],
-      ["estado.anda", "se_anda.teste"],
-      ["se_anda.verdadeiro", "se_ponto.entrada"],
-      ["cada.alvo", "ponto.perto_de"],
-      ["ponto.achou", "se_ponto.teste"],
-      ["se_ponto.verdadeiro", "andar.entrada"],
-      ["cada.alvo", "andar.npc"],
-      ["ponto.alvo", "andar.destino"],
-      ["andar.saida", "ocupar.entrada"],
-      ["ponto.alvo", "ocupar.alvo"],
-      ["se_ponto.falso", "sem_ponto.entrada"],
-      ["cada.alvo", "nome.alvo"],
-      ["nome.nome", "texto.a"],
-      ["texto.texto", "sem_ponto.texto"],
-      ["cada.fim", "emitir.entrada"],
-      ["pedida.alvo", "emitir.alvo"],
-      ["ler_alcance.valor", "pedida.alcance"],
-      ["ler_aviso.valor", "avisar.texto"],
-      ["ler_tempo_aviso.valor", "avisar.segundos"],
-      ["ler_ritmo.valor", "andar.ritmo"],
-      ["ler_aviso_sem_ponto.valor", "texto.modelo"],
-      ["ler_tempo_aviso.valor", "sem_ponto.segundos"],
-      ["marcar_valor.resultado", "marcar.valor"],
-      ["saidas.alvo", "e_porta.alvo"],
-      ["e_porta.resultado", "se_porta.teste"],
-      ["saidas.alvo", "destrancar.porta"],
-      ["saidas.alvo", "abrir_saida.porta"],
-      ["avisar.saida", "saidas.entrada"],
-      ["saidas.corpo", "se_porta.entrada"],
-      ["se_porta.verdadeiro", "destrancar.entrada"],
-      ["destrancar.saida", "abrir_saida.entrada"],
-      ["saidas.fim", "cada.entrada"]
+      [
+        "pedida.saida",
+        "esquecer.entrada"
+      ],
+      [
+        "esquecer_valor.resultado",
+        "esquecer.valor"
+      ],
+      [
+        "esquecer.saida",
+        "cada_ouvinte.entrada"
+      ],
+      [
+        "cada_ouvinte.corpo",
+        "se_ouve.entrada"
+      ],
+      [
+        "cada_ouvinte.fim",
+        "se_alguem.entrada"
+      ],
+      [
+        "ler_ouviu.valor",
+        "se_ouve_teste_a_a.a"
+      ],
+      [
+        "se_ouve_teste_a_a.resultado",
+        "se_ouve_teste_a.a"
+      ],
+      [
+        "cada_ouvinte.alvo",
+        "se_ouve_teste_a_b.pessoa"
+      ],
+      [
+        "se_ouve_teste_a_b.viva",
+        "se_ouve_teste_a.b"
+      ],
+      [
+        "se_ouve_teste_a.resultado",
+        "se_ouve_teste.a"
+      ],
+      [
+        "se_ouve_teste_b_de.jogador",
+        "se_ouve_teste_b.de"
+      ],
+      [
+        "cada_ouvinte.alvo",
+        "se_ouve_teste_b.ate"
+      ],
+      [
+        "ler_alcance.valor",
+        "se_ouve_teste_b.alcance"
+      ],
+      [
+        "se_ouve_teste_b.resultado",
+        "se_ouve_teste.b"
+      ],
+      [
+        "se_ouve_teste.resultado",
+        "se_ouve.teste"
+      ],
+      [
+        "se_ouve.verdadeiro",
+        "ouvir.entrada"
+      ],
+      [
+        "ouvir_valor.resultado",
+        "ouvir.valor"
+      ],
+      [
+        "ler_ouviu_2.valor",
+        "se_alguem.teste"
+      ],
+      [
+        "se_alguem.verdadeiro",
+        "se_ja.entrada"
+      ],
+      [
+        "se_alguem.falso",
+        "se_avisa.entrada"
+      ],
+      [
+        "ler_aviso_longe.valor",
+        "se_avisa_teste.a"
+      ],
+      [
+        "se_avisa_teste.resultado",
+        "se_avisa.teste"
+      ],
+      [
+        "se_avisa.verdadeiro",
+        "passar.entrada"
+      ],
+      [
+        "se_avisa.falso",
+        "avisar_longe.entrada"
+      ],
+      [
+        "ler_aviso_longe_2.valor",
+        "avisar_longe.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_longe.segundos"
+      ],
+      [
+        "ler_evacuando.valor",
+        "se_ja.teste"
+      ],
+      [
+        "se_ja.verdadeiro",
+        "desistir.entrada"
+      ],
+      [
+        "se_ja.falso",
+        "marcar.entrada"
+      ],
+      [
+        "marcar_valor.resultado",
+        "marcar.valor"
+      ],
+      [
+        "marcar.saida",
+        "avisar.entrada"
+      ],
+      [
+        "ler_aviso.valor",
+        "avisar.texto"
+      ],
+      [
+        "ler_tempo_aviso_2.valor",
+        "avisar.segundos"
+      ],
+      [
+        "avisar.saida",
+        "saidas.entrada"
+      ],
+      [
+        "saidas.corpo",
+        "se_porta.entrada"
+      ],
+      [
+        "saidas.fim",
+        "cada.entrada"
+      ],
+      [
+        "saidas.alvo",
+        "se_porta_teste.alvo"
+      ],
+      [
+        "se_porta_teste.resultado",
+        "se_porta.teste"
+      ],
+      [
+        "se_porta.verdadeiro",
+        "destrancar.entrada"
+      ],
+      [
+        "saidas.alvo",
+        "destrancar.porta"
+      ],
+      [
+        "destrancar.saida",
+        "abrir_saida.entrada"
+      ],
+      [
+        "saidas.alvo",
+        "abrir_saida.porta"
+      ],
+      [
+        "cada.corpo",
+        "se_anda.entrada"
+      ],
+      [
+        "cada.fim",
+        "emitir.entrada"
+      ],
+      [
+        "cada.alvo",
+        "se_anda_teste.pessoa"
+      ],
+      [
+        "se_anda_teste.anda",
+        "se_anda.teste"
+      ],
+      [
+        "se_anda.verdadeiro",
+        "se_ponto.entrada"
+      ],
+      [
+        "cada.alvo",
+        "se_ponto_teste.perto_de"
+      ],
+      [
+        "se_ponto_teste.achou",
+        "se_ponto.teste"
+      ],
+      [
+        "se_ponto.verdadeiro",
+        "andar.entrada"
+      ],
+      [
+        "se_ponto.falso",
+        "sem_ponto.entrada"
+      ],
+      [
+        "cada.alvo",
+        "andar.npc"
+      ],
+      [
+        "cada.alvo",
+        "andar_destino.perto_de"
+      ],
+      [
+        "andar_destino.alvo",
+        "andar.destino"
+      ],
+      [
+        "ler_ritmo.valor",
+        "andar.ritmo"
+      ],
+      [
+        "andar.saida",
+        "ocupar.entrada"
+      ],
+      [
+        "cada.alvo",
+        "ocupar_alvo.perto_de"
+      ],
+      [
+        "ocupar_alvo.alvo",
+        "ocupar.alvo"
+      ],
+      [
+        "ocupar.saida",
+        "lembrar.entrada"
+      ],
+      [
+        "cada.alvo",
+        "lembrar_alvo.perto_de"
+      ],
+      [
+        "lembrar_alvo.alvo",
+        "lembrar.alvo"
+      ],
+      [
+        "cada.alvo",
+        "sem_ponto_texto_a.alvo"
+      ],
+      [
+        "sem_ponto_texto_a.nome",
+        "sem_ponto_texto.a"
+      ],
+      [
+        "ler_aviso_sem_ponto.valor",
+        "sem_ponto_texto.modelo"
+      ],
+      [
+        "sem_ponto_texto.texto",
+        "sem_ponto.texto"
+      ],
+      [
+        "ler_tempo_aviso_3.valor",
+        "sem_ponto.segundos"
+      ],
+      [
+        "emitir_alvo.jogador",
+        "emitir.alvo"
+      ],
+      [
+        "desistir_valor.resultado",
+        "desistir.valor"
+      ],
+      [
+        "desistir.saida",
+        "avisar_cancelou.entrada"
+      ],
+      [
+        "ler_aviso_cancelou.valor",
+        "avisar_cancelou.texto"
+      ],
+      [
+        "ler_tempo_aviso_4.valor",
+        "avisar_cancelou.segundos"
+      ],
+      [
+        "avisar_cancelou.saida",
+        "cada_volta.entrada"
+      ],
+      [
+        "cada_volta.corpo",
+        "se_andando.entrada"
+      ],
+      [
+        "cada_volta.fim",
+        "cada_ponto.entrada"
+      ],
+      [
+        "cada_volta.alvo",
+        "se_andando_teste.npc"
+      ],
+      [
+        "se_andando_teste.resultado",
+        "se_andando.teste"
+      ],
+      [
+        "se_andando.verdadeiro",
+        "parar.entrada"
+      ],
+      [
+        "cada_volta.alvo",
+        "parar.npc"
+      ],
+      [
+        "cada_ponto.corpo",
+        "desocupar.entrada"
+      ],
+      [
+        "cada_ponto.alvo",
+        "desocupar.alvo"
+      ],
+      [
+        "desocupar.saida",
+        "liberar.entrada"
+      ],
+      [
+        "cada_ponto.alvo",
+        "liberar.alvo"
+      ],
+      [
+        "desabou.saida",
+        "se_foge.entrada"
+      ],
+      [
+        "ler_ao_desabar.valor",
+        "se_foge.teste"
+      ],
+      [
+        "se_foge.verdadeiro",
+        "marcar_queda.entrada"
+      ],
+      [
+        "marcar_queda_valor.resultado",
+        "marcar_queda.valor"
+      ],
+      [
+        "marcar_queda.saida",
+        "respirar.entrada"
+      ],
+      [
+        "respirar.saida",
+        "saidas.entrada"
+      ]
     ],
     "parameters": {},
     "variables": {
-      "alcance": {"tipo": "number", "valor": 4, "ajustavel": true},
-      "ritmo": {"tipo": "number", "valor": 1.5, "ajustavel": true},
-      "aviso": {"tipo": "text", "valor": "Todos para fora! Sigam para o ponto de reunião.", "ajustavel": true},
-      "aviso_sem_ponto": {"tipo": "text", "valor": "{a} não tem para onde ir.", "ajustavel": true},
-      "tempo_aviso": {"tipo": "number", "valor": 4, "ajustavel": true},
-      "evacuando": {"tipo": "bool", "valor": false, "ajustavel": false, "escopo": "partida"}
+      "alcance": {
+        "tipo": "number",
+        "valor": 4,
+        "ajustavel": true
+      },
+      "ritmo": {
+        "tipo": "number",
+        "valor": 1.5,
+        "ajustavel": true
+      },
+      "ao_desabar": {
+        "tipo": "bool",
+        "valor": false,
+        "ajustavel": true
+      },
+      "aviso": {
+        "tipo": "text",
+        "valor": "Todos para fora! Sigam para o ponto de reunião.",
+        "ajustavel": true
+      },
+      "aviso_cancelou": {
+        "tipo": "text",
+        "valor": "Evacuação cancelada.",
+        "ajustavel": true
+      },
+      "aviso_longe": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      },
+      "aviso_sem_ponto": {
+        "tipo": "text",
+        "valor": "{a} não tem para onde ir.",
+        "ajustavel": true
+      },
+      "tempo_aviso": {
+        "tipo": "number",
+        "valor": 4,
+        "ajustavel": true
+      },
+      "evacuando": {
+        "tipo": "bool",
+        "valor": false,
+        "ajustavel": false,
+        "escopo": "partida"
+      },
+      "ouviu": {
+        "tipo": "bool",
+        "valor": false,
+        "ajustavel": false
+      }
     }
   }
 }

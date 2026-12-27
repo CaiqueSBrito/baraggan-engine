@@ -48,6 +48,7 @@ void estado(NodeCall& call) {
     call.out(1, state->condition != Condition::Dead);
     call.out(2, state->walks);
     call.out(3, state->buried);
+    call.out(4, state->dressed);
 }
 
 void soterrar(NodeCall& call) {
@@ -55,6 +56,21 @@ void soterrar(NodeCall& call) {
     if (!all || !person(call, *all, "pessoa.soterrar")) return;
     all->bury(call.target(0), call.flag(1));
     call.go();
+}
+
+void curativo(NodeCall& call) {
+    People* all = people(call, "pessoa.curativo");
+    if (!all || !person(call, *all, "pessoa.curativo")) return;
+    all->bandage(call.target(0), call.flag(1));
+    call.go();
+}
+
+void socorrer(NodeCall& call) {
+    People* all = people(call, "pessoa.socorrer");
+    if (!all || !person(call, *all, "pessoa.socorrer")) return;
+    const auto key = call.systems.actions ? call.systems.actions->find(call.text(1)) : std::nullopt;
+    if (!key) return call.stop("pessoa.socorrer: ação desconhecida: " + std::string(call.text(1)) + ".");
+    all->tend(call.target(0), *key, float(call.number(2)), float(call.number(3, 2.2)), call.park());
 }
 
 void carregar(NodeCall& call) {
@@ -80,7 +96,7 @@ void ferir(NodeCall& call) {
     People::Wound wound{.loss = float(call.number(0)), .severity = int(std::lround(call.number(1))),
                         .bleeding = int(std::lround(call.number(2)))};
     if (call.given(4)) wound.region = *named<int>(regions, call.text(4));
-    else if (call.given(3)) {
+    else if (call.given(3) && call.target(3).kind != Target::Kind::Player) {
         if (!call.systems.targets) return call.stop("jogador.ferir: esta cena não tem alvos.");
         wound.point = call.systems.targets->at(call.target(3));
     }
@@ -95,6 +111,14 @@ void saude(NodeCall& call) {
     call.out(1, double(now.breath));
     call.out(2, double(now.bleeding));
     call.out(3, double(now.wounds));
+    call.out(4, now.tending);
+}
+
+void soterrarJogador(NodeCall& call) {
+    People* all = people(call, "jogador.soterrar");
+    if (!all) return;
+    all->trap(call.flag(0), call.text(1), float(call.number(2)));
+    call.go();
 }
 
 void curar(NodeCall& call) {
@@ -111,17 +135,19 @@ void prender(NodeCall& call) {
     call.go();
 }
 
-constexpr std::array<NodeEntry, 10> kEntries{{
+constexpr std::array<NodeEntry, 13> kEntries{{
     {"pessoa.mudar", mudar},
     {"pessoa.estado", estado},
     {"pessoa.soterrar", soterrar},
+    {"pessoa.curativo", curativo},
+    {"pessoa.socorrer", socorrer},
     {"pessoa.carregar", carregar},
     {"pessoa.acomodar", acomodar},
     {"pessoa.carregada", carregada},
     {"jogador.ferir", ferir},
     {"jogador.saude", saude},
     {"jogador.curar", curar},
-    {"jogador.prender", prender},
+    {"jogador.prender", prender}, {"jogador.soterrar", soterrarJogador},
 }};
 
 } // namespace

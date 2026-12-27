@@ -21,7 +21,6 @@ constexpr const char* kBleedingNames[] = {
     "sem hemorragia", "hemorragia leve", "hemorragia moderada", "hemorragia grave"
 };
 constexpr float kExamSeconds = 3.5f;
-constexpr float kSelfRescueSeconds = Clinic::selfRescueSeconds;
 constexpr float kSymptomSeconds = 7.f;
 
 constexpr ImVec4 kInk{.93f, .90f, .84f, 1.f};
@@ -240,12 +239,7 @@ const Clinic::CareTable& Clinic::usualCare()
     return table;
 }
 
-Clinic::Clinic() : Clinic(usualCare())
-{
-    ruled_ = false;
-}
-
-Clinic::Clinic(CareTable care) : care_(std::move(care)), ruled_(true)
+Clinic::Clinic(CareTable care, std::string elsewhere) : care_(std::move(care)), elsewhere_(std::move(elsewhere))
 {
     bandages_ = care_[static_cast<size_t>(Treatment::Bandage)].stock;
     antiseptic_ = care_[static_cast<size_t>(Treatment::Clean)].stock;
@@ -271,18 +265,19 @@ Clinic::CareTable Clinic::careOf(const nlohmann::json& treatments)
 
 Clinic::Injury* Clinic::wound(Region region, Severity severity, int bleeding, float loss)
 {
-    if (ruled_ && life_ <= 0.f) return nullptr;
+    if (atHome_ || life_ <= 0.f) return nullptr;
     interrupt();
     life_ = std::max(0.f, life_ - loss);
     Injury injury;
     injury.region = region;
     injury.severity = severity;
     injury.bleeding = injury.reopenedBleeding = bleeding;
-    injury.dirty = bleeding > 0;
-    injury.scar = severity >= Severity::Severe;
+    injury.dirty = true;
+    injury.scar = severity >= Severity::Moderate;
     injuries_.push_back(injury);
+    contactNotice(injury);
     if (life_ > 0.f) return &injuries_.back();
-    defeat();
+    defeatPending_ = true;
     return nullptr;
 }
 
@@ -293,60 +288,8 @@ void Clinic::heal(float life, float breath, bool close)
     if (!close) return;
     interrupt();
     bloodLoss_ = 0.f;
+    std::erase_if(injuries_, [](const Injury& one) { return one.permanent <= 0.f; });
     for (Injury& injury : injuries_) {
-        injury.healed = true;
-        injury.bleeding = 0;
-        injury.recovery = 1.f;
-        injury.tourniquetTime = injury.infection = injury.strain = injury.contamination = 0.f;
-        injury.tourniquet = injury.dressed = injury.dirty = injury.warned = false;
-    }
-}
-
-Clinic Clinic::fromLegacy(int wounds)
-{
-    Clinic clinic;
-    const int count = clampInt(wounds, 0, 99);
-    for (int i = 0; i < count; ++i) {
-        Injury injury;
-        injury.region = Region::RightArm;
-        injury.severity = Severity::Moderate;
-        clinic.injuries_.push_back(injury);
-    }
-    return clinic;
-}
-
-Clinic::Injury& Clinic::impact(Region region, bool piercing, bool harsh, bool accident)
-{
-    const int tier = accident ? 2 : (piercing ? 1 : 0) + (harsh ? 1 : 0);
-    const int bleeding = tier;
-    const float damage = tier == 0 ? 12.f : tier == 1 ? 27.f : 46.f;
-    // A proteção não impede causas indiretas nem devolve vida já perdida.
-    const float minimum = !accident && !harsh ? std::min(life_, 1.f) : 0.f;
-    life_ = std::max(minimum, life_ - damage);
-    Injury injury;
-    injury.region = static_cast<Region>(clampInt(static_cast<int>(region), 0, 4));
-    injury.severity = static_cast<Severity>(clampInt(tier, 0, 3));
-    injury.bleeding = bleeding;
-    injury.reopenedBleeding = bleeding;
-    injury.dirty = true;
-    injury.scar = piercing || accident;
-    injuries_.push_back(injury);
-    return injuries_.back();
-}
-
-void Clinic::recoverAfterDefeat()
-{
-    life_ = fullLife;
-    bloodLoss_ = escapeProgress_ = rescuePause_ = 0.f;
-    buried_ = rescueExhausted_ = restingAtHome_ = false;
-    atHome_ = true;
-    workingInjury_ = procedure_ = -1;
-    for (int i = static_cast<int>(injuries_.size()) - 1; i >= 0; --i) {
-        Injury& injury = injuries_[i];
-        if (injury.permanent <= 0.f) {
-            injuries_.erase(injuries_.begin() + i);
-            continue;
-        }
         injury.healed = true;
         injury.bleeding = 0;
         injury.recovery = 1.f;
@@ -380,39 +323,21 @@ Clinic::Region Clinic::contactRegion(glm::vec3 at, glm::vec3 feet, float yaw, fl
     return Region::Ribs;
 }
 
-Clinic::Injury* Clinic::hit(glm::vec3 at, glm::vec3 feet, float yaw, float eyeHeight,
-                            bool piercing, Difficulty difficulty)
+void Clinic::bury(float seconds)
 {
-    if (atHome_) return nullptr;
+    escapeSeconds_ = seconds;
+    if (buried_) return;
     interrupt();
-    const bool harsh = static_cast<int>(difficulty) >= 2;
-    Injury& injury = impact(contactRegion(at, feet, yaw, eyeHeight), piercing, harsh, false);
-    contactNotice(injury);
-    if (life_ <= 0.f) {
-        defeat();
-        return nullptr;
-    }
-    // O ponteiro permanece válido até o próximo impact()/load()/recoverAfterDefeat().
-    return &injuries_.back();
-}
-
-Clinic::Injury* Clinic::bury()
-{
-    if (atHome_ || buried_) return nullptr;
-    interrupt();
-    const size_t index = injuries_.size();
-    impact(Region::Ribs, false, false, true);
-    Injury& injury = injuries_[index];
     buried_ = true;
     escapeProgress_ = rescuePause_ = 0.f;
     rescueExhausted_ = false;
     stamina_ = std::min(stamina_, .65f);
-    contactNotice(injury);
-    if (life_ <= 0.f) {
-        defeat();
-        return nullptr;
-    }
-    return &injuries_.back();
+}
+
+void Clinic::unbury()
+{
+    buried_ = rescueExhausted_ = false;
+    escapeProgress_ = rescuePause_ = 0.f;
 }
 
 void Clinic::exert(float seconds, float arms, float legs, float chest)
@@ -467,7 +392,7 @@ bool Clinic::selfRescue(float seconds, bool held)
     escapeProgress_ += seconds / strain;
     stamina_ = std::max(0.f, stamina_ - seconds * .08f * strain);
     exert(seconds, 1.f, .65f, 1.f);
-    if (escapeProgress_ >= kSelfRescueSeconds) {
+    if (escapeProgress_ >= escapeSeconds_) {
         buried_ = false;
         escapeProgress_ = 0.f;
         notice_ = "Livre dos escombros.";
@@ -486,7 +411,7 @@ Clinic::Tick Clinic::advance(float realSeconds, float gameSeconds, bool atHome, 
 {
     Tick tick{};
     symptomText_.clear();
-    if (!(realSeconds > 0.f) || (ruled_ && life_ <= 0.f)) return tick;
+    if (!(realSeconds > 0.f) || life_ <= 0.f) return tick;
 
     if (atHome) atHome_ = true;
     const bool away = atHome_ || atHome;
@@ -553,7 +478,9 @@ Clinic::Tick Clinic::advance(float realSeconds, float gameSeconds, bool atHome, 
 
     life_ -= loss;
     if (life_ <= 0.f) {
-        defeat();
+        life_ = 0.f;
+        interrupt();
+        defeatPending_ = true;
         tick.defeated = true;
         return tick;
     }
@@ -581,46 +508,6 @@ Clinic::Tick Clinic::advance(float realSeconds, float gameSeconds, bool atHome, 
         }
     }
     return tick;
-}
-
-void Clinic::defeat()
-{
-    if (ruled_) {
-        life_ = 0.f;
-        interrupt();
-        defeatPending_ = true;
-        return;
-    }
-    if (atHome_ && life_ > 0.f) return;
-    interrupt();
-    goHome();
-    recoverAfterDefeat();
-    stamina_ = 1.f;
-    selected_ = 0;
-    defeatPending_ = true;
-    notice_ = "Acordei em casa. Dois dias se passaram.";
-}
-
-void Clinic::goHome()
-{
-    atHome_ = true;
-}
-
-bool Clinic::leaveProperty(bool resolved)
-{
-    if (atHome_ || busy() || externalBusy_) return false;
-    goHome();
-    notice_ = resolved ? "Saí da propriedade." : "Saí da propriedade. O caso continua em andamento.";
-    return true;
-}
-
-bool Clinic::returnProperty()
-{
-    if (!atHome_ || busy()) return false;
-    atHome_ = false;
-    restingAtHome_ = false;
-    notice_ = "De volta à propriedade.";
-    return true;
 }
 
 void Clinic::interrupt()
@@ -665,7 +552,7 @@ bool Clinic::beginTreatment(int index, Treatment treatment)
         return false;
     }
     if (treatment == Treatment::HomeCare && !atHome_) {
-        notice_ = ruled_ ? "Só dá para cuidar disto em casa." : "Na caçamba da F-1000: F7 para ir para casa.";
+        notice_ = elsewhere_;
         return false;
     }
     if (!hasMedical(treatment)) {
@@ -681,6 +568,11 @@ bool Clinic::beginTreatment(int index, Treatment treatment)
     }
     startCare(index, proc);
     return true;
+}
+
+int* Clinic::supply(std::string_view item)
+{
+    return item == "bandagem" ? &bandages_ : item == "antisseptico" ? &antiseptic_ : item == "torniquete" ? &tourniquets_ : nullptr;
 }
 
 bool Clinic::consumeMedical(Treatment treatment)
@@ -906,7 +798,7 @@ Health::State Clinic::state() const
 {
     int bleeding = 0;
     for (const auto& injury : injuries_) if (!injury.healed) bleeding = std::max(bleeding, injury.bleeding);
-    return {life_, stamina_, bleeding, openWounds()};
+    return {life_, stamina_, bleeding, openWounds(), busy()};
 }
 
 float Clinic::reloadDivisor() const
@@ -1310,8 +1202,7 @@ void Clinic::load(const nlohmann::json& json)
             atHome = readBool(*node, {"em_casa", "atHome"}, false);
             restingAtHome = readBool(*node, {"repousando", "restingAtHome"}, false);
             rescueExhausted = readBool(*node, {"resgate_esgotado", "rescueExhausted"}, false);
-            escapeProgress = std::clamp(readFloat(*node, {"progresso_saida", "escapeProgress"}, 0.f),
-                                        0.f, kSelfRescueSeconds);
+            escapeProgress = std::max(0.f, readFloat(*node, {"progresso_saida", "escapeProgress"}, 0.f));
             rescuePause = std::clamp(readFloat(*node, {"pausa_saida", "rescuePause"}, 0.f), 0.f, 2.f);
             bandages = std::max(0, readInt(*node, {"bandagens", "bandages"}, defaults.bandages_));
             antiseptic = std::max(0, readInt(*node, {"antisseptico", "antiseptic"}, defaults.antiseptic_));
@@ -1350,10 +1241,9 @@ void Clinic::load(const nlohmann::json& json)
         } else if (legacyNode && legacyNode->is_object()) {
             wounds = clampInt(readInt(*legacyNode, {"wounds", "feridas", "ferimentos"}, 0), 0, 99);
         }
-        *this = fromLegacy(wounds);
-        notice_.clear();
-        symptomText_.clear();
-        startRequest_ = defeatPending_ = closeRequest_ = false;
+        // Sessão que só contava os ferimentos.
+        *this = Clinic(care_, elsewhere_);
+        injuries_.resize(std::size_t(wounds), {.region = Region::RightArm, .severity = Severity::Moderate});
         return;
     }
 

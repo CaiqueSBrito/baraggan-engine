@@ -21,7 +21,6 @@ struct Session {
     virtual ~Session() = default;
     // Multiplica a marcha do relógio e a devolve ao normal em `until`, pela conta de Clock::now, sem passar dele.
     virtual void hurry(double times, double until) = 0;
-    virtual bool paces() const = 0; // Falso: a marcha deste relógio é de outro sistema.
     virtual void skip(double seconds) = 0;
     virtual void sky(int index) = 0; // Na ordem de `skies`.
     // Grava ou carrega no fim deste quadro e responde ao bilhete; ver partida.salvar e partida.carregar.
@@ -40,7 +39,12 @@ struct Story {
 
     // O bilhete anterior sai por `parou`. `until`: segundos desde a meia-noite.
     virtual void hurry(double times, std::optional<double> until, const std::optional<Ticket>& ticket) = 0;
+    // Troca a marcha e a hora de parar de quem já corre; sem `until`, vale a mesma. Parado, não faz nada.
+    virtual void steer(double times, std::optional<double> until) = 0;
+    virtual void arrive() = 0; // Quem conta o tempo chegou a `until`.
     virtual double times() const = 0; // Uma vez: a marcha normal.
+    virtual std::optional<double> until() const = 0;
+    bool hurrying() const { return times() != 1 || until(); }
     virtual void skip(double seconds) = 0;
     virtual void sky(std::string_view name) = 0;
 

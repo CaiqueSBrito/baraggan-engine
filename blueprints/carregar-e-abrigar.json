@@ -1,51 +1,67 @@
 {
   "formato": 1,
   "id": "carregar-e-abrigar",
-  "versao": 1,
+  "versao": 2,
   "titulo": "Carregar e abrigar",
   "grupo": "Pessoas",
-  "descricao": "O jogador põe no ombro quem não consegue andar e o acomoda na cama, no sofá ou no piso que está na mira, ou no abrigo mais perto. Marque o abrigo com a propriedade abrigo.",
+  "descricao": "O jogador põe no ombro quem está ferido, leva até uma cama, um sofá ou um abrigo e acomoda. Marque os abrigos com a propriedade abrigo; a tecla de usar tira quem está num com abrigo_ocupado.",
   "dono": "regra",
   "refs": {},
   "dados": {},
   "ajustes": {
     "alcance": {
       "titulo": "Alcance",
-      "descricao": "De quão longe dá para pegar e acomodar.",
+      "descricao": "Distância máxima até quem vai no ombro.",
       "min": 0.5,
-      "max": 3.2,
+      "max": 10,
       "unidade": "m"
     },
     "alcance_abrigo": {
       "titulo": "Alcance do abrigo",
-      "descricao": "A que distância do abrigo a ação de abrigar funciona.",
+      "descricao": "Distância máxima até o abrigo.",
       "min": 0.5,
-      "max": 3.2,
+      "max": 10,
       "unidade": "m"
+    },
+    "quem_anda": {
+      "titulo": "Também quem anda",
+      "descricao": "A tecla também vale para quem consegue andar, como um ferido leve."
+    },
+    "so_no_chao": {
+      "titulo": "Acomodar no chão",
+      "descricao": "A tecla de acomodar põe sempre no chão, à frente. Camas e sofás ficam com a tecla do abrigo."
     },
     "dica_carregar": {
       "titulo": "Dica de carregar",
-      "descricao": "{a} é o nome da pessoa. {b} vira a tecla."
+      "descricao": "{a} vira o nome da pessoa e {b}, a tecla."
     },
     "dica_carregando": {
-      "titulo": "Dica com alguém no ombro",
-      "descricao": "Texto que fica na tela enquanto o jogador carrega alguém. {a} vira a tecla."
+      "titulo": "Dica ao carregar",
+      "descricao": "{a} vira a tecla."
+    },
+    "aviso_nao_sabe": {
+      "titulo": "Aviso de quem não carrega",
+      "descricao": "Texto quando o personagem não sabe carregar pessoas."
     },
     "aviso_nao_pega": {
-      "titulo": "Aviso ao não carregar",
-      "descricao": "Texto que aparece quando a pessoa não pode ser carregada."
+      "titulo": "Aviso ao não pegar",
+      "descricao": "Texto quando a pessoa não pode ser carregada."
+    },
+    "aviso_retirou": {
+      "titulo": "Aviso ao tirar do abrigo",
+      "descricao": "{a} vira o nome da pessoa."
     },
     "aviso_nao_cabe": {
       "titulo": "Aviso ao não acomodar",
-      "descricao": "Texto que aparece quando o lugar está longe ou ocupado."
+      "descricao": "Texto quando a pessoa não cabe no lugar escolhido."
     },
     "aviso_sem_abrigo": {
       "titulo": "Aviso sem abrigo",
-      "descricao": "Texto que aparece quando não há abrigo no alcance."
+      "descricao": "Texto quando não há abrigo ao alcance."
     },
     "tempo_aviso": {
       "titulo": "Tempo do aviso",
-      "descricao": "Quanto tempo o aviso fica na tela.",
+      "descricao": "Quanto tempo os avisos ficam na tela.",
       "min": 0,
       "max": 30,
       "unidade": "s"
@@ -54,145 +70,2021 @@
   "graph": {
     "formato": 2,
     "nodes": [
-      {"id": "pegar", "type": "acao.pedida", "values": {"acao": "carry", "grupo": "npc", "prioridade": 50}, "x": 12, "y": 12},
-      {"id": "estado", "type": "pessoa.estado", "values": {}, "x": 12, "y": 936},
-      {"id": "se_anda", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 12},
-      {"id": "passar", "type": "acao.passar", "values": {}, "x": 572, "y": 12},
-      {"id": "carregar", "type": "pessoa.carregar", "values": {}, "x": 572, "y": 124},
-      {"id": "dica", "type": "tela.dica", "values": {}, "x": 1132, "y": 12},
-      {"id": "nao_pega", "type": "tela.avisar", "values": {}, "x": 852, "y": 12},
-      {"id": "por", "type": "acao.pedida", "values": {"acao": "settle", "prioridade": 50}, "x": 12, "y": 202},
-      {"id": "carga", "type": "pessoa.carregada", "values": {}, "x": 12, "y": 1126},
-      {"id": "se_carrega", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 150},
-      {"id": "olhar", "type": "mira.superficie", "values": {"alcance": 6}, "x": 292, "y": 564},
-      {"id": "se_superficie", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 262},
-      {"id": "acomodar", "type": "pessoa.acomodar", "values": {}, "x": 852, "y": 176},
-      {"id": "nao_cabe", "type": "tela.avisar", "values": {}, "x": 1132, "y": 150},
-      {"id": "sem_dica", "type": "tela.dica", "values": {"texto": ""}, "x": 1692, "y": 12},
-      {"id": "abrigar", "type": "acao.pedida", "values": {"acao": "shelter", "prioridade": 50}, "x": 12, "y": 392},
-      {"id": "se_leva", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 288},
-      {"id": "jogador", "type": "jogador.quem", "values": {}, "x": 12, "y": 1264},
-      {"id": "abrigo", "type": "alvo.escolher", "values": {"grupo": "abrigo"}, "x": 292, "y": 728},
-      {"id": "se_abrigo", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 400},
-      {"id": "recolher", "type": "pessoa.acomodar", "values": {}, "x": 852, "y": 314},
-      {"id": "sem_abrigo", "type": "tela.avisar", "values": {}, "x": 852, "y": 452},
-      {"id": "mirou", "type": "mira.mudou", "values": {"grupo": "npc"}, "x": 12, "y": 582},
-      {"id": "mudou", "type": "pessoa.mudou", "values": {}, "x": 12, "y": 746},
-      {"id": "livre", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 426},
-      {"id": "agora", "type": "mira.alvo", "values": {"grupo": "npc"}, "x": 292, "y": 918},
-      {"id": "se_achou", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 538},
-      {"id": "visto", "type": "pessoa.estado", "values": {}, "x": 572, "y": 676},
-      {"id": "nome", "type": "alvo.nome", "values": {}, "x": 1132, "y": 590},
-      {"id": "critica", "type": "valor.comparar_texto", "values": {"b": "critica"}, "x": 1132, "y": 702},
-      {"id": "se_critica", "type": "fluxo.condicao", "values": {}, "x": 1412, "y": 12},
-      {"id": "se_de_pe", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 616},
-      {"id": "se_presa", "type": "fluxo.condicao", "values": {}, "x": 1132, "y": 314},
-      {"id": "texto", "type": "valor.texto", "values": {}, "x": 1412, "y": 288},
-      {"id": "mostrar", "type": "tela.dica", "values": {}, "x": 1692, "y": 150},
-      {"id": "lembrar", "type": "variavel.gravar", "values": {}, "variavel": "dica_aberta", "x": 1972, "y": 12},
-      {"id": "pegou", "type": "variavel.gravar", "values": {}, "variavel": "dica_aberta", "x": 852, "y": 754},
-      {"id": "aberta", "type": "variavel.ler", "values": {}, "variavel": "dica_aberta", "x": 852, "y": 892},
-      {"id": "se_aberta", "type": "fluxo.condicao", "values": {}, "x": 1132, "y": 452},
-      {"id": "esquecer", "type": "variavel.gravar", "values": {}, "variavel": "dica_aberta", "x": 1412, "y": 150},
-      {"id": "ler_alcance", "type": "variavel.ler", "values": {}, "variavel": "alcance", "x": 12, "y": 1376},
-      {"id": "ler_dica_carregando", "type": "variavel.ler", "values": {}, "variavel": "dica_carregando", "x": 852, "y": 1004},
-      {"id": "ler_aviso_nao_pega", "type": "variavel.ler", "values": {}, "variavel": "aviso_nao_pega", "x": 572, "y": 866},
-      {"id": "ler_tempo_aviso", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 572, "y": 978},
-      {"id": "ler_aviso_nao_cabe", "type": "variavel.ler", "values": {}, "variavel": "aviso_nao_cabe", "x": 852, "y": 1116},
-      {"id": "ler_alcance_abrigo", "type": "variavel.ler", "values": {}, "variavel": "alcance_abrigo", "x": 12, "y": 1488},
-      {"id": "ler_aviso_sem_abrigo", "type": "variavel.ler", "values": {}, "variavel": "aviso_sem_abrigo", "x": 572, "y": 1090},
-      {"id": "ler_dica_carregar", "type": "variavel.ler", "values": {}, "variavel": "dica_carregar", "x": 1132, "y": 840},
-      {"id": "lembrar_valor", "type": "valor.nao", "values": {"a": false}, "x": 1692, "y": 288},
-      {"id": "pegou_valor", "type": "valor.nao", "values": {"a": true}, "x": 572, "y": 1202},
-      {"id": "esquecer_valor", "type": "valor.nao", "values": {"a": true}, "x": 1132, "y": 952},
-      {"id": "tecla", "type": "acao.tecla", "values": {"acao": "carry"}, "x": 12, "y": 1668},
-      {"id": "tecla_acomodar", "type": "acao.tecla", "values": {"acao": "settle"}, "x": 12, "y": 1848},
-      {"id": "com_tecla_dica", "type": "valor.texto", "values": {}, "x": 12, "y": 1946}
+      {
+        "id": "pegar",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "carry",
+          "prioridade": 50
+        },
+        "x": 12,
+        "y": 12
+      },
+      {
+        "id": "esquecer",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "achou",
+        "x": 312,
+        "y": 12
+      },
+      {
+        "id": "esquecer_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": true
+        },
+        "x": 312,
+        "y": 120
+      },
+      {
+        "id": "mal",
+        "type": "fluxo.para_cada",
+        "values": {
+          "grupo": "npc"
+        },
+        "x": 612,
+        "y": 12
+      },
+      {
+        "id": "se_mal",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 912,
+        "y": 12
+      },
+      {
+        "id": "se_mal_teste",
+        "type": "valor.e",
+        "values": {},
+        "x": 912,
+        "y": 120
+      },
+      {
+        "id": "se_mal_teste_a",
+        "type": "valor.nao",
+        "values": {},
+        "x": 912,
+        "y": 228
+      },
+      {
+        "id": "ler_achou",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "achou",
+        "x": 912,
+        "y": 312
+      },
+      {
+        "id": "se_mal_teste_b",
+        "type": "valor.ou",
+        "values": {},
+        "x": 912,
+        "y": 396
+      },
+      {
+        "id": "se_mal_teste_b_a",
+        "type": "valor.e",
+        "values": {},
+        "x": 912,
+        "y": 504
+      },
+      {
+        "id": "se_mal_teste_b_a_a",
+        "type": "pessoa.estado",
+        "values": {},
+        "x": 912,
+        "y": 612
+      },
+      {
+        "id": "se_mal_teste_b_a_b",
+        "type": "valor.comparar",
+        "values": {},
+        "operacao": "≤",
+        "x": 912,
+        "y": 792
+      },
+      {
+        "id": "se_mal_teste_b_a_b_a",
+        "type": "alvo.distancia",
+        "values": {},
+        "x": 912,
+        "y": 900
+      },
+      {
+        "id": "se_mal_teste_b_a_b_a_a",
+        "type": "jogador.quem",
+        "values": {},
+        "x": 912,
+        "y": 1008
+      },
+      {
+        "id": "ler_alcance",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance",
+        "x": 912,
+        "y": 1092
+      },
+      {
+        "id": "se_mal_teste_b_b",
+        "type": "valor.e",
+        "values": {},
+        "x": 912,
+        "y": 1176
+      },
+      {
+        "id": "se_mal_teste_b_b_a",
+        "type": "valor.comparar_texto",
+        "values": {
+          "b": "critica"
+        },
+        "x": 912,
+        "y": 1284
+      },
+      {
+        "id": "se_mal_teste_b_b_a_a",
+        "type": "pessoa.estado",
+        "values": {},
+        "x": 912,
+        "y": 1392
+      },
+      {
+        "id": "se_mal_teste_b_b_b",
+        "type": "alvo.ve",
+        "values": {
+          "angulo": 66
+        },
+        "x": 912,
+        "y": 1572
+      },
+      {
+        "id": "se_mal_teste_b_b_b_de",
+        "type": "jogador.quem",
+        "values": {},
+        "x": 912,
+        "y": 1728
+      },
+      {
+        "id": "achar_mal",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "achou",
+        "x": 1212,
+        "y": 12
+      },
+      {
+        "id": "achar_mal_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": false
+        },
+        "x": 1212,
+        "y": 120
+      },
+      {
+        "id": "carregar_mal",
+        "type": "pessoa.carregar",
+        "values": {},
+        "x": 1512,
+        "y": 12
+      },
+      {
+        "id": "se_achou_mal",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 912,
+        "y": 1812
+      },
+      {
+        "id": "ler_achou_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "achou",
+        "x": 912,
+        "y": 1920
+      },
+      {
+        "id": "perto",
+        "type": "fluxo.para_cada",
+        "values": {
+          "grupo": "npc"
+        },
+        "x": 1212,
+        "y": 204
+      },
+      {
+        "id": "se_perto",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1512,
+        "y": 120
+      },
+      {
+        "id": "se_perto_teste",
+        "type": "valor.e",
+        "values": {},
+        "x": 1512,
+        "y": 228
+      },
+      {
+        "id": "se_perto_teste_a",
+        "type": "valor.nao",
+        "values": {},
+        "x": 1512,
+        "y": 336
+      },
+      {
+        "id": "ler_achou_3",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "achou",
+        "x": 1512,
+        "y": 420
+      },
+      {
+        "id": "se_perto_teste_b",
+        "type": "valor.e",
+        "values": {},
+        "x": 1512,
+        "y": 504
+      },
+      {
+        "id": "se_perto_teste_b_a",
+        "type": "valor.ou",
+        "values": {},
+        "x": 1512,
+        "y": 612
+      },
+      {
+        "id": "ler_quem_anda",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "quem_anda",
+        "x": 1512,
+        "y": 720
+      },
+      {
+        "id": "se_perto_teste_b_a_b",
+        "type": "valor.nao",
+        "values": {},
+        "x": 1512,
+        "y": 804
+      },
+      {
+        "id": "se_perto_teste_b_a_b_a",
+        "type": "pessoa.estado",
+        "values": {},
+        "x": 1512,
+        "y": 888
+      },
+      {
+        "id": "se_perto_teste_b_b",
+        "type": "alvo.ve",
+        "values": {},
+        "x": 1512,
+        "y": 1068
+      },
+      {
+        "id": "se_perto_teste_b_b_de",
+        "type": "jogador.quem",
+        "values": {},
+        "x": 1512,
+        "y": 1224
+      },
+      {
+        "id": "ler_alcance_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance",
+        "x": 1512,
+        "y": 1308
+      },
+      {
+        "id": "achar_perto",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "achou",
+        "x": 1812,
+        "y": 396
+      },
+      {
+        "id": "achar_perto_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": false
+        },
+        "x": 1812,
+        "y": 504
+      },
+      {
+        "id": "carregar_perto",
+        "type": "pessoa.carregar",
+        "values": {},
+        "x": 2112,
+        "y": 1044
+      },
+      {
+        "id": "se_ninguem",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1512,
+        "y": 1392
+      },
+      {
+        "id": "ler_achou_4",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "achou",
+        "x": 1512,
+        "y": 1500
+      },
+      {
+        "id": "passar",
+        "type": "acao.passar",
+        "values": {},
+        "x": 1812,
+        "y": 588
+      },
+      {
+        "id": "se_sabe",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1812,
+        "y": 204
+      },
+      {
+        "id": "se_sabe_teste",
+        "type": "jogador.pode",
+        "values": {
+          "item": "pessoa"
+        },
+        "x": 1812,
+        "y": 312
+      },
+      {
+        "id": "nao_pega",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 2112,
+        "y": 444
+      },
+      {
+        "id": "ler_aviso_nao_pega",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_nao_pega",
+        "x": 2112,
+        "y": 576
+      },
+      {
+        "id": "ler_tempo_aviso",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 2112,
+        "y": 660
+      },
+      {
+        "id": "nao_sabe",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 2112,
+        "y": 744
+      },
+      {
+        "id": "ler_aviso_nao_sabe",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_nao_sabe",
+        "x": 2112,
+        "y": 876
+      },
+      {
+        "id": "ler_tempo_aviso_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 2112,
+        "y": 960
+      },
+      {
+        "id": "pegou",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "dica_aberta",
+        "x": 1812,
+        "y": 12
+      },
+      {
+        "id": "pegou_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": true
+        },
+        "x": 1812,
+        "y": 120
+      },
+      {
+        "id": "dica",
+        "type": "tela.dica",
+        "values": {},
+        "x": 2112,
+        "y": 12
+      },
+      {
+        "id": "dica_texto",
+        "type": "valor.texto",
+        "values": {},
+        "x": 2112,
+        "y": 120
+      },
+      {
+        "id": "ler_dica_carregando",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "dica_carregando",
+        "x": 2112,
+        "y": 276
+      },
+      {
+        "id": "dica_texto_a",
+        "type": "acao.tecla",
+        "values": {
+          "acao": "settle"
+        },
+        "x": 2112,
+        "y": 360
+      },
+      {
+        "id": "retirar",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "interact",
+          "prioridade": 98
+        },
+        "x": 12,
+        "y": 2028
+      },
+      {
+        "id": "se_livre",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 2028
+      },
+      {
+        "id": "se_livre_teste",
+        "type": "pessoa.carregada",
+        "values": {},
+        "x": 312,
+        "y": 2136
+      },
+      {
+        "id": "esquecer_dentro",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "achou",
+        "x": 612,
+        "y": 2028
+      },
+      {
+        "id": "esquecer_dentro_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": true
+        },
+        "x": 612,
+        "y": 2136
+      },
+      {
+        "id": "cada_cheio",
+        "type": "fluxo.para_cada",
+        "values": {
+          "grupo": "abrigo_ocupado"
+        },
+        "x": 912,
+        "y": 2028
+      },
+      {
+        "id": "cada_cheio_centro",
+        "type": "jogador.quem",
+        "values": {},
+        "x": 912,
+        "y": 2184
+      },
+      {
+        "id": "ler_alcance_abrigo",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance_abrigo",
+        "x": 912,
+        "y": 2268
+      },
+      {
+        "id": "dentro",
+        "type": "fluxo.para_cada",
+        "values": {
+          "grupo": "npc"
+        },
+        "x": 1212,
+        "y": 2028
+      },
+      {
+        "id": "dentro_raio",
+        "type": "valor.calcular",
+        "values": {
+          "b": 1.5
+        },
+        "operacao": "vezes",
+        "x": 1212,
+        "y": 2184
+      },
+      {
+        "id": "ler_alcance_abrigo_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance_abrigo",
+        "x": 1212,
+        "y": 2292
+      },
+      {
+        "id": "se_dentro",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1512,
+        "y": 2028
+      },
+      {
+        "id": "se_dentro_teste",
+        "type": "valor.e",
+        "values": {},
+        "x": 1512,
+        "y": 2136
+      },
+      {
+        "id": "se_dentro_teste_a",
+        "type": "valor.nao",
+        "values": {},
+        "x": 1512,
+        "y": 2244
+      },
+      {
+        "id": "ler_achou_5",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "achou",
+        "x": 1512,
+        "y": 2328
+      },
+      {
+        "id": "se_dentro_teste_b",
+        "type": "valor.nao",
+        "values": {},
+        "x": 1512,
+        "y": 2412
+      },
+      {
+        "id": "se_dentro_teste_b_a",
+        "type": "pessoa.estado",
+        "values": {},
+        "x": 1512,
+        "y": 2496
+      },
+      {
+        "id": "achar_dentro",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "achou",
+        "x": 1812,
+        "y": 2028
+      },
+      {
+        "id": "achar_dentro_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": false
+        },
+        "x": 1812,
+        "y": 2136
+      },
+      {
+        "id": "carregar_dentro",
+        "type": "pessoa.carregar",
+        "values": {},
+        "x": 2112,
+        "y": 2028
+      },
+      {
+        "id": "avisar_retirou",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 2412,
+        "y": 2028
+      },
+      {
+        "id": "avisar_retirou_texto",
+        "type": "valor.texto",
+        "values": {},
+        "x": 2412,
+        "y": 2160
+      },
+      {
+        "id": "ler_aviso_retirou",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_retirou",
+        "x": 2412,
+        "y": 2316
+      },
+      {
+        "id": "avisar_retirou_texto_a",
+        "type": "alvo.nome",
+        "values": {},
+        "x": 2412,
+        "y": 2400
+      },
+      {
+        "id": "ler_tempo_aviso_3",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 2412,
+        "y": 2484
+      },
+      {
+        "id": "por",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "settle",
+          "prioridade": 50
+        },
+        "x": 12,
+        "y": 2700
+      },
+      {
+        "id": "se_carrega",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 2700
+      },
+      {
+        "id": "se_carrega_teste",
+        "type": "pessoa.carregada",
+        "values": {},
+        "x": 312,
+        "y": 2808
+      },
+      {
+        "id": "se_so_chao",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 612,
+        "y": 2700
+      },
+      {
+        "id": "ler_so_no_chao",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "so_no_chao",
+        "x": 612,
+        "y": 2808
+      },
+      {
+        "id": "por_no_chao",
+        "type": "pessoa.acomodar",
+        "values": {},
+        "x": 912,
+        "y": 2700
+      },
+      {
+        "id": "por_no_chao_em",
+        "type": "jogador.quem",
+        "values": {},
+        "x": 912,
+        "y": 2808
+      },
+      {
+        "id": "se_superficie",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 912,
+        "y": 2892
+      },
+      {
+        "id": "se_superficie_teste",
+        "type": "mira.superficie",
+        "values": {
+          "alcance": 6
+        },
+        "x": 912,
+        "y": 3000
+      },
+      {
+        "id": "acomodar",
+        "type": "pessoa.acomodar",
+        "values": {},
+        "x": 1212,
+        "y": 3108
+      },
+      {
+        "id": "acomodar_em",
+        "type": "mira.superficie",
+        "values": {
+          "alcance": 6
+        },
+        "x": 1212,
+        "y": 3216
+      },
+      {
+        "id": "nao_cabe",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1212,
+        "y": 2808
+      },
+      {
+        "id": "ler_aviso_nao_cabe",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_nao_cabe",
+        "x": 1212,
+        "y": 2940
+      },
+      {
+        "id": "ler_tempo_aviso_4",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 1212,
+        "y": 3024
+      },
+      {
+        "id": "sem_dica",
+        "type": "tela.dica",
+        "values": {
+          "texto": ""
+        },
+        "x": 1212,
+        "y": 2700
+      },
+      {
+        "id": "abrigar",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "shelter",
+          "prioridade": 50
+        },
+        "x": 12,
+        "y": 3372
+      },
+      {
+        "id": "se_leva",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 3372
+      },
+      {
+        "id": "se_leva_teste",
+        "type": "pessoa.carregada",
+        "values": {},
+        "x": 312,
+        "y": 3480
+      },
+      {
+        "id": "esquecer_vazio",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "achou",
+        "x": 612,
+        "y": 3372
+      },
+      {
+        "id": "esquecer_vazio_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": true
+        },
+        "x": 612,
+        "y": 3480
+      },
+      {
+        "id": "cada_vazio",
+        "type": "fluxo.para_cada",
+        "values": {
+          "grupo": "abrigo"
+        },
+        "x": 912,
+        "y": 3372
+      },
+      {
+        "id": "cada_vazio_centro",
+        "type": "jogador.quem",
+        "values": {},
+        "x": 912,
+        "y": 3528
+      },
+      {
+        "id": "ler_alcance_abrigo_3",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance_abrigo",
+        "x": 912,
+        "y": 3612
+      },
+      {
+        "id": "se_primeiro",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1212,
+        "y": 3372
+      },
+      {
+        "id": "ler_achou_6",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "achou",
+        "x": 1212,
+        "y": 3480
+      },
+      {
+        "id": "achar_vazio",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "achou",
+        "x": 1512,
+        "y": 3372
+      },
+      {
+        "id": "achar_vazio_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": false
+        },
+        "x": 1512,
+        "y": 3480
+      },
+      {
+        "id": "recolher",
+        "type": "pessoa.acomodar",
+        "values": {},
+        "x": 1812,
+        "y": 3372
+      },
+      {
+        "id": "se_abrigou",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1212,
+        "y": 3564
+      },
+      {
+        "id": "ler_achou_7",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "achou",
+        "x": 1212,
+        "y": 3672
+      },
+      {
+        "id": "se_movel",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1512,
+        "y": 3564
+      },
+      {
+        "id": "ler_so_no_chao_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "so_no_chao",
+        "x": 1512,
+        "y": 3672
+      },
+      {
+        "id": "se_mira_movel",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1812,
+        "y": 3480
+      },
+      {
+        "id": "se_mira_movel_teste",
+        "type": "mira.superficie",
+        "values": {
+          "alcance": 6
+        },
+        "x": 1812,
+        "y": 3588
+      },
+      {
+        "id": "acomodar_movel",
+        "type": "pessoa.acomodar",
+        "values": {},
+        "x": 2112,
+        "y": 3372
+      },
+      {
+        "id": "acomodar_movel_em",
+        "type": "mira.superficie",
+        "values": {
+          "alcance": 6
+        },
+        "x": 2112,
+        "y": 3480
+      },
+      {
+        "id": "sem_abrigo",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1812,
+        "y": 3720
+      },
+      {
+        "id": "ler_aviso_sem_abrigo",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_sem_abrigo",
+        "x": 1812,
+        "y": 3852
+      },
+      {
+        "id": "ler_tempo_aviso_5",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 1812,
+        "y": 3936
+      },
+      {
+        "id": "mirou",
+        "type": "mira.mudou",
+        "values": {
+          "grupo": "npc"
+        },
+        "x": 12,
+        "y": 4044
+      },
+      {
+        "id": "ler_alcance_3",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance",
+        "x": 12,
+        "y": 4176
+      },
+      {
+        "id": "mudou",
+        "type": "pessoa.mudou",
+        "values": {},
+        "x": 12,
+        "y": 5292
+      },
+      {
+        "id": "livre",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 4044
+      },
+      {
+        "id": "livre_teste",
+        "type": "pessoa.carregada",
+        "values": {},
+        "x": 312,
+        "y": 4152
+      },
+      {
+        "id": "se_mira",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 612,
+        "y": 4044
+      },
+      {
+        "id": "se_mira_teste",
+        "type": "mira.alvo",
+        "values": {
+          "grupo": "npc"
+        },
+        "x": 612,
+        "y": 4152
+      },
+      {
+        "id": "ler_alcance_4",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance",
+        "x": 612,
+        "y": 4284
+      },
+      {
+        "id": "se_de_pe",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 912,
+        "y": 4044
+      },
+      {
+        "id": "se_de_pe_teste",
+        "type": "pessoa.estado",
+        "values": {},
+        "x": 912,
+        "y": 4152
+      },
+      {
+        "id": "se_de_pe_teste_pessoa",
+        "type": "mira.alvo",
+        "values": {
+          "grupo": "npc"
+        },
+        "x": 912,
+        "y": 4332
+      },
+      {
+        "id": "ler_alcance_5",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance",
+        "x": 912,
+        "y": 4464
+      },
+      {
+        "id": "se_presa",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1212,
+        "y": 4044
+      },
+      {
+        "id": "se_presa_teste",
+        "type": "valor.ou",
+        "values": {},
+        "x": 1212,
+        "y": 4152
+      },
+      {
+        "id": "se_presa_teste_a",
+        "type": "pessoa.estado",
+        "values": {},
+        "x": 1212,
+        "y": 4260
+      },
+      {
+        "id": "se_presa_teste_a_pessoa",
+        "type": "mira.alvo",
+        "values": {
+          "grupo": "npc"
+        },
+        "x": 1212,
+        "y": 4440
+      },
+      {
+        "id": "ler_alcance_6",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance",
+        "x": 1212,
+        "y": 4572
+      },
+      {
+        "id": "se_presa_teste_b",
+        "type": "valor.comparar_texto",
+        "values": {
+          "b": "critica"
+        },
+        "x": 1212,
+        "y": 4656
+      },
+      {
+        "id": "se_presa_teste_b_a",
+        "type": "pessoa.estado",
+        "values": {},
+        "x": 1212,
+        "y": 4764
+      },
+      {
+        "id": "se_presa_teste_b_a_pessoa",
+        "type": "mira.alvo",
+        "values": {
+          "grupo": "npc"
+        },
+        "x": 1212,
+        "y": 4944
+      },
+      {
+        "id": "mostrar",
+        "type": "tela.dica",
+        "values": {},
+        "x": 1512,
+        "y": 4044
+      },
+      {
+        "id": "mostrar_texto",
+        "type": "valor.texto",
+        "values": {},
+        "x": 1512,
+        "y": 4152
+      },
+      {
+        "id": "ler_dica_carregar",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "dica_carregar",
+        "x": 1512,
+        "y": 4308
+      },
+      {
+        "id": "mostrar_texto_a",
+        "type": "alvo.nome",
+        "values": {},
+        "x": 1512,
+        "y": 4392
+      },
+      {
+        "id": "mostrar_texto_a_alvo",
+        "type": "mira.alvo",
+        "values": {
+          "grupo": "npc"
+        },
+        "x": 1512,
+        "y": 4476
+      },
+      {
+        "id": "ler_alcance_7",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance",
+        "x": 1512,
+        "y": 4608
+      },
+      {
+        "id": "mostrar_texto_b",
+        "type": "acao.tecla",
+        "values": {
+          "acao": "carry"
+        },
+        "x": 1512,
+        "y": 4692
+      },
+      {
+        "id": "lembrar",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "dica_aberta",
+        "x": 1812,
+        "y": 4044
+      },
+      {
+        "id": "lembrar_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": false
+        },
+        "x": 1812,
+        "y": 4152
+      },
+      {
+        "id": "se_aberta",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 912,
+        "y": 4548
+      },
+      {
+        "id": "ler_dica_aberta",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "dica_aberta",
+        "x": 912,
+        "y": 4656
+      },
+      {
+        "id": "apagar",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "dica_aberta",
+        "x": 1212,
+        "y": 5076
+      },
+      {
+        "id": "apagar_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": true
+        },
+        "x": 1212,
+        "y": 5184
+      }
     ],
     "edges": [
-      ["pegar.alvo", "estado.pessoa"],
-      ["pegar.saida", "se_anda.entrada"],
-      ["estado.anda", "se_anda.teste"],
-      ["se_anda.verdadeiro", "passar.entrada"],
-      ["se_anda.falso", "carregar.entrada"],
-      ["pegar.alvo", "carregar.pessoa"],
-      ["carregar.feito", "pegou.entrada"],
-      ["pegou.saida", "dica.entrada"],
-      ["carregar.recusado", "nao_pega.entrada"],
-      ["por.saida", "se_carrega.entrada"],
-      ["carga.carregando", "se_carrega.teste"],
-      ["se_carrega.falso", "passar.entrada"],
-      ["se_carrega.verdadeiro", "se_superficie.entrada"],
-      ["olhar.achou", "se_superficie.teste"],
-      ["se_superficie.verdadeiro", "acomodar.entrada"],
-      ["olhar.ponto", "acomodar.em"],
-      ["acomodar.feito", "sem_dica.entrada"],
-      ["acomodar.recusado", "nao_cabe.entrada"],
-      ["se_superficie.falso", "nao_cabe.entrada"],
-      ["abrigar.saida", "se_leva.entrada"],
-      ["carga.carregando", "se_leva.teste"],
-      ["se_leva.falso", "passar.entrada"],
-      ["se_leva.verdadeiro", "se_abrigo.entrada"],
-      ["jogador.jogador", "abrigo.perto_de"],
-      ["abrigo.achou", "se_abrigo.teste"],
-      ["se_abrigo.verdadeiro", "recolher.entrada"],
-      ["abrigo.alvo", "recolher.em"],
-      ["recolher.feito", "sem_dica.entrada"],
-      ["recolher.recusado", "nao_cabe.entrada"],
-      ["se_abrigo.falso", "sem_abrigo.entrada"],
-      ["mirou.saida", "livre.entrada"],
-      ["mudou.saida", "livre.entrada"],
-      ["carga.carregando", "livre.teste"],
-      ["livre.falso", "se_achou.entrada"],
-      ["agora.achou", "se_achou.teste"],
-      ["agora.alvo", "visto.pessoa"],
-      ["agora.alvo", "nome.alvo"],
-      ["se_achou.verdadeiro", "se_de_pe.entrada"],
-      ["visto.anda", "se_de_pe.teste"],
-      ["se_de_pe.falso", "se_presa.entrada"],
-      ["visto.soterrada", "se_presa.teste"],
-      ["se_presa.falso", "se_critica.entrada"],
-      ["visto.estado", "critica.a"],
-      ["critica.resultado", "se_critica.teste"],
-      ["se_critica.falso", "mostrar.entrada"],
-      ["nome.nome", "texto.a"],
-      ["texto.texto", "mostrar.texto"],
-      ["mostrar.saida", "lembrar.entrada"],
-      ["se_achou.falso", "se_aberta.entrada"],
-      ["se_de_pe.verdadeiro", "se_aberta.entrada"],
-      ["aberta.valor", "se_aberta.teste"],
-      ["se_aberta.verdadeiro", "esquecer.entrada"],
-      ["esquecer.saida", "sem_dica.entrada"],
-      ["ler_alcance.valor", "pegar.alcance"],
-      ["ler_aviso_nao_pega.valor", "nao_pega.texto"],
-      ["ler_tempo_aviso.valor", "nao_pega.segundos"],
-      ["ler_aviso_nao_cabe.valor", "nao_cabe.texto"],
-      ["ler_tempo_aviso.valor", "nao_cabe.segundos"],
-      ["ler_alcance_abrigo.valor", "abrigo.alcance"],
-      ["ler_aviso_sem_abrigo.valor", "sem_abrigo.texto"],
-      ["ler_tempo_aviso.valor", "sem_abrigo.segundos"],
-      ["ler_alcance.valor", "mirou.alcance"],
-      ["ler_alcance.valor", "agora.alcance"],
-      ["ler_dica_carregar.valor", "texto.modelo"],
-      ["lembrar_valor.resultado", "lembrar.valor"],
-      ["pegou_valor.resultado", "pegou.valor"],
-      ["esquecer_valor.resultado", "esquecer.valor"],
-      ["tecla.tecla", "texto.b"],
-      ["ler_dica_carregando.valor", "com_tecla_dica.modelo"],
-      ["tecla_acomodar.tecla", "com_tecla_dica.a"],
-      ["com_tecla_dica.texto", "dica.texto"]
+      [
+        "pegar.saida",
+        "esquecer.entrada"
+      ],
+      [
+        "esquecer_valor.resultado",
+        "esquecer.valor"
+      ],
+      [
+        "esquecer.saida",
+        "mal.entrada"
+      ],
+      [
+        "mal.corpo",
+        "se_mal.entrada"
+      ],
+      [
+        "mal.fim",
+        "se_achou_mal.entrada"
+      ],
+      [
+        "ler_achou.valor",
+        "se_mal_teste_a.a"
+      ],
+      [
+        "se_mal_teste_a.resultado",
+        "se_mal_teste.a"
+      ],
+      [
+        "mal.alvo",
+        "se_mal_teste_b_a_a.pessoa"
+      ],
+      [
+        "se_mal_teste_b_a_a.soterrada",
+        "se_mal_teste_b_a.a"
+      ],
+      [
+        "se_mal_teste_b_a_b_a_a.jogador",
+        "se_mal_teste_b_a_b_a.a"
+      ],
+      [
+        "mal.alvo",
+        "se_mal_teste_b_a_b_a.b"
+      ],
+      [
+        "se_mal_teste_b_a_b_a.metros",
+        "se_mal_teste_b_a_b.a"
+      ],
+      [
+        "ler_alcance.valor",
+        "se_mal_teste_b_a_b.b"
+      ],
+      [
+        "se_mal_teste_b_a_b.resultado",
+        "se_mal_teste_b_a.b"
+      ],
+      [
+        "se_mal_teste_b_a.resultado",
+        "se_mal_teste_b.a"
+      ],
+      [
+        "mal.alvo",
+        "se_mal_teste_b_b_a_a.pessoa"
+      ],
+      [
+        "se_mal_teste_b_b_a_a.estado",
+        "se_mal_teste_b_b_a.a"
+      ],
+      [
+        "se_mal_teste_b_b_a.resultado",
+        "se_mal_teste_b_b.a"
+      ],
+      [
+        "se_mal_teste_b_b_b_de.jogador",
+        "se_mal_teste_b_b_b.de"
+      ],
+      [
+        "mal.alvo",
+        "se_mal_teste_b_b_b.ate"
+      ],
+      [
+        "ler_alcance.valor",
+        "se_mal_teste_b_b_b.alcance"
+      ],
+      [
+        "se_mal_teste_b_b_b.resultado",
+        "se_mal_teste_b_b.b"
+      ],
+      [
+        "se_mal_teste_b_b.resultado",
+        "se_mal_teste_b.b"
+      ],
+      [
+        "se_mal_teste_b.resultado",
+        "se_mal_teste.b"
+      ],
+      [
+        "se_mal_teste.resultado",
+        "se_mal.teste"
+      ],
+      [
+        "se_mal.verdadeiro",
+        "achar_mal.entrada"
+      ],
+      [
+        "achar_mal_valor.resultado",
+        "achar_mal.valor"
+      ],
+      [
+        "achar_mal.saida",
+        "carregar_mal.entrada"
+      ],
+      [
+        "mal.alvo",
+        "carregar_mal.pessoa"
+      ],
+      [
+        "carregar_mal.feito",
+        "pegou.entrada"
+      ],
+      [
+        "carregar_mal.recusado",
+        "se_sabe.entrada"
+      ],
+      [
+        "ler_achou_2.valor",
+        "se_achou_mal.teste"
+      ],
+      [
+        "se_achou_mal.falso",
+        "perto.entrada"
+      ],
+      [
+        "perto.corpo",
+        "se_perto.entrada"
+      ],
+      [
+        "perto.fim",
+        "se_ninguem.entrada"
+      ],
+      [
+        "ler_achou_3.valor",
+        "se_perto_teste_a.a"
+      ],
+      [
+        "se_perto_teste_a.resultado",
+        "se_perto_teste.a"
+      ],
+      [
+        "ler_quem_anda.valor",
+        "se_perto_teste_b_a.a"
+      ],
+      [
+        "perto.alvo",
+        "se_perto_teste_b_a_b_a.pessoa"
+      ],
+      [
+        "se_perto_teste_b_a_b_a.anda",
+        "se_perto_teste_b_a_b.a"
+      ],
+      [
+        "se_perto_teste_b_a_b.resultado",
+        "se_perto_teste_b_a.b"
+      ],
+      [
+        "se_perto_teste_b_a.resultado",
+        "se_perto_teste_b.a"
+      ],
+      [
+        "se_perto_teste_b_b_de.jogador",
+        "se_perto_teste_b_b.de"
+      ],
+      [
+        "perto.alvo",
+        "se_perto_teste_b_b.ate"
+      ],
+      [
+        "ler_alcance_2.valor",
+        "se_perto_teste_b_b.alcance"
+      ],
+      [
+        "se_perto_teste_b_b.resultado",
+        "se_perto_teste_b.b"
+      ],
+      [
+        "se_perto_teste_b.resultado",
+        "se_perto_teste.b"
+      ],
+      [
+        "se_perto_teste.resultado",
+        "se_perto.teste"
+      ],
+      [
+        "se_perto.verdadeiro",
+        "achar_perto.entrada"
+      ],
+      [
+        "achar_perto_valor.resultado",
+        "achar_perto.valor"
+      ],
+      [
+        "achar_perto.saida",
+        "carregar_perto.entrada"
+      ],
+      [
+        "perto.alvo",
+        "carregar_perto.pessoa"
+      ],
+      [
+        "carregar_perto.feito",
+        "pegou.entrada"
+      ],
+      [
+        "carregar_perto.recusado",
+        "se_sabe.entrada"
+      ],
+      [
+        "ler_achou_4.valor",
+        "se_ninguem.teste"
+      ],
+      [
+        "se_ninguem.falso",
+        "passar.entrada"
+      ],
+      [
+        "se_sabe_teste.resultado",
+        "se_sabe.teste"
+      ],
+      [
+        "se_sabe.verdadeiro",
+        "nao_pega.entrada"
+      ],
+      [
+        "se_sabe.falso",
+        "nao_sabe.entrada"
+      ],
+      [
+        "ler_aviso_nao_pega.valor",
+        "nao_pega.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "nao_pega.segundos"
+      ],
+      [
+        "ler_aviso_nao_sabe.valor",
+        "nao_sabe.texto"
+      ],
+      [
+        "ler_tempo_aviso_2.valor",
+        "nao_sabe.segundos"
+      ],
+      [
+        "pegou_valor.resultado",
+        "pegou.valor"
+      ],
+      [
+        "pegou.saida",
+        "dica.entrada"
+      ],
+      [
+        "ler_dica_carregando.valor",
+        "dica_texto.modelo"
+      ],
+      [
+        "dica_texto_a.tecla",
+        "dica_texto.a"
+      ],
+      [
+        "dica_texto.texto",
+        "dica.texto"
+      ],
+      [
+        "retirar.saida",
+        "se_livre.entrada"
+      ],
+      [
+        "se_livre_teste.carregando",
+        "se_livre.teste"
+      ],
+      [
+        "se_livre.verdadeiro",
+        "passar.entrada"
+      ],
+      [
+        "se_livre.falso",
+        "esquecer_dentro.entrada"
+      ],
+      [
+        "esquecer_dentro_valor.resultado",
+        "esquecer_dentro.valor"
+      ],
+      [
+        "esquecer_dentro.saida",
+        "cada_cheio.entrada"
+      ],
+      [
+        "cada_cheio_centro.jogador",
+        "cada_cheio.centro"
+      ],
+      [
+        "ler_alcance_abrigo.valor",
+        "cada_cheio.raio"
+      ],
+      [
+        "cada_cheio.corpo",
+        "dentro.entrada"
+      ],
+      [
+        "cada_cheio.fim",
+        "se_ninguem.entrada"
+      ],
+      [
+        "cada_cheio.alvo",
+        "dentro.centro"
+      ],
+      [
+        "ler_alcance_abrigo_2.valor",
+        "dentro_raio.a"
+      ],
+      [
+        "dentro_raio.resultado",
+        "dentro.raio"
+      ],
+      [
+        "dentro.corpo",
+        "se_dentro.entrada"
+      ],
+      [
+        "ler_achou_5.valor",
+        "se_dentro_teste_a.a"
+      ],
+      [
+        "se_dentro_teste_a.resultado",
+        "se_dentro_teste.a"
+      ],
+      [
+        "dentro.alvo",
+        "se_dentro_teste_b_a.pessoa"
+      ],
+      [
+        "se_dentro_teste_b_a.anda",
+        "se_dentro_teste_b.a"
+      ],
+      [
+        "se_dentro_teste_b.resultado",
+        "se_dentro_teste.b"
+      ],
+      [
+        "se_dentro_teste.resultado",
+        "se_dentro.teste"
+      ],
+      [
+        "se_dentro.verdadeiro",
+        "achar_dentro.entrada"
+      ],
+      [
+        "achar_dentro_valor.resultado",
+        "achar_dentro.valor"
+      ],
+      [
+        "achar_dentro.saida",
+        "carregar_dentro.entrada"
+      ],
+      [
+        "dentro.alvo",
+        "carregar_dentro.pessoa"
+      ],
+      [
+        "carregar_dentro.feito",
+        "avisar_retirou.entrada"
+      ],
+      [
+        "carregar_dentro.recusado",
+        "se_sabe.entrada"
+      ],
+      [
+        "ler_aviso_retirou.valor",
+        "avisar_retirou_texto.modelo"
+      ],
+      [
+        "dentro.alvo",
+        "avisar_retirou_texto_a.alvo"
+      ],
+      [
+        "avisar_retirou_texto_a.nome",
+        "avisar_retirou_texto.a"
+      ],
+      [
+        "avisar_retirou_texto.texto",
+        "avisar_retirou.texto"
+      ],
+      [
+        "ler_tempo_aviso_3.valor",
+        "avisar_retirou.segundos"
+      ],
+      [
+        "avisar_retirou.saida",
+        "pegou.entrada"
+      ],
+      [
+        "por.saida",
+        "se_carrega.entrada"
+      ],
+      [
+        "se_carrega_teste.carregando",
+        "se_carrega.teste"
+      ],
+      [
+        "se_carrega.verdadeiro",
+        "se_so_chao.entrada"
+      ],
+      [
+        "se_carrega.falso",
+        "passar.entrada"
+      ],
+      [
+        "ler_so_no_chao.valor",
+        "se_so_chao.teste"
+      ],
+      [
+        "se_so_chao.verdadeiro",
+        "por_no_chao.entrada"
+      ],
+      [
+        "se_so_chao.falso",
+        "se_superficie.entrada"
+      ],
+      [
+        "por_no_chao_em.jogador",
+        "por_no_chao.em"
+      ],
+      [
+        "por_no_chao.feito",
+        "sem_dica.entrada"
+      ],
+      [
+        "por_no_chao.recusado",
+        "nao_cabe.entrada"
+      ],
+      [
+        "se_superficie_teste.achou",
+        "se_superficie.teste"
+      ],
+      [
+        "se_superficie.verdadeiro",
+        "acomodar.entrada"
+      ],
+      [
+        "se_superficie.falso",
+        "nao_cabe.entrada"
+      ],
+      [
+        "acomodar_em.ponto",
+        "acomodar.em"
+      ],
+      [
+        "acomodar.feito",
+        "sem_dica.entrada"
+      ],
+      [
+        "acomodar.recusado",
+        "nao_cabe.entrada"
+      ],
+      [
+        "ler_aviso_nao_cabe.valor",
+        "nao_cabe.texto"
+      ],
+      [
+        "ler_tempo_aviso_4.valor",
+        "nao_cabe.segundos"
+      ],
+      [
+        "abrigar.saida",
+        "se_leva.entrada"
+      ],
+      [
+        "se_leva_teste.carregando",
+        "se_leva.teste"
+      ],
+      [
+        "se_leva.verdadeiro",
+        "esquecer_vazio.entrada"
+      ],
+      [
+        "se_leva.falso",
+        "passar.entrada"
+      ],
+      [
+        "esquecer_vazio_valor.resultado",
+        "esquecer_vazio.valor"
+      ],
+      [
+        "esquecer_vazio.saida",
+        "cada_vazio.entrada"
+      ],
+      [
+        "cada_vazio_centro.jogador",
+        "cada_vazio.centro"
+      ],
+      [
+        "ler_alcance_abrigo_3.valor",
+        "cada_vazio.raio"
+      ],
+      [
+        "cada_vazio.corpo",
+        "se_primeiro.entrada"
+      ],
+      [
+        "cada_vazio.fim",
+        "se_abrigou.entrada"
+      ],
+      [
+        "ler_achou_6.valor",
+        "se_primeiro.teste"
+      ],
+      [
+        "se_primeiro.falso",
+        "achar_vazio.entrada"
+      ],
+      [
+        "achar_vazio_valor.resultado",
+        "achar_vazio.valor"
+      ],
+      [
+        "achar_vazio.saida",
+        "recolher.entrada"
+      ],
+      [
+        "cada_vazio.alvo",
+        "recolher.em"
+      ],
+      [
+        "recolher.feito",
+        "sem_dica.entrada"
+      ],
+      [
+        "recolher.recusado",
+        "nao_cabe.entrada"
+      ],
+      [
+        "ler_achou_7.valor",
+        "se_abrigou.teste"
+      ],
+      [
+        "se_abrigou.falso",
+        "se_movel.entrada"
+      ],
+      [
+        "ler_so_no_chao_2.valor",
+        "se_movel.teste"
+      ],
+      [
+        "se_movel.verdadeiro",
+        "se_mira_movel.entrada"
+      ],
+      [
+        "se_movel.falso",
+        "sem_abrigo.entrada"
+      ],
+      [
+        "se_mira_movel_teste.achou",
+        "se_mira_movel.teste"
+      ],
+      [
+        "se_mira_movel.verdadeiro",
+        "acomodar_movel.entrada"
+      ],
+      [
+        "se_mira_movel.falso",
+        "por_no_chao.entrada"
+      ],
+      [
+        "acomodar_movel_em.ponto",
+        "acomodar_movel.em"
+      ],
+      [
+        "acomodar_movel.feito",
+        "sem_dica.entrada"
+      ],
+      [
+        "acomodar_movel.recusado",
+        "por_no_chao.entrada"
+      ],
+      [
+        "ler_aviso_sem_abrigo.valor",
+        "sem_abrigo.texto"
+      ],
+      [
+        "ler_tempo_aviso_5.valor",
+        "sem_abrigo.segundos"
+      ],
+      [
+        "ler_alcance_3.valor",
+        "mirou.alcance"
+      ],
+      [
+        "mirou.saida",
+        "livre.entrada"
+      ],
+      [
+        "mudou.saida",
+        "livre.entrada"
+      ],
+      [
+        "livre_teste.carregando",
+        "livre.teste"
+      ],
+      [
+        "livre.falso",
+        "se_mira.entrada"
+      ],
+      [
+        "ler_alcance_4.valor",
+        "se_mira_teste.alcance"
+      ],
+      [
+        "se_mira_teste.achou",
+        "se_mira.teste"
+      ],
+      [
+        "se_mira.verdadeiro",
+        "se_de_pe.entrada"
+      ],
+      [
+        "se_mira.falso",
+        "se_aberta.entrada"
+      ],
+      [
+        "ler_alcance_5.valor",
+        "se_de_pe_teste_pessoa.alcance"
+      ],
+      [
+        "se_de_pe_teste_pessoa.alvo",
+        "se_de_pe_teste.pessoa"
+      ],
+      [
+        "se_de_pe_teste.anda",
+        "se_de_pe.teste"
+      ],
+      [
+        "se_de_pe.verdadeiro",
+        "se_aberta.entrada"
+      ],
+      [
+        "se_de_pe.falso",
+        "se_presa.entrada"
+      ],
+      [
+        "ler_alcance_6.valor",
+        "se_presa_teste_a_pessoa.alcance"
+      ],
+      [
+        "se_presa_teste_a_pessoa.alvo",
+        "se_presa_teste_a.pessoa"
+      ],
+      [
+        "se_presa_teste_a.soterrada",
+        "se_presa_teste.a"
+      ],
+      [
+        "ler_alcance_6.valor",
+        "se_presa_teste_b_a_pessoa.alcance"
+      ],
+      [
+        "se_presa_teste_b_a_pessoa.alvo",
+        "se_presa_teste_b_a.pessoa"
+      ],
+      [
+        "se_presa_teste_b_a.estado",
+        "se_presa_teste_b.a"
+      ],
+      [
+        "se_presa_teste_b.resultado",
+        "se_presa_teste.b"
+      ],
+      [
+        "se_presa_teste.resultado",
+        "se_presa.teste"
+      ],
+      [
+        "se_presa.falso",
+        "mostrar.entrada"
+      ],
+      [
+        "ler_dica_carregar.valor",
+        "mostrar_texto.modelo"
+      ],
+      [
+        "ler_alcance_7.valor",
+        "mostrar_texto_a_alvo.alcance"
+      ],
+      [
+        "mostrar_texto_a_alvo.alvo",
+        "mostrar_texto_a.alvo"
+      ],
+      [
+        "mostrar_texto_a.nome",
+        "mostrar_texto.a"
+      ],
+      [
+        "mostrar_texto_b.tecla",
+        "mostrar_texto.b"
+      ],
+      [
+        "mostrar_texto.texto",
+        "mostrar.texto"
+      ],
+      [
+        "mostrar.saida",
+        "lembrar.entrada"
+      ],
+      [
+        "lembrar_valor.resultado",
+        "lembrar.valor"
+      ],
+      [
+        "ler_dica_aberta.valor",
+        "se_aberta.teste"
+      ],
+      [
+        "se_aberta.verdadeiro",
+        "apagar.entrada"
+      ],
+      [
+        "apagar_valor.resultado",
+        "apagar.valor"
+      ],
+      [
+        "apagar.saida",
+        "sem_dica.entrada"
+      ]
     ],
     "parameters": {},
     "variables": {
-      "alcance": {"tipo": "number", "valor": 2.6, "ajustavel": true},
-      "alcance_abrigo": {"tipo": "number", "valor": 3, "ajustavel": true},
-      "dica_carregar": {"tipo": "text", "valor": "[{b}] Carregar {a}", "ajustavel": true},
-      "dica_carregando": {"tipo": "text", "valor": "[{a}] Acomodar onde mira", "ajustavel": true},
-      "aviso_nao_pega": {"tipo": "text", "valor": "Não dá para carregar agora. Tire a pessoa dos escombros ou acomode quem já está no ombro.", "ajustavel": true},
-      "aviso_nao_cabe": {"tipo": "text", "valor": "Não dá para acomodar aqui. Mire uma cama, um sofá ou o piso, de perto.", "ajustavel": true},
-      "aviso_sem_abrigo": {"tipo": "text", "valor": "Nenhum abrigo por perto.", "ajustavel": true},
-      "tempo_aviso": {"tipo": "number", "valor": 4, "ajustavel": true},
-      "dica_aberta": {"tipo": "bool", "valor": false, "ajustavel": false}
+      "alcance": {
+        "tipo": "number",
+        "valor": 2.6,
+        "ajustavel": true
+      },
+      "alcance_abrigo": {
+        "tipo": "number",
+        "valor": 3,
+        "ajustavel": true
+      },
+      "quem_anda": {
+        "tipo": "bool",
+        "valor": false,
+        "ajustavel": true
+      },
+      "so_no_chao": {
+        "tipo": "bool",
+        "valor": false,
+        "ajustavel": true
+      },
+      "dica_carregar": {
+        "tipo": "text",
+        "valor": "[{b}] Carregar {a}",
+        "ajustavel": true
+      },
+      "dica_carregando": {
+        "tipo": "text",
+        "valor": "[{a}] Acomodar onde mira",
+        "ajustavel": true
+      },
+      "aviso_nao_sabe": {
+        "tipo": "text",
+        "valor": "Este personagem não consegue carregar ninguém.",
+        "ajustavel": true
+      },
+      "aviso_nao_pega": {
+        "tipo": "text",
+        "valor": "Não dá para carregar agora. Tire a pessoa dos escombros ou acomode quem já está no ombro.",
+        "ajustavel": true
+      },
+      "aviso_retirou": {
+        "tipo": "text",
+        "valor": "{a} saiu do abrigo.",
+        "ajustavel": true
+      },
+      "aviso_nao_cabe": {
+        "tipo": "text",
+        "valor": "Não dá para acomodar aqui. Mire uma cama, um sofá ou o piso, de perto.",
+        "ajustavel": true
+      },
+      "aviso_sem_abrigo": {
+        "tipo": "text",
+        "valor": "Nenhum abrigo por perto.",
+        "ajustavel": true
+      },
+      "tempo_aviso": {
+        "tipo": "number",
+        "valor": 4,
+        "ajustavel": true
+      },
+      "achou": {
+        "tipo": "bool",
+        "valor": false,
+        "ajustavel": false
+      },
+      "dica_aberta": {
+        "tipo": "bool",
+        "valor": false,
+        "ajustavel": false
+      }
     }
   }
 }

@@ -105,9 +105,7 @@ void levantar(NodeCall& call) {
 }
 
 void sentado(NodeCall& call) {
-    const House* all = house(call, "jogador.sentado");
-    if (!all) return;
-    const Target seat = all->seat();
+    const Target seat = call.systems.house ? call.systems.house->seat() : Target{}; // Sem casa não há assento.
     call.out(0, bool(seat));
     call.out(1, seat);
 }

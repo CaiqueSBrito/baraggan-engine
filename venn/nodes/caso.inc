@@ -1,5 +1,5 @@
-VENN_BLUEPRINT_NODE("relogio.agora", "Hora do jogo", "Relógio", value, "", "|segundos:number,dia:number,vezes:number",
-    "Informa a hora do jogo, em segundos desde a meia-noite, o dia da partida, a partir de 1, e quantas vezes o relógio está acelerado.")
+VENN_BLUEPRINT_NODE("relogio.agora", "Hora do jogo", "Relógio", value, "", "|segundos:number,dia:number,vezes:number,correndo:bool",
+    "Informa a hora do jogo, em segundos desde a meia-noite, o dia da partida, a partir de 1, quantas vezes o relógio está acelerado e se alguém corre o tempo.")
 VENN_BLUEPRINT_NODE("relogio.entre", "Hora entre", "Relógio", value, "", "de:number!,ate:number!|resultado:bool",
     "Responde sim da primeira hora até a segunda, sem ela, em segundos desde a meia-noite. Pode atravessar a meia-noite.")
 VENN_BLUEPRINT_PIN("relogio.entre", "de", "0..86399")
@@ -8,6 +8,10 @@ VENN_BLUEPRINT_NODE("relogio.correr", "Correr o tempo", "Relógio", action, "cen
     "Acelera o relógio e espera a hora marcada, em segundos desde a meia-noite. Segue por parou quando outro Correr o tempo assume antes. Uma vez, sem hora, volta ao normal.")
 VENN_BLUEPRINT_PIN("relogio.correr", "vezes", "1..600")
 VENN_BLUEPRINT_PIN("relogio.correr", "ate", "0..86399")
+VENN_BLUEPRINT_NODE("relogio.ajustar", "Ajustar a corrida do tempo", "Relógio", action, "cena", "entrada:exec,vezes:number!,ate:number|saida:exec",
+    "Troca a velocidade e a hora de parar de quem já corre o tempo, sem interromper. Sem hora, vale a mesma. Com o relógio normal, não muda nada.")
+VENN_BLUEPRINT_PIN("relogio.ajustar", "vezes", "1..600")
+VENN_BLUEPRINT_PIN("relogio.ajustar", "ate", "0..86399")
 VENN_BLUEPRINT_NODE("relogio.pular", "Pular tempo", "Relógio", action, "cena", "entrada:exec,segundos:number!|saida:exec",
     "Passa o tempo do jogo de uma vez. Prazos e horas que ficaram no caminho acontecem.")
 VENN_BLUEPRINT_PIN("relogio.pular", "segundos", "0..31536000")

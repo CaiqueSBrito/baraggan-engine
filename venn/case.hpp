@@ -10,6 +10,7 @@
 #include "habitat.hpp"
 #include "nodes/caso.hpp"
 #include "nodes/itens.hpp"
+#include "nodes/pessoas.hpp"
 #include "occurrence.hpp"
 #include "occurrence_spec.hpp"
 #include "scene_targets.hpp"
@@ -39,7 +40,7 @@ namespace dialogue { struct Line; struct Topic; }
 // Falso: ferramenta que o caso ainda não usa; o inventário e a tecla E dizem isso.
 bool toolHasFunction(std::string_view tool);
 
-class Case : public Dossier, public BagSheet {
+class Case : public Dossier, public BagSheet, public Troupe {
 public:
     std::string reportTitle() const override;
     std::vector<Line> reportLines() const override;
@@ -59,7 +60,8 @@ public:
     float hours() const;
     // O mesmo relógio em segundos: quanto correu nesta partida e a hora do dia em que ela começou.
     double seconds() const { return double(state.elapsed)*clockScale; }
-    float pace() const; // Quantas vezes a vigília apressa o relógio agora.
+    void skip(double gameSeconds);
+    double step() const { return step_; } // Ver Clock::step.
     double startSecond() const { return startSeconds; }
     // Moradores do elenco, mortos e criaturas, para os alvos dos blueprints.
     void beings(std::vector<Being>& out) const;
@@ -138,6 +140,8 @@ public:
     // Os de `Story`, na ordem de Outcome, sem Open.
     static constexpr std::array<std::string_view, 3> outcomeNames{"sucesso", "parcial", "fracasso"};
     static constexpr std::array<std::string_view,3> watchers{"camera","sensor","armadilha"}; // Itens que registram; o save guarda o lugar deles aqui.
+    static constexpr std::array residentIds{"mara", "daren", "lia", "nilo", "parasite"};
+    static constexpr float cabEyes = 1.48f; // Metros do assento da cabine aos olhos.
     Outcome outcome() const;
     bool finished() const { return systems_ && !story().result().empty(); }
     double fact(std::string_view name) const; // Ver partida.dado.
@@ -145,15 +149,30 @@ public:
     const char* speech() const { return state.speaking >= 0 ? subtitle_.c_str() : nullptr; }
     float speechRemaining() const { return talkRemaining_; }
     bool allowsInteraction(const Exploration&) const;
-    bool seated() const { return inCab_; }
+    bool seated() const;
+    enum class DoorVisit : uint8_t { Waiting, Knocked, Open, Received }; // Os valores de `recepcao`, da regra que recebe o jogador.
+    DoorVisit visit() const;
+    bool watching() const; // Uma regra corre o relógio.
+    void wake(); // Devolve o relógio ao normal: algo pede o jogador.
+    std::optional<People::State> condition(std::string_view id) const override;
+    std::string_view shouldered() const override;
+    void change(std::string_view id, Condition, Harm) override;
+    void bury(std::string_view id, bool buried) override;
+    void bandage(std::string_view id, bool dressed) override;
+    bool carry(std::string_view id) override;
+    bool settle(const Target& place, const View& view) override;
+    std::string_view elsewhere() const override { return "Na caçamba da F-1000: F7 para ir para casa."; }
+    bool handsFree() const override;
+    const People::Aid* aid() const; // O socorro começado; nulo: nenhum.
     void rebuild();
     // Um aparelho com o painel aberto: as teclas que ele não usa seguem para a ocorrência.
     bool operating() const;
+    bool handsBusy() const; // Um aparelho, a entrevista ou a escrita no caderno ocupam as mãos.
     bool pointerOpen() const;
     bool monitorOpen() const;
     bool photoMode() const;
     bool openInterview(int resident);
-    std::string_view shown() const { return feedbackHold_ > 0.f ? std::string_view(feedback_) : std::string_view{}; }
+    std::string_view shown() const { return noticeHold_ > 0.f ? std::string_view(notice_) : feedbackHold_ > 0.f ? std::string_view(feedback_) : std::string_view{}; }
 
 private:
     friend struct Pilot;
@@ -161,7 +180,6 @@ private:
     friend struct CaseSnapshot;
     enum class Evidence : uint8_t { Denial, Appetite, Fever, Television, Party, Clock, Laundry, Bed,
                                    Seal, Trail, Work, DarenRecovered, Body, Meal, Count };
-    enum class DoorVisit : uint8_t { Waiting, Knocked, Open, Received };
     enum class Request : uint8_t { None, Save, Load };
     enum class Section : uint8_t { Report, Matters, People, Routine, Evidence, Photo, After, Count };
     static constexpr std::array sectionNames{"Relato", "Assuntos", "Pessoas", "Rotina",
@@ -185,11 +203,10 @@ private:
     static constexpr float clockScale = 12.f;
     static constexpr std::size_t maximumSamples = 512;
     static constexpr std::array speakers{"Mara", "Daren", "Lia", "Nilo", "Parasita"};
-    static constexpr std::array residentIds{"mara", "daren", "lia", "nilo", "parasite"};
     // Presenças para as criaturas: o jogador, os moradores e os NPCs pela ordem na planta.
     static constexpr int playerPresence = 0, residentPresence = 1, npcPresence = 100;
     // Pontos da casa vindos da montagem da Unity; usados pelo caso e pela integração.
-    static constexpr glm::vec3 cabEye{1.25f,1.48f,-5.19f}, cabStep{2.95f,0.f,-4.15f};
+    static constexpr glm::vec3 cabSeat{1.25f,0.f,-5.19f}, cabStep{2.95f,0.f,-4.15f};
     // Lado do passageiro da F-1000: chão junto à porta, janela mirada e topo do banco.
     static constexpr glm::vec3 passengerStep{2.95f,0.f,-7.f}, passengerWindow{1.25f,1.2f,-5.96f},
                                passengerSeat{1.02f,.80f,-5.96f};
@@ -242,11 +259,11 @@ private:
     int casualtyAimed(const View&) const;
     bool atPassengerDoor(const View&) const; // a pé, ao lado do banco do passageiro da F-1000
     int shelteredResident() const;           // ocupante do banco do passageiro, ou -1
-    bool atWatchPoint(const View&, float reach) const; // pontos de vigília do manifesto
     bool focusedOnHouse(const Exploration&) const; // A mira está em algo da casa que responde ao E.
     void updatePrompt(const Exploration&, const View&);
     bool placingCamera() const; // câmera na mão, pronta para fixar onde mira
-    void act(Exploration&, View&, Audio&, SDL_Scancode);
+    void act(Exploration&, View&, SDL_Scancode);
+    void ask(Exploration&, SDL_Scancode); // Oferece a tecla às regras, com Shift se ele está apertado.
 
     // Vazio: feito; senão, a causa, e nada mudou.
     std::string save(const Exploration&, const View&, const Rubble*);
@@ -269,6 +286,7 @@ private:
     bool interviewTopicVisible(int resident, const dialogue::Topic&) const;
     bool interviewTermsMatch(const char* title) const;
     void sample(Audio&);
+    int resident(std::string_view id) const; // O lugar deste NPC entre os moradores; -1: não é um deles.
     int slotOf(const Target& who) const;
     const Thing* castOf(int resident) const; // O NPC da planta que ele é; nulo: não há.
     bool sees(const View&, const Creature&, float reach) const;
@@ -281,13 +299,12 @@ private:
     // Quem uma criatura percebeu; vazio quando é um som sem dono.
     std::string presenceName(int presence) const;
     void advanceSound(const Exploration&, const View&, Audio&, float);
-    void advanceReception(Exploration&, const View&, float);
     void struck(std::span<const Items::Pellet> pellets);
-    void collapse(Exploration&, const View&, Audio&);
+    void collapse(Audio&);
     // Integração dos módulos de gameplay.
     void wireModules();                // vínculos do ctor: consequências, clínica e rota do tutorial
     void feedConsequences(const Exploration&, const View&); // pose, caminhonete, móveis, reserva e habitabilidade
-    void consumeHits(const Exploration&, const View&); // hits do behavior: Bane para a clínica
+    void consumeHits(Exploration&); // hits do behavior: Bane para a clínica
     void settlePayment();              // espelha o pagamento do módulo no recibo do save
     Tutorial::Context tutorialContext(const Exploration&) const;
     void advanceRoute();                // progresso da rota guiada da primeira noite
@@ -295,9 +312,11 @@ private:
     int received() const; // O que o jogador já recebeu, em reais.
     bool collected(std::size_t trace) const;
     std::size_t tracesCollected() const;
-    void bolt(Exploration&, int door, bool shut);
 
     Items& items() const { return *systems_->items; }
+    Clinic& clinic() const { return systems_->people->clinic(); }
+    bool careOpen() const; // O painel da clínica, do sistema de pessoas.
+    void closeCare();
     Devices& gadgets() const { return items().gadgets(); }
     CameraSurveillance& cameras() const { return items().cameras(); }
     int loaded() const { return items().count("municao",Items::chamber); }
@@ -308,6 +327,7 @@ private:
 
     const Room& room_;
     Systems* systems_ = nullptr; // Os da cena, desde `arrive`.
+    const Exploration* player_ = nullptr;
     OccurrenceSpec spec_;      // manifesto da ocorrência: relógio, pagamento e pontos da casa
     std::string occurrenceId_;
     const float startSeconds;  // relógio inicial do manifesto, em segundos desde 00:00
@@ -316,7 +336,8 @@ private:
     glm::vec3 collapsePoint_{}, trapHold_{};
     int frontDoor_ = -1;
     int backDoor_ = -1;
-    uint32_t supportPoint() const; // O índice do apoio entre os pontos do manifesto.
+    uint32_t supportPoint() const;
+    uint32_t benchPoint() const; // O índice do apoio entre os pontos do manifesto.
     int weakBody_ = -1;
     std::vector<glm::vec3> speakers_; // caixas tocando neste quadro
     glm::vec3 loudest_{};             // a que mais alcança a criatura
@@ -336,29 +357,27 @@ private:
     std::array<uint8_t, Parasite> interviews_{};
     Playable who_;         // Quem joga: define a carga, o porte e a espingarda.
     Consequences consequences_; // ferimentos, socorro, transporte, desfecho e pagamento
-    Clinic clinic_;             // saúde do jogador e procedimentos de campo
     Tutorial tutorial_;          // lições contextuais, dificuldade e rota guiada
     Renderer* renderer_{};      // attachMedia preenche; o caderno desenha fotos com eles
     Audio* audio_{};
     uint32_t evidence_{};
-    DoorVisit visit_{};
     Request request_{};
     Ticket ticket_{};
-    int parasiteHits_{}, received_{}, speed_{}; // `received_`: só do elenco; sem ele, os recibos estão em `Story`.
-    int watchTarget_ = 2 * 3600, sampleCursor_{};
-    float talkRemaining_{}, doorWait_{}, vulnerable_{};
+    int parasiteHits_{}, received_{}; // `received_`: só do elenco; sem ele, os recibos estão em `Story`.
+    int sampleCursor_{};
+    float talkRemaining_{}, vulnerable_{};
+    float doorWait_{}; // Segundos até abrirem a quem bateu, para o save: quem espera é a regra.
     float collapseGrace_{}; // Acima de zero, o apoio estalou e vai cair; quem conta a espera é a regra.
     std::optional<Impact> falling_; // O golpe do apoio que cede neste quadro.
-    float alertTime_{}, soundBeat_{}, trapped_{};
+    float soundBeat_{}, trapped_{};
     float feedbackHold_ = 6.f;
     std::string notice_; // Aviso de blueprint, aplicado depois das teclas do quadro.
     float noticeHold_{};
-    bool watch_{};
+    std::vector<std::string> watchIds_; // Dos pontos de vigília do manifesto.
     bool externalPause_{};
     uint64_t saveRevision_{};
     bool weakWarned_{}, structureFailed_{};
-    bool inCab_ = true;
-    bool clinicOpen_{}; // I
+    bool aboard_{}; // Estava sentado no quadro anterior.
     bool routePending_ = true; // rota guiada da primeira noite ainda não concluída
     int routeStep_{};
     bool holdingE_{}; // E segurado; release() solta e interrompe o socorro.
@@ -369,7 +388,8 @@ private:
     std::string subtitle_, feedback_, interviewAnswer_;
     std::string prompt_;           // Texto de interação recalculado pela simulação (estático ou vindo das consequências).
     std::array<Physical, Parasite> physicalWas_{}; // Estado físico no quadro anterior, para transições do tutorial.
-    bool clinicWasBuried_{};       // Bane soterrado no quadro anterior (lição de auto-resgate).
+    bool wasBuried_{}, wasAway_{}, wasNursing_{}, wasDown_{}; // Bane no quadro anterior, para as lições.
+    float step_{}, skipped_{}; // Segundos do relógio no último quadro, e o que uma regra pulou depois dele.
     std::array<SDL_Scancode, 32> inputs_{};
     std::size_t inputCount_{};
 };

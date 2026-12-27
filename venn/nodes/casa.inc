@@ -2,6 +2,8 @@ VENN_BLUEPRINT_NODE("porta.mudou", "Porta mudou", "Portas", event, "", "|saida:e
     "Começa quando uma porta abre ou encosta.")
 VENN_BLUEPRINT_NODE("porta.travada", "Porta trancada", "Portas", event, "", "|saida:exec,porta:alvo",
     "Começa quando o jogador tenta abrir uma porta trancada.")
+VENN_BLUEPRINT_NODE("porta.atravessou", "Porta atravessada", "Portas", event, "", "|saida:exec,porta:alvo,dentro:bool",
+    "Começa quando o jogador passa por uma porta e se afasta dela, e diz se ele ficou dentro de casa.")
 VENN_BLUEPRINT_NODE("porta.abrir", "Abrir ou fechar porta", "Portas", action, "door", "entrada:exec,porta:alvo!,aberta:bool!|saida:exec",
     "Abre ou fecha a porta. Trancada, ela não abre.")
 VENN_BLUEPRINT_NODE("porta.trancar", "Trancar porta", "Portas", action, "door", "entrada:exec,porta:alvo!,trancada:bool!|saida:exec",

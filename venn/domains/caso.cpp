@@ -131,7 +131,7 @@ public:
     }
     Cover cover() const override {
         if (state_.question() || !state_.talking().empty() || !state_.page().empty()) return Cover::Panel;
-        return state_.lesson() || !state_.objective().empty() || state_.times() != 1 ? Cover::Mark : Cover::None;
+        return state_.lesson() || !state_.objective().empty() || clocked() ? Cover::Mark : Cover::None;
     }
 
     bool key(int code) override {
@@ -177,11 +177,11 @@ public:
         else if (state_.page() == "guia") drawGuide();
         else if (state_.page() == "relatorio") drawReport();
         else drawMarks();
-        if (cover() != Cover::Mark || state_.times() == 1) return;
-        drawClock();
+        if (cover() == Cover::Mark && clocked()) drawClock();
     }
 
 private:
+    bool clocked() const { return state_.times() != 1 && !state_.dossier(); } // A ocorrência mostra a própria hora.
     bool pressed(SDL_Scancode code, std::string_view action) const {
         const auto wanted = systems_.actions->find(action);
         return wanted && *wanted == ActionId(std::uint16_t(code));

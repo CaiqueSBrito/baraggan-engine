@@ -1,10 +1,10 @@
 {
   "formato": 1,
   "id": "socorro",
-  "versao": 1,
+  "versao": 2,
   "titulo": "Socorro",
   "grupo": "Pessoas",
-  "descricao": "Com a ação de socorrer segurada, o jogador tira a pessoa dos escombros e, em duas etapas, estabiliza quem está em estado crítico. A primeira gasta uma bandagem e a segunda, um antisséptico.",
+  "descricao": "Perto de quem está sob escombros ou em estado crítico, o jogador segura a ação para cavar, estancar com uma bandagem e tratar com um antisséptico. Soltar a tecla suspende o socorro no mesmo ponto.",
   "dono": "regra",
   "refs": {},
   "dados": {
@@ -20,55 +20,81 @@
   "ajustes": {
     "alcance": {
       "titulo": "Alcance",
-      "descricao": "De quão longe dá para socorrer.",
+      "descricao": "Distância máxima até a pessoa.",
       "min": 0.5,
       "max": 10,
       "unidade": "m"
     },
+    "vez": {
+      "titulo": "Vez da tecla",
+      "descricao": "Acima de 100, o socorro vem antes do que está na mira, como uma porta.",
+      "min": -1000,
+      "max": 1000
+    },
     "tempo_escombros": {
-      "titulo": "Tirar dos escombros",
-      "descricao": "Quanto tempo segurar a ação para tirar a pessoa dos escombros.",
-      "min": 0.1,
+      "titulo": "Tempo para tirar dos escombros",
+      "descricao": "Quanto tempo o jogador segura a ação para soltar a pessoa. Soltar antes não perde o que já fez.",
+      "min": 0,
       "max": 600,
       "unidade": "s"
     },
     "tempo_estancar": {
-      "titulo": "Estancar",
-      "descricao": "Quanto tempo segurar a ação para estancar o sangramento.",
-      "min": 0.1,
+      "titulo": "Tempo para estancar",
+      "descricao": "Quanto dura a primeira etapa, que gasta uma bandagem.",
+      "min": 0,
       "max": 600,
       "unidade": "s"
     },
     "tempo_curativo": {
-      "titulo": "Fazer o curativo",
-      "descricao": "Quanto tempo segurar a ação para limpar a ferida e fechar o curativo.",
-      "min": 0.1,
+      "titulo": "Tempo do curativo",
+      "descricao": "Quanto dura a segunda etapa, que gasta um antisséptico.",
+      "min": 0,
       "max": 600,
       "unidade": "s"
     },
+    "bandagens": {
+      "titulo": "Bandagens",
+      "descricao": "Quantas o jogador tem ao começar. São as mesmas do cuidado dele.",
+      "min": 0,
+      "max": 99
+    },
+    "antissepticos": {
+      "titulo": "Antissépticos",
+      "descricao": "Quantos o jogador tem ao começar. São os mesmos do cuidado dele.",
+      "min": 0,
+      "max": 99
+    },
     "dica_escombros": {
-      "titulo": "Dica de escombros",
-      "descricao": "{a} é o nome da pessoa. {b} vira a tecla."
+      "titulo": "Dica nos escombros",
+      "descricao": "{a} vira o nome da pessoa e {b}, a tecla."
     },
     "dica_socorro": {
-      "titulo": "Dica de socorro",
-      "descricao": "{a} é o nome da pessoa. {b} vira a tecla."
+      "titulo": "Dica do socorro",
+      "descricao": "{a} vira o nome da pessoa e {b}, a tecla."
     },
     "aviso_livre": {
       "titulo": "Aviso ao tirar dos escombros",
-      "descricao": "{a} é o nome da pessoa."
+      "descricao": "{a} vira o nome da pessoa."
     },
     "aviso_estancou": {
-      "titulo": "Aviso entre as etapas",
-      "descricao": "Texto que aparece depois de estancar."
+      "titulo": "Aviso ao estancar",
+      "descricao": "Texto entre as duas etapas."
     },
     "aviso_estavel": {
       "titulo": "Aviso ao estabilizar",
-      "descricao": "{a} é o nome da pessoa."
+      "descricao": "{a} vira o nome da pessoa."
     },
     "aviso_interrompido": {
-      "titulo": "Aviso de interrupção",
-      "descricao": "Texto que aparece quando o jogador solta a tecla ou se afasta."
+      "titulo": "Aviso ao soltar",
+      "descricao": "Texto ao soltar antes do fim. Vazio, não aparece nada."
+    },
+    "aviso_sem_bandagem": {
+      "titulo": "Aviso sem bandagem",
+      "descricao": "Texto ao estancar sem bandagem."
+    },
+    "aviso_sem_antisseptico": {
+      "titulo": "Aviso sem antisséptico",
+      "descricao": "Texto ao fazer o curativo sem antisséptico."
     },
     "tempo_aviso": {
       "titulo": "Tempo do aviso",
@@ -76,213 +102,1659 @@
       "min": 0,
       "max": 30,
       "unidade": "s"
-    },
-    "bandagens": {
-      "titulo": "Bandagens ao começar",
-      "descricao": "Quantas o jogador já leva quando a partida começa.",
-      "min": 0,
-      "max": 99
-    },
-    "antissepticos": {
-      "titulo": "Antissépticos ao começar",
-      "descricao": "Quantos o jogador já leva quando a partida começa.",
-      "min": 0,
-      "max": 99
-    },
-    "aviso_sem_material": {
-      "titulo": "Aviso sem material",
-      "descricao": "Texto quando o jogador não tem com que socorrer."
     }
   },
   "graph": {
     "formato": 2,
     "nodes": [
-      {"id": "pedida", "type": "acao.pedida", "values": {"acao": "rescue", "grupo": "npc", "prioridade": 150}, "x": 12, "y": 12},
-      {"id": "nome", "type": "alvo.nome", "values": {}, "x": 572, "y": 366},
-      {"id": "estado", "type": "pessoa.estado", "values": {}, "x": 12, "y": 556},
-      {"id": "critica", "type": "valor.comparar_texto", "values": {"b": "critica"}, "x": 292, "y": 150},
-      {"id": "se_soterrada", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 12},
-      {"id": "cavar", "type": "acao.segurar", "values": {"acao": "rescue"}, "x": 572, "y": 12},
-      {"id": "tirar", "type": "pessoa.soterrar", "values": {"soterrada": false}, "x": 852, "y": 12},
-      {"id": "texto_livre", "type": "valor.texto", "values": {}, "x": 852, "y": 504},
-      {"id": "avisar_livre", "type": "tela.avisar", "values": {}, "x": 1132, "y": 12},
-      {"id": "se_critica", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 228},
-      {"id": "passar", "type": "acao.passar", "values": {}, "x": 852, "y": 176},
-      {"id": "estancar", "type": "acao.segurar", "values": {"acao": "rescue"}, "x": 852, "y": 288},
-      {"id": "avisar_estancou", "type": "tela.avisar", "values": {}, "x": 1132, "y": 176},
-      {"id": "curativo", "type": "acao.segurar", "values": {"acao": "rescue"}, "x": 1412, "y": 12},
-      {"id": "depois", "type": "pessoa.estado", "values": {}, "x": 1132, "y": 340},
-      {"id": "ainda", "type": "valor.comparar_texto", "values": {"b": "critica"}, "x": 1412, "y": 366},
-      {"id": "se_ainda", "type": "fluxo.condicao", "values": {}, "x": 1692, "y": 12},
-      {"id": "estabilizar", "type": "pessoa.mudar", "values": {"estado": "estavel"}, "x": 1972, "y": 12},
-      {"id": "texto_estavel", "type": "valor.texto", "values": {}, "x": 1972, "y": 478},
-      {"id": "avisar_estavel", "type": "tela.avisar", "values": {}, "x": 2252, "y": 12},
-      {"id": "interrompido", "type": "tela.avisar", "values": {}, "x": 1692, "y": 150},
-      {"id": "limpar_dica", "type": "tela.dica", "values": {"texto": ""}, "x": 2532, "y": 12},
-      {"id": "esqueceu", "type": "variavel.gravar", "values": {}, "variavel": "dica_aberta", "x": 2812, "y": 12},
-      {"id": "mirou", "type": "mira.mudou", "values": {"grupo": "npc"}, "x": 12, "y": 202},
-      {"id": "mudou", "type": "pessoa.mudou", "values": {}, "x": 12, "y": 366},
-      {"id": "agora", "type": "mira.alvo", "values": {"grupo": "npc"}, "x": 1132, "y": 530},
-      {"id": "se_achou", "type": "fluxo.condicao", "values": {}, "x": 1412, "y": 228},
-      {"id": "visto", "type": "pessoa.estado", "values": {}, "x": 1412, "y": 504},
-      {"id": "visto_nome", "type": "alvo.nome", "values": {}, "x": 1412, "y": 694},
-      {"id": "visto_critica", "type": "valor.comparar_texto", "values": {"b": "critica"}, "x": 1692, "y": 452},
-      {"id": "se_presa", "type": "fluxo.condicao", "values": {}, "x": 1692, "y": 314},
-      {"id": "se_grave", "type": "fluxo.condicao", "values": {}, "x": 1972, "y": 202},
-      {"id": "texto_presa", "type": "valor.texto", "values": {}, "x": 1692, "y": 590},
-      {"id": "mostrar_presa", "type": "tela.dica", "values": {}, "x": 1972, "y": 340},
-      {"id": "texto_grave", "type": "valor.texto", "values": {}, "x": 1972, "y": 642},
-      {"id": "mostrar_grave", "type": "tela.dica", "values": {}, "x": 2252, "y": 176},
-      {"id": "lembrar", "type": "variavel.gravar", "values": {}, "variavel": "dica_aberta", "x": 2532, "y": 150},
-      {"id": "aberta", "type": "variavel.ler", "values": {}, "variavel": "dica_aberta", "x": 1972, "y": 806},
-      {"id": "se_aberta", "type": "fluxo.condicao", "values": {}, "x": 2252, "y": 314},
-      {"id": "ler_alcance", "type": "variavel.ler", "values": {}, "variavel": "alcance", "x": 12, "y": 746},
-      {"id": "ler_tempo_escombros", "type": "variavel.ler", "values": {}, "variavel": "tempo_escombros", "x": 292, "y": 288},
-      {"id": "ler_aviso_livre", "type": "variavel.ler", "values": {}, "variavel": "aviso_livre", "x": 572, "y": 478},
-      {"id": "ler_tempo_aviso", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 852, "y": 668},
-      {"id": "ler_tempo_estancar", "type": "variavel.ler", "values": {}, "variavel": "tempo_estancar", "x": 572, "y": 590},
-      {"id": "ler_aviso_estancou", "type": "variavel.ler", "values": {}, "variavel": "aviso_estancou", "x": 852, "y": 780},
-      {"id": "ler_tempo_curativo", "type": "variavel.ler", "values": {}, "variavel": "tempo_curativo", "x": 1132, "y": 694},
-      {"id": "ler_aviso_estavel", "type": "variavel.ler", "values": {}, "variavel": "aviso_estavel", "x": 1692, "y": 754},
-      {"id": "ler_aviso_interrompido", "type": "variavel.ler", "values": {}, "variavel": "aviso_interrompido", "x": 1412, "y": 806},
-      {"id": "ler_dica_escombros", "type": "variavel.ler", "values": {}, "variavel": "dica_escombros", "x": 1412, "y": 918},
-      {"id": "ler_dica_socorro", "type": "variavel.ler", "values": {}, "variavel": "dica_socorro", "x": 1692, "y": 866},
-      {"id": "esqueceu_valor", "type": "valor.nao", "values": {"a": true}, "x": 2532, "y": 288},
-      {"id": "lembrar_valor", "type": "valor.nao", "values": {"a": false}, "x": 2252, "y": 452},
-      {"id": "tecla", "type": "acao.tecla", "values": {"acao": "rescue"}, "x": 852, "y": 1658},
-      {"id": "inicio", "type": "evento.inicio", "values": {}, "x": 852, "y": 1098},
-      {"id": "ler_bandagens", "type": "variavel.ler", "values": {}, "variavel": "bandagens", "x": 852, "y": 1756},
-      {"id": "dar_bandagens", "type": "item.mudar", "values": {"item": "bandagem", "onde": "mao"}, "x": 1132, "y": 1098},
-      {"id": "ler_antissepticos", "type": "variavel.ler", "values": {}, "variavel": "antissepticos", "x": 1132, "y": 1414},
-      {"id": "dar_antissepticos", "type": "item.mudar", "values": {"item": "antisseptico", "onde": "mao"}, "x": 1412, "y": 1098},
-      {"id": "ha_bandagem", "type": "item.quantidade", "values": {"item": "bandagem", "onde": "mao"}, "x": 12, "y": 1098},
-      {"id": "tem_bandagem", "type": "valor.comparar", "values": {"b": 0}, "operacao": ">", "x": 292, "y": 1098},
-      {"id": "ha_antisseptico", "type": "item.quantidade", "values": {"item": "antisseptico", "onde": "mao"}, "x": 12, "y": 1220},
-      {"id": "tem_antisseptico", "type": "valor.comparar", "values": {"b": 0}, "operacao": ">", "x": 292, "y": 1220},
-      {"id": "tem_os_dois", "type": "valor.e", "values": {}, "x": 572, "y": 1098},
-      {"id": "se_tem", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 1196},
-      {"id": "ler_aviso_sem_material", "type": "variavel.ler", "values": {}, "variavel": "aviso_sem_material", "x": 852, "y": 1854},
-      {"id": "ler_tempo_aviso_2", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 852, "y": 1952},
-      {"id": "sem_material", "type": "tela.avisar", "values": {}, "x": 1132, "y": 1268},
-      {"id": "gastar_bandagem", "type": "item.mudar", "values": {"item": "bandagem", "onde": "mao", "quantidade": -1}, "x": 852, "y": 1318},
-      {"id": "gastar_antisseptico", "type": "item.mudar", "values": {"item": "antisseptico", "onde": "mao", "quantidade": -1}, "x": 852, "y": 1488}
+      {
+        "id": "inicio",
+        "type": "evento.inicio",
+        "values": {},
+        "x": 12,
+        "y": 12
+      },
+      {
+        "id": "dar_bandagens",
+        "type": "item.mudar",
+        "values": {
+          "item": "bandagem",
+          "onde": "mao"
+        },
+        "x": 312,
+        "y": 12
+      },
+      {
+        "id": "dar_bandagens_quantidade",
+        "type": "valor.calcular",
+        "values": {},
+        "operacao": "menos",
+        "x": 312,
+        "y": 168
+      },
+      {
+        "id": "ler_bandagens",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "bandagens",
+        "x": 312,
+        "y": 276
+      },
+      {
+        "id": "dar_bandagens_quantidade_b",
+        "type": "item.quantidade",
+        "values": {
+          "item": "bandagem",
+          "onde": "mao"
+        },
+        "x": 312,
+        "y": 360
+      },
+      {
+        "id": "dar_antissepticos",
+        "type": "item.mudar",
+        "values": {
+          "item": "antisseptico",
+          "onde": "mao"
+        },
+        "x": 612,
+        "y": 12
+      },
+      {
+        "id": "dar_antissepticos_quantidade",
+        "type": "valor.calcular",
+        "values": {},
+        "operacao": "menos",
+        "x": 612,
+        "y": 168
+      },
+      {
+        "id": "ler_antissepticos",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "antissepticos",
+        "x": 612,
+        "y": 276
+      },
+      {
+        "id": "dar_antissepticos_quantidade_b",
+        "type": "item.quantidade",
+        "values": {
+          "item": "antisseptico",
+          "onde": "mao"
+        },
+        "x": 612,
+        "y": 360
+      },
+      {
+        "id": "pedida",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "rescue"
+        },
+        "x": 12,
+        "y": 492
+      },
+      {
+        "id": "ler_vez",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "vez",
+        "x": 12,
+        "y": 648
+      },
+      {
+        "id": "esquecer",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "achou",
+        "x": 312,
+        "y": 492
+      },
+      {
+        "id": "esquecer_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": true
+        },
+        "x": 312,
+        "y": 600
+      },
+      {
+        "id": "cada",
+        "type": "fluxo.para_cada",
+        "values": {
+          "grupo": "npc"
+        },
+        "x": 612,
+        "y": 492
+      },
+      {
+        "id": "se_precisa",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 912,
+        "y": 492
+      },
+      {
+        "id": "se_precisa_teste",
+        "type": "valor.e",
+        "values": {},
+        "x": 912,
+        "y": 600
+      },
+      {
+        "id": "se_precisa_teste_a",
+        "type": "valor.nao",
+        "values": {},
+        "x": 912,
+        "y": 708
+      },
+      {
+        "id": "ler_achou",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "achou",
+        "x": 912,
+        "y": 792
+      },
+      {
+        "id": "se_precisa_teste_b",
+        "type": "valor.ou",
+        "values": {},
+        "x": 912,
+        "y": 876
+      },
+      {
+        "id": "se_precisa_teste_b_a",
+        "type": "valor.e",
+        "values": {},
+        "x": 912,
+        "y": 984
+      },
+      {
+        "id": "se_precisa_teste_b_a_a",
+        "type": "pessoa.estado",
+        "values": {},
+        "x": 912,
+        "y": 1092
+      },
+      {
+        "id": "se_precisa_teste_b_a_b",
+        "type": "valor.comparar",
+        "values": {},
+        "operacao": "≤",
+        "x": 912,
+        "y": 1272
+      },
+      {
+        "id": "se_precisa_teste_b_a_b_a",
+        "type": "alvo.distancia",
+        "values": {},
+        "x": 912,
+        "y": 1380
+      },
+      {
+        "id": "se_precisa_teste_b_a_b_a_a",
+        "type": "jogador.quem",
+        "values": {},
+        "x": 912,
+        "y": 1488
+      },
+      {
+        "id": "ler_alcance",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance",
+        "x": 912,
+        "y": 1572
+      },
+      {
+        "id": "se_precisa_teste_b_b",
+        "type": "valor.e",
+        "values": {},
+        "x": 912,
+        "y": 1656
+      },
+      {
+        "id": "se_precisa_teste_b_b_a",
+        "type": "valor.comparar_texto",
+        "values": {
+          "b": "critica"
+        },
+        "x": 912,
+        "y": 1764
+      },
+      {
+        "id": "se_precisa_teste_b_b_a_a",
+        "type": "pessoa.estado",
+        "values": {},
+        "x": 912,
+        "y": 1872
+      },
+      {
+        "id": "se_precisa_teste_b_b_b",
+        "type": "alvo.ve",
+        "values": {
+          "angulo": 66
+        },
+        "x": 912,
+        "y": 2052
+      },
+      {
+        "id": "se_precisa_teste_b_b_b_de",
+        "type": "jogador.quem",
+        "values": {},
+        "x": 912,
+        "y": 2208
+      },
+      {
+        "id": "achar",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "achou",
+        "x": 1212,
+        "y": 492
+      },
+      {
+        "id": "achar_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": false
+        },
+        "x": 1212,
+        "y": 600
+      },
+      {
+        "id": "se_soterrada",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1512,
+        "y": 492
+      },
+      {
+        "id": "se_soterrada_teste",
+        "type": "pessoa.estado",
+        "values": {},
+        "x": 1512,
+        "y": 600
+      },
+      {
+        "id": "cavar",
+        "type": "pessoa.socorrer",
+        "values": {
+          "acao": "rescue"
+        },
+        "x": 1812,
+        "y": 492
+      },
+      {
+        "id": "ler_tempo_escombros",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_escombros",
+        "x": 1812,
+        "y": 672
+      },
+      {
+        "id": "ler_alcance_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance",
+        "x": 1812,
+        "y": 756
+      },
+      {
+        "id": "tirar",
+        "type": "pessoa.soterrar",
+        "values": {
+          "soterrada": false
+        },
+        "x": 2112,
+        "y": 492
+      },
+      {
+        "id": "avisar_livre",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 2412,
+        "y": 492
+      },
+      {
+        "id": "avisar_livre_texto",
+        "type": "valor.texto",
+        "values": {},
+        "x": 2412,
+        "y": 624
+      },
+      {
+        "id": "ler_aviso_livre",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_livre",
+        "x": 2412,
+        "y": 780
+      },
+      {
+        "id": "avisar_livre_texto_a",
+        "type": "alvo.nome",
+        "values": {},
+        "x": 2412,
+        "y": 864
+      },
+      {
+        "id": "ler_tempo_aviso",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 2412,
+        "y": 948
+      },
+      {
+        "id": "se_grave",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 2712,
+        "y": 492
+      },
+      {
+        "id": "se_grave_teste",
+        "type": "valor.comparar_texto",
+        "values": {
+          "b": "critica"
+        },
+        "x": 2712,
+        "y": 600
+      },
+      {
+        "id": "se_grave_teste_a",
+        "type": "pessoa.estado",
+        "values": {},
+        "x": 2712,
+        "y": 708
+      },
+      {
+        "id": "mostrar_ainda",
+        "type": "tela.dica",
+        "values": {},
+        "x": 3012,
+        "y": 492
+      },
+      {
+        "id": "mostrar_ainda_texto",
+        "type": "valor.texto",
+        "values": {},
+        "x": 3012,
+        "y": 600
+      },
+      {
+        "id": "ler_dica_socorro",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "dica_socorro",
+        "x": 3012,
+        "y": 756
+      },
+      {
+        "id": "mostrar_ainda_texto_a",
+        "type": "alvo.nome",
+        "values": {},
+        "x": 3012,
+        "y": 840
+      },
+      {
+        "id": "mostrar_ainda_texto_b",
+        "type": "acao.tecla",
+        "values": {
+          "acao": "rescue"
+        },
+        "x": 3012,
+        "y": 924
+      },
+      {
+        "id": "se_curativo",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1812,
+        "y": 840
+      },
+      {
+        "id": "se_curativo_teste",
+        "type": "pessoa.estado",
+        "values": {},
+        "x": 1812,
+        "y": 948
+      },
+      {
+        "id": "estancar",
+        "type": "pessoa.socorrer",
+        "values": {
+          "acao": "rescue"
+        },
+        "x": 2112,
+        "y": 1272
+      },
+      {
+        "id": "ler_tempo_estancar",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_estancar",
+        "x": 2112,
+        "y": 1452
+      },
+      {
+        "id": "ler_alcance_3",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance",
+        "x": 2112,
+        "y": 1536
+      },
+      {
+        "id": "gastar_bandagem",
+        "type": "item.mudar",
+        "values": {
+          "item": "bandagem",
+          "onde": "mao",
+          "quantidade": -1
+        },
+        "x": 2412,
+        "y": 1428
+      },
+      {
+        "id": "sem_bandagem",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 2712,
+        "y": 1176
+      },
+      {
+        "id": "ler_aviso_sem_bandagem",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_sem_bandagem",
+        "x": 2712,
+        "y": 1308
+      },
+      {
+        "id": "ler_tempo_aviso_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 2712,
+        "y": 1392
+      },
+      {
+        "id": "por_curativo",
+        "type": "pessoa.curativo",
+        "values": {
+          "posto": true
+        },
+        "x": 2712,
+        "y": 1044
+      },
+      {
+        "id": "avisar_estancou",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 3012,
+        "y": 1572
+      },
+      {
+        "id": "ler_aviso_estancou",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_estancou",
+        "x": 3012,
+        "y": 1704
+      },
+      {
+        "id": "ler_tempo_aviso_3",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 3012,
+        "y": 1788
+      },
+      {
+        "id": "tratar",
+        "type": "pessoa.socorrer",
+        "values": {
+          "acao": "rescue"
+        },
+        "x": 2112,
+        "y": 924
+      },
+      {
+        "id": "ler_tempo_curativo",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_curativo",
+        "x": 2112,
+        "y": 1104
+      },
+      {
+        "id": "ler_alcance_4",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance",
+        "x": 2112,
+        "y": 1188
+      },
+      {
+        "id": "se_ainda",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 2412,
+        "y": 1032
+      },
+      {
+        "id": "se_ainda_teste",
+        "type": "valor.comparar_texto",
+        "values": {
+          "b": "critica"
+        },
+        "x": 2412,
+        "y": 1140
+      },
+      {
+        "id": "se_ainda_teste_a",
+        "type": "pessoa.estado",
+        "values": {},
+        "x": 2412,
+        "y": 1248
+      },
+      {
+        "id": "gastar_antisseptico",
+        "type": "item.mudar",
+        "values": {
+          "item": "antisseptico",
+          "onde": "mao",
+          "quantidade": -1
+        },
+        "x": 2712,
+        "y": 888
+      },
+      {
+        "id": "sem_antisseptico",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 3012,
+        "y": 1272
+      },
+      {
+        "id": "ler_aviso_sem_antisseptico",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_sem_antisseptico",
+        "x": 3012,
+        "y": 1404
+      },
+      {
+        "id": "ler_tempo_aviso_4",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 3012,
+        "y": 1488
+      },
+      {
+        "id": "estabilizar",
+        "type": "pessoa.mudar",
+        "values": {
+          "estado": "estavel"
+        },
+        "x": 3012,
+        "y": 1116
+      },
+      {
+        "id": "avisar_estavel",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 3312,
+        "y": 684
+      },
+      {
+        "id": "avisar_estavel_texto",
+        "type": "valor.texto",
+        "values": {},
+        "x": 3312,
+        "y": 816
+      },
+      {
+        "id": "ler_aviso_estavel",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_estavel",
+        "x": 3312,
+        "y": 972
+      },
+      {
+        "id": "avisar_estavel_texto_a",
+        "type": "alvo.nome",
+        "values": {},
+        "x": 3312,
+        "y": 1056
+      },
+      {
+        "id": "ler_tempo_aviso_5",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 3312,
+        "y": 1140
+      },
+      {
+        "id": "interrompido",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 2112,
+        "y": 624
+      },
+      {
+        "id": "ler_aviso_interrompido",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_interrompido",
+        "x": 2112,
+        "y": 756
+      },
+      {
+        "id": "ler_tempo_aviso_6",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 2112,
+        "y": 840
+      },
+      {
+        "id": "se_ninguem",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 912,
+        "y": 2292
+      },
+      {
+        "id": "ler_achou_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "achou",
+        "x": 912,
+        "y": 2400
+      },
+      {
+        "id": "passar",
+        "type": "acao.passar",
+        "values": {},
+        "x": 1212,
+        "y": 684
+      },
+      {
+        "id": "mirou",
+        "type": "mira.mudou",
+        "values": {
+          "grupo": "npc"
+        },
+        "x": 12,
+        "y": 2508
+      },
+      {
+        "id": "ler_alcance_5",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance",
+        "x": 12,
+        "y": 2640
+      },
+      {
+        "id": "mudou",
+        "type": "pessoa.mudou",
+        "values": {},
+        "x": 12,
+        "y": 3876
+      },
+      {
+        "id": "se_mira",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 2508
+      },
+      {
+        "id": "se_mira_teste",
+        "type": "mira.alvo",
+        "values": {
+          "grupo": "npc"
+        },
+        "x": 312,
+        "y": 2616
+      },
+      {
+        "id": "ler_alcance_6",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance",
+        "x": 312,
+        "y": 2748
+      },
+      {
+        "id": "se_presa",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 612,
+        "y": 2508
+      },
+      {
+        "id": "se_presa_teste",
+        "type": "pessoa.estado",
+        "values": {},
+        "x": 612,
+        "y": 2616
+      },
+      {
+        "id": "se_presa_teste_pessoa",
+        "type": "mira.alvo",
+        "values": {
+          "grupo": "npc"
+        },
+        "x": 612,
+        "y": 2796
+      },
+      {
+        "id": "ler_alcance_7",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance",
+        "x": 612,
+        "y": 2928
+      },
+      {
+        "id": "se_mal",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 912,
+        "y": 3240
+      },
+      {
+        "id": "se_mal_teste",
+        "type": "valor.comparar_texto",
+        "values": {
+          "b": "critica"
+        },
+        "x": 912,
+        "y": 3348
+      },
+      {
+        "id": "se_mal_teste_a",
+        "type": "pessoa.estado",
+        "values": {},
+        "x": 912,
+        "y": 3456
+      },
+      {
+        "id": "se_mal_teste_a_pessoa",
+        "type": "mira.alvo",
+        "values": {
+          "grupo": "npc"
+        },
+        "x": 912,
+        "y": 3636
+      },
+      {
+        "id": "ler_alcance_8",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance",
+        "x": 912,
+        "y": 3768
+      },
+      {
+        "id": "mostrar_presa",
+        "type": "tela.dica",
+        "values": {},
+        "x": 912,
+        "y": 2508
+      },
+      {
+        "id": "mostrar_presa_texto",
+        "type": "valor.texto",
+        "values": {},
+        "x": 912,
+        "y": 2616
+      },
+      {
+        "id": "ler_dica_escombros",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "dica_escombros",
+        "x": 912,
+        "y": 2772
+      },
+      {
+        "id": "mostrar_presa_texto_a",
+        "type": "alvo.nome",
+        "values": {},
+        "x": 912,
+        "y": 2856
+      },
+      {
+        "id": "mostrar_presa_texto_a_alvo",
+        "type": "mira.alvo",
+        "values": {
+          "grupo": "npc"
+        },
+        "x": 912,
+        "y": 2940
+      },
+      {
+        "id": "ler_alcance_9",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance",
+        "x": 912,
+        "y": 3072
+      },
+      {
+        "id": "mostrar_presa_texto_b",
+        "type": "acao.tecla",
+        "values": {
+          "acao": "rescue"
+        },
+        "x": 912,
+        "y": 3156
+      },
+      {
+        "id": "mostrar_mal",
+        "type": "tela.dica",
+        "values": {},
+        "x": 1212,
+        "y": 2700
+      },
+      {
+        "id": "mostrar_mal_texto",
+        "type": "valor.texto",
+        "values": {},
+        "x": 1212,
+        "y": 2808
+      },
+      {
+        "id": "ler_dica_socorro_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "dica_socorro",
+        "x": 1212,
+        "y": 2964
+      },
+      {
+        "id": "mostrar_mal_texto_a",
+        "type": "alvo.nome",
+        "values": {},
+        "x": 1212,
+        "y": 3048
+      },
+      {
+        "id": "mostrar_mal_texto_a_alvo",
+        "type": "mira.alvo",
+        "values": {
+          "grupo": "npc"
+        },
+        "x": 1212,
+        "y": 3132
+      },
+      {
+        "id": "ler_alcance_10",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance",
+        "x": 1212,
+        "y": 3264
+      },
+      {
+        "id": "mostrar_mal_texto_b",
+        "type": "acao.tecla",
+        "values": {
+          "acao": "rescue"
+        },
+        "x": 1212,
+        "y": 3348
+      },
+      {
+        "id": "lembrar",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "dica_aberta",
+        "x": 1212,
+        "y": 2508
+      },
+      {
+        "id": "lembrar_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": false
+        },
+        "x": 1212,
+        "y": 2616
+      },
+      {
+        "id": "se_aberta",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 612,
+        "y": 3012
+      },
+      {
+        "id": "ler_dica_aberta",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "dica_aberta",
+        "x": 612,
+        "y": 3120
+      },
+      {
+        "id": "limpar_dica",
+        "type": "tela.dica",
+        "values": {
+          "texto": ""
+        },
+        "x": 3012,
+        "y": 1008
+      },
+      {
+        "id": "apagou",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "dica_aberta",
+        "x": 3312,
+        "y": 492
+      },
+      {
+        "id": "apagou_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": true
+        },
+        "x": 3312,
+        "y": 600
+      }
     ],
     "edges": [
-      ["pedida.alvo", "estado.pessoa"],
-      ["pedida.alvo", "nome.alvo"],
-      ["pedida.saida", "se_soterrada.entrada"],
-      ["estado.soterrada", "se_soterrada.teste"],
-      ["se_soterrada.verdadeiro", "cavar.entrada"],
-      ["pedida.alvo", "cavar.alvo"],
-      ["cavar.completa", "tirar.entrada"],
-      ["pedida.alvo", "tirar.pessoa"],
-      ["tirar.saida", "avisar_livre.entrada"],
-      ["nome.nome", "texto_livre.a"],
-      ["texto_livre.texto", "avisar_livre.texto"],
-      ["avisar_livre.saida", "se_achou.entrada"],
-      ["cavar.interrompida", "interrompido.entrada"],
-      ["se_soterrada.falso", "se_critica.entrada"],
-      ["estado.estado", "critica.a"],
-      ["critica.resultado", "se_critica.teste"],
-      ["se_critica.falso", "passar.entrada"],
-      ["pedida.alvo", "estancar.alvo"],
-      ["estancar.interrompida", "interrompido.entrada"],
-      ["avisar_estancou.saida", "curativo.entrada"],
-      ["pedida.alvo", "curativo.alvo"],
-      ["curativo.interrompida", "interrompido.entrada"],
-      ["curativo.completa", "se_ainda.entrada"],
-      ["pedida.alvo", "depois.pessoa"],
-      ["depois.estado", "ainda.a"],
-      ["ainda.resultado", "se_ainda.teste"],
-      ["pedida.alvo", "estabilizar.pessoa"],
-      ["estabilizar.saida", "avisar_estavel.entrada"],
-      ["nome.nome", "texto_estavel.a"],
-      ["texto_estavel.texto", "avisar_estavel.texto"],
-      ["avisar_estavel.saida", "limpar_dica.entrada"],
-      ["limpar_dica.saida", "esqueceu.entrada"],
-      ["mirou.saida", "se_achou.entrada"],
-      ["mudou.saida", "se_achou.entrada"],
-      ["agora.achou", "se_achou.teste"],
-      ["agora.alvo", "visto.pessoa"],
-      ["agora.alvo", "visto_nome.alvo"],
-      ["se_achou.verdadeiro", "se_presa.entrada"],
-      ["visto.soterrada", "se_presa.teste"],
-      ["se_presa.verdadeiro", "mostrar_presa.entrada"],
-      ["visto_nome.nome", "texto_presa.a"],
-      ["texto_presa.texto", "mostrar_presa.texto"],
-      ["mostrar_presa.saida", "lembrar.entrada"],
-      ["se_presa.falso", "se_grave.entrada"],
-      ["visto.estado", "visto_critica.a"],
-      ["visto_critica.resultado", "se_grave.teste"],
-      ["se_grave.verdadeiro", "mostrar_grave.entrada"],
-      ["visto_nome.nome", "texto_grave.a"],
-      ["texto_grave.texto", "mostrar_grave.texto"],
-      ["mostrar_grave.saida", "lembrar.entrada"],
-      ["se_achou.falso", "se_aberta.entrada"],
-      ["se_grave.falso", "se_aberta.entrada"],
-      ["aberta.valor", "se_aberta.teste"],
-      ["se_aberta.verdadeiro", "limpar_dica.entrada"],
-      ["ler_alcance.valor", "pedida.alcance"],
-      ["ler_tempo_escombros.valor", "cavar.segundos"],
-      ["ler_alcance.valor", "cavar.alcance"],
-      ["ler_aviso_livre.valor", "texto_livre.modelo"],
-      ["ler_tempo_aviso.valor", "avisar_livre.segundos"],
-      ["ler_tempo_estancar.valor", "estancar.segundos"],
-      ["ler_alcance.valor", "estancar.alcance"],
-      ["ler_aviso_estancou.valor", "avisar_estancou.texto"],
-      ["ler_tempo_aviso.valor", "avisar_estancou.segundos"],
-      ["ler_tempo_curativo.valor", "curativo.segundos"],
-      ["ler_alcance.valor", "curativo.alcance"],
-      ["ler_aviso_estavel.valor", "texto_estavel.modelo"],
-      ["ler_tempo_aviso.valor", "avisar_estavel.segundos"],
-      ["ler_aviso_interrompido.valor", "interrompido.texto"],
-      ["ler_tempo_aviso.valor", "interrompido.segundos"],
-      ["ler_alcance.valor", "mirou.alcance"],
-      ["ler_alcance.valor", "agora.alcance"],
-      ["ler_dica_escombros.valor", "texto_presa.modelo"],
-      ["ler_dica_socorro.valor", "texto_grave.modelo"],
-      ["esqueceu_valor.resultado", "esqueceu.valor"],
-      ["lembrar_valor.resultado", "lembrar.valor"],
-      ["tecla.tecla", "texto_presa.b"],
-      ["tecla.tecla", "texto_grave.b"],
-      ["ler_bandagens.valor", "dar_bandagens.quantidade"],
-      ["ler_antissepticos.valor", "dar_antissepticos.quantidade"],
-      ["inicio.saida", "dar_bandagens.entrada"],
-      ["dar_bandagens.feito", "dar_antissepticos.entrada"],
-      ["ha_bandagem.quantidade", "tem_bandagem.a"],
-      ["ha_antisseptico.quantidade", "tem_antisseptico.a"],
-      ["tem_bandagem.resultado", "tem_os_dois.a"],
-      ["tem_antisseptico.resultado", "tem_os_dois.b"],
-      ["tem_os_dois.resultado", "se_tem.teste"],
-      ["ler_aviso_sem_material.valor", "sem_material.texto"],
-      ["ler_tempo_aviso_2.valor", "sem_material.segundos"],
-      ["se_critica.verdadeiro", "se_tem.entrada"],
-      ["se_tem.verdadeiro", "estancar.entrada"],
-      ["se_tem.falso", "sem_material.entrada"],
-      ["estancar.completa", "gastar_bandagem.entrada"],
-      ["gastar_bandagem.feito", "avisar_estancou.entrada"],
-      ["gastar_bandagem.recusado", "sem_material.entrada"],
-      ["se_ainda.verdadeiro", "gastar_antisseptico.entrada"],
-      ["gastar_antisseptico.feito", "estabilizar.entrada"],
-      ["gastar_antisseptico.recusado", "sem_material.entrada"]
+      [
+        "inicio.saida",
+        "dar_bandagens.entrada"
+      ],
+      [
+        "ler_bandagens.valor",
+        "dar_bandagens_quantidade.a"
+      ],
+      [
+        "dar_bandagens_quantidade_b.quantidade",
+        "dar_bandagens_quantidade.b"
+      ],
+      [
+        "dar_bandagens_quantidade.resultado",
+        "dar_bandagens.quantidade"
+      ],
+      [
+        "dar_bandagens.feito",
+        "dar_antissepticos.entrada"
+      ],
+      [
+        "dar_bandagens.recusado",
+        "dar_antissepticos.entrada"
+      ],
+      [
+        "ler_antissepticos.valor",
+        "dar_antissepticos_quantidade.a"
+      ],
+      [
+        "dar_antissepticos_quantidade_b.quantidade",
+        "dar_antissepticos_quantidade.b"
+      ],
+      [
+        "dar_antissepticos_quantidade.resultado",
+        "dar_antissepticos.quantidade"
+      ],
+      [
+        "ler_vez.valor",
+        "pedida.prioridade"
+      ],
+      [
+        "pedida.saida",
+        "esquecer.entrada"
+      ],
+      [
+        "esquecer_valor.resultado",
+        "esquecer.valor"
+      ],
+      [
+        "esquecer.saida",
+        "cada.entrada"
+      ],
+      [
+        "cada.corpo",
+        "se_precisa.entrada"
+      ],
+      [
+        "cada.fim",
+        "se_ninguem.entrada"
+      ],
+      [
+        "ler_achou.valor",
+        "se_precisa_teste_a.a"
+      ],
+      [
+        "se_precisa_teste_a.resultado",
+        "se_precisa_teste.a"
+      ],
+      [
+        "cada.alvo",
+        "se_precisa_teste_b_a_a.pessoa"
+      ],
+      [
+        "se_precisa_teste_b_a_a.soterrada",
+        "se_precisa_teste_b_a.a"
+      ],
+      [
+        "se_precisa_teste_b_a_b_a_a.jogador",
+        "se_precisa_teste_b_a_b_a.a"
+      ],
+      [
+        "cada.alvo",
+        "se_precisa_teste_b_a_b_a.b"
+      ],
+      [
+        "se_precisa_teste_b_a_b_a.metros",
+        "se_precisa_teste_b_a_b.a"
+      ],
+      [
+        "ler_alcance.valor",
+        "se_precisa_teste_b_a_b.b"
+      ],
+      [
+        "se_precisa_teste_b_a_b.resultado",
+        "se_precisa_teste_b_a.b"
+      ],
+      [
+        "se_precisa_teste_b_a.resultado",
+        "se_precisa_teste_b.a"
+      ],
+      [
+        "cada.alvo",
+        "se_precisa_teste_b_b_a_a.pessoa"
+      ],
+      [
+        "se_precisa_teste_b_b_a_a.estado",
+        "se_precisa_teste_b_b_a.a"
+      ],
+      [
+        "se_precisa_teste_b_b_a.resultado",
+        "se_precisa_teste_b_b.a"
+      ],
+      [
+        "se_precisa_teste_b_b_b_de.jogador",
+        "se_precisa_teste_b_b_b.de"
+      ],
+      [
+        "cada.alvo",
+        "se_precisa_teste_b_b_b.ate"
+      ],
+      [
+        "ler_alcance.valor",
+        "se_precisa_teste_b_b_b.alcance"
+      ],
+      [
+        "se_precisa_teste_b_b_b.resultado",
+        "se_precisa_teste_b_b.b"
+      ],
+      [
+        "se_precisa_teste_b_b.resultado",
+        "se_precisa_teste_b.b"
+      ],
+      [
+        "se_precisa_teste_b.resultado",
+        "se_precisa_teste.b"
+      ],
+      [
+        "se_precisa_teste.resultado",
+        "se_precisa.teste"
+      ],
+      [
+        "se_precisa.verdadeiro",
+        "achar.entrada"
+      ],
+      [
+        "achar_valor.resultado",
+        "achar.valor"
+      ],
+      [
+        "achar.saida",
+        "se_soterrada.entrada"
+      ],
+      [
+        "cada.alvo",
+        "se_soterrada_teste.pessoa"
+      ],
+      [
+        "se_soterrada_teste.soterrada",
+        "se_soterrada.teste"
+      ],
+      [
+        "se_soterrada.verdadeiro",
+        "cavar.entrada"
+      ],
+      [
+        "se_soterrada.falso",
+        "se_curativo.entrada"
+      ],
+      [
+        "cada.alvo",
+        "cavar.pessoa"
+      ],
+      [
+        "ler_tempo_escombros.valor",
+        "cavar.segundos"
+      ],
+      [
+        "ler_alcance_2.valor",
+        "cavar.alcance"
+      ],
+      [
+        "cavar.completa",
+        "tirar.entrada"
+      ],
+      [
+        "cavar.interrompida",
+        "interrompido.entrada"
+      ],
+      [
+        "cada.alvo",
+        "tirar.pessoa"
+      ],
+      [
+        "tirar.saida",
+        "avisar_livre.entrada"
+      ],
+      [
+        "ler_aviso_livre.valor",
+        "avisar_livre_texto.modelo"
+      ],
+      [
+        "cada.alvo",
+        "avisar_livre_texto_a.alvo"
+      ],
+      [
+        "avisar_livre_texto_a.nome",
+        "avisar_livre_texto.a"
+      ],
+      [
+        "avisar_livre_texto.texto",
+        "avisar_livre.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_livre.segundos"
+      ],
+      [
+        "avisar_livre.saida",
+        "se_grave.entrada"
+      ],
+      [
+        "cada.alvo",
+        "se_grave_teste_a.pessoa"
+      ],
+      [
+        "se_grave_teste_a.estado",
+        "se_grave_teste.a"
+      ],
+      [
+        "se_grave_teste.resultado",
+        "se_grave.teste"
+      ],
+      [
+        "se_grave.verdadeiro",
+        "mostrar_ainda.entrada"
+      ],
+      [
+        "se_grave.falso",
+        "limpar_dica.entrada"
+      ],
+      [
+        "ler_dica_socorro.valor",
+        "mostrar_ainda_texto.modelo"
+      ],
+      [
+        "cada.alvo",
+        "mostrar_ainda_texto_a.alvo"
+      ],
+      [
+        "mostrar_ainda_texto_a.nome",
+        "mostrar_ainda_texto.a"
+      ],
+      [
+        "mostrar_ainda_texto_b.tecla",
+        "mostrar_ainda_texto.b"
+      ],
+      [
+        "mostrar_ainda_texto.texto",
+        "mostrar_ainda.texto"
+      ],
+      [
+        "mostrar_ainda.saida",
+        "se_curativo.entrada"
+      ],
+      [
+        "cada.alvo",
+        "se_curativo_teste.pessoa"
+      ],
+      [
+        "se_curativo_teste.curativo",
+        "se_curativo.teste"
+      ],
+      [
+        "se_curativo.verdadeiro",
+        "tratar.entrada"
+      ],
+      [
+        "se_curativo.falso",
+        "estancar.entrada"
+      ],
+      [
+        "cada.alvo",
+        "estancar.pessoa"
+      ],
+      [
+        "ler_tempo_estancar.valor",
+        "estancar.segundos"
+      ],
+      [
+        "ler_alcance_3.valor",
+        "estancar.alcance"
+      ],
+      [
+        "estancar.completa",
+        "gastar_bandagem.entrada"
+      ],
+      [
+        "estancar.interrompida",
+        "interrompido.entrada"
+      ],
+      [
+        "gastar_bandagem.feito",
+        "por_curativo.entrada"
+      ],
+      [
+        "gastar_bandagem.recusado",
+        "sem_bandagem.entrada"
+      ],
+      [
+        "ler_aviso_sem_bandagem.valor",
+        "sem_bandagem.texto"
+      ],
+      [
+        "ler_tempo_aviso_2.valor",
+        "sem_bandagem.segundos"
+      ],
+      [
+        "cada.alvo",
+        "por_curativo.pessoa"
+      ],
+      [
+        "por_curativo.saida",
+        "avisar_estancou.entrada"
+      ],
+      [
+        "ler_aviso_estancou.valor",
+        "avisar_estancou.texto"
+      ],
+      [
+        "ler_tempo_aviso_3.valor",
+        "avisar_estancou.segundos"
+      ],
+      [
+        "avisar_estancou.saida",
+        "tratar.entrada"
+      ],
+      [
+        "cada.alvo",
+        "tratar.pessoa"
+      ],
+      [
+        "ler_tempo_curativo.valor",
+        "tratar.segundos"
+      ],
+      [
+        "ler_alcance_4.valor",
+        "tratar.alcance"
+      ],
+      [
+        "tratar.completa",
+        "se_ainda.entrada"
+      ],
+      [
+        "tratar.interrompida",
+        "interrompido.entrada"
+      ],
+      [
+        "cada.alvo",
+        "se_ainda_teste_a.pessoa"
+      ],
+      [
+        "se_ainda_teste_a.estado",
+        "se_ainda_teste.a"
+      ],
+      [
+        "se_ainda_teste.resultado",
+        "se_ainda.teste"
+      ],
+      [
+        "se_ainda.verdadeiro",
+        "gastar_antisseptico.entrada"
+      ],
+      [
+        "gastar_antisseptico.feito",
+        "estabilizar.entrada"
+      ],
+      [
+        "gastar_antisseptico.recusado",
+        "sem_antisseptico.entrada"
+      ],
+      [
+        "ler_aviso_sem_antisseptico.valor",
+        "sem_antisseptico.texto"
+      ],
+      [
+        "ler_tempo_aviso_4.valor",
+        "sem_antisseptico.segundos"
+      ],
+      [
+        "cada.alvo",
+        "estabilizar.pessoa"
+      ],
+      [
+        "estabilizar.saida",
+        "avisar_estavel.entrada"
+      ],
+      [
+        "ler_aviso_estavel.valor",
+        "avisar_estavel_texto.modelo"
+      ],
+      [
+        "cada.alvo",
+        "avisar_estavel_texto_a.alvo"
+      ],
+      [
+        "avisar_estavel_texto_a.nome",
+        "avisar_estavel_texto.a"
+      ],
+      [
+        "avisar_estavel_texto.texto",
+        "avisar_estavel.texto"
+      ],
+      [
+        "ler_tempo_aviso_5.valor",
+        "avisar_estavel.segundos"
+      ],
+      [
+        "avisar_estavel.saida",
+        "limpar_dica.entrada"
+      ],
+      [
+        "ler_aviso_interrompido.valor",
+        "interrompido.texto"
+      ],
+      [
+        "ler_tempo_aviso_6.valor",
+        "interrompido.segundos"
+      ],
+      [
+        "ler_achou_2.valor",
+        "se_ninguem.teste"
+      ],
+      [
+        "se_ninguem.falso",
+        "passar.entrada"
+      ],
+      [
+        "ler_alcance_5.valor",
+        "mirou.alcance"
+      ],
+      [
+        "mirou.saida",
+        "se_mira.entrada"
+      ],
+      [
+        "mudou.saida",
+        "se_mira.entrada"
+      ],
+      [
+        "ler_alcance_6.valor",
+        "se_mira_teste.alcance"
+      ],
+      [
+        "se_mira_teste.achou",
+        "se_mira.teste"
+      ],
+      [
+        "se_mira.verdadeiro",
+        "se_presa.entrada"
+      ],
+      [
+        "se_mira.falso",
+        "se_aberta.entrada"
+      ],
+      [
+        "ler_alcance_7.valor",
+        "se_presa_teste_pessoa.alcance"
+      ],
+      [
+        "se_presa_teste_pessoa.alvo",
+        "se_presa_teste.pessoa"
+      ],
+      [
+        "se_presa_teste.soterrada",
+        "se_presa.teste"
+      ],
+      [
+        "se_presa.verdadeiro",
+        "mostrar_presa.entrada"
+      ],
+      [
+        "se_presa.falso",
+        "se_mal.entrada"
+      ],
+      [
+        "ler_alcance_8.valor",
+        "se_mal_teste_a_pessoa.alcance"
+      ],
+      [
+        "se_mal_teste_a_pessoa.alvo",
+        "se_mal_teste_a.pessoa"
+      ],
+      [
+        "se_mal_teste_a.estado",
+        "se_mal_teste.a"
+      ],
+      [
+        "se_mal_teste.resultado",
+        "se_mal.teste"
+      ],
+      [
+        "se_mal.verdadeiro",
+        "mostrar_mal.entrada"
+      ],
+      [
+        "se_mal.falso",
+        "se_aberta.entrada"
+      ],
+      [
+        "ler_dica_escombros.valor",
+        "mostrar_presa_texto.modelo"
+      ],
+      [
+        "ler_alcance_9.valor",
+        "mostrar_presa_texto_a_alvo.alcance"
+      ],
+      [
+        "mostrar_presa_texto_a_alvo.alvo",
+        "mostrar_presa_texto_a.alvo"
+      ],
+      [
+        "mostrar_presa_texto_a.nome",
+        "mostrar_presa_texto.a"
+      ],
+      [
+        "mostrar_presa_texto_b.tecla",
+        "mostrar_presa_texto.b"
+      ],
+      [
+        "mostrar_presa_texto.texto",
+        "mostrar_presa.texto"
+      ],
+      [
+        "mostrar_presa.saida",
+        "lembrar.entrada"
+      ],
+      [
+        "ler_dica_socorro_2.valor",
+        "mostrar_mal_texto.modelo"
+      ],
+      [
+        "ler_alcance_10.valor",
+        "mostrar_mal_texto_a_alvo.alcance"
+      ],
+      [
+        "mostrar_mal_texto_a_alvo.alvo",
+        "mostrar_mal_texto_a.alvo"
+      ],
+      [
+        "mostrar_mal_texto_a.nome",
+        "mostrar_mal_texto.a"
+      ],
+      [
+        "mostrar_mal_texto_b.tecla",
+        "mostrar_mal_texto.b"
+      ],
+      [
+        "mostrar_mal_texto.texto",
+        "mostrar_mal.texto"
+      ],
+      [
+        "mostrar_mal.saida",
+        "lembrar.entrada"
+      ],
+      [
+        "lembrar_valor.resultado",
+        "lembrar.valor"
+      ],
+      [
+        "ler_dica_aberta.valor",
+        "se_aberta.teste"
+      ],
+      [
+        "se_aberta.verdadeiro",
+        "limpar_dica.entrada"
+      ],
+      [
+        "limpar_dica.saida",
+        "apagou.entrada"
+      ],
+      [
+        "apagou_valor.resultado",
+        "apagou.valor"
+      ]
     ],
     "parameters": {},
     "variables": {
-      "alcance": {"tipo": "number", "valor": 2.6, "ajustavel": true},
-      "tempo_escombros": {"tipo": "number", "valor": 30, "ajustavel": true},
-      "tempo_estancar": {"tipo": "number", "valor": 3, "ajustavel": true},
-      "tempo_curativo": {"tipo": "number", "valor": 3, "ajustavel": true},
-      "dica_escombros": {"tipo": "text", "valor": "Segure [{b}] para tirar {a} dos escombros", "ajustavel": true},
-      "dica_socorro": {"tipo": "text", "valor": "Segure [{b}] para socorrer {a}", "ajustavel": true},
-      "aviso_livre": {"tipo": "text", "valor": "{a} saiu dos escombros.", "ajustavel": true},
-      "aviso_estancou": {"tipo": "text", "valor": "Sangramento contido. Continue segurando para fazer o curativo.", "ajustavel": true},
-      "aviso_estavel": {"tipo": "text", "valor": "{a} está estável.", "ajustavel": true},
-      "aviso_interrompido": {"tipo": "text", "valor": "Socorro interrompido. Segure a ação até o fim.", "ajustavel": true},
-      "tempo_aviso": {"tipo": "number", "valor": 4, "ajustavel": true},
-      "dica_aberta": {"tipo": "bool", "valor": false, "ajustavel": false},
-      "bandagens": {"tipo": "number", "valor": 4, "ajustavel": true},
-      "antissepticos": {"tipo": "number", "valor": 4, "ajustavel": true},
-      "aviso_sem_material": {"tipo": "text", "valor": "Falta material: uma bandagem e um antisséptico.", "ajustavel": true}
+      "alcance": {
+        "tipo": "number",
+        "valor": 2.6,
+        "ajustavel": true
+      },
+      "vez": {
+        "tipo": "number",
+        "valor": 150,
+        "ajustavel": true
+      },
+      "tempo_escombros": {
+        "tipo": "number",
+        "valor": 30,
+        "ajustavel": true
+      },
+      "tempo_estancar": {
+        "tipo": "number",
+        "valor": 3,
+        "ajustavel": true
+      },
+      "tempo_curativo": {
+        "tipo": "number",
+        "valor": 3,
+        "ajustavel": true
+      },
+      "bandagens": {
+        "tipo": "number",
+        "valor": 4,
+        "ajustavel": true
+      },
+      "antissepticos": {
+        "tipo": "number",
+        "valor": 4,
+        "ajustavel": true
+      },
+      "dica_escombros": {
+        "tipo": "text",
+        "valor": "Segure [{b}] para tirar {a} dos escombros",
+        "ajustavel": true
+      },
+      "dica_socorro": {
+        "tipo": "text",
+        "valor": "Segure [{b}] para socorrer {a}",
+        "ajustavel": true
+      },
+      "aviso_livre": {
+        "tipo": "text",
+        "valor": "{a} saiu dos escombros.",
+        "ajustavel": true
+      },
+      "aviso_estancou": {
+        "tipo": "text",
+        "valor": "Sangramento contido. Continue segurando para fazer o curativo.",
+        "ajustavel": true
+      },
+      "aviso_estavel": {
+        "tipo": "text",
+        "valor": "{a} está estável.",
+        "ajustavel": true
+      },
+      "aviso_interrompido": {
+        "tipo": "text",
+        "valor": "Socorro interrompido. Segure a ação até o fim.",
+        "ajustavel": true
+      },
+      "aviso_sem_bandagem": {
+        "tipo": "text",
+        "valor": "Falta uma bandagem.",
+        "ajustavel": true
+      },
+      "aviso_sem_antisseptico": {
+        "tipo": "text",
+        "valor": "Falta um antisséptico.",
+        "ajustavel": true
+      },
+      "tempo_aviso": {
+        "tipo": "number",
+        "valor": 4,
+        "ajustavel": true
+      },
+      "achou": {
+        "tipo": "bool",
+        "valor": false,
+        "ajustavel": false
+      },
+      "dica_aberta": {
+        "tipo": "bool",
+        "valor": false,
+        "ajustavel": false
+      }
     }
   }
 }

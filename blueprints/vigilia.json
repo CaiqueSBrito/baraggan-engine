@@ -1,79 +1,124 @@
 {
   "formato": 1,
   "id": "vigilia",
-  "versao": 1,
+  "versao": 2,
   "titulo": "Vigília",
   "grupo": "Tempo",
-  "descricao": "Perto de algo com a propriedade vigilia, o jogador acelera o relógio até a hora escolhida. Para ao se afastar ou ao ver uma criatura.",
+  "descricao": "Junto a um ponto de vigília, ou sentado num veículo, o jogador corre o relógio até a hora escolhida e troca a velocidade. Uma criatura à vista, um aparelho que a registra ou o jogador que se afasta devolvem o tempo normal. Marque os pontos com a propriedade vigilia.",
   "dono": "regra",
   "refs": {},
   "dados": {},
   "ajustes": {
     "hora": {
       "titulo": "Hora de parar",
-      "descricao": "Hora do dia em que a vigília termina. O jogador a muda durante a partida.",
+      "descricao": "Hora do dia em que a vigília termina. O jogador muda de hora em hora.",
       "min": 0,
       "max": 23.99,
       "unidade": "h"
     },
-    "passo": {
-      "titulo": "Passo da hora",
-      "descricao": "Quanto as teclas adiantam ou atrasam a hora.",
-      "min": 0.25,
-      "max": 12,
-      "unidade": "h"
-    },
-    "velocidade": {
-      "titulo": "Velocidade",
-      "descricao": "Quantas vezes mais rápido o relógio corre.",
-      "min": 2,
+    "velocidade_1": {
+      "titulo": "Velocidade 1",
+      "descricao": "Quantas vezes o relógio corre ao começar.",
+      "min": 1,
       "max": 600,
       "unidade": "×"
     },
-    "velocidade_maior": {
-      "titulo": "Velocidade maior",
-      "descricao": "A outra velocidade, que a tecla alterna.",
-      "min": 2,
+    "velocidade_2": {
+      "titulo": "Velocidade 2",
+      "descricao": "Quantas vezes o relógio corre quando o jogador troca a velocidade. Zero volta à primeira.",
+      "min": 0,
+      "max": 600,
+      "unidade": "×"
+    },
+    "velocidade_3": {
+      "titulo": "Velocidade 3",
+      "descricao": "Quantas vezes o relógio corre quando o jogador troca a velocidade. Zero volta à primeira.",
+      "min": 0,
+      "max": 600,
+      "unidade": "×"
+    },
+    "velocidade_4": {
+      "titulo": "Velocidade 4",
+      "descricao": "Quantas vezes o relógio corre quando o jogador troca a velocidade. Zero volta à primeira.",
+      "min": 0,
       "max": 600,
       "unidade": "×"
     },
     "raio": {
-      "titulo": "Distância do ponto",
-      "descricao": "De quão perto do ponto de vigília o jogador precisa ficar.",
+      "titulo": "Distância para começar",
+      "descricao": "Distância máxima dos olhos do jogador ao ponto de vigília, com ele à vista.",
       "min": 0.5,
-      "max": 50,
+      "max": 30,
+      "unidade": "m"
+    },
+    "raio_de_saida": {
+      "titulo": "Distância para interromper",
+      "descricao": "Quem se afasta mais do que isto do ponto interrompe a vigília.",
+      "min": 0.5,
+      "max": 30,
       "unidade": "m"
     },
     "alcance_ameaca": {
       "titulo": "Alcance da ameaça",
-      "descricao": "A que distância uma criatura na mira interrompe a vigília.",
-      "min": 1,
-      "max": 1000,
+      "descricao": "Até onde uma criatura à vista interrompe a vigília.",
+      "min": 0,
+      "max": 100,
       "unidade": "m"
+    },
+    "angulo_ameaca": {
+      "titulo": "Campo de visão",
+      "descricao": "Abertura da vista em que uma criatura interrompe a vigília.",
+      "min": 1,
+      "max": 360,
+      "unidade": "°"
+    },
+    "aviso_comecou": {
+      "titulo": "Aviso ao começar",
+      "descricao": "Texto ao começar. {n} vira a hora de parar. Vazio, não aparece nada."
+    },
+    "aviso_hora": {
+      "titulo": "Aviso ao mudar a hora",
+      "descricao": "Texto ao mudar a hora de parar. {n} vira a hora. Vazio, não aparece nada."
+    },
+    "aviso_velocidade": {
+      "titulo": "Aviso ao trocar a velocidade",
+      "descricao": "Texto ao trocar a velocidade. {n} vira a velocidade. Vazio, não aparece nada."
+    },
+    "aviso_sem_vigilia": {
+      "titulo": "Aviso de velocidade sem vigília",
+      "descricao": "Texto de quem troca a velocidade sem vigiar. Vazio, não aparece nada."
     },
     "aviso_longe": {
       "titulo": "Aviso longe do ponto",
-      "descricao": "Texto que aparece quando não há ponto de vigília por perto."
-    },
-    "aviso_hora": {
-      "titulo": "Aviso da hora",
-      "descricao": "{n} é a hora escolhida."
-    },
-    "aviso_velocidade": {
-      "titulo": "Aviso da velocidade",
-      "descricao": "Texto que aparece ao alternar a velocidade."
+      "descricao": "Texto de quem pede a vigília longe do ponto. Vazio, não aparece nada."
     },
     "aviso_fim": {
-      "titulo": "Aviso do fim",
-      "descricao": "Texto que aparece quando a hora chega."
+      "titulo": "Aviso no fim",
+      "descricao": "Texto quando chega a hora. Vazio, não aparece nada."
     },
     "aviso_parou": {
-      "titulo": "Aviso ao interromper",
-      "descricao": "Texto que aparece quando a vigília para antes da hora."
+      "titulo": "Aviso ao parar",
+      "descricao": "Texto quando o jogador encerra a vigília. Vazio, não aparece nada."
+    },
+    "aviso_saiu": {
+      "titulo": "Aviso ao se afastar",
+      "descricao": "Texto quando ele se afasta do ponto. Vazio, não aparece nada."
+    },
+    "aviso_ameaca": {
+      "titulo": "Aviso de criatura à vista",
+      "descricao": "Texto quando uma criatura aparece. Vazio, não aparece nada."
+    },
+    "aviso_registrou": {
+      "titulo": "Aviso de aparelho",
+      "descricao": "Texto quando um aparelho registra uma criatura. Vazio, não aparece nada."
+    },
+    "aviso_armadilha": {
+      "titulo": "Aviso de armadilha",
+      "descricao": "Texto quando uma armadilha pega uma criatura. Vazio, não aparece nada."
     },
     "tempo_aviso": {
-      "titulo": "Tempo dos avisos",
-      "descricao": "Quanto tempo cada aviso fica na tela.",
+      "titulo": "Tempo do aviso",
+      "descricao": "Quanto tempo o aviso fica na tela.",
       "min": 0,
       "max": 30,
       "unidade": "s"
@@ -82,239 +127,2283 @@
   "graph": {
     "formato": 2,
     "nodes": [
-      {"id": "pedida", "type": "acao.pedida", "values": {"acao": "watch"}, "x": 572, "y": 12},
-      {"id": "relogio_pedida", "type": "relogio.agora", "values": {}, "x": 292, "y": 12},
-      {"id": "correndo_pedida", "type": "valor.comparar", "values": {"b": 1}, "operacao": ">", "x": 572, "y": 182},
-      {"id": "se_correndo", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 12},
-      {"id": "soltar", "type": "relogio.correr", "values": {"vezes": 1}, "x": 1132, "y": 12},
-      {"id": "avisar_solta", "type": "tela.avisar", "values": {}, "x": 1412, "y": 12},
-      {"id": "ler_aviso_parou", "type": "variavel.ler", "values": {}, "variavel": "aviso_parou", "x": 1132, "y": 158},
-      {"id": "ler_tempo_aviso", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 1132, "y": 256},
-      {"id": "conferir", "type": "evento.intervalo", "values": {"segundos": 1}, "x": 572, "y": 384},
-      {"id": "relogio_vigia", "type": "relogio.agora", "values": {}, "x": 292, "y": 384},
-      {"id": "correndo_vigia", "type": "valor.comparar", "values": {"b": 1}, "operacao": ">", "x": 572, "y": 506},
-      {"id": "se_vigia", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 384},
-      {"id": "ameaca", "type": "mira.alvo", "values": {"grupo": "criatura"}, "x": 852, "y": 506},
-      {"id": "ler_alcance_ameaca", "type": "variavel.ler", "values": {}, "variavel": "alcance_ameaca", "x": 572, "y": 628},
-      {"id": "se_ameaca", "type": "fluxo.condicao", "values": {}, "x": 1132, "y": 384},
-      {"id": "nao", "type": "valor.nao", "values": {"a": true}, "x": 1132, "y": 506},
-      {"id": "sim", "type": "valor.nao", "values": {"a": false}, "x": 1692, "y": 554},
-      {"id": "esquecer", "type": "variavel.gravar", "values": {}, "variavel": "perto", "x": 1412, "y": 384},
-      {"id": "cada", "type": "fluxo.para_cada", "values": {"grupo": "vigilia"}, "x": 1692, "y": 384},
-      {"id": "ler_raio", "type": "variavel.ler", "values": {}, "variavel": "raio", "x": 1412, "y": 506},
-      {"id": "achar", "type": "variavel.gravar", "values": {}, "variavel": "perto", "x": 1972, "y": 384},
-      {"id": "se_perto", "type": "fluxo.condicao", "values": {}, "x": 1972, "y": 506},
-      {"id": "ler_perto", "type": "variavel.ler", "values": {}, "variavel": "perto", "x": 1692, "y": 652},
-      {"id": "se_continua", "type": "fluxo.condicao", "values": {}, "x": 2252, "y": 384},
-      {"id": "escrever_hora", "type": "valor.texto", "values": {}, "x": 2252, "y": 628},
-      {"id": "ler_aviso_hora", "type": "variavel.ler", "values": {}, "variavel": "aviso_hora", "x": 1972, "y": 628},
-      {"id": "ler_hora", "type": "variavel.ler", "values": {}, "variavel": "hora", "x": 1972, "y": 726},
-      {"id": "avisar_hora", "type": "tela.avisar", "values": {}, "x": 2532, "y": 384},
-      {"id": "ler_tempo_aviso_2", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 2252, "y": 774},
-      {"id": "comecar", "type": "evento.emitir", "values": {"nome": "vigiar"}, "x": 2812, "y": 384},
-      {"id": "se_saiu", "type": "fluxo.condicao", "values": {}, "x": 2252, "y": 506},
-      {"id": "avisar_longe", "type": "tela.avisar", "values": {}, "x": 2532, "y": 530},
-      {"id": "ler_aviso_longe", "type": "variavel.ler", "values": {}, "variavel": "aviso_longe", "x": 2252, "y": 872},
-      {"id": "vigiar", "type": "evento.recebido", "values": {"nome": "vigiar"}, "x": 572, "y": 1000},
-      {"id": "segundos", "type": "valor.calcular", "values": {"b": 3600}, "operacao": "vezes", "x": 852, "y": 1122},
-      {"id": "ler_hora_2", "type": "variavel.ler", "values": {}, "variavel": "hora", "x": 572, "y": 1146},
-      {"id": "se_maior", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 1000},
-      {"id": "ler_maior", "type": "variavel.ler", "values": {}, "variavel": "maior", "x": 572, "y": 1244},
-      {"id": "correr", "type": "relogio.correr", "values": {}, "x": 1132, "y": 1000},
-      {"id": "ler_velocidade", "type": "variavel.ler", "values": {}, "variavel": "velocidade", "x": 852, "y": 1244},
-      {"id": "correr_mais", "type": "relogio.correr", "values": {}, "x": 1132, "y": 1146},
-      {"id": "ler_velocidade_maior", "type": "variavel.ler", "values": {}, "variavel": "velocidade_maior", "x": 852, "y": 1342},
-      {"id": "avisar_fim", "type": "tela.avisar", "values": {}, "x": 1412, "y": 1000},
-      {"id": "ler_aviso_fim", "type": "variavel.ler", "values": {}, "variavel": "aviso_fim", "x": 1132, "y": 1292},
-      {"id": "ler_tempo_aviso_3", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 1132, "y": 1390},
-      {"id": "trocar", "type": "acao.pedida", "values": {"acao": "speed"}, "x": 572, "y": 1518},
-      {"id": "outra", "type": "valor.nao", "values": {}, "x": 572, "y": 1688},
-      {"id": "ler_maior_2", "type": "variavel.ler", "values": {}, "variavel": "maior", "x": 292, "y": 1518},
-      {"id": "guardar_velocidade", "type": "variavel.gravar", "values": {}, "variavel": "maior", "x": 852, "y": 1518},
-      {"id": "avisar_velocidade", "type": "tela.avisar", "values": {}, "x": 1132, "y": 1518},
-      {"id": "ler_aviso_velocidade", "type": "variavel.ler", "values": {}, "variavel": "aviso_velocidade", "x": 852, "y": 1640},
-      {"id": "ler_tempo_aviso_4", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 852, "y": 1738},
-      {"id": "antes", "type": "acao.pedida", "values": {"acao": "earlier"}, "x": 572, "y": 1866},
-      {"id": "conta_antes", "type": "valor.calcular", "values": {}, "operacao": "menos", "x": 292, "y": 1866},
-      {"id": "ler_hora_3", "type": "variavel.ler", "values": {}, "variavel": "hora", "x": 12, "y": 1866},
-      {"id": "ler_passo", "type": "variavel.ler", "values": {}, "variavel": "passo", "x": 12, "y": 1964},
-      {"id": "virou_antes", "type": "valor.comparar", "values": {"b": 0}, "operacao": "<", "x": 572, "y": 2036},
-      {"id": "volta_antes", "type": "valor.somar", "values": {"b": 24}, "x": 852, "y": 1988},
-      {"id": "se_virou_antes", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 1866},
-      {"id": "guardar_antes", "type": "variavel.gravar", "values": {}, "variavel": "hora", "x": 1132, "y": 1866},
-      {"id": "guardar_volta_antes", "type": "variavel.gravar", "values": {}, "variavel": "hora", "x": 1132, "y": 1988},
-      {"id": "escrever_antes", "type": "valor.texto", "values": {}, "x": 1132, "y": 2110},
-      {"id": "ler_aviso_hora_2", "type": "variavel.ler", "values": {}, "variavel": "aviso_hora", "x": 852, "y": 2110},
-      {"id": "avisar_antes", "type": "tela.avisar", "values": {}, "x": 1412, "y": 1866},
-      {"id": "ler_tempo_aviso_5", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 1132, "y": 2256},
-      {"id": "depois", "type": "acao.pedida", "values": {"acao": "later"}, "x": 572, "y": 2384},
-      {"id": "conta_depois", "type": "valor.somar", "values": {}, "x": 292, "y": 2384},
-      {"id": "ler_hora_4", "type": "variavel.ler", "values": {}, "variavel": "hora", "x": 12, "y": 2384},
-      {"id": "ler_passo_2", "type": "variavel.ler", "values": {}, "variavel": "passo", "x": 12, "y": 2482},
-      {"id": "virou_depois", "type": "valor.comparar", "values": {"b": 24}, "operacao": "≥", "x": 572, "y": 2554},
-      {"id": "volta_depois", "type": "valor.calcular", "values": {"b": 24}, "operacao": "menos", "x": 852, "y": 2506},
-      {"id": "se_virou_depois", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 2384},
-      {"id": "guardar_depois", "type": "variavel.gravar", "values": {}, "variavel": "hora", "x": 1132, "y": 2384},
-      {"id": "guardar_volta_depois", "type": "variavel.gravar", "values": {}, "variavel": "hora", "x": 1132, "y": 2506},
-      {"id": "escrever_depois", "type": "valor.texto", "values": {}, "x": 1132, "y": 2628},
-      {"id": "ler_aviso_hora_3", "type": "variavel.ler", "values": {}, "variavel": "aviso_hora", "x": 852, "y": 2628},
-      {"id": "avisar_depois", "type": "tela.avisar", "values": {}, "x": 1412, "y": 2384},
-      {"id": "ler_tempo_aviso_6", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 1132, "y": 2774},
-      {"id": "relogio_ajuste", "type": "relogio.agora", "values": {}, "x": 1132, "y": 2872},
-      {"id": "correndo_ajuste", "type": "valor.comparar", "values": {"b": 1}, "operacao": ">", "x": 1412, "y": 2530},
-      {"id": "se_ajusta", "type": "fluxo.condicao", "values": {}, "x": 1692, "y": 2384},
-      {"id": "refazer", "type": "relogio.correr", "values": {"vezes": 1}, "x": 1972, "y": 2384},
-      {"id": "recomecar", "type": "evento.emitir", "values": {"nome": "vigiar"}, "x": 2252, "y": 2384},
-      {"id": "viu", "type": "mira.mudou", "values": {"grupo": "criatura"}, "x": 572, "y": 3048},
-      {"id": "ler_alcance_ameaca_2", "type": "variavel.ler", "values": {}, "variavel": "alcance_ameaca", "x": 292, "y": 3048},
-      {"id": "relogio_ameaca", "type": "relogio.agora", "values": {}, "x": 12, "y": 3048},
-      {"id": "correndo_ameaca", "type": "valor.comparar", "values": {"b": 1}, "operacao": ">", "x": 292, "y": 3146},
-      {"id": "perigo", "type": "valor.e", "values": {}, "x": 572, "y": 3194},
-      {"id": "se_perigo", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 3048},
-      {"id": "registrou", "type": "sensor.registrou", "values": {}, "x": 572, "y": 3346},
-      {"id": "relogio_registrou", "type": "relogio.agora", "values": {}, "x": 292, "y": 3346},
-      {"id": "correndo_registrou", "type": "valor.comparar", "values": {"b": 1}, "operacao": ">", "x": 572, "y": 3516},
-      {"id": "se_registrou", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 3346},
-      {"id": "atacou", "type": "criatura.fez", "values": {"o_que": "vai atacar"}, "x": 572, "y": 3668},
-      {"id": "relogio_atacou", "type": "relogio.agora", "values": {}, "x": 292, "y": 3668},
-      {"id": "correndo_atacou", "type": "valor.comparar", "values": {"b": 1}, "operacao": ">", "x": 572, "y": 3862},
-      {"id": "se_atacou", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 3668},
-      {"id": "interromper", "type": "relogio.correr", "values": {"vezes": 1}, "x": 2532, "y": 3668},
-      {"id": "avisar_parou", "type": "tela.avisar", "values": {}, "x": 2812, "y": 3668},
-      {"id": "ler_aviso_parou_2", "type": "variavel.ler", "values": {}, "variavel": "aviso_parou", "x": 2532, "y": 3814},
-      {"id": "ler_tempo_aviso_7", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 2532, "y": 3912}
+      {
+        "id": "inicio",
+        "type": "evento.inicio",
+        "values": {},
+        "x": 12,
+        "y": 12
+      },
+      {
+        "id": "voltou",
+        "type": "partida.carregou",
+        "values": {},
+        "x": 12,
+        "y": 768
+      },
+      {
+        "id": "se_sem_hora",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 12
+      },
+      {
+        "id": "se_sem_hora_teste",
+        "type": "valor.comparar",
+        "values": {
+          "b": 0
+        },
+        "operacao": "<",
+        "x": 312,
+        "y": 120
+      },
+      {
+        "id": "ler_hora_da_vigilia",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "hora_da_vigilia",
+        "x": 312,
+        "y": 228
+      },
+      {
+        "id": "acertar_hora",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "hora_da_vigilia",
+        "x": 612,
+        "y": 12
+      },
+      {
+        "id": "ler_hora",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "hora",
+        "x": 612,
+        "y": 120
+      },
+      {
+        "id": "se_vigiava",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 612,
+        "y": 204
+      },
+      {
+        "id": "se_vigiava_teste",
+        "type": "valor.e",
+        "values": {},
+        "x": 612,
+        "y": 312
+      },
+      {
+        "id": "ler_vigiando",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "vigiando",
+        "x": 612,
+        "y": 420
+      },
+      {
+        "id": "se_vigiava_teste_b",
+        "type": "valor.nao",
+        "values": {},
+        "x": 612,
+        "y": 504
+      },
+      {
+        "id": "se_vigiava_teste_b_a",
+        "type": "relogio.agora",
+        "values": {},
+        "x": 612,
+        "y": 588
+      },
+      {
+        "id": "retomar",
+        "type": "evento.emitir",
+        "values": {
+          "nome": "vigiar"
+        },
+        "x": 912,
+        "y": 12
+      },
+      {
+        "id": "pedida",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "watch"
+        },
+        "x": 12,
+        "y": 876
+      },
+      {
+        "id": "se_correndo",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 876
+      },
+      {
+        "id": "se_correndo_teste",
+        "type": "relogio.agora",
+        "values": {},
+        "x": 312,
+        "y": 984
+      },
+      {
+        "id": "se_perto",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 612,
+        "y": 1008
+      },
+      {
+        "id": "se_perto_teste",
+        "type": "valor.ou",
+        "values": {},
+        "x": 612,
+        "y": 1116
+      },
+      {
+        "id": "se_perto_teste_a",
+        "type": "valor.e",
+        "values": {},
+        "x": 612,
+        "y": 1224
+      },
+      {
+        "id": "se_perto_teste_a_a",
+        "type": "jogador.sentado",
+        "values": {},
+        "x": 612,
+        "y": 1332
+      },
+      {
+        "id": "se_perto_teste_a_b",
+        "type": "alvo.do_grupo",
+        "values": {
+          "grupo": "veiculo"
+        },
+        "x": 612,
+        "y": 1440
+      },
+      {
+        "id": "se_perto_teste_a_b_alvo",
+        "type": "jogador.sentado",
+        "values": {},
+        "x": 612,
+        "y": 1548
+      },
+      {
+        "id": "se_perto_teste_b",
+        "type": "mira.alvo",
+        "values": {
+          "grupo": "vigilia",
+          "angulo": 360
+        },
+        "x": 612,
+        "y": 1656
+      },
+      {
+        "id": "ler_raio",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "raio",
+        "x": 612,
+        "y": 1788
+      },
+      {
+        "id": "se_ameaca",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 912,
+        "y": 1176
+      },
+      {
+        "id": "se_ameaca_teste",
+        "type": "mira.alvo",
+        "values": {
+          "grupo": "criatura"
+        },
+        "x": 912,
+        "y": 1284
+      },
+      {
+        "id": "ler_alcance_ameaca",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance_ameaca",
+        "x": 912,
+        "y": 1416
+      },
+      {
+        "id": "ler_angulo_ameaca",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "angulo_ameaca",
+        "x": 912,
+        "y": 1500
+      },
+      {
+        "id": "primeira",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "velocidade_da_vigilia",
+        "x": 1212,
+        "y": 1176
+      },
+      {
+        "id": "ler_velocidade_1",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "velocidade_1",
+        "x": 1212,
+        "y": 1284
+      },
+      {
+        "id": "comecar",
+        "type": "evento.emitir",
+        "values": {
+          "nome": "vigiar"
+        },
+        "x": 1512,
+        "y": 876
+      },
+      {
+        "id": "avisar_comecou",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1812,
+        "y": 876
+      },
+      {
+        "id": "avisar_comecou_texto",
+        "type": "valor.texto",
+        "values": {},
+        "x": 1812,
+        "y": 1008
+      },
+      {
+        "id": "ler_aviso_comecou",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_comecou",
+        "x": 1812,
+        "y": 1164
+      },
+      {
+        "id": "ler_hora_da_vigilia_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "hora_da_vigilia",
+        "x": 1812,
+        "y": 1248
+      },
+      {
+        "id": "ler_tempo_aviso",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 1812,
+        "y": 1332
+      },
+      {
+        "id": "avisar_longe",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 912,
+        "y": 1584
+      },
+      {
+        "id": "ler_aviso_longe",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_longe",
+        "x": 912,
+        "y": 1716
+      },
+      {
+        "id": "ler_tempo_aviso_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 912,
+        "y": 1800
+      },
+      {
+        "id": "soltar",
+        "type": "relogio.correr",
+        "values": {
+          "vezes": 1
+        },
+        "x": 612,
+        "y": 876
+      },
+      {
+        "id": "avisar_parou",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 912,
+        "y": 876
+      },
+      {
+        "id": "ler_aviso_parou",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_parou",
+        "x": 912,
+        "y": 1008
+      },
+      {
+        "id": "ler_tempo_aviso_3",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 912,
+        "y": 1092
+      },
+      {
+        "id": "vigiar",
+        "type": "evento.recebido",
+        "values": {
+          "nome": "vigiar"
+        },
+        "x": 12,
+        "y": 1908
+      },
+      {
+        "id": "marcar",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "vigiando",
+        "x": 312,
+        "y": 1908
+      },
+      {
+        "id": "marcar_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": false
+        },
+        "x": 312,
+        "y": 2016
+      },
+      {
+        "id": "correr",
+        "type": "relogio.correr",
+        "values": {},
+        "x": 612,
+        "y": 1908
+      },
+      {
+        "id": "ler_velocidade_da_vigilia",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "velocidade_da_vigilia",
+        "x": 612,
+        "y": 2040
+      },
+      {
+        "id": "correr_ate",
+        "type": "valor.calcular",
+        "values": {
+          "b": 3600
+        },
+        "operacao": "vezes",
+        "x": 612,
+        "y": 2124
+      },
+      {
+        "id": "ler_hora_da_vigilia_3",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "hora_da_vigilia",
+        "x": 612,
+        "y": 2232
+      },
+      {
+        "id": "acabou",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "vigiando",
+        "x": 912,
+        "y": 1908
+      },
+      {
+        "id": "acabou_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": true
+        },
+        "x": 912,
+        "y": 2016
+      },
+      {
+        "id": "avisar_fim",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1212,
+        "y": 1908
+      },
+      {
+        "id": "ler_aviso_fim",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_fim",
+        "x": 1212,
+        "y": 2040
+      },
+      {
+        "id": "ler_tempo_aviso_4",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 1212,
+        "y": 2124
+      },
+      {
+        "id": "largou",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "vigiando",
+        "x": 912,
+        "y": 2100
+      },
+      {
+        "id": "largou_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": true
+        },
+        "x": 912,
+        "y": 2208
+      },
+      {
+        "id": "trocar",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "speed"
+        },
+        "x": 12,
+        "y": 2340
+      },
+      {
+        "id": "se_vigia",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 2340
+      },
+      {
+        "id": "se_vigia_teste",
+        "type": "relogio.agora",
+        "values": {},
+        "x": 312,
+        "y": 2448
+      },
+      {
+        "id": "avisar_sem_vigilia",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 612,
+        "y": 3024
+      },
+      {
+        "id": "ler_aviso_sem_vigilia",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_sem_vigilia",
+        "x": 612,
+        "y": 3156
+      },
+      {
+        "id": "ler_tempo_aviso_5",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 612,
+        "y": 3240
+      },
+      {
+        "id": "se_primeira",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 612,
+        "y": 2340
+      },
+      {
+        "id": "se_primeira_teste",
+        "type": "valor.e",
+        "values": {},
+        "x": 612,
+        "y": 2448
+      },
+      {
+        "id": "se_primeira_teste_a",
+        "type": "valor.comparar",
+        "values": {},
+        "operacao": "=",
+        "x": 612,
+        "y": 2556
+      },
+      {
+        "id": "ler_velocidade_da_vigilia_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "velocidade_da_vigilia",
+        "x": 612,
+        "y": 2664
+      },
+      {
+        "id": "ler_velocidade_1_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "velocidade_1",
+        "x": 612,
+        "y": 2748
+      },
+      {
+        "id": "se_primeira_teste_b",
+        "type": "valor.comparar",
+        "values": {
+          "b": 0
+        },
+        "operacao": ">",
+        "x": 612,
+        "y": 2832
+      },
+      {
+        "id": "ler_velocidade_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "velocidade_2",
+        "x": 612,
+        "y": 2940
+      },
+      {
+        "id": "se_segunda",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 912,
+        "y": 2532
+      },
+      {
+        "id": "se_segunda_teste",
+        "type": "valor.e",
+        "values": {},
+        "x": 912,
+        "y": 2640
+      },
+      {
+        "id": "se_segunda_teste_a",
+        "type": "valor.comparar",
+        "values": {},
+        "operacao": "=",
+        "x": 912,
+        "y": 2748
+      },
+      {
+        "id": "ler_velocidade_da_vigilia_3",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "velocidade_da_vigilia",
+        "x": 912,
+        "y": 2856
+      },
+      {
+        "id": "ler_velocidade_2_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "velocidade_2",
+        "x": 912,
+        "y": 2940
+      },
+      {
+        "id": "se_segunda_teste_b",
+        "type": "valor.comparar",
+        "values": {
+          "b": 0
+        },
+        "operacao": ">",
+        "x": 912,
+        "y": 3024
+      },
+      {
+        "id": "ler_velocidade_3",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "velocidade_3",
+        "x": 912,
+        "y": 3132
+      },
+      {
+        "id": "se_terceira",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1212,
+        "y": 2748
+      },
+      {
+        "id": "se_terceira_teste",
+        "type": "valor.e",
+        "values": {},
+        "x": 1212,
+        "y": 2856
+      },
+      {
+        "id": "se_terceira_teste_a",
+        "type": "valor.comparar",
+        "values": {},
+        "operacao": "=",
+        "x": 1212,
+        "y": 2964
+      },
+      {
+        "id": "ler_velocidade_da_vigilia_4",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "velocidade_da_vigilia",
+        "x": 1212,
+        "y": 3072
+      },
+      {
+        "id": "ler_velocidade_3_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "velocidade_3",
+        "x": 1212,
+        "y": 3156
+      },
+      {
+        "id": "se_terceira_teste_b",
+        "type": "valor.comparar",
+        "values": {
+          "b": 0
+        },
+        "operacao": ">",
+        "x": 1212,
+        "y": 3240
+      },
+      {
+        "id": "ler_velocidade_4",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "velocidade_4",
+        "x": 1212,
+        "y": 3348
+      },
+      {
+        "id": "volta_a_primeira",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "velocidade_da_vigilia",
+        "x": 1512,
+        "y": 3072
+      },
+      {
+        "id": "ler_velocidade_1_3",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "velocidade_1",
+        "x": 1512,
+        "y": 3180
+      },
+      {
+        "id": "vai_a_segunda",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "velocidade_da_vigilia",
+        "x": 912,
+        "y": 2340
+      },
+      {
+        "id": "ler_velocidade_2_3",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "velocidade_2",
+        "x": 912,
+        "y": 2448
+      },
+      {
+        "id": "vai_a_terceira",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "velocidade_da_vigilia",
+        "x": 1212,
+        "y": 2556
+      },
+      {
+        "id": "ler_velocidade_3_3",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "velocidade_3",
+        "x": 1212,
+        "y": 2664
+      },
+      {
+        "id": "vai_a_quarta",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "velocidade_da_vigilia",
+        "x": 1512,
+        "y": 2880
+      },
+      {
+        "id": "ler_velocidade_4_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "velocidade_4",
+        "x": 1512,
+        "y": 2988
+      },
+      {
+        "id": "mudar",
+        "type": "relogio.ajustar",
+        "values": {},
+        "x": 1212,
+        "y": 2340
+      },
+      {
+        "id": "ler_velocidade_da_vigilia_5",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "velocidade_da_vigilia",
+        "x": 1212,
+        "y": 2472
+      },
+      {
+        "id": "avisar_velocidade",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1512,
+        "y": 2340
+      },
+      {
+        "id": "avisar_velocidade_texto",
+        "type": "valor.texto",
+        "values": {},
+        "x": 1512,
+        "y": 2472
+      },
+      {
+        "id": "ler_aviso_velocidade",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_velocidade",
+        "x": 1512,
+        "y": 2628
+      },
+      {
+        "id": "ler_velocidade_da_vigilia_6",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "velocidade_da_vigilia",
+        "x": 1512,
+        "y": 2712
+      },
+      {
+        "id": "ler_tempo_aviso_6",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 1512,
+        "y": 2796
+      },
+      {
+        "id": "earlier",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "earlier"
+        },
+        "x": 12,
+        "y": 3456
+      },
+      {
+        "id": "earlier_soma",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "hora_da_vigilia",
+        "x": 312,
+        "y": 3456
+      },
+      {
+        "id": "earlier_soma_valor",
+        "type": "valor.somar",
+        "values": {
+          "b": -1
+        },
+        "x": 312,
+        "y": 3564
+      },
+      {
+        "id": "ler_hora_da_vigilia_4",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "hora_da_vigilia",
+        "x": 312,
+        "y": 3672
+      },
+      {
+        "id": "earlier_virou",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 612,
+        "y": 3456
+      },
+      {
+        "id": "earlier_virou_teste",
+        "type": "valor.comparar",
+        "values": {
+          "b": 0
+        },
+        "operacao": "<",
+        "x": 612,
+        "y": 3564
+      },
+      {
+        "id": "ler_hora_da_vigilia_5",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "hora_da_vigilia",
+        "x": 612,
+        "y": 3672
+      },
+      {
+        "id": "earlier_volta",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "hora_da_vigilia",
+        "x": 912,
+        "y": 3456
+      },
+      {
+        "id": "earlier_volta_valor",
+        "type": "valor.somar",
+        "values": {
+          "b": 24
+        },
+        "x": 912,
+        "y": 3564
+      },
+      {
+        "id": "ler_hora_da_vigilia_6",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "hora_da_vigilia",
+        "x": 912,
+        "y": 3672
+      },
+      {
+        "id": "earlier_vale",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 912,
+        "y": 3756
+      },
+      {
+        "id": "earlier_vale_texto",
+        "type": "valor.texto",
+        "values": {},
+        "x": 912,
+        "y": 3888
+      },
+      {
+        "id": "ler_aviso_hora",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_hora",
+        "x": 912,
+        "y": 4044
+      },
+      {
+        "id": "ler_hora_da_vigilia_7",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "hora_da_vigilia",
+        "x": 912,
+        "y": 4128
+      },
+      {
+        "id": "ler_tempo_aviso_7",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 912,
+        "y": 4212
+      },
+      {
+        "id": "earlier_ajusta",
+        "type": "relogio.ajustar",
+        "values": {},
+        "x": 1212,
+        "y": 3456
+      },
+      {
+        "id": "earlier_ajusta_vezes",
+        "type": "relogio.agora",
+        "values": {},
+        "x": 1212,
+        "y": 3588
+      },
+      {
+        "id": "earlier_ajusta_ate",
+        "type": "valor.calcular",
+        "values": {
+          "b": 3600
+        },
+        "operacao": "vezes",
+        "x": 1212,
+        "y": 3744
+      },
+      {
+        "id": "ler_hora_da_vigilia_8",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "hora_da_vigilia",
+        "x": 1212,
+        "y": 3852
+      },
+      {
+        "id": "later",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "later"
+        },
+        "x": 12,
+        "y": 4320
+      },
+      {
+        "id": "later_soma",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "hora_da_vigilia",
+        "x": 312,
+        "y": 4320
+      },
+      {
+        "id": "later_soma_valor",
+        "type": "valor.somar",
+        "values": {
+          "b": 1
+        },
+        "x": 312,
+        "y": 4428
+      },
+      {
+        "id": "ler_hora_da_vigilia_9",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "hora_da_vigilia",
+        "x": 312,
+        "y": 4536
+      },
+      {
+        "id": "later_virou",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 612,
+        "y": 4320
+      },
+      {
+        "id": "later_virou_teste",
+        "type": "valor.comparar",
+        "values": {
+          "b": 24
+        },
+        "operacao": "≥",
+        "x": 612,
+        "y": 4428
+      },
+      {
+        "id": "ler_hora_da_vigilia_10",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "hora_da_vigilia",
+        "x": 612,
+        "y": 4536
+      },
+      {
+        "id": "later_volta",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "hora_da_vigilia",
+        "x": 912,
+        "y": 4320
+      },
+      {
+        "id": "later_volta_valor",
+        "type": "valor.somar",
+        "values": {
+          "b": -24
+        },
+        "x": 912,
+        "y": 4428
+      },
+      {
+        "id": "ler_hora_da_vigilia_11",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "hora_da_vigilia",
+        "x": 912,
+        "y": 4536
+      },
+      {
+        "id": "later_vale",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 912,
+        "y": 4620
+      },
+      {
+        "id": "later_vale_texto",
+        "type": "valor.texto",
+        "values": {},
+        "x": 912,
+        "y": 4752
+      },
+      {
+        "id": "ler_aviso_hora_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_hora",
+        "x": 912,
+        "y": 4908
+      },
+      {
+        "id": "ler_hora_da_vigilia_12",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "hora_da_vigilia",
+        "x": 912,
+        "y": 4992
+      },
+      {
+        "id": "ler_tempo_aviso_8",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 912,
+        "y": 5076
+      },
+      {
+        "id": "later_ajusta",
+        "type": "relogio.ajustar",
+        "values": {},
+        "x": 1212,
+        "y": 4320
+      },
+      {
+        "id": "later_ajusta_vezes",
+        "type": "relogio.agora",
+        "values": {},
+        "x": 1212,
+        "y": 4452
+      },
+      {
+        "id": "later_ajusta_ate",
+        "type": "valor.calcular",
+        "values": {
+          "b": 3600
+        },
+        "operacao": "vezes",
+        "x": 1212,
+        "y": 4608
+      },
+      {
+        "id": "ler_hora_da_vigilia_13",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "hora_da_vigilia",
+        "x": 1212,
+        "y": 4716
+      },
+      {
+        "id": "saiu",
+        "type": "mira.mudou",
+        "values": {
+          "grupo": "vigilia",
+          "angulo": 360
+        },
+        "x": 12,
+        "y": 5184
+      },
+      {
+        "id": "ler_raio_de_saida",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "raio_de_saida",
+        "x": 12,
+        "y": 5316
+      },
+      {
+        "id": "saiu_se",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 5184
+      },
+      {
+        "id": "saiu_se_teste",
+        "type": "valor.e",
+        "values": {},
+        "x": 312,
+        "y": 5292
+      },
+      {
+        "id": "saiu_se_teste_a",
+        "type": "relogio.agora",
+        "values": {},
+        "x": 312,
+        "y": 5400
+      },
+      {
+        "id": "saiu_se_teste_b",
+        "type": "valor.e",
+        "values": {},
+        "x": 312,
+        "y": 5556
+      },
+      {
+        "id": "saiu_se_teste_b_a",
+        "type": "valor.nao",
+        "values": {},
+        "x": 312,
+        "y": 5664
+      },
+      {
+        "id": "saiu_se_teste_b_b",
+        "type": "valor.nao",
+        "values": {},
+        "x": 312,
+        "y": 5748
+      },
+      {
+        "id": "saiu_se_teste_b_b_a",
+        "type": "jogador.sentado",
+        "values": {},
+        "x": 312,
+        "y": 5832
+      },
+      {
+        "id": "saiu_para",
+        "type": "relogio.correr",
+        "values": {
+          "vezes": 1
+        },
+        "x": 612,
+        "y": 5184
+      },
+      {
+        "id": "avisar_saiu",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 912,
+        "y": 5184
+      },
+      {
+        "id": "ler_aviso_saiu",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_saiu",
+        "x": 912,
+        "y": 5316
+      },
+      {
+        "id": "ler_tempo_aviso_9",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 912,
+        "y": 5400
+      },
+      {
+        "id": "desceu",
+        "type": "evento.recebido",
+        "values": {
+          "nome": "saiu_do_veiculo"
+        },
+        "x": 12,
+        "y": 5964
+      },
+      {
+        "id": "desceu_para",
+        "type": "relogio.correr",
+        "values": {
+          "vezes": 1
+        },
+        "x": 312,
+        "y": 5964
+      },
+      {
+        "id": "viu",
+        "type": "mira.mudou",
+        "values": {
+          "grupo": "criatura"
+        },
+        "x": 12,
+        "y": 6120
+      },
+      {
+        "id": "ler_alcance_ameaca_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance_ameaca",
+        "x": 12,
+        "y": 6252
+      },
+      {
+        "id": "ler_angulo_ameaca_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "angulo_ameaca",
+        "x": 12,
+        "y": 6336
+      },
+      {
+        "id": "viu_se",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 6120
+      },
+      {
+        "id": "viu_se_teste",
+        "type": "valor.e",
+        "values": {},
+        "x": 312,
+        "y": 6228
+      },
+      {
+        "id": "viu_se_teste_a",
+        "type": "relogio.agora",
+        "values": {},
+        "x": 312,
+        "y": 6336
+      },
+      {
+        "id": "viu_para",
+        "type": "relogio.correr",
+        "values": {
+          "vezes": 1
+        },
+        "x": 612,
+        "y": 6120
+      },
+      {
+        "id": "avisar_ameaca",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1212,
+        "y": 876
+      },
+      {
+        "id": "ler_aviso_ameaca",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_ameaca",
+        "x": 1212,
+        "y": 1008
+      },
+      {
+        "id": "ler_tempo_aviso_10",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 1212,
+        "y": 1092
+      },
+      {
+        "id": "atacou",
+        "type": "criatura.fez",
+        "values": {
+          "o_que": "vai atacar"
+        },
+        "x": 12,
+        "y": 6516
+      },
+      {
+        "id": "atacou_se",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 6516
+      },
+      {
+        "id": "atacou_se_teste",
+        "type": "relogio.agora",
+        "values": {},
+        "x": 312,
+        "y": 6624
+      },
+      {
+        "id": "atacou_para",
+        "type": "relogio.correr",
+        "values": {
+          "vezes": 1
+        },
+        "x": 612,
+        "y": 6516
+      },
+      {
+        "id": "registrou",
+        "type": "sensor.registrou",
+        "values": {},
+        "x": 12,
+        "y": 6804
+      },
+      {
+        "id": "registrou_se",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 6804
+      },
+      {
+        "id": "registrou_se_teste",
+        "type": "valor.e",
+        "values": {},
+        "x": 312,
+        "y": 6912
+      },
+      {
+        "id": "registrou_se_teste_a",
+        "type": "relogio.agora",
+        "values": {},
+        "x": 312,
+        "y": 7020
+      },
+      {
+        "id": "registrou_se_teste_b",
+        "type": "alvo.do_grupo",
+        "values": {
+          "grupo": "criatura"
+        },
+        "x": 312,
+        "y": 7176
+      },
+      {
+        "id": "registrou_para",
+        "type": "relogio.correr",
+        "values": {
+          "vezes": 1
+        },
+        "x": 612,
+        "y": 6804
+      },
+      {
+        "id": "se_armadilha",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 912,
+        "y": 6804
+      },
+      {
+        "id": "se_armadilha_teste",
+        "type": "alvo.do_grupo",
+        "values": {
+          "grupo": "item:armadilha"
+        },
+        "x": 912,
+        "y": 6912
+      },
+      {
+        "id": "avisar_armadilha",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1212,
+        "y": 6804
+      },
+      {
+        "id": "ler_aviso_armadilha",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_armadilha",
+        "x": 1212,
+        "y": 6936
+      },
+      {
+        "id": "ler_tempo_aviso_11",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 1212,
+        "y": 7020
+      },
+      {
+        "id": "avisar_registrou",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1212,
+        "y": 7104
+      },
+      {
+        "id": "ler_aviso_registrou",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_registrou",
+        "x": 1212,
+        "y": 7236
+      },
+      {
+        "id": "ler_tempo_aviso_12",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 1212,
+        "y": 7320
+      }
     ],
     "edges": [
-      ["relogio_pedida.vezes", "correndo_pedida.a"],
-      ["pedida.saida", "se_correndo.entrada"],
-      ["correndo_pedida.resultado", "se_correndo.teste"],
-      ["se_correndo.verdadeiro", "soltar.entrada"],
-      ["soltar.parou", "avisar_solta.entrada"],
-      ["ler_aviso_parou.valor", "avisar_solta.texto"],
-      ["ler_tempo_aviso.valor", "avisar_solta.segundos"],
-      ["relogio_vigia.vezes", "correndo_vigia.a"],
-      ["conferir.saida", "se_vigia.entrada"],
-      ["correndo_vigia.resultado", "se_vigia.teste"],
-      ["ler_alcance_ameaca.valor", "ameaca.alcance"],
-      ["se_vigia.verdadeiro", "se_ameaca.entrada"],
-      ["ameaca.achou", "se_ameaca.teste"],
-      ["se_correndo.falso", "esquecer.entrada"],
-      ["se_ameaca.falso", "esquecer.entrada"],
-      ["nao.resultado", "esquecer.valor"],
-      ["esquecer.saida", "cada.entrada"],
-      ["ler_raio.valor", "cada.raio"],
-      ["cada.corpo", "achar.entrada"],
-      ["sim.resultado", "achar.valor"],
-      ["cada.fim", "se_perto.entrada"],
-      ["ler_perto.valor", "se_perto.teste"],
-      ["se_perto.verdadeiro", "se_continua.entrada"],
-      ["correndo_vigia.resultado", "se_continua.teste"],
-      ["ler_aviso_hora.valor", "escrever_hora.modelo"],
-      ["ler_hora.valor", "escrever_hora.n"],
-      ["se_continua.falso", "avisar_hora.entrada"],
-      ["escrever_hora.texto", "avisar_hora.texto"],
-      ["ler_tempo_aviso_2.valor", "avisar_hora.segundos"],
-      ["avisar_hora.saida", "comecar.entrada"],
-      ["se_perto.falso", "se_saiu.entrada"],
-      ["correndo_vigia.resultado", "se_saiu.teste"],
-      ["se_saiu.falso", "avisar_longe.entrada"],
-      ["ler_aviso_longe.valor", "avisar_longe.texto"],
-      ["ler_tempo_aviso_2.valor", "avisar_longe.segundos"],
-      ["ler_hora_2.valor", "segundos.a"],
-      ["vigiar.saida", "se_maior.entrada"],
-      ["ler_maior.valor", "se_maior.teste"],
-      ["se_maior.falso", "correr.entrada"],
-      ["ler_velocidade.valor", "correr.vezes"],
-      ["segundos.resultado", "correr.ate"],
-      ["se_maior.verdadeiro", "correr_mais.entrada"],
-      ["ler_velocidade_maior.valor", "correr_mais.vezes"],
-      ["segundos.resultado", "correr_mais.ate"],
-      ["correr.chegou", "avisar_fim.entrada"],
-      ["correr_mais.chegou", "avisar_fim.entrada"],
-      ["ler_aviso_fim.valor", "avisar_fim.texto"],
-      ["ler_tempo_aviso_3.valor", "avisar_fim.segundos"],
-      ["ler_maior_2.valor", "outra.a"],
-      ["trocar.saida", "guardar_velocidade.entrada"],
-      ["outra.resultado", "guardar_velocidade.valor"],
-      ["guardar_velocidade.saida", "avisar_velocidade.entrada"],
-      ["ler_aviso_velocidade.valor", "avisar_velocidade.texto"],
-      ["ler_tempo_aviso_4.valor", "avisar_velocidade.segundos"],
-      ["ler_hora_3.valor", "conta_antes.a"],
-      ["ler_passo.valor", "conta_antes.b"],
-      ["conta_antes.resultado", "virou_antes.a"],
-      ["conta_antes.resultado", "volta_antes.a"],
-      ["antes.saida", "se_virou_antes.entrada"],
-      ["virou_antes.resultado", "se_virou_antes.teste"],
-      ["se_virou_antes.falso", "guardar_antes.entrada"],
-      ["conta_antes.resultado", "guardar_antes.valor"],
-      ["se_virou_antes.verdadeiro", "guardar_volta_antes.entrada"],
-      ["volta_antes.resultado", "guardar_volta_antes.valor"],
-      ["ler_aviso_hora_2.valor", "escrever_antes.modelo"],
-      ["ler_hora_3.valor", "escrever_antes.n"],
-      ["guardar_antes.saida", "avisar_antes.entrada"],
-      ["guardar_volta_antes.saida", "avisar_antes.entrada"],
-      ["escrever_antes.texto", "avisar_antes.texto"],
-      ["ler_tempo_aviso_5.valor", "avisar_antes.segundos"],
-      ["ler_hora_4.valor", "conta_depois.a"],
-      ["ler_passo_2.valor", "conta_depois.b"],
-      ["conta_depois.resultado", "virou_depois.a"],
-      ["conta_depois.resultado", "volta_depois.a"],
-      ["depois.saida", "se_virou_depois.entrada"],
-      ["virou_depois.resultado", "se_virou_depois.teste"],
-      ["se_virou_depois.falso", "guardar_depois.entrada"],
-      ["conta_depois.resultado", "guardar_depois.valor"],
-      ["se_virou_depois.verdadeiro", "guardar_volta_depois.entrada"],
-      ["volta_depois.resultado", "guardar_volta_depois.valor"],
-      ["ler_aviso_hora_3.valor", "escrever_depois.modelo"],
-      ["ler_hora_4.valor", "escrever_depois.n"],
-      ["guardar_depois.saida", "avisar_depois.entrada"],
-      ["guardar_volta_depois.saida", "avisar_depois.entrada"],
-      ["escrever_depois.texto", "avisar_depois.texto"],
-      ["ler_tempo_aviso_6.valor", "avisar_depois.segundos"],
-      ["relogio_ajuste.vezes", "correndo_ajuste.a"],
-      ["avisar_velocidade.saida", "se_ajusta.entrada"],
-      ["avisar_antes.saida", "se_ajusta.entrada"],
-      ["avisar_depois.saida", "se_ajusta.entrada"],
-      ["correndo_ajuste.resultado", "se_ajusta.teste"],
-      ["se_ajusta.verdadeiro", "refazer.entrada"],
-      ["refazer.parou", "recomecar.entrada"],
-      ["ler_alcance_ameaca_2.valor", "viu.alcance"],
-      ["relogio_ameaca.vezes", "correndo_ameaca.a"],
-      ["viu.achou", "perigo.a"],
-      ["correndo_ameaca.resultado", "perigo.b"],
-      ["viu.saida", "se_perigo.entrada"],
-      ["perigo.resultado", "se_perigo.teste"],
-      ["relogio_registrou.vezes", "correndo_registrou.a"],
-      ["registrou.saida", "se_registrou.entrada"],
-      ["correndo_registrou.resultado", "se_registrou.teste"],
-      ["relogio_atacou.vezes", "correndo_atacou.a"],
-      ["atacou.saida", "se_atacou.entrada"],
-      ["correndo_atacou.resultado", "se_atacou.teste"],
-      ["se_perigo.verdadeiro", "interromper.entrada"],
-      ["se_saiu.verdadeiro", "interromper.entrada"],
-      ["se_ameaca.verdadeiro", "interromper.entrada"],
-      ["se_registrou.verdadeiro", "interromper.entrada"],
-      ["se_atacou.verdadeiro", "interromper.entrada"],
-      ["interromper.parou", "avisar_parou.entrada"],
-      ["ler_aviso_parou_2.valor", "avisar_parou.texto"],
-      ["ler_tempo_aviso_7.valor", "avisar_parou.segundos"]
+      [
+        "inicio.saida",
+        "se_sem_hora.entrada"
+      ],
+      [
+        "voltou.saida",
+        "se_sem_hora.entrada"
+      ],
+      [
+        "ler_hora_da_vigilia.valor",
+        "se_sem_hora_teste.a"
+      ],
+      [
+        "se_sem_hora_teste.resultado",
+        "se_sem_hora.teste"
+      ],
+      [
+        "se_sem_hora.verdadeiro",
+        "acertar_hora.entrada"
+      ],
+      [
+        "se_sem_hora.falso",
+        "se_vigiava.entrada"
+      ],
+      [
+        "ler_hora.valor",
+        "acertar_hora.valor"
+      ],
+      [
+        "acertar_hora.saida",
+        "se_vigiava.entrada"
+      ],
+      [
+        "ler_vigiando.valor",
+        "se_vigiava_teste.a"
+      ],
+      [
+        "se_vigiava_teste_b_a.correndo",
+        "se_vigiava_teste_b.a"
+      ],
+      [
+        "se_vigiava_teste_b.resultado",
+        "se_vigiava_teste.b"
+      ],
+      [
+        "se_vigiava_teste.resultado",
+        "se_vigiava.teste"
+      ],
+      [
+        "se_vigiava.verdadeiro",
+        "retomar.entrada"
+      ],
+      [
+        "pedida.saida",
+        "se_correndo.entrada"
+      ],
+      [
+        "se_correndo_teste.correndo",
+        "se_correndo.teste"
+      ],
+      [
+        "se_correndo.verdadeiro",
+        "soltar.entrada"
+      ],
+      [
+        "se_correndo.falso",
+        "se_perto.entrada"
+      ],
+      [
+        "se_perto_teste_a_a.resultado",
+        "se_perto_teste_a.a"
+      ],
+      [
+        "se_perto_teste_a_b_alvo.assento",
+        "se_perto_teste_a_b.alvo"
+      ],
+      [
+        "se_perto_teste_a_b.resultado",
+        "se_perto_teste_a.b"
+      ],
+      [
+        "se_perto_teste_a.resultado",
+        "se_perto_teste.a"
+      ],
+      [
+        "ler_raio.valor",
+        "se_perto_teste_b.alcance"
+      ],
+      [
+        "se_perto_teste_b.achou",
+        "se_perto_teste.b"
+      ],
+      [
+        "se_perto_teste.resultado",
+        "se_perto.teste"
+      ],
+      [
+        "se_perto.verdadeiro",
+        "se_ameaca.entrada"
+      ],
+      [
+        "se_perto.falso",
+        "avisar_longe.entrada"
+      ],
+      [
+        "ler_alcance_ameaca.valor",
+        "se_ameaca_teste.alcance"
+      ],
+      [
+        "ler_angulo_ameaca.valor",
+        "se_ameaca_teste.angulo"
+      ],
+      [
+        "se_ameaca_teste.achou",
+        "se_ameaca.teste"
+      ],
+      [
+        "se_ameaca.verdadeiro",
+        "avisar_ameaca.entrada"
+      ],
+      [
+        "se_ameaca.falso",
+        "primeira.entrada"
+      ],
+      [
+        "ler_velocidade_1.valor",
+        "primeira.valor"
+      ],
+      [
+        "primeira.saida",
+        "comecar.entrada"
+      ],
+      [
+        "comecar.saida",
+        "avisar_comecou.entrada"
+      ],
+      [
+        "ler_aviso_comecou.valor",
+        "avisar_comecou_texto.modelo"
+      ],
+      [
+        "ler_hora_da_vigilia_2.valor",
+        "avisar_comecou_texto.n"
+      ],
+      [
+        "avisar_comecou_texto.texto",
+        "avisar_comecou.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_comecou.segundos"
+      ],
+      [
+        "ler_aviso_longe.valor",
+        "avisar_longe.texto"
+      ],
+      [
+        "ler_tempo_aviso_2.valor",
+        "avisar_longe.segundos"
+      ],
+      [
+        "soltar.parou",
+        "avisar_parou.entrada"
+      ],
+      [
+        "ler_aviso_parou.valor",
+        "avisar_parou.texto"
+      ],
+      [
+        "ler_tempo_aviso_3.valor",
+        "avisar_parou.segundos"
+      ],
+      [
+        "vigiar.saida",
+        "marcar.entrada"
+      ],
+      [
+        "marcar_valor.resultado",
+        "marcar.valor"
+      ],
+      [
+        "marcar.saida",
+        "correr.entrada"
+      ],
+      [
+        "ler_velocidade_da_vigilia.valor",
+        "correr.vezes"
+      ],
+      [
+        "ler_hora_da_vigilia_3.valor",
+        "correr_ate.a"
+      ],
+      [
+        "correr_ate.resultado",
+        "correr.ate"
+      ],
+      [
+        "correr.chegou",
+        "acabou.entrada"
+      ],
+      [
+        "correr.parou",
+        "largou.entrada"
+      ],
+      [
+        "acabou_valor.resultado",
+        "acabou.valor"
+      ],
+      [
+        "acabou.saida",
+        "avisar_fim.entrada"
+      ],
+      [
+        "ler_aviso_fim.valor",
+        "avisar_fim.texto"
+      ],
+      [
+        "ler_tempo_aviso_4.valor",
+        "avisar_fim.segundos"
+      ],
+      [
+        "largou_valor.resultado",
+        "largou.valor"
+      ],
+      [
+        "trocar.saida",
+        "se_vigia.entrada"
+      ],
+      [
+        "se_vigia_teste.correndo",
+        "se_vigia.teste"
+      ],
+      [
+        "se_vigia.verdadeiro",
+        "se_primeira.entrada"
+      ],
+      [
+        "se_vigia.falso",
+        "avisar_sem_vigilia.entrada"
+      ],
+      [
+        "ler_aviso_sem_vigilia.valor",
+        "avisar_sem_vigilia.texto"
+      ],
+      [
+        "ler_tempo_aviso_5.valor",
+        "avisar_sem_vigilia.segundos"
+      ],
+      [
+        "ler_velocidade_da_vigilia_2.valor",
+        "se_primeira_teste_a.a"
+      ],
+      [
+        "ler_velocidade_1_2.valor",
+        "se_primeira_teste_a.b"
+      ],
+      [
+        "se_primeira_teste_a.resultado",
+        "se_primeira_teste.a"
+      ],
+      [
+        "ler_velocidade_2.valor",
+        "se_primeira_teste_b.a"
+      ],
+      [
+        "se_primeira_teste_b.resultado",
+        "se_primeira_teste.b"
+      ],
+      [
+        "se_primeira_teste.resultado",
+        "se_primeira.teste"
+      ],
+      [
+        "se_primeira.verdadeiro",
+        "vai_a_segunda.entrada"
+      ],
+      [
+        "se_primeira.falso",
+        "se_segunda.entrada"
+      ],
+      [
+        "ler_velocidade_da_vigilia_3.valor",
+        "se_segunda_teste_a.a"
+      ],
+      [
+        "ler_velocidade_2_2.valor",
+        "se_segunda_teste_a.b"
+      ],
+      [
+        "se_segunda_teste_a.resultado",
+        "se_segunda_teste.a"
+      ],
+      [
+        "ler_velocidade_3.valor",
+        "se_segunda_teste_b.a"
+      ],
+      [
+        "se_segunda_teste_b.resultado",
+        "se_segunda_teste.b"
+      ],
+      [
+        "se_segunda_teste.resultado",
+        "se_segunda.teste"
+      ],
+      [
+        "se_segunda.verdadeiro",
+        "vai_a_terceira.entrada"
+      ],
+      [
+        "se_segunda.falso",
+        "se_terceira.entrada"
+      ],
+      [
+        "ler_velocidade_da_vigilia_4.valor",
+        "se_terceira_teste_a.a"
+      ],
+      [
+        "ler_velocidade_3_2.valor",
+        "se_terceira_teste_a.b"
+      ],
+      [
+        "se_terceira_teste_a.resultado",
+        "se_terceira_teste.a"
+      ],
+      [
+        "ler_velocidade_4.valor",
+        "se_terceira_teste_b.a"
+      ],
+      [
+        "se_terceira_teste_b.resultado",
+        "se_terceira_teste.b"
+      ],
+      [
+        "se_terceira_teste.resultado",
+        "se_terceira.teste"
+      ],
+      [
+        "se_terceira.verdadeiro",
+        "vai_a_quarta.entrada"
+      ],
+      [
+        "se_terceira.falso",
+        "volta_a_primeira.entrada"
+      ],
+      [
+        "ler_velocidade_1_3.valor",
+        "volta_a_primeira.valor"
+      ],
+      [
+        "volta_a_primeira.saida",
+        "mudar.entrada"
+      ],
+      [
+        "ler_velocidade_2_3.valor",
+        "vai_a_segunda.valor"
+      ],
+      [
+        "vai_a_segunda.saida",
+        "mudar.entrada"
+      ],
+      [
+        "ler_velocidade_3_3.valor",
+        "vai_a_terceira.valor"
+      ],
+      [
+        "vai_a_terceira.saida",
+        "mudar.entrada"
+      ],
+      [
+        "ler_velocidade_4_2.valor",
+        "vai_a_quarta.valor"
+      ],
+      [
+        "vai_a_quarta.saida",
+        "mudar.entrada"
+      ],
+      [
+        "ler_velocidade_da_vigilia_5.valor",
+        "mudar.vezes"
+      ],
+      [
+        "mudar.saida",
+        "avisar_velocidade.entrada"
+      ],
+      [
+        "ler_aviso_velocidade.valor",
+        "avisar_velocidade_texto.modelo"
+      ],
+      [
+        "ler_velocidade_da_vigilia_6.valor",
+        "avisar_velocidade_texto.n"
+      ],
+      [
+        "avisar_velocidade_texto.texto",
+        "avisar_velocidade.texto"
+      ],
+      [
+        "ler_tempo_aviso_6.valor",
+        "avisar_velocidade.segundos"
+      ],
+      [
+        "earlier.saida",
+        "earlier_soma.entrada"
+      ],
+      [
+        "ler_hora_da_vigilia_4.valor",
+        "earlier_soma_valor.a"
+      ],
+      [
+        "earlier_soma_valor.resultado",
+        "earlier_soma.valor"
+      ],
+      [
+        "earlier_soma.saida",
+        "earlier_virou.entrada"
+      ],
+      [
+        "ler_hora_da_vigilia_5.valor",
+        "earlier_virou_teste.a"
+      ],
+      [
+        "earlier_virou_teste.resultado",
+        "earlier_virou.teste"
+      ],
+      [
+        "earlier_virou.verdadeiro",
+        "earlier_volta.entrada"
+      ],
+      [
+        "earlier_virou.falso",
+        "earlier_vale.entrada"
+      ],
+      [
+        "ler_hora_da_vigilia_6.valor",
+        "earlier_volta_valor.a"
+      ],
+      [
+        "earlier_volta_valor.resultado",
+        "earlier_volta.valor"
+      ],
+      [
+        "earlier_volta.saida",
+        "earlier_vale.entrada"
+      ],
+      [
+        "ler_aviso_hora.valor",
+        "earlier_vale_texto.modelo"
+      ],
+      [
+        "ler_hora_da_vigilia_7.valor",
+        "earlier_vale_texto.n"
+      ],
+      [
+        "earlier_vale_texto.texto",
+        "earlier_vale.texto"
+      ],
+      [
+        "ler_tempo_aviso_7.valor",
+        "earlier_vale.segundos"
+      ],
+      [
+        "earlier_vale.saida",
+        "earlier_ajusta.entrada"
+      ],
+      [
+        "earlier_ajusta_vezes.vezes",
+        "earlier_ajusta.vezes"
+      ],
+      [
+        "ler_hora_da_vigilia_8.valor",
+        "earlier_ajusta_ate.a"
+      ],
+      [
+        "earlier_ajusta_ate.resultado",
+        "earlier_ajusta.ate"
+      ],
+      [
+        "later.saida",
+        "later_soma.entrada"
+      ],
+      [
+        "ler_hora_da_vigilia_9.valor",
+        "later_soma_valor.a"
+      ],
+      [
+        "later_soma_valor.resultado",
+        "later_soma.valor"
+      ],
+      [
+        "later_soma.saida",
+        "later_virou.entrada"
+      ],
+      [
+        "ler_hora_da_vigilia_10.valor",
+        "later_virou_teste.a"
+      ],
+      [
+        "later_virou_teste.resultado",
+        "later_virou.teste"
+      ],
+      [
+        "later_virou.verdadeiro",
+        "later_volta.entrada"
+      ],
+      [
+        "later_virou.falso",
+        "later_vale.entrada"
+      ],
+      [
+        "ler_hora_da_vigilia_11.valor",
+        "later_volta_valor.a"
+      ],
+      [
+        "later_volta_valor.resultado",
+        "later_volta.valor"
+      ],
+      [
+        "later_volta.saida",
+        "later_vale.entrada"
+      ],
+      [
+        "ler_aviso_hora_2.valor",
+        "later_vale_texto.modelo"
+      ],
+      [
+        "ler_hora_da_vigilia_12.valor",
+        "later_vale_texto.n"
+      ],
+      [
+        "later_vale_texto.texto",
+        "later_vale.texto"
+      ],
+      [
+        "ler_tempo_aviso_8.valor",
+        "later_vale.segundos"
+      ],
+      [
+        "later_vale.saida",
+        "later_ajusta.entrada"
+      ],
+      [
+        "later_ajusta_vezes.vezes",
+        "later_ajusta.vezes"
+      ],
+      [
+        "ler_hora_da_vigilia_13.valor",
+        "later_ajusta_ate.a"
+      ],
+      [
+        "later_ajusta_ate.resultado",
+        "later_ajusta.ate"
+      ],
+      [
+        "ler_raio_de_saida.valor",
+        "saiu.alcance"
+      ],
+      [
+        "saiu.saida",
+        "saiu_se.entrada"
+      ],
+      [
+        "saiu_se_teste_a.correndo",
+        "saiu_se_teste.a"
+      ],
+      [
+        "saiu.achou",
+        "saiu_se_teste_b_a.a"
+      ],
+      [
+        "saiu_se_teste_b_a.resultado",
+        "saiu_se_teste_b.a"
+      ],
+      [
+        "saiu_se_teste_b_b_a.resultado",
+        "saiu_se_teste_b_b.a"
+      ],
+      [
+        "saiu_se_teste_b_b.resultado",
+        "saiu_se_teste_b.b"
+      ],
+      [
+        "saiu_se_teste_b.resultado",
+        "saiu_se_teste.b"
+      ],
+      [
+        "saiu_se_teste.resultado",
+        "saiu_se.teste"
+      ],
+      [
+        "saiu_se.verdadeiro",
+        "saiu_para.entrada"
+      ],
+      [
+        "saiu_para.parou",
+        "avisar_saiu.entrada"
+      ],
+      [
+        "ler_aviso_saiu.valor",
+        "avisar_saiu.texto"
+      ],
+      [
+        "ler_tempo_aviso_9.valor",
+        "avisar_saiu.segundos"
+      ],
+      [
+        "desceu.saida",
+        "desceu_para.entrada"
+      ],
+      [
+        "ler_alcance_ameaca_2.valor",
+        "viu.alcance"
+      ],
+      [
+        "ler_angulo_ameaca_2.valor",
+        "viu.angulo"
+      ],
+      [
+        "viu.saida",
+        "viu_se.entrada"
+      ],
+      [
+        "viu_se_teste_a.correndo",
+        "viu_se_teste.a"
+      ],
+      [
+        "viu.achou",
+        "viu_se_teste.b"
+      ],
+      [
+        "viu_se_teste.resultado",
+        "viu_se.teste"
+      ],
+      [
+        "viu_se.verdadeiro",
+        "viu_para.entrada"
+      ],
+      [
+        "viu_para.parou",
+        "avisar_ameaca.entrada"
+      ],
+      [
+        "ler_aviso_ameaca.valor",
+        "avisar_ameaca.texto"
+      ],
+      [
+        "ler_tempo_aviso_10.valor",
+        "avisar_ameaca.segundos"
+      ],
+      [
+        "atacou.saida",
+        "atacou_se.entrada"
+      ],
+      [
+        "atacou_se_teste.correndo",
+        "atacou_se.teste"
+      ],
+      [
+        "atacou_se.verdadeiro",
+        "atacou_para.entrada"
+      ],
+      [
+        "atacou_para.parou",
+        "avisar_ameaca.entrada"
+      ],
+      [
+        "registrou.saida",
+        "registrou_se.entrada"
+      ],
+      [
+        "registrou_se_teste_a.correndo",
+        "registrou_se_teste.a"
+      ],
+      [
+        "registrou.quem",
+        "registrou_se_teste_b.alvo"
+      ],
+      [
+        "registrou_se_teste_b.resultado",
+        "registrou_se_teste.b"
+      ],
+      [
+        "registrou_se_teste.resultado",
+        "registrou_se.teste"
+      ],
+      [
+        "registrou_se.verdadeiro",
+        "registrou_para.entrada"
+      ],
+      [
+        "registrou_para.parou",
+        "se_armadilha.entrada"
+      ],
+      [
+        "registrou.aparelho",
+        "se_armadilha_teste.alvo"
+      ],
+      [
+        "se_armadilha_teste.resultado",
+        "se_armadilha.teste"
+      ],
+      [
+        "se_armadilha.verdadeiro",
+        "avisar_armadilha.entrada"
+      ],
+      [
+        "se_armadilha.falso",
+        "avisar_registrou.entrada"
+      ],
+      [
+        "ler_aviso_armadilha.valor",
+        "avisar_armadilha.texto"
+      ],
+      [
+        "ler_tempo_aviso_11.valor",
+        "avisar_armadilha.segundos"
+      ],
+      [
+        "ler_aviso_registrou.valor",
+        "avisar_registrou.texto"
+      ],
+      [
+        "ler_tempo_aviso_12.valor",
+        "avisar_registrou.segundos"
+      ]
     ],
     "parameters": {},
     "variables": {
-      "hora": {"tipo": "number", "valor": 2, "ajustavel": true},
-      "passo": {"tipo": "number", "valor": 1, "ajustavel": true},
-      "velocidade": {"tipo": "number", "valor": 5, "ajustavel": true},
-      "velocidade_maior": {"tipo": "number", "valor": 20, "ajustavel": true},
-      "raio": {"tipo": "number", "valor": 2.2, "ajustavel": true},
-      "alcance_ameaca": {"tipo": "number", "valor": 30, "ajustavel": true},
-      "aviso_longe": {"tipo": "text", "valor": "Vá até o ponto de vigília.", "ajustavel": true},
-      "aviso_hora": {"tipo": "text", "valor": "Vigília até as {n} h.", "ajustavel": true},
-      "aviso_velocidade": {"tipo": "text", "valor": "Velocidade trocada.", "ajustavel": true},
-      "aviso_fim": {"tipo": "text", "valor": "A vigília terminou.", "ajustavel": true},
-      "aviso_parou": {"tipo": "text", "valor": "Vigília interrompida.", "ajustavel": true},
-      "tempo_aviso": {"tipo": "number", "valor": 4, "ajustavel": true},
-      "maior": {"tipo": "bool", "valor": false, "ajustavel": false},
-      "perto": {"tipo": "bool", "valor": false, "ajustavel": false}
+      "hora": {
+        "tipo": "number",
+        "valor": 2,
+        "ajustavel": true
+      },
+      "velocidade_1": {
+        "tipo": "number",
+        "valor": 5,
+        "ajustavel": true
+      },
+      "velocidade_2": {
+        "tipo": "number",
+        "valor": 20,
+        "ajustavel": true
+      },
+      "velocidade_3": {
+        "tipo": "number",
+        "valor": 0,
+        "ajustavel": true
+      },
+      "velocidade_4": {
+        "tipo": "number",
+        "valor": 0,
+        "ajustavel": true
+      },
+      "raio": {
+        "tipo": "number",
+        "valor": 2.2,
+        "ajustavel": true
+      },
+      "raio_de_saida": {
+        "tipo": "number",
+        "valor": 2.35,
+        "ajustavel": true
+      },
+      "alcance_ameaca": {
+        "tipo": "number",
+        "valor": 30,
+        "ajustavel": true
+      },
+      "angulo_ameaca": {
+        "tipo": "number",
+        "valor": 100,
+        "ajustavel": true
+      },
+      "aviso_comecou": {
+        "tipo": "text",
+        "valor": "Vigília até as {n} h.",
+        "ajustavel": true
+      },
+      "aviso_hora": {
+        "tipo": "text",
+        "valor": "Vigília até as {n} h.",
+        "ajustavel": true
+      },
+      "aviso_velocidade": {
+        "tipo": "text",
+        "valor": "Velocidade: {n}×.",
+        "ajustavel": true
+      },
+      "aviso_sem_vigilia": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      },
+      "aviso_longe": {
+        "tipo": "text",
+        "valor": "Vá até o ponto de vigília.",
+        "ajustavel": true
+      },
+      "aviso_fim": {
+        "tipo": "text",
+        "valor": "A vigília terminou.",
+        "ajustavel": true
+      },
+      "aviso_parou": {
+        "tipo": "text",
+        "valor": "Vigília interrompida.",
+        "ajustavel": true
+      },
+      "aviso_saiu": {
+        "tipo": "text",
+        "valor": "Vigília interrompida.",
+        "ajustavel": true
+      },
+      "aviso_ameaca": {
+        "tipo": "text",
+        "valor": "Vigília interrompida.",
+        "ajustavel": true
+      },
+      "aviso_registrou": {
+        "tipo": "text",
+        "valor": "Vigília interrompida.",
+        "ajustavel": true
+      },
+      "aviso_armadilha": {
+        "tipo": "text",
+        "valor": "Vigília interrompida.",
+        "ajustavel": true
+      },
+      "tempo_aviso": {
+        "tipo": "number",
+        "valor": 4,
+        "ajustavel": true
+      },
+      "hora_da_vigilia": {
+        "tipo": "number",
+        "valor": -1,
+        "ajustavel": false,
+        "escopo": "partida"
+      },
+      "velocidade_da_vigilia": {
+        "tipo": "number",
+        "valor": 1,
+        "ajustavel": false,
+        "escopo": "partida"
+      },
+      "vigiando": {
+        "tipo": "bool",
+        "valor": false,
+        "ajustavel": false,
+        "escopo": "partida"
+      }
     }
   }
 }

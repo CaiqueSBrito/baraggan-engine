@@ -171,7 +171,7 @@ void Case::advanceCreatures(Exploration& player, const View& view, const Acousti
     if (!state.baneAway) {
         const vec3 feet = player.feet();
         crowd_.push_back({.id = playerPresence,.name = {},.feet = feet,.height = std::max(.6f,view.eye.y-feet.y+.1f),
-                          .radius = personRadius,.speed = hurry*player.effort,.effort = 1-clinic_.stamina(),
+                          .radius = personRadius,.speed = hurry*player.effort,.effort = 1-clinic().stamina(),
                           .torch = view.flashlight});
     }
     if (vennCast()) for (int i = 0; i < Parasite; ++i) {
@@ -199,9 +199,8 @@ void Case::advanceCreatures(Exploration& player, const View& view, const Acousti
         creatures.advance({room_,view,&acoustics,light,crowd_,noises_},passed/float(steps));
         noises_.clear();
         // Um ataque ao jogador devolve a ele o tempo normal, em vez de se resolver dentro do salto.
-        if (heedCreatures(player,view,persons) && watch_) {
-            watch_ = false;
-            speed_ = 0;
+        if (heedCreatures(player,view,persons) && watching()) {
+            wake();
             break;
         }
     }
@@ -251,7 +250,7 @@ bool Case::heedCreatures(const Exploration& house, const View& view, std::span<c
         switch (event.kind) {
         case Kind::Noise:
             // Com o relógio acelerado os passos de um quadro se amontoariam.
-            if (event.up != vec3(0) && !species.bodiless && (!watch_ || speed_ == 0))
+            if (event.up != vec3(0) && !species.bodiless && story().times() == 1)
                 audio_->tread(event.point,event.up,event.amount,species.model.height);
             break;
         case Kind::Warning:

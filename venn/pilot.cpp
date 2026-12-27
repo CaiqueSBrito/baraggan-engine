@@ -86,7 +86,7 @@ void Pilot::next(Stage stage, const char* mark) {
         "caixa=(%.2f,%.2f,%.2f), microfonia=%.2f, janela=%.2f, cartuchos=%d/%d, "
         "desfecho=%d, recebido=%d; jogo: %s",
         label_,frame_,ticks_,waypoint_,reason,view.eye.x,view.eye.y,view.eye.z,
-        player.floor,zone ? zone->name : "Exterior",player.target,int(game.visit_),
+        player.floor,zone ? zone->name : "Exterior",player.target,int(game.visit()),
         host.x,host.y,host.z,mara.x,mara.y,mara.z,bug.x,bug.y,bug.z,
         box.x,box.y,box.z,game.state.feedback,game.vulnerable_,
         game.loaded(),game.reserve(),int(game.outcome()),game.received(),game.feedback_.c_str());
@@ -188,7 +188,7 @@ Movement Pilot::inspect(Case& game, Exploration& player, View& view) {
                     "esperava uma ocorrência nova, a pé e com vestígios pendentes");
             view.forward = glm::normalize(vec3(0,1,-1)); // De costas para a casa: nada sob a mira.
             game.key(SDL_SCANCODE_O);
-            game.key(SDL_SCANCODE_E);
+            press(SDL_SCANCODE_E);
         } else {
             require(!game.tracesCollected() && !game.received(),"registrou vestígio fora da mira ou pagou antes da hora");
             capture_ = "01-chegada";
@@ -244,12 +244,12 @@ Movement Pilot::inspect(Case& game, Exploration& player, View& view) {
     case 3:
         require(game.feedback_ == "Sessão salva.","F5 não confirmou o salvamento");
         require(!game.focusedOnHouse(player) && !game.prompt_.empty(),"o recebimento não foi anunciado");
-        game.key(SDL_SCANCODE_E);
+        press(SDL_SCANCODE_E);
         probe_ = 4;
         break;
     case 4:
         require(game.received() == game.agreedPayment,"E não registrou a recompensa integral");
-        game.key(SDL_SCANCODE_E);
+        press(SDL_SCANCODE_E);
         probe_ = 5;
         break;
     case 5:
@@ -324,8 +324,8 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         switch (talk_++) {
         case 0:
             require(game.nearbyResident(view,2.25f) == id,"o morador saiu do alcance antes da conversa");
-            game.key(SDL_SCANCODE_E);
-            game.release(SDL_SCANCODE_E);
+            press(SDL_SCANCODE_E);
+            release(SDL_SCANCODE_E);
             break;
         case 1:
             require(game.interview_ && game.interviewResident_ == id && game.state.speaking == id,
@@ -381,10 +381,10 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
     const auto open = [&] {
         if (player.target < 0 || player.target >= room.doors || player.doors[player.target].open) return false;
         require(!player.focused() && player.trigger < 0 && player.evidence < 0,"o alvo de E não é a folha da porta");
-        game.key(SDL_SCANCODE_E);
+        press(SDL_SCANCODE_E);
         require(game.allowsInteraction(player),"o caso negou E na porta");
         player.interact();
-        game.release(SDL_SCANCODE_E);
+        release(SDL_SCANCODE_E);
         return true;
     };
     using enum Stage;
@@ -399,7 +399,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         next(Exit,"01-cabine");
         break;
     case Exit:
-        if (ticks_ == 1) game.key(SDL_SCANCODE_E);
+        if (ticks_ == 1) press(SDL_SCANCODE_E);
         else {
             require(!game.seated(),"E não desembarcou da cabine");
             look(view,game.tailgate_);
@@ -469,7 +469,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
             const int uvHand = held("uv");
             require(inv.withdraw("uv").empty() && held("uv") == uvHand+1,"a lanterna UV não saiu da caçamba");
             require(inv.equip("uv").empty() && inv.wielded() == "uv","a lanterna UV não ficou equipada");
-            game.key(SDL_SCANCODE_E);
+            press(SDL_SCANCODE_E);
             ++stockTail_;
         } else if (stockTail_ == 5) {
             const std::string expected = std::string(inv.title("uv")) + ": ainda não funciona nesta versão.";
@@ -607,17 +607,17 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
                 probe_ = 2;
                 attempts_ = 0;
             }
-        } else if (game.visit_ == Case::DoorVisit::Open) {
+        } else if (game.visit() == Case::DoorVisit::Open) {
             require(!player.locked(front) && door.open,"a recepção não liberou a porta");
             if (door.angle >= 1.53f) next(Enter,"04-porta-aberta");
-        } else if (game.visit_ == Case::DoorVisit::Waiting && player.target == front) {
+        } else if (game.visit() == Case::DoorVisit::Waiting && player.target == front) {
             require(attempts_++ == 0,"E não registrou a batida na porta");
-            game.key(SDL_SCANCODE_E);
+            press(SDL_SCANCODE_E);
         }
         break;
     case Enter:
         if (go(entrance)) {
-            require(game.visit_ == Case::DoorVisit::Received && room.zone(view.eye) && player.grounded,
+            require(game.visit() == Case::DoorVisit::Received && room.zone(view.eye) && player.grounded,
                     "o limiar da entrada não foi cruzado");
             probe_ = 0;
             next(Interview,"05-entrada");
@@ -627,6 +627,9 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         const auto& mara = game.state.actors[Mara];
         const auto aimMara = [&]() { look(view,mara.feet+up*.75f); };
         const auto& care = game.consequences_.resident(Mara);
+        const People::Aid* const aid = game.aid();
+        const float done = aid ? aid->done : 0.f;
+        const int helped = aid ? game.slotOf(aid->who) : -1;
         if (probe_ == 0) {
             if (ticks_ == 1) {
                 // Prova do socorro com a API pública: o colapso sota Mara e a deixa crítica.
@@ -639,7 +642,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
                     "o colapso não deixou Mara soterrada e crítica");
             aimMara();
             if (game.casualtyAimed(view) == Mara) {
-                game.key(SDL_SCANCODE_E);
+                press(SDL_SCANCODE_E);
                 probe_ = 1;
             } else if (game.nearbyResident(view,2.25f) == Mara) {
                 go(xz(mara.feet),false);
@@ -650,12 +653,11 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         }
         if (probe_ == 1) {
             aimMara();
-            require(game.consequences_.fieldVictim() == Mara &&
-                    game.consequences_.fieldAction() == P06FieldAction::Rescue,
+            require(helped == Mara && care.buried,
                     "segurar E não iniciou o resgate da moradora soterrada");
-            if (game.consequences_.fieldProgress() >= .5f) {
-                game.release(SDL_SCANCODE_E);
-                frozen_ = game.consequences_.fieldProgress();
+            if (done >= .5f) {
+                release(SDL_SCANCODE_E);
+                frozen_ = done;
                 probe_ = 2;
                 attempts_ = 0;
             }
@@ -663,21 +665,21 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         }
         if (probe_ == 2) {
             aimMara();
-            require(game.consequences_.fieldProgress() == frozen_ && game.consequences_.caseBusy(),
+            require(done == frozen_ && game.aid(),
                     "soltar E não suspendeu o socorro no mesmo ponto");
             if (++attempts_ >= 12) {
                 std::printf("Prova socorro suspenso ao soltar E: concluída.\n");
-                game.key(SDL_SCANCODE_E);
+                press(SDL_SCANCODE_E);
                 probe_ = 3;
             }
             break;
         }
         if (probe_ == 3) {
             aimMara();
-            require(game.consequences_.fieldProgress() >= frozen_,
+            require(done >= frozen_,
                     "o socorro não retomou do mesmo ponto após soltar E");
-            if (game.consequences_.fieldProgress() >= frozen_+.5f) {
-                frozen_ = game.consequences_.fieldProgress();
+            if (done >= frozen_+.5f) {
+                frozen_ = done;
                 press(SDL_SCANCODE_TAB);
                 probe_ = 4;
                 attempts_ = 0;
@@ -685,7 +687,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
             break;
         }
         if (probe_ == 4) {
-            require(game.paused() && game.items().bagOpen() && game.consequences_.fieldProgress() == frozen_,
+            require(game.paused() && game.items().bagOpen() && done == frozen_,
                     "abrir o painel com Tab não suspendeu o socorro no mesmo ponto");
             if (++attempts_ >= 12) {
                 std::printf("Prova socorro suspenso pelo painel de inventário: concluída.\n");
@@ -695,7 +697,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
             break;
         }
         if (probe_ == 5) {
-            require(!game.paused() && game.holdingE_ && game.consequences_.fieldProgress() > frozen_,
+            require(!game.paused() && game.holdingE_ && done > frozen_,
                     "fechar o painel não retomou o socorro do mesmo ponto");
             probe_ = 6;
             break;
@@ -706,19 +708,19 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
                 require(care.physical == Physical::Critical,
                         "o resgate não deixou a moradora crítica para o tratamento");
                 std::printf("Prova resgate de soterrado segurando E: concluída.\n");
-                supply_ = game.clinic_.bandages();
+                supply_ = game.clinic().bandages();
                 probe_ = 7;
             }
             break;
         }
         if (probe_ == 7) {
             aimMara();
-            require(game.consequences_.fieldAction() == P06FieldAction::Treat,
+            require(helped == Mara && !care.buried,
                     "o tratamento em campo não começou após o resgate");
             if (care.treatmentStage == 1) {
-                require(care.physical == Physical::Critical && game.clinic_.bandages() == supply_-1,
+                require(care.physical == Physical::Critical && game.clinic().bandages() == supply_-1,
                         "a compressão não consumiu uma bandagem do estoque");
-                supply_ = game.clinic_.antiseptic();
+                supply_ = game.clinic().antiseptic();
                 probe_ = 8;
             }
             break;
@@ -726,11 +728,11 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         if (probe_ == 8) {
             aimMara();
             if (care.physical == Physical::Stabilized) {
-                require(care.treatmentStage == 2 && game.clinic_.antiseptic() == supply_-1 &&
-                        game.consequences_.fieldAction() == P06FieldAction::None,
+                require(care.treatmentStage == 2 && game.clinic().antiseptic() == supply_-1 &&
+                        !game.aid(),
                         "a limpeza não estabilizou a moradora nem devolveu o comando de E");
                 std::printf("Prova socorro em duas etapas (bandagem e antisséptico): concluída.\n");
-                game.release(SDL_SCANCODE_E);
+                release(SDL_SCANCODE_E);
                 probe_ = 9;
                 attempts_ = 0;
             }
@@ -784,11 +786,11 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
             }
             look(view,midpoint(leaf));
             if (door.angle < .03f && player.target == front && !attempts_) {
-                game.key(SDL_SCANCODE_E);
+                press(SDL_SCANCODE_E);
                 require(game.allowsInteraction(player),"o caso negou E na porta da frente");
                 ++attempts_;
                 player.interact();
-                game.release(SDL_SCANCODE_E);
+                release(SDL_SCANCODE_E);
                 break;
             }
             // Aproximação até a porta; attempts_ é o latch: depois do E que abre
@@ -1020,7 +1022,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
                     "F9 não restaurou o checkpoint de posição, mira, arma e amplificador");
             require(game.consequences_.residentSheltered(Mara) &&
                     game.consequences_.physical(Mara) == Physical::Stabilized &&
-                    game.clinic_.bandages() == 5 && game.clinic_.antiseptic() == 3,
+                    game.clinic().bandages() == 5 && game.clinic().antiseptic() == 3,
                     "F9 não restaurou o socorro e o abrigo da moradora");
             next(Return,"11-f9-restaurado");
         }
@@ -1050,7 +1052,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
         } else if (go(soundPositions[waypoint_])) {
             if (aimPlacement(game,player,view)) {
                 ++attempts_;
-                game.key(SDL_SCANCODE_E);
+                press(SDL_SCANCODE_E);
             } else waypoint_ = (waypoint_+1)%std::size(soundPositions);
         }
         break;
@@ -1128,27 +1130,29 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
                 require(game.consequences_.residentSheltered(Mara) && !game.received(),
                         "a moradora não estava abrigada para o pagamento");
                 look(view,Case::passengerWindow);
-                game.key(SDL_SCANCODE_E);
-                game.release(SDL_SCANCODE_E);
                 ++attempts_;
             }
-        } else if (attempts_ == 1) {
+        } else if (attempts_ == 1) { // Quem está no banco só é alvo no quadro seguinte ao do olhar.
+            press(SDL_SCANCODE_E);
+            release(SDL_SCANCODE_E);
+            ++attempts_;
+        } else if (attempts_ == 2) {
             // E retira a moradora da F-1000; G a põe no chão, no primeiro lado livre.
             require(game.consequences_.carried() == Mara && !game.consequences_.residentSheltered(Mara),
                     "E não retirou a moradora da F-1000");
             game.key(SDL_SCANCODE_G);
             ++attempts_;
-        } else if (attempts_ == 2) {
+        } else if (attempts_ == 3) {
             require(game.consequences_.carried() < 0 && !game.consequences_.residentSheltered(Mara) &&
                     game.consequences_.physical(Mara) == Physical::Stabilized &&
                     std::abs(game.state.actors[Mara].feet.y) < .1f &&
                     glm::length(xz(game.state.actors[Mara].feet)-player.position) > .6f,
                     "G não apoiou a moradora estabilizada no chão, ao alcance e fora do jogador");
             resident(Mara);
-            game.key(SDL_SCANCODE_E);
-            game.release(SDL_SCANCODE_E);
+            press(SDL_SCANCODE_E);
+            release(SDL_SCANCODE_E);
             ++attempts_;
-        } else if (attempts_ == 3) {
+        } else if (attempts_ == 4) {
             require(game.interview_ && game.interviews_[Mara] > 1 &&
                     game.consequences_.paidPercent() == 100 &&
                     game.received() == game.consequences_.paidAmount() && game.received() == game.agreedPayment,
@@ -1156,14 +1160,14 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
             std::printf("Prova pagamento com Mara (R$ %d): concluída.\n",game.received());
             game.key(SDL_SCANCODE_ESCAPE);
             ++attempts_;
-        } else if (attempts_ == 4) {
+        } else if (attempts_ == 5) {
             // Uma segunda conversa não pode duplicar o recebimento.
             require(!game.interview_,"Esc não fechou a entrevista do pagamento");
             resident(Mara);
-            game.key(SDL_SCANCODE_E);
-            game.release(SDL_SCANCODE_E);
+            press(SDL_SCANCODE_E);
+            release(SDL_SCANCODE_E);
             ++attempts_;
-        } else if (attempts_ == 5) {
+        } else if (attempts_ == 6) {
             require(game.interview_ && game.consequences_.paidPercent() == 100 &&
                     game.received() == game.consequences_.paidAmount() && game.received() == game.agreedPayment,
                     "a segunda conversa duplicou ou alterou o pagamento");

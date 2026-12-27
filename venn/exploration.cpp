@@ -324,10 +324,11 @@ void Exploration::sit(View& view, vec3 at, float eyes) {
     seat = Seat{at,eyes};
     position = xz(at);
     floor = at.y;
-    fallSpeed = lowered = 0;
+    fallSpeed = lowered = gait = effort = 0;
     grounded = true;
     footing = {};
     view.eye = at+vec3(0,eyes,0);
+    aim(view);
 }
 
 void Exploration::restart() {
@@ -944,7 +945,7 @@ void Exploration::advance(View& view, Movement input, float dt, Audio& audio) {
         if (dt > 0) footing.velocity = (position-before)/dt;
         if (grounded && footing.jolt > 0) audio.tread({position.x,floor,position.y},{0,1,0},.25f+.5f*footing.jolt,who_.eye);
     } else footing = {};
-    fall(dt);
+    if (!seat) fall(dt);
     float moved = distance(before,position);
     float speed = dt > 0 ? moved/dt : 0;
     float strength = std::min(1.f,speed*.44f)*(1.f-.45f*lowered);

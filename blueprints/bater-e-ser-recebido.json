@@ -1,141 +1,999 @@
 {
   "formato": 1,
   "id": "bater-e-ser-recebido",
-  "versao": 1,
+  "versao": 2,
   "titulo": "Bater e ser recebido",
   "grupo": "Pessoas",
-  "descricao": "A porta escolhida começa trancada. O jogador bate, quem usa este blueprint abre, espera a visita entrar, encosta a porta e a recebe com uma fala.",
-  "dono": "npc",
-  "refs": {
-    "porta": {
-      "titulo": "Porta",
-      "descricao": "A porta em que se bate."
-    },
-    "dentro": {
-      "titulo": "Entrada",
-      "descricao": "Um ponto dentro da casa, a mais de um passo da porta, por onde a visita entra."
-    }
-  },
+  "descricao": "A porta começa trancada. O jogador bate, quem recebe visitas destranca e abre e, quando ele entra, a porta encosta e a pessoa pode falar. Marque a porta com a propriedade porta_de_visita e a pessoa com recebe_visitas.",
+  "dono": "regra",
+  "refs": {},
   "dados": {},
   "ajustes": {
     "alcance": {
       "titulo": "Alcance",
-      "descricao": "Distância máxima do jogador até a porta.",
+      "descricao": "Distância máxima da mira do jogador até a porta.",
       "min": 0.5,
       "max": 10,
       "unidade": "m"
     },
-    "som": {
-      "titulo": "Som da batida",
-      "descricao": "Nome do som de bater na porta. Vazio: não toca nada."
-    },
     "espera": {
-      "titulo": "Tempo até abrir",
-      "descricao": "Quanto demora para atenderem depois da batida.",
+      "titulo": "Espera",
+      "descricao": "Tempo entre a batida e a porta abrir.",
       "min": 0,
       "max": 60,
       "unidade": "s"
     },
-    "raio_dentro": {
-      "titulo": "Tamanho da entrada",
-      "descricao": "Distância do ponto de entrada em que a visita já está dentro.",
-      "min": 0.3,
-      "max": 5,
-      "unidade": "m"
+    "som": {
+      "titulo": "Som da batida",
+      "descricao": "Som ao bater. Vazio, não toca nada."
     },
     "fala": {
-      "titulo": "Fala de boas-vindas",
-      "descricao": "Título de uma fala deste NPC, criada antes no inspetor dele. Vazio: só olha para a visita."
+      "titulo": "Fala de quem recebe",
+      "descricao": "Título da fala de quem recebe, dita quando o jogador entra. Vazio, a pessoa não fala."
+    },
+    "aviso_bateu": {
+      "titulo": "Aviso ao bater",
+      "descricao": "Texto que aparece ao bater. {a} vira o nome de quem recebe. Vazio, não aparece nada."
+    },
+    "aviso_abriu": {
+      "titulo": "Aviso ao abrir",
+      "descricao": "Texto que aparece quando a porta abre. {a} vira o nome de quem recebe. Vazio, não aparece nada."
+    },
+    "tempo_aviso": {
+      "titulo": "Tempo do aviso",
+      "descricao": "Quanto tempo o aviso fica na tela.",
+      "min": 0,
+      "max": 30,
+      "unidade": "s"
     }
   },
   "graph": {
     "formato": 2,
     "nodes": [
-      {"id": "inicio", "type": "evento.inicio", "values": {}, "x": 12, "y": 12},
-      {"id": "fechar_cedo", "type": "porta.trancar", "values": {"porta": "porta", "trancada": true}, "x": 292, "y": 12},
-      {"id": "bateu", "type": "acao.pedida", "values": {"acao": "talk", "grupo": "porta", "prioridade": 110}, "x": 12, "y": 122},
-      {"id": "nela", "type": "alvo.igual", "values": {"b": "porta"}, "x": 12, "y": 232},
-      {"id": "estado", "type": "porta.estado", "values": {"porta": "porta"}, "x": 12, "y": 342},
-      {"id": "serve", "type": "valor.e", "values": {}, "x": 292, "y": 232},
-      {"id": "atende", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 122},
-      {"id": "passar", "type": "acao.passar", "values": {}, "x": 572, "y": 232},
-      {"id": "batida", "type": "som.tocar", "values": {"em": "porta"}, "x": 572, "y": 122},
-      {"id": "esperar", "type": "fluxo.esperar", "values": {}, "x": 852, "y": 122},
-      {"id": "destrancar", "type": "porta.trancar", "values": {"porta": "porta", "trancada": false}, "x": 1132, "y": 122},
-      {"id": "abrir", "type": "porta.abrir", "values": {"porta": "porta", "aberta": true}, "x": 1412, "y": 122},
-      {"id": "comecar", "type": "variavel.gravar", "values": {}, "variavel": "visita", "x": 1692, "y": 122},
-      {"id": "sim", "type": "valor.nao", "values": {"a": false}, "x": 1412, "y": 232},
-      {"id": "nao", "type": "valor.nao", "values": {"a": true}, "x": 572, "y": 782},
-      {"id": "entrou", "type": "evento.entrou", "values": {"centro": "dentro", "grupo": "jogador"}, "x": 12, "y": 452},
-      {"id": "visitando", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 452},
-      {"id": "encostar", "type": "porta.abrir", "values": {"porta": "porta", "aberta": false}, "x": 572, "y": 452},
-      {"id": "mudou", "type": "porta.mudou", "values": {}, "x": 12, "y": 562},
-      {"id": "mesma", "type": "alvo.igual", "values": {"b": "porta"}, "x": 12, "y": 672},
-      {"id": "fechou", "type": "valor.nao", "values": {}, "x": 12, "y": 782},
-      {"id": "dela", "type": "valor.e", "values": {}, "x": 292, "y": 672},
-      {"id": "na_visita", "type": "valor.e", "values": {}, "x": 572, "y": 672},
-      {"id": "recebe", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 562},
-      {"id": "terminar", "type": "variavel.gravar", "values": {}, "variavel": "visita", "x": 852, "y": 562},
-      {"id": "dono", "type": "alvo.dono", "values": {}, "x": 852, "y": 672},
-      {"id": "olhar", "type": "npc.olhar_jogador", "values": {}, "x": 1132, "y": 562},
-      {"id": "sem_fala", "type": "valor.comparar_texto", "values": {"b": ""}, "x": 1132, "y": 672},
-      {"id": "calado", "type": "fluxo.condicao", "values": {}, "x": 1412, "y": 562},
-      {"id": "falar", "type": "npc.falar", "values": {}, "x": 1692, "y": 562},
-      {"id": "ler_alcance", "type": "variavel.ler", "values": {}, "variavel": "alcance", "x": 12, "y": 892},
-      {"id": "ler_som", "type": "variavel.ler", "values": {}, "variavel": "som", "x": 292, "y": 892},
-      {"id": "ler_espera", "type": "variavel.ler", "values": {}, "variavel": "espera", "x": 572, "y": 892},
-      {"id": "ler_visita", "type": "variavel.ler", "values": {}, "variavel": "visita", "x": 12, "y": 1002},
-      {"id": "ler_raio_dentro", "type": "variavel.ler", "values": {}, "variavel": "raio_dentro", "x": 12, "y": 1112},
-      {"id": "ler_fala", "type": "variavel.ler", "values": {}, "variavel": "fala", "x": 852, "y": 892}
+      {
+        "id": "inicio",
+        "type": "evento.inicio",
+        "values": {},
+        "x": 12,
+        "y": 12
+      },
+      {
+        "id": "cada_porta",
+        "type": "fluxo.para_cada",
+        "values": {
+          "grupo": "porta_de_visita"
+        },
+        "x": 312,
+        "y": 12
+      },
+      {
+        "id": "fechar_cedo",
+        "type": "porta.trancar",
+        "values": {
+          "trancada": true
+        },
+        "x": 612,
+        "y": 12
+      },
+      {
+        "id": "bateu",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "talk",
+          "grupo": "porta_de_visita",
+          "prioridade": 110
+        },
+        "x": 12,
+        "y": 192
+      },
+      {
+        "id": "ler_alcance",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance",
+        "x": 12,
+        "y": 348
+      },
+      {
+        "id": "se_primeira",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 192
+      },
+      {
+        "id": "se_primeira_teste",
+        "type": "valor.comparar",
+        "values": {
+          "b": 0
+        },
+        "operacao": "=",
+        "x": 312,
+        "y": 300
+      },
+      {
+        "id": "ler_recepcao",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "recepcao",
+        "x": 312,
+        "y": 408
+      },
+      {
+        "id": "cada_um",
+        "type": "fluxo.para_cada",
+        "values": {
+          "grupo": "recebe_visitas"
+        },
+        "x": 612,
+        "y": 192
+      },
+      {
+        "id": "se_atende",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 912,
+        "y": 192
+      },
+      {
+        "id": "se_atende_teste",
+        "type": "valor.e",
+        "values": {},
+        "x": 912,
+        "y": 300
+      },
+      {
+        "id": "se_atende_teste_a",
+        "type": "valor.comparar",
+        "values": {
+          "b": 0
+        },
+        "operacao": "=",
+        "x": 912,
+        "y": 408
+      },
+      {
+        "id": "ler_recepcao_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "recepcao",
+        "x": 912,
+        "y": 516
+      },
+      {
+        "id": "se_atende_teste_b",
+        "type": "pessoa.estado",
+        "values": {},
+        "x": 912,
+        "y": 600
+      },
+      {
+        "id": "marcar_batida",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "recepcao",
+        "x": 1212,
+        "y": 192
+      },
+      {
+        "id": "marcar_batida_valor",
+        "type": "valor.somar",
+        "values": {
+          "a": 1,
+          "b": 0
+        },
+        "x": 1212,
+        "y": 300
+      },
+      {
+        "id": "batida",
+        "type": "som.tocar",
+        "values": {},
+        "x": 1512,
+        "y": 192
+      },
+      {
+        "id": "ler_som",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "som",
+        "x": 1512,
+        "y": 348
+      },
+      {
+        "id": "mao",
+        "type": "jogador.usar_mao",
+        "values": {
+          "gesto": "apertar",
+          "altura": 1.45
+        },
+        "x": 1812,
+        "y": 192
+      },
+      {
+        "id": "avisar_bateu",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 2112,
+        "y": 192
+      },
+      {
+        "id": "avisar_bateu_texto",
+        "type": "valor.texto",
+        "values": {},
+        "x": 2112,
+        "y": 324
+      },
+      {
+        "id": "ler_aviso_bateu",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_bateu",
+        "x": 2112,
+        "y": 480
+      },
+      {
+        "id": "avisar_bateu_texto_a",
+        "type": "alvo.nome",
+        "values": {},
+        "x": 2112,
+        "y": 564
+      },
+      {
+        "id": "ler_tempo_aviso",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 2112,
+        "y": 648
+      },
+      {
+        "id": "chamar",
+        "type": "evento.emitir",
+        "values": {
+          "nome": "visita_bateu"
+        },
+        "x": 2412,
+        "y": 192
+      },
+      {
+        "id": "se_ninguem",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 912,
+        "y": 780
+      },
+      {
+        "id": "se_ninguem_teste",
+        "type": "valor.comparar",
+        "values": {
+          "b": 0
+        },
+        "operacao": "=",
+        "x": 912,
+        "y": 888
+      },
+      {
+        "id": "ler_recepcao_3",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "recepcao",
+        "x": 912,
+        "y": 996
+      },
+      {
+        "id": "passar",
+        "type": "acao.passar",
+        "values": {},
+        "x": 612,
+        "y": 348
+      },
+      {
+        "id": "voltou",
+        "type": "partida.carregou",
+        "values": {},
+        "x": 12,
+        "y": 1104
+      },
+      {
+        "id": "se_esperava",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 1104
+      },
+      {
+        "id": "se_esperava_teste",
+        "type": "valor.comparar",
+        "values": {
+          "b": 1
+        },
+        "operacao": "=",
+        "x": 312,
+        "y": 1212
+      },
+      {
+        "id": "ler_recepcao_4",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "recepcao",
+        "x": 312,
+        "y": 1320
+      },
+      {
+        "id": "cada_espera",
+        "type": "fluxo.para_cada",
+        "values": {
+          "grupo": "porta_de_visita"
+        },
+        "x": 612,
+        "y": 1104
+      },
+      {
+        "id": "chamar_de_novo",
+        "type": "evento.emitir",
+        "values": {
+          "nome": "visita_bateu"
+        },
+        "x": 912,
+        "y": 1104
+      },
+      {
+        "id": "ouviu",
+        "type": "evento.recebido",
+        "values": {
+          "nome": "visita_bateu"
+        },
+        "x": 12,
+        "y": 1428
+      },
+      {
+        "id": "esperar",
+        "type": "fluxo.esperar",
+        "values": {},
+        "x": 312,
+        "y": 1428
+      },
+      {
+        "id": "ler_espera",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "espera",
+        "x": 312,
+        "y": 1560
+      },
+      {
+        "id": "cada_anfitriao",
+        "type": "fluxo.para_cada",
+        "values": {
+          "grupo": "recebe_visitas"
+        },
+        "x": 612,
+        "y": 1428
+      },
+      {
+        "id": "se_abre",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 912,
+        "y": 1428
+      },
+      {
+        "id": "se_abre_teste",
+        "type": "valor.e",
+        "values": {},
+        "x": 912,
+        "y": 1536
+      },
+      {
+        "id": "se_abre_teste_a",
+        "type": "valor.comparar",
+        "values": {
+          "b": 1
+        },
+        "operacao": "=",
+        "x": 912,
+        "y": 1644
+      },
+      {
+        "id": "ler_recepcao_5",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "recepcao",
+        "x": 912,
+        "y": 1752
+      },
+      {
+        "id": "se_abre_teste_b",
+        "type": "pessoa.estado",
+        "values": {},
+        "x": 912,
+        "y": 1836
+      },
+      {
+        "id": "marcar_aberta",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "recepcao",
+        "x": 1212,
+        "y": 1428
+      },
+      {
+        "id": "marcar_aberta_valor",
+        "type": "valor.somar",
+        "values": {
+          "a": 2,
+          "b": 0
+        },
+        "x": 1212,
+        "y": 1536
+      },
+      {
+        "id": "destrancar",
+        "type": "porta.trancar",
+        "values": {
+          "trancada": false
+        },
+        "x": 1512,
+        "y": 1428
+      },
+      {
+        "id": "abrir",
+        "type": "porta.abrir",
+        "values": {
+          "aberta": true
+        },
+        "x": 1812,
+        "y": 1428
+      },
+      {
+        "id": "avisar_abriu",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 2112,
+        "y": 1428
+      },
+      {
+        "id": "avisar_abriu_texto",
+        "type": "valor.texto",
+        "values": {},
+        "x": 2112,
+        "y": 1560
+      },
+      {
+        "id": "ler_aviso_abriu",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_abriu",
+        "x": 2112,
+        "y": 1716
+      },
+      {
+        "id": "avisar_abriu_texto_a",
+        "type": "alvo.nome",
+        "values": {},
+        "x": 2112,
+        "y": 1800
+      },
+      {
+        "id": "ler_tempo_aviso_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 2112,
+        "y": 1884
+      },
+      {
+        "id": "entrou",
+        "type": "porta.atravessou",
+        "values": {},
+        "x": 12,
+        "y": 2040
+      },
+      {
+        "id": "se_visita",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 2040
+      },
+      {
+        "id": "se_visita_teste",
+        "type": "valor.e",
+        "values": {},
+        "x": 312,
+        "y": 2148
+      },
+      {
+        "id": "se_visita_teste_a",
+        "type": "valor.e",
+        "values": {},
+        "x": 312,
+        "y": 2256
+      },
+      {
+        "id": "se_visita_teste_a_a",
+        "type": "valor.comparar",
+        "values": {
+          "b": 2
+        },
+        "operacao": "=",
+        "x": 312,
+        "y": 2364
+      },
+      {
+        "id": "ler_recepcao_6",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "recepcao",
+        "x": 312,
+        "y": 2472
+      },
+      {
+        "id": "se_visita_teste_b",
+        "type": "alvo.do_grupo",
+        "values": {
+          "grupo": "porta_de_visita"
+        },
+        "x": 312,
+        "y": 2556
+      },
+      {
+        "id": "encostar",
+        "type": "porta.abrir",
+        "values": {
+          "aberta": false
+        },
+        "x": 612,
+        "y": 2040
+      },
+      {
+        "id": "marcar_recebido",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "recepcao",
+        "x": 912,
+        "y": 2040
+      },
+      {
+        "id": "marcar_recebido_valor",
+        "type": "valor.somar",
+        "values": {
+          "a": 3,
+          "b": 0
+        },
+        "x": 912,
+        "y": 2148
+      },
+      {
+        "id": "se_fala",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1212,
+        "y": 2040
+      },
+      {
+        "id": "se_fala_teste",
+        "type": "valor.comparar_texto",
+        "values": {
+          "b": ""
+        },
+        "x": 1212,
+        "y": 2148
+      },
+      {
+        "id": "ler_fala",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "fala",
+        "x": 1212,
+        "y": 2256
+      },
+      {
+        "id": "cada_fala",
+        "type": "fluxo.para_cada",
+        "values": {
+          "grupo": "recebe_visitas"
+        },
+        "x": 1512,
+        "y": 2040
+      },
+      {
+        "id": "olhar",
+        "type": "npc.olhar_jogador",
+        "values": {},
+        "x": 1812,
+        "y": 2040
+      },
+      {
+        "id": "falar",
+        "type": "npc.falar",
+        "values": {},
+        "x": 2112,
+        "y": 2040
+      },
+      {
+        "id": "ler_fala_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "fala",
+        "x": 2112,
+        "y": 2172
+      }
     ],
     "edges": [
-      ["inicio.saida", "fechar_cedo.entrada"],
-      ["sim.resultado", "comecar.valor"],
-      ["nao.resultado", "terminar.valor"],
-      ["bateu.saida", "atende.entrada"],
-      ["bateu.alvo", "nela.a"],
-      ["nela.resultado", "serve.a"],
-      ["estado.trancada", "serve.b"],
-      ["serve.resultado", "atende.teste"],
-      ["atende.falso", "passar.entrada"],
-      ["atende.verdadeiro", "batida.entrada"],
-      ["batida.saida", "esperar.entrada"],
-      ["esperar.saida", "destrancar.entrada"],
-      ["destrancar.saida", "abrir.entrada"],
-      ["abrir.saida", "comecar.entrada"],
-      ["ler_alcance.valor", "bateu.alcance"],
-      ["ler_som.valor", "batida.som"],
-      ["ler_espera.valor", "esperar.segundos"],
-      ["entrou.saida", "visitando.entrada"],
-      ["ler_visita.valor", "visitando.teste"],
-      ["visitando.verdadeiro", "encostar.entrada"],
-      ["ler_raio_dentro.valor", "entrou.raio"],
-      ["mudou.saida", "recebe.entrada"],
-      ["mudou.porta", "mesma.a"],
-      ["mudou.aberta", "fechou.a"],
-      ["mesma.resultado", "dela.a"],
-      ["fechou.resultado", "dela.b"],
-      ["dela.resultado", "na_visita.a"],
-      ["ler_visita.valor", "na_visita.b"],
-      ["na_visita.resultado", "recebe.teste"],
-      ["recebe.verdadeiro", "terminar.entrada"],
-      ["terminar.saida", "olhar.entrada"],
-      ["dono.dono", "olhar.npc"],
-      ["olhar.saida", "calado.entrada"],
-      ["ler_fala.valor", "sem_fala.a"],
-      ["sem_fala.resultado", "calado.teste"],
-      ["calado.falso", "falar.entrada"],
-      ["dono.dono", "falar.npc"],
-      ["ler_fala.valor", "falar.fala"]
+      [
+        "inicio.saida",
+        "cada_porta.entrada"
+      ],
+      [
+        "cada_porta.corpo",
+        "fechar_cedo.entrada"
+      ],
+      [
+        "cada_porta.alvo",
+        "fechar_cedo.porta"
+      ],
+      [
+        "ler_alcance.valor",
+        "bateu.alcance"
+      ],
+      [
+        "bateu.saida",
+        "se_primeira.entrada"
+      ],
+      [
+        "ler_recepcao.valor",
+        "se_primeira_teste.a"
+      ],
+      [
+        "se_primeira_teste.resultado",
+        "se_primeira.teste"
+      ],
+      [
+        "se_primeira.verdadeiro",
+        "cada_um.entrada"
+      ],
+      [
+        "se_primeira.falso",
+        "passar.entrada"
+      ],
+      [
+        "cada_um.corpo",
+        "se_atende.entrada"
+      ],
+      [
+        "cada_um.fim",
+        "se_ninguem.entrada"
+      ],
+      [
+        "ler_recepcao_2.valor",
+        "se_atende_teste_a.a"
+      ],
+      [
+        "se_atende_teste_a.resultado",
+        "se_atende_teste.a"
+      ],
+      [
+        "cada_um.alvo",
+        "se_atende_teste_b.pessoa"
+      ],
+      [
+        "se_atende_teste_b.viva",
+        "se_atende_teste.b"
+      ],
+      [
+        "se_atende_teste.resultado",
+        "se_atende.teste"
+      ],
+      [
+        "se_atende.verdadeiro",
+        "marcar_batida.entrada"
+      ],
+      [
+        "marcar_batida_valor.resultado",
+        "marcar_batida.valor"
+      ],
+      [
+        "marcar_batida.saida",
+        "batida.entrada"
+      ],
+      [
+        "bateu.alvo",
+        "batida.em"
+      ],
+      [
+        "ler_som.valor",
+        "batida.som"
+      ],
+      [
+        "batida.saida",
+        "mao.entrada"
+      ],
+      [
+        "bateu.alvo",
+        "mao.alvo"
+      ],
+      [
+        "mao.saida",
+        "avisar_bateu.entrada"
+      ],
+      [
+        "ler_aviso_bateu.valor",
+        "avisar_bateu_texto.modelo"
+      ],
+      [
+        "cada_um.alvo",
+        "avisar_bateu_texto_a.alvo"
+      ],
+      [
+        "avisar_bateu_texto_a.nome",
+        "avisar_bateu_texto.a"
+      ],
+      [
+        "avisar_bateu_texto.texto",
+        "avisar_bateu.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_bateu.segundos"
+      ],
+      [
+        "avisar_bateu.saida",
+        "chamar.entrada"
+      ],
+      [
+        "bateu.alvo",
+        "chamar.alvo"
+      ],
+      [
+        "ler_recepcao_3.valor",
+        "se_ninguem_teste.a"
+      ],
+      [
+        "se_ninguem_teste.resultado",
+        "se_ninguem.teste"
+      ],
+      [
+        "se_ninguem.verdadeiro",
+        "passar.entrada"
+      ],
+      [
+        "voltou.saida",
+        "se_esperava.entrada"
+      ],
+      [
+        "ler_recepcao_4.valor",
+        "se_esperava_teste.a"
+      ],
+      [
+        "se_esperava_teste.resultado",
+        "se_esperava.teste"
+      ],
+      [
+        "se_esperava.verdadeiro",
+        "cada_espera.entrada"
+      ],
+      [
+        "cada_espera.corpo",
+        "chamar_de_novo.entrada"
+      ],
+      [
+        "cada_espera.alvo",
+        "chamar_de_novo.alvo"
+      ],
+      [
+        "ouviu.saida",
+        "esperar.entrada"
+      ],
+      [
+        "ler_espera.valor",
+        "esperar.segundos"
+      ],
+      [
+        "esperar.saida",
+        "cada_anfitriao.entrada"
+      ],
+      [
+        "cada_anfitriao.corpo",
+        "se_abre.entrada"
+      ],
+      [
+        "ler_recepcao_5.valor",
+        "se_abre_teste_a.a"
+      ],
+      [
+        "se_abre_teste_a.resultado",
+        "se_abre_teste.a"
+      ],
+      [
+        "cada_anfitriao.alvo",
+        "se_abre_teste_b.pessoa"
+      ],
+      [
+        "se_abre_teste_b.viva",
+        "se_abre_teste.b"
+      ],
+      [
+        "se_abre_teste.resultado",
+        "se_abre.teste"
+      ],
+      [
+        "se_abre.verdadeiro",
+        "marcar_aberta.entrada"
+      ],
+      [
+        "marcar_aberta_valor.resultado",
+        "marcar_aberta.valor"
+      ],
+      [
+        "marcar_aberta.saida",
+        "destrancar.entrada"
+      ],
+      [
+        "ouviu.alvo",
+        "destrancar.porta"
+      ],
+      [
+        "destrancar.saida",
+        "abrir.entrada"
+      ],
+      [
+        "ouviu.alvo",
+        "abrir.porta"
+      ],
+      [
+        "abrir.saida",
+        "avisar_abriu.entrada"
+      ],
+      [
+        "ler_aviso_abriu.valor",
+        "avisar_abriu_texto.modelo"
+      ],
+      [
+        "cada_anfitriao.alvo",
+        "avisar_abriu_texto_a.alvo"
+      ],
+      [
+        "avisar_abriu_texto_a.nome",
+        "avisar_abriu_texto.a"
+      ],
+      [
+        "avisar_abriu_texto.texto",
+        "avisar_abriu.texto"
+      ],
+      [
+        "ler_tempo_aviso_2.valor",
+        "avisar_abriu.segundos"
+      ],
+      [
+        "entrou.saida",
+        "se_visita.entrada"
+      ],
+      [
+        "ler_recepcao_6.valor",
+        "se_visita_teste_a_a.a"
+      ],
+      [
+        "se_visita_teste_a_a.resultado",
+        "se_visita_teste_a.a"
+      ],
+      [
+        "entrou.dentro",
+        "se_visita_teste_a.b"
+      ],
+      [
+        "se_visita_teste_a.resultado",
+        "se_visita_teste.a"
+      ],
+      [
+        "entrou.porta",
+        "se_visita_teste_b.alvo"
+      ],
+      [
+        "se_visita_teste_b.resultado",
+        "se_visita_teste.b"
+      ],
+      [
+        "se_visita_teste.resultado",
+        "se_visita.teste"
+      ],
+      [
+        "se_visita.verdadeiro",
+        "encostar.entrada"
+      ],
+      [
+        "entrou.porta",
+        "encostar.porta"
+      ],
+      [
+        "encostar.saida",
+        "marcar_recebido.entrada"
+      ],
+      [
+        "marcar_recebido_valor.resultado",
+        "marcar_recebido.valor"
+      ],
+      [
+        "marcar_recebido.saida",
+        "se_fala.entrada"
+      ],
+      [
+        "ler_fala.valor",
+        "se_fala_teste.a"
+      ],
+      [
+        "se_fala_teste.resultado",
+        "se_fala.teste"
+      ],
+      [
+        "se_fala.falso",
+        "cada_fala.entrada"
+      ],
+      [
+        "cada_fala.corpo",
+        "olhar.entrada"
+      ],
+      [
+        "cada_fala.alvo",
+        "olhar.npc"
+      ],
+      [
+        "olhar.saida",
+        "falar.entrada"
+      ],
+      [
+        "cada_fala.alvo",
+        "falar.npc"
+      ],
+      [
+        "ler_fala_2.valor",
+        "falar.fala"
+      ]
     ],
-    "parameters": {"porta": "alvo", "dentro": "alvo"},
+    "parameters": {},
     "variables": {
-      "alcance": {"tipo": "number", "valor": 2.2, "ajustavel": true},
-      "som": {"tipo": "text", "valor": "", "ajustavel": true},
-      "espera": {"tipo": "number", "valor": 1.35, "ajustavel": true},
-      "raio_dentro": {"tipo": "number", "valor": 0.8, "ajustavel": true},
-      "fala": {"tipo": "text", "valor": "", "ajustavel": true},
-      "visita": {"tipo": "bool", "valor": false, "ajustavel": false}
+      "alcance": {
+        "tipo": "number",
+        "valor": 2.2,
+        "ajustavel": true
+      },
+      "espera": {
+        "tipo": "number",
+        "valor": 1.35,
+        "ajustavel": true
+      },
+      "som": {
+        "tipo": "text",
+        "valor": "batida",
+        "ajustavel": true
+      },
+      "fala": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      },
+      "aviso_bateu": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      },
+      "aviso_abriu": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      },
+      "tempo_aviso": {
+        "tipo": "number",
+        "valor": 4,
+        "ajustavel": true
+      },
+      "recepcao": {
+        "tipo": "number",
+        "valor": 0,
+        "ajustavel": false,
+        "escopo": "partida"
+      }
     }
   }
 }

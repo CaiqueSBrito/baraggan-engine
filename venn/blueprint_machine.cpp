@@ -1376,6 +1376,13 @@ double Machine::property(std::string_view id, std::string_view name) const {
     return value == values->second.end() ? 0 : value->second;
 }
 
+double Machine::shared(std::string_view name) const {
+    const auto found = std::ranges::find(impl_->commonNames, name);
+    if (found == impl_->commonNames.end()) return 0;
+    const Value& value = impl_->common[std::size_t(found - impl_->commonNames.begin())].value;
+    return impl_->commonTypes[std::size_t(found - impl_->commonNames.begin())] == PinType::Bool ? double(value.boolean) : value.number;
+}
+
 bool Machine::in(const Target& target, std::string_view group, const Targets& targets) const {
     return grouped(impl_->properties, targets, target, group);
 }

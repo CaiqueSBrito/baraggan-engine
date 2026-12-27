@@ -49,6 +49,7 @@ class RulesTest(unittest.TestCase):
         self.assertEqual(self.d, before)
 
     def test_rule_is_created_renamed_turned_off_and_removed(self):
+        self.d.pop('properties', None) # As da planta.
         first, = self.arrange('create_rule', name='Trancas à Noite')
         self.assertEqual(first, f'{self.house}/regra/trancas-a-noite')
         self.assertEqual(self.arrange('create_rule', name='trancas a noite'), [first + '-2'])
@@ -77,6 +78,7 @@ class RulesTest(unittest.TestCase):
 
     def test_property_follows_the_entity(self):
         owner = self.owner('asset')
+        self.d.pop('properties', None) # As da planta.
         self.arrange('property', id=owner, name='molhado', value=3)
         self.assertEqual(self.d['properties'], {owner: {'molhado': 3.0}})
         twin, = self.arrange('duplicate', id=owner)

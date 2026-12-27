@@ -96,6 +96,9 @@ inline constexpr std::initializer_list<OpenDomain> occurrenceOpeners = {
 #if __has_include("som.hpp")
     openSounds,
 #endif
+#if __has_include("pessoas.hpp")
+    openPeople,
+#endif
 #if __has_include("caso.hpp")
     openStory,
 #endif

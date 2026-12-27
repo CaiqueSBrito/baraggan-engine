@@ -1,4 +1,4 @@
-VENN_BLUEPRINT_NODE("criatura.fez", "Criatura fez", "Criaturas", event, "", "o_que:text!|saida:exec,criatura:alvo,alvo:alvo,valor:number,nome:text",
+VENN_BLUEPRINT_NODE("criatura.fez", "Criatura fez", "Criaturas", event, "", "o_que:text!|saida:exec,criatura:alvo,alvo:alvo,valor:number,nome:text,ponto:alvo",
     "Começa quando uma criatura faz o que foi escolhido: vai atacar, acertou, bateu na casa, perdeu parte, mudou de forma, quer comer, deixou rastro, escapou ou morreu.")
 VENN_BLUEPRINT_PIN("criatura.fez", "o_que", "opções: vai atacar, acertou, bateu na casa, perdeu parte, mudou de forma, quer comer, deixou rastro, escapou, morreu")
 VENN_BLUEPRINT_NODE("criatura.percebeu", "Criatura percebeu", "Criaturas", event, "", "sentido:text|saida:exec,criatura:alvo,alvo:alvo,intensidade:number",

@@ -48,7 +48,6 @@ struct StoryBench : Bench, Session {
         scene.domains.push_back(system.get());
     }
     void hurry(double speed, double target) override { times = speed; until = target; }
-    bool paces() const override { return true; } // Partida livre: o relógio é desta sonda.
     void skip(double seconds) override {
         place.seconds += seconds;
         if (place.seconds >= until) hurry(1,never); // Senão `advance` voltaria o relógio para `until`.

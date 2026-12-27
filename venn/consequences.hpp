@@ -22,20 +22,13 @@ enum class P06Link : std::uint8_t { Linked, Recovering, Recovered, HostLost };
 enum class P06Result : std::uint8_t { Open, Success, Partial, Failure };
 // Rota de pagamento escolhida pelo desfecho.
 enum class P06PaymentRoute : std::uint8_t { None, Mara, Reserve, Bank, Invalid };
-// Ação de campo em andamento sobre uma vítima.
-enum class P06FieldAction : std::uint8_t { None, Treat, Rescue };
-// Etapa de socorro: bandagem (compressão) e depois limpeza.
-enum class P06Treatment : std::uint8_t { Bandage, Clean };
 
 // Constantes de P06 portadas do C# (VennP06*.cs).
 inline constexpr float kP06Day = 86400.0f;
 inline constexpr float kP06CriticalTime = 3600.0f;
 inline constexpr float kP06ShockTime = 1800.0f;
 inline constexpr float kP06BurialTime = 30.0f;
-inline constexpr float kP06RescueTime = 30.0f;
-inline constexpr float kP06TreatStageTime = 3.0f;
 inline constexpr float kP06DustTime = 6.0f * 3600.0f; // A poeira some sozinha.
-inline constexpr float kP06DefeatTime = 2.0f * kP06Day;
 inline constexpr int kP06AgreedPayment = 750;
 inline constexpr int kP06DiscountPercent = 90;
 inline constexpr const char* kP06TruckSupport = "p04-passenger-seat";
@@ -134,8 +127,6 @@ public:
     static constexpr int kResidentCount = 4;
     // Devolve o ponto ajustado ao chão, ou vazio para usar o valor de fallback.
     using GroundSampler = std::function<std::optional<glm::vec3>(const glm::vec3&)>;
-    // Consome um item de socorro; devolve false se faltar material.
-    using MedicalConsumer = std::function<bool(P06Treatment)>;
 
     Consequences() = default;
     Consequences(const Consequences&) = delete;
@@ -145,7 +136,6 @@ public:
     void attach(GameState& game);
     void setPlayerPose(const glm::vec3& feet, float yaw);
     void setGroundSampler(GroundSampler sampler);
-    void setMedicalConsumer(MedicalConsumer consumer);
     void setTruck(bool enabled, bool playerAtSeat, const glm::vec3& seat, const glm::vec3& exit, float yaw);
     void setFurniture(const FurnitureSpot& spot);
     void clearFurniture();
@@ -158,10 +148,14 @@ public:
     // Quadro e eventos.
     void advance(GameState& game, const Room& room, const View& view, float real, float gameSeconds);
     void hit(const Hit& impact, GameState& game);
-    void advanceDefeat();
+    void skip(float gameSeconds); // Horas que passam de uma vez, como as de quem desmaia.
 
     // Ações do jogador e diálogo.
-    bool beginRescue(int resident, bool held, float dt);
+    // O que as regras fazem com um morador, com o que decorre disso no caso.
+    void change(int resident, Physical physical, Cause cause);
+    void bury(int resident);
+    void unbury(int resident);
+    void bandage(int resident, bool dressed);
     bool inspectBody(int resident);
     bool carry(int resident);
     // Acomoda o carregado no banco do passageiro, se acessível; senão no móvel indicado; senão no chão.
@@ -200,9 +194,9 @@ public:
     bool canWalk(int i) const;
     bool residentSheltered(int i) const;
     bool passengerAvailable() const;
+    bool atPassengerDoor() const { return truck_.enabled && truck_.playerAtSeat; }
     bool carrying() const;
     int carried() const;
-    bool caseBusy() const;
     bool routineInterrupted(int i) const;
     P06Link link() const;
     P06Result result() const;
@@ -220,9 +214,6 @@ public:
     bool consumeCleaningCompleted();
     float burialRemaining() const;
     const glm::vec3& burialAnchor() const;
-    float fieldProgress() const;
-    int fieldVictim() const;
-    P06FieldAction fieldAction() const;
     float hostAge() const;
     float hostRemaining() const;
     float defeatElapsed() const;
@@ -254,10 +245,6 @@ private:
         float yaw = 0.0f;
     };
 
-    void interrupt();
-    float hold(int resident, P06FieldAction action, float dt);
-    bool rescueStep(int resident, float dt);
-    bool treatStep(int resident, float dt);
     void trauma(int resident, Cause cause);
     void die(int resident, Cause cause, bool expired, float elapsedBehind);
     void learnDeath(int observer, int victim, bool witnessed, bool sawBane);
@@ -298,7 +285,6 @@ private:
     glm::vec3 playerFeet_{};
     float playerYaw_ = 0.0f;
     GroundSampler groundSampler_;
-    MedicalConsumer medicalConsumer_;
     Truck truck_;
     std::vector<FurnitureSpot> furniture_;
     std::array<ResidentState, kResidentCount> residents_{{{"Mara"}, {"Daren"}, {"Lia"}, {"Nilo"}}};
@@ -326,10 +312,6 @@ private:
     std::vector<std::string> evidence_;
     std::vector<std::string> notes_;
     int carried_ = -1;
-    int fieldVictim_ = -1;
-    P06FieldAction fieldAction_ = P06FieldAction::None;
-    float fieldProgress_ = 0.0f;
-    bool fieldHeld_ = false;
     float burialRemaining_ = 0.0f;
     glm::vec3 burialAnchor_{};
     bool burialEmerged_ = false;

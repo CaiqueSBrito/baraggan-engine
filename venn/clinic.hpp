@@ -14,7 +14,7 @@ namespace venn {
 
 // Clínica de Bane (P06): ferimentos, estoque, procedimentos e cuidados em casa.
 // Não depende de Case/View; o integrador chama advance/exert/selfRescue por quadro
-// e trata os ganchos de início de cuidado, derrota, saída/retorno e avisos.
+// e trata os ganchos de início de cuidado, derrota e avisos.
 class Clinic final : public Health {
 public:
     enum class Region : uint8_t { LeftArm, RightArm, LeftLeg, RightLeg, Ribs };
@@ -31,7 +31,6 @@ public:
     };
     using CareTable = std::array<Care, treatmentCount>;
     static constexpr float fullLife = 100.f;
-    static constexpr float defeatGameSeconds = 2.f * 24.f * 3600.f;
     static constexpr float selfRescueSeconds = 30.f;
 
     // Dimensões do CharacterController de Unity (Casa.unity) e altura do olho em pé.
@@ -66,46 +65,39 @@ public:
     struct Impairment { float arms{}, legs{}, chest{}; };
     struct Tick { bool defeated{}; const char* symptom{}; };
 
-    Clinic();
     static const CareTable& usualCare(); // Os procedimentos de fábrica, de treatments.inc.
     // Os mesmos com o que `studio.treatments`, já validado, troca neles.
     static CareTable careOf(const nlohmann::json& treatments);
-    // Partida conduzida por blueprints: a vida que acaba só avisa, e quem decide o que vem depois é o jogo.
-    explicit Clinic(CareTable care);
-    static Clinic fromLegacy(int wounds);
+    // `elsewhere`: a resposta a quem pede em campo o que só se faz em casa. A vida que acaba só avisa: o que vem depois é do jogo.
+    explicit Clinic(CareTable care, std::string elsewhere = "Só dá para cuidar disto em casa.");
 
     // CharacterHealth
-    Injury& impact(Region region, bool piercing, bool harsh, bool accident = false);
-    void recoverAfterDefeat();
     // Abre uma ferida e tira vida. O ponteiro vale até a próxima mudança; nulo: a vida acabou.
     Injury* wound(Region region, Severity severity, int bleeding, float loss);
-    // Soma vida e fôlego; `close` cicatriza as feridas abertas e repõe o sangue.
+    // Soma vida e fôlego; `close` repõe o sangue e fecha as feridas: só fica a que deixou sequela.
     void heal(float life, float breath, bool close);
     // Região do corpo mais perto de um ponto do mundo; `yaw` em graus.
     Region contactRegion(glm::vec3 at, glm::vec3 feet, float yaw, float eyeHeight) const;
 
     // P06Bane (regras; apresentação/som/teleporte ficam com Case)
-    // hit/bury devolvem a nova lesão (válida até a próxima mutação do vetor) ou nullptr
-    // quando a clínica está fora do campo ou quando o impacto derrota Bane.
     // advance: realSeconds rege exame/etapas/esforço/sintomas; gameSeconds rege sangue,
     // infecção, torniquete e recuperação. atHome espelha s.p06Bane.atHome; moving=false
     // equivale a stride<.08/seated/InCabin; usingArms cobre arma/carga/drag.
-    Injury* hit(glm::vec3 at, glm::vec3 feet, float yaw, float eyeHeight, bool piercing, Difficulty difficulty);
-    Injury* bury();
+    void bury(float seconds); // Preso até somar este tempo cavando.
+    void unbury();
+    void dig(float seconds) { escapeSeconds_ = seconds; } // De quem já estava preso ao carregar.
+    float digging() const { return escapeSeconds_; }
     void exert(float seconds, float arms, float legs, float chest);
     bool selfRescue(float seconds, bool held);
     Tick advance(float realSeconds, float gameSeconds, bool atHome, bool resting,
                  bool moving = false, bool usingArms = false);
-    void defeat();
-    void goHome();
-    bool leaveProperty(bool resolved);
-    bool returnProperty();
     void interrupt();
     void restoreBane();
     void select(int index);
     bool beginExam(int index);
     bool beginTreatment(int index, Treatment treatment);
     bool consumeMedical(Treatment treatment);
+    int* supply(std::string_view item) override;
     bool key(SDL_Scancode scancode);
     void draw();
 
@@ -184,7 +176,8 @@ private:
     void ensureSelected();
 
     CareTable care_;
-    bool ruled_ = false; // Conduzida por blueprints.
+    std::string elsewhere_;
+    float escapeSeconds_ = selfRescueSeconds;
     float life_ = fullLife;
     float bloodLoss_ = 0.f;
     std::vector<Injury> injuries_;

@@ -96,8 +96,7 @@ class SceneCrowd final : public People, public Domain {
 public:
     explicit SceneCrowd(const SceneStage& stage)
         : systems_(stage.systems), player_(stage.player), audio_(stage.audio), view_(stage.view),
-          care_(Clinic::careOf(stage.player.house().treatments ? *stage.player.house().treatments : Json::object())),
-          clinic_(care_), clock_(stage.systems.clock->now()) {
+          care_(Clinic::careOf(stage.player.house().treatments ? *stage.player.house().treatments : Json::object())), clinic_(care_) {
         listen();
         const auto& things = player_.house().things;
         for (std::size_t i = 0; i < things.size(); ++i) if (things[i].kind == Target::Kind::Npc) npcs_.push_back(int(i));
@@ -105,19 +104,25 @@ public:
         for (Actor& one : cast_.actors) one.visible = false;
     }
 
-    const Health& clinic() const { return clinic_; }
+    Clinic& clinic() override { return clinic_; }
+    void share(Troupe& troupe) override {
+        troupe_ = &troupe;
+        clinic_ = healthy();
+    }
 
     // People: os nós.
 
     std::optional<State> state(const Target& who) const override {
         const Thing* npc = person(who);
         if (!npc) return std::nullopt;
+        if (troupe_) if (const auto played = troupe_->condition(npc->id)) return played;
         const Person* now = find(npc->id);
         if (!now) return State{};
-        return State{now->condition, now->harm, now->rest == Rest::Own && able(now->condition), now->buried};
+        return State{now->condition, now->harm, now->rest == Rest::Own && able(now->condition), now->buried, now->dressed};
     }
 
     void change(const Target& who, Condition condition, Harm harm) override {
+        if (played(who)) return troupe_->change(person(who)->id, condition, harm);
         Person& one = touch(*person(who));
         const Condition before = one.condition;
         if (condition == Condition::Healthy) {
@@ -141,7 +146,25 @@ public:
         settle();
     }
 
+    void bandage(const Target& who, bool dressed) override {
+        if (played(who)) return troupe_->bandage(person(who)->id, dressed);
+        if (dressed || find(person(who)->id)) touch(*person(who)).dressed = dressed;
+        settle();
+    }
+
+    void tend(const Target& who, ActionId key, float seconds, float reach, const Ticket& ticket) override {
+        if (aiding_.serial) player_.resume(std::exchange(aiding_, ticket), 1);
+        if (!same(aid_.who, who) || (aid_.total > 0 && aid_.total != seconds)) aid_ = {.who = who};
+        aid_.total = seconds;
+        aid_.held = true;
+        aidKey_ = key;
+        aidReach_ = reach;
+        aiding_ = ticket;
+    }
+    const Aid* aid() const override { return aid_.who ? &aid_ : nullptr; }
+
     void bury(const Target& who, bool buried) override {
+        if (played(who)) return troupe_->bury(person(who)->id, buried);
         Person& one = touch(*person(who));
         if (one.buried != buried) {
             one.buried = buried;
@@ -155,6 +178,7 @@ public:
 
     bool carry(const Target& who) override {
         const Thing& npc = *person(who);
+        if (played(who)) return !carried() && player_.who().can(Gear::Person) && troupe_->carry(npc.id);
         const Person* now = find(npc.id);
         if (load() || (now && now->buried) || !player_.who().can(Gear::Person)) return false;
         Person& one = touch(npc);
@@ -165,6 +189,7 @@ public:
     }
 
     bool settle(const Target& place) override {
+        if (troupe_ && !troupe_->shouldered().empty()) return troupe_->settle(place, view_);
         Person* one = load();
         const auto at = systems_.targets->at(place);
         if (!one || !at) return false;
@@ -190,7 +215,8 @@ public:
 
     Target carried() const override {
         const Person* one = std::as_const(*this).load();
-        const Thing* npc = one ? player_.house().thing(one->id) : nullptr;
+        const std::string_view id = one ? std::string_view(one->id) : troupe_ ? troupe_->shouldered() : std::string_view();
+        const Thing* npc = id.empty() ? nullptr : player_.house().thing(id);
         return npc ? target(*npc) : Target{};
     }
 
@@ -204,11 +230,17 @@ public:
         systems_.signals.push({.event = wounded_, .out = {Value{.text = regionId(int(region))}, Value{.number = double(wound.severity)}}});
     }
     void heal(float life, float breath, bool close) override { clinic_.heal(life, breath, close); }
+    void trap(bool buried, std::string_view action, float seconds) override {
+        burying_ = buried ? seconds : 0;
+        if (buried) digWith_ = action;
+        else clinic_.unbury();
+    }
     void restrain(Movement& wish) const override {
         if (pinned_) {
             wish = {};
             return;
         }
+        if (troupe_) return;
         if (clinic_.stamina() < .02f || std::as_const(*this).load()) wish.sprint = false;
         wish.direction *= clinic_.speedFactor(wish.sprint);
     }
@@ -318,12 +350,11 @@ public:
     std::string_view key() const override { return "pessoas"; }
 
     void advance(float dt) override {
-        const double now = systems_.clock->now();
-        const float passed = float(std::max(0., now - std::exchange(clock_, now)));
         if (!player_.blueprintMachine()) return; // Sem blueprint, ninguém fere, prende nem escuta.
         for (Person& one : people_) if (one.rest == Rest::Fallen && one.down >= 0) one.down += dt;
         hold();
-        if (nursing_) nurse(dt, passed);
+        if (aid_.who) tend(dt);
+        if (nursing_) nurse(dt);
         for (Memory& one : memories_) one.left -= dt;
         std::erase_if(memories_, [](const Memory& one) { return one.left <= 0; });
         look(dt);
@@ -345,9 +376,12 @@ public:
         }
         Json health, fresh;
         clinic_.save(health);
-        Clinic(care_).save(fresh);
+        healthy().save(fresh);
         if (health != fresh) out["saude"] = std::move(health);
         if (pinned_) out["preso"] = true;
+        if (clinic_.buried() || burying_ > 0)
+            out["cava"] = {{"acao", digWith_}, {"segundos", burying_ > 0 ? burying_ : clinic_.digging()}};
+        if (aid_.who) out["socorro"] = {{"quem", person(aid_.who)->id}, {"feito", aid_.done}, {"total", aid_.total}};
     }
 
     void check(const Json& in) const override {
@@ -363,7 +397,15 @@ public:
         int shoulders = 0;
         for (const auto& [name, part] : in.items()) {
             if (name == "preso") need(part.is_boolean());
-            else if (name == "saude") need(part.is_object() && part.contains("vida") && part["vida"].is_number());
+            else if (name == "cava")
+                need(part.is_object() && part.contains("acao") && part["acao"].is_string() && systems_.actions->find(part["acao"].get_ref<const std::string&>()) &&
+                     part.contains("segundos") && part["segundos"].is_number() && part["segundos"] > 0);
+            else if (name == "socorro") {
+                need(part.is_object() && part.contains("quem") && part["quem"].is_string());
+                for (const char* field : {"feito", "total"}) need(part.contains(field) && part[field].is_number() && part[field] >= 0);
+                const Thing* npc = player_.house().thing(part["quem"].get_ref<const std::string&>());
+                need(npc && npc->kind == Target::Kind::Npc);
+            } else if (name == "saude") need(part.is_object() && part.contains("vida") && part["vida"].is_number());
             else {
                 need(name == "gente" && part.is_object());
                 for (const auto& [id, body] : part.items()) {
@@ -389,11 +431,19 @@ public:
         memories_.clear();
         open_ = false;
         pinned_ = false;
-        clinic_ = Clinic(care_);
-        clock_ = systems_.clock->now();
+        aid_ = {};
+        aiding_ = {};
+        clinic_ = healthy();
+        burying_ = 0;
         if (in.is_null()) return;
         pinned_ = in.value("preso", false);
+        if (const auto dig = in.find("cava"); dig != in.end()) {
+            digWith_ = dig->at("acao");
+            clinic_.dig(dig->at("segundos"));
+        }
         if (const auto health = in.find("saude"); health != in.end()) clinic_.load(*health);
+        if (const auto aid = in.find("socorro"); aid != in.end())
+            aid_ = {.who = target(*player_.house().thing((*aid)["quem"].get_ref<const std::string&>())), .done = (*aid)["feito"], .total = (*aid)["total"]};
         const auto all = in.find("gente");
         if (all == in.end()) return;
         const auto states = player_.blueprintMachine() ? player_.blueprintMachine()->npcs() : std::span<const NpcState>{};
@@ -421,8 +471,8 @@ public:
 
     bool panel(std::string_view name, bool open) override {
         if (name != healthPanel) return false;
-        if (open_ && !open) clinic_.interrupt();
         open_ = open;
+        if (open && systems_.items) systems_.items->closeBag(); // Um painel por vez.
         return true;
     }
     bool shows(std::string_view name) const override { return open_ && name == healthPanel; }
@@ -430,7 +480,10 @@ public:
     bool key(int code) override {
         if (!open_) return false;
         const auto pressed = SDL_Scancode(code);
-        if (systems_.actions->find("clinic") == PlayerActions::idOf(pressed, false)) return panel(healthPanel, false);
+        if (systems_.actions->find("clinic") == PlayerActions::idOf(pressed, false)) { // O cuidado começado continua.
+            open_ = false;
+            return true;
+        }
         const bool taken = clinic_.key(pressed);
         if (clinic_.takeCloseRequest()) open_ = false;
         return taken;
@@ -447,6 +500,7 @@ public:
     }
 
 private:
+    Clinic healthy() const { return troupe_ ? Clinic(care_, std::string(troupe_->elsewhere())) : Clinic(care_); } // Como a partida começa.
     struct Memory { Target who, about; bool heard; std::uint32_t groups; float left; };
     struct Interest { std::string group; bool sight, hearing; };
 
@@ -457,6 +511,7 @@ private:
         const auto& things = player_.house().things;
         return who.kind == Target::Kind::Npc && who.index < things.size() ? &things[who.index] : nullptr;
     }
+    bool played(const Target& who) const { return troupe_ && troupe_->condition(person(who)->id); }
     const Person* find(std::string_view id) const {
         const auto found = std::ranges::find(people_, id, &Person::id);
         return found == people_.end() ? nullptr : &*found;
@@ -599,6 +654,27 @@ private:
     }
 
     // Quem não anda fica onde o corpo está, mesmo que outra regra o mande andar.
+    // Quem está sob escombros não se vê: basta estar perto e à frente.
+    bool facing(const Target& who, float reach) const {
+        const vec3 way = *systems_.targets->at(who) + up * .3f - view_.eye;
+        const float away = glm::length(way);
+        return away <= reach && glm::dot(way, view_.forward) > .7f * away;
+    }
+    void tend(float dt) {
+        const auto now = state(aid_.who);
+        const bool gone = !now || now->condition == Condition::Dead || carried();
+        if (!gone && aiding_.serial) {
+            aid_.held = systems_.actions->held(aidKey_);
+            if (aid_.held) {
+                if ((troupe_ && !troupe_->handsFree()) || !facing(aid_.who, aidReach_) || (aid_.done += dt) < aid_.total) return;
+                aid_ = {};
+                player_.resume(std::exchange(aiding_, {}), 0);
+                return;
+            }
+        }
+        if (gone) aid_ = {};
+        if (aiding_.serial) player_.resume(std::exchange(aiding_, {}), 1);
+    }
     void hold() {
         const auto states = player_.blueprintMachine()->npcs();
         for (Person& one : people_) {
@@ -617,22 +693,41 @@ private:
         }
     }
 
-    void nurse(float dt, float passed) {
+    bool digs() const {
+        const auto key = systems_.actions->find(digWith_);
+        return key && systems_.actions->held(*key);
+    }
+    // O esforço de um quadro, as feridas e o cuidado, nesta ordem. Numa ocorrência, cansa também quem só caminha.
+    void nurse(float dt) {
         const float speed = glm::length(player_.balance().velocity);
+        const float effort = troupe_ ? player_.exertion() : speed / player_.who().run;
+        const bool hard = troupe_ ? effort > .5f : speed > hurried;
         Items* const items = systems_.items;
-        clinic_.setStamina(clinic_.stamina() + clinic_.staminaDelta(dt, speed > hurried || (items && items->braced())));
+        if (clinic_.buried() && (!troupe_ || troupe_->handsFree()) && digs() && clinic_.selfRescue(dt, true))
+            systems_.signals.push({.event = freed_});
+        clinic_.setStamina(clinic_.stamina() + clinic_.staminaDelta(dt, hard || (items && items->braced())));
         if (items && clinic_.stamina() <= 0) items->brace(false);
-        if (speed > 0) clinic_.exert(dt, load() ? .6f : .4f * speed / player_.who().run, speed / player_.who().run, .35f * speed / player_.who().run);
+        if (effort > 0) clinic_.exert(dt, load() ? .6f : .4f * effort, effort, .35f * effort);
+        if (burying_ > 0) { // Depois do esforço do quadro em que caiu.
+            clinic_.bury(std::exchange(burying_, 0));
+            if (items) items->lower();
+        }
         clinic_.setAtHome(player_.blueprintMachine()->property("jogador", homeFlag) != 0);
+        clinic_.setFieldFocused(!player_.focused());
+        const bool arms = (items && !items->wielded().empty()) || aid_.who || carried();
+        const float passed = float(systems_.clock->step());
         const int parts = std::max(1, int(std::ceil(passed / longestStep)));
         for (int i = 0; i < parts; ++i)
-            clinic_.advance(dt / float(parts), passed / float(parts), false, false, speed > .05f, load() != nullptr);
+            clinic_.advance(dt / float(parts), passed / float(parts), clinic_.atHome(), false, troupe_ ? effort > 0 : speed > .05f, arms);
         if (clinic_.takeDefeat()) {
             open_ = false;
             systems_.signals.push({.event = defeated_});
         }
-        if (clinic_.takeStartRequest()) audio_.ui("field_cloth", .4f);
-        if (!clinic_.notice().empty()) systems_.screen->notice(clinic_.notice(), 4);
+        if (clinic_.takeStartRequest()) {
+            if (items) items->unequip();
+            audio_.ui("field_cloth", .4f);
+        }
+        if (!clinic_.notice().empty() && systems_.screen->shown().empty()) systems_.screen->notice(clinic_.notice(), 4);
         clinic_.clearNotice();
     }
 
@@ -643,7 +738,7 @@ private:
         for (const auto& graph : all->at("graphs"))
             for (const auto& node : graph.at("nodes")) {
                 const auto& type = node.at("type").get_ref<const std::string&>();
-                nursing_ |= type == "jogador.ferir" || type == "jogador.saude" || type == "jogador.curar" || type == "golpe.firmar";
+                nursing_ |= type == "jogador.ferir" || type == "jogador.saude" || type == "jogador.curar" || type == "jogador.soterrar" || type == "golpe.firmar";
                 if (type != "npc.percebeu") continue;
                 const Json& values = node.at("values");
                 const auto literal = [&](const char* pin) { return values.contains(pin) ? values[pin].get<std::string>() : std::string(); };
@@ -749,9 +844,15 @@ private:
     std::vector<Person> people_;
     std::vector<int> npcs_; // Linhas em Room::things.
 
+    Troupe* troupe_ = nullptr;
+    Aid aid_;
+    Ticket aiding_; // O nó que espera o socorro.
+    ActionId aidKey_{};
+    float aidReach_ = 0;
     Clinic::CareTable care_;
     Clinic clinic_;
-    double clock_;
+    std::string digWith_; // A ação que cava.
+    float burying_ = 0;   // Caiu neste quadro: segundos até sair.
     bool open_ = false, pinned_ = false;
 
     bool seeing_ = false, hearing_ = false, nursing_ = false;
@@ -766,7 +867,7 @@ private:
     GameState cast_;
 
     const EventId changed_ = eventNamed("pessoa.mudou"), perceived_ = eventNamed("npc.percebeu"),
-                  wounded_ = eventNamed("jogador.ferido"), defeated_ = eventNamed("jogador.derrotado");
+                  wounded_ = eventNamed("jogador.ferido"), defeated_ = eventNamed("jogador.derrotado"), freed_ = eventNamed("jogador.livre");
 };
 } // namespace
 

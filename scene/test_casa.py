@@ -255,39 +255,6 @@ class House(Walls):
         self.assertIn('casa.golpear', failure)
         self.assertIn('casa.estrutura', failure)
 
-    # Assento.
-
-    def test_shelter_takes_the_player_in_and_out(self):
-        cena = rules(abrigo=(ready('veiculo-abrigo'), {'assento': BOX, 'saida': PICTURE}))
-        hint, came, inside, walked, sweep, left, out = self.play(
-            *self.BY_BOX, ('dica', 0), ('apertar', 'cab'), ('quadros', 2), ('jogador', 0), ('andar', [1, 60]), ('jogador', 0), ('dica', 0),
-            ('apertar', 'cab'), ('quadros', 2), ('jogador', 0), cena=cena)
-        self.assertEqual((hint, came, sweep, left), ('[E] Entrar', 'regra', '[E] Sair', 'regra'))
-        self.assertTrue(inside['sentado'])
-        self.near(inside['olho'], [-3, 1.48, 1])
-        self.near(walked['olho'], inside['olho'])
-        self.assertFalse(out['sentado'])
-        self.near(out['pes'], [-2, 0, -2.5])
-        seen = self.kept([*self.BY_BOX, ('apertar', 'cab'), ('quadros', 2)], ('jogador', 0), cena)
-        self.assertTrue(seen['sentado'])
-        # Mirando numa porta, a tecla abre a porta, mesmo com o assento ao alcance.
-        cena['studio']['graphs']['A/regra/abrigo']['variables']['alcance']['valor'] = 5
-        used, door, there = self.play(*AT_DOOR, ('apertar', 'cab'), ('porta', DOOR), ('jogador', 0), cena=cena)
-        self.assertEqual((used, door['aberta'], there['sentado']), ('casa', True, False))
-        cena['studio']['graphs']['A/regra/abrigo']['variables']['alcance']['valor'] = 2.5
-        far = self.play(('ficar', [[3, 0, 0], [4, 1, 0]]), ('apertar', 'cab'), ('jogador', 0), cena=cena)
-        self.assertEqual((far[0], far[1]['sentado']), ('nada', False))
-
-    def test_each_shelter_lets_the_player_out_by_its_own_exit(self):
-        cena = rules(a_outro=(ready('veiculo-abrigo', alcance=.5), {'assento': RUG, 'saida': RUG}),
-                     abrigo=(ready('veiculo-abrigo'), {'assento': BOX, 'saida': PICTURE}))
-        _, inside, _, out, failure = self.play(*self.BY_BOX, ('apertar', 'cab'), ('quadros', 2), ('jogador', 0), ('apertar', 'cab'), ('quadros', 2),
-                                               ('jogador', 0), ('falha', 0), cena=cena)
-        self.assertTrue(inside['sentado'])
-        self.near(inside['pes'], [-3, 0, 1])
-        self.assertEqual((out['sentado'], failure), (False, ''))
-        self.near(out['pes'], [-2, 0, -2.5])
-
     # Custo.
 
     def test_idle_house_does_not_allocate(self):

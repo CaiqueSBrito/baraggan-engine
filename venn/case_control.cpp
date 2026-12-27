@@ -201,10 +201,10 @@ void CaseControl::occurrence(json& s) const {
     }
     s["inventory"] = game->inventory();
     s["inventory"].update({{"loaded",game->loaded()},{"reserve",game->reserve()},
-                           {"medical",game->clinic_.bandages()+game->clinic_.antiseptic()}});
+                           {"medical",game->clinic().bandages()+game->clinic().antiseptic()}});
     const std::pair<const char*,bool> panels[]{
         {"inventory",game->items().bagOpen()},{"notebook",game->page() == "caderno"},{"guide",game->page() == "guia"},
-        {"report",game->page() == "relatorio"},{"clinic",game->clinicOpen_},{"monitor",game->cameras().monitorOpen()},
+        {"report",game->page() == "relatorio"},{"clinic",game->careOpen()},{"monitor",game->cameras().monitorOpen()},
         {"photo",game->cameras().photoMode()},{"gadgets",game->gadgets().windowOpen()}};
     json open = json::array();
     for (const auto& [id,shown] : panels) if (shown) open.push_back(id);

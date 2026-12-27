@@ -157,11 +157,6 @@ class People(test_targets.Bench):
         self.assertEqual((out[4]['no_ombro'], out[6]['no_ombro'], out[7]), (True, False, ''))
         self.near([out[6]['lugar'][0], out[6]['lugar'][2]], [-.8, -2.4], .5)
 
-    def test_buried_person_is_not_carried(self):
-        out = self.play(('soterrar', [ANA, True]), OVER_ANA, ('apertar', 'carry'), ('pessoa', ANA), ('avisos', 0), cena=cast('carregar-e-abrigar'))
-        self.assertFalse(out[1]['no_ombro'])
-        self.assertEqual(len(out[2]), 1)
-
     # Sentidos.
 
     def test_who_sees_a_threat_runs_to_the_shelter_away_from_it(self):
@@ -223,11 +218,20 @@ class People(test_targets.Bench):
 
     def test_evacuation_sends_each_one_to_a_point(self):
         cena = cast('evacuacao', properties={REFUGE: {'reuniao': 1}, YARD: {'reuniao': 1}})
-        out = self.play(NEAR_ANA, ('apertar', 'evacuate'), ('apertar', 'evacuate'), ('ficar', [[-2.2, 0, -.4], [0, 1.6, 0]]), ('quadros', 420),
-                        ('pessoa', ANA), ('pessoa', RUI), ('falha', 0), cena=cena)
-        self.assertEqual((out[0], out[1], out[4]), (True, False, ''))
-        ends = sorted([one['pes'][0] for one in out[2:4]])
+        away = ('ficar', [[-2.2, 0, -.4], [0, 1.6, 0]])
+        out = self.play(NEAR_ANA, ('apertar', 'evacuate'), away, ('quadros', 420), ('pessoa', ANA), ('pessoa', RUI), ('falha', 0), cena=cena)
+        self.assertEqual((out[0], out[-1]), (True, ''))
+        ends = sorted([one['pes'][0] for one in out[1:3]])
         self.near(ends, [-4.4, -.8], .3)
+
+    def test_asking_again_calls_the_evacuation_off_and_frees_the_points(self):
+        cena = cast('evacuacao', properties={REFUGE: {'reuniao': 1}, YARD: {'reuniao': 1}})
+        ask = ('apertar', 'evacuate')
+        out = self.play(NEAR_ANA, ask, ('quadros', 20), ask, ('quadros', 5), ('pessoa', RUI), ('quadros', 90), ('pessoa', RUI),
+                        ask, ('quadros', 420), ('pessoa', RUI), ('falha', 0), cena=cena)
+        self.assertEqual((out[:2], out[-1]), ([True, True], ''))
+        self.near(out[2]['pes'], out[3]['pes'], .05)
+        self.assertGreater(abs(out[3]['pes'][0] - out[5]['pes'][0]), .5)
 
     # Saúde do jogador.
 
@@ -252,14 +256,6 @@ class People(test_targets.Bench):
         out = self.play(*fall, ('andar', 60), ('saude', 0), ('avisar', ['desabou', [4, 0, 0]]), cena=cena)
         self.assertEqual((out[0], out[1]['preso']), (0, True))
         self.assertFalse(self.play(fall[0], ('avisar', ['desabou', [4, 0, 0]]), ('saude', 0), cena=cena)[0]['preso'])
-
-    def test_leaving_and_coming_back(self):
-        cena = cast(sair=(ready('sair-e-voltar'), dict(casa=REFUGE, volta=YARD)))
-        leave = [('apertar', 'leave'), ('quadros', 2)]
-        now, later = self.kept(leave, ('lugar', 'jogador'), cena, after=leave)
-        self.near([now[0], now[2]], [-.8, -2.4], .05)
-        self.near([later[0], later[2]], [-4.4, 0], .05)
-        self.assertEqual(self.play(*leave, ('propriedade', ['jogador', 'em_casa']), *leave, ('propriedade', ['jogador', 'em_casa']), cena=cena)[1::2], [1, 0])
 
     # Partida salva e biblioteca.
 

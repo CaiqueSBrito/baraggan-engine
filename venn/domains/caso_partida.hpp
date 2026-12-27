@@ -28,7 +28,10 @@ public:
     StoryState(Systems& systems, Exploration& player);
 
     void hurry(double times, std::optional<double> until, const std::optional<Ticket>& ticket) override;
+    void steer(double times, std::optional<double> until) override;
+    void arrive() override;
     double times() const override { return times_; }
+    std::optional<double> until() const override { return until_; }
     void skip(double seconds) override;
     void sky(std::string_view name) override;
     bool record(std::string_view kind, std::string_view id, std::string_view text) override;
@@ -76,7 +79,6 @@ public:
     const std::string& reason() const { return reason_; }
     double received() const override;
     bool chosenDifficulty() const { return difficulty_.has_value(); }
-    std::optional<double> until() const { return until_; } // Segundos desde a meia-noite.
     const std::string& talking() const { return talking_; } // NPC da conversa aberta; vazio: nenhuma.
     void hangUp() { talking_.clear(); }
     std::vector<Topic> topics() const; // Os liberados do NPC da conversa.
@@ -93,6 +95,7 @@ private:
     std::vector<Topic> allTopics(std::string_view npc) const;
     void emit(std::string_view event, bool said);
     void clear();
+    void pace(double times, std::optional<double> until);
 
     Systems& systems_;
     Exploration& player_;

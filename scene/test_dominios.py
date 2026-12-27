@@ -17,7 +17,7 @@ import test_targets
 from test_blueprint_machine import graph
 from test_casa import WALL
 from test_caso_blueprint import LINES, clue
-from test_targets import ANA, BOX, DOOR, PICTURE, TABLE
+from test_targets import ANA, BOX, DOOR, PICTURE, RUG, TABLE
 
 SOURCES = tuple(dict.fromkeys(source for test in (test_casa, test_itens, test_pessoas, test_caso_blueprint, test_criaturas_blueprint)
                               for source in test.SOURCES if not source.startswith('scene/'))) + ('scene/dominios_probe.cpp',)
@@ -225,8 +225,8 @@ class Scene(test_casa.Walls):
                 self.assertEqual((bool(shown), closed), (True, ''), action)
 
     def test_tips_follow_the_key_the_project_chose(self):
-        cena = world('socorro', 'carregar-e-abrigar', 'movel-arrastavel', 'veiculo-abrigo', 'auto-resgate', properties={PICTURE: {'arrastavel': 1}},
-                     refs={'veiculo-abrigo': dict(assento=BOX, saida=YARD)})
+        cena = world('socorro', 'carregar-e-abrigar', 'movel-arrastavel', 'veiculo-abrigo', 'auto-resgate',
+                     properties={PICTURE: {'arrastavel': 1}, BOX: {'veiculo': 1}, YARD: {'saida_do_veiculo': 1}})
         cena['studio']['actions'] = {'rescue': dict(rotulo='Socorrer', tecla='U'), 'carry': dict(rotulo='Carregar', tecla='P'),
                                      'settle': dict(rotulo='Acomodar', tecla='Y'), 'cab': dict(rotulo='Entrar', tecla='O')}
         tip = ('dica', 0)
@@ -237,6 +237,17 @@ class Scene(test_casa.Walls):
         self.assertEqual([one for one in out if one not in ('regra', '')],
                          ['Segure [U] para tirar Ana dos escombros', 'Segure [U] para socorrer Ana', '[P] Carregar Ana', '[Y] Acomodar onde mira',
                           '[O] Entrar', '[O] Sair', '[G] Segure para arrastar', 'Soterrado! Segure [U] para se libertar: 30 s'])
+
+    def test_vehicle_seats_the_player_and_leaves_by_the_nearest_exit(self):
+        cena = world('veiculo-abrigo', properties={BOX: {'veiculo': 1}, RUG: {'saida_do_veiculo': 1}, PICTURE: {'saida_do_veiculo': 1}})
+        enter, tip, player = ('apertar', 'cab'), ('dica', 0), ('jogador', 0)
+        first, came, second, inside = self.play(AT_BOX, ('quadros', 2), tip, enter, ('quadros', 30), tip, player, cena=cena)
+        self.assertEqual((first, came, second, inside['sentado']), ('[E] Entrar', 'regra', '[E] Sair', True))
+        self.near(inside['olho'], [-3, 1.48, 1])
+        left, out = self.both([AT_BOX, enter, ('quadros', 2)], [enter, ('quadros', 2), player], cena=cena)
+        self.assertEqual((left, out['sentado']), ('regra', False))
+        self.near(out['pes'], [-2, 0, -2.5])
+        self.assertFalse(self.play(('mover', ['jogador', [4.6, 0, 2.6]]), enter, player, cena=cena)[-1]['sentado'])
 
     def test_devices_note_who_they_register_during_the_chosen_hours(self):
         wall = ('ir', [[-1.4, 0, .3], [-.1, 1.4, .3]])
@@ -508,14 +519,14 @@ class Scene(test_casa.Walls):
         cena = world('ferimento-de-pessoa', 'socorro', values={'socorro': {'bandagens': 2, 'antissepticos': 1}})
         rescue = ('segurar', 'rescue')
         out = self.play(('quadros', 2), *self.HURT, rescue, ('quadros', 150), ('soltar', 0), rescue, ('quadros', 190), ('pessoa', ANA), ('quadros', 190),
-                        ('pessoa', ANA), ('dica', 0), SHOWN, ('itens', 0), ('soltar', 0), ('mudar', [ANA, 'critica', 'queda']), rescue, ('quadros', 5), SHOWN,
+                        ('pessoa', ANA), ('dica', 0), SHOWN, ('itens', 0), ('soltar', 0), ('mudar', [ANA, 'critica', 'queda']), rescue, ('quadros', 400), SHOWN,
                         cena=cena)
         self.assertEqual([one['estado'] for one in (out[2], out[3])], ['critica', 'estavel'])
         self.assertEqual(out[4:6], ['', ['Ana está em estado crítico.', 'Socorro interrompido. Segure a ação até o fim.',
                                          'Sangramento contido. Continue segurando para fazer o curativo.', 'Ana está estável.']])
         self.assertEqual(out[6]['quantos'].get('bandagem'), {'mao': 1})
         self.assertNotIn('antisseptico', out[6]['quantos'])
-        self.assertIn('Falta material: uma bandagem e um antisséptico.', out[-1])
+        self.assertIn('Falta um antisséptico.', out[-1])
 
     def test_rescue_goes_on_after_loading(self):
         cena = world('socorro', values={'socorro': {'tempo_escombros': 4}})
@@ -555,7 +566,7 @@ class Scene(test_casa.Walls):
         self.assertEqual([self.play(*treat, cena=cena)[-1]['sangramento'] for cena in (world('saude-do-jogador'), quick)], [1, 0])
 
     def test_defeat_passes_the_hours_and_wakes_up_elsewhere(self):
-        cena = world('carregar-e-abrigar', 'derrota-e-recuperacao', 'auto-resgate', refs={'derrota-e-recuperacao': {'recuperacao': YARD}},
+        cena = world('carregar-e-abrigar', 'derrota-e-recuperacao', 'auto-resgate', properties={YARD: {'recuperacao': 1}},
                      values={'derrota-e-recuperacao': {'horas_desacordado': 5}})
         fall = [('ir', [[-3, 0, 0], [0, 1.6, 0]]), ('ferir', [80, 0, 0]), ('avisar', ['desabou', [-3, 0, .8]]), ('quadros', 60)]
         before = [('hora', 0), ('dica', 0), ('saude', 0)]
@@ -564,6 +575,25 @@ class Scene(test_casa.Walls):
         self.assertEqual((tip, down['preso'], clear, up['preso'], up['feridas']), ('', True, '', False, 0))
         self.near([at[0], at[2]], [-4.4, 0], .05)
         self.assertEqual(told, ['Você acordou. As feridas foram tratadas.'])
+
+    def test_buried_person_is_not_carried(self):
+        person, told = self.play(('quadros', 2), ('soterrar', [ANA, True]), OVER_ANA, ('apertar', 'carry'), ('quadros', 2), ('lugar', ANA), SHOWN,
+                                 cena=world('carregar-e-abrigar'))[-2:]
+        self.near(person, [-1.5, 0, 2.3], .05)
+        self.assertEqual(told, ['Não dá para carregar agora. Tire a pessoa dos escombros ou acomode quem já está no ombro.'])
+
+    def test_leaving_and_coming_back(self):
+        cena = world('sair-e-voltar', 'derrota-e-recuperacao', properties={REFUGE: {'casa_do_jogador': 1}, YARD: {'volta_ao_lugar': 1}},
+                     values={'derrota-e-recuperacao': {'acorda_em_casa': True, 'espera': 0}})
+        leave = [('apertar', 'leave'), ('quadros', 2)]
+        now, later = self.both(leave, [('lugar', 'jogador'), *leave, ('lugar', 'jogador')], cena=cena)[::2]
+        self.near([now[0], now[2]], [-.8, -2.4], .05)
+        self.near([later[0], later[2]], [-4.4, 0], .05)
+        self.assertEqual(self.play(*leave, ('dica', 0), *leave, ('dica', 0), cena=cena)[1::2], ['[F7] Voltar', ''])
+        # Quem acorda em casa também volta pela mesma tecla.
+        out = self.play(('ferir', [100, 0, 0]), ('quadros', 5), ('dica', 0), *leave, ('lugar', 'jogador'), cena=cena)
+        self.assertEqual(out[0], '[F7] Voltar')
+        self.near([out[-1][0], out[-1][2]], [-4.4, 0], .05)
 
     def test_evacuation_unlocks_and_opens_the_way_out(self):
         cena = world('evacuacao', 'porta-tranca', properties={DOOR: {'saida': 1}, YARD: {'reuniao': 1}}, layout={YARD: [3, 0, 0]})
@@ -622,13 +652,13 @@ class Scene(test_casa.Walls):
             self.assertEqual(lines, [dict(titulo='Ana', texto=f'Estado: {word}')])
 
     def test_the_host_opens_receives_and_speaks(self):
-        cena = world('bater-e-ser-recebido', owners={'bater-e-ser-recebido': ANA}, refs={'bater-e-ser-recebido': dict(porta=DOOR, dentro=BOX)},
+        cena = world('bater-e-ser-recebido', properties={DOOR: {'porta_de_visita': 1}, ANA: {'recebe_visitas': 1}},
                      values={'bater-e-ser-recebido': dict(fala='A noite', som='field_strike')})
         knock = [('quadros', 2), ('porta', DOOR), ('ir', [[1.2, 0, 1.45], [0, 1.2, 1.45]]), self.TALK, ('quadros', 60)]
-        out = self.play(*knock, ('porta', DOOR), ('sons', 0), ('quadros', 60), ('porta', DOOR), ('ir', [[-3, 0, .24], [-3, 1.6, -2]]), ('quadros', 120),
-                        ('porta', DOOR), ('pessoa', ANA), cena=cena)
+        out = self.play(*knock, ('porta', DOOR), ('sons', 0), ('quadros', 60), ('porta', DOOR), ('ir', [[-1.2, 0, 1.45], [-3, 1.6, -2]]), ('quadros', 3),
+                        ('pessoa', ANA), ('quadros', 117), ('porta', DOOR), cena=cena)
         self.assertEqual([one['trancada'] for one in (out[0], out[2], out[4])], [True, True, False])
-        self.assertEqual((out[1], out[3], out[4]['aberta'], out[5]['aberta'], out[6]['fala']), ('regra', ['field_strike'], True, False, 'Ouvi passos no forro.'))
+        self.assertEqual((out[1], out[3], out[4]['aberta'], out[6]['aberta'], out[5]['fala']), ('regra', ['field_strike'], True, False, 'Ouvi passos no forro.'))
 
     # Criaturas com o resto da cena.
 

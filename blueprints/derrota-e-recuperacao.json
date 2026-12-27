@@ -1,39 +1,45 @@
 {
   "formato": 1,
   "id": "derrota-e-recuperacao",
-  "versao": 1,
+  "versao": 2,
   "titulo": "Derrota e recuperação",
   "grupo": "Jogador",
-  "descricao": "Quando a vida acaba, o jogador perde os sentidos, larga quem carregava e acorda mais tarde no lugar escolhido, com parte da vida e as feridas fechadas. Emite o evento desmaiou ao cair e acordou ao voltar.",
+  "descricao": "Quando a vida acaba, o jogador perde os sentidos, as horas passam e ele acorda tratado. Marque com a propriedade recuperacao o lugar onde ele acorda; sem nenhum, acorda onde caiu.",
   "dono": "regra",
-  "refs": {
-    "recuperacao": {
-      "titulo": "Lugar de recuperação",
-      "descricao": "Onde o jogador acorda."
-    }
-  },
+  "refs": {},
   "dados": {},
   "ajustes": {
     "espera": {
-      "titulo": "Tempo caído",
-      "descricao": "Quanto tempo passa até o jogador acordar.",
+      "titulo": "Tempo desacordado",
+      "descricao": "Quanto tempo o jogador fica sem controle.",
       "min": 0,
       "max": 60,
       "unidade": "s"
     },
+    "horas_desacordado": {
+      "titulo": "Horas que passam",
+      "descricao": "Quantas horas do jogo passam até ele acordar.",
+      "min": 0,
+      "max": 720,
+      "unidade": "h"
+    },
     "vida": {
       "titulo": "Vida ao acordar",
-      "descricao": "Quanto de vida o jogador recupera.",
+      "descricao": "Com quanta vida o jogador acorda.",
       "min": 1,
       "max": 100
     },
+    "acorda_em_casa": {
+      "titulo": "Acorda em casa",
+      "descricao": "O jogador acorda fora do lugar, como quem saiu. Precisa do pronto Sair e voltar."
+    },
     "aviso_derrota": {
-      "titulo": "Aviso de derrota",
-      "descricao": "Texto que aparece quando a vida acaba."
+      "titulo": "Aviso ao cair",
+      "descricao": "Texto ao perder os sentidos."
     },
     "aviso_volta": {
       "titulo": "Aviso ao acordar",
-      "descricao": "Texto que aparece quando o jogador acorda."
+      "descricao": "Texto ao acordar."
     },
     "tempo_aviso": {
       "titulo": "Tempo do aviso",
@@ -41,80 +47,522 @@
       "min": 0,
       "max": 30,
       "unidade": "s"
-    },
-    "horas_desacordado": {
-      "titulo": "Horas desacordado",
-      "descricao": "Quanto tempo passa no relógio do jogo. Os prazos que vencem nesse tempo acontecem.",
-      "min": 0,
-      "max": 72,
-      "unidade": "h"
     }
   },
   "graph": {
     "formato": 2,
     "nodes": [
-      {"id": "derrotado", "type": "jogador.derrotado", "values": {}, "x": 12, "y": 12},
-      {"id": "prender", "type": "jogador.prender", "values": {"preso": true}, "x": 292, "y": 12},
-      {"id": "jogador", "type": "jogador.quem", "values": {}, "x": 852, "y": 150},
-      {"id": "carga", "type": "pessoa.carregada", "values": {}, "x": 572, "y": 176},
-      {"id": "se_carrega", "type": "fluxo.condicao", "values": {}, "x": 852, "y": 12},
-      {"id": "largar", "type": "pessoa.acomodar", "values": {}, "x": 1132, "y": 12},
-      {"id": "sem_dica", "type": "tela.dica", "values": {"texto": ""}, "x": 1412, "y": 12},
-      {"id": "avisar_derrota", "type": "tela.avisar", "values": {}, "x": 572, "y": 12},
-      {"id": "esperar", "type": "fluxo.esperar", "values": {}, "x": 1692, "y": 12},
-      {"id": "curar", "type": "jogador.curar", "values": {"folego": 1, "fechar_feridas": true}, "x": 1972, "y": 12},
-      {"id": "levar", "type": "alvo.mover", "values": {"para": "recuperacao"}, "x": 2252, "y": 12},
-      {"id": "soltar", "type": "jogador.prender", "values": {"preso": false}, "x": 2532, "y": 12},
-      {"id": "emitir", "type": "evento.emitir", "values": {"nome": "acordou"}, "x": 3092, "y": 12},
-      {"id": "avisar_volta", "type": "tela.avisar", "values": {}, "x": 2812, "y": 12},
-      {"id": "ler_aviso_derrota", "type": "variavel.ler", "values": {}, "variavel": "aviso_derrota", "x": 292, "y": 150},
-      {"id": "ler_espera", "type": "variavel.ler", "values": {}, "variavel": "espera", "x": 292, "y": 262},
-      {"id": "ler_vida", "type": "variavel.ler", "values": {}, "variavel": "vida", "x": 1692, "y": 176},
-      {"id": "ler_aviso_volta", "type": "variavel.ler", "values": {}, "variavel": "aviso_volta", "x": 2532, "y": 150},
-      {"id": "ler_tempo_aviso", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 2532, "y": 262},
-      {"id": "desmaiar", "type": "evento.emitir", "values": {"nome": "desmaiou"}, "x": 572, "y": 442},
-      {"id": "ler_horas_desacordado", "type": "variavel.ler", "values": {}, "variavel": "horas_desacordado", "x": 12, "y": 442},
-      {"id": "em_segundos", "type": "valor.calcular", "values": {"b": 3600}, "operacao": "vezes", "x": 292, "y": 442},
-      {"id": "passar_horas", "type": "relogio.pular", "values": {}, "x": 572, "y": 612}
+      {
+        "id": "derrotado",
+        "type": "jogador.derrotado",
+        "values": {},
+        "x": 12,
+        "y": 12
+      },
+      {
+        "id": "prender",
+        "type": "jogador.prender",
+        "values": {
+          "preso": true
+        },
+        "x": 312,
+        "y": 12
+      },
+      {
+        "id": "desmaiar",
+        "type": "evento.emitir",
+        "values": {
+          "nome": "desmaiou"
+        },
+        "x": 612,
+        "y": 12
+      },
+      {
+        "id": "desmaiar_alvo",
+        "type": "jogador.quem",
+        "values": {},
+        "x": 612,
+        "y": 168
+      },
+      {
+        "id": "avisar_derrota",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 912,
+        "y": 12
+      },
+      {
+        "id": "ler_aviso_derrota",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_derrota",
+        "x": 912,
+        "y": 144
+      },
+      {
+        "id": "ler_tempo_aviso",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 912,
+        "y": 228
+      },
+      {
+        "id": "se_carrega",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1212,
+        "y": 12
+      },
+      {
+        "id": "se_carrega_teste",
+        "type": "pessoa.carregada",
+        "values": {},
+        "x": 1212,
+        "y": 120
+      },
+      {
+        "id": "largar",
+        "type": "pessoa.acomodar",
+        "values": {},
+        "x": 1512,
+        "y": 12
+      },
+      {
+        "id": "largar_em",
+        "type": "jogador.quem",
+        "values": {},
+        "x": 1512,
+        "y": 120
+      },
+      {
+        "id": "sem_dica",
+        "type": "tela.dica",
+        "values": {
+          "texto": ""
+        },
+        "x": 1812,
+        "y": 12
+      },
+      {
+        "id": "esperar",
+        "type": "fluxo.esperar",
+        "values": {},
+        "x": 1512,
+        "y": 204
+      },
+      {
+        "id": "ler_espera",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "espera",
+        "x": 1512,
+        "y": 336
+      },
+      {
+        "id": "passar_horas",
+        "type": "relogio.pular",
+        "values": {},
+        "x": 1812,
+        "y": 120
+      },
+      {
+        "id": "passar_horas_segundos",
+        "type": "valor.calcular",
+        "values": {
+          "b": 3600
+        },
+        "operacao": "vezes",
+        "x": 1812,
+        "y": 228
+      },
+      {
+        "id": "ler_horas_desacordado",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "horas_desacordado",
+        "x": 1812,
+        "y": 336
+      },
+      {
+        "id": "curar",
+        "type": "jogador.curar",
+        "values": {
+          "folego": 1,
+          "fechar_feridas": true
+        },
+        "x": 2112,
+        "y": 12
+      },
+      {
+        "id": "ler_vida",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "vida",
+        "x": 2112,
+        "y": 168
+      },
+      {
+        "id": "se_casa",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 2412,
+        "y": 12
+      },
+      {
+        "id": "ler_acorda_em_casa",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "acorda_em_casa",
+        "x": 2412,
+        "y": 120
+      },
+      {
+        "id": "em_casa",
+        "type": "alvo.gravar",
+        "values": {
+          "nome": "em_casa",
+          "valor": 1
+        },
+        "x": 2712,
+        "y": 12
+      },
+      {
+        "id": "em_casa_alvo",
+        "type": "jogador.quem",
+        "values": {},
+        "x": 2712,
+        "y": 168
+      },
+      {
+        "id": "esquecer",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "achou",
+        "x": 2712,
+        "y": 252
+      },
+      {
+        "id": "esquecer_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": true
+        },
+        "x": 2712,
+        "y": 360
+      },
+      {
+        "id": "cada",
+        "type": "fluxo.para_cada",
+        "values": {
+          "grupo": "recuperacao"
+        },
+        "x": 3012,
+        "y": 12
+      },
+      {
+        "id": "se_primeiro",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 3312,
+        "y": 12
+      },
+      {
+        "id": "ler_achou",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "achou",
+        "x": 3312,
+        "y": 120
+      },
+      {
+        "id": "achar",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "achou",
+        "x": 3612,
+        "y": 12
+      },
+      {
+        "id": "achar_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": false
+        },
+        "x": 3612,
+        "y": 120
+      },
+      {
+        "id": "levar",
+        "type": "alvo.mover",
+        "values": {},
+        "x": 3912,
+        "y": 12
+      },
+      {
+        "id": "levar_alvo",
+        "type": "jogador.quem",
+        "values": {},
+        "x": 3912,
+        "y": 144
+      },
+      {
+        "id": "soltar",
+        "type": "jogador.prender",
+        "values": {
+          "preso": false
+        },
+        "x": 3312,
+        "y": 204
+      },
+      {
+        "id": "avisar_volta",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 3612,
+        "y": 204
+      },
+      {
+        "id": "ler_aviso_volta",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_volta",
+        "x": 3612,
+        "y": 336
+      },
+      {
+        "id": "ler_tempo_aviso_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 3612,
+        "y": 420
+      },
+      {
+        "id": "emitir",
+        "type": "evento.emitir",
+        "values": {
+          "nome": "acordou"
+        },
+        "x": 3912,
+        "y": 228
+      },
+      {
+        "id": "emitir_alvo",
+        "type": "jogador.quem",
+        "values": {},
+        "x": 3912,
+        "y": 384
+      }
     ],
     "edges": [
-      ["derrotado.saida", "prender.entrada"],
-      ["avisar_derrota.saida", "se_carrega.entrada"],
-      ["carga.carregando", "se_carrega.teste"],
-      ["se_carrega.verdadeiro", "largar.entrada"],
-      ["jogador.jogador", "largar.em"],
-      ["largar.feito", "sem_dica.entrada"],
-      ["largar.recusado", "esperar.entrada"],
-      ["sem_dica.saida", "esperar.entrada"],
-      ["se_carrega.falso", "esperar.entrada"],
-      ["curar.saida", "levar.entrada"],
-      ["jogador.jogador", "levar.alvo"],
-      ["levar.saida", "soltar.entrada"],
-      ["soltar.saida", "avisar_volta.entrada"],
-      ["avisar_volta.saida", "emitir.entrada"],
-      ["jogador.jogador", "emitir.alvo"],
-      ["ler_aviso_derrota.valor", "avisar_derrota.texto"],
-      ["ler_espera.valor", "avisar_derrota.segundos"],
-      ["ler_espera.valor", "esperar.segundos"],
-      ["ler_vida.valor", "curar.vida"],
-      ["ler_aviso_volta.valor", "avisar_volta.texto"],
-      ["ler_tempo_aviso.valor", "avisar_volta.segundos"],
-      ["jogador.jogador", "desmaiar.alvo"],
-      ["prender.saida", "desmaiar.entrada"],
-      ["desmaiar.saida", "avisar_derrota.entrada"],
-      ["ler_horas_desacordado.valor", "em_segundos.a"],
-      ["em_segundos.resultado", "passar_horas.segundos"],
-      ["esperar.saida", "passar_horas.entrada"],
-      ["passar_horas.saida", "curar.entrada"]
+      [
+        "derrotado.saida",
+        "prender.entrada"
+      ],
+      [
+        "prender.saida",
+        "desmaiar.entrada"
+      ],
+      [
+        "desmaiar_alvo.jogador",
+        "desmaiar.alvo"
+      ],
+      [
+        "desmaiar.saida",
+        "avisar_derrota.entrada"
+      ],
+      [
+        "ler_aviso_derrota.valor",
+        "avisar_derrota.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_derrota.segundos"
+      ],
+      [
+        "avisar_derrota.saida",
+        "se_carrega.entrada"
+      ],
+      [
+        "se_carrega_teste.carregando",
+        "se_carrega.teste"
+      ],
+      [
+        "se_carrega.verdadeiro",
+        "largar.entrada"
+      ],
+      [
+        "se_carrega.falso",
+        "esperar.entrada"
+      ],
+      [
+        "largar_em.jogador",
+        "largar.em"
+      ],
+      [
+        "largar.feito",
+        "sem_dica.entrada"
+      ],
+      [
+        "largar.recusado",
+        "esperar.entrada"
+      ],
+      [
+        "sem_dica.saida",
+        "esperar.entrada"
+      ],
+      [
+        "ler_espera.valor",
+        "esperar.segundos"
+      ],
+      [
+        "esperar.saida",
+        "passar_horas.entrada"
+      ],
+      [
+        "ler_horas_desacordado.valor",
+        "passar_horas_segundos.a"
+      ],
+      [
+        "passar_horas_segundos.resultado",
+        "passar_horas.segundos"
+      ],
+      [
+        "passar_horas.saida",
+        "curar.entrada"
+      ],
+      [
+        "ler_vida.valor",
+        "curar.vida"
+      ],
+      [
+        "curar.saida",
+        "se_casa.entrada"
+      ],
+      [
+        "ler_acorda_em_casa.valor",
+        "se_casa.teste"
+      ],
+      [
+        "se_casa.verdadeiro",
+        "em_casa.entrada"
+      ],
+      [
+        "se_casa.falso",
+        "esquecer.entrada"
+      ],
+      [
+        "em_casa_alvo.jogador",
+        "em_casa.alvo"
+      ],
+      [
+        "em_casa.saida",
+        "esquecer.entrada"
+      ],
+      [
+        "esquecer_valor.resultado",
+        "esquecer.valor"
+      ],
+      [
+        "esquecer.saida",
+        "cada.entrada"
+      ],
+      [
+        "cada.corpo",
+        "se_primeiro.entrada"
+      ],
+      [
+        "cada.fim",
+        "soltar.entrada"
+      ],
+      [
+        "ler_achou.valor",
+        "se_primeiro.teste"
+      ],
+      [
+        "se_primeiro.falso",
+        "achar.entrada"
+      ],
+      [
+        "achar_valor.resultado",
+        "achar.valor"
+      ],
+      [
+        "achar.saida",
+        "levar.entrada"
+      ],
+      [
+        "levar_alvo.jogador",
+        "levar.alvo"
+      ],
+      [
+        "cada.alvo",
+        "levar.para"
+      ],
+      [
+        "soltar.saida",
+        "avisar_volta.entrada"
+      ],
+      [
+        "ler_aviso_volta.valor",
+        "avisar_volta.texto"
+      ],
+      [
+        "ler_tempo_aviso_2.valor",
+        "avisar_volta.segundos"
+      ],
+      [
+        "avisar_volta.saida",
+        "emitir.entrada"
+      ],
+      [
+        "emitir_alvo.jogador",
+        "emitir.alvo"
+      ]
     ],
-    "parameters": {"recuperacao": "lugar"},
+    "parameters": {},
     "variables": {
-      "espera": {"tipo": "number", "valor": 4, "ajustavel": true},
-      "vida": {"tipo": "number", "valor": 60, "ajustavel": true},
-      "aviso_derrota": {"tipo": "text", "valor": "Você perdeu os sentidos.", "ajustavel": true},
-      "aviso_volta": {"tipo": "text", "valor": "Você acordou. As feridas foram tratadas.", "ajustavel": true},
-      "tempo_aviso": {"tipo": "number", "valor": 4, "ajustavel": true},
-      "horas_desacordado": {"tipo": "number", "valor": 6, "ajustavel": true}
+      "espera": {
+        "tipo": "number",
+        "valor": 4,
+        "ajustavel": true
+      },
+      "horas_desacordado": {
+        "tipo": "number",
+        "valor": 6,
+        "ajustavel": true
+      },
+      "vida": {
+        "tipo": "number",
+        "valor": 60,
+        "ajustavel": true
+      },
+      "acorda_em_casa": {
+        "tipo": "bool",
+        "valor": false,
+        "ajustavel": true
+      },
+      "aviso_derrota": {
+        "tipo": "text",
+        "valor": "Você perdeu os sentidos.",
+        "ajustavel": true
+      },
+      "aviso_volta": {
+        "tipo": "text",
+        "valor": "Você acordou. As feridas foram tratadas.",
+        "ajustavel": true
+      },
+      "tempo_aviso": {
+        "tipo": "number",
+        "valor": 4,
+        "ajustavel": true
+      },
+      "achou": {
+        "tipo": "bool",
+        "valor": false,
+        "ajustavel": false
+      }
     }
   }
 }

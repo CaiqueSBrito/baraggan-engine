@@ -136,6 +136,7 @@ struct Things final : Targets, Actions, Clock {
     bool held(ActionId action) const override { return holding == int(action); }
     double now() const override { return seconds; }
     double start() const override { return origin; }
+    double step() const override { return 0; } // Nenhum sistema desta sonda conta o quadro.
 
     std::vector<Thing> list;
     std::vector<std::string> actions;

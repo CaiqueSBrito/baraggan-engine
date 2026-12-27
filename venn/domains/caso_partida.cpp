@@ -54,6 +54,20 @@ StoryState::StoryState(Systems& systems, Exploration& player) : systems_(systems
 void StoryState::hurry(double times, std::optional<double> until, const std::optional<Ticket>& ticket) {
     if (running_) answers_.push_back({*running_, 1, 0});
     running_ = ticket;
+    pace(times, until);
+}
+
+void StoryState::steer(double times, std::optional<double> until) {
+    if (hurrying()) pace(times, until ? until : until_);
+}
+
+void StoryState::arrive() {
+    if (running_) answers_.push_back({*running_, 0, 0});
+    running_.reset();
+    pace(1, {});
+}
+
+void StoryState::pace(double times, std::optional<double> until) {
     times_ = times;
     until_ = until;
     arrival_ = Session::never;
@@ -236,15 +250,7 @@ void StoryState::store(const Ticket& ticket, bool saving) { systems_.session->st
 
 void StoryState::advance() {
     resuming_ = false;
-    if (times_ != 1 || running_) {
-        if (systems_.clock->now() >= arrival_) {
-            if (running_) answers_.push_back({*running_, 0, 0});
-            running_.reset();
-            until_.reset();
-            arrival_ = Session::never;
-            times_ = 1;
-        }
-    }
+    if (systems_.clock->now() >= arrival_) arrive();
     if (!speaker_.empty()) {
         const NpcState* npc = stateOf(player_, speaker_);
         const bool now = speaks(npc) && *npc->speech == speech_;
@@ -331,10 +337,7 @@ void StoryState::clear() {
     questions_.clear();
     answers_.clear();
     running_.reset();
-    until_.reset();
-    arrival_ = Session::never;
-    times_ = 1;
-    systems_.session->hurry(1, Session::never);
+    pace(1, {});
 }
 
 void StoryState::load(const Json& in) {

@@ -57,14 +57,27 @@ extern "C" std::uint64_t SDL_GetTicksNS() { return 0; }
 extern "C" SDL_Surface* SDL_LoadPNG(const char*) { return nullptr; }
 
 namespace venn {
+// Nenhuma prova deste banco rompe a casa: quem chegar aqui falha.
+[[noreturn]] void intact() { throw std::logic_error("estrutura sem física neste banco de prova"); }
+
 struct Rubble::Impl {};
+Rubble::Rubble(const Room&) { intact(); }
 Rubble::~Rubble() = default;
-Rubble::Snapshot Rubble::snapshot() const { throw std::logic_error("escombro sem física neste banco de prova"); }
+void Rubble::replaceRoom(const Room&) { intact(); }
+void Rubble::follow(const Room&) { intact(); }
+void Rubble::collapse(std::span<const Fragment>, const Snapshot*) { intact(); }
+Rubble::Snapshot Rubble::snapshot() const { intact(); }
+void Rubble::advance(float) { intact(); }
+void Rubble::sync(Room&) { intact(); }
+bool Rubble::clear(glm::vec3, glm::vec3, float) { intact(); }
 
 struct Demolition::Impl {};
 Demolition::Demolition(std::unique_ptr<Impl> data) : impl(std::move(data)) {}
 Demolition::~Demolition() = default;
 Demolition::Demolition(Demolition&&) noexcept = default;
+Demolition Demolition::load(const std::filesystem::path&, const std::filesystem::path&) { intact(); }
+Demolition::Result Demolition::rebuild(std::span<const Impact>, size_t, uint32_t) { intact(); }
+bool Demolition::embed(glm::vec3&, float) const { intact(); }
 
 namespace ragdoll {
 struct Falls::Impl {};
@@ -72,6 +85,7 @@ Falls::Falls() : impl(std::make_unique<Impl>()) {}
 Falls::~Falls() = default;
 void Falls::clear() {}
 bool Falls::has(std::string_view) const { return false; }
+std::optional<glm::vec3> Falls::hips(std::string_view) const { return std::nullopt; }
 nlohmann::json Falls::save() const { throw std::logic_error("quedas sem física neste banco de prova"); }
 void Falls::load(const nlohmann::json&, const std::function<const Rig*(std::string_view model)>&, const Room&, const View&) {
     throw std::logic_error("quedas sem física neste banco de prova");
@@ -154,15 +168,23 @@ struct Note final : Domain {
 
 Json vec2(glm::vec3 point) { return Json::array({point.x, point.z}); }
 
-// Sessão do banco de prova: a pasta do save é a da ocorrência. Relógio, céu e bilhetes não existem aqui.
+// O relógio parado da ocorrência: nenhum quadro passa neste banco.
+struct ProbeClock final : Clock {
+    explicit ProbeClock(const Case& occurrence) : game(occurrence) {}
+    double now() const override { return game.seconds(); }
+    double start() const override { return game.startSecond(); }
+    double step() const override { return 0; }
+    const Case& game;
+};
+
+// Sessão do banco de prova: a pasta do save é a da ocorrência. Pular tempo, céu e bilhetes não existem aqui.
 struct ProbeSession final : Session {
     explicit ProbeSession(const Case& occurrence) : game(occurrence) {}
-    // Como a sessão real: a marcha fica registrada; o relógio é da vigília e este banco não tem relógio.
+    // Como a sessão real: a marcha fica registrada.
     void hurry(double times, double until) override {
         marcha = times;
         ate = until;
     }
-    bool paces() const override { return false; }
     void skip(double) override { throw std::logic_error("relógio sem partida neste banco de prova"); }
     void sky(int) override { throw std::logic_error("céu sem partida neste banco de prova"); }
     void store(const Ticket&, bool) override { throw std::logic_error("bilhete sem partida neste banco de prova"); }
@@ -194,9 +216,11 @@ int main(int argc, char** argv) try {
         } else throw std::runtime_error("argumento desconhecido: " + std::string(extra));
     }
     Room room = cena(comAna);
+    canvas.room = &room;
     const OccurrenceSpec spec = occurrence();
     Case game(room, spec, Case::playerIn(room, argv[2]));
     ProbeSession session(game);
+    ProbeClock clock(game);
     View view = mode == "carregar" ? viewAt(12, 20) : viewAt(5, 5);
     Exploration player(room, view, game.who());
     // Acústica e poeira o domínio só guarda por referência: ficam em espaço sem construtor.
@@ -210,11 +234,13 @@ int main(int argc, char** argv) try {
     Audio audio;
     Systems systems;
     systems.session = &session;
+    systems.clock = &clock;
+    systems.targets = &targets;
     if (comNota) systems.domains.push_back(&note);
     const std::filesystem::path package;
     const SceneStage stage{systems, player, gpu, acoustics, audio, view, dust, package, targets, nullptr};
     std::vector<std::unique_ptr<Domain>> opened;
-    for (const OpenDomain make : {openItems, openStory}) {
+    for (const OpenDomain make : {openItems, openHouse, openPeople, openStory}) {
         opened.push_back(make(stage));
         systems.domains.push_back(opened.back().get());
     }

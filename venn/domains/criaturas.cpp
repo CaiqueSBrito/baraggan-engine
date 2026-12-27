@@ -524,7 +524,7 @@ private:
         return {Target::Kind::Point, 0, 0, point, {0, 1, 0}};
     }
 
-    void emitDid(size_t i, std::string_view what, const Target& target, double value, std::string_view name) {
+    void emitDid(size_t i, std::string_view what, const Target& target, double value, std::string_view name, std::optional<glm::vec3> at = {}) {
         const Target self{Target::Kind::Creature, uint32_t(i), 0};
         Signal signal;
         signal.event = didEvent_;
@@ -534,6 +534,7 @@ private:
         signal.out[1].target = target;
         signal.out[2].number = value;
         signal.out[3].text = name;
+        signal.out[4].target = {.kind = Target::Kind::Point, .point = at.value_or(habitat_.creature(i).feet())};
         systems_.signals.push(signal);
     }
 
@@ -594,7 +595,7 @@ private:
             emitDid(i, "vai atacar", targetOf(ev.presence, ev.point), 0.0, skillId(ev.skill));
             break;
         case CreatureEvent::Kind::Contact:
-            if (ev.presence >= 0) emitDid(i, "acertou", targetOf(ev.presence, ev.point), ev.amount, skillId(ev.skill));
+            if (ev.presence >= 0) emitDid(i, "acertou", targetOf(ev.presence, ev.point), ev.amount, skillId(ev.skill), ev.point);
             else emitDid(i, "bateu na casa", point, ev.destruction, skillId(ev.skill));
             break;
         case CreatureEvent::Kind::Lost: {

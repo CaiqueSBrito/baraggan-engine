@@ -45,7 +45,6 @@ namespace venn { const char* padGuide() { return nullptr; } }
 
 namespace {
 struct SceneBench final : ItemsBench, Session {
-    bool paces() const override { return true; } // Partida livre: o relógio é desta sonda.
     bool pay(std::string_view id, std::string_view receipt, double value) override { return payReceipt(path,id,receipt,value); }
     double fact(std::string_view) const override { return 0; }
     explicit SceneBench(const Json& plan)
@@ -150,6 +149,10 @@ struct SceneBench final : ItemsBench, Session {
         if (verb == "saude") {
             const auto now = scene.health->state();
             return {{"vida",now.life},{"folego",now.breath},{"feridas",now.wounds},{"sangramento",now.bleeding},{"preso",scene.people->pinned()}};
+        }
+        if (verb == "jogador") {
+            const auto feet = player->feet();
+            return {{"pes",{feet.x,feet.y,feet.z}},{"olho",{view.eye.x,view.eye.y,view.eye.z}},{"sentado",player->seated()}};
         }
         if (verb == "porta") {
             const auto door = scene.house->door(the(with));

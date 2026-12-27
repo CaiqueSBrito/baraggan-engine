@@ -1,26 +1,17 @@
 {
   "formato": 1,
   "id": "veiculo-abrigo",
-  "versao": 1,
+  "versao": 2,
   "titulo": "Veículo de abrigo",
   "grupo": "Jogador",
-  "descricao": "O jogador entra no veículo parado, vê de dentro sem andar e sai pelo ponto escolhido. Serve também para poltrona, vigia ou esconderijo. Mirando numa porta ou objeto, a tecla vale para eles.",
+  "descricao": "Perto do veículo parado, o jogador entra, vê de dentro sem andar e desce na saída mais perto. Serve também para poltrona, vigia ou esconderijo. Marque o assento com a propriedade veiculo e o lugar de descer, com piso livre, com saida_do_veiculo.",
   "dono": "regra",
-  "refs": {
-    "assento": {
-      "titulo": "Assento",
-      "descricao": "O veículo, o banco ou o ponto onde o jogador fica."
-    },
-    "saida": {
-      "titulo": "Saída",
-      "descricao": "Onde o jogador fica de pé ao sair. Escolha um lugar com piso livre."
-    }
-  },
+  "refs": {},
   "dados": {},
   "ajustes": {
     "alcance": {
       "titulo": "Alcance",
-      "descricao": "Distância máxima do jogador até o assento.",
+      "descricao": "Distância máxima dos olhos do jogador ao assento ou à saída.",
       "min": 0.5,
       "max": 10,
       "unidade": "m"
@@ -34,93 +25,814 @@
     },
     "dica_entrar": {
       "titulo": "Dica para entrar",
-      "descricao": "Texto que aparece com o veículo na mira. {a} vira a tecla."
+      "descricao": "Texto que aparece perto do veículo. {a} vira a tecla."
     },
     "dica_saida": {
       "titulo": "Dica para sair",
       "descricao": "Texto que aparece com o jogador sentado. {a} vira a tecla."
+    },
+    "vez_entrar": {
+      "titulo": "Vez ao entrar",
+      "descricao": "Quem recebe antes a tecla que várias regras pedem: a de maior número. Acima de 100, vem antes do uso normal da casa.",
+      "min": -1000,
+      "max": 1000
+    },
+    "aviso_entrou": {
+      "titulo": "Aviso ao entrar",
+      "descricao": "Texto que aparece ao sentar. Vazio, não aparece nada."
+    },
+    "aviso_saiu": {
+      "titulo": "Aviso ao sair",
+      "descricao": "Texto que aparece ao descer. Vazio, não aparece nada."
+    },
+    "tempo_aviso": {
+      "titulo": "Tempo do aviso",
+      "descricao": "Quanto tempo o aviso fica na tela.",
+      "min": 0,
+      "max": 30,
+      "unidade": "s"
     }
   },
   "graph": {
     "formato": 2,
     "nodes": [
-      {"id": "mirou", "type": "mira.mudou", "values": {}, "x": 12, "y": 12},
-      {"id": "de_pe", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 12},
-      {"id": "nele", "type": "alvo.igual", "values": {"b": "assento"}, "x": 292, "y": 122},
-      {"id": "e", "type": "valor.e", "values": {}, "x": 572, "y": 122},
-      {"id": "na_mira", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 12},
-      {"id": "dica", "type": "tela.dica", "values": {}, "x": 852, "y": 12},
-      {"id": "sem_dica", "type": "tela.dica", "values": {"texto": ""}, "x": 852, "y": 122},
-      {"id": "sentado", "type": "jogador.sentado", "values": {}, "x": 12, "y": 452},
-      {"id": "pediu_sair", "type": "acao.pedida", "values": {"acao": "cab", "prioridade": 120}, "x": 12, "y": 342},
-      {"id": "neste", "type": "alvo.igual", "values": {"b": "assento"}, "x": 292, "y": 452},
-      {"id": "sentado_nele", "type": "valor.e", "values": {}, "x": 572, "y": 452},
-      {"id": "dentro", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 342},
-      {"id": "levantar", "type": "jogador.levantar", "values": {"ponto": "saida"}, "x": 572, "y": 342},
-      {"id": "apagar", "type": "tela.dica", "values": {"texto": ""}, "x": 852, "y": 342},
-      {"id": "passar", "type": "acao.passar", "values": {}, "x": 852, "y": 452},
-      {"id": "pediu_entrar", "type": "acao.pedida", "values": {"acao": "cab", "prioridade": -5}, "x": 12, "y": 672},
-      {"id": "jogador", "type": "jogador.quem", "values": {}, "x": 12, "y": 782},
-      {"id": "distancia", "type": "alvo.distancia", "values": {"b": "assento"}, "x": 292, "y": 782},
-      {"id": "perto", "type": "valor.comparar", "values": {}, "operacao": "≤", "x": 572, "y": 782},
-      {"id": "em_pe", "type": "valor.nao", "values": {}, "x": 292, "y": 892},
-      {"id": "pode", "type": "valor.e", "values": {}, "x": 572, "y": 892},
-      {"id": "alcanca", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 672},
-      {"id": "sentar", "type": "jogador.sentar", "values": {"assento": "assento"}, "x": 572, "y": 672},
-      {"id": "dica_sair", "type": "tela.dica", "values": {}, "x": 852, "y": 672},
-      {"id": "longe", "type": "acao.passar", "values": {}, "x": 852, "y": 782},
-      {"id": "ler_alcance", "type": "variavel.ler", "values": {}, "variavel": "alcance", "x": 12, "y": 1002},
-      {"id": "ler_dica_entrar", "type": "variavel.ler", "values": {}, "variavel": "dica_entrar", "x": 572, "y": 1002},
-      {"id": "ler_altura_olhos", "type": "variavel.ler", "values": {}, "variavel": "altura_olhos", "x": 292, "y": 1002},
-      {"id": "ler_dica_saida", "type": "variavel.ler", "values": {}, "variavel": "dica_saida", "x": 572, "y": 1112},
-      {"id": "tecla", "type": "acao.tecla", "values": {"acao": "cab"}, "x": 12, "y": 1292},
-      {"id": "com_tecla_dica", "type": "valor.texto", "values": {}, "x": 12, "y": 1390},
-      {"id": "com_tecla_dica_sair", "type": "valor.texto", "values": {}, "x": 12, "y": 1560}
+      {
+        "id": "pediu_entrar",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "cab"
+        },
+        "x": 12,
+        "y": 12
+      },
+      {
+        "id": "ler_vez_entrar",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "vez_entrar",
+        "x": 12,
+        "y": 168
+      },
+      {
+        "id": "se_pode",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 12
+      },
+      {
+        "id": "se_pode_teste",
+        "type": "valor.e",
+        "values": {},
+        "x": 312,
+        "y": 120
+      },
+      {
+        "id": "se_pode_teste_a",
+        "type": "valor.nao",
+        "values": {},
+        "x": 312,
+        "y": 228
+      },
+      {
+        "id": "se_pode_teste_a_a",
+        "type": "jogador.sentado",
+        "values": {},
+        "x": 312,
+        "y": 312
+      },
+      {
+        "id": "se_pode_teste_b",
+        "type": "valor.nao",
+        "values": {},
+        "x": 312,
+        "y": 420
+      },
+      {
+        "id": "se_pode_teste_b_a",
+        "type": "pessoa.carregada",
+        "values": {},
+        "x": 312,
+        "y": 504
+      },
+      {
+        "id": "se_perto",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 612,
+        "y": 12
+      },
+      {
+        "id": "se_perto_teste",
+        "type": "valor.ou",
+        "values": {},
+        "x": 612,
+        "y": 120
+      },
+      {
+        "id": "se_perto_teste_a",
+        "type": "mira.alvo",
+        "values": {
+          "grupo": "veiculo",
+          "angulo": 360
+        },
+        "x": 612,
+        "y": 228
+      },
+      {
+        "id": "ler_alcance",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance",
+        "x": 612,
+        "y": 360
+      },
+      {
+        "id": "se_perto_teste_b",
+        "type": "mira.alvo",
+        "values": {
+          "grupo": "saida_do_veiculo",
+          "angulo": 360
+        },
+        "x": 612,
+        "y": 444
+      },
+      {
+        "id": "deixar",
+        "type": "acao.passar",
+        "values": {},
+        "x": 612,
+        "y": 576
+      },
+      {
+        "id": "cada_assento",
+        "type": "fluxo.para_cada",
+        "values": {
+          "grupo": "veiculo"
+        },
+        "x": 912,
+        "y": 12
+      },
+      {
+        "id": "se_de_pe",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1212,
+        "y": 12
+      },
+      {
+        "id": "se_de_pe_teste",
+        "type": "jogador.sentado",
+        "values": {},
+        "x": 1212,
+        "y": 120
+      },
+      {
+        "id": "sentar",
+        "type": "jogador.sentar",
+        "values": {},
+        "x": 1512,
+        "y": 12
+      },
+      {
+        "id": "ler_altura_olhos",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "altura_olhos",
+        "x": 1512,
+        "y": 144
+      },
+      {
+        "id": "avisar_entrou",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1212,
+        "y": 228
+      },
+      {
+        "id": "ler_aviso_entrou",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_entrou",
+        "x": 1212,
+        "y": 360
+      },
+      {
+        "id": "ler_tempo_aviso",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 1212,
+        "y": 444
+      },
+      {
+        "id": "dica_sair",
+        "type": "tela.dica",
+        "values": {},
+        "x": 1512,
+        "y": 228
+      },
+      {
+        "id": "dica_sair_texto",
+        "type": "valor.texto",
+        "values": {},
+        "x": 1512,
+        "y": 336
+      },
+      {
+        "id": "ler_dica_saida",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "dica_saida",
+        "x": 1512,
+        "y": 492
+      },
+      {
+        "id": "dica_sair_texto_a",
+        "type": "acao.tecla",
+        "values": {
+          "acao": "cab"
+        },
+        "x": 1512,
+        "y": 576
+      },
+      {
+        "id": "pediu_sair",
+        "type": "acao.pedida",
+        "values": {
+          "acao": "cab",
+          "prioridade": 120
+        },
+        "x": 12,
+        "y": 684
+      },
+      {
+        "id": "dentro",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 684
+      },
+      {
+        "id": "dentro_teste",
+        "type": "valor.e",
+        "values": {},
+        "x": 312,
+        "y": 792
+      },
+      {
+        "id": "dentro_teste_a",
+        "type": "jogador.sentado",
+        "values": {},
+        "x": 312,
+        "y": 900
+      },
+      {
+        "id": "dentro_teste_b",
+        "type": "alvo.do_grupo",
+        "values": {
+          "grupo": "veiculo"
+        },
+        "x": 312,
+        "y": 1008
+      },
+      {
+        "id": "dentro_teste_b_alvo",
+        "type": "jogador.sentado",
+        "values": {},
+        "x": 312,
+        "y": 1116
+      },
+      {
+        "id": "passar",
+        "type": "acao.passar",
+        "values": {},
+        "x": 612,
+        "y": 840
+      },
+      {
+        "id": "cada_saida",
+        "type": "fluxo.para_cada",
+        "values": {
+          "grupo": "saida_do_veiculo"
+        },
+        "x": 612,
+        "y": 684
+      },
+      {
+        "id": "se_sentado",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 912,
+        "y": 684
+      },
+      {
+        "id": "se_sentado_teste",
+        "type": "jogador.sentado",
+        "values": {},
+        "x": 912,
+        "y": 792
+      },
+      {
+        "id": "levantar",
+        "type": "jogador.levantar",
+        "values": {},
+        "x": 1212,
+        "y": 684
+      },
+      {
+        "id": "avisar_saiu",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 912,
+        "y": 900
+      },
+      {
+        "id": "ler_aviso_saiu",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_saiu",
+        "x": 912,
+        "y": 1032
+      },
+      {
+        "id": "ler_tempo_aviso_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 912,
+        "y": 1116
+      },
+      {
+        "id": "emitir",
+        "type": "evento.emitir",
+        "values": {
+          "nome": "saiu_do_veiculo"
+        },
+        "x": 1212,
+        "y": 792
+      },
+      {
+        "id": "emitir_alvo",
+        "type": "jogador.quem",
+        "values": {},
+        "x": 1212,
+        "y": 948
+      },
+      {
+        "id": "se_ao_lado",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1512,
+        "y": 684
+      },
+      {
+        "id": "se_ao_lado_teste",
+        "type": "valor.ou",
+        "values": {},
+        "x": 1512,
+        "y": 792
+      },
+      {
+        "id": "se_ao_lado_teste_a",
+        "type": "mira.alvo",
+        "values": {
+          "grupo": "veiculo",
+          "angulo": 360
+        },
+        "x": 1512,
+        "y": 900
+      },
+      {
+        "id": "ler_alcance_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance",
+        "x": 1512,
+        "y": 1032
+      },
+      {
+        "id": "se_ao_lado_teste_b",
+        "type": "mira.alvo",
+        "values": {
+          "grupo": "saida_do_veiculo",
+          "angulo": 360
+        },
+        "x": 1512,
+        "y": 1116
+      },
+      {
+        "id": "dica",
+        "type": "tela.dica",
+        "values": {},
+        "x": 1812,
+        "y": 684
+      },
+      {
+        "id": "dica_texto",
+        "type": "valor.texto",
+        "values": {},
+        "x": 1812,
+        "y": 792
+      },
+      {
+        "id": "ler_dica_entrar",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "dica_entrar",
+        "x": 1812,
+        "y": 948
+      },
+      {
+        "id": "dica_texto_a",
+        "type": "acao.tecla",
+        "values": {
+          "acao": "cab"
+        },
+        "x": 1812,
+        "y": 1032
+      },
+      {
+        "id": "sem_dica",
+        "type": "tela.dica",
+        "values": {
+          "texto": ""
+        },
+        "x": 1812,
+        "y": 1116
+      },
+      {
+        "id": "mirou",
+        "type": "mira.mudou",
+        "values": {
+          "grupo": "veiculo",
+          "angulo": 360
+        },
+        "x": 12,
+        "y": 1272
+      },
+      {
+        "id": "ler_alcance_3",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance",
+        "x": 12,
+        "y": 1404
+      },
+      {
+        "id": "mirou_saida",
+        "type": "mira.mudou",
+        "values": {
+          "grupo": "saida_do_veiculo",
+          "angulo": 360
+        },
+        "x": 12,
+        "y": 1512
+      },
+      {
+        "id": "ler_alcance_4",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "alcance",
+        "x": 12,
+        "y": 1644
+      },
+      {
+        "id": "de_pe",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 1272
+      },
+      {
+        "id": "de_pe_teste",
+        "type": "jogador.sentado",
+        "values": {},
+        "x": 312,
+        "y": 1380
+      },
+      {
+        "id": "inicio",
+        "type": "evento.inicio",
+        "values": {},
+        "x": 12,
+        "y": 1752
+      },
+      {
+        "id": "se_comeca",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 1752
+      },
+      {
+        "id": "se_comeca_teste",
+        "type": "jogador.sentado",
+        "values": {},
+        "x": 312,
+        "y": 1860
+      }
     ],
     "edges": [
-      ["mirou.saida", "de_pe.entrada"],
-      ["sentado.resultado", "de_pe.teste"],
-      ["de_pe.falso", "na_mira.entrada"],
-      ["mirou.alvo", "nele.a"],
-      ["mirou.achou", "e.a"],
-      ["nele.resultado", "e.b"],
-      ["e.resultado", "na_mira.teste"],
-      ["na_mira.verdadeiro", "dica.entrada"],
-      ["na_mira.falso", "sem_dica.entrada"],
-      ["ler_alcance.valor", "mirou.alcance"],
-      ["pediu_sair.saida", "dentro.entrada"],
-      ["sentado.assento", "neste.a"],
-      ["sentado.resultado", "sentado_nele.a"],
-      ["neste.resultado", "sentado_nele.b"],
-      ["sentado_nele.resultado", "dentro.teste"],
-      ["dentro.verdadeiro", "levantar.entrada"],
-      ["levantar.saida", "apagar.entrada"],
-      ["dentro.falso", "passar.entrada"],
-      ["pediu_entrar.saida", "alcanca.entrada"],
-      ["jogador.jogador", "distancia.a"],
-      ["distancia.metros", "perto.a"],
-      ["ler_alcance.valor", "perto.b"],
-      ["sentado.resultado", "em_pe.a"],
-      ["em_pe.resultado", "pode.a"],
-      ["perto.resultado", "pode.b"],
-      ["pode.resultado", "alcanca.teste"],
-      ["alcanca.verdadeiro", "sentar.entrada"],
-      ["ler_altura_olhos.valor", "sentar.altura"],
-      ["sentar.saida", "dica_sair.entrada"],
-      ["alcanca.falso", "longe.entrada"],
-      ["ler_dica_entrar.valor", "com_tecla_dica.modelo"],
-      ["tecla.tecla", "com_tecla_dica.a"],
-      ["com_tecla_dica.texto", "dica.texto"],
-      ["ler_dica_saida.valor", "com_tecla_dica_sair.modelo"],
-      ["tecla.tecla", "com_tecla_dica_sair.a"],
-      ["com_tecla_dica_sair.texto", "dica_sair.texto"]
+      [
+        "ler_vez_entrar.valor",
+        "pediu_entrar.prioridade"
+      ],
+      [
+        "pediu_entrar.saida",
+        "se_pode.entrada"
+      ],
+      [
+        "se_pode_teste_a_a.resultado",
+        "se_pode_teste_a.a"
+      ],
+      [
+        "se_pode_teste_a.resultado",
+        "se_pode_teste.a"
+      ],
+      [
+        "se_pode_teste_b_a.carregando",
+        "se_pode_teste_b.a"
+      ],
+      [
+        "se_pode_teste_b.resultado",
+        "se_pode_teste.b"
+      ],
+      [
+        "se_pode_teste.resultado",
+        "se_pode.teste"
+      ],
+      [
+        "se_pode.verdadeiro",
+        "se_perto.entrada"
+      ],
+      [
+        "se_pode.falso",
+        "deixar.entrada"
+      ],
+      [
+        "ler_alcance.valor",
+        "se_perto_teste_a.alcance"
+      ],
+      [
+        "se_perto_teste_a.achou",
+        "se_perto_teste.a"
+      ],
+      [
+        "ler_alcance.valor",
+        "se_perto_teste_b.alcance"
+      ],
+      [
+        "se_perto_teste_b.achou",
+        "se_perto_teste.b"
+      ],
+      [
+        "se_perto_teste.resultado",
+        "se_perto.teste"
+      ],
+      [
+        "se_perto.verdadeiro",
+        "cada_assento.entrada"
+      ],
+      [
+        "se_perto.falso",
+        "deixar.entrada"
+      ],
+      [
+        "cada_assento.corpo",
+        "se_de_pe.entrada"
+      ],
+      [
+        "cada_assento.fim",
+        "avisar_entrou.entrada"
+      ],
+      [
+        "se_de_pe_teste.resultado",
+        "se_de_pe.teste"
+      ],
+      [
+        "se_de_pe.falso",
+        "sentar.entrada"
+      ],
+      [
+        "cada_assento.alvo",
+        "sentar.assento"
+      ],
+      [
+        "ler_altura_olhos.valor",
+        "sentar.altura"
+      ],
+      [
+        "ler_aviso_entrou.valor",
+        "avisar_entrou.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_entrou.segundos"
+      ],
+      [
+        "avisar_entrou.saida",
+        "dica_sair.entrada"
+      ],
+      [
+        "ler_dica_saida.valor",
+        "dica_sair_texto.modelo"
+      ],
+      [
+        "dica_sair_texto_a.tecla",
+        "dica_sair_texto.a"
+      ],
+      [
+        "dica_sair_texto.texto",
+        "dica_sair.texto"
+      ],
+      [
+        "pediu_sair.saida",
+        "dentro.entrada"
+      ],
+      [
+        "dentro_teste_a.resultado",
+        "dentro_teste.a"
+      ],
+      [
+        "dentro_teste_b_alvo.assento",
+        "dentro_teste_b.alvo"
+      ],
+      [
+        "dentro_teste_b.resultado",
+        "dentro_teste.b"
+      ],
+      [
+        "dentro_teste.resultado",
+        "dentro.teste"
+      ],
+      [
+        "dentro.verdadeiro",
+        "cada_saida.entrada"
+      ],
+      [
+        "dentro.falso",
+        "passar.entrada"
+      ],
+      [
+        "cada_saida.corpo",
+        "se_sentado.entrada"
+      ],
+      [
+        "cada_saida.fim",
+        "avisar_saiu.entrada"
+      ],
+      [
+        "se_sentado_teste.resultado",
+        "se_sentado.teste"
+      ],
+      [
+        "se_sentado.verdadeiro",
+        "levantar.entrada"
+      ],
+      [
+        "cada_saida.alvo",
+        "levantar.ponto"
+      ],
+      [
+        "ler_aviso_saiu.valor",
+        "avisar_saiu.texto"
+      ],
+      [
+        "ler_tempo_aviso_2.valor",
+        "avisar_saiu.segundos"
+      ],
+      [
+        "avisar_saiu.saida",
+        "emitir.entrada"
+      ],
+      [
+        "emitir_alvo.jogador",
+        "emitir.alvo"
+      ],
+      [
+        "emitir.saida",
+        "se_ao_lado.entrada"
+      ],
+      [
+        "ler_alcance_2.valor",
+        "se_ao_lado_teste_a.alcance"
+      ],
+      [
+        "se_ao_lado_teste_a.achou",
+        "se_ao_lado_teste.a"
+      ],
+      [
+        "ler_alcance_2.valor",
+        "se_ao_lado_teste_b.alcance"
+      ],
+      [
+        "se_ao_lado_teste_b.achou",
+        "se_ao_lado_teste.b"
+      ],
+      [
+        "se_ao_lado_teste.resultado",
+        "se_ao_lado.teste"
+      ],
+      [
+        "se_ao_lado.verdadeiro",
+        "dica.entrada"
+      ],
+      [
+        "se_ao_lado.falso",
+        "sem_dica.entrada"
+      ],
+      [
+        "ler_dica_entrar.valor",
+        "dica_texto.modelo"
+      ],
+      [
+        "dica_texto_a.tecla",
+        "dica_texto.a"
+      ],
+      [
+        "dica_texto.texto",
+        "dica.texto"
+      ],
+      [
+        "ler_alcance_3.valor",
+        "mirou.alcance"
+      ],
+      [
+        "mirou.saida",
+        "de_pe.entrada"
+      ],
+      [
+        "ler_alcance_4.valor",
+        "mirou_saida.alcance"
+      ],
+      [
+        "mirou_saida.saida",
+        "de_pe.entrada"
+      ],
+      [
+        "de_pe_teste.resultado",
+        "de_pe.teste"
+      ],
+      [
+        "de_pe.falso",
+        "se_ao_lado.entrada"
+      ],
+      [
+        "inicio.saida",
+        "se_comeca.entrada"
+      ],
+      [
+        "se_comeca_teste.resultado",
+        "se_comeca.teste"
+      ],
+      [
+        "se_comeca.verdadeiro",
+        "dica_sair.entrada"
+      ]
     ],
-    "parameters": {"assento": "alvo", "saida": "alvo"},
+    "parameters": {},
     "variables": {
-      "alcance": {"tipo": "number", "valor": 2.5, "ajustavel": true},
-      "altura_olhos": {"tipo": "number", "valor": 1.48, "ajustavel": true},
-      "dica_entrar": {"tipo": "text", "valor": "[{a}] Entrar", "ajustavel": true},
-      "dica_saida": {"tipo": "text", "valor": "[{a}] Sair", "ajustavel": true}
+      "alcance": {
+        "tipo": "number",
+        "valor": 2.5,
+        "ajustavel": true
+      },
+      "altura_olhos": {
+        "tipo": "number",
+        "valor": 1.48,
+        "ajustavel": true
+      },
+      "dica_entrar": {
+        "tipo": "text",
+        "valor": "[{a}] Entrar",
+        "ajustavel": true
+      },
+      "dica_saida": {
+        "tipo": "text",
+        "valor": "[{a}] Sair",
+        "ajustavel": true
+      },
+      "vez_entrar": {
+        "tipo": "number",
+        "valor": -5,
+        "ajustavel": true
+      },
+      "aviso_entrou": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      },
+      "aviso_saiu": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      },
+      "tempo_aviso": {
+        "tipo": "number",
+        "valor": 4,
+        "ajustavel": true
+      }
     }
   }
 }

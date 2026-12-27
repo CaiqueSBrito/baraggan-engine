@@ -32,10 +32,10 @@ return out;
 
 // Ferimentos pelo impacto de Bane e, sobre cada um, os campos que o teste fixa.
 Json clinica(const Json& script) {
-Clinic first;
+Clinic first(Clinic::usualCare());
 for (const Json& f : script.at("ferimentos")) {
-Clinic::Injury& injury = first.impact(static_cast<Clinic::Region>(f.at("regiao").get<int>()),
-f.value("perfurante",false), f.value("forte",false));
+const int tier = f.value("perfurante",false)+f.value("forte",false);
+Clinic::Injury& injury = *first.wound(static_cast<Clinic::Region>(f.at("regiao").get<int>()), Clinic::Severity(tier), tier, 1);
 injury.bleeding = f.value("sangramento",injury.bleeding);
 injury.dirty = f.value("sujo",injury.dirty);
 injury.dressed = f.value("curativo",injury.dressed);
@@ -44,7 +44,7 @@ injury.scar = f.value("cicatriz",injury.scar);
 }
 Json saved;
 first.save(saved);
-Clinic second;
+Clinic second(Clinic::usualCare());
 second.load(Json::parse(saved.dump()));
 return {{"marcas",marksJson(first.marks())},{"recarregadas",marksJson(second.marks())}};
 }

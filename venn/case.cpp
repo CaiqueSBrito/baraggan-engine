@@ -30,13 +30,13 @@ namespace {
 constexpr float day = 86400.f;
 constexpr float hour = 3600.f;
 constexpr float flightTime = .42f;
-constexpr float speeds[]{1.f, 12.f, 60.f, 240.f};
 constexpr glm::vec3 up{0, 1, 0};
 constexpr float heights[]{1.62f, 1.76f, 1.63f, 1.23f, .43f};
 constexpr float lyingReach = .3f, lyingHeight = .28f; // Meia-largura e altura de um corpo caído, em alturas dele.
 constexpr float shotForce = 70.f;     // N·s de uma carga em quem ela derruba.
 constexpr float actorRadius[]{.28f, .31f, .26f, .24f, .33f};
 constexpr float trapSeconds = 4.8f;
+constexpr float doorSeconds = 1.35f; // A espera do pronto `bater-e-ser-recebido`.
 constexpr float shellHarm = 1.f; // Vida que uma carga inteira tira de uma criatura do manifesto.
 constexpr float aimCone = .92f; // Cone de mira (~23°) para vítimas.
 constexpr uint32_t firstPoint = 1u << 16; // Pontos do manifesto como alvos, longe dos itens que o jogador põe na cena.
@@ -89,8 +89,8 @@ Case::Case(const Room& room, const OccurrenceSpec& spec, Playable who)
         }
         state.actors[Parasite].visible = false;
         state.actors[Parasite].alive = true;
-        inCab_ = spec_.cab;
     }
+    for (std::size_t i = 0; i < spec_.watch.size(); ++i) watchIds_.push_back("vigilia-"+std::to_string(i+1));
     auto nearestDoor = [&](glm::vec3 point) {
         int index = -1;
         float best = 1.0f;
@@ -150,6 +150,66 @@ const Thing* Case::castOf(int resident) const {
     return found == room_.things.end() ? nullptr : &*found;
 }
 
+// Os moradores para o sistema de pessoas, que não os encena.
+int Case::resident(std::string_view id) const {
+    if (vennCast() && spec_.embodies(id))
+        for (int i = 0; i < Parasite; ++i) if (id.ends_with(residentIds[size_t(i)])) return i;
+    return -1;
+}
+
+std::optional<People::State> Case::condition(std::string_view id) const {
+    if (const int i = resident(id); i >= 0) {
+        const auto& body = consequences_.resident(i);
+        constexpr Condition conditions[]{Condition::Healthy,Condition::Injured,Condition::Critical,Condition::Stable,Condition::Dead};
+        static_assert(std::size(conditions) == size_t(Physical::Dead)+1);
+        const Harm harm = body.cause == Cause::Shot ? Harm::Shot : body.cause == Cause::Creature ? Harm::Creature :
+                          body.cause == Cause::None ? Harm::None : Harm::Collapse;
+        return People::State{conditions[size_t(body.physical)],harm,consequences_.canWalk(i) && !lying(i),body.buried,body.treatmentStage > 0};
+    }
+    return std::nullopt;
+}
+
+void Case::change(std::string_view id, Condition condition, Harm harm) {
+    constexpr Physical physical[]{Physical::Healthy,Physical::Injured,Physical::Critical,Physical::Stabilized,Physical::Dead};
+    const Cause cause = harm == Harm::None ? Cause::None : harm == Harm::Shot ? Cause::Shot : harm == Harm::Creature ? Cause::Creature : Cause::Accident;
+    consequences_.change(resident(id),physical[size_t(condition)],cause);
+}
+
+void Case::bury(std::string_view id, bool buried) {
+    if (buried) consequences_.bury(resident(id));
+    else consequences_.unbury(resident(id));
+}
+
+void Case::bandage(std::string_view id, bool dressed) { consequences_.bandage(resident(id),dressed); }
+
+bool Case::carry(std::string_view id) {
+    const int i = resident(id);
+    if (!consequences_.carry(i)) return false;
+    if (!state.actors[size_t(i)].alive) tutorial_.completeAction(Tutorial::Action::CorpseLift);
+    return true;
+}
+
+// No banco da F-1000, na cama ou no sofá à frente, ou no chão, à frente do jogador.
+bool Case::settle(const Target& place, const View& view) {
+    const bool bench = place.kind == Target::Kind::Placed && place.index == benchPoint();
+    const bool done = bench || place.kind == Target::Kind::Point
+        ? consequences_.setDown(bench ? "" : aiming(view,bed_,2.6f,.82f) ? "DoubleBed" : aiming(view,sofa,2.6f,.82f) ? "Sofa" : "")
+        : consequences_.setDownOnGround();
+    if (done) tutorial_.complete(Tutorial::Lesson::SetDown);
+    return done;
+}
+
+bool Case::handsFree() const {
+    return !(handsBusy() || careOpen() || page() == "guia" || page() == "relatorio");
+}
+
+const People::Aid* Case::aid() const { return systems_ && systems_->people ? systems_->people->aid() : nullptr; }
+
+std::string_view Case::shouldered() const {
+    const Thing* const placed = consequences_.carrying() ? castOf(consequences_.carried()) : nullptr;
+    return placed ? std::string_view(placed->id) : std::string_view{};
+}
+
 std::optional<SceneTargets::Touch> Case::touch(glm::vec3 from, glm::vec3 way, float reach) const {
     const auto [actor,metres] = figure(from,way,reach);
     if (const auto wild = creatures.aim(from,way,metres); wild.creature >= 0)
@@ -159,6 +219,8 @@ std::optional<SceneTargets::Touch> Case::touch(glm::vec3 from, glm::vec3 way, fl
     if (!placed) return std::nullopt;
     return SceneTargets::Touch{{.kind = Target::Kind::Npc,.index = uint32_t(placed-room_.things.data())},metres};
 }
+
+uint32_t Case::benchPoint() const { return supportPoint()+3+uint32_t(spec_.watch.size()); }
 
 uint32_t Case::supportPoint() const { return firstPoint+2+uint32_t(spec_.traces.size()); }
 
@@ -184,6 +246,17 @@ void Case::beings(std::vector<Being>& out) const {
         out.push_back({.id = "deposito",.name = "Depósito",.kind = Target::Kind::Placed,.index = firstPoint+1+uint32_t(spec_.traces.size()),
                        .feet = tailgate_,.group = Items::depot,.grip = grip});
     }
+    if (spec_.cab) {
+        out.push_back({.id = "cabine",.name = "Cabine da F-1000",.kind = Target::Kind::Placed,.index = supportPoint()+1,.feet = cabSeat,.group = "veiculo"});
+        out.push_back({.id = "saida-da-cabine",.name = "Calçada",.kind = Target::Kind::Placed,.index = supportPoint()+2,.feet = cabStep+up,
+                       .group = "saida_do_veiculo"});
+    }
+    if (const bool full = shelteredResident() >= 0; consequences_.atPassengerDoor() && (full || consequences_.passengerAvailable()))
+        out.push_back({.id = "banco",.name = "Banco da F-1000",.kind = Target::Kind::Placed,.index = benchPoint(),.feet = passengerStep,
+                       .group = full ? "abrigo_ocupado" : "abrigo"});
+    for (std::size_t i = 0; i < spec_.watch.size(); ++i)
+        out.push_back({.id = watchIds_[i],.name = "Ponto de vigília",.kind = Target::Kind::Placed,.index = supportPoint()+3+uint32_t(i),
+                       .feet = spec_.watch[i],.group = "vigilia"});
     using Kind = Target::Kind;
     if (vennCast()) for (int i = 0; i < ActorCount; ++i) {
         const auto& actor = state.actors[i];
@@ -218,24 +291,23 @@ void Case::beings(std::vector<Being>& out) const {
 
 Stance Case::stance(const View& view) const {
     Stance s;
-    s.firstPerson = inCab_ || interview_ || photoMode() || monitorOpen() || clinic_.buried();
-    s.hidden = inCab_ || clinic_.atHome();
+    s.firstPerson = seated() || interview_ || photoMode() || monitorOpen() || clinic().buried();
+    s.hidden = seated() || clinic().atHome();
     if (interview_) s.speaker = residentIds[interviewResident_];
     s.tool = items().wielded();
     s.aiming = items().braced() && s.tool == "espingarda";
     s.placing = placingCamera();
     s.pointing = s.tool == "martelo";
     s.carrying = consequences_.carrying();
-    s.hurt = clinic_.impairment().legs;
-    s.tending = clinic_.busy() && !clinic_.buried();
-    const int victim = consequences_.fieldVictim();
-    if (holdingE_ && consequences_.caseBusy() && victim >= 0) {
+    s.hurt = clinic().impairment().legs;
+    s.tending = clinic().busy() && !clinic().buried();
+    if (const int victim = aid() ? slotOf(aid()->who) : -1; holdingE_ && victim >= 0 && victim < Parasite) {
         // Corpo caído: a mão vai ao alto do quadril; soterrado, ao ponto do chão.
         const auto spot = fallen_ ? fallen_->top(bodyId(victim)) : std::nullopt;
         s.work = spot ? Grip{*spot,up} : Grip{state.actors[victim].feet+up*.35f,up};
     }
-    s.armed = !s.carrying && clinic_.canUseShotgun() && who_.can(Gear::Shotgun) && !s.work;
-    s.marks = clinic_.marks();
+    s.armed = !s.carrying && clinic().canUseShotgun() && who_.can(Gear::Shotgun) && !s.work;
+    s.marks = clinic().marks();
     if (const auto reload = items().reloading(); reload.left > 0.f) s.reload = 1.f-reload.left/reload.total;
     s.shots = items().strikes();
     const auto ahead = normal(view.forward);
@@ -284,7 +356,7 @@ int Case::casualtyAimed(const View& view) const {
 }
 
 bool Case::allowsInteraction(const Exploration& player) const {
-    if (inCab_ || interview_) return false;
+    if (seated() || interview_) return false;
     const int index = player.target;
     return player.focused() || player.trigger >= 0 || player.evidence >= 0 || index < 0 ||
            index >= room_.doors || !player.locked(index);
@@ -292,7 +364,8 @@ bool Case::allowsInteraction(const Exploration& player) const {
 
 void Case::arrive(Exploration& player) {
     systems_ = player.systems;
-    systems_->health = &clinic_;
+    player_ = &player;
+    systems_->people->share(*this);
     items().witness([this](std::span<const Items::Pellet> pellets) { struck(pellets); });
     story().dress(*this);
     cameras().attach(state);
@@ -301,21 +374,32 @@ void Case::arrive(Exploration& player) {
         if (one.kind == venn::DeviceKind::Television) gadgets().setOn(one.id,true);
     });
     items().dress(*this);
-    for (int i : {frontDoor_,backDoor_}) if (i >= 0) bolt(player,i,true);
+    if (spec_.cab) systems_->house->sit({.kind = Target::Kind::Placed,.index = supportPoint()+1},cabEyes);
+    aboard_ = seated();
+    if (backDoor_ >= 0) // A da frente é da regra que recebe o jogador.
+        if (const Target leaf = systems_->house->leaf(backDoor_)) systems_->house->lock(leaf,true);
 }
 
-void Case::bolt(Exploration& player, int door, bool shut) {
-    House& house = *player.systems->house;
-    if (const Target leaf = house.leaf(door)) house.lock(leaf,shut);
+bool Case::watching() const { return story().hurrying(); }
+
+void Case::wake() {
+    if (watching()) story().hurry(1,{},{});
 }
+
+Case::DoorVisit Case::visit() const {
+    const Machine* rules = player_ ? player_->blueprintMachine() : nullptr;
+    return DoorVisit(rules ? int(rules->shared("recepcao")) : 0);
+}
+
+bool Case::seated() const { return systems_ && systems_->house->seat(); }
 
 bool Case::pointerOpen() const {
-    return interview_ || clinicOpen_ || !page().empty() ||
+    return interview_ || careOpen() || !page().empty() ||
            gadgets().pointerOpen() || cameras().monitorOpen();
 }
 
 bool Case::placingCamera() const {
-    return !inCab_ && page() != "caderno" && !finished() &&
+    return !seated() && page() != "caderno" && !finished() &&
            items().wielded() == "camera";
 }
 
@@ -327,7 +411,24 @@ bool Case::monitorOpen() const {
     return cameras().monitorOpen();
 }
 
-bool Case::operating() const { return items().bagOpen() || gadgets().windowOpen() || cameras().monitorOpen(); }
+bool Case::operating() const { return careOpen() || items().bagOpen() || gadgets().windowOpen() || cameras().monitorOpen(); }
+
+bool Case::handsBusy() const { return gadgets().windowOpen() || cameras().monitorOpen() || interview_ || story().notebook().editing(); }
+
+bool Case::careOpen() const {
+    return systems_ && std::ranges::any_of(systems_->domains,[](const Domain* one) { return one->shows("saude"); });
+}
+
+void Case::closeCare() {
+    for (Domain* one : systems_->domains) if (one->shows("saude")) one->panel("saude",false);
+}
+
+// As horas que uma regra pulou passam também para os moradores.
+void Case::skip(double gameSeconds) {
+    state.elapsed += float(gameSeconds)/clockScale;
+    skipped_ += float(gameSeconds);
+    if (spec_.venn()) consequences_.skip(float(gameSeconds));
+}
 
 // Teclas que `Case` guarda na fila: chegam às regras em `act`, depois de o jogador andar. As outras valem na hora.
 bool Case::queues(SDL_Scancode key) {
@@ -352,12 +453,13 @@ bool Case::always(SDL_Scancode key) {
 
 bool Case::instant(SDL_Scancode key) {
     return key == SDL_SCANCODE_F || key == SDL_SCANCODE_TAB || key == SDL_SCANCODE_N || key == SDL_SCANCODE_M || key == SDL_SCANCODE_C || key == SDL_SCANCODE_F1 || key == SDL_SCANCODE_F6 ||
-           key == SDL_SCANCODE_F5 || key == SDL_SCANCODE_F9;
+           key == SDL_SCANCODE_F5 || key == SDL_SCANCODE_F9 || key == SDL_SCANCODE_F7 || key == SDL_SCANCODE_I;
 }
 
 bool Case::blocks(SDL_Scancode key) const {
-    if (key == SDL_SCANCODE_M) return interview_ || clinicOpen_ || items().bagOpen() || gadgets().windowOpen();
-    if (key == SDL_SCANCODE_C) return pointerOpen() || items().bagOpen() || inCab_;
+    if (key == SDL_SCANCODE_M) return interview_ || careOpen() || items().bagOpen() || gadgets().windowOpen();
+    if (key == SDL_SCANCODE_F7) return handsBusy();
+    if (key == SDL_SCANCODE_C) return pointerOpen() || items().bagOpen() || seated();
     return interview_ && !always(key);
 }
 
@@ -415,20 +517,9 @@ void Case::key(SDL_Scancode key) {
     }
     switch (key) {
     case SDL_SCANCODE_F2: tutorial_.key(key); return;
-    case SDL_SCANCODE_I:
-        // Clínica em campo: diagnóstico, procedimentos e reposição de estoque.
-        clinicOpen_ = !clinicOpen_;
-        items().closeBag();
-        inputCount_ = 0;
-        return;
-    case SDL_SCANCODE_F7:
-        if (clinic_.atHome()) clinic_.returnProperty();
-        else if (clinic_.leaveProperty(finished()) && finished()) tutorial_.complete(Tutorial::Lesson::Departure);
-        if (!clinic_.notice().empty()) feedbackHold_ = 0.f; // a resposta à tecla substitui a legenda na tela
-        return;
     default: break;
     }
-    if (clinicOpen_) { clinic_.key(key); return; }
+    if (careOpen()) return;
     if (items().bagOpen()) return; // As teclas do mundo ficam paradas.
     if (gadgets().key(int(key))) return;
     if (gadgets().windowOpen()) return;
@@ -443,10 +534,8 @@ void Case::release(SDL_Scancode scancode) {
 }
 
 bool Case::escape() {
-    if (inCab_) return false;
-    // Uma coisa por toque: clínica, guia e relatório; depois painel, inventário, caderno,
-    // monitor e foto; por fim a ferramenta.
-    if (clinicOpen_) { clinicOpen_ = false; clinic_.interrupt(); return true; }
+    if (seated()) return false;
+    // Uma coisa por toque: painel, inventário e, por fim, a ferramenta.
     if (gadgets().windowOpen()) { gadgets().closePanel(); return true; }
     if (items().bagOpen()) { items().closeBag(); return true; }
     if (!items().wielded().empty()) { unequip(); return true; }
@@ -628,7 +717,7 @@ void Case::closeInterview() {
 Case::Gates Case::interviewGates(int resident) const {
     const auto& care = consequences_.resident(resident);
     Gates gates;
-    gates.add({"on-foot", !inCab_, "Desembarque para entrevistar os moradores. [E]"});
+    gates.add({"on-foot", !seated(), "Desembarque para entrevistar os moradores. [E]"});
     gates.add({"alive", state.actors[resident].alive, "Sem sinais de vida."});
     gates.add({"conscious", !care.buried && care.physical != Physical::Critical,
                "Esse morador precisa de socorro, não de perguntas. Segure [E]."});
@@ -670,23 +759,6 @@ bool Case::openInterview(int resident) {
     return true;
 }
 
-void Case::advanceReception(Exploration& player, const View& view, float dt) {
-    if (!spec_.venn() || frontDoor_ < 0 || !state.actors[Mara].alive) return;
-    if (visit_ == DoorVisit::Knocked) {
-        doorWait_ -= dt;
-        if (doorWait_ <= 0.f) {
-            bolt(player,frontDoor_,false);
-            player.doors[frontDoor_].open = true;
-            visit_ = DoorVisit::Open;
-            feedback_ = "Mara destrancou a porta. Entre e procure-a para conversar.";
-            feedbackHold_ = 6.f;
-        }
-    } else if (visit_ == DoorVisit::Open && room_.zone(view.eye) && view.eye.z > room_.bodies[frontDoor_].center.y+.75f) {
-        player.doors[frontDoor_].open = false;
-        visit_ = DoorVisit::Received;
-    }
-}
-
 bool Case::focusedOnHouse(const Exploration& player) const {
     return player.focused() || player.trigger >= 0 || player.evidence >= 0 ||
            (player.target >= 0 && player.target < room_.doors);
@@ -696,11 +768,9 @@ void Case::updatePrompt(const Exploration& player, const View& view) {
     prompt_.clear();
     const int occupant = consequences_.carrying() || !atPassengerDoor(view) ? -1 : shelteredResident();
     if (collapseGrace_ > 0.f) prompt_ = "Estrutura cedendo; recue do vão!";
-    else if (inCab_) prompt_ = "[E] Desembarcar   [X] Vigiar";
-    else if (clinic_.atHome()) prompt_ = "[F7] Voltar à propriedade";
-    else if (spec_.cab && lengthSquared(view.eye-(cabStep+up)) < 2.2f) prompt_ = "[E] Reembarcar";
-    else if (consequences_.caseBusy()) prompt_ = "Socorro em andamento; segure [E] e permaneça junto ao morador.";
-    else if (clinic_.buried()) prompt_ = "Soterrado! Segure [E] para se libertar.";
+    else if (seated()) prompt_ = systems_->screen->tip();
+    else if (clinic().atHome() || clinic().buried()) prompt_ = systems_->screen->tip();
+    else if (aid()) prompt_ = "Socorro em andamento; segure [E] e permaneça junto ao morador.";
     if (!prompt_.empty()) return;
     if (gadgets().windowOpen()) prompt_ = gadgets().prompt();
     // Terminado o contrato, a dica de receber cede à da casa.
@@ -713,14 +783,14 @@ void Case::updatePrompt(const Exploration& player, const View& view) {
             return;
         }
         if (victim < 0) victim = nearbyResident(view,2.25f,false);
-        prompt_ = consequences_.casePrompt(victim, clinic_.bandages() > 0, clinic_.antiseptic() > 0,
+        prompt_ = consequences_.casePrompt(victim, clinic().bandages() > 0, clinic().antiseptic() > 0,
                                            consequences_.canCollectPayment() && at(view,money,2.15f));
         if (prompt_.empty()) prompt_ = systems_->screen->tip();
     }
 }
 
 bool Case::atPassengerDoor(const View& view) const {
-    return spec_.cab && !inCab_ && glm::distance(xz(view.eye),xz(passengerStep)) < 2.15f &&
+    return spec_.cab && !seated() && glm::distance(xz(view.eye),xz(passengerStep)) < 2.15f &&
            aiming(view,passengerWindow,4.f,.64f);
 }
 
@@ -751,15 +821,11 @@ std::size_t Case::tracesCollected() const {
     return count;
 }
 
-bool Case::atWatchPoint(const View& view, float reach) const {
-    return std::ranges::any_of(spec_.watch,[&](glm::vec3 point) { return at(view,point,reach); });
-}
-
 Case::Gates Case::actionGates(SDL_Scancode key) const {
     Gates gates;
     if (key != SDL_SCANCODE_E && key != SDL_SCANCODE_X && key != SDL_SCANCODE_V &&
         key != SDL_SCANCODE_LEFTBRACKET && key != SDL_SCANCODE_RIGHTBRACKET)
-        gates.add({"on-foot", !inCab_, "Desembarque para usar o equipamento ou abordar a família. [E]"});
+        gates.add({"on-foot", !seated(), "Desembarque para usar o equipamento ou abordar a família. [E]"});
     switch (key) {
     case SDL_SCANCODE_0:
         gates.add({"has-cargo", supplied() || spec_.deposit.has_value(), "Esta ocorrência não tem depósito de equipamento."});
@@ -776,30 +842,8 @@ Case::Gates Case::actionGates(SDL_Scancode key) const {
     return gates;
 }
 
-void Case::act(Exploration& player, View& view, Audio& audio, SDL_Scancode key) {
+void Case::act(Exploration& player, View& view, SDL_Scancode key) {
     feedbackHold_ = 6.f;
-    const bool byCab = spec_.cab && lengthSquared(view.eye-(cabStep+up)) < 2.2f &&
-                       !consequences_.carrying() && !(SDL_GetModState() & SDL_KMOD_SHIFT);
-    const bool atWatch = inCab_ || atWatchPoint(view,2.15f);
-    const float clock = daySecond(startSeconds+state.elapsed*clockScale);
-    if (key == SDL_SCANCODE_E && (inCab_ || byCab)) {
-        inCab_ = !inCab_;
-        watch_ = false;
-        speed_ = 0;
-        items().lower();
-        player.position = xz(inCab_ ? cabEye : cabStep);
-        player.floor = cabStep.y;
-        player.lowered = player.gait = player.effort = player.focus = player.fallSpeed = 0;
-        player.inspection = player.held = -1;
-        player.grounded = true;
-        view.eye = inCab_ ? cabEye : cabStep+up*player.who().eye;
-        view.zoom = 1.f;
-        player.aim(view);
-        if (!inCab_) tutorial_.fieldEntered();
-        feedback_ = inCab_ ? "Na cabine, continue a vigília ou ajuste o horário. [X]"
-                           : "Na calçada, contorne o canteiro. A caçamba fica na outra ponta da F-1000.";
-        return;
-    }
     if (const auto gates = actionGates(key); const Gate* gate = gates.blocked()) {
         feedback_ = gate->fix;
         return;
@@ -826,7 +870,8 @@ void Case::act(Exploration& player, View& view, Audio& audio, SDL_Scancode key) 
         if (observed == Evidence::Count && creature.visible && aiming(view,trace,2.85f,.82f) &&
             at(view,trace,2.85f)) {
             if (!creature.alive) observed = Evidence::Body;
-            else if (state.expelled || clock >= 23*hour || clock < 6*hour) observed = Evidence::Trail;
+            else if (const float clock = daySecond(startSeconds+state.elapsed*clockScale);
+                     state.expelled || clock >= 23*hour || clock < 6*hour) observed = Evidence::Trail;
         }
         for (const Site& site : sites) {
             if (observed != Evidence::Count) break;
@@ -848,27 +893,13 @@ void Case::act(Exploration& player, View& view, Audio& audio, SDL_Scancode key) 
         break;
     }
     case SDL_SCANCODE_E: {
-        // Bater à porta tem prioridade sobre aparelhos e caixas.
-        if (frontDoor_ >= 0 && player.target == frontDoor_ && visit_ == DoorVisit::Waiting &&
-            state.actors[Mara].alive) {
-            visit_ = DoorVisit::Knocked;
-            doorWait_ = 1.35f;
-            audio.effect(0,midpoint(room_.bodies[frontDoor_]));
-            feedback_ = "Você bateu. Aguarde Mara abrir a porta.";
-            if (auto grip = player.knob(frontDoor_,view.eye)) {
-                grip->point.y = room_.bodies[frontDoor_].bottom+1.45f;
-                player.used(Handling::Press,*grip,frontDoor_);
-            }
-            break;
-        }
         // O que está na mira tem prioridade; aparelho e item na mão só respondem sem alvo.
         if (focusedOnHouse(player)) break;
         // Receber vem antes do que há por perto.
         if (!spec_.venn() && finished() && !received()) { player.request(PlayerActions::idOf(key,false),false); break; }
         if (const int occupant = shelteredResident();
             occupant >= 0 && !consequences_.carrying() && atPassengerDoor(view)) {
-            if (!who_.can(Gear::Person)) feedback_ = "Este personagem não consegue carregar ninguém.";
-            else if (consequences_.carry(occupant)) feedback_ = "Ocupante retirado da F-1000.";
+            spareE_ = true;
             break;
         }
         if (consequences_.canCollectPayment() && at(view,money,2.15f) && aiming(view,money,2.15f,.82f)) {
@@ -882,17 +913,13 @@ void Case::act(Exploration& player, View& view, Audio& audio, SDL_Scancode key) 
         const int person = nearbyResident(view,2.25f,false);
         const bool holdsBox = !gadgets().carried(venn::DeviceKind::Amplifier).empty();
         if (SDL_GetModState() & SDL_KMOD_SHIFT) {
-            // Shift+E carrega a vítima ou o corpo na mira.
-            const int victim = casualty >= 0 ? casualty : person;
-            if (victim >= 0) {
-                if (!who_.can(Gear::Person)) feedback_ = "Este personagem não consegue carregar ninguém.";
-                else if (consequences_.carry(victim)) {
-                    if (!state.actors[victim].alive) tutorial_.completeAction(Tutorial::Action::CorpseLift);
-                } else feedback_ = "Essa pessoa não pode ser carregada agora.";
-            }
+            ask(player,key);
             break;
         }
-        if (casualty >= 0) break; // o socorro lê holdingE_ no advance
+        if (casualty >= 0) { // É da regra do socorro.
+            spareE_ = true;
+            break;
+        }
         if (person >= 0 && !holdsBox) { // com a caixa nas mãos, E a apoia mesmo perto de alguém
             if (consequences_.residentSheltered(person)) {
                 feedback_ = "Para retirar o ocupante, vá até a porta do passageiro da F-1000.";
@@ -906,74 +933,34 @@ void Case::act(Exploration& player, View& view, Audio& audio, SDL_Scancode key) 
         spareE_ = true;
         break;
     }
-    case SDL_SCANCODE_K: {
-        const int person = nearbyResident(view,2.5f);
-        if (person < 0) feedback_ = "Avise um morador de perto para reunir a família no exterior.";
-        else {
-            state.evacuated = !state.evacuated;
-            if (state.evacuated) for (int i : {frontDoor_,backDoor_}) if (i >= 0) {
-                bolt(player,i,false);
-                player.doors[i].open = true;
-            }
-            feedback_ = state.evacuated ? "Família orientada a procurar abrigo fora da casa." : "Pedido de evacuação cancelado.";
-        }
-        break;
-    }
     // O martelo ainda não golpeia aqui: disparo, recarga e mira só passam com a espingarda na mão e as mãos livres.
     case SDL_SCANCODE_R:
     case SDL_SCANCODE_Z:
     case SDL_SCANCODE_RETURN:
     case SDL_SCANCODE_KP_ENTER: {
         const bool steadies = key == SDL_SCANCODE_Z, fires = !steadies && key != SDL_SCANCODE_R;
-        if ((finished() && !steadies) || items().wielded() != "espingarda" || consequences_.caseBusy() || clinic_.busy() ||
-            (fires && !clinic_.canUseShotgun())) break;
+        if ((finished() && !steadies) || items().wielded() != "espingarda" || aid() || clinic().busy() ||
+            (fires && !clinic().canUseShotgun())) break;
         player.request(PlayerActions::idOf(fires ? SDL_SCANCODE_RETURN : key,false),false);
         break;
     }
-    case SDL_SCANCODE_LEFTBRACKET:
-    case SDL_SCANCODE_RIGHTBRACKET: {
-        const int adjustment = key == SDL_SCANCODE_LEFTBRACKET ? -3600 : 3600;
-        watchTarget_ = (watchTarget_+86400+adjustment)%86400;
-        break;
-    }
-    case SDL_SCANCODE_X:
-        if (watch_) { watch_ = false; speed_ = 0; feedback_ = "Vigília encerrada; tempo normal."; }
-        else if (atWatch && !consequences_.caseBusy() && !clinic_.busy()) {
-            watch_ = true;
-            feedback_ = "Vigília em curso. [V] muda a velocidade; [ ] mudam o horário alvo.";
-        }
-        else feedback_ = "Para vigiar, pare junto ao sofá da sala ou volte à F-1000.";
-        break;
-    case SDL_SCANCODE_V:
-        if (watch_) speed_ = (speed_+1)%4;
-        else feedback_ = "Comece uma vigília junto ao sofá ou à F-1000. [X]";
-        break;
-    case SDL_SCANCODE_G: {
-        // Com uma vítima nos braços, Shift+G acomoda no banco da F-1000 ou no móvel sob a mira; G põe no chão.
-        if (!consequences_.carrying()) break;
-        const bool placed = SDL_GetModState() & SDL_KMOD_SHIFT
-            ? consequences_.setDown(aiming(view,bed_,2.6f,.82f) ? "DoubleBed" :
-                                    aiming(view,sofa,2.6f,.82f) ? "Sofa" : "")
-            : consequences_.setDownOnGround();
-        if (placed) tutorial_.complete(Tutorial::Lesson::SetDown);
-        break;
-    }
     default:
-        player.request(PlayerActions::idOf(key,false),false);
+        ask(player,key);
         break;
     }
 }
 
-float Case::pace() const { return watch_ ? speeds[speed_] : 1.f; }
+void Case::ask(Exploration& player, SDL_Scancode key) {
+    const bool shift = (key == SDL_SCANCODE_E || key == SDL_SCANCODE_G) && SDL_GetModState() & SDL_KMOD_SHIFT;
+    player.request(PlayerActions::idOf(key,shift),false);
+}
+
 float Case::hours() const { return daySecond(startSeconds+state.elapsed*clockScale)/3600.f; }
 
 // O lugar de quem um sistema da cena aponta entre os registros: o elenco e, depois dele, as criaturas do manifesto. -1: ninguém deles.
 int Case::slotOf(const Target& who) const {
     if (who.kind == Target::Kind::Creature) return who.index < creatures.size() ? ActorCount+int(who.index) : Parasite;
-    if (who.kind != Target::Kind::Npc || !vennCast()) return -1;
-    const std::string id = systems_->targets->saved(who);
-    for (int i = 0; i < Parasite; ++i) if (spec_.embodies(id) && id.ends_with(residentIds[size_t(i)])) return i;
-    return -1;
+    return who.kind == Target::Kind::Npc ? resident(systems_->targets->saved(who)) : -1;
 }
 
 // O que os aparelhos postos registraram neste quadro.
@@ -1002,13 +989,6 @@ void Case::sample(Audio& audio) {
                 audio.effect(3,trapHold_);
             }
             feedback_ = "Uma armadilha disparou. A criatura está presa por alguns segundos.";
-            feedbackHold_ = 6.f;
-        }
-        if (i >= Parasite && watch_) {
-            watch_ = false;
-            speed_ = 0;
-            feedback_ = trap ? "A armadilha disparou; vigília interrompida." :
-                               "Dispositivo registrou a criatura; vigília interrompida. [N]";
             feedbackHold_ = 6.f;
         }
     }
@@ -1070,8 +1050,7 @@ void Case::advanceSound(const Exploration& player, const View& view, Audio& audi
                 vulnerable_ = -flightTime; // Fase aérea; janela positiva só depois da queda.
                 trapped_ = 0.f;
                 state.expelled = true;
-                watch_ = false;
-                speed_ = 0;
+                wake();
                 feedback_ = "Expulsão! Mire na criatura no chão. O nódulo fica exposto só por um instante.";
                 feedbackHold_ = 6.f;
             }
@@ -1080,7 +1059,7 @@ void Case::advanceSound(const Exploration& player, const View& view, Audio& audi
     } else audio.feedback({},0.f);
     if (!state.expelled && state.feedback <= 0.f) soundBeat_ = 0.f;
     // A do elenco anda por fases próprias, sem eventos de passo: um a cada passada, na cadência da velocidade.
-    if (const auto& sheet = spec_.parasite; bug.alive && bug.visible && sheet && sheet->stride > 0.f && (!watch_ || speed_ == 0)) {
+    if (const auto& sheet = spec_.parasite; bug.alive && bug.visible && sheet && sheet->stride > 0.f && story().times() == 1) {
         const float beat = bug.speed/sheet->stride;
         if (std::floor(state.elapsed*beat) != std::floor((state.elapsed-dt)*beat))
             audio.tread(bug.feet,up,.12f*sheet->model.height,sheet->model.height);
@@ -1173,8 +1152,7 @@ void Case::struck(std::span<const Items::Pellet> pellets) {
     collapsePoint_ = point+middle.way*.025f;
     collapseGrace_ = 2.4f;
     weakWarned_ = true;
-    watch_ = false;
-    speed_ = 0;
+    wake();
     wallImpacts.push_back({point,-middle.way,false,false});
 }
 
@@ -1223,7 +1201,7 @@ void Case::breached(const Impact& impact, const View& view) {
     feedbackHold_ = 4.f;
 }
 
-void Case::collapse(Exploration& player, const View& view, Audio& audio) {
+void Case::collapse(Audio& audio) {
     impacts.push_back(*std::exchange(falling_,std::nullopt));
     collapseGrace_ = 0;
     wallImpacts.push_back({collapsePoint_,glm::vec3(0.f),false,true});
@@ -1232,8 +1210,10 @@ void Case::collapse(Exploration& player, const View& view, Audio& audio) {
     noises_.push_back({collapsePoint_,1.f});
     state.damaged = true;
     structureFailed_ = true;
-    feedback_ = "O apoio cedeu. Verifique se há alguém nos escombros; segure [E] para socorrer.";
-    feedbackHold_ = 6.f;
+    if (!clinic().buried()) { // Senão, fica o aviso da regra que o soterrou.
+        feedback_ = "O apoio cedeu. Verifique se há alguém nos escombros; segure [E] para socorrer.";
+        feedbackHold_ = 6.f;
+    }
     std::vector<int> inside;
     constexpr float dustReach = 5.f; // Metros até onde o pó do desabamento cobre alguém.
     for (int i = 0; i < ActorCount; ++i) {
@@ -1254,14 +1234,11 @@ void Case::collapse(Exploration& player, const View& view, Audio& audio) {
         inside.push_back(i);
     }
     consequences_.collapseArea({}, inside, Cause::PlayerCollapse);
-    if (lengthSquared(view.eye-collapsePoint_) < 3.1f && clinic_.bury()) {
-        items().lower();
-        feedback_ = "O impacto tirou seu fôlego. Saia do vão e procure vítimas.";
-    }
-    state.evacuated = true;
-    for (int i : {frontDoor_,backDoor_}) if (i >= 0 && room_.collides(i)) {
-        bolt(player,i,false);
-        player.doors[i].open = true;
+    // Quem foge do desabamento abre as portas neste mesmo quadro; a regra da evacuação as mantém abertas.
+    House& house = *systems_->house;
+    for (int i : {frontDoor_,backDoor_}) if (const Target leaf = i >= 0 && room_.collides(i) ? house.leaf(i) : Target{}) {
+        house.lock(leaf,false);
+        house.open(leaf,true);
     }
 }
 
@@ -1281,12 +1258,12 @@ void Case::advance(Exploration& player, View& view, Audio& audio, Incident& inci
     feedbackHold_ = std::max(0.f,feedbackHold_-dt);
     if (!page().empty()) { // Uma folha aberta fecha os painéis do caso.
         items().closeBag();
-        clinicOpen_ = false;
+        closeCare();
         gadgets().closePanel();
         cameras().closeMonitor();
         inputCount_ = 0;
     } else if (items().bagOpen()) {
-        clinicOpen_ = false; // Um painel por vez: o que abriu por último fica.
+        closeCare(); // Um painel por vez: o que abriu por último fica.
         inputCount_ = 0;
     }
     state.difficulty = tutorial_.difficulty = Difficulty(story().difficulty());
@@ -1295,7 +1272,7 @@ void Case::advance(Exploration& player, View& view, Audio& audio, Incident& inci
         feedback_ = "Rota guiada encerrada. F5 grava o progresso.";
         feedbackHold_ = 6.f;
     }
-    gadgets().setContext(inCab_, page() == "caderno", clinicOpen_ || page() == "guia" || page() == "relatorio");
+    gadgets().setContext(seated(), page() == "caderno", careOpen() || page() == "guia" || page() == "relatorio");
     gadgets().setMains(view.mains);
     cameras().allowPreview(placingCamera());
     if (const auto asked = std::exchange(request_,Request::None); asked != Request::None) {
@@ -1303,10 +1280,10 @@ void Case::advance(Exploration& player, View& view, Audio& audio, Incident& inci
         const auto ticket = std::exchange(ticket_,{});
         if (saving) { // O que já aconteceu entra no salvamento.
             if (falling_) {
-                collapse(player,view,audio);
+                collapse(audio);
                 incident.rebuild(impacts,false);
             }
-            consumeHits(player,view);
+            consumeHits(player);
         } else noticeHold_ = 0.f; // aviso de blueprint não atravessa uma sessão carregada
         const std::string problem = saving ? save(player,view,incident.rubble.get()) : load(player,view,incident);
         if (saving && problem.empty()) ++saveRevision_;
@@ -1343,12 +1320,13 @@ void Case::advance(Exploration& player, View& view, Audio& audio, Incident& inci
         audio.feedback({},0.f);
         return;
     }
-    consumeHits(player, view);
+    consumeHits(player);
     for (std::size_t i = 0; i < inputCount_; ++i) {
-        act(player,view,audio,inputs_[i]);
+        act(player,view,inputs_[i]);
         player.hear();
     }
     inputCount_ = 0;
+    if (std::exchange(aboard_,seated()) && !seated()) tutorial_.fieldEntered();
     showNotice(); // o aviso do blueprint vence as teclas deste quadro
     if (spareE_) {
         spareE_ = false;
@@ -1365,47 +1343,34 @@ void Case::advance(Exploration& player, View& view, Audio& audio, Incident& inci
         }
         showNotice();
     }
-    // Socorro em duas etapas: as consequências conduzem; soterrado, o jogador se liberta segurando E.
-    const bool fieldBlocked = interview_ || gadgets().windowOpen() || cameras().monitorOpen() ||
-        clinicOpen_ || page() == "guia" || page() == "relatorio" || story().notebook().editing();
-    if (clinic_.buried()) {
-        if (!fieldBlocked && holdingE_) clinic_.selfRescue(dt, true);
-    } else if (!fieldBlocked && !inCab_ && holdingE_ && !player.focused() && player.trigger < 0 &&
-        player.evidence < 0 && !(player.target >= 0 && player.target < room_.doors)) {
-        const int casualty = casualtyAimed(view);
-        if (casualty >= 0) consequences_.beginRescue(casualty, true, dt);
-    }
     if (stopVoice_) {
         audio.voice(-1, {}, nullptr, 0.f);
         stopVoice_ = false;
     }
     gadgets().setMains(view.mains);
-    if (watch_ && ((!inCab_ && !atWatchPoint(view,2.3f)) || alertTime_ > 0.f ||
-        consequences_.caseBusy() || clinic_.busy())) {
-        watch_ = false;
-        speed_ = 0;
-    }
-    float passed = dt*pace();
-    if (watch_) {
-        const float clock = daySecond(startSeconds+state.elapsed*clockScale);
-        float left = float(watchTarget_)-clock;
+    if (aid() || clinic().busy()) wake();
+    float passed = dt*float(story().times());
+    if (const auto until = story().until()) {
+        float left = float(*until)-daySecond(startSeconds+state.elapsed*clockScale);
         if (left <= 0.f) left += day;
         if (passed*clockScale >= left) {
             passed = left/clockScale;
-            watch_ = false;
-            speed_ = 0;
-            feedback_ = "Chegou o horário de encerramento da vigília.";
-            feedbackHold_ = 6.f;
+            story().arrive();
         }
     }
     state.elapsed += passed;
+    step_ = passed*clockScale+std::exchange(skipped_,0.f);
+    clinic().setExternalBusy(handsBusy());
     scene();
+    if (const Machine* rules = player.blueprintMachine()) state.evacuated = rules->shared("evacuando") != 0;
     showNotice(); // O de uma recarga que acabou, por exemplo.
     for (const auto& one : systems_->sounds->noises()) {
         state.noise = std::max(state.noise,one.strength);
         noises_.push_back({one.at,one.strength});
     }
     state.noise = std::max(std::max(0.f,state.noise-1.4f*dt),.27f*player.effort);
+    if (visit() == DoorVisit::Waiting) doorWait_ = doorSeconds;
+    else if (doorWait_ > 0) doorWait_ -= dt;
     if (talkRemaining_ > 0) {
         talkRemaining_ = std::max(0.f,talkRemaining_-dt);
         if (talkRemaining_ <= 0.f || !state.actors[state.speaking].alive) {
@@ -1415,12 +1380,6 @@ void Case::advance(Exploration& player, View& view, Audio& audio, Incident& inci
             subtitle_.clear();
         }
     }
-    // Estamina no lugar do fôlego: a clínica acumula esforço e recuperação do jogador.
-    clinic_.setStamina(clinic_.stamina() + clinic_.staminaDelta(dt, items().braced() || player.effort > .5f));
-    if (clinic_.stamina() <= 0.f) items().brace(false);
-    if (player.effort > 0.f) clinic_.exert(dt, .4f*player.effort, player.effort, .35f*player.effort);
-    advanceReception(player,view,dt);
-
     auto& bug = state.actors[Parasite];
     if (bug.alive && vulnerable_ < 0.f) {
         const float previous = -vulnerable_;
@@ -1435,19 +1394,9 @@ void Case::advance(Exploration& player, View& view, Audio& audio, Incident& inci
         bug.speed = 0.f;
         bug.hurt = trapped_ > 0.f || vulnerable_ > 0.f ? 1.f : .5f;
     } else if (bug.alive) bug.hurt = std::max(0.f,bug.hurt-dt*.60f);
-    if (falling_) collapse(player,view,audio);
+    if (falling_) collapse(audio);
     if (spec_.venn()) feedConsequences(player, view);
-    state.baneAway = !clinic_.canBeAttacked(inCab_);
-    clinic_.setExternalBusy(gadgets().windowOpen() || cameras().monitorOpen() || interview_ || story().notebook().editing());
-    clinic_.setFieldFocused(!player.focused());
-    const auto tick = clinic_.advance(dt, passed*clockScale, clinic_.atHome(), false,
-                                      player.effort > 0.f,
-                                      !items().wielded().empty() || consequences_.caseBusy() ||
-                                      consequences_.carrying());
-    if (tick.symptom && feedbackHold_ <= 0.f) {
-        feedback_ = tick.symptom;
-        feedbackHold_ = 4.f;
-    }
+    state.baneAway = !clinic().canBeAttacked(seated());
     if (spec_.venn()) consequences_.advance(state, room_, view, dt, passed*clockScale);
     if (consequences_.takeBurialEmerged()) {
         feedback_ = "A criatura escapou dos escombros; o colapso não confirmou o abate.";
@@ -1457,28 +1406,16 @@ void Case::advance(Exploration& player, View& view, Audio& audio, Incident& inci
         feedback_ = "O vínculo cedeu com a morte do hospedeiro.";
         feedbackHold_ = 6.f;
     }
-    audio.setEnclosed(inCab_ || clinic_.buried());
+    audio.setEnclosed(seated() || clinic().buried());
     advanceSound(player,view,audio,dt);
     state.feedback = std::max(state.feedback, gadgets().feedback());
     if (state.feedback > 0.f)
         gadgets().recordEvent(Devices::CueKind::Microphone, loudest_, state.feedback, "Microfonia");
     gadgets().recordEvent(Devices::CueKind::Breath, view.eye,
-        clinic_.breathVolume(player.effort > 0.f, clinic_.busy(),
-                             clinic_.atHome() || cameras().monitorOpen() || gadgets().windowOpen()),
+        clinic().breathVolume(player.effort > 0.f, clinic().busy(),
+                             clinic().atHome() || cameras().monitorOpen() || gadgets().windowOpen()),
         "Respiração");
     if (spec_.venn() && bug.alive) gadgets().recordEvent(Devices::CueKind::Parasite, bug.feet, bug.visible ? .8f : .55f, "Parasita");
-    const bool visibleParasite = bug.visible && bug.alive &&
-        aiming(view,center(bug,Parasite),8.f,.73f) && at(view,center(bug,Parasite),8.f);
-    bool visibleThreat = visibleParasite;
-    for (size_t i = 0; i < creatures.size() && !visibleThreat; ++i)
-        visibleThreat = creatures.creature(i).alive() && sees(view,creatures.creature(i),8.f);
-    alertTime_ = visibleThreat ? .6f : std::max(0.f,alertTime_-dt);
-    if (watch_ && visibleThreat) {
-        watch_ = false;
-        speed_ = 0;
-        feedback_ = "Movimento à vista. Vigília interrompida.";
-        feedbackHold_ = 6.f;
-    }
     sample(audio);
     // Desfecho e pagamento vêm das consequências; o tutorial observa o contexto do campo.
     if (const auto current = spec_.venn() ? consequences_.evaluateOutcome() : venn::Outcome{};
@@ -1486,8 +1423,7 @@ void Case::advance(Exploration& player, View& view, Audio& audio, Incident& inci
         const auto mapped = current.result == P06Result::Success ? Outcome::Success :
                             current.result == P06Result::Partial ? Outcome::Partial : Outcome::Failure;
         if (outcome() != mapped) {
-            watch_ = false;
-            speed_ = 0;
+            wake();
             feedback_ = mapped == Outcome::Failure ? "Contrato encerrado sem sucesso. Consulte o Relatório. [F6]"
                      : mapped == Outcome::Partial ? "Daren sobreviveu, mas houve perdas. Consulte o Relatório. [F6]"
                                                   : "Daren está a salvo. Consulte o Relatório. [F6].";
@@ -1502,36 +1438,29 @@ void Case::advance(Exploration& player, View& view, Audio& audio, Incident& inci
     }
     consequences_.clearNotice();
     tutorial_.observe(tutorialContext(player), passed);
-    if (clinicWasBuried_ && !clinic_.buried()) tutorial_.complete(Tutorial::Lesson::SelfRescue);
-    clinicWasBuried_ = clinic_.buried();
+    // O que as regras da saúde fizeram com Bane conta para as lições.
+    const bool nursing = clinic().busy() && !clinic().buried(), down = clinic().life() <= 0.f;
+    if (std::exchange(wasBuried_,clinic().buried()) && !clinic().buried()) tutorial_.complete(Tutorial::Lesson::SelfRescue);
+    if (!std::exchange(wasNursing_,nursing) && nursing) tutorial_.complete(Tutorial::Lesson::Clinic);
+    if (!std::exchange(wasDown_,down) && down) tutorial_.setPending(Tutorial::Lesson::Defeat, true);
+    if (!std::exchange(wasAway_,clinic().atHome()) && clinic().atHome() && finished()) tutorial_.complete(Tutorial::Lesson::Departure);
     for (int i = 0; i < Parasite; ++i) {
         if (physicalWas_[i] == Physical::Critical && consequences_.physical(i) == Physical::Stabilized)
             tutorial_.complete(Tutorial::Lesson::Critical);
-        physicalWas_[i] = consequences_.physical(i);
+        if (std::exchange(physicalWas_[i],consequences_.physical(i)) == consequences_.physical(i)) continue;
+        if (const Thing* who = castOf(i)) { // As regras ouvem pessoa.mudou.
+            const auto now = *condition(who->id);
+            const Target one{.kind = Target::Kind::Npc,.index = uint32_t(who-room_.things.data())};
+            systems_->signals.push({.event = eventNamed("pessoa.mudou"),
+                                    .out = {Value{.target = one},Value{.text = nameOf(now.condition)},Value{.text = nameOf(now.harm)}},.about = one});
+        }
     }
-    if (clinic_.atHome()) {
+    if (clinic().atHome()) {
         if (player.effort <= 0.f) tutorial_.completeAction(Tutorial::Action::HomeRest);
-        if (clinicOpen_) tutorial_.completeAction(Tutorial::Action::HomeClinic);
+        if (careOpen()) tutorial_.completeAction(Tutorial::Action::HomeClinic);
         if (items().bagOpen()) tutorial_.completeAction(Tutorial::Action::HomeKit);
     }
     advanceRoute();
-    if (clinic_.takeDefeat()) {
-        clinicOpen_ = false;
-        state.elapsed += Clinic::defeatGameSeconds / clockScale;
-        consequences_.advanceDefeat();
-        tutorial_.setPending(Tutorial::Lesson::Defeat, true);
-    }
-    if (clinic_.takeStartRequest()) {
-        unequip();
-        tutorial_.complete(Tutorial::Lesson::Clinic);
-        audio.ui("field_cloth", .4f);
-    }
-    if (clinic_.takeCloseRequest()) clinicOpen_ = false;
-    if (feedbackHold_ <= 0.f && !clinic_.notice().empty()) {
-        feedback_ = clinic_.notice();
-        feedbackHold_ = 4.f;
-    }
-    clinic_.clearNotice();
     updatePrompt(player,view);
 }
 }

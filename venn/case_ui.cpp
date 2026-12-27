@@ -119,12 +119,9 @@ float Case::draw(glm::vec2 reticle, float subtitleScale) {
         return viewport->WorkPos.y + viewport->WorkSize.y;
     }
     const auto time = clockAt(startSeconds + double(state.elapsed) * clockScale);
-    const auto until = clockAt(watchTarget_);
-    constexpr int rate[] = {1, 12, 60, 240};
 
-    if (clinicOpen_) clinic_.draw();
     tutorial_.draw(*ImGui::GetForegroundDrawList(), viewport->Pos, viewport->Size);
-    if (items().bagOpen() || clinicOpen_ || !page().empty())
+    if (items().bagOpen() || careOpen() || !page().empty())
         return viewport->WorkPos.y + viewport->WorkSize.y;
 
     auto& list = *ImGui::GetForegroundDrawList();
@@ -135,10 +132,12 @@ float Case::draw(glm::vec2 reticle, float subtitleScale) {
     const float textWidth = std::max(20.f, size.x - gutter * 2.f);
     const ImVec2 center{top.x + size.x * reticle.x, top.y + size.y * reticle.y};
     char status[144];
-    if (watch_)
-        std::snprintf(status, sizeof status, "%02d:%02d   Vigília ×%d até %02d:%02d",
-                      time.hour, time.minute, rate[speed_], until.hour, until.minute);
-    else if (inCab_)
+    if (const auto until = story().until()) {
+        const auto end = clockAt(*until);
+        std::snprintf(status, sizeof status, "%02d:%02d   Vigília ×%g até %02d:%02d",
+                      time.hour, time.minute, story().times(), end.hour, end.minute);
+    }
+    else if (seated())
         std::snprintf(status, sizeof status, "%02d:%02d   Cabine da F-1000", time.hour, time.minute);
     else if (items().wielded() == "espingarda")
         std::snprintf(status, sizeof status, "%02d:%02d   Espingarda   %d / %d%s",
@@ -150,10 +149,10 @@ float Case::draw(glm::vec2 reticle, float subtitleScale) {
     }
     hudText(list, {top.x + gutter, top.y + gutter}, status, hudInk, textWidth);
 
-    if (!inCab_ && !finished()) {
+    if (!seated() && !finished()) {
         const bool gun = items().wielded() == "espingarda";
         const bool aimed = gun && items().braced();
-        const float offset = aimed ? 3.f : gun ? 5.f + 4.f * (1.f - clinic_.stamina()) : 5.f;
+        const float offset = aimed ? 3.f : gun ? 5.f + 4.f * (1.f - clinic().stamina()) : 5.f;
         const float length = aimed ? 4.f : 3.f;
         for (int sign : {-1, 1}) {
             const float a = sign * offset, b = sign * (offset + length);
@@ -164,13 +163,12 @@ float Case::draw(glm::vec2 reticle, float subtitleScale) {
         }
     }
 
-    const int casualty = consequences_.fieldVictim();
-    if (consequences_.caseBusy() && casualty >= 0) {
+    if (const int casualty = aid() ? slotOf(aid()->who) : -1; casualty >= 0 && casualty < Parasite) {
         char care[80];
         std::snprintf(care, sizeof care, "Socorrendo %s · %s", speakers[casualty],
                       padHint("solte [E] para interromper"));
         hudText(list, {top.x + gutter, top.y + size.y - line * 2.f}, care, hudAmber, textWidth);
-    } else if (clinic_.stamina() < .25f) {
+    } else if (clinic().stamina() < .25f) {
         hudText(list, {top.x + gutter, top.y + size.y - line * 2.f}, "Fôlego curto.", hudAmber, textWidth);
     }
     const float captionWidth = std::min(560.f, textWidth), middle = top.x + size.x * .5f;
@@ -181,10 +179,10 @@ float Case::draw(glm::vec2 reticle, float subtitleScale) {
         bottom = hudCaption(list, middle, bottom, captionWidth, lineText, hudInk, subtitleScale);
     }
     const char* action = padHint(prompt_.c_str());
-    if (finished() && collapseGrace_ <= 0.f && (inCab_ || prompt_.empty()))
-        action = inCab_ ? padKeys("E Desembarcar · F6 Relatório")
+    if (finished() && collapseGrace_ <= 0.f && (seated() || prompt_.empty()))
+        action = seated() ? padKeys("E Desembarcar · F6 Relatório")
                         : padHint("Ocorrência encerrada · F6 para consultar o relatório");
-    else if (prompt_.empty() && inCab_) action = padKeys("E Desembarcar · X Vigiar");
+    else if (prompt_.empty() && seated()) action = padKeys("E Desembarcar · X Vigiar");
     if (action && *action) bottom = hudCaption(list, middle, bottom, captionWidth, action, hudInk);
     if (feedbackHold_ > 0.f && !feedback_.empty())
         bottom = hudCaption(list, middle, bottom, captionWidth, padHint(feedback_.c_str()), hudAmber);
@@ -196,7 +194,7 @@ std::string Case::bagTitle() const { return "Inventário da " + spec_.upperId();
 BagSheet::Row Case::bagRow(std::string_view item, int held) const {
     if (item == "espingarda") return who_.can(Gear::Shotgun) ? Row::Apart : Row::Hidden;
     if (item == "martelo") return who_.can(Gear::Hammer) ? Row::Apart : Row::Hidden;
-    if (item == "armadilha" || item == "municao") return Row::Hidden; // A folha os conta mais abaixo e no canto da tela.
+    if (item == "armadilha" || item == "municao" || item == "bandagem" || item == "antisseptico") return Row::Hidden; // A folha os conta mais abaixo e no canto da tela.
     return held > 0 || gearNamed(item) ? Row::Counted : Row::Hidden;
 }
 
@@ -210,7 +208,7 @@ std::vector<Dossier::Line> Case::bagLines() const {
     return {
         {Quiet, "Ainda não funciona nesta versão: " + unused + "."},
         {Section, "Preparo"},
-        {Text, std::format("Curativos: {}   ·   Antisséptico: {}   ·   Torniquete: {}", clinic_.bandages(), clinic_.antiseptic(), clinic_.tourniquets())},
+        {Text, std::format("Curativos: {}   ·   Antisséptico: {}   ·   Torniquete: {}", clinic().bandages(), clinic().antiseptic(), clinic().tourniquets())},
         {Quiet, padHint("I abre a clínica de campo para diagnóstico e procedimentos.", "{LB}, Clínica: diagnóstico e procedimentos em campo.")},
         {Section, "Dispositivos"},
         {Text, std::format("Armadilha em estoque: {}", items().count("armadilha", Items::hand))},

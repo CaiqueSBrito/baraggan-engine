@@ -74,6 +74,6 @@ MeuJogo/
 
 - O editor e o jogo são só em português.
 - Exportação só para Linux.
-- Dentro de uma ocorrência (pasta `ocorrencias/`), a maior parte dos blueprints prontos ainda não funciona. Para usá-los, jogue a cena do projeto, como na Casa de exemplo.
+- Dentro de uma ocorrência (pasta `ocorrencias/`), os blueprints que comandam criaturas ainda não funcionam. Para usá-los, jogue a cena do projeto, como na Casa de exemplo.
 
 Componentes de terceiros e suas licenças: [TERCEIROS.md](TERCEIROS.md).

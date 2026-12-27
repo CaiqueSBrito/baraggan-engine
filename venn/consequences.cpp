@@ -77,7 +77,6 @@ nlohmann::json vecJson(const glm::vec3& v) { return nlohmann::json::array({v.x, 
 
 void Consequences::setPlayerPose(const glm::vec3& feet, float yaw) { playerFeet_ = feet; playerYaw_ = yaw; }
 void Consequences::setGroundSampler(GroundSampler sampler) { groundSampler_ = std::move(sampler); }
-void Consequences::setMedicalConsumer(MedicalConsumer consumer) { medicalConsumer_ = std::move(consumer); }
 void Consequences::setTruck(bool enabled, bool playerAtSeat, const glm::vec3& seat, const glm::vec3& exit, float yaw) {
     truck_ = {enabled, playerAtSeat, seat, exit, yaw};
 }
@@ -139,7 +138,6 @@ bool Consequences::passengerAvailable() const {
 }
 bool Consequences::carrying() const { return carried_ >= 0; }
 int Consequences::carried() const { return carried_; }
-bool Consequences::caseBusy() const { return fieldHeld_; }
 bool Consequences::routineInterrupted(int i) const {
     if (!validResident(i)) return false;
     const ResidentState& r = residents_[i];
@@ -162,9 +160,6 @@ float Consequences::cleaningRemaining() const { return cleaningRemaining_; }
 bool Consequences::consumeCleaningCompleted() { const bool value = cleaningCompleted_; cleaningCompleted_ = false; return value; }
 float Consequences::burialRemaining() const { return burialRemaining_; }
 const glm::vec3& Consequences::burialAnchor() const { return burialAnchor_; }
-float Consequences::fieldProgress() const { return fieldProgress_; }
-int Consequences::fieldVictim() const { return fieldVictim_; }
-P06FieldAction Consequences::fieldAction() const { return fieldAction_; }
 float Consequences::hostAge() const { return hostAge_; }
 float Consequences::hostRemaining() const { return hostRemaining_; }
 float Consequences::defeatElapsed() const { return defeatElapsed_; }
@@ -339,7 +334,6 @@ void Consequences::trauma(int victim, Cause cause) {
     const bool shot = cause == Cause::Shot;
     const bool collapse = cause == Cause::PlayerCollapse || cause == Cause::Accident;
     if (r.buried && !collapse) return;
-    if (collapse && fieldVictim_ == victim) interrupt();
     const bool wasCritical = r.physical == Physical::Critical;
     bool keepCause = wasCritical && canDie(r.cause) && (!baneCaused(cause) || baneCaused(r.cause));
     if (r.buried && (keepCause || !canDie(cause))) return;
@@ -395,7 +389,6 @@ void Consequences::die(int victim, Cause cause, bool expired, float elapsedBehin
     r.remaining = 0.f; // O curativo fica no corpo.
     if (baneCaused(cause)) baneDeath_ = true;
     if (carried_ == victim) setDownCarried(true, "");
-    if (fieldVictim_ == victim) interrupt();
     r.sleeping = false;
     r.evacuating = false;
     habitabilityDirty_ = true;
@@ -574,75 +567,38 @@ void Consequences::tickCleaning(float seconds) {
     cleaningCompleted_ = true;
 }
 
-float Consequences::hold(int victim, P06FieldAction action, float dt) {
-    if (fieldAction_ != action || fieldVictim_ != victim) {
-        interrupt();
-        fieldAction_ = action;
-        fieldVictim_ = victim;
-    }
-    fieldHeld_ = true;
-    fieldProgress_ += std::max(0.f, dt);
-    return fieldProgress_;
-}
-void Consequences::interrupt() {
-    fieldHeld_ = false;
-    fieldAction_ = P06FieldAction::None;
-    fieldVictim_ = -1;
-    fieldProgress_ = 0.f;
-}
-bool Consequences::beginRescue(int victim, bool held, float dt) {
-    if (!validResident(victim) || carried_ >= 0) return false;
-    if (residents_[victim].physical == Physical::Dead) {
-        if (fieldVictim_ == victim) interrupt();
-        return false;
-    }
-    if (!held) {
-        if (fieldVictim_ == victim) interrupt();
-        return false;
-    }
-    if (residents_[victim].buried) return rescueStep(victim, dt);
-    if (residents_[victim].physical == Physical::Critical) return treatStep(victim, dt);
-    if (fieldVictim_ == victim) interrupt();
-    return false;
-}
-bool Consequences::rescueStep(int victim, float dt) {
-    ResidentState& r = residents_[victim];
-    if (!r.buried || r.physical == Physical::Dead || carried_ >= 0) return false;
-    if (hold(victim, P06FieldAction::Rescue, dt) < kP06RescueTime) return true;
-    r.buried = false;
-    if (!canWalk(victim)) r.sleeping = false;
+void Consequences::bury(int victim) { if (validResident(victim)) collapseArea({}, {victim}, Cause::Accident); }
+
+void Consequences::unbury(int victim) {
+    if (!validResident(victim) || !residents_[victim].buried) return;
+    residents_[victim].buried = false;
+    if (!canWalk(victim)) residents_[victim].sleeping = false;
     const glm::vec3 forward{std::sin(playerYaw_), 0.f, std::cos(playerYaw_)};
-    const glm::vec3 ground = groundAt(playerFeet_ + forward * .5f, playerFeet_);
-    placeResident(victim, ground, playerYaw_);
-    interrupt();
-    notice_ = "Vítima retirada · ainda precisa de socorro";
+    placeResident(victim, groundAt(playerFeet_ + forward * .5f, playerFeet_), playerYaw_);
     if (game_) mirror(*game_);
-    return true;
 }
-bool Consequences::treatStep(int victim, float dt) {
+
+void Consequences::bandage(int victim, bool dressed) {
+    if (!validResident(victim) || residents_[victim].physical == Physical::Stabilized) return;
+    residents_[victim].treatmentStage = dressed ? 1 : 0;
+}
+
+void Consequences::change(int victim, Physical physical, Cause cause) {
+    if (!validResident(victim) || residents_[victim].physical == Physical::Dead) return;
     ResidentState& r = residents_[victim];
-    if (r.buried || r.physical != Physical::Critical || carried_ >= 0) return false;
-    if (hold(victim, P06FieldAction::Treat, dt) < kP06TreatStageTime) return true;
-    const P06Treatment procedure = r.treatmentStage == 0 ? P06Treatment::Bandage : P06Treatment::Clean;
-    if (!medicalConsumer_ || !medicalConsumer_(procedure)) {
-        notice_ = r.treatmentStage == 0 ? "Falta uma bandagem" : "Falta antisséptico";
-        interrupt();
-        return true;
+    if (cause == Cause::None) cause = r.cause;
+    if (physical == Physical::Dead) die(victim, cause, false, 0.f);
+    else {
+        r.physical = physical;
+        r.cause = physical == Physical::Healthy ? Cause::None : cause;
+        r.treatmentStage = physical == Physical::Stabilized ? 2 : 0;
+        r.remaining = physical == Physical::Healthy ? 0.f : physical == Physical::Critical ? kP06CriticalTime
+                                                                                             : (physical == Physical::Injured ? 3.f : 4.f) * kP06Day;
+        if (physical == Physical::Stabilized) r.dust = 0.f; // A limpeza do socorro tira o pó.
+        if (!canWalk(victim)) r.sleeping = false;
     }
-    fieldProgress_ = 0.f;
-    if (++r.treatmentStage < 2) {
-        notice_ = "Compressão concluída · mantenha para limpar e estabilizar";
-        return true;
-    }
-    r.dust = 0.f; // A limpeza do socorro tira o pó.
-    r.physical = Physical::Stabilized;
-    r.remaining = 4.f * kP06Day;
-    if (!canWalk(victim)) r.sleeping = false;
-    interrupt();
-    notice_ = "Vítima estabilizada";
     habitabilityDirty_ = true;
     if (game_) mirror(*game_);
-    return true;
 }
 
 bool Consequences::carry(int victim) {
@@ -651,7 +607,6 @@ bool Consequences::carry(int victim) {
     if (r.buried) return false;
     if (r.physical == Physical::Dead && r.supportId != kP06TruckSupport) return false;
     if (r.physical == Physical::Healthy && r.supportId.empty() && !(victim == Daren && hostCritical())) return false;
-    interrupt();
     r.supportId.clear();
     carried_ = victim;
     r.sleeping = false;
@@ -769,8 +724,7 @@ std::string Consequences::casePrompt(int victim, bool hasBandage, bool hasAntise
         const ResidentState& r = residents_[victim];
         if (residentSheltered(victim)) return "E · Retirar ocupante da F-1000";
         if (r.physical == Physical::Dead) return "E · Examinar corpo";
-        if (r.buried) return "Segurar E · Retirar dos escombros (" +
-            std::to_string(int(std::floor(fieldProgress_))) + "/30 s)";
+        if (r.buried) return "Segurar E · Retirar dos escombros (0/30 s)";
         if (r.physical == Physical::Critical) {
             const bool missing = (r.treatmentStage == 0 && !hasBandage) ||
                                  (r.treatmentStage == 1 && !hasAntiseptic);
@@ -960,11 +914,10 @@ void Consequences::syncCreature(const GameState& game) {
     }
 }
 
-void Consequences::advanceDefeat() {
-    interrupt();
-    defeatElapsed_ += kP06DefeatTime;
+void Consequences::skip(float gameSeconds) {
+    defeatElapsed_ += gameSeconds;
     if (carried_ >= 0) setDownCarried(true, "");
-    if (link_ == P06Link::Linked) tickHostCondition(kP06DefeatTime);
+    if (link_ == P06Link::Linked) tickHostCondition(gameSeconds);
     if (game_) mirror(*game_);
 }
 void Consequences::advance(GameState& game, const Room& room, const View& view, float real, float gameSeconds) {
@@ -1032,9 +985,6 @@ void Consequences::save(nlohmann::json& root) const {
     j["limpeza_concluida"] = cleaningCompleted_;
     j["derrota"] = defeatElapsed_;
     j["carregado"] = validResident(carried_) ? std::string(kResidentIds[carried_]) : std::string();
-    j["fonte_campo"] = fieldVictim_;
-    j["acao_campo"] = int(fieldAction_);
-    j["progresso_campo"] = fieldProgress_;
     j["pagador"] = payee_;
     j["fontes_destruidas"] = destroyedSources_;
     j["evidencias"] = evidence_;
@@ -1073,22 +1023,10 @@ void Consequences::save(nlohmann::json& root) const {
 
 void Consequences::load(const nlohmann::json& root) {
     // Preserva configuração e vínculos com a cena; só o estado da ocorrência é substituído.
-    Truck truck = truck_;
-    GroundSampler sampler = groundSampler_;
-    MedicalConsumer consumer = medicalConsumer_;
-    std::vector<FurnitureSpot> furniture = furniture_;
-    glm::vec3 feet = playerFeet_;
-    float yaw = playerYaw_;
-    GameState* game = game_;
-    const Room* room = room_;
-    const View* view = view_;
-
-    truck_ = truck; groundSampler_ = std::move(sampler); medicalConsumer_ = std::move(consumer);
-    furniture_ = std::move(furniture); playerFeet_ = feet; playerYaw_ = yaw; game_ = game; room_ = room; view_ = view;
     link_ = P06Link::Linked; hostAge_ = 0.f; hostRemaining_ = 0.f; result_ = P06Result::Open;
     paymentRoute_ = P06PaymentRoute::None; paidPercent_ = 0; killed_ = escaped_ = uninhabitable_ = baneDeath_ = false;
     workKnown_ = false; reserveDestroyed_ = false; destroyedSources_.clear(); evidence_.clear(); notes_.clear();
-    carried_ = -1; fieldVictim_ = -1; fieldAction_ = P06FieldAction::None; fieldProgress_ = 0.f; fieldHeld_ = false;
+    carried_ = -1;
     burialRemaining_ = 0.f; burialAnchor_ = {}; burialEmerged_ = false; creatureKillPending_ = false;
     cleaningRemaining_ = 0.f; cleaningCompleted_ = false; defeatElapsed_ = 0.f; notice_.clear();
     payee_ = -1; reserve_ = {}; habitability_ = {}; habitabilityInputSet_ = false;
@@ -1196,17 +1134,6 @@ void Consequences::load(const nlohmann::json& root) {
                 carried_ = validResident(value) ? value : -1;
             }
         }
-        if (j.contains("fonte_campo")) {
-            if (j["fonte_campo"].is_string()) fieldVictim_ = residentIndexByName(j["fonte_campo"].get<std::string>());
-            else if (j["fonte_campo"].is_number()) fieldVictim_ = int(number(j, "fonte_campo", -1.0));
-            if (!validResident(fieldVictim_)) fieldVictim_ = -1;
-        }
-        fieldAction_ = static_cast<P06FieldAction>(idx(int(number(j, "acao_campo", 0.0)), 0, 2, 0));
-        fieldProgress_ = std::max(0.f, float(number(j, "progresso_campo", 0.0)));
-        if (!validResident(fieldVictim_) || fieldAction_ == P06FieldAction::None) {
-            fieldVictim_ = -1; fieldAction_ = P06FieldAction::None; fieldProgress_ = 0.f;
-        }
-        fieldHeld_ = false;
         const auto list = j.contains("moradores") && j["moradores"].is_array() ? &j["moradores"] : nullptr;
         if (list) {
             for (int i = 0; i < kResidents && i < int(list->size()); ++i) {

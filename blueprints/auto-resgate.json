@@ -1,24 +1,24 @@
 {
   "formato": 1,
   "id": "auto-resgate",
-  "versao": 1,
+  "versao": 2,
   "titulo": "Soterrado",
   "grupo": "Jogador",
-  "descricao": "O evento desabou perto do jogador o fere e o prende sob os escombros. Ele se solta segurando a ação de socorrer; o que já cavou não se perde ao soltar. O evento desmaiou, de quem perdeu os sentidos, encerra o soterramento: quem o recupera o solta.",
+  "descricao": "O evento desabou perto do jogador o fere e o prende sob os escombros. Ele se solta segurando a ação de socorrer; o que já cavou não se perde ao soltar. O evento desmaiou, de quem perdeu os sentidos, o tira de lá: quem o recupera o solta.",
   "dono": "regra",
   "refs": {},
   "dados": {},
   "ajustes": {
     "raio": {
       "titulo": "Raio do desabamento",
-      "descricao": "Até onde o que desaba atinge o jogador.",
+      "descricao": "Até onde o que desaba atinge o jogador, medido dos pés dele.",
       "min": 0.2,
       "max": 20,
       "unidade": "m"
     },
     "tempo": {
       "titulo": "Tempo para se soltar",
-      "descricao": "Quanto tempo ao todo segurar a ação.",
+      "descricao": "Quanto tempo ao todo segurar a ação. Feridas e cansaço o alongam.",
       "min": 1,
       "max": 600,
       "unidade": "s"
@@ -29,13 +29,23 @@
       "min": 0,
       "max": 100
     },
+    "sangramento": {
+      "titulo": "Sangramento",
+      "descricao": "De 0, nenhum, a 3, grave.",
+      "min": 0,
+      "max": 3
+    },
+    "preso": {
+      "titulo": "Preso no lugar",
+      "descricao": "O jogador não anda nem usa as mãos até sair."
+    },
     "dica": {
       "titulo": "Dica",
-      "descricao": "{n} são os segundos que faltam. {a} vira a tecla."
+      "descricao": "{a} vira a tecla e {n}, o tempo ao todo."
     },
-    "aviso_livre": {
-      "titulo": "Aviso ao se soltar",
-      "descricao": "Texto que aparece quando o jogador se liberta."
+    "aviso": {
+      "titulo": "Aviso ao ser soterrado",
+      "descricao": "Texto quando o desabamento o atinge. Vazio, não aparece nada."
     },
     "tempo_aviso": {
       "titulo": "Tempo do aviso",
@@ -48,86 +58,408 @@
   "graph": {
     "formato": 2,
     "nodes": [
-      {"id": "desabou", "type": "evento.recebido", "values": {"nome": "desabou"}, "x": 12, "y": 12},
-      {"id": "jogador", "type": "jogador.quem", "values": {}, "x": 12, "y": 340},
-      {"id": "metros", "type": "alvo.distancia", "values": {}, "x": 12, "y": 452},
-      {"id": "perto", "type": "valor.comparar", "values": {}, "operacao": "<", "x": 12, "y": 590},
-      {"id": "se_perto", "type": "fluxo.condicao", "values": {}, "x": 292, "y": 12},
-      {"id": "comecar", "type": "variavel.gravar", "values": {}, "variavel": "falta", "x": 1132, "y": 12},
-      {"id": "prender", "type": "jogador.prender", "values": {"preso": true}, "x": 572, "y": 12},
-      {"id": "ferir", "type": "jogador.ferir", "values": {"gravidade": 2, "sangramento": 1, "regiao": "costelas"}, "x": 852, "y": 12},
-      {"id": "falta", "type": "variavel.ler", "values": {}, "variavel": "falta", "x": 852, "y": 254},
-      {"id": "preso", "type": "valor.comparar", "values": {"b": 0}, "operacao": ">", "x": 1132, "y": 150},
-      {"id": "enquanto", "type": "fluxo.enquanto", "values": {}, "x": 1412, "y": 12},
-      {"id": "texto", "type": "valor.texto", "values": {}, "x": 1412, "y": 150},
-      {"id": "mostrar", "type": "tela.dica", "values": {}, "x": 1692, "y": 12},
-      {"id": "cavar", "type": "acao.segurar", "values": {"acao": "rescue", "segundos": 1}, "x": 1972, "y": 12},
-      {"id": "menos", "type": "valor.calcular", "values": {"b": 1}, "operacao": "menos", "x": 1972, "y": 504},
-      {"id": "descontar", "type": "variavel.gravar", "values": {}, "variavel": "falta", "x": 2252, "y": 12},
-      {"id": "parar", "type": "fluxo.esperar", "values": {"segundos": 0.25}, "x": 2252, "y": 150},
-      {"id": "soltar", "type": "jogador.prender", "values": {"preso": false}, "x": 1972, "y": 228},
-      {"id": "sem_dica", "type": "tela.dica", "values": {"texto": ""}, "x": 2252, "y": 314},
-      {"id": "avisar", "type": "tela.avisar", "values": {}, "x": 2532, "y": 12},
-      {"id": "desmaiou", "type": "evento.recebido", "values": {"nome": "desmaiou"}, "x": 12, "y": 176},
-      {"id": "desistir", "type": "variavel.gravar", "values": {}, "variavel": "falta", "x": 292, "y": 150},
-      {"id": "cavou", "type": "valor.comparar", "values": {"b": -1}, "operacao": ">", "x": 1412, "y": 314},
-      {"id": "se_cavou", "type": "fluxo.condicao", "values": {}, "x": 1692, "y": 150},
-      {"id": "apagar", "type": "tela.dica", "values": {"texto": ""}, "x": 1972, "y": 366},
-      {"id": "ler_raio", "type": "variavel.ler", "values": {}, "variavel": "raio", "x": 12, "y": 728},
-      {"id": "ler_tempo", "type": "variavel.ler", "values": {}, "variavel": "tempo", "x": 852, "y": 366},
-      {"id": "ler_perda", "type": "variavel.ler", "values": {}, "variavel": "perda", "x": 572, "y": 150},
-      {"id": "ler_dica", "type": "variavel.ler", "values": {}, "variavel": "dica", "x": 1132, "y": 288},
-      {"id": "ler_aviso_livre", "type": "variavel.ler", "values": {}, "variavel": "aviso_livre", "x": 2252, "y": 452},
-      {"id": "ler_tempo_aviso", "type": "variavel.ler", "values": {}, "variavel": "tempo_aviso", "x": 2252, "y": 564},
-      {"id": "desistir_valor", "type": "valor.somar", "values": {"a": -2, "b": 0}, "x": 12, "y": 840},
-      {"id": "tecla", "type": "acao.tecla", "values": {"acao": "rescue"}, "x": 12, "y": 1020}
+      {
+        "id": "desabou",
+        "type": "evento.recebido",
+        "values": {
+          "nome": "desabou"
+        },
+        "x": 12,
+        "y": 12
+      },
+      {
+        "id": "se_perto",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 12
+      },
+      {
+        "id": "se_perto_teste",
+        "type": "valor.comparar",
+        "values": {},
+        "operacao": "≤",
+        "x": 312,
+        "y": 120
+      },
+      {
+        "id": "se_perto_teste_a",
+        "type": "alvo.distancia",
+        "values": {},
+        "x": 312,
+        "y": 228
+      },
+      {
+        "id": "se_perto_teste_a_b",
+        "type": "jogador.quem",
+        "values": {},
+        "x": 312,
+        "y": 336
+      },
+      {
+        "id": "ler_raio",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "raio",
+        "x": 312,
+        "y": 420
+      },
+      {
+        "id": "ferir",
+        "type": "jogador.ferir",
+        "values": {
+          "gravidade": 2,
+          "regiao": "costelas"
+        },
+        "x": 612,
+        "y": 12
+      },
+      {
+        "id": "ler_perda",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "perda",
+        "x": 612,
+        "y": 216
+      },
+      {
+        "id": "ler_sangramento",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "sangramento",
+        "x": 612,
+        "y": 300
+      },
+      {
+        "id": "soterrar",
+        "type": "jogador.soterrar",
+        "values": {
+          "soterrado": true,
+          "acao": "rescue"
+        },
+        "x": 912,
+        "y": 12
+      },
+      {
+        "id": "ler_tempo",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo",
+        "x": 912,
+        "y": 168
+      },
+      {
+        "id": "avisar",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1212,
+        "y": 12
+      },
+      {
+        "id": "ler_aviso",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso",
+        "x": 1212,
+        "y": 144
+      },
+      {
+        "id": "ler_tempo_aviso",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 1212,
+        "y": 228
+      },
+      {
+        "id": "mostrar",
+        "type": "tela.dica",
+        "values": {},
+        "x": 1512,
+        "y": 12
+      },
+      {
+        "id": "mostrar_texto",
+        "type": "valor.texto",
+        "values": {},
+        "x": 1512,
+        "y": 120
+      },
+      {
+        "id": "ler_dica",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "dica",
+        "x": 1512,
+        "y": 276
+      },
+      {
+        "id": "mostrar_texto_a",
+        "type": "acao.tecla",
+        "values": {
+          "acao": "rescue"
+        },
+        "x": 1512,
+        "y": 360
+      },
+      {
+        "id": "ler_tempo_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo",
+        "x": 1512,
+        "y": 444
+      },
+      {
+        "id": "se_preso",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1812,
+        "y": 12
+      },
+      {
+        "id": "ler_preso",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "preso",
+        "x": 1812,
+        "y": 120
+      },
+      {
+        "id": "prender",
+        "type": "jogador.prender",
+        "values": {
+          "preso": true
+        },
+        "x": 2112,
+        "y": 12
+      },
+      {
+        "id": "livre",
+        "type": "jogador.livre",
+        "values": {},
+        "x": 12,
+        "y": 552
+      },
+      {
+        "id": "sem_dica",
+        "type": "tela.dica",
+        "values": {
+          "texto": ""
+        },
+        "x": 312,
+        "y": 552
+      },
+      {
+        "id": "se_solta",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 612,
+        "y": 552
+      },
+      {
+        "id": "ler_preso_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "preso",
+        "x": 612,
+        "y": 660
+      },
+      {
+        "id": "soltar",
+        "type": "jogador.prender",
+        "values": {
+          "preso": false
+        },
+        "x": 912,
+        "y": 552
+      },
+      {
+        "id": "desmaiou",
+        "type": "evento.recebido",
+        "values": {
+          "nome": "desmaiou"
+        },
+        "x": 12,
+        "y": 768
+      },
+      {
+        "id": "tirar",
+        "type": "jogador.soterrar",
+        "values": {
+          "soterrado": false,
+          "acao": "rescue",
+          "segundos": 1
+        },
+        "x": 312,
+        "y": 768
+      },
+      {
+        "id": "sem_dica_nenhuma",
+        "type": "tela.dica",
+        "values": {
+          "texto": ""
+        },
+        "x": 612,
+        "y": 768
+      }
     ],
     "edges": [
-      ["desabou.saida", "se_perto.entrada"],
-      ["desabou.alvo", "metros.a"],
-      ["jogador.jogador", "metros.b"],
-      ["metros.metros", "perto.a"],
-      ["perto.resultado", "se_perto.teste"],
-      ["se_perto.verdadeiro", "prender.entrada"],
-      ["prender.saida", "ferir.entrada"],
-      ["ferir.saida", "comecar.entrada"],
-      ["comecar.saida", "enquanto.entrada"],
-      ["falta.valor", "preso.a"],
-      ["preso.resultado", "enquanto.teste"],
-      ["enquanto.corpo", "mostrar.entrada"],
-      ["falta.valor", "texto.n"],
-      ["texto.texto", "mostrar.texto"],
-      ["mostrar.saida", "cavar.entrada"],
-      ["cavar.completa", "descontar.entrada"],
-      ["falta.valor", "menos.a"],
-      ["menos.resultado", "descontar.valor"],
-      ["cavar.interrompida", "parar.entrada"],
-      ["enquanto.fim", "se_cavou.entrada"],
-      ["falta.valor", "cavou.a"],
-      ["cavou.resultado", "se_cavou.teste"],
-      ["se_cavou.verdadeiro", "soltar.entrada"],
-      ["se_cavou.falso", "apagar.entrada"],
-      ["desmaiou.saida", "desistir.entrada"],
-      ["soltar.saida", "sem_dica.entrada"],
-      ["sem_dica.saida", "avisar.entrada"],
-      ["ler_raio.valor", "perto.b"],
-      ["ler_tempo.valor", "comecar.valor"],
-      ["ler_perda.valor", "ferir.perda"],
-      ["ler_dica.valor", "texto.modelo"],
-      ["ler_aviso_livre.valor", "avisar.texto"],
-      ["ler_tempo_aviso.valor", "avisar.segundos"],
-      ["desistir_valor.resultado", "desistir.valor"],
-      ["tecla.tecla", "texto.a"]
+      [
+        "desabou.saida",
+        "se_perto.entrada"
+      ],
+      [
+        "desabou.alvo",
+        "se_perto_teste_a.a"
+      ],
+      [
+        "se_perto_teste_a_b.jogador",
+        "se_perto_teste_a.b"
+      ],
+      [
+        "se_perto_teste_a.metros",
+        "se_perto_teste.a"
+      ],
+      [
+        "ler_raio.valor",
+        "se_perto_teste.b"
+      ],
+      [
+        "se_perto_teste.resultado",
+        "se_perto.teste"
+      ],
+      [
+        "se_perto.verdadeiro",
+        "ferir.entrada"
+      ],
+      [
+        "ler_perda.valor",
+        "ferir.perda"
+      ],
+      [
+        "ler_sangramento.valor",
+        "ferir.sangramento"
+      ],
+      [
+        "ferir.saida",
+        "soterrar.entrada"
+      ],
+      [
+        "ler_tempo.valor",
+        "soterrar.segundos"
+      ],
+      [
+        "soterrar.saida",
+        "avisar.entrada"
+      ],
+      [
+        "ler_aviso.valor",
+        "avisar.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar.segundos"
+      ],
+      [
+        "avisar.saida",
+        "mostrar.entrada"
+      ],
+      [
+        "ler_dica.valor",
+        "mostrar_texto.modelo"
+      ],
+      [
+        "mostrar_texto_a.tecla",
+        "mostrar_texto.a"
+      ],
+      [
+        "ler_tempo_2.valor",
+        "mostrar_texto.n"
+      ],
+      [
+        "mostrar_texto.texto",
+        "mostrar.texto"
+      ],
+      [
+        "mostrar.saida",
+        "se_preso.entrada"
+      ],
+      [
+        "ler_preso.valor",
+        "se_preso.teste"
+      ],
+      [
+        "se_preso.verdadeiro",
+        "prender.entrada"
+      ],
+      [
+        "livre.saida",
+        "sem_dica.entrada"
+      ],
+      [
+        "sem_dica.saida",
+        "se_solta.entrada"
+      ],
+      [
+        "ler_preso_2.valor",
+        "se_solta.teste"
+      ],
+      [
+        "se_solta.verdadeiro",
+        "soltar.entrada"
+      ],
+      [
+        "desmaiou.saida",
+        "tirar.entrada"
+      ],
+      [
+        "tirar.saida",
+        "sem_dica_nenhuma.entrada"
+      ]
     ],
     "parameters": {},
     "variables": {
-      "raio": {"tipo": "number", "valor": 1.6, "ajustavel": true},
-      "tempo": {"tipo": "number", "valor": 30, "ajustavel": true},
-      "perda": {"tipo": "number", "valor": 25, "ajustavel": true},
-      "dica": {"tipo": "text", "valor": "Soterrado! Segure [{a}] para se libertar: {n} s", "ajustavel": true},
-      "aviso_livre": {"tipo": "text", "valor": "Livre dos escombros.", "ajustavel": true},
-      "tempo_aviso": {"tipo": "number", "valor": 4, "ajustavel": true},
-      "falta": {"tipo": "number", "valor": 0, "ajustavel": false}
+      "raio": {
+        "tipo": "number",
+        "valor": 1.6,
+        "ajustavel": true
+      },
+      "tempo": {
+        "tipo": "number",
+        "valor": 30,
+        "ajustavel": true
+      },
+      "perda": {
+        "tipo": "number",
+        "valor": 25,
+        "ajustavel": true
+      },
+      "sangramento": {
+        "tipo": "number",
+        "valor": 1,
+        "ajustavel": true
+      },
+      "preso": {
+        "tipo": "bool",
+        "valor": true,
+        "ajustavel": true
+      },
+      "dica": {
+        "tipo": "text",
+        "valor": "Soterrado! Segure [{a}] para se libertar: {n} s",
+        "ajustavel": true
+      },
+      "aviso": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      },
+      "tempo_aviso": {
+        "tipo": "number",
+        "valor": 4,
+        "ajustavel": true
+      }
     }
   }
 }

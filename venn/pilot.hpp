@@ -16,6 +16,7 @@ struct Pilot {
     Movement input(Case&, Exploration&, const Room&, View&);
     bool done() const;
     const char* capture() const;
+    std::function<void(SDL_Scancode)> release;
     std::function<void(SDL_Scancode)> press; // Como no teclado: passa pelas folhas e pelas regras.
     const char* stage() const;  // Etapa em que o último quadro começou.
     bool flashlight() const;    // O roteiro apertou F neste quadro.

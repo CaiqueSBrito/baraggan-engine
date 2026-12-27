@@ -5,6 +5,7 @@
 #include "../dust.hpp"
 #include "../navigation.hpp"
 #include "../nodes/casa.hpp"
+#include "../nodes/itens.hpp"
 #include "../renderer.hpp"
 #include "../ruins.hpp"
 #include "../snapshot.hpp"
@@ -22,6 +23,7 @@ using glm::vec3;
 using snapshot::Json;
 
 constexpr float shutAngle = .03f, sealAngle = .05f; // Radianos: até onde a folha encosta, e até onde a vedação aguenta.
+constexpr float clearance = .75f;                    // Metros da porta a partir dos quais o jogador já passou por ela.
 constexpr float collapseHole = 1;                   // Rombo a partir do qual a poeira é a de um desabamento.
 constexpr std::string_view unset = "a parte \"casa\" do arquivo está errada";
 
@@ -176,6 +178,7 @@ public:
         const auto at = systems_.targets->at(seat);
         if (!at) return "o assento não tem lugar na cena. Escolha um objeto ou um ponto.";
         player_.sit(view_, *at, eyes);
+        if (systems_.items) systems_.items->lower();
         seat_ = seat;
         eyes_ = eyes;
         return {};
@@ -221,6 +224,7 @@ public:
             tell(changed, i, !closed_[i]);
         }
         if (const int tried = player_.refused(); tried >= 0) tell(bolted, tried, false);
+        cross();
     }
 
     void save(Json& out) const override {
@@ -332,8 +336,31 @@ private:
         bolts_.assign(room_.doors, 0);
         seals_.assign(room_.doors, 0);
         closed_.resize(room_.doors);
+        sides_.assign(room_.doors, 0);
+        passage_ = -1;
         for (int i = 0; i < room_.doors; ++i) closed_[i] = shut(player_.leaf(i));
         player_.bar(bolts_);
+    }
+
+    // Quem passa pelo vão só atravessou quando se afasta da folha: até lá pode voltar.
+    void cross() {
+        static const EventId crossed = eventNamed("porta.atravessou");
+        const glm::vec2 eye{view_.eye.x, view_.eye.z};
+        for (int i = 0; i < room_.doors; ++i) {
+            const Body& door = room_.bodies[i];
+            const glm::vec2 offset = eye - door.center, side{-door.axis.y, door.axis.x};
+            const bool wide = door.half.x > door.half.y;
+            const float along = glm::dot(offset, wide ? door.axis : side), depth = glm::dot(offset, wide ? side : door.axis);
+            const bool story = view_.eye.y > door.bottom && view_.eye.y < door.top + .5f;
+            const auto now = std::int8_t(depth < 0 ? -1 : 1);
+            const auto before = std::exchange(sides_[i], now);
+            // Sem lado conhecido, a partida acaba de abrir com ele no vão.
+            if (story && std::abs(along) <= (wide ? door.half.x : door.half.y) && (before ? before != now : std::abs(depth) <= clearance))
+                passage_ = i;
+            if (passage_ != i || std::abs(depth) <= clearance) continue;
+            passage_ = -1;
+            tell(crossed, i, room_.zone(view_.eye) != nullptr);
+        }
     }
 
     void known(const Json& id, Target::Kind kind, const char* what) const {
@@ -415,6 +442,8 @@ private:
     std::uint32_t revision_{};
     // Por porta: a linha em Room::things (-1: a planta não diz qual é), tranca, vedação e se estava encostada no último quadro.
     std::vector<int> rows_;
+    std::vector<std::int8_t> sides_; // De que lado de cada porta o jogador está; zero: ainda não se sabe.
+    int passage_ = -1;               // Porta que ele cruza agora.
     std::vector<std::uint8_t> bolts_, seals_, closed_;
     Target pulled_, seat_; // O móvel arrastado e o assento; valem enquanto o jogador está neles.
     vec3 shown_{};         // Onde a peça arrastada foi desenhada.

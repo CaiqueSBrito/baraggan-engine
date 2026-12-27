@@ -92,11 +92,6 @@ void Case::wireModules() {
     consequences_.attach(state);
     if (spec_.venn()) consequences_.setPayee(Mara);
     consequences_.setGroundSampler([this](const glm::vec3& desired) { return groundAt(room_, desired); });
-    consequences_.setMedicalConsumer([this](P06Treatment treatment) {
-        return clinic_.consumeMedical(treatment == P06Treatment::Clean
-                                           ? Clinic::Treatment::Clean
-                                           : Clinic::Treatment::Bandage);
-    });
     if (spec_.venn()) tutorial_.setRoute("Primeira noite", openingRoute);
     else routePending_ = false;
 }
@@ -150,15 +145,15 @@ void Case::feedConsequences(const Exploration& player, const View& view) {
     consequences_.setHabitabilityInput(input);
 }
 
-void Case::consumeHits(const Exploration& player, const View& view) {
+void Case::consumeHits(Exploration& player) {
     if (!state.hitCount) return;
-    const glm::vec3 feet = player.feet();
-    // A clínica espera o yaw em graus (contato por região do corpo).
-    const float yaw = glm::degrees(std::atan2(view.forward.x, -view.forward.z));
-    const float eyeHeight = view.eye.y - feet.y;
+    const Target beast{.kind = Target::Kind::Creature,.index = vennCast() ? uint32_t(creatures.size()) : 0};
     for (std::size_t i = 0; i < std::size_t(state.hitCount); ++i) {
         const Hit& hit = state.hits[i];
-        if (hit.victim < 0) clinic_.hit(hit.at, feet, yaw, eyeHeight, hit.piercing, state.difficulty);
+        if (hit.victim < 0) // As regras da saúde ouvem o golpe.
+            systems_->signals.push({.event = eventNamed("criatura.fez"),
+                                    .out = {Value{.target = beast},Value{.target = systems_->targets->player()},Value{.number = double(hit.piercing)},Value{},
+                                            Value{.target = {.kind = Target::Kind::Point,.point = hit.at}}},.filter = "acertou",.about = beast});
         else {
             const auto id = bodyId(hit.victim);
             if (hit.cause == Cause::Creature && std::ranges::find(blows_, id, &Blow::id) == blows_.end())
@@ -167,6 +162,7 @@ void Case::consumeHits(const Exploration& player, const View& view) {
         }
     }
     state.hitCount = 0;
+    player.hear();
 }
 
 Notebook::Sources Case::sources() {
@@ -232,33 +228,32 @@ Notebook::Sources Case::sources() {
 Tutorial::Context Case::tutorialContext(const Exploration& player) const {
     Tutorial::Context ctx;
     ctx.guideContext = true;
-    ctx.inField = !inCab_;
+    ctx.inField = !seated();
     ctx.fieldFocused = !player.focused();
     ctx.capturing = ctx.photo = cameras().photoMode();
-    ctx.pageClinic = clinicOpen_;
+    ctx.pageClinic = careOpen();
     ctx.pageKit = items().bagOpen();
-    ctx.cabin = ctx.seated = inCab_;
+    ctx.cabin = ctx.seated = seated();
     const auto equipped = items().wielded();
     ctx.aiming = equipped == "espingarda";
     ctx.probing = player.inspection >= 0;
     ctx.handsOccupied = ctx.carrying = consequences_.carrying();
     ctx.usingInstrument = !equipped.empty() || player.held >= 0;
-    ctx.watching = watch_;
+    ctx.watching = watching();
     ctx.cameraPreview = placingCamera();
     ctx.openingRoutePending = routePending_;
     ctx.openingStep = routePending_ ? routeStep_ : -1;
-    ctx.away = clinic_.atHome();
+    ctx.away = clinic().atHome();
     ctx.baneActive = state.actors[Parasite].alive;
-    ctx.baneBuried = clinic_.buried();
-    ctx.baneBusy = clinic_.busy();
-    ctx.caseBusy = consequences_.caseBusy();
-    ctx.wounded = clinic_.openWounds() > 0;
+    ctx.baneBuried = clinic().buried();
+    ctx.baneBusy = clinic().busy();
+    ctx.caseBusy = aid();
+    ctx.wounded = clinic().openWounds() > 0;
     ctx.canDepart = finished();
     ctx.corpseResting = !state.actors[Parasite].alive && consequences_.creatureBuried();
     ctx.hammerCut = weakBody_ >= 0 && player.target == weakBody_;
     ctx.canProbe = ctx.hammerCut && ctx.usingInstrument;
-    const int victim = consequences_.fieldVictim();
-    if (victim >= 0) {
+    if (const int victim = aid() ? slotOf(aid()->who) : -1; victim >= 0 && victim < Parasite) {
         const ResidentState& resident = consequences_.resident(victim);
         ctx.victimInField = true;
         ctx.victimBuried = resident.buried;
@@ -276,10 +271,10 @@ void Case::advanceRoute() {
         routeStep_ = 1;
         break;
     case 1: // Desembarque.
-        if (!inCab_) routeStep_ = 2;
+        if (!seated()) routeStep_ = 2;
         break;
     case 2: // Bater à porta.
-        if (visit_ != DoorVisit::Waiting) routeStep_ = 3;
+        if (visit() != DoorVisit::Waiting) routeStep_ = 3;
         break;
     case 3: // Conversa com Mara.
         if (interviews_[Mara] > 0) routeStep_ = 4;
@@ -289,7 +284,7 @@ void Case::advanceRoute() {
         break;
     }
     case 5: // Vigia na cabine encerra a rota.
-        if (watch_) routePending_ = false;
+        if (watching()) routePending_ = false;
         break;
     default:
         routePending_ = false;

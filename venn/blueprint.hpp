@@ -127,6 +127,7 @@ public:
 
     // Número gravado no alvo de ID `id`; zero se não há nada.
     double property(std::string_view id, std::string_view name) const;
+    double shared(std::string_view name) const; // O número ou o sim (1) da variável de partida; 0 se nenhuma regra a tem.
     bool in(const Target& target, std::string_view group, const Targets& targets) const;
 
     // Sem `targets`, os alvos guardados nos fios saem vazios.

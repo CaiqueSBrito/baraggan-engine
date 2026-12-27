@@ -145,6 +145,7 @@ public:
     // Itens.
     bool known(std::string_view item) const override { return def(item); }
     int count(std::string_view item, std::string_view where) const override {
+        if (const int* kept = supply(item, where)) return *kept;
         const auto all = now_.stock.find(item);
         if (all == now_.stock.end()) return 0;
         const auto here = all->second.find(where);
@@ -579,7 +580,13 @@ private:
     int room(std::string_view item, std::string_view where) const {
         return !allowed(item) ? 0 : where == hand ? def(item)->limit : most;
     }
+    // O material de socorro na mão é o da saúde do jogador, que também o gasta.
+    int* supply(std::string_view item, std::string_view where) const { return systems_.health && where == hand ? systems_.health->supply(item) : nullptr; }
     void put(std::string_view item, std::string_view where, int total) {
+        if (int* kept = supply(item, where)) {
+            *kept = total;
+            return;
+        }
         auto all = now_.stock.find(item);
         if (total == 0) {
             if (all != now_.stock.end())

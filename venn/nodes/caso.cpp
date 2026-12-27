@@ -29,19 +29,13 @@ Story* storyOf(NodeCall& call, std::string_view node) {
     return call.systems.story;
 }
 
-Story* pacedBy(NodeCall& call, std::string_view node) {
-    Story* story = storyOf(call, node);
-    if (!story || call.systems.session->paces()) return story;
-    call.stop(std::format("{}: nesta ocorrência a marcha do relógio é da vigília. Remova o nó.", node));
-    return nullptr;
-}
-
 void agora(NodeCall& call) {
     const Clock* clock = clockOf(call, "relogio.agora");
     if (!clock) return;
     call.out(0, secondOfDay(*clock));
     call.out(1, std::floor((clock->start() + clock->now()) / kDay) + 1);
     call.out(2, call.systems.story ? call.systems.story->times() : 1.);
+    call.out(3, call.systems.story && call.systems.story->hurrying());
 }
 
 // Em milésimos: a soma do relógio pode ficar um fio abaixo da hora cheia que `relogio.chegou` acabou de anunciar.
@@ -57,7 +51,7 @@ void entre(NodeCall& call) {
 }
 
 void correr(NodeCall& call) {
-    Story* story = pacedBy(call, "relogio.correr");
+    Story* story = storyOf(call, "relogio.correr");
     if (!story) return;
     const double times = call.number(0);
     const auto until = call.given(1) ? std::optional(call.number(1)) : std::nullopt;
@@ -66,8 +60,15 @@ void correr(NodeCall& call) {
     call.go(1);
 }
 
+void ajustar(NodeCall& call) {
+    Story* story = storyOf(call, "relogio.ajustar");
+    if (!story) return;
+    story->steer(call.number(0), call.given(1) ? std::optional(call.number(1)) : std::nullopt);
+    call.go();
+}
+
 void pular(NodeCall& call) {
-    Story* story = pacedBy(call, "relogio.pular");
+    Story* story = storyOf(call, "relogio.pular");
     if (!story) return;
     story->skip(call.number(0));
     call.go();
@@ -237,6 +238,7 @@ constexpr std::array kEntries = std::to_array<NodeEntry>({
     {"relogio.agora", agora},
     {"relogio.entre", entre},
     {"relogio.correr", correr},
+    {"relogio.ajustar", ajustar},
     {"relogio.pular", pular},
     {"clima.mudar", clima},
     {"caderno.registrar", registrar},
