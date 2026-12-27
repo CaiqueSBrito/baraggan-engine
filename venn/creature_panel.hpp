@@ -57,7 +57,12 @@ public:
     void swap(Json& alternate);
 
 private:
-    struct Note { std::string path, text; int step; bool blocks; };
+    struct Note {
+        std::string path, text, fix;
+        int step;
+        bool blocks;
+        std::string whole() const { return fix.empty() ? text : text+' '+fix; }
+    };
     struct Step { std::string name, state; };
     struct Group; // Lista de uma etapa.
     // Modelo pronto ou pedido para a vista.

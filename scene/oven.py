@@ -6,6 +6,8 @@ from multiprocessing import get_context
 import os
 import threading
 
+import guide
+
 
 def _work(channel, make, arguments):
     os.nice(5)  # A janela vem primeiro.
@@ -13,7 +15,7 @@ def _work(channel, make, arguments):
         make(*arguments, lambda stage, share: channel.send((stage, share)))
         channel.send(None)
     except BaseException as error:
-        channel.send(str(error) or type(error).__name__)
+        channel.send(list(guide.explain(error)))
 
 
 def apart(job, make, arguments):
@@ -31,12 +33,12 @@ def apart(job, make, arguments):
             while isinstance(message := ours.recv(), tuple):
                 job.stage, job.share = message
         except EOFError:
-            message = 'a geração foi interrompida; costuma ser falta de memória'
+            message = ['A geração foi interrompida; costuma ser falta de memória.', 'Feche outros programas pesados e repita.']
         finally:
             job.process = None
             process.join()
     if message is not None:
-        raise ValueError(message)
+        raise guide.Refused(*message)
 
 
 class Job:

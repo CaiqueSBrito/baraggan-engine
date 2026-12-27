@@ -61,7 +61,7 @@ void Editor::receiveCast(const Json& operation, const Json& reply) {
         const std::string error = reply.value("error", std::string{});
         if (!error.empty()) {
             tasks.update({Task::State::Failed, "elenco", "Preparar personagens", error});
-            fail("elenco", error);
+            fail("elenco", error, {}, reply.value("fix", std::string{}));
             return;
         }
         const uint64_t rev = reply.value("revision", uint64_t{0});

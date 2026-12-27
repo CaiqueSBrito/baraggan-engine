@@ -171,6 +171,7 @@ class Window:
     def request(self, command, operation=None):
         """Texto do erro, ou vazio; as respostas seguem para os campos da janela."""
         if status := self.send(command, operation):
+            self.fix = self.text()
             return status
         if command == 'ready':
             self.ready = bool(self.integer())
@@ -586,8 +587,9 @@ class SessionTests(Case):
         self.assertEqual(window.request('apply'), '')
         window.visit(dict(source='district.json', casa='I'))
         before = self.path.read_bytes()
-        self.assertIn('bairro inteiro', window.request('district', dict(op='remove', id='I')))
-        self.assertIn('bairro inteiro', window.request('undo'))
+        for command, operation in (('district', dict(op='remove', id='I')), ('undo', None)):
+            self.assertIn('aberta', window.request(command, operation))
+            self.assertIn('bairro inteiro', window.fix)
         self.assertEqual(self.path.read_bytes(), before)
         window.visit(dict(source='district.json', casa=None))
         self.assertEqual(window.request('undo'), '')

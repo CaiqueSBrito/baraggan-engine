@@ -52,10 +52,10 @@ const std::string& Editor::notice() const {
     return ImGui::GetTime()-announced < noticeTime ? announcement : none;
 }
 
-void Editor::fail(std::string source, std::string text, std::string target) {
+void Editor::fail(std::string source, std::string text, std::string target, std::string fix) {
     // Estes dois só saem quando um salvar, uma validação ou a própria luz der certo.
     const bool refusal = source != "cena/salvar" && source != "vista";
-    problems.report(source,{{Problem::Level::Error,std::move(target),std::move(text),refusal}});
+    problems.report(source,{{Problem::Level::Error,std::move(target),std::move(text),std::move(fix),{},refusal}});
     announced = -noticeTime;
 }
 
@@ -106,7 +106,8 @@ void Editor::importWindow() {
         path = std::exchange(picker.path,{});
         error = std::exchange(picker.error,{});
     }
-    if (error) fail("seletor","O seletor de arquivos não abriu: "+*error);
+    if (error) fail("seletor","O seletor de arquivos não abriu: "+*error,{},
+                    "Confira se o xdg-desktop-portal está instalado e tente de novo.");
     const LibraryPanel::Contents contents{catalog,draft,layers,clips,ready};
     if (path) {
         problems.report("seletor",{});
@@ -221,8 +222,7 @@ void Editor::problemList(View& view) {
     const auto& all = problems.all();
     if (all.empty()) return ImGui::TextDisabled("Nenhum problema. O que impedir salvar ou precisar de atenção aparece aqui.");
     const float level = px(76), piece = px(190), pad = px(5);
-    std::string target;
-    int dismissed = -1;
+    int chosen = -1, dismissed = -1;
     for (size_t i = 0; i < all.size(); ++i) {
         const auto& e = all[i];
         std::string_view name = e.target;
@@ -233,20 +233,21 @@ void Editor::problemList(View& view) {
             place = name.substr(mark.size(),slash-mark.size()) == creatures.opened() && slash < name.size() ?
                 creatures.describe(name.substr(slash)) : std::string(name.substr(mark.size()));
             name = place;
-        } else if (object != objects.end()) name = object->loose() ? std::string_view(object->resource) : object->name();
-        else if (const auto* own = entry(draft,"rules",e.target)) name = own->at("name").get_ref<const std::string&>();
+        } else if (object != objects.end() || entry(draft,"rules",e.target)) name = place = withNames(e.target);
         else if (!name.starts_with('/')) name.remove_prefix(name.rfind('/')+1);
         ImGui::PushID(int(i));
         const auto at = ImGui::GetCursorScreenPos();
         const float button = e.refusal ? ImGui::CalcTextSize("Dispensar").x+px(24) : 0;
         const float phrase = std::max(px(80),ImGui::GetContentRegionAvail().x-level-piece-button-pad);
-        const float tall = std::max(height(e.text,phrase),height(name,piece-pad))+2*pad;
+        const std::string fix = e.fix.empty() ? std::string{} : "Como resolver: "+e.fix;
+        const float told = height(e.text,phrase), tall = std::max(told+(fix.empty() ? 0 : height(fix,phrase)),height(name,piece-pad))+2*pad;
         const bool error = e.level == Problem::Level::Error;
-        if (ImGui::Selectable("##linha",false,ImGuiSelectableFlags_AllowOverlap,{0,tall})) target = e.target;
-        if (!e.target.empty()) ImGui::SetItemTooltip("%s",e.target.c_str());
+        if (ImGui::Selectable("##linha",false,ImGuiSelectableFlags_AllowOverlap,{0,tall})) chosen = int(i);
+        if (!e.target.empty()) ImGui::SetItemTooltip("Clique para ir aonde se resolve.");
         column({at.x+pad,at.y+pad},level,ImGui::GetColorU32(error ? warning : amber),error ? "! Erro" : "! Aviso");
         column({at.x+level,at.y+pad},piece-pad,ImGui::GetColorU32(ImGuiCol_Text),name);
         column({at.x+level+piece,at.y+pad},phrase,ImGui::GetColorU32(ImGuiCol_Text),e.text);
+        if (!fix.empty()) column({at.x+level+piece,at.y+pad+told},phrase,ImGui::GetColorU32(amber),fix);
         if (e.refusal) {
             ImGui::SameLine(ImGui::GetContentRegionMax().x-button+px(8));
             if (ImGui::SmallButton("Dispensar")) dismissed = int(i);
@@ -254,7 +255,10 @@ void Editor::problemList(View& view) {
         ImGui::PopID();
     }
     if (dismissed >= 0) problems.dismiss(size_t(dismissed));
-    else if (!target.empty()) goTo(target,view);
+    else if (chosen >= 0) {
+        const auto [target,section] = std::pair(all[size_t(chosen)].target,all[size_t(chosen)].section);
+        if (goTo(target,view)) landing = section;
+    }
 }
 
 void Editor::taskList() {

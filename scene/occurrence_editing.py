@@ -15,6 +15,7 @@ import construction
 import district
 import editing
 import export
+import guide
 import house
 import occurrence
 import occurrence_rules
@@ -69,14 +70,16 @@ def _target(field):
 
 def _notices(manifest, doc):
     """Avisos de posição e a falta de regras, como o editor os mostra."""
-    missing = occurrence_rules.notice(manifest, doc)
-    return [*occurrence.position_notices(manifest, doc), *([dict(level='notice', target='/regras', text=missing)] if missing else [])]
+    missing, fix = guide.split(occurrence_rules.notice(manifest, doc))
+    return [*occurrence.position_notices(manifest, doc),
+            *([dict(level='notice', target='/regras', text=missing, fix=fix)] if missing else [])]
 
 
 def _problem(detail, level='error', target=None, subject=''):
-    text = f'{detail["cause"]}. {detail["fix"]}'
+    text = f'{detail["cause"].rstrip(".")}.'
     text = f'{subject}: {text}' if subject else text[:1].upper() + text[1:]
-    return dict(level=level, target=_target(detail['field']) if target is None else target, text=text)
+    return dict(level=level, target=_target(detail['field']) if target is None else target, text=text,
+                fix=f'{detail["fix"].rstrip(".")}.')
 
 
 def _reported(issue, manifest, level):
@@ -202,7 +205,8 @@ class Desk:
                 raw = house.read_json(path)
                 manifests.append((raw, occurrence.validate(raw, expected_id=path.stem)))
             except (OSError, ValueError) as error:
-                errors.append(dict(id=path.stem, message=f'{path.name}: {error}'))
+                cause, fix = guide.explain(error)
+                errors.append(dict(id=path.stem, message=f'{path.name}: {cause}', fix=fix))
         return manifests, errors, ids
 
     def _listing(self):
@@ -270,7 +274,8 @@ class Desk:
         try:
             scene = self._site(manifest, '')
         except Invalid as error:
-            return _problem(error.detail)['text']
+            problem = _problem(error.detail)
+            return f'{problem["text"]} {problem["fix"]}'
         package = self._package(manifest)
         tables = package.with_suffix('.studio')
         import bake

@@ -14,6 +14,7 @@ import construction
 import district
 import editing
 import furniture
+import guide
 import life
 import library_blueprints
 import player_actions
@@ -100,6 +101,11 @@ SHOW_SECTIONS = (
 FIX = 'Corrija o campo indicado e gere outra prévia'
 
 
+def _refused(name, field, error):
+    cause, fix = guide.explain(error)
+    return Invalid(name, field, cause.rstrip('.'), fix.rstrip('.') if fix and fix != guide.GENERIC else FIX)
+
+
 @contextmanager
 def _section(name, field):
     # Erros de qualquer parte viram Invalid com a seção e o índice (ex.: actions[1]); a causa original fica no texto.
@@ -109,7 +115,7 @@ def _section(name, field):
         detail = error.detail
         raise Invalid(name, field, f"{detail['entity']}.{detail['field']}: {detail['cause']}", detail['fix']) from error
     except ValueError as error:
-        raise Invalid(name, field, str(error), FIX) from error
+        raise _refused(name, field, error) from error
 
 
 def _input(path):
@@ -412,7 +418,7 @@ def _preview(doc, value, revision):
     except Invalid:
         raise
     except ValueError as error:
-        raise Invalid('change', 'changes', str(error), FIX) from error
+        raise _refused('change', 'changes', error) from error
     return dict(ok=True) | report | dict(created=created, operations=_operations(sections))
 
 

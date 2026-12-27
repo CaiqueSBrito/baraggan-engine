@@ -84,16 +84,46 @@ bool Editor::ruleInspector() {
     if (ImGui::Button("Voltar à casa")) rule.clear();
     else answer(graph.rule(draft,id));
     if (rule == id) {
+        arrive("Blueprint");
         if (section("Blueprint")) blueprintSection(id);
         propertyFields(id);
-        if (problems.about(id) && section("Problemas desta regra")) {
-            ImGui::PushStyleColor(ImGuiCol_Text,warning);
-            for (const auto& problem : problems.all()) if (problem.target == id) ImGui::TextWrapped("! %s",problem.text.c_str());
-            ImGui::PopStyleColor();
-        }
+        problemsOf(id,"Problemas desta regra");
     }
     ImGui::PopID();
     return true;
+}
+
+void Editor::arrive(std::string_view section) {
+    if (landing.empty() || landing != section) return;
+    ImGui::GetStateStorage()->SetInt(ImGui::GetID(landing.c_str()),1); // O cabeçalho vem depois de um separador.
+    ImGui::SetScrollHereY(0);
+    landing.clear();
+}
+
+void Editor::problemsOf(const std::string& id, const char* title) {
+    if (!problems.about(id) || !section(title)) return;
+    for (const auto& problem : problems.all()) if (problem.target == id) {
+        ImGui::PushStyleColor(ImGuiCol_Text,warning);
+        ImGui::TextWrapped("! %s",problem.text.c_str());
+        ImGui::PopStyleColor();
+        if (!problem.fix.empty()) ImGui::TextWrapped("Como resolver: %s",problem.fix.c_str());
+        ImGui::Spacing();
+    }
+}
+
+std::string Editor::withNames(std::string text) const {
+    std::vector<std::pair<std::string,std::string>> cited;
+    for (const auto& [id,entity] : entities.items()) if (text.find(id) != text.npos) {
+        const auto at = std::ranges::find(objects,id,&Object::id);
+        auto name = entity.value("name",std::string{});
+        if (name.empty() && at != objects.end()) name = at->loose() ? at->resource : at->name();
+        if (!name.empty()) cited.emplace_back(id,std::move(name));
+    }
+    // Um ID pode ser o começo de outro: os longos primeiro.
+    std::ranges::sort(cited,std::ranges::greater{},[](const auto& pair) { return pair.first.size(); });
+    for (const auto& [id,name] : cited)
+        for (size_t at = 0; (at = text.find(id,at)) != text.npos; at += name.size()) text.replace(at,id.size(),name);
+    return text;
 }
 
 void Editor::propertyFields(const std::string& id) {
@@ -190,8 +220,8 @@ bool Editor::openNode(std::string_view target) {
 }
 
 bool Editor::bindBlueprint(const std::string& id, const std::string& name) {
-    if (const auto why = GraphEditor::refusal(draft,types,entities,id,name); !why.empty()) {
-        notify("O blueprint "+name+" não serve aqui: "+why+".");
+    if (const auto refused = GraphEditor::refusal(draft,types,entities,id,name); !refused.empty()) {
+        notify("O blueprint "+name+" não serve aqui: "+refused.why+". "+refused.fix);
         return false;
     }
     const auto bound = draft.at("bindings").find(id);
@@ -208,8 +238,8 @@ bool Editor::useReady(std::string id, std::string name) {
     const auto found = std::ranges::find_if(ready,[&](const Json& entry) { return entry.at("id") == name; });
     if (found == ready.end()) return false;
     const std::string title = found->at("titulo");
-    if (const auto why = GraphEditor::refusal(*found,types,entities,id); !why.empty()) {
-        notify("O blueprint pronto \""+title+"\" não serve aqui: "+why+".");
+    if (const auto refused = GraphEditor::refusal(*found,types,entities,id); !refused.empty()) {
+        notify("O blueprint pronto \""+title+"\" não serve aqui: "+refused.why+". "+refused.fix);
         return false;
     }
     recordStudio(); // O que estava em edição é outro passo.

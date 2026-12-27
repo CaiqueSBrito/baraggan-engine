@@ -1,6 +1,7 @@
 """Análise de uma espécie: opções de cada campo, avisos, bloqueios e etapas. Só lê; nunca altera a ficha."""
 import re
 
+import guide
 import species_mesh
 import species_schema as schema
 
@@ -144,9 +145,10 @@ class Analysis:
         step = step or 1 + next(i for i, (key, _) in enumerate(STEPS) if key == path.split('/')[1])
         if not advice:
             self.pending.add(step)
+        text, fix = guide.split(text)
         self.warnings.append({'level': 'error' if blocks else 'notice',
                               'target': f'especie:{self.species["id"]}{path.removesuffix("/opcao")}',
-                              'text': text, 'etapa': step, 'bloqueia': blocks})
+                              'text': text, 'fix': fix, 'etapa': step, 'bloqueia': blocks})
 
     def block(self, path, text):
         self.warn(path, text, blocks=True)
@@ -180,14 +182,14 @@ class Analysis:
         """Bloqueia a referência a algo que não existe."""
         for ident in value if isinstance(value, list) else [value]:
             if ident not in known:
-                self.block(path, f'{owner} não tem {noun} "{ident}".' if ident else f'Escolha {noun}.')
+                self.block(path, f'{owner} não tem {noun} "{ident}". Escolha outra opção.' if ident else f'Escolha {noun}.')
 
     def limit(self, path, value, text, low=0, high=None, *, open_low=False):
         if value < low or (open_low and value == low) or (high is not None and value > high):
             bounds = f'maior que {low}' if open_low else f'a partir de {low}'
             if high is not None:
                 bounds += f' e até {high}'
-            self.block(path, f'{text}: use um valor {bounds}.')
+            self.block(path, f'{text} fora da faixa. Use um valor {bounds}.')
 
     def file(self, path, resource, read, missing):
         """O que `read` tira de um GLB; None quando não há arquivo legível."""
@@ -249,9 +251,9 @@ class Analysis:
         if self.grade is None:
             self.block('/base/inteligencia', 'Escolha a inteligência.')
         elif self.grade == 6:
-            self.block('/base/inteligencia', 'Incompreensível: mecânica a definir.')
+            self.block('/base/inteligencia', 'Incompreensível: mecânica a definir. Escolha até V.')
         elif not 0 <= self.grade < 6:
-            self.block('/base/inteligencia', 'A inteligência vai de 0 a VI.')
+            self.block('/base/inteligencia', 'A inteligência vai de 0 a VI. Escolha outra.')
         for klass, (field, request) in CLASS_ASKS.items():
             value, path = base[field], f'/base/{field}'
             if klass in self.classes:
@@ -274,7 +276,7 @@ class Analysis:
         recurso = '/corpo/modelo/recurso'
         found = self.file(recurso, model['recurso'],
                           lambda path: (species_mesh.mesh_names(path), species_mesh.bone_names(path),
-                                        species_mesh.clips(path)), 'O modelo não existe ou não pode ser lido.')
+                                        species_mesh.clips(path)), 'O modelo não existe ou não pode ser lido. Importe de novo o arquivo.')
         self.meshes, self.bones, self.own_clips = found or ([], [], [])
         if self.kind == 'corpo':
             if not model['recurso']:
@@ -333,7 +335,7 @@ class Analysis:
             if self.meshes:  # Sem modelo legível, o bloqueio já está no modelo.
                 self.refer(f'{path}/{field}', part[field], names, noun, 'O modelo')
         if not part['malhas'] and not part['ossos']:
-            self.warn(path, f'{part["nome"] or "A parte"} ainda não foi marcada no modelo.')
+            self.warn(path, f'{part["nome"] or "A parte"} ainda não foi marcada no modelo. Marque as malhas ou os ossos dela.')
         for at, dependency in rows(f'{path}/dependem', schema.DEPENDENCY, part['dependem']):
             known = {'sentido': self.senses, 'deslocamento': self.moves, 'habilidade': self.skills}
             targets = known.get(dependency['tipo'], {})
@@ -364,7 +366,7 @@ class Analysis:
             if not mutation['consome']:
                 self.warn(f'{path}/consome', 'Diga o que a criatura consome para mudar.')
             self.warn(f'{path}/causa', f'{mutation["nome"] or "Mutação"}: na ocorrência ainda não há alimento; '
-                                       'só acontece na sala de teste.', advice=True)
+                                       'só acontece na sala de teste. Escolha outra causa para vê-la no jogo.', advice=True)
         elif cause == 'tempo' and not mutation['estado']:
             self.block(f'{path}/estado', 'Escolha em que estado o tempo conta.')
         elif cause == 'exposicao' and not mutation['agente']:
@@ -385,7 +387,7 @@ class Analysis:
         movement = self.species['movimento']
         self.offer('/movimento/deslocamentos', options(MOVES), list(self.moves))
         if not self.moves:
-            self.warn('/movimento/deslocamentos', 'A espécie não se desloca.')
+            self.warn('/movimento/deslocamentos', 'A espécie não se desloca. Marque um deslocamento, se ela deve andar.')
         for move, gait in movement['deslocamentos'].items():
             path = f'/movimento/deslocamentos/{move}'
             self.limit(f'{path}/velocidade', gait['velocidade'], f'{MOVES[move]}, velocidade', open_low=True)
@@ -393,7 +395,7 @@ class Analysis:
                 self.limit(f'{path}/folga', gait['folga'], 'Fresta, folga', open_low=self.kind == 'corpo')
         self.limit('/movimento/passada', movement['passada'], 'Passada', open_low=True)
         found = self.file('/movimento/animacoes', movement['animacoes'], species_mesh.clips,
-                          'O arquivo de animações não existe ou não pode ser lido.') or []
+                          'O arquivo de animações não existe ou não pode ser lido. Importe de novo o arquivo.') or []
         names = {name: name for name, _, _ in (found if movement['animacoes'] else self.own_clips)}
         for clip, name in movement['clipes'].items():
             self.offer(f'/movimento/clipes/{clip}', options(names), name)
@@ -420,7 +422,7 @@ class Analysis:
             self.limit(f'{path}/limiar', sense['limiar'], 'Limiar')
             self.limit(f'{path}/angulo', sense['angulo'], 'Ângulo', high=360, open_low=True)
         if not mind['sentidos']:
-            self.warn('/mente/sentidos', 'Sem sentidos, a criatura não percebe nada.')
+            self.warn('/mente/sentidos', 'Sem sentidos, a criatura não percebe nada. Acrescente um, se ela deve reagir.')
         self.offer('/mente/memoria/guarda', [option(ident, label, self.by_grade(grade) if grade else '')
                                              for ident, (label, grade) in KEEPS.items()], mind['memoria']['guarda'])
         self.limit('/mente/memoria/segundos', mind['memoria']['segundos'], 'Memória')
@@ -436,7 +438,7 @@ class Analysis:
                         'Escolha quando o comportamento vale.')
             self.closed(f'{path}/fazer', actions, behaviour['fazer'], 'Escolha o que a criatura faz.')
             if behaviour['fazer'] in TALK:
-                self.block(f'{path}/fazer', f'{BEHAVIOURS[behaviour["fazer"]][0]}: {TALK_REASON[4]}.')
+                self.block(f'{path}/fazer', f'{BEHAVIOURS[behaviour["fazer"]][0]}: {TALK_REASON[4]}. Escolha outro comportamento.')
             self.limit(f'{path}/ritmo', behaviour['ritmo'], 'Ritmo', open_low=True)
 
     def behaviour(self, ident, grade):
@@ -485,7 +487,7 @@ class Analysis:
                    regrowth['parte'] if regrowth else '')
         if skill['tipo'] == 'regeneracao':
             if not regrowth:
-                self.block(field, f'{name}: escolha a parte que volta a crescer.')
+                self.block(field, f'{name} não diz o que volta a crescer. Escolha a parte.')
         elif regrowth:
             self.review[field] = 'só uma habilidade de regeneração usa este dado'
         if regrowth:
@@ -586,7 +588,7 @@ class Analysis:
             self.lock('/mundo/contramedidas', 'Escolha a vulnerabilidade primeiro.')
             self.warn('/mundo/vulnerabilidade/opcao', 'Escolha a vulnerabilidade.')
         elif not world['contramedidas']:
-            self.warn('/mundo/contramedidas', 'Vulnerabilidade ainda sem contramedida.')
+            self.warn('/mundo/contramedidas', 'Vulnerabilidade ainda sem contramedida. Crie uma que a explore.')
         explored = [option('vulnerabilidade', 'A vulnerabilidade da espécie',
                            '' if weakness else 'escolha a vulnerabilidade primeiro')] + options(limits)
         for path, counter in rows('/mundo/contramedidas', schema.COUNTER, world['contramedidas']):
@@ -603,17 +605,17 @@ class Analysis:
         test = self.species['teste']
         self.digest = schema.digest(self.species)
         if not test['provas']:
-            self.warn('/teste', 'Falta provar a criatura na sala de teste.')
+            self.warn('/teste', 'Falta provar a criatura. Rode as provas da sala de teste, na etapa 7.')
         elif test['digest'] != self.digest:
             self.warn('/teste', 'A espécie mudou depois da prova. Repita a sala de teste.')
         else:
             pending = [label for sense, label in self.senses.items() if not test['provas'].get(sense)]
             if pending:
-                self.warn('/teste', f'Falta a prova sem: {", ".join(pending)}.')
+                self.warn('/teste', f'Falta a prova sem: {", ".join(pending)}. Rode-a na sala de teste.')
             for sense, result in test['provas'].items():
                 if result == 'igual':
                     self.warn(f'/teste/provas/{sense}',
-                              f'Agiu igual sem {SENSES[sense].lower()}: usa informação que não deveria ter.', advice=True)
+                              f'Agiu igual sem {SENSES[sense].lower()}: usa informação que não deveria ter. Reveja os comportamentos dela.', advice=True)
 
     def steps(self):
         """Vazia: nada escolhido. Revisar: incompleta ou com algo a corrigir."""
@@ -630,4 +632,4 @@ def analyse(species, root):
 
 
 def blockers(analysis):
-    return [warning['text'] for warning in analysis['avisos'] if warning['bloqueia']]
+    return [f'{warning["text"]} {warning["fix"]}'.rstrip() for warning in analysis['avisos'] if warning['bloqueia']]

@@ -24,6 +24,7 @@ import cast
 import construction
 import district
 import editing
+import guide
 import house
 import library
 import library_blueprints
@@ -622,7 +623,8 @@ class Session:
                 try:
                     response = self.request(command, int(active), rows)
                 except FAILURES as error:
-                    response = text(str(error))
+                    cause, fix = guide.explain(error)
+                    response = text(cause) + text(fix)
                 else:
                     response = text('') + response
                 # O pacote citado na resposta é o da vista ou um dos últimos: continua no disco.

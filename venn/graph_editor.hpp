@@ -38,11 +38,15 @@ public:
     bool cancelConnection();
     // Erros de todos os grafos e dos vínculos de `house`, com o que fazer em cada um.
     std::vector<Problem> problems(const Json& d, const Json& types, const Json& entities, std::string_view house) const;
+    struct Refusal {
+        std::string why, fix;
+        bool empty() const { return why.empty(); }
+    };
     // Por que o objeto não aceita o blueprint; vazio se aceita. Mesma regra do validador.
-    static std::string refusal(const Json& d, const Json& types, const Json& entities, const std::string& id,
-                               const std::string& graph);
+    static Refusal refusal(const Json& d, const Json& types, const Json& entities, const std::string& id,
+                           const std::string& graph);
     // O mesmo, para um blueprint pronto, que só serve ao tipo de dono dele.
-    static std::string refusal(const Json& ready, const Json& types, const Json& entities, const std::string& id);
+    static Refusal refusal(const Json& ready, const Json& types, const Json& entities, const std::string& id);
     static void bind(Json& d, const std::string& id, const std::string& graph);
 
 private:
@@ -53,8 +57,8 @@ private:
             std::string_view id, title, subtitle, kind;
             float x, y, height;
             std::size_t firstPin, inputs, outputs;
-            const char* error;
-            std::string_view detail;
+            const char *error, *fix;
+            std::string_view detail; // Entrada de que o erro fala.
             bool hovered;
         };
         struct Pin {
@@ -67,7 +71,7 @@ private:
         };
         struct Link {
             std::size_t from, to;
-            const char* error;
+            const char *error, *fix;
         };
         std::vector<Node> nodes;
         std::vector<Pin> pins;

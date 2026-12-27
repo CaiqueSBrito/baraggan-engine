@@ -1,6 +1,7 @@
 """Avisos da cena que não impedem salvar: peças longe do terreno, enterradas ou acima do telhado."""
 from math import hypot
 
+import guide
 from structure import bounds
 
 
@@ -59,5 +60,6 @@ def scene(plan, items, root, district=None):
             text = f'Está {_metres(y-top)} acima da casa. Baixe a posição Y.'
         else:
             continue
-        result.append(dict(level='notice', target=name, text=text))
+        text, fix = guide.split(text)
+        result.append(dict(level='notice', target=name, text=text, fix=fix))
     return result

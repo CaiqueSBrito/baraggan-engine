@@ -287,7 +287,7 @@ void CreaturePanel::analyse(const Json& analysis) {
     notes.clear();
     for (const auto& row : analysis.at("avisos")) {
         const auto& target = words(row,"target");
-        notes.push_back({target.substr(target.find('/')),words(row,"text"),row.at("etapa"),row.at("bloqueia")});
+        notes.push_back({target.substr(target.find('/')),words(row,"text"),words(row,"fix"),row.at("etapa"),row.at("bloqueia")});
     }
     review = analysis.at("revisar").get<std::vector<std::string>>();
     locks = analysis.at("travados").get<decltype(locks)>();
@@ -409,9 +409,9 @@ std::vector<Problem> CreaturePanel::problems() const {
     std::vector<Problem> result;
     if (!draft.is_null()) for (const auto& note : notes)
         result.push_back({note.blocks ? Problem::Level::Error : Problem::Level::Notice,
-                          std::string(scheme)+opened()+note.path,note.text});
+                          std::string(scheme)+opened()+note.path,note.text,note.fix});
     if (shelf.is_object()) for (const auto& row : shelf.at("erros"))
-        result.push_back({Problem::Level::Error,{},"Espécie "+words(row,"id")+": "+words(row,"message")});
+        result.push_back({Problem::Level::Error,{},"Espécie "+words(row,"id")+": "+words(row,"message"),words(row,"fix")});
     return result;
 }
 
@@ -514,7 +514,7 @@ bool CreaturePanel::noted(std::string_view path) const {
 void CreaturePanel::remarks(const std::string& path) const {
     const auto field = bare(path);
     const bool revised = std::ranges::any_of(review,[&](const auto& entry) { return bare(entry) == field; });
-    for (const auto& note : notes) if (note.path == field && (note.blocks || revised)) wrapped(warning,note.text.c_str());
+    for (const auto& note : notes) if (note.path == field && (note.blocks || revised)) wrapped(warning,note.whole().c_str());
 }
 
 void CreaturePanel::gate(const std::string& path) const {
@@ -1145,7 +1145,7 @@ void CreaturePanel::base() {
         ImGui::TextColored(amber,"%s",name);
         toRight(ui::buttonWidth(present ? "Remover" : create));
         if (ImGui::Button(present ? "Remover" : create)) value = present ? Json() : std::move(fresh);
-        for (const auto& note : notes) if (note.path == field) faint(note.text.c_str());
+        for (const auto& note : notes) if (note.path == field) faint(note.whole().c_str());
         ImGui::PopID();
         return !value.is_null();
     };
@@ -2010,7 +2010,7 @@ void CreaturePanel::test(Json& action) {
         ImGui::TextColored(warning,blocks == 1 ? "1 item impede publicar" : "%zu itens impedem publicar",blocks);
         for (std::size_t i = 0; i < notes.size(); ++i) if (notes[i].blocks) {
             ImGui::PushID(int(i));
-            const auto text = describe(notes[i].path)+": "+notes[i].text;
+            const auto text = describe(notes[i].path)+": "+notes[i].whole();
             const float room = ImGui::GetContentRegionAvail().x;
             const ImVec2 from = ImGui::GetCursorScreenPos();
             if (ImGui::Selectable("##bloqueio",false,0,{room,ImGui::CalcTextSize(text.c_str(),nullptr,false,room).y})) chosen = notes[i].path;

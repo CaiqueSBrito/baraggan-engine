@@ -9,8 +9,10 @@
 namespace venn {
 struct Problem {
     enum class Level { Notice, Error } level = Level::Notice;
-    std::string target; // ID da entidade, caminho do nó ou campo; vazio se não houver aonde ir.
-    std::string text;
+    std::string target;   // ID da entidade, caminho do nó ou campo; vazio se não houver aonde ir.
+    std::string text;     // O que está errado.
+    std::string fix;      // Como resolver; vazio quando o texto já é a instrução.
+    std::string section;  // Seção do inspetor do alvo em que se resolve; vazia se for a primeira.
     bool refusal = false; // Operação recusada que não mudou nada: o autor pode dispensar o aviso.
 };
 

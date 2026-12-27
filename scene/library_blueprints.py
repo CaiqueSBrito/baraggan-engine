@@ -9,7 +9,6 @@ FOLDER = Path(__file__).resolve().parents[1] / 'blueprints'
 SETS = 'conjuntos.json'
 _FIELDS = ('formato', 'id', 'versao', 'titulo', 'grupo', 'descricao', 'dono', 'refs', 'dados', 'ajustes', 'graph')
 _ORIGIN_FIELDS = ('blueprint', 'versao', 'impressao', 'titulo', 'refs', 'ajustes')
-_OWNER_NAMES = {'asset': 'Objeto', 'switch': 'Interruptor', 'npc': 'NPC', 'regra': 'Regra da cena'}
 _AJUSTE_OPTIONAL = ('descricao', 'min', 'max', 'unidade')
 # Campos que só posicionam o nó na tela; ficam fora da impressão e da comparação.
 _POSITION = ('x', 'y')
@@ -98,7 +97,7 @@ def load(identifier):
         raise ValueError(f'{where}.versao: esperado um inteiro maior ou igual a 1')
     for field in ('titulo', 'grupo', 'descricao'):
         _text(entry[field], f'{where}.{field}')
-    if entry['dono'] not in _OWNER_NAMES:
+    if entry['dono'] not in blueprint.OWNERS:
         raise ValueError(f'{where}.dono: esperado asset, switch, npc ou regra')
     _check_data(entry['dados'], f'{where}.dados')
 
@@ -222,7 +221,7 @@ def insert(d, items, library, owner, refs, values):
     if kind is None:
         raise ValueError(f'{owner}: objeto ou regra não encontrado')
     if kind != entry['dono']:
-        raise ValueError(f'{owner}: o blueprint pronto "{entry["titulo"]}" reage a {_OWNER_NAMES[entry["dono"]]}')
+        raise ValueError(f'{owner}: o blueprint pronto "{entry["titulo"]}" reage a {blueprint.OWNERS[entry["dono"]]}')
     for name in refs:
         if name not in entry['refs']:
             raise ValueError(f'{owner}: referência desconhecida: {name}')

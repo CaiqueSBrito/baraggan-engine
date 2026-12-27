@@ -346,6 +346,10 @@ private:
     void choose(std::string id);                  // Objeto ou regra; nada muda se já é o escolhido ou se não existe.
     void rulesSection();                          // Regras da cena, no inspetor da casa.
     bool ruleInspector();                         // Regra escolhida na janela atual; falso se não houver.
+    void problemsOf(const std::string& id, const char* title); // Problemas de uma peça ou regra, com a correção de cada um.
+    void arrive(std::string_view section);        // Antes do cabeçalho: abre e mostra a seção pedida por um problema.
+    std::string landing;                          // Seção ainda por mostrar.
+    std::string withNames(std::string text) const; // Troca os IDs da cena pelo nome que o autor vê.
     void propertyFields(const std::string& id);   // Números com nome de qualquer entidade.
     bool offerRule(const std::string& name);      // Pronto `name` feito para regra: pede o nome dela; falso se é de outro dono.
     void createRule(const std::string& name, const std::string& library); // Regra já com o pronto, num passo só.
@@ -441,7 +445,7 @@ private:
     glm::vec3 groupMove{};
     float groupTurn = 0, groupScale = 1;
     void notify(std::string text); // Confirmação ou recusa simples; some sozinha.
-    void fail(std::string source, std::string text, std::string target = {}); // Fica em Problemas até ser resolvido.
+    void fail(std::string source, std::string text, std::string target, std::string fix); // Fica em Problemas até ser resolvido.
     const std::string& notice() const; // Aviso atual; vazio quando o tempo dele passou.
     void showLibrary(const std::string& name, bool prefab); // Abre a gaveta na Biblioteca com o item à vista.
     bool itemInspector(); // Item da Biblioteca na janela atual; falso se não houver.

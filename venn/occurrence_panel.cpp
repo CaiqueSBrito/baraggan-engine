@@ -241,14 +241,14 @@ std::vector<Problem> OccurrencePanel::parse(const Json& rows) {
     std::vector<Problem> result;
     for (const auto& row : rows)
         result.push_back({row.at("level") == "error" ? Problem::Level::Error : Problem::Level::Notice,
-                          row.at("target"),row.at("text")});
+                          row.at("target"),row.at("text"),row.at("fix")});
     return result;
 }
 
 std::vector<Problem> OccurrencePanel::problems() const {
     auto result = notes;
     if (listing.is_object()) for (const auto& row : listing.at("errors"))
-        result.push_back({Problem::Level::Error,{},row.at("message")});
+        result.push_back({Problem::Level::Error,{},row.at("message"),row.at("fix")});
     // O jogo recusa o indivíduo que cita o que a espécie não tem mais.
     static const Json none = Json::array();
     const auto found = draft.find("criaturas");
@@ -258,19 +258,19 @@ std::vector<Problem> OccurrencePanel::problems() const {
         const auto known = kinds.find(words(row,"especie"));
         if (known == kinds.end()) continue;
         const auto path = "/criaturas/"+std::to_string(i);
-        const auto report = [&](const char* key, const std::string& text) {
-            result.push_back({Problem::Level::Error,path+key,creatureName(row)+": "+text});
+        const auto report = [&](const char* key, const std::string& text, const char* fix) {
+            result.push_back({Problem::Level::Error,path+key,creatureName(row)+": "+text,fix});
         };
         if (known->second.is_null()) {
-            report("/especie","a espécie não pôde ser aberta.");
+            report("/especie","a espécie não pôde ser aberta.","Escolha outra espécie, ou corrija esta na aba Criaturas.");
             continue;
         }
         const auto& species = known->second.at("especie");
         const auto parts = limbs(species), measures = counters(species);
         for (const auto& [id,share] : row.at("ferimentos").items())
-            if (!has(parts,id)) report("/ferimentos","ferida em \""+id+"\", que a espécie não tem mais. Zere o ferimento.");
+            if (!has(parts,id)) report("/ferimentos","ferida em \""+id+"\", que a espécie não tem mais.","Zere o ferimento.");
         for (const auto& id : row.at("traumas")) if (const auto& name = id.get_ref<const std::string&>(); !has(measures,name))
-            report("/traumas","trauma de \""+name+"\", que a espécie não tem mais. Desmarque o trauma.");
+            report("/traumas","trauma de \""+name+"\", que a espécie não tem mais.","Desmarque o trauma.");
     }
     return result;
 }

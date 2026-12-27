@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 import threading
 import unicodedata
 
+import guide
 import oven
 import project
 from structure import Invalid
@@ -1010,7 +1011,7 @@ class Shelf:
                     'revision': self.revision,
                 }
             if job.done():
-                error_text = str(job.error) if job.error else ''
+                error_text, fix = guide.explain(job.error) if job.error else ('', '')
                 if not error_text and getattr(job, '_counted', False) is False:
                     self.revision += 1
                     job._counted = True
@@ -1020,7 +1021,7 @@ class Shelf:
                     'stage': job.stage,
                     'share': 1.0 if not error_text else float(job.share),
                     'done': not error_text,
-                    'error': error_text,
+                    'error': error_text, 'fix': fix,
                     'package': str(project.BUILD / 'elenco.vig'),
                     'revision': self.revision,
                 }

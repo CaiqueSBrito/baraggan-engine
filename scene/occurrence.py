@@ -295,7 +295,7 @@ def points(manifest):
 
 
 def position_notices(manifest, doc=None):
-    """Avisos de posição de um manifesto válido: [{level, target, text}]. Nunca bloqueiam.
+    """Avisos de posição de um manifesto válido: [{level, target, text, fix}]. Nunca bloqueiam.
 
     `doc` é o documento do local (com rascunho, por exemplo); ausente, é lido do disco."""
     import neighborhood
@@ -308,13 +308,13 @@ def position_notices(manifest, doc=None):
     notices = []
     for target, label, point in points(manifest):
         if not (x0 <= point[0] <= x1 and z0 <= point[2] <= z1):
-            text = f'{label} está fora do terreno.'
+            text, fix = f'{label} está fora do terreno.', 'Arraste-o para dentro.'
         elif target == '/disjuntor' and casa in doc.buildings and not all(
                 lo-1e-6 <= value <= hi+1e-6 for value, (lo, hi) in zip(point, _building_bounds(doc, casa))):
-            text = f'{label} está fora do prédio.'
+            text, fix = f'{label} está fora do prédio.', 'Arraste-o para dentro da casa.'
         else:
             continue
-        notices.append(dict(level='notice', target=target, text=text))
+        notices.append(dict(level='notice', target=target, text=text, fix=fix))
     return notices
 
 

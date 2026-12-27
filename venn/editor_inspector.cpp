@@ -777,6 +777,7 @@ void Editor::pieceInspector(View& view, std::function<void()>& after) {
         if (actors && !o.npcModel.empty() && section("Rosto e pele")) faceFields(o,after);
         if (actors && !o.npcModel.empty() && section("Marcas no corpo")) markFields(o,after);
         if (actors && !o.npcModel.empty() && section("Movimento",false)) motionFields(id,o.npcModel,"Do personagem",view);
+        arrive("Falas");
         if (dialoguePanel.draw(draft,id)) recordStudio();
     }
 
@@ -787,14 +788,13 @@ void Editor::pieceInspector(View& view, std::function<void()>& after) {
         if (ImGui::Button("Ver na Biblioteca",{-1,0})) after = [this,name = o.resource] { showLibrary(name,false); };
     }
 
-    if (!o.isEmpty && !o.point() && section("Blueprint")) blueprintSection(id);
+    if (!o.isEmpty && !o.point()) {
+        arrive("Blueprint");
+        if (section("Blueprint")) blueprintSection(id);
+    }
     propertyFields(id);
 
-    if (problems.about(id) && section("Problemas desta peça")) {
-        ImGui::PushStyleColor(ImGuiCol_Text,warning);
-        for (const auto& problem : problems.all()) if (problem.target == id) ImGui::TextWrapped("! %s",problem.text.c_str());
-        ImGui::PopStyleColor();
-    }
+    problemsOf(id,"Problemas desta peça");
 
     if (section("Detalhes técnicos",false)) {
         ImGui::TextWrapped("%s",id.c_str());

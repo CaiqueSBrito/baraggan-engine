@@ -22,6 +22,8 @@ _RULE = re.compile(r'\s*VENN_BLUEPRINT_PIN\("([^"]+)",\s*"([^"]+)",\s*"([^"]+)"\
 _RANGE = re.compile(r'(-?\d+(?:\.\d+)?)\.\.(-?\d+(?:\.\d+)?)')
 _ACTION = re.compile(r'\s*\{"([^"]+)", SDL_SCANCODE_')
 _PIN = re.compile(r'([a-z_0-9]+):(exec|number|bool|text|variavel|light|asset|npc|lugar|alvo)(!?)')
+# Quem pode ter um blueprint, com o nome que o autor lê.
+OWNERS = {'asset': 'Objeto', 'switch': 'Interruptor', 'npc': 'NPC', 'regra': 'Regra da cena'}
 _VARIABLE_TYPES = ('number', 'bool', 'text')
 _REFERENCES = ('light', 'asset', 'npc', 'lugar', 'alvo')
 _LUGAR_KINDS = ('asset', 'object', 'npc', 'switch')
@@ -493,7 +495,7 @@ def _connections(graphs, bindings):
 
     def follow(identifier, received, path):
         for target in targets(identifier, received):
-            where = f'bindings.{path[0]}'
+            where = path[0]
             graph = graphs.get(bindings.get(target, {}).get('graph'))
             if graph is None or all(node['type'] != _RECEIVED for node in graph['nodes']):
                 raise ValueError(f'{where}: {target} precisa de um blueprint com o evento {_RECEIVED}')
@@ -526,9 +528,9 @@ def validate(d, entities):
                     raise ValueError(f'Blueprint {identifier}: a variável de partida {name} difere da de {first}')
 
     for identifier, binding in bindings.items():
-        where = f'bindings.{identifier}'
+        where = identifier
         _shape(binding, where, ('graph', 'refs'), ('values',))
-        graph_name = _id(binding['graph'], f'{where}.graph')
+        graph_name = _id(binding['graph'], f'{where}, blueprint')
         if graph_name not in canonical:
             raise ValueError(f'{where}: grafo desconhecido: {graph_name}')
         graph = canonical[graph_name]
@@ -536,19 +538,23 @@ def validate(d, entities):
         if trigger == 'door':
             raise ValueError(f'{where}: uma porta não tem blueprint próprio; use uma regra da cena')
         kinds = [types[node['type']] for node in graph['nodes']]
-        targets = {spec['target'] for spec in kinds if spec['kind'] == 'event' and spec['target']}
+        events = [spec for spec in kinds if spec['kind'] == 'event']
+        targets = {spec['target'] for spec in events if spec['target']}
         if trigger == 'regra' and targets:
             bound = sorted({node['type'] for node, spec in zip(graph['nodes'], kinds)
                             if spec['kind'] == 'event' and spec['target']})
             raise ValueError(f'{where}: uma regra da cena só aceita eventos sem dono; o grafo tem {", ".join(bound)}')
-        if not any(spec['kind'] == 'event' for spec in kinds) or (targets and targets != {trigger}):
-            raise ValueError(f'{where}: o grafo deve ter eventos e todos devem aceitar {trigger}')
-        refs = _object(binding['refs'], f'{where}.refs')
+        if not events:
+            raise ValueError(f'{where}: o blueprint {graph_name} não tem nó de evento')
+        if targets - {trigger}:
+            foreign = ' e a '.join(sorted(OWNERS.get(target, target) for target in targets - {trigger}))
+            raise ValueError(f'{where}: o blueprint {graph_name} reage a {foreign}, e não a {OWNERS.get(trigger, trigger)}')
+        refs = _object(binding['refs'], f'{where}, referências')
         parameters = graph['parameters']
         if refs.keys() != parameters.keys():
-            raise ValueError(f'{where}.refs: informe todos e apenas os parâmetros do grafo')
+            raise ValueError(f'{where}, referências: informe todos e apenas os parâmetros do grafo')
         for parameter, target in parameters.items():
-            location = f'{where}.refs.{parameter}'
+            location = f'{where}, referência {parameter}'
             # Criatura com `casa` segue a regra das outras referências; sem ela, serve a qualquer residência.
             prefix, _, name = _id(refs[parameter], location).partition('/')
             if target == 'alvo' and prefix == 'criatura' and name in d.get('creatures', {}):
@@ -562,12 +568,12 @@ def validate(d, entities):
                 raise ValueError(f'{location}: a referência deve apontar para uma entidade do tipo {target}')
             if refs[parameter].partition('/')[0] != identifier.partition('/')[0]:
                 raise ValueError(f'{location}: escolha uma referência da mesma residência')
-        values = _object(binding.get('values', {}), f'{where}.values')
+        values = _object(binding.get('values', {}), f'{where}, ajustes')
         for name, value in values.items():
             variable = graph['variables'].get(name)
             if variable is None or not variable['ajustavel']:
-                raise ValueError(f'{where}.values.{name}: variável inexistente ou não ajustável')
-            _literal(value, variable['tipo'], f'{where}.values.{name}')
+                raise ValueError(f'{where}, ajuste {name}: variável inexistente ou não ajustável')
+            _literal(value, variable['tipo'], f'{where}, ajuste {name}')
 
         npcs = d.get('npcs')
         for node in graph['nodes']:
@@ -692,7 +698,7 @@ def _from_library(doc, d, args):
         raise ValueError('--id não vale com --library')
     if args.library.startswith('@'):
         if args.house is None or args.to is not None or args.refs or args.sets:
-            raise ValueError(f'O conjunto {args.library} entra com --house CASA, sem --to, --ref nem --set')
+            raise ValueError(f'O conjunto {args.library} entra com --house CASA, sem --to, --ref nem --set. Tire esses argumentos')
         if args.house not in doc.buildings:
             raise ValueError(f'Casa desconhecida: {args.house}. Use {", ".join(doc.buildings)}')
         studio.arrange(doc, d, args.house, dict(op='blueprint_set', library=args.library))

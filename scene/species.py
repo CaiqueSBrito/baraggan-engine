@@ -7,6 +7,7 @@ import re
 import unicodedata
 
 import bake
+import guide
 import project
 import species_analysis
 import species_mesh
@@ -98,7 +99,8 @@ class Shelf:
             try:
                 value, _ = self.read(path.stem)
             except (OSError, ValueError) as error:
-                errors.append(dict(id=path.stem, message=str(error)))
+                cause, fix = guide.explain(error)
+                errors.append(dict(id=path.stem, message=cause, fix=fix))
                 continue
             state = 'rascunho' if not value['publicada'] else \
                 'publicada' if value['publicada'] == schema.digest(value) else 'alterada'

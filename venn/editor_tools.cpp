@@ -309,13 +309,18 @@ void Editor::halted(std::string_view graph, std::string_view node, std::string_v
     constexpr std::string_view origin = "teste";
     std::string target = "blueprint:"+std::string(graph);
     if (!node.empty()) (target += '/') += node;
+    // "causa. Correção."; sem a segunda frase, o que resta é olhar o nó.
+    const auto cut = text.find(". ");
+    const auto cause = withNames(std::string(text.substr(0,cut == text.npos ? cut : cut+1)));
     std::vector<Problem> found;
     for (const auto& entry : problems.all()) {
         if (entry.source != origin) continue;
-        if (entry.target == target && entry.text == text) return;
+        if (entry.target == target && entry.text == cause) return;
         found.push_back(entry);
     }
-    found.push_back({Problem::Level::Error,std::move(target),std::string(text)});
+    found.push_back({Problem::Level::Error,std::move(target),cause,
+                     cut == text.npos ? "Clique aqui para abrir o nó em que o blueprint parou e confira as entradas dele." :
+                                        withNames(std::string(text.substr(cut+2)))});
     problems.report(origin,std::move(found));
 }
 } // namespace venn

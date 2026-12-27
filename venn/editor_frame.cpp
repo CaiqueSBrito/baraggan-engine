@@ -68,7 +68,8 @@ void front(const Area& area) {
 }
 
 // Texto numa linha só, cortado com reticências e com o texto inteiro na dica.
-bool textLine(const char* id, const std::string& text, const ImVec4& color, float width, bool button) {
+// `tip` substitui o texto inteiro na dica.
+bool textLine(const char* id, const std::string& text, const ImVec4& color, float width, bool button, const std::string& tip = {}) {
     const ImVec2 size{width,ImGui::GetFrameHeight()};
     const bool pressed = ImGui::InvisibleButton(id,size);
     const bool over = ImGui::IsItemHovered();
@@ -80,7 +81,12 @@ bool textLine(const char* id, const std::string& text, const ImVec4& color, floa
     ImGui::RenderTextEllipsis(&list,{low.x+inset,y},{high.x-inset,high.y},high.x-inset,high.x-inset,text.c_str(),
                               text.c_str()+text.size(),nullptr);
     ImGui::PopStyleColor();
-    if (over && full.x > width-2*inset) ImGui::SetTooltip("%s",text.c_str());
+    if (over && (!tip.empty() || full.x > width-2*inset) && ImGui::BeginTooltip()) {
+        ImGui::PushTextWrapPos(px(420));
+        ImGui::TextUnformatted((tip.empty() ? text : tip).c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
     return button && pressed;
 }
 } // namespace
@@ -768,7 +774,8 @@ void Editor::statusBar() {
         workspace.clean = false;
     };
     if (problem) {
-        if (textLine("##problema",alert,errors ? warning : amber,alertWidth,true)) reveal(Shelf::Problems);
+        const auto tip = problem->text+(problem->fix.empty() ? "" : "\n\nComo resolver: "+problem->fix);
+        if (textLine("##problema",alert,errors ? warning : amber,alertWidth,true,tip)) reveal(Shelf::Problems);
         ImGui::SameLine(0,gap);
     }
     if (task && textLine("##tarefa",work,amber,workWidth,true)) reveal(Shelf::Tasks);

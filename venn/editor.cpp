@@ -339,7 +339,7 @@ void Editor::resources(bool reset) {
     if (const auto reported = data.find("problems"); reported != data.end())
         for (const auto& item : *reported)
             found.push_back({item.at("level") == "error" ? Problem::Level::Error : Problem::Level::Notice,
-                             item.at("target"),item.at("text")});
+                             item.at("target"),item.at("text"),item.at("fix")});
     problems.report("cena",std::move(found));
     moved = false;
     sheet = std::move(data.at("sheet"));
@@ -693,6 +693,7 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
     std::fflush(out);
     const auto from = origin(action,operation);
     if (auto status = text(); !status.empty()) {
+        auto fix = text();
         std::string target;
         size_t length = 0;
         int object = -1;
@@ -705,7 +706,7 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
             return true;
         };
         if (action == "cast") {
-            castPanel.refuse(operation, status);
+            castPanel.refuse(operation, status+' '+fix);
         } else if (action == "species") {
             if (operation.contains("consulta")) occurrences.learn(operation.at("id"),nullptr);
             else {
@@ -713,6 +714,12 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
                 // Abrir se refere à espécie pedida; o resto, à que está aberta.
                 const auto id = operation.at("op") == "open" ? operation.at("id").get<std::string>() : creatures.opened();
                 if (!id.empty()) target = "especie:"+id;
+                // A recusa de um campo vem como "/caminho: motivo".
+                if (const auto end = status.find(": "); status.starts_with('/') && end != status.npos && id == creatures.opened()) {
+                    const auto path = status.substr(0,end);
+                    target += path;
+                    status = creatures.describe(path)+status.substr(end);
+                }
             }
         } else for (size_t i = 0; i < objects.size(); ++i)
             if (entities.contains(objects[i].id) && cited(objects[i].id)) object = int(i);
@@ -726,7 +733,7 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
             !imported) select(object);
         if (action == "show" && tasks.running("luz"))
             tasks.update({Task::State::Failed,"luz","Luz indireta","A cena mostra a luz anterior. Veja Problemas."});
-        fail(from,std::move(status),std::move(target));
+        fail(from,withNames(std::move(status)),std::move(target),withNames(std::move(fix)));
         return false;
     }
     if (action == "ready") {
@@ -780,7 +787,7 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
             renderer->reloadShaders();
         } catch (const std::exception& failure) {
             fail(from,std::string("Vulkan: não foi possível recarregar os shaders. Versão anterior mantida.\n") +
-                      failure.what());
+                      failure.what(),{},"Corrija no arquivo .slang o erro citado e recompile.");
             return false;
         }
         notify("Shaders recompilados e recarregados.");
