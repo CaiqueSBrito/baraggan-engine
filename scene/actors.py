@@ -1390,13 +1390,26 @@ def _swing(a, b):
     return np.eye(3) + skew + skew @ skew / (1 + a @ b)
 
 
-def map_skeleton(names, parents, bind):
-    """Marcos, pernas e mapa de movimento de um esqueleto humanoide; None se faltar alguma parte.
+_REQUIRED_BONE_LABELS = (
+    ('hips', '', 'quadril', 'o'),
+    ('head', '', 'cabeça', 'a'),
+    ('thigh', 'l', 'coxa esquerda', 'a'),
+    ('shin', 'l', 'canela esquerda', 'a'),
+    ('foot', 'l', 'pé esquerdo', 'o'),
+    ('upper_arm', 'l', 'braço esquerdo', 'o'),
+    ('forearm', 'l', 'antebraço esquerdo', 'o'),
+    ('hand', 'l', 'mão esquerda', 'a'),
+    ('thigh', 'r', 'coxa direita', 'a'),
+    ('shin', 'r', 'canela direita', 'a'),
+    ('foot', 'r', 'pé direito', 'o'),
+    ('upper_arm', 'r', 'braço direito', 'o'),
+    ('forearm', 'r', 'antebraço direito', 'o'),
+    ('hand', 'r', 'mão direita', 'a'),
+)
 
-    O mapa tem, para cada junta de actor_motion.JOINTS, a junta do modelo e a correção que, com a base
-    em pose de T, deixa o modelo em pose de T. O lado sai da posição, e não do nome: esquerda é +X, e há
-    modelos com os lados trocados.
-    """
+
+def diagnose_skeleton(names, parents, bind):
+    """Diagnostica ossos e hierarquia de um esqueleto humanoide com mensagens em português."""
     found, last = {}, {}
     for joint, name in enumerate(names):
         key = _bone_key(name)
@@ -1419,16 +1432,56 @@ def map_skeleton(names, parents, bind):
         head = last.get(('spine', ''))  # No Rigify, a coluna numerada vai do quadril à cabeça.
     limbs = {side: [bone(part, side) for part in ('thigh', 'shin', 'foot', 'upper_arm', 'forearm', 'hand')]
              for side in 'lr'}
-    if None in (hips, head, *limbs['l'], *limbs['r']):
-        return None
+
+    resolved = {('hips', ''): hips, ('head', ''): head}
+    for side in 'lr':
+        for part, joint in zip(('thigh', 'shin', 'foot', 'upper_arm', 'forearm', 'hand'), limbs[side]):
+            resolved[(part, side)] = joint
+
+    found_list, missing_list, problems = [], [], []
+    for part, side, label, art in _REQUIRED_BONE_LABELS:
+        joint = resolved[(part, side)]
+        if joint is None:
+            missing_list.append(label)
+            problems.append(f'falta {art} {label}')
+        else:
+            found_list.append({'papel': label, 'osso': names[joint]})
+
+    if missing_list:
+        return {'valid': False, 'found': found_list, 'missing': missing_list, 'problems': problems, 'skeleton': None}
+
     trunk = [a for a, b in zip(chain(hips, limbs['l'][3]), chain(hips, limbs['r'][3])) if a == b]
+    if trunk:
+        found_list.append({'papel': 'coluna', 'osso': names[trunk[-1]]})
+    else:
+        problems.append('falta a coluna ligando o quadril aos braços')
+
     neck = chain(trunk[-1], head) if trunk else []
-    if not neck:
-        return None
-    for thigh, shin, foot, upper, fore, hand in limbs.values():
-        if (parents[shin] != thigh or parents[foot] != shin or not chain(hips, thigh) or
-                not chain(upper, fore) or not chain(fore, hand)):
-            return None
+    if trunk and not neck:
+        problems.append('a cabeça não está ligada à coluna')
+    elif len(neck) > 1:
+        found_list.append({'papel': 'pescoço', 'osso': names[neck[-2]]})
+
+    for side, masc, fem in (('l', 'esquerdo', 'esquerda'), ('r', 'direito', 'direita')):
+        thigh, shin, foot, upper, fore, hand = limbs[side]
+        if not chain(hips, thigh):
+            problems.append(f'a coxa {fem} não está ligada ao quadril')
+        if parents[shin] != thigh:
+            problems.append(f'a canela {fem} não é filha da coxa {fem}')
+        if parents[foot] != shin:
+            problems.append(f'o pé {masc} não é filho da canela {fem}')
+        if not chain(upper, fore):
+            problems.append(f'o antebraço {masc} não está ligado ao braço {masc}')
+        if not chain(fore, hand):
+            problems.append(f'a mão {fem} não está ligada ao antebraço {masc}')
+        if trunk and len(shoulder := chain(trunk[-1], upper)) > 1:
+            found_list.append({'papel': f'clavícula {fem}', 'osso': names[shoulder[-2]]})
+        toe = bone('toe', side)
+        if toe is not None and chain(foot, toe):
+            found_list.append({'papel': f'ponta do pé {masc}', 'osso': names[toe]})
+
+    if problems:
+        return {'valid': False, 'found': found_list, 'missing': missing_list, 'problems': problems, 'skeleton': None}
 
     rest = np.linalg.inv(bind)
     at = rest[:, :3, 3]
@@ -1459,7 +1512,255 @@ def map_skeleton(names, parents, bind):
         joint = used.get(name)
         table.append((UNMAPPED, (0., 0., 0., 1.)) if joint is None else
                      (joint, actor_motion._matrix_quats(turns.get(joint, np.eye(3)) @ rest[joint, :3, :3])))
-    return [hips, trunk[0], trunk[-1], head], [limbs[side][:3] for side in order], table
+    skeleton = ([hips, trunk[0], trunk[-1], head], [limbs[side][:3] for side in order], table)
+    return {'valid': True, 'found': found_list, 'missing': missing_list, 'problems': [], 'skeleton': skeleton}
+
+
+def map_skeleton(names, parents, bind):
+    """Marcos, pernas e mapa de movimento de um esqueleto humanoide; None se faltar alguma parte.
+
+    O mapa tem, para cada junta de actor_motion.JOINTS, a junta do modelo e a correção que, com a base
+    em pose de T, deixa o modelo em pose de T. O lado sai da posição, e não do nome: esquerda é +X, e há
+    modelos com os lados trocados.
+    """
+    return diagnose_skeleton(names, parents, bind)['skeleton']
+
+
+def _animation_span(glb, anim):
+    starts, stops, bad_interp = [], [], set()
+    for sampler in anim.get('samplers', ()):
+        method = sampler.get('interpolation', 'LINEAR')
+        if method not in ('LINEAR', 'STEP'):
+            bad_interp.add(method)
+        times = glb.accessor(sampler['input'])[:, 0]
+        if len(times):
+            starts.append(float(times.min()))
+            stops.append(float(times.max()))
+    if not starts:
+        return None, None, bad_interp
+    return min(starts), max(stops), bad_interp
+
+
+def _inspect_animations(glb, model_node_names=None, warn=None):
+    import species_mesh
+
+    items = []
+    for idx, anim in enumerate(glb.data.get('animations', ())):
+        name = (anim.get('name') or '').strip()
+        if not name:
+            continue
+        start, stop, bad_interp = _animation_span(glb, anim)
+        if start is None:
+            continue
+        duration = max(0.0, stop - start)
+        if bad_interp and warn is not None:
+            methods = ', '.join(sorted(bad_interp))
+            warn.append(f"O clipe '{name}' usa interpolação {methods}; exporte com LINEAR ou STEP.")
+        entry = {
+            'nome': name,
+            'duracao': round(duration, 3),
+            'papel_sugerido': actor_motion.auto_match_clip(name),
+        }
+        if model_node_names is not None:
+            nodes = glb.data.get('nodes', ())
+            compatible = False
+            for channel in anim.get('channels', ()):
+                target = channel.get('target', {}).get('node')
+                kind = channel.get('target', {}).get('path')
+                if target is None or kind not in species_mesh.CHANNELS or not (0 <= target < len(nodes)):
+                    continue
+                if nodes[target].get('name', '') in model_node_names:
+                    compatible = True
+                    break
+            entry['compativel'] = compatible
+        items.append(entry)
+    return items
+
+
+def inspect_glb_character(glb_path, clips_path=None):
+    """Inspeciona um GLB de personagem sem gravar nada e relata ossos, medidas, materiais e clipes."""
+    glb_path = Path(glb_path).resolve()
+    result = {
+        'valido': False,
+        'ossos_achados': [],
+        'ossos_faltando': [],
+        'problemas': [],
+        'altura': 0.0,
+        'raio': 0.0,
+        'triangulos': 0,
+        'materiais_sem_textura': [],
+        'clipes': [],
+        'clipes_externos': [],
+        'papeis_automaticos': actor_motion.auto_role_names(),
+        'avisos': [],
+    }
+    try:
+        glb = SourceGlb(glb_path)
+    except (OSError, ValueError, KeyError, IndexError) as error:
+        result['problemas'].append(str(error))
+        return result
+
+    used_ext = glb.data.get('extensionsUsed') or ()
+    if used_ext:
+        result['avisos'].append(f"Extensões opcionais declaradas: {', '.join(used_ext)}.")
+
+    nodes, tree = glb.data.get('nodes', ()), hierarchy(glb)
+    skins = glb.data.get('skins') or ()
+    skin_nodes = [idx for idx in tree if 'skin' in nodes[idx]]
+    mesh_nodes = skin_nodes if skin_nodes else [idx for idx in tree if 'mesh' in nodes[idx]]
+
+    # Medidas e materiais a partir das malhas, mesmo que o esqueleto esteja incompleto.
+    all_pos, tri_count, missing_tex = [], 0, []
+    seen_mats = set()
+    materials = glb.data.get('materials') or ()
+    for node_id in mesh_nodes:
+        mesh_spec = glb.data['meshes'][nodes[node_id]['mesh']]
+        for prim in mesh_spec.get('primitives', ()):
+            attrs = prim.get('attributes', {})
+            if 'POSITION' in attrs:
+                try:
+                    pos = glb.accessor(attrs['POSITION']).astype(np.float32)
+                    if len(pos):
+                        all_pos.append(pos)
+                    tri_count += len(primitive_faces(glb, prim))
+                except (ValueError, KeyError, IndexError):
+                    pass
+            mat_idx = prim.get('material')
+            if mat_idx is not None and 0 <= mat_idx < len(materials) and mat_idx not in seen_mats:
+                seen_mats.add(mat_idx)
+                mat_spec = materials[mat_idx]
+                mat_name = mat_spec.get('name', f'material-{mat_idx}')
+                pbr = mat_spec.get('pbrMetallicRoughness', {})
+                has_glb_tex = 'baseColorTexture' in pbr
+                has_side_tex = (glb_path.parent / f'{mat_name}_base.png').is_file() or (
+                    glb_path.parent / f'{mat_name}.mat').is_file()
+                if not has_glb_tex and not has_side_tex:
+                    missing_tex.append(mat_name)
+    result['triangulos'] = int(tri_count)
+    result['materiais_sem_textura'] = missing_tex
+    floor_est = 0.0
+    if all_pos:
+        joined_pos = np.concatenate(all_pos, axis=0)
+        floor_est = float(joined_pos[:, 1].min())
+        result['altura'] = round(float(max(0.0, float(joined_pos[:, 1].max()) - floor_est)), 3)
+        radii = np.hypot(joined_pos[:, 0], joined_pos[:, 2])
+        result['raio'] = round(float(np.clip(np.percentile(radii, 95) if len(radii) else 0.25, 0.10, 1.50)), 3)
+
+    problems = result['problemas']
+    skel_valid = False
+    model_node_names = {nodes[idx].get('name', '') for idx in tree if nodes[idx].get('name')}
+    if not skins or not skin_nodes:
+        problems.append('o modelo não possui esqueleto (skin)')
+    else:
+        skin_idx = nodes[skin_nodes[0]]['skin']
+        if not isinstance(skin_idx, int) or not (0 <= skin_idx < len(skins)):
+            problems.append('referência de esqueleto (skin) inválida')
+        else:
+            skin = skins[skin_idx]
+            source = skin.get('joints') or []
+            if not source:
+                problems.append('o esqueleto (skin) não lista ossos')
+            elif len(source) > MAX_JOINTS:
+                problems.append(f'o esqueleto tem {len(source)} ossos; o limite é {MAX_JOINTS}')
+            elif 'inverseBindMatrices' not in skin:
+                problems.append('matrizes de vinculação inversa (inverseBindMatrices) ausentes')
+            else:
+                binds_raw = glb.inverse_binds(skin).astype(np.float64)
+                if len(binds_raw) != len(source):
+                    problems.append(
+                        f'matrizes de vinculação inversa incompatíveis ({len(binds_raw)} matrizes para {len(source)} ossos)'
+                    )
+                else:
+                    missing_weights = False
+                    for node_id in skin_nodes:
+                        mesh_spec = glb.data['meshes'][nodes[node_id]['mesh']]
+                        for prim in mesh_spec.get('primitives', ()):
+                            attrs = prim.get('attributes', {})
+                            if 'JOINTS_0' not in attrs or 'WEIGHTS_0' not in attrs:
+                                missing_weights = True
+                                break
+                    if missing_weights:
+                        problems.append('a malha não possui pesos de esqueleto (JOINTS_0/WEIGHTS_0)')
+
+                    joints = [idx for idx in tree if idx in source]
+                    remap = {nid: i for i, nid in enumerate(joints)}
+                    joint_names = [nodes[nid].get('name', '') for nid in joints]
+                    if joints:
+                        root_joint_node = next(nid for nid in joints if tree[nid][0] not in remap)
+                        rig_parent = tree[root_joint_node][0]
+                        rig_world = tree[rig_parent][1] if rig_parent != -1 else np.eye(4, dtype=np.float64)
+                        rig_scales = np.linalg.norm(rig_world[:3, :3], axis=0)
+                        if not np.allclose(rig_scales, rig_scales[0], rtol=1e-3, atol=1e-4):
+                            problems.append(
+                                f'escala não uniforme no nó raiz do rig: [{rig_scales[0]:.5g}, {rig_scales[1]:.5g}, {rig_scales[2]:.5g}]'
+                            )
+                        rig_scale = float(rig_scales[0])
+                        if rig_scale <= 1e-6 or not np.allclose(rig_world[:3, :3] / rig_scale, np.eye(3), atol=1e-3):
+                            problems.append('rotação ou escala inválida no nó raiz do rig')
+                        parents = []
+                        bind = np.empty((len(joints), 4, 4), dtype=np.float64)
+                        for i, nid in enumerate(joints):
+                            par, world = tree[nid]
+                            parents.append(remap.get(par, -1))
+                            w_norm = np.eye(4, dtype=np.float64)
+                            w_norm[:3, :3] = world[:3, :3] / (rig_scale if rig_scale > 1e-6 else 1.0)
+                            w_norm[:3, 3] = world[:3, 3]
+                            try:
+                                bind[i] = np.linalg.inv(w_norm)
+                            except np.linalg.LinAlgError:
+                                bind[i] = np.eye(4, dtype=np.float64)
+                                problems.append(f"matriz inválida no osso '{nodes[nid].get('name', i)}'")
+                            raw_inv = binds_raw[source.index(nid)]
+                            err = float(np.max(np.abs(world @ raw_inv - np.eye(4))))
+                            if err > 2e-3:
+                                problems.append(
+                                    f"matriz de vinculação inversa incompatível no osso '{nodes[nid].get('name', i)}' (erro={err:.5f})"
+                                )
+                        diag = diagnose_skeleton(joint_names, parents, bind)
+                        result['ossos_achados'] = diag['found']
+                        result['ossos_faltando'] = diag['missing']
+                        problems.extend(diag['problems'])
+                        if diag['valid'] and not problems:
+                            skel_valid = True
+                            # Refina altura e raio usando o piso real da sola dos pés quando disponível.
+                            if all_pos and not missing_weights:
+                                try:
+                                    v_list = []
+                                    for node_id in skin_nodes:
+                                        mesh_spec = glb.data['meshes'][nodes[node_id]['mesh']]
+                                        for prim in mesh_spec.get('primitives', ()):
+                                            attrs = prim.get('attributes', {})
+                                            pos = glb.accessor(attrs['POSITION']).astype(np.float32)
+                                            v = np.zeros(len(pos), dtype=VERTEX)
+                                            v['position'] = pos
+                                            remapped = np.asarray([remap[j] for j in source], dtype=np.int32)[glb.accessor(attrs['JOINTS_0'])]
+                                            v['joint'], v['weight'] = quantize_weights_batch(remapped, glb.accessor(attrs['WEIGHTS_0']), len(joints))
+                                            v_list.append(v)
+                                    all_v = np.concatenate(v_list, axis=0)
+                                    floor, _ = compute_soles(all_v, diag['skeleton'][1], parents, bind)
+                                    h, r = compute_default_dimensions(all_v, floor)
+                                    result['altura'] = round(h, 3)
+                                    result['raio'] = round(r, 3)
+                                except (ValueError, KeyError, IndexError) as error:
+                                    result['avisos'].append(f'Não foi possível medir a sola dos pés: {error}.')
+
+    result['clipes'] = _inspect_animations(glb, warn=result['avisos'])
+    if clips_path is not None:
+        try:
+            clip_glb = SourceGlb(Path(clips_path).resolve())
+            result['clipes_externos'] = _inspect_animations(clip_glb, model_node_names=model_node_names, warn=result['avisos'])
+        except (OSError, ValueError, KeyError, IndexError) as error:
+            result['avisos'].append(f'Falha ao ler arquivo de clipes: {error}')
+
+    if missing_tex:
+        result['avisos'].append(f"Materiais sem textura de cor: {', '.join(missing_tex)}.")
+    if tri_count > NEAR_TRIANGLES:
+        result['avisos'].append(f'Malha pesada: {tri_count} triângulos (recomendado até {NEAR_TRIANGLES}).')
+    if result['altura'] > 0 and (result['altura'] < 0.5 or result['altura'] > 3.0):
+        result['avisos'].append(f"Altura incomum: {result['altura']:.2f} m (esperado entre 0,5 m e 3,0 m).")
+
+    result['valido'] = skel_valid and not problems
+    return result
 
 
 def animation_prefix(directory, candidates):
@@ -1643,6 +1944,35 @@ def _validate_catalog_entry(entry, where, catalog_path, seen_ids, *, require_kin
     moves_like = entry.get('moves_like')
     if moves_like is not None and (not isinstance(moves_like, str) or not moves_like.strip()):
         raise ValueError(f"Personagem '{char_id}': campo opcional 'moves_like' deve ser o id de outro personagem.")
+    parsed_clips = {}
+    if 'clips' in entry:
+        if require_kind:
+            raise ValueError(f"Modelo extra '{char_id}': campo 'clips' só vale para personagens.")
+        raw_clips = entry['clips']
+        if not isinstance(raw_clips, dict):
+            raise ValueError(f"Personagem '{char_id}': campo opcional 'clips' deve ser um objeto.")
+        valid_roles = ', '.join(actor_motion.role_label(k) for k, *_ in actor_motion.CLIP_ROLES)
+        for raw_role, spec in raw_clips.items():
+            role = actor_motion.resolve_role(raw_role)
+            if role is None:
+                raise ValueError(f"Personagem '{char_id}': papel de clipe desconhecido ({raw_role!r}). "
+                                 f"Use um de: {valid_roles}.")
+            if isinstance(spec, str):
+                if not spec.strip():
+                    raise ValueError(f"Personagem '{char_id}': nome de clipe vazio para '{raw_role}'.")
+                parsed_clips[role] = spec.strip()
+            elif isinstance(spec, dict):
+                raw_clip_file = spec.get('file')
+                raw_clip_name = spec.get('clip')
+                if (set(spec) != {'file', 'clip'} or not isinstance(raw_clip_file, str) or not raw_clip_file.strip()
+                        or not isinstance(raw_clip_name, str) or not raw_clip_name.strip()):
+                    raise ValueError(f"Personagem '{char_id}': clipe externo de '{raw_role}' deve ter 'file' e 'clip'.")
+                clip_path = cast.locate(raw_clip_file.strip(), catalog_path).resolve()
+                if not clip_path.is_file():
+                    raise ValueError(f"Personagem '{char_id}': arquivo de clipe não encontrado: {clip_path}")
+                parsed_clips[role] = {'file': clip_path, 'clip': raw_clip_name.strip()}
+            else:
+                raise ValueError(f"Personagem '{char_id}': valor inválido para clipe '{raw_role}'.")
     return {
         'id': char_id,
         'name': name.strip(),
@@ -1655,6 +1985,7 @@ def _validate_catalog_entry(entry, where, catalog_path, seen_ids, *, require_kin
         'wrinkles': float(wrinkles),
         'moves_like': moves_like.strip() if moves_like is not None else None,
         'outfit': outfit,
+        'clips': parsed_clips,
     }
 
 
@@ -2035,6 +2366,83 @@ def held(entry, bank, deps):
     return KIND_HELD, entry['id'], entry['name'], height, radius, 0., rig, (mesh, mesh)
 
 
+def sample_glb_clip(model_glb, skel, clip_glb, clip_name, own, role):
+    """Amostra um clipe de GLB no espaço local das juntas de `skel` (inverso exato de solveWorld)."""
+    import species_mesh
+
+    animation = next((a for a in clip_glb.data.get('animations', ())
+                      if (a.get('name') or '').strip() == clip_name), None)
+    if animation is None:
+        raise ValueError(f'O clipe "{clip_name}" não existe no arquivo {clip_glb.filename}.')
+    start, stop, bad_interp = _animation_span(clip_glb, animation)
+    if start is None:
+        raise ValueError(f'O clipe "{clip_name}" não tem quadros em {clip_glb.filename}.')
+    if bad_interp:
+        raise ValueError(f'O clipe "{clip_name}" usa interpolação {", ".join(sorted(bad_interp))}. Exporte com LINEAR ou STEP.')
+    raw_duration = stop - start
+    if raw_duration > CLIP_SECONDS:
+        raise ValueError(f'O clipe "{clip_name}" dura {raw_duration:.1f} s; o limite é {CLIP_SECONDS} s.')
+    duration = max(raw_duration, 1.0 / CLIP_RATE)
+    count = max(2, math.ceil(duration * CLIP_RATE) + 1)
+    times = np.linspace(start, stop, count)
+
+    named = {skel.nodes[idx].get('name', ''): idx for idx in reversed(skel.tree)}
+    clip_nodes = clip_glb.data.get('nodes', ())
+    tracks = {}
+    for channel in animation.get('channels', ()):
+        target = channel.get('target', {}).get('node')
+        kind = channel.get('target', {}).get('path')
+        if target is None or kind not in species_mesh.CHANNELS or not (0 <= target < len(clip_nodes)):
+            continue
+        index = target if own else named.get(clip_nodes[target].get('name', ''))
+        if index not in skel.tree:
+            continue
+        sampler = animation['samplers'][channel['sampler']]
+        method = sampler.get('interpolation', 'LINEAR')
+        tracks.setdefault(index, {})[kind] = species_mesh._sample(
+            times, clip_glb.accessor(sampler['input'])[:, 0],
+            clip_glb.accessor(sampler['output']).astype(np.float64),
+            kind == 'rotation', method == 'STEP')
+    if not tracks:
+        raise ValueError(f'O clipe "{clip_name}" não move nenhum osso deste modelo.')
+
+    worlds = species_mesh._worlds(species_mesh.Model(skel.nodes, skel.tree, [], []), tracks, count)
+    num_joints = len(skel.joints)
+    matrices = np.empty((count, num_joints, 4, 4), dtype=np.float64)
+    for j, nid in enumerate(skel.joints):
+        matrices[:, j] = worlds[nid]
+    origin = matrices[:, :, :3, 3]
+    u, _, vh = np.linalg.svd(matrices[:, :, :3, :3])
+    rot = u @ vh
+    neg = np.linalg.det(rot) < 0
+    if np.any(neg):
+        u_neg = u[neg].copy()
+        u_neg[:, :, -1] *= -1.0
+        rot[neg] = u_neg @ vh[neg]
+
+    local_origin = np.empty((count, num_joints, 3), dtype=np.float64)
+    local_rot = np.empty((count, num_joints, 3, 3), dtype=np.float64)
+    for j, parent in enumerate(skel.parents):
+        if parent == -1:
+            local_origin[:, j] = origin[:, j]
+            local_rot[:, j] = rot[:, j]
+        else:
+            back = np.swapaxes(rot[:, parent], 1, 2)
+            local_origin[:, j] = np.einsum('fij,fj->fi', back, origin[:, j] - origin[:, parent])
+            local_rot[:, j] = back @ rot[:, j]
+
+    quats = actor_motion._matrix_quats(local_rot)
+    if not np.all(np.isfinite(local_origin)) or not np.all(np.isfinite(quats)):
+        raise ValueError(f'O clipe "{clip_name}" gerou valores não finitos.')
+    flips = np.where(np.sum(quats[1:] * quats[:-1], axis=2) < 0, -1.0, 1.0)
+    quats[1:] *= np.cumprod(flips, axis=0)[:, :, None]
+
+    frames = np.empty((count, num_joints, 7), dtype=np.float64)
+    frames[:, :, :3] = local_origin
+    frames[:, :, 3:7] = quats
+    return float(duration), np.ascontiguousarray(frames, dtype='<f4'), bool(actor_motion.clip_loops(role))
+
+
 def resident(entry, motion_dir, bank, deps):
     char_id = entry['id']
     char_name = entry['name']
@@ -2125,8 +2533,46 @@ def resident(entry, motion_dir, bank, deps):
     timed = [clip[1:] for clip in clips]
     if donor is not None:
         timed = borrow_clips(timed, mover, skel)
+    clip_map = dict(zip(names, timed))
+    explicit_clips = entry.get('clips') or {}
+    glb_changed = False
+    added_idle_from_glb = False
+    if donor is None:
+        for anim in glb.data.get('animations', ()):
+            anim_name = (anim.get('name') or '').strip()
+            role = actor_motion.auto_match_clip(anim_name)
+            if role is None or role in clip_map or role in explicit_clips:
+                continue
+            clip_map[role] = sample_glb_clip(glb, skel, glb, anim_name, own=True, role=role)
+            glb_changed = True
+            if role == 'idle':
+                added_idle_from_glb = True
+    for role, spec in explicit_clips.items():
+        if isinstance(spec, dict):
+            clip_path = spec['file'].resolve()
+            deps.add(clip_path)
+            clip_glb = SourceGlb(clip_path)
+            clip_map[role] = sample_glb_clip(glb, skel, clip_glb, spec['clip'], own=False, role=role)
+        else:
+            clip_map[role] = sample_glb_clip(glb, skel, glb, spec, own=True, role=role)
+        glb_changed = True
+        if role == 'idle':
+            added_idle_from_glb = True
+    if not glb_changed:
+        return (KIND_CHARACTER, char_id, char_name, default_height, default_radius, floor,
+                Rig(parents, bind, named_clips(names, timed), (roles, legs, soles, table)), (near, far))
+    if added_idle_from_glb:
+        clip_map.pop('repouso', None)
+    ordered = []
+    if 'idle' in clip_map:
+        ordered.append('idle')
+    elif 'repouso' in clip_map:
+        ordered.append('repouso')
+    for role in actor_motion.RESIDENT_CLIPS:
+        if role != 'idle' and role in clip_map:
+            ordered.append(role)
     return (KIND_CHARACTER, char_id, char_name, default_height, default_radius, floor,
-            Rig(parents, bind, named_clips(names, timed), (roles, legs, soles, table)), (near, far))
+            Rig(parents, bind, named_clips(ordered, [clip_map[k] for k in ordered]), (roles, legs, soles, table)), (near, far))
 
 
 def named_clips(names, clips):

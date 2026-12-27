@@ -313,6 +313,7 @@ std::vector<Editor::Action> Editor::actions(View& view) {
     add("Arquivo","Novo bairro...","",[this] { dialogName.clear(); dialog = Dialog::District; });
     add("Arquivo","Nova criatura...","",[this] { createSpecies(); });
     add("Arquivo","Importar modelo...","",[this] { importModel(); });
+    add("Arquivo","Importar personagem...","",[this] { castPanel.openImport(); });
     add("Arquivo","Exportar jogo","",[this] {
         if (request("occurrence",house,{{"op","export"}})) notify("Exportando o jogo. Acompanhe em Tarefas.");
     },modified() ? "Salve antes de exportar." : occurrences.exporting() ? "Já está exportando." : "");
@@ -1041,6 +1042,7 @@ void Editor::draw(View& view) {
         switching(view);
         arrivalBanner();
         followCreatures();
+        followCast(view);
     }
     dialogs();
     ImGui::PopStyleColor(6);

@@ -8,6 +8,7 @@ import ast
 from pathlib import Path
 import unittest
 
+import cast_cli
 import change
 import projects
 import species_cli
@@ -15,7 +16,7 @@ import works
 
 SCENE_DIR = Path(__file__).resolve().parent
 ENGINE_DIR = SCENE_DIR.parent
-AREAS = ('arrange', 'construction', 'district', 'species', 'occurrence', 'studio', 'editor')
+AREAS = ('arrange', 'construction', 'district', 'species', 'cast', 'occurrence', 'studio', 'editor')
 
 EXCEPTIONS = {
     ('editor', 'ready'): 'Só da janela: sonda se a geração em segundo plano do pacote terminou.',
@@ -25,6 +26,7 @@ EXCEPTIONS = {
     ('editor', 'restore'): 'Só da janela: descarta rascunho em memória e danos simulados; no terminal prévia não grava.',
     ('editor', 'open'): 'Só da janela: troca o lugar aberto na janela (no terminal usa-se --plan/--district; novo bairro entra com district).',
     ('occurrence', 'status'): 'Só da janela: sonda tarefas assíncronas de check/prepare/play; no terminal os comandos são síncronos.',
+    ('cast', 'status'): 'Só da janela: sonda a reconstrução em segundo plano do pacote de elenco; no terminal o comando é síncrono.',
 }
 
 
@@ -196,6 +198,33 @@ def _discover_district(read):
     return discovered, covered
 
 
+def _cast_cli_ops(read):
+    choices = _subcommands(cast_cli.register, 'cast')
+    wrapped = set()
+    for sub in choices.values():
+        handler = sub.get_default('handler')
+        if handler is not None and handler.__closure__:
+            wrapped.add(handler.__closure__[0].cell_contents.__name__)
+    tree = ast.parse(read('cast_cli.py'))
+    ops = set()
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name in wrapped:
+            for item in ast.walk(node):
+                if isinstance(item, ast.Dict):
+                    for key, value in zip(item.keys, item.values):
+                        if (isinstance(key, ast.Constant) and key.value == 'op'
+                                and isinstance(value, ast.Constant) and isinstance(value.value, str)):
+                            ops.add(value.value)
+    return ops
+
+
+def _discover_cast(read):
+    discovered = _extract_ops(read('cast.py'), 'request', {'op'}, class_name='Shelf')
+    if 'cast_cli' not in _dev_modules(read):
+        return discovered, set()
+    return discovered, _cast_cli_ops(read)
+
+
 def _discover_species(read):
     discovered = _extract_ops(read('species.py'), 'request', {'op'}, class_name='Shelf')
     if 'species_cli' not in _dev_modules(read):
@@ -267,6 +296,8 @@ def _discover_editor(read):
         covered.add('occurrence')
     if 'species_cli' in modules and _subcommands(species_cli.register, 'species'):
         covered.add('species')
+    if 'cast_cli' in modules and _subcommands(cast_cli.register, 'cast'):
+        covered.add('cast')
     return discovered, covered
 
 
@@ -275,6 +306,7 @@ DISCOVERERS = {
     'construction': _discover_construction,
     'district': _discover_district,
     'species': _discover_species,
+    'cast': _discover_cast,
     'occurrence': _discover_occurrence,
     'studio': _discover_studio,
     'editor': _discover_editor,
@@ -334,6 +366,10 @@ class ParityGuardTests(unittest.TestCase):
              "if op == 'list':",
              "if op == 'clonar_ficticio':\n            return {}\n        if op == 'list':",
              'clonar_ficticio'),
+            ('cast', 'cast.py',
+             "if op == 'list':",
+             "if op == 'exportar_ficticio':\n            return {}\n        if op == 'list':",
+             'exportar_ficticio'),
             ('occurrence', 'occurrence_editing.py',
              "if op == 'save':",
              "if op == 'arquivar_ficticio':\n            return {}\n        if op == 'save':",

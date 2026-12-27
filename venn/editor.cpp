@@ -63,6 +63,7 @@ std::string origin(std::string_view command, const nlohmann::json& operation) {
     if (command == "species")
         return operation.contains("consulta") ? "criatura/consulta/"+operation.at("id").get_ref<const std::string&>() :
                                                 "criatura/"+operation.at("op").get_ref<const std::string&>();
+    if (command == "cast") return "elenco/"+operation.at("op").get_ref<const std::string&>();
     return std::string(command);
 }
 } // namespace
@@ -659,7 +660,7 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
                 action == "construct" || action == "show" || action == "district";
     if (send) count = 1+std::ranges::count_if(std::span(objects).first(bakedCount),
         [&](const Object& o) { return o.pose != o.saved && !mesh.batches[o.range.batch].removed(); });
-    else if (action == "open" || action == "occurrence" || action == "species") count = 1;
+    else if (action == "open" || action == "occurrence" || action == "species" || action == "cast") count = 1;
     std::fprintf(out,"%s %u %td\n",command,active,count);
     if (send) for (size_t i = 0; i < bakedCount; ++i) {
         const auto& o = objects[i];
@@ -703,7 +704,9 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
             length = path.size();
             return true;
         };
-        if (action == "species") {
+        if (action == "cast") {
+            castPanel.refuse(operation, status);
+        } else if (action == "species") {
             if (operation.contains("consulta")) occurrences.learn(operation.at("id"),nullptr);
             else {
                 creatures.refuse(operation);
@@ -713,9 +716,9 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
             }
         } else for (size_t i = 0; i < objects.size(); ++i)
             if (entities.contains(objects[i].id) && cited(objects[i].id)) object = int(i);
-        if (action != "species" && draft.contains("rules"))
+        if (action != "species" && action != "cast" && draft.contains("rules"))
             for (const auto& [id,item] : draft.at("rules").items()) if (cited(id)) object = -1;
-        if (action != "species" && sheet.is_object()) for (const char* group : {"rooms","walls","members","stairs"})
+        if (action != "species" && action != "cast" && sheet.is_object()) for (const char* group : {"rooms","walls","members","stairs"})
             for (const auto& item : sheet.at(group)) if (cited(item.at("id"))) object = -1;
         const bool imported = action == "arrange" && (operation.at("op") == "import" || operation.at("op") == "reimport");
         if (object >= 0 && object != selected && action != "shaders" && action != "show" && action != "occurrence" &&
@@ -744,6 +747,10 @@ bool Editor::request(const char* command, uint32_t active, const Json& operation
         problems.resolve("cena/");
         problems.report("teste",{}); // Eram do lugar anterior.
         enter();
+        return true;
+    }
+    if (action == "cast") {
+        receiveCast(operation, Json::parse(text()));
         return true;
     }
     if (action == "species") {
@@ -1044,6 +1051,7 @@ bool Editor::step(bool redo) {
 
 void Editor::select(int index, bool extend) {
     library.release();
+    castPanel.release();
     rule.clear();
     element.clear();
     surface = {};

@@ -1,4 +1,5 @@
 #include "library_panel.hpp"
+#include "cast_panel.hpp"
 #include "editor_ui.hpp"
 #include "finishes.hpp"
 #include "text_input.hpp"
@@ -361,7 +362,7 @@ bool confirm(const char* button, const char* problem, bool enter) {
 } // namespace
 
 Json LibraryPanel::draw(const Contents& contents) {
-    constexpr const char* names[Categories] = {"Modelos","Prefabs","Materiais","Sons","Blueprints","Prontos","Criaturas"};
+    constexpr const char* names[Categories] = {"Modelos","Prefabs","Materiais","Sons","Blueprints","Prontos","Criaturas","Personagens"};
     Json action;
     ImGui::PushID("biblioteca");
     if (ImGui::BeginChild("##categorias",{px(118),0}))
@@ -379,7 +380,8 @@ Json LibraryPanel::draw(const Contents& contents) {
 }
 
 Json LibraryPanel::items(const Contents& contents) {
-    constexpr const char* hints[Categories] = {"Buscar modelo","Buscar prefab","Buscar material","Buscar som","Buscar blueprint","Buscar blueprint pronto","Buscar criatura"};
+    constexpr const char* hints[Categories] = {"Buscar modelo","Buscar prefab","Buscar material","Buscar som","Buscar blueprint","Buscar blueprint pronto","Buscar criatura","Buscar personagem"};
+    if (open == Characters) return contents.cast ? contents.cast->draw(contents.blocked) : Json{};
     if (open == Blueprints || open == Ready) {
         const auto side = [&](int which, const char* label) {
             ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(open == which ? ImGuiCol_Header : ImGuiCol_WindowBg));
@@ -481,7 +483,8 @@ Json LibraryPanel::grid(const Contents& contents, bool typing) {
             "Nenhum som contínuo disponível.",
             "Nenhum blueprint neste projeto. Veja os Prontos ou crie um no espaço Blueprint.",
             "Nenhum blueprint pronto nesta engine.",
-            "Nenhuma espécie ainda. Use Nova criatura."};
+            "Nenhuma espécie ainda. Use Nova criatura.",
+            ""};
         state(any ? "Nada corresponde à busca." : none[open]);
         reveal = false;
         return {};
@@ -534,7 +537,7 @@ Json LibraryPanel::grid(const Contents& contents, bool typing) {
     if (chosen >= 0) tab.selected = *keys[chosen];
     if (used >= 0 && open == Species) return {{"op","species"},{"name",*keys[used]}};
     if (used >= 0 && !contents.blocked) {
-        constexpr const char* ops[Categories] = {"place","instantiate","material","create_sound","blueprint","ready",nullptr};
+        constexpr const char* ops[Categories] = {"place","instantiate","material","create_sound","blueprint","ready",nullptr,nullptr};
         return {{"op",ops[open]},{open == Sounds ? "clip" : "name",*keys[used]}};
     }
     if (chosen >= 0 && picture) return {{"op","inspect"}};
@@ -542,7 +545,7 @@ Json LibraryPanel::grid(const Contents& contents, bool typing) {
 }
 
 bool LibraryPanel::card(const Contents& contents, const std::string& id, float width, float height) {
-    constexpr const char* payloads[Categories] = {"VENN_MODEL","VENN_PREFAB","VENN_MATERIAL","VENN_SOUND","VENN_BLUEPRINT","VENN_READY","VENN_SPECIES"};
+    constexpr const char* payloads[Categories] = {"VENN_MODEL","VENN_PREFAB","VENN_MATERIAL","VENN_SOUND","VENN_BLUEPRINT","VENN_READY","VENN_SPECIES","VENN_CHARACTER"};
     auto& tab = tabs[open];
     const bool selected = id == tab.selected;
     const auto& entry = open == Models ? field(contents.catalog,id) :

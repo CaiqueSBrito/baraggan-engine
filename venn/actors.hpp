@@ -171,6 +171,8 @@ public:
     // `species`: pacotes de uma espécie cada; id repetido substitui o modelo anterior.
     explicit Actors(const std::filesystem::path& package, std::span<const std::filesystem::path> species = {});
     ~Actors();
+    // Recarrega o pacote do elenco preservando espécies, solo, quedas e perfil de movimento.
+    void reload(const std::filesystem::path& package);
 
     void setGround(Ground); // Sem ela, cada corpo pisa num plano na altura dos próprios pés.
     // Perfis de movimento por cima dos do pacote, chave a chave e campo a campo, já no próximo quadro; vazio, volta a

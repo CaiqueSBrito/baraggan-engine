@@ -20,6 +20,7 @@ import acoustics
 import authoring
 import bake
 import blueprint
+import cast
 import construction
 import district
 import editing
@@ -487,6 +488,7 @@ class Session:
         self.packages = Packages(directory, index)
         self.desk = occurrence_editing.Desk(directory)
         self.shelf = species.Shelf(project.CREATURES, project.SCENES, directory, project.BUILD / 'especies')
+        self.cast = cast.Shelf()
         self.loading = None  # Geração do próximo lugar.
         self.created = None  # Bairro criado por um `open` ainda em curso.
         self.view = None
@@ -496,6 +498,7 @@ class Session:
         return self
 
     def __exit__(self, *_):
+        self.cast.close()
         self.packages.oven.close()
 
     def locate(self, place, wait=False):
@@ -591,6 +594,8 @@ class Session:
             return stage.block(self.desk.request(json.loads(rows.pop())))
         if command == 'species':
             return stage.block(self.shelf.request(json.loads(rows.pop())))
+        if command == 'cast':
+            return stage.block(self.cast.request(json.loads(rows.pop())))
         if command == 'shaders':
             compile_shaders()
             return b''

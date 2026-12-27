@@ -1889,6 +1889,20 @@ bool Renderer::loadPackage(const char* path) {
     return reset;
 }
 
+void Renderer::reloadActors() {
+    auto& s = *state;
+    if (!s.actors) return;
+    s.gpu.device->waitIdle();
+    s.deform.emplace(s.gpu, *s.actors);
+    for (auto& f : s.frames) f.characters = {};
+    if (s.feed) s.feed->frame.characters = {};
+    s.rays.reset();
+    s.active->worldMeshes[0] = nullptr;
+    s.describeFrames();
+    s.historyReady = false;
+    s.probeTime = -1;
+}
+
 bool Renderer::vsync() const { return state->mode == vk::PresentModeKHR::eFifo; }
 
 void Renderer::setVSync(bool enabled) {

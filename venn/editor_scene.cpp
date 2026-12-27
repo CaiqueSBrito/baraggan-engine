@@ -216,6 +216,7 @@ void Editor::drop(const ImGuiPayload& payload, const View& view, vec3 ray) {
         else if (payload.IsDataType("VENN_READY")) useReady(objects[found.front().object].id,name);
         else bindBlueprint(objects[found.front().object].id,name);
     } else if (payload.IsDataType("VENN_SPECIES")) placeCreature(name,at);
+    else if (payload.IsDataType("VENN_CHARACTER")) placeCharacter(name,at,view);
 }
 
 void Editor::overview(View& view) {

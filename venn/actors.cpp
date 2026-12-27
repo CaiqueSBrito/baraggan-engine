@@ -2628,6 +2628,8 @@ struct Actors::Data {
     std::optional<size_t> castCreature; // A que ocupa o slot da criatura no estado.
     std::optional<size_t> playerModel;
     std::optional<Captures> captures;
+    std::vector<std::filesystem::path> speciesPaths;
+    nlohmann::json motionOverlay;
     // Personagens postos na planta e criaturas: o mesmo modelo pode aparecer várias vezes.
     struct Placed { size_t model; uint32_t seed; Motion motion; };
     ById<Placed> placed;
@@ -2689,6 +2691,7 @@ void Actors::Data::arrange() {
 
 Actors::Actors(const std::filesystem::path& package, std::span<const std::filesystem::path> species)
     : data(std::make_unique<Data>()) {
+    data->speciesPaths.assign(species.begin(), species.end());
     std::vector<Package> packages;
     packages.reserve(1 + species.size());
     packages.emplace_back(package, false);
@@ -2825,8 +2828,24 @@ Actors::Actors(const std::filesystem::path& package, std::span<const std::filesy
 
 Actors::~Actors() = default;
 
+void Actors::reload(const std::filesystem::path& package) {
+    Actors fresh(package, data->speciesPaths);
+    fresh.data->ground = data->ground;
+    fresh.data->falls = data->falls;
+    if (!data->motionOverlay.is_null() && !data->motionOverlay.empty()) {
+        fresh.data->captures->profiles.overlay(data->motionOverlay);
+        fresh.data->motionOverlay = data->motionOverlay;
+    }
+    const uint64_t nextRevision = std::max<uint64_t>(data->indexRevision, fresh.data->indexRevision) + 1;
+    data.swap(fresh.data);
+    data->indexRevision = nextRevision;
+}
+
 void Actors::setGround(Ground ground) { data->ground = std::move(ground); }
-void Actors::setMotion(const nlohmann::json& profiles) { data->captures->profiles.overlay(profiles); }
+void Actors::setMotion(const nlohmann::json& profiles) {
+    data->captures->profiles.overlay(profiles);
+    data->motionOverlay = profiles;
+}
 void Actors::setFalls(const ragdoll::Falls* falls) { data->falls = falls; }
 
 // O esqueleto de cada junta no mundo, lido da paleta do último quadro; perdida, a junta vira só origem.

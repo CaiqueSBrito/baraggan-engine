@@ -12,7 +12,9 @@ cujo esqueleto está em JOINTS e PARENTS.
 from pathlib import Path
 import lzma
 import math
+import re
 import struct
+import unicodedata
 
 import numpy as np
 
@@ -36,6 +38,77 @@ JOINTS = ('Hips', 'Chest', 'Chest2', 'Chest3', 'Chest4', 'Neck', 'Head',
 PARENTS = (-1, 0, 1, 2, 3, 4, 5, 4, 7, 8, 9, 4, 11, 12, 13, 0, 15, 16, 17, 0, 19, 20, 21)
 _BIN_FPS = 30
 _OUTPUT_RATE = 60.0
+
+# Papéis de clipe de residentes: (chave canônica, rótulo em poses.inc, loop padrão do GLB, apelidos normalizados).
+CLIP_ROLES = (
+    ('idle', 'Parado', True, ('idle', 'parado', 'repouso', 'rest', 'breathing', 'standidle')),
+    ('Carried', 'Carregado', True, ('carried', 'carregado', 'carry')),
+    ('Clean', 'Limpando', True, ('clean', 'cleaning', 'limpar', 'limpando')),
+    ('Die', 'Morrendo', False, ('die', 'death', 'dying', 'morrer', 'morrendo', 'morte')),
+    ('Drink', 'Bebendo', True, ('drink', 'drinking', 'beber', 'bebendo')),
+    ('Eat', 'Comendo', True, ('eat', 'eating', 'comer', 'comendo')),
+    ('Fall', 'Caindo', False, ('fall', 'falling', 'cair', 'caindo', 'queda')),
+    ('Fear', 'Medo', True, ('fear', 'scared', 'afraid', 'medo', 'assustado')),
+    ('Lie', 'Deitado', False, ('lie', 'lying', 'lay', 'deitar', 'deitado')),
+    ('Pain', 'Dor', True, ('pain', 'hurt', 'injured', 'dor', 'ferido')),
+    ('Shock', 'Choque', True, ('shock', 'shocked', 'choque', 'chocado')),
+    ('Sit', 'Sentado', False, ('sit', 'sitting', 'seated', 'sentar', 'sentado')),
+    ('Sleep', 'Dormindo', True, ('sleep', 'sleeping', 'dormir', 'dormindo')),
+    ('Stand', 'Em pé', False, ('stand', 'standing', 'standup', 'levantar', 'empe')),
+    ('Talk', 'Falando', True, ('talk', 'talking', 'speak', 'speaking', 'falar', 'falando', 'conversar', 'conversando')),
+    ('Turn', 'Virando', True, ('turn', 'turning', 'virar', 'virando')),
+    ('Wake', 'Acordando', False, ('wake', 'waking', 'wakeup', 'acordar', 'acordando')),
+)
+
+
+def _normalize_role(name):
+    ascii_text = unicodedata.normalize('NFKD', str(name)).encode('ascii', 'ignore').decode('ascii').lower()
+    return re.sub(r'[_\-\s]+', '', ascii_text)
+
+
+_ROLE_INFO = {key: (label, loop, aliases) for key, label, loop, aliases in CLIP_ROLES}
+_ROLE_BY_NORM = {}
+_ALIAS_TO_ROLE = {}
+for _key, _label, _loop, _aliases in CLIP_ROLES:
+    _ROLE_BY_NORM[_normalize_role(_key)] = _key
+    _ROLE_BY_NORM[_normalize_role(_label)] = _key
+    for _alias in _aliases:
+        _norm = _normalize_role(_alias)
+        _ROLE_BY_NORM[_norm] = _key
+        _ALIAS_TO_ROLE[_norm] = _key
+
+
+def role_label(role):
+    return _ROLE_INFO[role][0]
+
+
+def clip_loops(role):
+    return _ROLE_INFO[role][1]
+
+
+def resolve_role(name):
+    if not isinstance(name, str) or not name.strip():
+        return None
+    return _ROLE_BY_NORM.get(_normalize_role(name))
+
+
+def auto_match_clip(clip_name):
+    if not isinstance(clip_name, str) or not clip_name.strip():
+        return None
+    cleaned = clip_name.strip().rsplit('|', 1)[-1].rsplit(':', 1)[-1].strip()
+    if not cleaned:
+        return None
+    whole = _normalize_role(cleaned)
+    if whole in _ALIAS_TO_ROLE:
+        return _ALIAS_TO_ROLE[whole]
+    tokens = [tok for tok in re.split(r'[_\-\s]+', cleaned) if tok]
+    if tokens:
+        return _ALIAS_TO_ROLE.get(_normalize_role(tokens[-1]))
+    return None
+
+
+def auto_role_names():
+    return {label: list(aliases) for _, label, _, aliases in CLIP_ROLES}
 
 _RUNTIME_SECTIONS = {
     'm_RotationCurves': ('rotation', 4),

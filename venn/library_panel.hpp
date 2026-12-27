@@ -6,6 +6,7 @@
 #include <vector>
 
 namespace venn {
+class CastPanel;
 // Itens que o autor põe na cena. Só mostra e devolve ações; quem altera a cena é o editor.
 struct LibraryPanel {
     // Dados do editor emprestados por um quadro. `blocked` diz por que nada pode ser inserido agora e
@@ -15,6 +16,7 @@ struct LibraryPanel {
         const char* blocked = nullptr;
         const nlohmann::json* species = nullptr;
         const char* homeless = nullptr;
+        CastPanel* cast = nullptr;
     };
     // `op`: place, instantiate, create_sound, material, blueprint, ready (blueprint pronto), inspect, pick (escolher arquivo),
     // species (abrir a espécie) ou new_species.
@@ -28,7 +30,7 @@ struct LibraryPanel {
     nlohmann::json importForm(const Contents& contents);
 
 private:
-    enum Category { Models, Prefabs, Materials, Sounds, Blueprints, Ready, Species, Categories };
+    enum Category { Models, Prefabs, Materials, Sounds, Blueprints, Ready, Species, Characters, Categories };
     struct Tab { std::string query, selected; };
     std::array<Tab,Categories> tabs;
     int open = Models;

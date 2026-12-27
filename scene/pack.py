@@ -253,6 +253,9 @@ def _digest_elenco():
     for item in (*catalog['characters'], *catalog['extras'], *catalog['held']):
         if isinstance(item.get('file'), str):
             _collect_file_fast(hasher, f'elenco/{item["file"]}', cast.locate(item['file']))
+        for spec in (item.get('clips') or {}).values():
+            if isinstance(spec, dict) and isinstance(spec.get('file'), str):
+                _collect_file_fast(hasher, f'elenco/{spec["file"]}', cast.locate(spec['file']))
     for extra in catalog['extras']:
         species = extra.get('species')
         if extra.get('kind') == 'creature' and isinstance(species, str):

@@ -6,6 +6,7 @@
 #include "studio.hpp"
 #include "graph_editor.hpp"
 #include "library_panel.hpp"
+#include "cast_panel.hpp"
 #include "dialogue_panel.hpp"
 #include "fallen.hpp"
 #include "floorplan.hpp"
@@ -313,6 +314,17 @@ private:
     bool askingSpecies = false;
     Json speciesJob;                 // Operação demorada, à espera de a tarefa aparecer na tela.
     int speciesDelay = 0;
+    // Elenco (editor_cast.cpp).
+    CastPanel castPanel;
+    bool castRebuilding = false;
+    uint64_t castRevision = 0;
+    double nextCastCheck = 0;
+    void useCast(Json action, const View& view);
+    void offerCastFile(const std::string& target, std::string path);
+    void receiveCast(const Json& operation, const Json& reply);
+    void reloadCast(const std::string& packagePath);
+    void followCast(const View& view);
+    void placeCharacter(const std::string& id, glm::vec3 at, const View& view);
     // Blueprints (editor_blueprint.cpp).
     void graphSpace(View& view);
     void answer(const GraphEditor::Reply& reply); // O que o quadro e o inspetor pedem em comum.

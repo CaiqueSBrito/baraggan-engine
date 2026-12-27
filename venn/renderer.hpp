@@ -59,6 +59,7 @@ public:
     // Farol do veículo; potência zero apaga.
     void headlight(int vehicle, glm::vec3 position, glm::vec3 direction, float power);
     bool loadPackage(const char* path);
+    void reloadActors();
     bool vsync() const;
     void setVSync(bool enabled);
     const char* unlockedMode() const; // Nulo se a superfície exigir FIFO.

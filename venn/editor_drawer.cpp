@@ -68,6 +68,10 @@ void Editor::showLibrary(const std::string& name, bool prefab) {
 
 bool Editor::itemInspector() {
     Json action;
+    if (castPanel.inspector(insertBlocked(), action)) {
+        if (!action.is_null()) useCast(std::move(action), View{});
+        return true;
+    }
     if (!library.inspector({catalog,draft,layers,clips,ready,insertBlocked()},action)) return false;
     if (!action.is_null()) importing = std::move(action);
     return true;
@@ -78,8 +82,11 @@ const char* Editor::insertBlocked() const {
 }
 
 void Editor::importModel(const std::string& target) {
-    if (const char* why = target.empty() ? insertBlocked() : nullptr) return notify(why);
-    static constexpr SDL_DialogFileFilter filters[] = {{"Modelo glTF","glb;gltf"}}, single[] = {{"Modelo glTF em um arquivo","glb"}};
+    const bool forCast = target == "cast_model" || target == "cast_clips";
+    if (const char* why = (target.empty() ? insertBlocked() : nullptr)) return notify(why);
+    static constexpr SDL_DialogFileFilter filters[] = {{"Modelo glTF","glb;gltf"}},
+        single[] = {{"Modelo glTF em um arquivo","glb"}},
+        castFilters[] = {{"Personagem 3D","glb;gltf;fbx"}};
     {
         const std::scoped_lock guard(picker.lock);
         if (picker.open) return;
@@ -88,7 +95,8 @@ void Editor::importModel(const std::string& target) {
     importTarget = target;
     importSpecies = creatures.opened();
     const auto id = SDL_WindowID(reinterpret_cast<std::intptr_t>(ImGui::GetMainViewport()->PlatformHandle));
-    SDL_ShowOpenFileDialog(chosen,nullptr,SDL_GetWindowFromID(id),target.empty() ? filters : single,1,nullptr,false);
+    SDL_ShowOpenFileDialog(chosen,nullptr,SDL_GetWindowFromID(id),
+                           forCast ? castFilters : (target.empty() ? filters : single),1,nullptr,false);
 }
 
 void Editor::importWindow() {
@@ -103,6 +111,7 @@ void Editor::importWindow() {
     if (path) {
         problems.report("seletor",{});
         if (importTarget.empty()) library.offer(std::move(*path),contents);
+        else if (importTarget == "cast_model" || importTarget == "cast_clips") offerCastFile(importTarget, std::move(*path));
         else if (creatures.opened() == importSpecies) speciesJob = {{"op","import"},{"alvo",importTarget},{"arquivo",*path}};
         else notify("Outra criatura foi aberta durante a escolha do arquivo. Importe de novo.");
     }
@@ -123,6 +132,10 @@ void Editor::importWindow() {
 
 void Editor::useLibrary(Json action, const View& view) {
     const std::string op = action.at("op");
+    if (op == "cast_inspect" || op == "cast_pick" || op == "cast_place" ||
+        op == "check" || op == "add" || op == "set" || op == "remove" || op == "undo") {
+        return useCast(std::move(action), view);
+    }
     if (op == "inspect") {
         select(-1);
         return library.inspect();
@@ -193,7 +206,8 @@ void Editor::drawer(View& view) {
         if (ImGui::BeginChild("##conteudo")) {
             if (shelf == Shelf::Library) {
                 auto action = library.draw({catalog,draft,layers,clips,ready,insertBlocked(),&creatures.listing(),
-                                            occurrences.active() ? nullptr : "Abra uma ocorrência na barra para pôr uma criatura na cena."});
+                                            occurrences.active() ? nullptr : "Abra uma ocorrência na barra para pôr uma criatura na cena.",
+                                            &castPanel});
                 if (!action.is_null()) useLibrary(std::move(action),view);
             } else if (shelf == Shelf::Problems) problemList(view);
             else taskList();
