@@ -1,98 +1,2354 @@
 {
   "formato": 1,
   "id": "rota-guiada",
-  "versao": 1,
+  "versao": 2,
   "titulo": "Rota guiada",
   "grupo": "Aprendizado",
-  "descricao": "Mostra um objetivo por vez: o primeiro até o evento escolhido, o segundo até a partida ter resultado e o terceiro até o outro evento.",
+  "descricao": "Mostra até seis objetivos em ordem. Cada passo avança no evento escolhido (use inicio para avançar logo após a abertura, ou partida.encerrou para esperar o fim da partida). Objetivo vazio encerra a rota.",
   "dono": "regra",
   "refs": {},
   "dados": {},
   "ajustes": {
     "objetivo_1": {
-      "titulo": "Primeiro objetivo"
+      "titulo": "Objetivo 1",
+      "descricao": "Primeiro objetivo da rota. Vazio, a rota não começa."
+    },
+    "tecla_1": {
+      "titulo": "Tecla do objetivo 1",
+      "descricao": "ID de ação ou texto curto de tecla mostrado no objetivo 1."
     },
     "evento_1": {
-      "titulo": "Evento do primeiro",
-      "descricao": "O evento que cumpre o primeiro objetivo."
+      "titulo": "Evento do objetivo 1",
+      "descricao": "Evento que cumpre o objetivo 1. Use inicio para avançar logo após a abertura, ou partida.encerrou para esperar o fim da partida."
     },
     "objetivo_2": {
-      "titulo": "Segundo objetivo"
+      "titulo": "Objetivo 2",
+      "descricao": "Segundo objetivo. Vazio encerra a rota antes dele."
+    },
+    "tecla_2": {
+      "titulo": "Tecla do objetivo 2",
+      "descricao": "ID de ação ou texto curto de tecla mostrado no objetivo 2."
+    },
+    "evento_2": {
+      "titulo": "Evento do objetivo 2",
+      "descricao": "Evento que cumpre o objetivo 2."
     },
     "objetivo_3": {
-      "titulo": "Terceiro objetivo"
+      "titulo": "Objetivo 3",
+      "descricao": "Terceiro objetivo. Vazio encerra a rota antes dele."
+    },
+    "tecla_3": {
+      "titulo": "Tecla do objetivo 3",
+      "descricao": "ID de ação ou texto curto de tecla mostrado no objetivo 3."
     },
     "evento_3": {
-      "titulo": "Evento do terceiro",
-      "descricao": "O evento que cumpre o terceiro objetivo."
+      "titulo": "Evento do objetivo 3",
+      "descricao": "Evento que cumpre o objetivo 3."
+    },
+    "objetivo_4": {
+      "titulo": "Objetivo 4",
+      "descricao": "Quarto objetivo. Vazio encerra a rota antes dele."
+    },
+    "tecla_4": {
+      "titulo": "Tecla do objetivo 4",
+      "descricao": "ID de ação ou texto curto de tecla mostrado no objetivo 4."
+    },
+    "evento_4": {
+      "titulo": "Evento do objetivo 4",
+      "descricao": "Evento que cumpre o objetivo 4."
+    },
+    "objetivo_5": {
+      "titulo": "Objetivo 5",
+      "descricao": "Quinto objetivo. Vazio encerra a rota antes dele."
+    },
+    "tecla_5": {
+      "titulo": "Tecla do objetivo 5",
+      "descricao": "ID de ação ou texto curto de tecla mostrado no objetivo 5."
+    },
+    "evento_5": {
+      "titulo": "Evento do objetivo 5",
+      "descricao": "Evento que cumpre o objetivo 5."
+    },
+    "objetivo_6": {
+      "titulo": "Objetivo 6",
+      "descricao": "Sexto objetivo. Vazio encerra a rota antes dele."
+    },
+    "tecla_6": {
+      "titulo": "Tecla do objetivo 6",
+      "descricao": "ID de ação ou texto curto de tecla mostrado no objetivo 6."
+    },
+    "evento_6": {
+      "titulo": "Evento do objetivo 6",
+      "descricao": "Evento que cumpre o objetivo 6."
+    },
+    "aviso_pular": {
+      "titulo": "Aviso ao pular",
+      "descricao": "Texto mostrado ao encerrar a rota com o evento pular_rota. Vazio, não aparece nada."
+    },
+    "tempo_aviso": {
+      "titulo": "Tempo do aviso",
+      "descricao": "Quanto tempo o aviso fica na tela.",
+      "min": 0,
+      "max": 30,
+      "unidade": "s"
     }
   },
   "graph": {
     "formato": 2,
     "nodes": [
-      {"id": "inicio", "type": "evento.inicio", "values": {}, "x": 292, "y": 12},
-      {"id": "mostrar_1", "type": "tela.objetivo", "values": {"tecla": "collect"}, "x": 572, "y": 12},
-      {"id": "ler_objetivo_1", "type": "variavel.ler", "values": {}, "variavel": "objetivo_1", "x": 292, "y": 110},
-      {"id": "cumpriu_1", "type": "evento.recebido", "values": {}, "x": 292, "y": 238},
-      {"id": "ler_evento_1", "type": "variavel.ler", "values": {}, "variavel": "evento_1", "x": 12, "y": 238},
-      {"id": "antes_2", "type": "valor.comparar", "values": {"b": 2}, "operacao": "<", "x": 292, "y": 384},
-      {"id": "ler_passo", "type": "variavel.ler", "values": {}, "variavel": "passo", "x": 12, "y": 336},
-      {"id": "se_antes_2", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 238},
-      {"id": "numero_2", "type": "valor.somar", "values": {"a": 2, "b": 0}, "x": 572, "y": 360},
-      {"id": "avancar_2", "type": "variavel.gravar", "values": {}, "variavel": "passo", "x": 852, "y": 238},
-      {"id": "mostrar_2", "type": "tela.objetivo", "values": {}, "x": 1132, "y": 238},
-      {"id": "ler_objetivo_2", "type": "variavel.ler", "values": {}, "variavel": "objetivo_2", "x": 852, "y": 360},
-      {"id": "cumpriu_2", "type": "partida.encerrou", "values": {}, "x": 292, "y": 536},
-      {"id": "antes_3", "type": "valor.comparar", "values": {"b": 3}, "operacao": "<", "x": 292, "y": 658},
-      {"id": "ler_passo_2", "type": "variavel.ler", "values": {}, "variavel": "passo", "x": 12, "y": 536},
-      {"id": "se_antes_3", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 536},
-      {"id": "numero_3", "type": "valor.somar", "values": {"a": 3, "b": 0}, "x": 572, "y": 658},
-      {"id": "avancar_3", "type": "variavel.gravar", "values": {}, "variavel": "passo", "x": 852, "y": 536},
-      {"id": "mostrar_3", "type": "tela.objetivo", "values": {"tecla": "talk"}, "x": 1132, "y": 536},
-      {"id": "ler_objetivo_3", "type": "variavel.ler", "values": {}, "variavel": "objetivo_3", "x": 852, "y": 658},
-      {"id": "cumpriu_3", "type": "evento.recebido", "values": {}, "x": 292, "y": 810},
-      {"id": "ler_evento_3", "type": "variavel.ler", "values": {}, "variavel": "evento_3", "x": 12, "y": 810},
-      {"id": "no_terceiro", "type": "valor.comparar", "values": {"b": 3}, "operacao": "=", "x": 292, "y": 956},
-      {"id": "ler_passo_3", "type": "variavel.ler", "values": {}, "variavel": "passo", "x": 12, "y": 908},
-      {"id": "se_no_terceiro", "type": "fluxo.condicao", "values": {}, "x": 572, "y": 810},
-      {"id": "numero_4", "type": "valor.somar", "values": {"a": 4, "b": 0}, "x": 572, "y": 932},
-      {"id": "avancar_4", "type": "variavel.gravar", "values": {}, "variavel": "passo", "x": 852, "y": 810},
-      {"id": "tirar", "type": "tela.objetivo", "values": {"texto": ""}, "x": 1132, "y": 810}
+      {
+        "id": "se_ativa",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 4512,
+        "y": 12
+      },
+      {
+        "id": "ler_rota_pendente",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "rota_pendente",
+        "x": 4512,
+        "y": 120
+      },
+      {
+        "id": "se_p0",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 4812,
+        "y": 12
+      },
+      {
+        "id": "se_p0_teste",
+        "type": "valor.comparar",
+        "values": {
+          "b": 0
+        },
+        "operacao": "=",
+        "x": 4812,
+        "y": 120
+      },
+      {
+        "id": "ler_passo_rota",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "passo_rota",
+        "x": 4812,
+        "y": 228
+      },
+      {
+        "id": "tem_p0",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 5112,
+        "y": 12
+      },
+      {
+        "id": "tem_p0_teste",
+        "type": "valor.comparar_texto",
+        "values": {
+          "b": ""
+        },
+        "x": 5112,
+        "y": 120
+      },
+      {
+        "id": "ler_objetivo_1",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "objetivo_1",
+        "x": 5112,
+        "y": 228
+      },
+      {
+        "id": "tela_p0",
+        "type": "tela.objetivo",
+        "values": {},
+        "x": 5412,
+        "y": 12
+      },
+      {
+        "id": "ler_objetivo_1_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "objetivo_1",
+        "x": 5412,
+        "y": 144
+      },
+      {
+        "id": "ler_tecla_1",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tecla_1",
+        "x": 5412,
+        "y": 228
+      },
+      {
+        "id": "se_p1",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 5112,
+        "y": 312
+      },
+      {
+        "id": "se_p1_teste",
+        "type": "valor.comparar",
+        "values": {
+          "b": 1
+        },
+        "operacao": "=",
+        "x": 5112,
+        "y": 420
+      },
+      {
+        "id": "ler_passo_rota_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "passo_rota",
+        "x": 5112,
+        "y": 528
+      },
+      {
+        "id": "tem_p1",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 5412,
+        "y": 312
+      },
+      {
+        "id": "tem_p1_teste",
+        "type": "valor.comparar_texto",
+        "values": {
+          "b": ""
+        },
+        "x": 5412,
+        "y": 420
+      },
+      {
+        "id": "ler_objetivo_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "objetivo_2",
+        "x": 5412,
+        "y": 528
+      },
+      {
+        "id": "tela_p1",
+        "type": "tela.objetivo",
+        "values": {},
+        "x": 5712,
+        "y": 12
+      },
+      {
+        "id": "ler_objetivo_2_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "objetivo_2",
+        "x": 5712,
+        "y": 144
+      },
+      {
+        "id": "ler_tecla_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tecla_2",
+        "x": 5712,
+        "y": 228
+      },
+      {
+        "id": "se_p2",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 5412,
+        "y": 612
+      },
+      {
+        "id": "se_p2_teste",
+        "type": "valor.comparar",
+        "values": {
+          "b": 2
+        },
+        "operacao": "=",
+        "x": 5412,
+        "y": 720
+      },
+      {
+        "id": "ler_passo_rota_3",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "passo_rota",
+        "x": 5412,
+        "y": 828
+      },
+      {
+        "id": "tem_p2",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 5712,
+        "y": 312
+      },
+      {
+        "id": "tem_p2_teste",
+        "type": "valor.comparar_texto",
+        "values": {
+          "b": ""
+        },
+        "x": 5712,
+        "y": 420
+      },
+      {
+        "id": "ler_objetivo_3",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "objetivo_3",
+        "x": 5712,
+        "y": 528
+      },
+      {
+        "id": "tela_p2",
+        "type": "tela.objetivo",
+        "values": {},
+        "x": 6012,
+        "y": 12
+      },
+      {
+        "id": "ler_objetivo_3_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "objetivo_3",
+        "x": 6012,
+        "y": 144
+      },
+      {
+        "id": "ler_tecla_3",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tecla_3",
+        "x": 6012,
+        "y": 228
+      },
+      {
+        "id": "se_p3",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 5712,
+        "y": 612
+      },
+      {
+        "id": "se_p3_teste",
+        "type": "valor.comparar",
+        "values": {
+          "b": 3
+        },
+        "operacao": "=",
+        "x": 5712,
+        "y": 720
+      },
+      {
+        "id": "ler_passo_rota_4",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "passo_rota",
+        "x": 5712,
+        "y": 828
+      },
+      {
+        "id": "tem_p3",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 6012,
+        "y": 312
+      },
+      {
+        "id": "tem_p3_teste",
+        "type": "valor.comparar_texto",
+        "values": {
+          "b": ""
+        },
+        "x": 6012,
+        "y": 420
+      },
+      {
+        "id": "ler_objetivo_4",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "objetivo_4",
+        "x": 6012,
+        "y": 528
+      },
+      {
+        "id": "tela_p3",
+        "type": "tela.objetivo",
+        "values": {},
+        "x": 6312,
+        "y": 12
+      },
+      {
+        "id": "ler_objetivo_4_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "objetivo_4",
+        "x": 6312,
+        "y": 144
+      },
+      {
+        "id": "ler_tecla_4",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tecla_4",
+        "x": 6312,
+        "y": 228
+      },
+      {
+        "id": "se_p4",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 6012,
+        "y": 612
+      },
+      {
+        "id": "se_p4_teste",
+        "type": "valor.comparar",
+        "values": {
+          "b": 4
+        },
+        "operacao": "=",
+        "x": 6012,
+        "y": 720
+      },
+      {
+        "id": "ler_passo_rota_5",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "passo_rota",
+        "x": 6012,
+        "y": 828
+      },
+      {
+        "id": "tem_p4",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 6312,
+        "y": 312
+      },
+      {
+        "id": "tem_p4_teste",
+        "type": "valor.comparar_texto",
+        "values": {
+          "b": ""
+        },
+        "x": 6312,
+        "y": 420
+      },
+      {
+        "id": "ler_objetivo_5",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "objetivo_5",
+        "x": 6312,
+        "y": 528
+      },
+      {
+        "id": "tela_p4",
+        "type": "tela.objetivo",
+        "values": {},
+        "x": 6612,
+        "y": 12
+      },
+      {
+        "id": "ler_objetivo_5_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "objetivo_5",
+        "x": 6612,
+        "y": 144
+      },
+      {
+        "id": "ler_tecla_5",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tecla_5",
+        "x": 6612,
+        "y": 228
+      },
+      {
+        "id": "se_p5",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 6312,
+        "y": 612
+      },
+      {
+        "id": "se_p5_teste",
+        "type": "valor.comparar",
+        "values": {
+          "b": 5
+        },
+        "operacao": "=",
+        "x": 6312,
+        "y": 720
+      },
+      {
+        "id": "ler_passo_rota_6",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "passo_rota",
+        "x": 6312,
+        "y": 828
+      },
+      {
+        "id": "tem_p5",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 6612,
+        "y": 312
+      },
+      {
+        "id": "tem_p5_teste",
+        "type": "valor.comparar_texto",
+        "values": {
+          "b": ""
+        },
+        "x": 6612,
+        "y": 420
+      },
+      {
+        "id": "ler_objetivo_6",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "objetivo_6",
+        "x": 6612,
+        "y": 528
+      },
+      {
+        "id": "tela_p5",
+        "type": "tela.objetivo",
+        "values": {},
+        "x": 6912,
+        "y": 12
+      },
+      {
+        "id": "ler_objetivo_6_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "objetivo_6",
+        "x": 6912,
+        "y": 144
+      },
+      {
+        "id": "ler_tecla_6",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tecla_6",
+        "x": 6912,
+        "y": 228
+      },
+      {
+        "id": "encerrar",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "rota_pendente",
+        "x": 612,
+        "y": 12
+      },
+      {
+        "id": "encerrar_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": true
+        },
+        "x": 612,
+        "y": 120
+      },
+      {
+        "id": "limpar",
+        "type": "tela.objetivo",
+        "values": {
+          "texto": ""
+        },
+        "x": 912,
+        "y": 12
+      },
+      {
+        "id": "inicio",
+        "type": "evento.inicio",
+        "values": {},
+        "x": 12,
+        "y": 12
+      },
+      {
+        "id": "se_tem_inicio",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 12
+      },
+      {
+        "id": "se_tem_inicio_teste",
+        "type": "valor.comparar_texto",
+        "values": {
+          "b": ""
+        },
+        "x": 312,
+        "y": 120
+      },
+      {
+        "id": "ler_objetivo_1_3",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "objetivo_1",
+        "x": 312,
+        "y": 228
+      },
+      {
+        "id": "ligar_rota",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "rota_pendente",
+        "x": 612,
+        "y": 204
+      },
+      {
+        "id": "ligar_rota_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": false
+        },
+        "x": 612,
+        "y": 312
+      },
+      {
+        "id": "zerar_passo",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "passo_rota",
+        "x": 912,
+        "y": 144
+      },
+      {
+        "id": "zerar_passo_valor",
+        "type": "valor.somar",
+        "values": {
+          "a": 0,
+          "b": 0
+        },
+        "x": 912,
+        "y": 252
+      },
+      {
+        "id": "mostrar_inicio",
+        "type": "tela.objetivo",
+        "values": {},
+        "x": 1212,
+        "y": 12
+      },
+      {
+        "id": "ler_objetivo_1_4",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "objetivo_1",
+        "x": 1212,
+        "y": 144
+      },
+      {
+        "id": "ler_tecla_1_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tecla_1",
+        "x": 1212,
+        "y": 228
+      },
+      {
+        "id": "se_passo_imediato",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 1512,
+        "y": 12
+      },
+      {
+        "id": "se_passo_imediato_teste",
+        "type": "valor.comparar_texto",
+        "values": {
+          "b": "inicio"
+        },
+        "x": 1512,
+        "y": 120
+      },
+      {
+        "id": "ler_evento_1",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "evento_1",
+        "x": 1512,
+        "y": 228
+      },
+      {
+        "id": "esperar_inicio",
+        "type": "fluxo.esperar",
+        "values": {
+          "segundos": 0
+        },
+        "x": 1812,
+        "y": 12
+      },
+      {
+        "id": "se_ainda_inicio",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 2112,
+        "y": 12
+      },
+      {
+        "id": "se_ainda_inicio_teste",
+        "type": "valor.e",
+        "values": {},
+        "x": 2112,
+        "y": 120
+      },
+      {
+        "id": "ler_rota_pendente_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "rota_pendente",
+        "x": 2112,
+        "y": 228
+      },
+      {
+        "id": "se_ainda_inicio_teste_b",
+        "type": "valor.comparar",
+        "values": {
+          "b": 0
+        },
+        "operacao": "=",
+        "x": 2112,
+        "y": 312
+      },
+      {
+        "id": "ler_passo_rota_7",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "passo_rota",
+        "x": 2112,
+        "y": 420
+      },
+      {
+        "id": "se_tem_p1_inicio",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 2412,
+        "y": 12
+      },
+      {
+        "id": "se_tem_p1_inicio_teste",
+        "type": "valor.comparar_texto",
+        "values": {
+          "b": ""
+        },
+        "x": 2412,
+        "y": 120
+      },
+      {
+        "id": "ler_objetivo_2_3",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "objetivo_2",
+        "x": 2412,
+        "y": 228
+      },
+      {
+        "id": "ir_p1",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "passo_rota",
+        "x": 2712,
+        "y": 12
+      },
+      {
+        "id": "ir_p1_valor",
+        "type": "valor.somar",
+        "values": {
+          "a": 1,
+          "b": 0
+        },
+        "x": 2712,
+        "y": 120
+      },
+      {
+        "id": "mostrar_p1_inicio",
+        "type": "tela.objetivo",
+        "values": {},
+        "x": 3012,
+        "y": 12
+      },
+      {
+        "id": "ler_objetivo_2_4",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "objetivo_2",
+        "x": 3012,
+        "y": 144
+      },
+      {
+        "id": "ler_tecla_2_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tecla_2",
+        "x": 3012,
+        "y": 228
+      },
+      {
+        "id": "se_saiu_cedo",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 3312,
+        "y": 12
+      },
+      {
+        "id": "se_saiu_cedo_teste",
+        "type": "valor.comparar_texto",
+        "values": {
+          "b": "saiu_do_veiculo"
+        },
+        "x": 3312,
+        "y": 120
+      },
+      {
+        "id": "ler_evento_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "evento_2",
+        "x": 3312,
+        "y": 228
+      },
+      {
+        "id": "esperar_em_pe",
+        "type": "fluxo.esperar",
+        "values": {
+          "segundos": 0.02
+        },
+        "x": 3612,
+        "y": 12
+      },
+      {
+        "id": "se_em_pe",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 3912,
+        "y": 12
+      },
+      {
+        "id": "se_em_pe_teste",
+        "type": "valor.e",
+        "values": {},
+        "x": 3912,
+        "y": 120
+      },
+      {
+        "id": "se_em_pe_teste_a",
+        "type": "valor.e",
+        "values": {},
+        "x": 3912,
+        "y": 228
+      },
+      {
+        "id": "ler_rota_pendente_3",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "rota_pendente",
+        "x": 3912,
+        "y": 336
+      },
+      {
+        "id": "se_em_pe_teste_a_b",
+        "type": "valor.comparar",
+        "values": {
+          "b": 1
+        },
+        "operacao": "=",
+        "x": 3912,
+        "y": 420
+      },
+      {
+        "id": "ler_passo_rota_8",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "passo_rota",
+        "x": 3912,
+        "y": 528
+      },
+      {
+        "id": "se_em_pe_teste_b",
+        "type": "valor.nao",
+        "values": {},
+        "x": 3912,
+        "y": 612
+      },
+      {
+        "id": "se_em_pe_teste_b_a",
+        "type": "jogador.sentado",
+        "values": {},
+        "x": 3912,
+        "y": 696
+      },
+      {
+        "id": "ir_p2_cedo",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "passo_rota",
+        "x": 4212,
+        "y": 12
+      },
+      {
+        "id": "ir_p2_cedo_valor",
+        "type": "valor.somar",
+        "values": {
+          "a": 2,
+          "b": 0
+        },
+        "x": 4212,
+        "y": 120
+      },
+      {
+        "id": "voltou",
+        "type": "partida.carregou",
+        "values": {},
+        "x": 12,
+        "y": 936
+      },
+      {
+        "id": "seq_voltou",
+        "type": "fluxo.sequencia",
+        "values": {},
+        "x": 312,
+        "y": 936
+      },
+      {
+        "id": "se_retomar_inicio",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 612,
+        "y": 936
+      },
+      {
+        "id": "se_retomar_inicio_teste",
+        "type": "valor.e",
+        "values": {},
+        "x": 612,
+        "y": 1044
+      },
+      {
+        "id": "se_retomar_inicio_teste_a",
+        "type": "valor.e",
+        "values": {},
+        "x": 612,
+        "y": 1152
+      },
+      {
+        "id": "ler_rota_pendente_4",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "rota_pendente",
+        "x": 612,
+        "y": 1260
+      },
+      {
+        "id": "se_retomar_inicio_teste_a_b",
+        "type": "valor.comparar",
+        "values": {
+          "b": 0
+        },
+        "operacao": "=",
+        "x": 612,
+        "y": 1344
+      },
+      {
+        "id": "ler_passo_rota_9",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "passo_rota",
+        "x": 612,
+        "y": 1452
+      },
+      {
+        "id": "se_retomar_inicio_teste_b",
+        "type": "valor.comparar_texto",
+        "values": {
+          "b": "inicio"
+        },
+        "x": 612,
+        "y": 1536
+      },
+      {
+        "id": "ler_evento_1_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "evento_1",
+        "x": 612,
+        "y": 1644
+      },
+      {
+        "id": "esperar_inicio_load",
+        "type": "fluxo.esperar",
+        "values": {
+          "segundos": 0
+        },
+        "x": 912,
+        "y": 936
+      },
+      {
+        "id": "cumpriu_1",
+        "type": "evento.recebido",
+        "values": {},
+        "x": 12,
+        "y": 1752
+      },
+      {
+        "id": "ler_evento_1_3",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "evento_1",
+        "x": 12,
+        "y": 1884
+      },
+      {
+        "id": "se_cumpriu_1",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 1752
+      },
+      {
+        "id": "se_cumpriu_1_teste",
+        "type": "valor.e",
+        "values": {},
+        "x": 312,
+        "y": 1860
+      },
+      {
+        "id": "ler_rota_pendente_5",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "rota_pendente",
+        "x": 312,
+        "y": 1968
+      },
+      {
+        "id": "se_cumpriu_1_teste_b",
+        "type": "valor.comparar",
+        "values": {
+          "b": 0
+        },
+        "operacao": "=",
+        "x": 312,
+        "y": 2052
+      },
+      {
+        "id": "ler_passo_rota_10",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "passo_rota",
+        "x": 312,
+        "y": 2160
+      },
+      {
+        "id": "avancar_1",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "passo_rota",
+        "x": 612,
+        "y": 1752
+      },
+      {
+        "id": "avancar_1_valor",
+        "type": "valor.somar",
+        "values": {
+          "a": 1,
+          "b": 0
+        },
+        "x": 612,
+        "y": 1860
+      },
+      {
+        "id": "cumpriu_2",
+        "type": "evento.recebido",
+        "values": {},
+        "x": 12,
+        "y": 2268
+      },
+      {
+        "id": "ler_evento_2_2",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "evento_2",
+        "x": 12,
+        "y": 2400
+      },
+      {
+        "id": "se_cumpriu_2",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 2268
+      },
+      {
+        "id": "se_cumpriu_2_teste",
+        "type": "valor.e",
+        "values": {},
+        "x": 312,
+        "y": 2376
+      },
+      {
+        "id": "ler_rota_pendente_6",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "rota_pendente",
+        "x": 312,
+        "y": 2484
+      },
+      {
+        "id": "se_cumpriu_2_teste_b",
+        "type": "valor.comparar",
+        "values": {
+          "b": 1
+        },
+        "operacao": "=",
+        "x": 312,
+        "y": 2568
+      },
+      {
+        "id": "ler_passo_rota_11",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "passo_rota",
+        "x": 312,
+        "y": 2676
+      },
+      {
+        "id": "avancar_2",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "passo_rota",
+        "x": 612,
+        "y": 2268
+      },
+      {
+        "id": "avancar_2_valor",
+        "type": "valor.somar",
+        "values": {
+          "a": 2,
+          "b": 0
+        },
+        "x": 612,
+        "y": 2376
+      },
+      {
+        "id": "cumpriu_3",
+        "type": "evento.recebido",
+        "values": {},
+        "x": 12,
+        "y": 2784
+      },
+      {
+        "id": "ler_evento_3",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "evento_3",
+        "x": 12,
+        "y": 2916
+      },
+      {
+        "id": "se_cumpriu_3",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 2784
+      },
+      {
+        "id": "se_cumpriu_3_teste",
+        "type": "valor.e",
+        "values": {},
+        "x": 312,
+        "y": 2892
+      },
+      {
+        "id": "ler_rota_pendente_7",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "rota_pendente",
+        "x": 312,
+        "y": 3000
+      },
+      {
+        "id": "se_cumpriu_3_teste_b",
+        "type": "valor.comparar",
+        "values": {
+          "b": 2
+        },
+        "operacao": "=",
+        "x": 312,
+        "y": 3084
+      },
+      {
+        "id": "ler_passo_rota_12",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "passo_rota",
+        "x": 312,
+        "y": 3192
+      },
+      {
+        "id": "avancar_3",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "passo_rota",
+        "x": 612,
+        "y": 2784
+      },
+      {
+        "id": "avancar_3_valor",
+        "type": "valor.somar",
+        "values": {
+          "a": 3,
+          "b": 0
+        },
+        "x": 612,
+        "y": 2892
+      },
+      {
+        "id": "cumpriu_4",
+        "type": "evento.recebido",
+        "values": {},
+        "x": 12,
+        "y": 3300
+      },
+      {
+        "id": "ler_evento_4",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "evento_4",
+        "x": 12,
+        "y": 3432
+      },
+      {
+        "id": "se_cumpriu_4",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 3300
+      },
+      {
+        "id": "se_cumpriu_4_teste",
+        "type": "valor.e",
+        "values": {},
+        "x": 312,
+        "y": 3408
+      },
+      {
+        "id": "ler_rota_pendente_8",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "rota_pendente",
+        "x": 312,
+        "y": 3516
+      },
+      {
+        "id": "se_cumpriu_4_teste_b",
+        "type": "valor.comparar",
+        "values": {
+          "b": 3
+        },
+        "operacao": "=",
+        "x": 312,
+        "y": 3600
+      },
+      {
+        "id": "ler_passo_rota_13",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "passo_rota",
+        "x": 312,
+        "y": 3708
+      },
+      {
+        "id": "avancar_4",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "passo_rota",
+        "x": 612,
+        "y": 3300
+      },
+      {
+        "id": "avancar_4_valor",
+        "type": "valor.somar",
+        "values": {
+          "a": 4,
+          "b": 0
+        },
+        "x": 612,
+        "y": 3408
+      },
+      {
+        "id": "cumpriu_5",
+        "type": "evento.recebido",
+        "values": {},
+        "x": 12,
+        "y": 3816
+      },
+      {
+        "id": "ler_evento_5",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "evento_5",
+        "x": 12,
+        "y": 3948
+      },
+      {
+        "id": "se_cumpriu_5",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 3816
+      },
+      {
+        "id": "se_cumpriu_5_teste",
+        "type": "valor.e",
+        "values": {},
+        "x": 312,
+        "y": 3924
+      },
+      {
+        "id": "ler_rota_pendente_9",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "rota_pendente",
+        "x": 312,
+        "y": 4032
+      },
+      {
+        "id": "se_cumpriu_5_teste_b",
+        "type": "valor.comparar",
+        "values": {
+          "b": 4
+        },
+        "operacao": "=",
+        "x": 312,
+        "y": 4116
+      },
+      {
+        "id": "ler_passo_rota_14",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "passo_rota",
+        "x": 312,
+        "y": 4224
+      },
+      {
+        "id": "avancar_5",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "passo_rota",
+        "x": 612,
+        "y": 3816
+      },
+      {
+        "id": "avancar_5_valor",
+        "type": "valor.somar",
+        "values": {
+          "a": 5,
+          "b": 0
+        },
+        "x": 612,
+        "y": 3924
+      },
+      {
+        "id": "cumpriu_6",
+        "type": "evento.recebido",
+        "values": {},
+        "x": 12,
+        "y": 4332
+      },
+      {
+        "id": "ler_evento_6",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "evento_6",
+        "x": 12,
+        "y": 4464
+      },
+      {
+        "id": "se_cumpriu_6",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 4332
+      },
+      {
+        "id": "se_cumpriu_6_teste",
+        "type": "valor.e",
+        "values": {},
+        "x": 312,
+        "y": 4440
+      },
+      {
+        "id": "ler_rota_pendente_10",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "rota_pendente",
+        "x": 312,
+        "y": 4548
+      },
+      {
+        "id": "se_cumpriu_6_teste_b",
+        "type": "valor.comparar",
+        "values": {
+          "b": 5
+        },
+        "operacao": "=",
+        "x": 312,
+        "y": 4632
+      },
+      {
+        "id": "ler_passo_rota_15",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "passo_rota",
+        "x": 312,
+        "y": 4740
+      },
+      {
+        "id": "encerrou",
+        "type": "partida.encerrou",
+        "values": {},
+        "x": 12,
+        "y": 4848
+      },
+      {
+        "id": "emitir_encerrou",
+        "type": "evento.emitir",
+        "values": {
+          "nome": "partida.encerrou"
+        },
+        "x": 312,
+        "y": 4848
+      },
+      {
+        "id": "pulou",
+        "type": "evento.recebido",
+        "values": {
+          "nome": "pular_rota"
+        },
+        "x": 12,
+        "y": 5028
+      },
+      {
+        "id": "se_pular",
+        "type": "fluxo.condicao",
+        "values": {},
+        "x": 312,
+        "y": 5028
+      },
+      {
+        "id": "ler_rota_pendente_11",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "rota_pendente",
+        "x": 312,
+        "y": 5136
+      },
+      {
+        "id": "pular_encerrar",
+        "type": "variavel.gravar",
+        "values": {},
+        "variavel": "rota_pendente",
+        "x": 612,
+        "y": 5028
+      },
+      {
+        "id": "pular_encerrar_valor",
+        "type": "valor.nao",
+        "values": {
+          "a": true
+        },
+        "x": 612,
+        "y": 5136
+      },
+      {
+        "id": "pular_limpar",
+        "type": "tela.objetivo",
+        "values": {
+          "texto": ""
+        },
+        "x": 912,
+        "y": 5028
+      },
+      {
+        "id": "avisar_pulou",
+        "type": "tela.avisar",
+        "values": {},
+        "x": 1212,
+        "y": 5028
+      },
+      {
+        "id": "ler_aviso_pular",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "aviso_pular",
+        "x": 1212,
+        "y": 5160
+      },
+      {
+        "id": "ler_tempo_aviso",
+        "type": "variavel.ler",
+        "values": {},
+        "variavel": "tempo_aviso",
+        "x": 1212,
+        "y": 5244
+      }
     ],
     "edges": [
-      ["inicio.saida", "mostrar_1.entrada"],
-      ["ler_objetivo_1.valor", "mostrar_1.texto"],
-      ["ler_evento_1.valor", "cumpriu_1.nome"],
-      ["ler_passo.valor", "antes_2.a"],
-      ["cumpriu_1.saida", "se_antes_2.entrada"],
-      ["antes_2.resultado", "se_antes_2.teste"],
-      ["se_antes_2.verdadeiro", "avancar_2.entrada"],
-      ["numero_2.resultado", "avancar_2.valor"],
-      ["avancar_2.saida", "mostrar_2.entrada"],
-      ["ler_objetivo_2.valor", "mostrar_2.texto"],
-      ["ler_passo_2.valor", "antes_3.a"],
-      ["cumpriu_2.saida", "se_antes_3.entrada"],
-      ["antes_3.resultado", "se_antes_3.teste"],
-      ["se_antes_3.verdadeiro", "avancar_3.entrada"],
-      ["numero_3.resultado", "avancar_3.valor"],
-      ["avancar_3.saida", "mostrar_3.entrada"],
-      ["ler_objetivo_3.valor", "mostrar_3.texto"],
-      ["ler_evento_3.valor", "cumpriu_3.nome"],
-      ["ler_passo_3.valor", "no_terceiro.a"],
-      ["cumpriu_3.saida", "se_no_terceiro.entrada"],
-      ["no_terceiro.resultado", "se_no_terceiro.teste"],
-      ["se_no_terceiro.verdadeiro", "avancar_4.entrada"],
-      ["numero_4.resultado", "avancar_4.valor"],
-      ["avancar_4.saida", "tirar.entrada"]
+      [
+        "ler_rota_pendente.valor",
+        "se_ativa.teste"
+      ],
+      [
+        "se_ativa.verdadeiro",
+        "se_p0.entrada"
+      ],
+      [
+        "se_ativa.falso",
+        "limpar.entrada"
+      ],
+      [
+        "ler_passo_rota.valor",
+        "se_p0_teste.a"
+      ],
+      [
+        "se_p0_teste.resultado",
+        "se_p0.teste"
+      ],
+      [
+        "se_p0.verdadeiro",
+        "tem_p0.entrada"
+      ],
+      [
+        "se_p0.falso",
+        "se_p1.entrada"
+      ],
+      [
+        "ler_objetivo_1.valor",
+        "tem_p0_teste.a"
+      ],
+      [
+        "tem_p0_teste.resultado",
+        "tem_p0.teste"
+      ],
+      [
+        "tem_p0.verdadeiro",
+        "encerrar.entrada"
+      ],
+      [
+        "tem_p0.falso",
+        "tela_p0.entrada"
+      ],
+      [
+        "ler_objetivo_1_2.valor",
+        "tela_p0.texto"
+      ],
+      [
+        "ler_tecla_1.valor",
+        "tela_p0.tecla"
+      ],
+      [
+        "ler_passo_rota_2.valor",
+        "se_p1_teste.a"
+      ],
+      [
+        "se_p1_teste.resultado",
+        "se_p1.teste"
+      ],
+      [
+        "se_p1.verdadeiro",
+        "tem_p1.entrada"
+      ],
+      [
+        "se_p1.falso",
+        "se_p2.entrada"
+      ],
+      [
+        "ler_objetivo_2.valor",
+        "tem_p1_teste.a"
+      ],
+      [
+        "tem_p1_teste.resultado",
+        "tem_p1.teste"
+      ],
+      [
+        "tem_p1.verdadeiro",
+        "encerrar.entrada"
+      ],
+      [
+        "tem_p1.falso",
+        "tela_p1.entrada"
+      ],
+      [
+        "ler_objetivo_2_2.valor",
+        "tela_p1.texto"
+      ],
+      [
+        "ler_tecla_2.valor",
+        "tela_p1.tecla"
+      ],
+      [
+        "ler_passo_rota_3.valor",
+        "se_p2_teste.a"
+      ],
+      [
+        "se_p2_teste.resultado",
+        "se_p2.teste"
+      ],
+      [
+        "se_p2.verdadeiro",
+        "tem_p2.entrada"
+      ],
+      [
+        "se_p2.falso",
+        "se_p3.entrada"
+      ],
+      [
+        "ler_objetivo_3.valor",
+        "tem_p2_teste.a"
+      ],
+      [
+        "tem_p2_teste.resultado",
+        "tem_p2.teste"
+      ],
+      [
+        "tem_p2.verdadeiro",
+        "encerrar.entrada"
+      ],
+      [
+        "tem_p2.falso",
+        "tela_p2.entrada"
+      ],
+      [
+        "ler_objetivo_3_2.valor",
+        "tela_p2.texto"
+      ],
+      [
+        "ler_tecla_3.valor",
+        "tela_p2.tecla"
+      ],
+      [
+        "ler_passo_rota_4.valor",
+        "se_p3_teste.a"
+      ],
+      [
+        "se_p3_teste.resultado",
+        "se_p3.teste"
+      ],
+      [
+        "se_p3.verdadeiro",
+        "tem_p3.entrada"
+      ],
+      [
+        "se_p3.falso",
+        "se_p4.entrada"
+      ],
+      [
+        "ler_objetivo_4.valor",
+        "tem_p3_teste.a"
+      ],
+      [
+        "tem_p3_teste.resultado",
+        "tem_p3.teste"
+      ],
+      [
+        "tem_p3.verdadeiro",
+        "encerrar.entrada"
+      ],
+      [
+        "tem_p3.falso",
+        "tela_p3.entrada"
+      ],
+      [
+        "ler_objetivo_4_2.valor",
+        "tela_p3.texto"
+      ],
+      [
+        "ler_tecla_4.valor",
+        "tela_p3.tecla"
+      ],
+      [
+        "ler_passo_rota_5.valor",
+        "se_p4_teste.a"
+      ],
+      [
+        "se_p4_teste.resultado",
+        "se_p4.teste"
+      ],
+      [
+        "se_p4.verdadeiro",
+        "tem_p4.entrada"
+      ],
+      [
+        "se_p4.falso",
+        "se_p5.entrada"
+      ],
+      [
+        "ler_objetivo_5.valor",
+        "tem_p4_teste.a"
+      ],
+      [
+        "tem_p4_teste.resultado",
+        "tem_p4.teste"
+      ],
+      [
+        "tem_p4.verdadeiro",
+        "encerrar.entrada"
+      ],
+      [
+        "tem_p4.falso",
+        "tela_p4.entrada"
+      ],
+      [
+        "ler_objetivo_5_2.valor",
+        "tela_p4.texto"
+      ],
+      [
+        "ler_tecla_5.valor",
+        "tela_p4.tecla"
+      ],
+      [
+        "ler_passo_rota_6.valor",
+        "se_p5_teste.a"
+      ],
+      [
+        "se_p5_teste.resultado",
+        "se_p5.teste"
+      ],
+      [
+        "se_p5.verdadeiro",
+        "tem_p5.entrada"
+      ],
+      [
+        "se_p5.falso",
+        "encerrar.entrada"
+      ],
+      [
+        "ler_objetivo_6.valor",
+        "tem_p5_teste.a"
+      ],
+      [
+        "tem_p5_teste.resultado",
+        "tem_p5.teste"
+      ],
+      [
+        "tem_p5.verdadeiro",
+        "encerrar.entrada"
+      ],
+      [
+        "tem_p5.falso",
+        "tela_p5.entrada"
+      ],
+      [
+        "ler_objetivo_6_2.valor",
+        "tela_p5.texto"
+      ],
+      [
+        "ler_tecla_6.valor",
+        "tela_p5.tecla"
+      ],
+      [
+        "encerrar_valor.resultado",
+        "encerrar.valor"
+      ],
+      [
+        "encerrar.saida",
+        "limpar.entrada"
+      ],
+      [
+        "inicio.saida",
+        "se_tem_inicio.entrada"
+      ],
+      [
+        "ler_objetivo_1_3.valor",
+        "se_tem_inicio_teste.a"
+      ],
+      [
+        "se_tem_inicio_teste.resultado",
+        "se_tem_inicio.teste"
+      ],
+      [
+        "se_tem_inicio.verdadeiro",
+        "encerrar.entrada"
+      ],
+      [
+        "se_tem_inicio.falso",
+        "ligar_rota.entrada"
+      ],
+      [
+        "ligar_rota_valor.resultado",
+        "ligar_rota.valor"
+      ],
+      [
+        "ligar_rota.saida",
+        "zerar_passo.entrada"
+      ],
+      [
+        "zerar_passo_valor.resultado",
+        "zerar_passo.valor"
+      ],
+      [
+        "zerar_passo.saida",
+        "mostrar_inicio.entrada"
+      ],
+      [
+        "ler_objetivo_1_4.valor",
+        "mostrar_inicio.texto"
+      ],
+      [
+        "ler_tecla_1_2.valor",
+        "mostrar_inicio.tecla"
+      ],
+      [
+        "mostrar_inicio.saida",
+        "se_passo_imediato.entrada"
+      ],
+      [
+        "ler_evento_1.valor",
+        "se_passo_imediato_teste.a"
+      ],
+      [
+        "se_passo_imediato_teste.resultado",
+        "se_passo_imediato.teste"
+      ],
+      [
+        "se_passo_imediato.verdadeiro",
+        "esperar_inicio.entrada"
+      ],
+      [
+        "esperar_inicio.saida",
+        "se_ainda_inicio.entrada"
+      ],
+      [
+        "ler_rota_pendente_2.valor",
+        "se_ainda_inicio_teste.a"
+      ],
+      [
+        "ler_passo_rota_7.valor",
+        "se_ainda_inicio_teste_b.a"
+      ],
+      [
+        "se_ainda_inicio_teste_b.resultado",
+        "se_ainda_inicio_teste.b"
+      ],
+      [
+        "se_ainda_inicio_teste.resultado",
+        "se_ainda_inicio.teste"
+      ],
+      [
+        "se_ainda_inicio.verdadeiro",
+        "se_tem_p1_inicio.entrada"
+      ],
+      [
+        "ler_objetivo_2_3.valor",
+        "se_tem_p1_inicio_teste.a"
+      ],
+      [
+        "se_tem_p1_inicio_teste.resultado",
+        "se_tem_p1_inicio.teste"
+      ],
+      [
+        "se_tem_p1_inicio.verdadeiro",
+        "encerrar.entrada"
+      ],
+      [
+        "se_tem_p1_inicio.falso",
+        "ir_p1.entrada"
+      ],
+      [
+        "ir_p1_valor.resultado",
+        "ir_p1.valor"
+      ],
+      [
+        "ir_p1.saida",
+        "mostrar_p1_inicio.entrada"
+      ],
+      [
+        "ler_objetivo_2_4.valor",
+        "mostrar_p1_inicio.texto"
+      ],
+      [
+        "ler_tecla_2_2.valor",
+        "mostrar_p1_inicio.tecla"
+      ],
+      [
+        "mostrar_p1_inicio.saida",
+        "se_saiu_cedo.entrada"
+      ],
+      [
+        "ler_evento_2.valor",
+        "se_saiu_cedo_teste.a"
+      ],
+      [
+        "se_saiu_cedo_teste.resultado",
+        "se_saiu_cedo.teste"
+      ],
+      [
+        "se_saiu_cedo.verdadeiro",
+        "esperar_em_pe.entrada"
+      ],
+      [
+        "esperar_em_pe.saida",
+        "se_em_pe.entrada"
+      ],
+      [
+        "ler_rota_pendente_3.valor",
+        "se_em_pe_teste_a.a"
+      ],
+      [
+        "ler_passo_rota_8.valor",
+        "se_em_pe_teste_a_b.a"
+      ],
+      [
+        "se_em_pe_teste_a_b.resultado",
+        "se_em_pe_teste_a.b"
+      ],
+      [
+        "se_em_pe_teste_a.resultado",
+        "se_em_pe_teste.a"
+      ],
+      [
+        "se_em_pe_teste_b_a.resultado",
+        "se_em_pe_teste_b.a"
+      ],
+      [
+        "se_em_pe_teste_b.resultado",
+        "se_em_pe_teste.b"
+      ],
+      [
+        "se_em_pe_teste.resultado",
+        "se_em_pe.teste"
+      ],
+      [
+        "se_em_pe.verdadeiro",
+        "ir_p2_cedo.entrada"
+      ],
+      [
+        "ir_p2_cedo_valor.resultado",
+        "ir_p2_cedo.valor"
+      ],
+      [
+        "ir_p2_cedo.saida",
+        "se_ativa.entrada"
+      ],
+      [
+        "voltou.saida",
+        "seq_voltou.entrada"
+      ],
+      [
+        "seq_voltou.1",
+        "se_ativa.entrada"
+      ],
+      [
+        "seq_voltou.2",
+        "se_retomar_inicio.entrada"
+      ],
+      [
+        "ler_rota_pendente_4.valor",
+        "se_retomar_inicio_teste_a.a"
+      ],
+      [
+        "ler_passo_rota_9.valor",
+        "se_retomar_inicio_teste_a_b.a"
+      ],
+      [
+        "se_retomar_inicio_teste_a_b.resultado",
+        "se_retomar_inicio_teste_a.b"
+      ],
+      [
+        "se_retomar_inicio_teste_a.resultado",
+        "se_retomar_inicio_teste.a"
+      ],
+      [
+        "ler_evento_1_2.valor",
+        "se_retomar_inicio_teste_b.a"
+      ],
+      [
+        "se_retomar_inicio_teste_b.resultado",
+        "se_retomar_inicio_teste.b"
+      ],
+      [
+        "se_retomar_inicio_teste.resultado",
+        "se_retomar_inicio.teste"
+      ],
+      [
+        "se_retomar_inicio.verdadeiro",
+        "esperar_inicio_load.entrada"
+      ],
+      [
+        "esperar_inicio_load.saida",
+        "se_ainda_inicio.entrada"
+      ],
+      [
+        "ler_evento_1_3.valor",
+        "cumpriu_1.nome"
+      ],
+      [
+        "cumpriu_1.saida",
+        "se_cumpriu_1.entrada"
+      ],
+      [
+        "ler_rota_pendente_5.valor",
+        "se_cumpriu_1_teste.a"
+      ],
+      [
+        "ler_passo_rota_10.valor",
+        "se_cumpriu_1_teste_b.a"
+      ],
+      [
+        "se_cumpriu_1_teste_b.resultado",
+        "se_cumpriu_1_teste.b"
+      ],
+      [
+        "se_cumpriu_1_teste.resultado",
+        "se_cumpriu_1.teste"
+      ],
+      [
+        "se_cumpriu_1.verdadeiro",
+        "avancar_1.entrada"
+      ],
+      [
+        "avancar_1_valor.resultado",
+        "avancar_1.valor"
+      ],
+      [
+        "avancar_1.saida",
+        "se_ativa.entrada"
+      ],
+      [
+        "ler_evento_2_2.valor",
+        "cumpriu_2.nome"
+      ],
+      [
+        "cumpriu_2.saida",
+        "se_cumpriu_2.entrada"
+      ],
+      [
+        "ler_rota_pendente_6.valor",
+        "se_cumpriu_2_teste.a"
+      ],
+      [
+        "ler_passo_rota_11.valor",
+        "se_cumpriu_2_teste_b.a"
+      ],
+      [
+        "se_cumpriu_2_teste_b.resultado",
+        "se_cumpriu_2_teste.b"
+      ],
+      [
+        "se_cumpriu_2_teste.resultado",
+        "se_cumpriu_2.teste"
+      ],
+      [
+        "se_cumpriu_2.verdadeiro",
+        "avancar_2.entrada"
+      ],
+      [
+        "avancar_2_valor.resultado",
+        "avancar_2.valor"
+      ],
+      [
+        "avancar_2.saida",
+        "se_ativa.entrada"
+      ],
+      [
+        "ler_evento_3.valor",
+        "cumpriu_3.nome"
+      ],
+      [
+        "cumpriu_3.saida",
+        "se_cumpriu_3.entrada"
+      ],
+      [
+        "ler_rota_pendente_7.valor",
+        "se_cumpriu_3_teste.a"
+      ],
+      [
+        "ler_passo_rota_12.valor",
+        "se_cumpriu_3_teste_b.a"
+      ],
+      [
+        "se_cumpriu_3_teste_b.resultado",
+        "se_cumpriu_3_teste.b"
+      ],
+      [
+        "se_cumpriu_3_teste.resultado",
+        "se_cumpriu_3.teste"
+      ],
+      [
+        "se_cumpriu_3.verdadeiro",
+        "avancar_3.entrada"
+      ],
+      [
+        "avancar_3_valor.resultado",
+        "avancar_3.valor"
+      ],
+      [
+        "avancar_3.saida",
+        "se_ativa.entrada"
+      ],
+      [
+        "ler_evento_4.valor",
+        "cumpriu_4.nome"
+      ],
+      [
+        "cumpriu_4.saida",
+        "se_cumpriu_4.entrada"
+      ],
+      [
+        "ler_rota_pendente_8.valor",
+        "se_cumpriu_4_teste.a"
+      ],
+      [
+        "ler_passo_rota_13.valor",
+        "se_cumpriu_4_teste_b.a"
+      ],
+      [
+        "se_cumpriu_4_teste_b.resultado",
+        "se_cumpriu_4_teste.b"
+      ],
+      [
+        "se_cumpriu_4_teste.resultado",
+        "se_cumpriu_4.teste"
+      ],
+      [
+        "se_cumpriu_4.verdadeiro",
+        "avancar_4.entrada"
+      ],
+      [
+        "avancar_4_valor.resultado",
+        "avancar_4.valor"
+      ],
+      [
+        "avancar_4.saida",
+        "se_ativa.entrada"
+      ],
+      [
+        "ler_evento_5.valor",
+        "cumpriu_5.nome"
+      ],
+      [
+        "cumpriu_5.saida",
+        "se_cumpriu_5.entrada"
+      ],
+      [
+        "ler_rota_pendente_9.valor",
+        "se_cumpriu_5_teste.a"
+      ],
+      [
+        "ler_passo_rota_14.valor",
+        "se_cumpriu_5_teste_b.a"
+      ],
+      [
+        "se_cumpriu_5_teste_b.resultado",
+        "se_cumpriu_5_teste.b"
+      ],
+      [
+        "se_cumpriu_5_teste.resultado",
+        "se_cumpriu_5.teste"
+      ],
+      [
+        "se_cumpriu_5.verdadeiro",
+        "avancar_5.entrada"
+      ],
+      [
+        "avancar_5_valor.resultado",
+        "avancar_5.valor"
+      ],
+      [
+        "avancar_5.saida",
+        "se_ativa.entrada"
+      ],
+      [
+        "ler_evento_6.valor",
+        "cumpriu_6.nome"
+      ],
+      [
+        "cumpriu_6.saida",
+        "se_cumpriu_6.entrada"
+      ],
+      [
+        "ler_rota_pendente_10.valor",
+        "se_cumpriu_6_teste.a"
+      ],
+      [
+        "ler_passo_rota_15.valor",
+        "se_cumpriu_6_teste_b.a"
+      ],
+      [
+        "se_cumpriu_6_teste_b.resultado",
+        "se_cumpriu_6_teste.b"
+      ],
+      [
+        "se_cumpriu_6_teste.resultado",
+        "se_cumpriu_6.teste"
+      ],
+      [
+        "se_cumpriu_6.verdadeiro",
+        "encerrar.entrada"
+      ],
+      [
+        "encerrou.saida",
+        "emitir_encerrou.entrada"
+      ],
+      [
+        "pulou.saida",
+        "se_pular.entrada"
+      ],
+      [
+        "ler_rota_pendente_11.valor",
+        "se_pular.teste"
+      ],
+      [
+        "se_pular.verdadeiro",
+        "pular_encerrar.entrada"
+      ],
+      [
+        "pular_encerrar_valor.resultado",
+        "pular_encerrar.valor"
+      ],
+      [
+        "pular_encerrar.saida",
+        "pular_limpar.entrada"
+      ],
+      [
+        "pular_limpar.saida",
+        "avisar_pulou.entrada"
+      ],
+      [
+        "ler_aviso_pular.valor",
+        "avisar_pulou.texto"
+      ],
+      [
+        "ler_tempo_aviso.valor",
+        "avisar_pulou.segundos"
+      ]
     ],
     "parameters": {},
     "variables": {
-      "objetivo_1": {"tipo": "text", "valor": "Encontre um vestígio.", "ajustavel": true},
-      "evento_1": {"tipo": "text", "valor": "registrado", "ajustavel": true},
-      "objetivo_2": {"tipo": "text", "valor": "Encontre os outros vestígios.", "ajustavel": true},
-      "objetivo_3": {"tipo": "text", "valor": "Receba o pagamento.", "ajustavel": true},
-      "evento_3": {"tipo": "text", "valor": "pago", "ajustavel": true},
-      "passo": {"tipo": "number", "valor": 1, "ajustavel": false}
+      "objetivo_1": {
+        "tipo": "text",
+        "valor": "Encontre um vestígio.",
+        "ajustavel": true
+      },
+      "tecla_1": {
+        "tipo": "text",
+        "valor": "collect",
+        "ajustavel": true
+      },
+      "evento_1": {
+        "tipo": "text",
+        "valor": "registrado",
+        "ajustavel": true
+      },
+      "objetivo_2": {
+        "tipo": "text",
+        "valor": "Encontre os outros vestígios.",
+        "ajustavel": true
+      },
+      "tecla_2": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      },
+      "evento_2": {
+        "tipo": "text",
+        "valor": "partida.encerrou",
+        "ajustavel": true
+      },
+      "objetivo_3": {
+        "tipo": "text",
+        "valor": "Receba o pagamento.",
+        "ajustavel": true
+      },
+      "tecla_3": {
+        "tipo": "text",
+        "valor": "talk",
+        "ajustavel": true
+      },
+      "evento_3": {
+        "tipo": "text",
+        "valor": "pago",
+        "ajustavel": true
+      },
+      "objetivo_4": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      },
+      "tecla_4": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      },
+      "evento_4": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      },
+      "objetivo_5": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      },
+      "tecla_5": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      },
+      "evento_5": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      },
+      "objetivo_6": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      },
+      "tecla_6": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      },
+      "evento_6": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      },
+      "aviso_pular": {
+        "tipo": "text",
+        "valor": "",
+        "ajustavel": true
+      },
+      "tempo_aviso": {
+        "tipo": "number",
+        "valor": 6,
+        "ajustavel": true
+      },
+      "rota_pendente": {
+        "tipo": "bool",
+        "valor": false,
+        "ajustavel": false,
+        "escopo": "partida"
+      },
+      "passo_rota": {
+        "tipo": "number",
+        "valor": 0,
+        "ajustavel": false,
+        "escopo": "partida"
+      }
     }
   }
 }

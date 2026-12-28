@@ -11,7 +11,7 @@ Está em desenvolvimento: formatos de arquivo ainda podem mudar. Hoje só funcio
 - **Casas e bairros:** desenhe cômodos, paredes, portas, escadas e ruas na planta ou direto na cena 3D.
 - **Luz:** iluminação indireta calculada no preparo, sol, chuva, tempestade, lanterna e luz volumétrica nas janelas.
 - **Destruição:** paredes, lajes e escadas quebram de verdade durante o jogo.
-- **Blueprints:** ligue objetos, luzes, sons e personagens sem escrever código. A Biblioteca traz 60 mecânicas prontas, como vestígios, conversa, câmeras, criaturas e pagamento.
+- **Blueprints:** ligue objetos, luzes, sons e personagens sem escrever código. A Biblioteca traz 62 mecânicas prontas, como vestígios, conversa, câmeras, criaturas e pagamento.
 - **Personagens e criaturas:** andar por captura de movimento, rotinas, percepção e um criador de criaturas.
 - **Terminal:** o que o editor grava também se faz por comando, com a mesma validação e o mesmo desfazer.
 - **Exportação:** gera uma pasta com o jogo, que abre sem a engine e sem Python.
@@ -74,6 +74,6 @@ MeuJogo/
 
 - O editor e o jogo são só em português.
 - Exportação só para Linux.
-- Dentro de uma ocorrência (pasta `ocorrencias/`), os blueprints que comandam criaturas ainda não funcionam. Para usá-los, jogue a cena do projeto, como na Casa de exemplo.
+- Numa ocorrência (pasta `ocorrencias/`), os blueprints comandam as criaturas declaradas no manifesto. Uma criatura do elenco continua sob a lógica própria de `behavior` e `consequences`. No modo livre, as criaturas vêm da cena.
 
 Componentes de terceiros e suas licenças: [TERCEIROS.md](TERCEIROS.md).

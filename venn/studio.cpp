@@ -144,7 +144,10 @@ Json blueprints(const Json& studio, const Json& entities, const Json* movements 
                         !line["title"].get_ref<const std::string&>().empty()) {
                         entry["title"] = line.at("title");
                         topics[id].push_back(entry);
-                        topics[id].back()["category"] = category;
+                        Json& topic = topics[id].back();
+                        topic["category"] = category;
+                        if (line.contains("grants") && line["grants"].is_string()) topic["grants"] = line.at("grants");
+                        if (line.contains("when") && line["when"].is_object()) topic["when"] = line.at("when");
                     }
                     falas.push_back(std::move(entry));
                 }

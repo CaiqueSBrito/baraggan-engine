@@ -1,4 +1,5 @@
 #include "blueprint_machine.hpp"
+#include "nodes/caso.hpp"
 
 #include <glm/geometric.hpp>
 
@@ -816,7 +817,12 @@ void Machine::Impl::runNode(Instance& instance, std::uint32_t wireIndex, std::ui
     case Op::NpcFace:
     case Op::NpcFacePlayer: {
         std::uint32_t npc = 0;
-        if (!reference(instance, nodeIndex, 0, npc) || !npcCommand(instance, npc, host)) return;
+        if (!reference(instance, nodeIndex, 0, npc)) return;
+        if (node.op == Op::NpcFacePlayer && host.npcBusy(npcDefs[npc].id)) {
+            if (!pushOut(instance, wire, node, 0)) return;
+            break;
+        }
+        if (!npcCommand(instance, npc, host)) return;
         glm::vec3 target{};
         if (node.op == Op::NpcFace) {
             std::string name;
@@ -960,22 +966,35 @@ void Machine::Impl::runNode(Instance& instance, std::uint32_t wireIndex, std::ui
     }
     case Op::NpcSpeak: {
         std::uint32_t npc = 0;
-        if (!reference(instance, nodeIndex, 0, npc) || !npcCommand(instance, npc, host)) return;
+        if (!reference(instance, nodeIndex, 0, npc)) return;
         const std::string query(read(instance, nodeIndex, 1).text);
+        const NpcLine* line = nullptr;
+        float seconds = 0.f;
         try {
-            const NpcLine* line = findLine(npcDefs[npc], query);
+            line = findLine(npcDefs[npc], query);
             if (!line) {
                 halt(instance, "fala inexistente para " + npcDefs[npc].id + ": " + query);
                 return;
             }
-            NpcState& view = npcViews[npc];
-            view.speech = line->text;
-            view.voice = npcDefs[npc].voice;
-            view.speechRemaining = view.voice ? host.speechSeconds(*view.voice,line->text,line->seconds) : line->seconds;
+            const auto voice = npcDefs[npc].voice;
+            seconds = voice ? host.speechSeconds(*voice, line->text, line->seconds) : line->seconds;
         } catch (const std::exception& error) {
             halt(instance, error.what());
             return;
         }
+        if (host.npcBusy(npcDefs[npc].id)) {
+            if (!scene->story || !scene->story->speak(npcDefs[npc].id, line->id, line->title.value_or(""), line->text, seconds)) {
+                halt(instance, "NPC do elenco controlado pelo caso: " + npcDefs[npc].id);
+                return;
+            }
+            if (!pushOut(instance, wire, node, 0)) return;
+            break;
+        }
+        if (!npcCommand(instance, npc, host)) return;
+        NpcState& view = npcViews[npc];
+        view.speech = line->text;
+        view.voice = npcDefs[npc].voice;
+        view.speechRemaining = seconds;
         npcRuntime[npc].controlled = true;
         if (!pushOut(instance, wire, node, 0)) return;
         break;

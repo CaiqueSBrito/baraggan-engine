@@ -46,10 +46,6 @@ void prender(NodeCall& call) {
 void expor(NodeCall& call) {
     if (!requireBeasts(call, "criatura.expor")) return;
     const auto part = call.text(1);
-    if (part.empty()) {
-        call.stop("criatura.expor: informe o nome da parte a expor.");
-        return;
-    }
     if (const auto cause = call.systems.beasts->expose(call.target(0), part, static_cast<float>(call.number(2))); !cause.empty()) {
         call.stop("criatura.expor: " + cause);
         return;
@@ -69,10 +65,6 @@ void ir(NodeCall& call) {
 void hospedar(NodeCall& call) {
     if (!requireBeasts(call, "criatura.hospedar")) return;
     const bool attach = call.flag(1);
-    if (attach && !call.given(2)) {
-        call.stop("criatura.hospedar: informe o hospedeiro para ligar a criatura.");
-        return;
-    }
     const Target hostTarget = call.given(2) ? call.target(2) : Target{};
     if (const auto cause = call.systems.beasts->host(call.target(0), attach, hostTarget); !cause.empty()) {
         call.stop("criatura.hospedar: " + cause);

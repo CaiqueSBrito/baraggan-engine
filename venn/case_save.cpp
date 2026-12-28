@@ -7,6 +7,8 @@
 #include "snapshot.hpp"
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <set>
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -75,6 +77,8 @@ constexpr const char* watchPace = "velocidade_da_vigilia";
 constexpr const char* watchOn = "vigiando";
 constexpr const char* leaving = "evacuando"; // Do pronto `evacuacao`.
 constexpr const char* visitStage = "recepcao"; // Do pronto `bater-e-ser-recebido`.
+constexpr const char* routeOn = "rota_pendente"; // Do pronto `rota-guiada`.
+constexpr const char* routeStep = "passo_rota";
 constexpr std::array paces{1.,12.,60.,240.}; // `velocidade_vigilia` é a posição aqui.
 constexpr std::array stocked{"camera","sensor","gravador","microfone","uv","termica","kit_amostras"}; // Os de `caso.inventario.itens`.
 
@@ -179,6 +183,13 @@ void toOccurrence(Json& document, const Room& room, const OccurrenceSpec& spec) 
     document["caso"]["velocidade_vigilia"] = document["caso"]["vigiando"].get<bool>() ? int(std::ranges::find(paces,pace)-paces.begin())%int(paces.size()) : 0;
     const int visit = int(kept(visitStage,0));
     document["caso"]["recepcao"] = visit;
+    bool routePending = false;
+    if (shared != rules.end() && shared->contains(routeOn)) {
+        routePending = shared->at(routeOn).get<bool>();
+        shared->erase(routeOn);
+    }
+    document["caso"]["rota_pendente"] = routePending;
+    document["caso"]["passo_rota"] = int(std::lround(kept(routeStep, 0)));
     if (!visit) document["caso"]["espera_porta"] = 0.f;
     document["caso"]["alerta"] = 0.f; // Só versões anteriores do jogo leem.
     if (aboard) drop("casa", {"assento"});
@@ -196,7 +207,7 @@ void toOccurrence(Json& document, const Room& room, const OccurrenceSpec& spec) 
     }
     document["caso"]["desfecho"] = outcome;
     document["caso"]["vestigios"] = collected;
-    drop("caso", {"caderno","dificuldade","partida","resultado"}); // A dificuldade está em `tutorial`.
+    drop("caso", {"caderno","dificuldade","objetivo","partida","resultado"}); // A dificuldade está em `tutorial`.
     drop("casa", {"trancadas","vedadas"});
     drop("pessoas", {"saude"}); // É a `clinica`.
     drop("lugar", {"energia"});
@@ -251,11 +262,86 @@ Json legacyDevices(Json& caso, const Room& room) {
     return devices.save();
 }
 
-void toScene(Json& document, const Room& room, const OccurrenceSpec& spec, const Playable& who) {
+// Os pontos estão em `impactos`; aqui fica o que distingue um rombo do tiro padrão.
+void saveBreaches(Json& document, std::span<const Case::Impact> impacts) {
+    for (size_t i = 0; i < impacts.size(); ++i) {
+        const auto& hit = impacts[i];
+        if (!hit.creature && hit.destruction == Case::Impact{}.destruction && hit.centimeters == Case::Impact{}.centimeters) continue;
+        auto& saved = document["criaturas"]["rombos"].emplace_back(Json{{"impacto",i},{"pd",hit.destruction},{"centimetros",hit.centimeters}});
+        if (!hit.creature) saved["jogador"] = true;
+    }
+}
+
+void loadBreaches(const Json& legacy, std::span<Case::Impact> impacts) {
+    const auto breaches = legacy.find("rombos");
+    if (breaches == legacy.end()) return;
+    expect(breaches->is_array());
+    std::vector<bool> seen(impacts.size());
+    for (const auto& item : *breaches) {
+        const auto& index = item.at("impacto");
+        const auto& destruction = item.at("pd");
+        const auto& centimeters = item.at("centimetros");
+        expect(index.is_number_integer() && index >= 0 && index < impacts.size() &&
+               destruction.is_number_integer() && destruction >= 1 && destruction <= 5 &&
+               centimeters.is_number_integer() && centimeters >= 20 && centimeters <= 150);
+        const size_t i = index;
+        expect(!seen[i]);
+        seen[i] = true;
+        impacts[i] = {impacts[i].point,destruction.get<uint32_t>(),centimeters.get<uint32_t>(),!item.value("jogador",false)};
+    }
+}
+
+using LegacyBodies = std::vector<std::pair<std::string_view, glm::vec3>>;
+void migrateCreatures(Json& document, Json& world, const Room& room, const OccurrenceSpec& spec, LegacyBodies& corpses) {
+    const auto legacy = document.find("criaturas");
+    if (legacy == document.end()) return;
+    expect(legacy->is_object());
+    if (const auto state = legacy->find("estado"); state != legacy->end()) {
+        Json& beasts = world["criaturas"];
+        expect(beasts.is_null() || beasts.is_object());
+        if (!beasts.contains("habitat")) {
+            beasts["habitat"] = *state;
+            if (!beasts.contains("hospedeiros")) {
+                if (const auto hosts = legacy->find("hospedeiros"); hosts != legacy->end()) beasts["hospedeiros"] = *hosts;
+                else if (const auto embedded = state->find("hospedeiros"); embedded != state->end()) beasts["hospedeiros"] = *embedded;
+                else for (const auto& member : spec.creatures)
+                    if (!member.who.host.empty()) beasts["hospedeiros"][member.who.id] = member.who.host;
+            }
+        }
+    }
+    const auto injured = legacy->find("feridos");
+    if (injured == legacy->end()) return;
+    expect(injured->is_array());
+    Json& people = world["pessoas"]["gente"];
+    if (people.is_null()) people = Json::object();
+    expect(people.is_object());
+    std::set<std::string_view> seen;
+    const auto number = [](const Json& value) {
+        expect(value.is_number() && std::isfinite(value.get<float>()));
+        return value.get<float>();
+    };
+    for (const auto& item : *injured) {
+        const auto& id = item.at("id").get_ref<const std::string&>();
+        const auto npc = std::ranges::find(room.npcs,id,&PlacedActor::id);
+        expect(npc != room.npcs.end() && seen.insert(id).second);
+        const float wound = number(item.at("ferida")), yaw = number(item.at("direcao"));
+        expect(wound >= 0 && number(item.at("dor")) >= 0 && number(item.at("tempo")) >= 0);
+        const auto& feet = item.at("pes");
+        expect(feet.is_array() && feet.size() == 3 && worldPoint({number(feet[0]),number(feet[1]),number(feet[2])}));
+        if (people.contains(id)) continue;
+        const bool dead = wound >= 1.f;
+        people[id] = {{"estado",dead ? "morta" : "ferida"},{"causa","criatura"},{"corpo",dead ? "caido" : "solto"},
+                      {"desde",0},{"lugar",feet},{"giro",yaw},{"de_pe",feet}};
+        if (dead) corpses.emplace_back(id, glm::vec3(feet[0],feet[1],feet[2]));
+    }
+}
+
+void toScene(Json& document, const Room& room, const OccurrenceSpec& spec, const Playable& who, LegacyBodies& corpses) {
     if (const auto world = document.find("mundo"); world != document.end() && !world->is_object()) return; // Snapshot recusa com a causa.
     Json& caso = document.at("caso");
     const Json bag = caso.contains("inventario") ? caso.at("inventario") : legacyStock(document, who); // Lê os aparelhos antes de eles mudarem de lugar.
     Json& world = document["mundo"];
+    migrateCreatures(document,world,room,spec,corpses);
     Json& items = world["itens"];
     if (const auto devices = document.find("aparelhos"); devices != document.end()) {
         expect(devices->is_object());
@@ -313,10 +399,13 @@ void toScene(Json& document, const Room& room, const OccurrenceSpec& spec, const
     world["lugar"]["energia"] = caso.at("disjuntor");
     const int until = caso.at("vigiar_ate"), gear = caso.at("velocidade_vigilia");
     const int visit = caso.at("recepcao");
-    expect(until >= 0 && until < 86400 && gear >= 0 && gear <= 3 && visit >= 0 && visit <= int(Case::DoorVisit::Received));
+    const bool pending = caso.at("rota_pendente").get<bool>();
+    const int step = caso.at("passo_rota");
+    expect(until >= 0 && until < 86400 && gear >= 0 && gear <= 3 && visit >= 0 && visit <= int(Case::DoorVisit::Received) &&
+           step >= 0 && step <= 6);
     if (const auto rules = document.find("blueprints"); rules != document.end() && rules->is_object())
         (*rules)["partida"].update({{watchHour,until/3600.},{watchPace,paces[std::size_t(gear)]},{watchOn,caso.at("vigiando").get<bool>()},{visitStage,visit},
-                                      {leaving,caso.at("estado").at("evacuada").get<bool>()}});
+                                      {leaving,caso.at("estado").at("evacuada").get<bool>()},{routeOn,pending},{routeStep,double(step)}});
     if (const auto health = document.find("clinica"); health != document.end() && health->is_object()) {
         // De antes das regras da saúde: quem estava preso ou em casa continua.
         if (health->value("soterrado",false) && (!world.contains("pessoas") || !world["pessoas"].contains("cava")))
@@ -366,7 +455,11 @@ void toScene(Json& document, const Room& room, const OccurrenceSpec& spec, const
             if (one == 1) story["registros"].push_back({{"tipo","prova"},{"id",trace.id},{"texto",trace.title + " - " + trace.note}});
         }
     }
-    if (const Json& paid = document.at("valor_recebido"); !spec.venn() && paid != 0) story["recibos"][receipt] = paid;
+    const Json& paid = document.at("valor_recebido");
+    expect(paid.is_number_integer());
+    const int amount = paid.get<int>();
+    expect(amount == 0 || amount == spec.payment || amount == spec.payout(true));
+    if (amount != 0) story["recibos"][receipt] = amount;
 }
 
 } // namespace
@@ -401,8 +494,6 @@ struct CaseSnapshot {
         field("aviso_colapso", &Case::collapseGrace_);
         field("tempo_contido", &Case::trapped_);
         field("pulso_sonoro", &Case::soundBeat_);
-        field("rota_pendente", &Case::routePending_);
-        field("passo_rota", &Case::routeStep_);
         field("aviso_estrutura", &Case::weakWarned_);
         field("estrutura_comprometida", &Case::structureFailed_);
         field("legenda", &Case::subtitle_);
@@ -420,15 +511,11 @@ struct CaseSnapshot {
         expect(breaches <= Case::breachLimit && c.impacts.size() - breaches <= Case::shotLimit);
         const int loaded = caso.at("municao_carregada"), reserve = caso.at("municao_reserva");
         expect(between(loaded, 0, 4) && between(reserve, 0, 12) && c.parasiteHits_ >= 0);
-        const auto validPayment = [&c](int amount) {
-            return amount == 0 || amount == c.agreedPayment || amount == c.agreedPayment * (100 - c.spec_.damageDiscount) / 100;
-        };
-        expect(validPayment(c.received_));
         constexpr int count = int(Case::Evidence::Count);
         expect(c.evidence_ < (1u << count));
         const auto checkSample = [&](const Case::Sample& v) {
             expect(v.kind < Case::watchers.size() && between(v.elapsed, 0.f, s.elapsed) &&
-                   between(v.actor, -1, int(ActorCount + c.creatures.size()) - 1) && worldPoint(v.origin) && worldPoint(v.position));
+                   between(v.actor, -1, int(ActorCount + c.spec_.creatures.size()) - 1) && worldPoint(v.origin) && worldPoint(v.position));
         };
         for (const auto& v : c.samples_) checkSample(v);
         for (const auto& v : c.album_) {
@@ -511,7 +598,7 @@ std::string Case::save(const Exploration& player, const View& view, const Rubble
         tutorial_.save(document["tutorial"]);
         Snapshot::save(document, player, view);
         toOccurrence(document,room_,spec_);
-        saveCreatures(document);
+        saveBreaches(document,impacts);
         if (fallen_ && !fallen_->empty()) document["quedas"] = fallen_->save();
         if (rubble) {
             const auto saved = rubble->snapshot();
@@ -562,9 +649,9 @@ std::string Case::load(Exploration& player, View& view, Incident& incident) {
         if (!who) {
             return "Sessão salva recusada: o personagem jogável \"" + savedWho + "\" não existe neste lugar. A partida atual foi mantida.";
         }
-        toScene(document,room_,spec_,*who);
+        LegacyBodies corpses;
+        toScene(document,room_,spec_,*who,corpses);
         Case next(room_, spec_, *who);
-        root.field("valor_recebido", next.received_);
         Archive<true> occurrence{document.at("caso")};
         CaseSnapshot::fields(next, occurrence);
         Exploration restored = Snapshot::player(document, player);
@@ -573,14 +660,9 @@ std::string Case::load(Exploration& player, View& view, Incident& incident) {
         } catch (const std::invalid_argument& error) {
             return std::string("Sessão salva recusada: ") + error.what() + ". A partida atual foi mantida.";
         }
-        // Sem o campo, a sessão é anterior às criaturas do manifesto e elas começam do início.
-        if (const auto wild = document.find("criaturas"); wild != document.end()) {
-            try {
-                next.loadCreatures(*wild);
-            } catch (const std::runtime_error& error) {
-                return std::string("Sessão salva recusada: ") + error.what() + ". A partida atual foi mantida.";
-            }
-        }
+        // Antes, `Case` guardava a posição da queda separada da posição em que o blueprint deixou o NPC.
+        for (const auto& [npc, feet] : corpses) restored.put(npc, feet);
+        if (const auto legacy = document.find("criaturas"); legacy != document.end()) loadBreaches(*legacy,next.impacts);
         const View camera = Snapshot::view(document, view);
         CaseSnapshot::validate(next, document.at("caso"));
         Snapshot::check(player, restored, camera);
@@ -613,13 +695,10 @@ std::string Case::load(Exploration& player, View& view, Incident& incident) {
         incident.rebuild(next.impacts,true,saved ? &*saved : nullptr);
         // Tudo o que podia recusar o arquivo já passou por ele.
         occurrenceId_.swap(id);
-        if (spec_.venn()) received_ = next.received_;
         Commit occurrenceCommit{next};
         CaseSnapshot::fields(*this, occurrenceCommit);
         who_ = next.who_;
-        creatures.adopt(std::move(next.creatures));
-        victims_ = std::move(next.victims_);
-        noises_.clear();
+        clockJumps_ = 0.;
         state.breached = std::ranges::any_of(impacts, [](const Impact& hit) { return hit.creature; });
         loadModules(*this);
         state.creatureFled = consequences_.escaped();
@@ -643,6 +722,7 @@ std::string Case::load(Exploration& player, View& view, Incident& incident) {
         rested_ = true;
         inputCount_ = 0;
         prompt_.clear();
+        bankRetry_ = 0.f;
         aboard_ = seated();
         wasBuried_ = clinic().buried();
         wasAway_ = clinic().atHome();

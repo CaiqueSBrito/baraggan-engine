@@ -304,6 +304,7 @@ public:
             } else {
                 // Quem não tem a pose fica como a queda o deixou.
                 body->motion = ResidentMotion::Fall;
+                body->yaw = one.yaw;
                 body->push = one.push;
                 body->seconds = one.down;
                 if (one.rest != Rest::Fallen) {
@@ -330,7 +331,8 @@ public:
             if (one.rest == Rest::Own) continue;
             const Thing* npc = player_.house().thing(one.id);
             if (!npc) continue;
-            Being body{.id = npc->id, .name = npc->name, .kind = Target::Kind::Npc, .yaw = one.yaw, .height = .5f, .radius = .55f};
+            Being body{.id = npc->id, .name = npc->name, .kind = Target::Kind::Npc, .yaw = one.yaw, .height = .5f, .radius = .55f,
+                       .alive = one.condition != Condition::Dead};
             if (one.rest == Rest::Fallen) body.feet = player_.spot(*npc).feet;
             else if (one.rest == Rest::Lying) body.feet = one.at;
             else if (one.rest == Rest::Seated) {

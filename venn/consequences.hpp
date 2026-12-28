@@ -163,7 +163,8 @@ public:
     // Põe o carregado no chão, mesmo com banco ou móvel ao alcance.
     bool setDownOnGround();
     bool canCollectPayment() const;
-    bool collectPayment();
+    bool canDeliverPayment(P06PaymentRoute route) const;
+    bool confirmPayment(P06PaymentRoute route);
     TalkResult talk(int speaker);
     bool readSource(const std::string& sourceId, const std::string& displayName, bool destroyed);
     static const char* sourceKind(const std::string& sourceId);
@@ -267,7 +268,6 @@ private:
     void evaluateHabitability();
     bool damagedHouseHabitable() const;
     void evaluateOutcomeInternal(bool restoring);
-    bool deliverPayment(P06PaymentRoute route);
     void recordWork(const std::string& source);
     void syncCreature(const GameState& game);
     bool validResident(int resident) const;

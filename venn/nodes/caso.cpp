@@ -109,14 +109,14 @@ void guardarFoto(NodeCall& call) {
 void abrir(NodeCall& call) {
     Story* story = storyOf(call, "conversa.abrir");
     if (!story) return;
-    if (auto cause = story->talk(call.target(0)); !cause.empty()) return call.stop("conversa.abrir: " + cause);
+    if (auto cause = story->talk(call.target(0), call.flag(1), call.flag(2)); !cause.empty()) return call.stop("conversa.abrir: " + cause);
     call.go();
 }
 
 void liberar(NodeCall& call) {
     Story* story = storyOf(call, "conversa.liberar");
     if (!story) return;
-    if (auto cause = story->release(call.target(0), call.text(1), call.flag(2)); !cause.empty())
+    if (auto cause = story->release(call.target(0), call.text(1), call.flag(2), call.flag(3)); !cause.empty())
         return call.stop("conversa.liberar: " + cause);
     call.go();
 }

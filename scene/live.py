@@ -71,9 +71,13 @@ def runtime():
 
 
 def close(process):
-    """Encerra a janela e, na ocorrência, também o processo que serve a estrutura."""
+    """Encerra a sessão privada mesmo se a janela não atender ao pedido de saída."""
     try:
         os.killpg(process.pid, signal.SIGTERM)
+        process.wait(timeout=3)
+        return
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
     process.wait()

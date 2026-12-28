@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <limits>
 #include <span>
+#include <string>
 #include <string_view>
 
 namespace venn {
@@ -31,12 +32,6 @@ public:
         HomeRest = 1u << 18u,
         HomeClinic = 1u << 19u,
         HomeKit = 1u << 20u
-    };
-
-    // Passo da rota guiada. Os textos devem viver enquanto o Tutorial existir.
-    struct RouteStep {
-        std::string_view prompt;
-        std::string_view keys;
     };
 
     static constexpr int lessonCount = static_cast<int>(Lesson::Count);
@@ -68,12 +63,9 @@ public:
         bool cameraPreview = false;         // prévia da câmera habilitada
         bool cameraPreviewZoomed = false;   // prévia ampliada: cartão da rota fica menor
 
-        // Rota guiada. openingRoutePending: rota ainda não concluída.
-        // openingStep: índice em route_, -1 fora da rota. routeOverride substitui o texto do passo
-        // quando o estado do caso muda a fala (ex.: falha ao finalizar).
-        bool openingRoutePending = false;
-        int openingStep = -1;
-        const RouteStep* routeOverride = nullptr;
+        // Objetivo atual da rota guiada (vazio fora da rota), vindo do sistema de caso.
+        std::string routePrompt;
+        std::string routeKeys;
 
         // Personagem principal
         bool away = false;                  // P06Away: fora do campo, em casa
@@ -102,8 +94,8 @@ public:
     bool promptsSetting = true;             // indicações de interação
     bool noticesSetting = true;             // avisos de campo
 
-    // Guarda a rota e o título do cartão. Ambos devem viver enquanto o Tutorial existir.
-    void setRoute(std::string_view title, std::span<const RouteStep> route);
+    // Guarda o título do cartão da rota guiada. Deve viver enquanto o Tutorial existir.
+    void setRouteTitle(std::string_view title);
 
     // Nova ocorrência: dificuldade volta a Normal, progresso contextual zera e as dicas
     // são desarmadas. easyTips e as preferências de HUD não mudam.
@@ -117,7 +109,7 @@ public:
 
     // Memoriza o contexto e avança o tutorial contextual. dt é o tempo de jogo do quadro
     // (zero com o jogo pausado). Deve ser chamado uma vez por quadro, antes de complete*.
-    void observe(const Context& context, float dt);
+    void observe(Context context, float dt);
 
     // Conclusões. Usam o Context do último observe(). Não fazem nada se o tutorial estiver
     // desligado (checking, ou dificuldade sem dicas).
@@ -165,7 +157,6 @@ private:
     float contextualDelay() const;
     bool routeOpen() const;
     bool guideVisible() const;
-    const RouteStep* currentStep() const;
     const char* contextualKey() const;
     void resetTransient();
     std::uint32_t relevantLessons(const Context& context) const;
@@ -176,7 +167,6 @@ private:
     void paintGuide(ImDrawList& list, ImVec2 origin, float scale) const;
 
     std::string_view title_;
-    std::span<const RouteStep> route_;
     Context last_;
     Difficulty syncedDifficulty_ = Difficulty::Normal;
 

@@ -10,7 +10,59 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
+from test_blueprint_machine import graph
 from test_creature import ENGINE, compile_probe
+from test_criaturas_blueprint import make_scene, test_species as synthetic_species
+
+FERA = 'criatura/fera'
+ELENCO = 'criatura/fera-teste'
+MARA = 'A/npc/mara'
+SOLTO = 'A/npc/solto'
+
+
+def creature_fixture(manifesto, steps):
+    """A ficha vive só no banco de prova. Uma segunda criatura fica na cena, fora do manifesto."""
+    species = synthetic_species()
+    species['mente']['sentidos'][0]['alcance'] = 6.
+    member = dict(id='fera', especie=species['id'], posicao=[0, 0, 0], direcao=0)
+    read = lambda name: json.loads((ENGINE / 'blueprints' / f'{name}.json').read_text(encoding='utf-8'))
+    config = read('conjuntos')['ocorrencia']['valores']
+    names = ('criatura-que-ataca', 'criatura-que-morre', 'criatura-que-muda', 'criatura-soterrada',
+             'ferimento-de-pessoa', 'saude-do-jogador', 'armadilha', 'camera-de-vigilancia', 'sensor-de-movimento')
+    readies = {name: read(name) for name in names}
+    rules = {f'A/regra/{name}': (one['graph'], {}) for name, one in readies.items()}
+    for name, ruleset in rules.items():
+        for key, value in config.get(name.rsplit('/', 1)[-1], {}).items():
+            ruleset[0]['variables'][key]['valor'] = value
+    cast = graph({
+        'ev': ('evento.recebido', {'nome': 'ler_elenco'}),
+        'estado': ('criatura.estado', {'criatura': 'bicho'}),
+        'aparece': ('valor.e', {}),
+        'se': ('fluxo.condicao', {}),
+        'prender': ('criatura.prender', {'criatura': 'bicho', 'segundos': 10}),
+        'aviso': ('tela.avisar', {'texto': 'O comando passou pelo elenco.', 'segundos': 4}),
+    }, 'ev.saida se.entrada', 'estado.viva aparece.a', 'estado.visivel aparece.b', 'aparece.resultado se.teste',
+       'se.verdadeiro prender.entrada', 'prender.saida aviso.entrada', parameters={'bicho': 'alvo'})
+    rules['A/regra/elenco'] = (cast, {'bicho': ELENCO})
+    if manifesto:
+        command = graph({
+            'order': ('evento.recebido', {'nome': 'marcar_ficha'}),
+            'hold': ('criatura.prender', {'criatura': 'bicho', 'segundos': .25}),
+            'kill': ('evento.recebido', {'nome': 'abater_ficha'}),
+            'harm': ('criatura.ferir', {'criatura': 'bicho', 'agente': 'tiro', 'dano': 20}),
+            'death': ('evento.recebido', {'nome': 'ameaca_eliminada'}),
+            'result': ('partida.encerrar', {'resultado': 'sucesso'}),
+        }, 'order.saida hold.entrada', 'kill.saida harm.entrada', 'death.saida result.entrada',
+           parameters={'bicho': 'alvo'})
+        rules['A/regra/ficha'] = (command, {'bicho': FERA})
+
+    def npc(name, pos):
+        return dict(name=name, position=pos, height=1.7, radius=.25, yaw=180, model='mara')
+
+    cena = make_scene(creatures={'livre': member | {'id': 'livre'}}, species={species['id']: species},
+                      npcs={MARA: npc('Mara', [18, 0, 36]), SOLTO: npc('Solto', [0, 0, 4])}, rules=rules)
+    cena['studio']['items'] = {key: item for one in readies.values() for key, item in one['dados'].get('items', {}).items()}
+    return dict(especie=species, manifesto=manifesto, individuo=member, cena=cena, passos=steps)
 
 # Fora do banco de prova: entrada, telas e GPU (main, menu, title, renderer, camera, gamepad, audio), Incident e Demolition
 # dublês, a física Jolt (rubble, ragdoll, solids), o contador de alocações (profile, que define o mesmo wrap de new) e o editor.
@@ -52,6 +104,121 @@ class CaseSave(unittest.TestCase):
     def assertPosition(self, actual, expected):
         for got, want in zip(actual, expected):
             self.assertAlmostEqual(got, want, places=3)
+
+    def creatures(self, *steps, manifesto=True):
+        fixture = Path(self.saves.name) / 'ficha.json'
+        fixture.write_text(json.dumps(creature_fixture(manifesto, steps)), encoding='utf-8')
+        return self.run_probe('criaturas', 'bane', f'ficha={fixture}')['roteiro']
+
+    def test_criaturas_da_ocorrencia_e_elenco_nao_compartilham_ficha(self):
+        for manifesto in (False, True):
+            with self.subTest(manifesto=manifesto):
+                before, errors, after = self.creatures(('estado', 0), ('invalidos', 0),
+                                                       ('evento', ['ler_elenco']), ('estado', 0), manifesto=manifesto)
+                self.assertTrue(all('o alvo não é uma criatura' in error for error in errors))
+                self.assertEqual(before['alvos'].keys(), {ELENCO, FERA} if manifesto else {ELENCO})
+                self.assertEqual(before['alvos'][ELENCO], after['alvos'][ELENCO])
+                self.assertEqual(after['alvos'][ELENCO]['indice'], int(manifesto))
+                self.assertEqual(after['aviso'], 'O comando passou pelo elenco.')
+                self.assertEqual(after['falha'], '')
+
+    def test_criatura_persegue_e_fere_sem_repetir_o_contato(self):
+        _, ignore, tracked, free, cast_hit, cast, player_hit, player = self.creatures(
+            ('estado', 0), ('evento', ['golpe_na_pessoa', SOLTO, -1]), ('estado', 0),
+            ('ate_contato', SOLTO), ('estado', 0),
+            ('mover', [SOLTO, [-15, 0, 28]]), ('mover', [MARA, [0, 0, 6]]),
+            ('ate_contato', MARA), ('estado', 0),
+            ('mover', [MARA, [16, 0, 20]]), ('mover', ['jogador', [0, 0, 8]]),
+            ('ate_contato', 'player'), ('estado', 0),
+        )
+        self.assertEqual(ignore['pessoas'][SOLTO]['estado'], 'saudavel')
+        for trace in (tracked, cast_hit, player_hit):
+            self.assertTrue(trace['contato'], trace)
+            self.assertGreater(trace['percurso'], .4)
+        self.assertEqual(free['pessoas'][SOLTO]['estado'], 'ferida')
+        self.assertEqual(cast['pessoas'][MARA]['estado'], 'ferida')
+        self.assertEqual(cast['pessoas'][MARA]['causa'], 'criatura')
+        self.assertEqual(free['vida_jogador'], cast['vida_jogador'])
+        self.assertLess(player['vida_jogador'], cast['vida_jogador'])
+        self.assertEqual(player['feridas_jogador'], 1)
+        self.assertEqual(player['falha'], '')
+
+    def test_pular_data_nao_avanca_o_habitat(self):
+        before, after = self.creatures(('evento', ['marcar_ficha']), ('estado', 0), ('pulo', 86400), ('estado', 0))
+        self.assertEqual(after['alvos'][FERA], before['alvos'][FERA])
+
+    def test_ficha_recebe_tiro_e_armadilha_e_volta_caida(self):
+        held, trapped, shot, dead, saved, loaded, restored = self.creatures(
+            ('evento', ['marcar_ficha']), ('estado', 0), ('quadros', 20),
+            ('aparelho', 'camera'), ('aparelho', 'sensor'), ('aparelho', 'armadilha'),
+            ('quadros', 8), ('estado', 0),
+            ('tiro', 9), ('estado', 0), ('evento', ['abater_ficha']),
+            ('caido', [2, 0, 3]), ('estado', 0), ('salvar', 0),
+            ('caido', [4, 0, 3]), ('carregar', 0), ('estado', 0),
+        )
+        self.assertEqual(held['alvos'][FERA]['fazendo'], 'presa')
+        self.assertEqual(trapped['alvos'][FERA]['fazendo'], 'presa')
+        self.assertEqual({tuple(sample) for sample in trapped['amostras']}, {(0, 5), (1, 5), (2, 5)})
+        self.assertAlmostEqual(shot['alvos'][FERA]['vida'], 9.)
+        self.assertAlmostEqual(shot['parte_ferida'], 1.)
+        self.assertFalse(dead['alvos'][FERA]['viva'])
+        self.assertEqual(dead['desfecho'], '')
+        self.assertEqual((saved, loaded), ('', ''))
+        self.assertEqual(restored['caidos']['fera'], [2, 0, 3])
+        self.assertEqual(restored['alvos'], dead['alvos'])
+        self.assertEqual(restored['falha'], '')
+
+    def test_legado_de_criaturas_com_e_sem_habitat(self):
+        for manifesto in (True, False):
+            with self.subTest(manifesto=manifesto):
+                start, saved = self.creatures(('estado', 0), ('salvar', 0), manifesto=manifesto)
+                self.assertEqual(saved, '')
+                path = self.save_file()
+                document = json.loads(path.read_text(encoding='utf-8'))
+                old = dict(rombos=[dict(impacto=0, pd=2, centimetros=51)])
+                document['caso']['impactos'] = [[1, 1, 1]]
+                document['escombros'] = dict(gerados=0, tempo_residual=0, fragmentos=[])
+                if manifesto:
+                    old['estado'] = document['mundo'].pop('criaturas')['habitat']
+                    old['hospedeiros'] = {'fera': SOLTO}
+                document['criaturas'] = old
+                for wound, condition in ((.4, 'ferida'), (1., 'morta')):
+                    with self.subTest(ferida=wound):
+                        old['feridos'] = [dict(id=SOLTO, ferida=wound, dor=.3, tempo=7, pes=[3, 0, 7], direcao=1.25)]
+                        path.write_text(json.dumps(document), encoding='utf-8')
+                        loaded, state = self.creatures(('carregar', 0), ('estado', 0), manifesto=manifesto)
+                        self.assertEqual(loaded, '')
+                        self.assertEqual(state['pessoas'][SOLTO]['estado'], condition)
+                        self.assertEqual(state['pessoas'][SOLTO]['causa'], 'criatura')
+                        if condition == 'morta':
+                            self.assertEqual(state['pessoas'][SOLTO]['pes'], [3, 0, 7])
+                        self.assertEqual(state['rombos'], [[2, 51, True]])
+                        self.assertEqual(state['alvos'], start['alvos'])
+                        if manifesto:
+                            self.assertEqual(state['hospedeiro'], SOLTO)
+                document['mundo'].setdefault('pessoas', {}).setdefault('gente', {})[SOLTO] = {
+                    'estado': 'ferida', 'causa': 'tiro', 'corpo': 'solto',
+                    'desde': 0, 'lugar': [0, 0, 4], 'giro': 0, 'de_pe': [0, 0, 4],
+                }
+                path.write_text(json.dumps(document), encoding='utf-8')
+                loaded, state = self.creatures(('carregar', 0), ('estado', 0), manifesto=manifesto)
+                self.assertEqual(loaded, '')
+                self.assertEqual(state['pessoas'][SOLTO]['causa'], 'tiro')
+                self.assertEqual(state['pessoas'][SOLTO]['estado'], 'ferida')
+                path.unlink()
+
+    def test_habitat_invalido_nao_altera_a_partida(self):
+        self.assertEqual(self.creatures(('salvar', 0)), [''])
+        path = self.save_file()
+        document = json.loads(path.read_text(encoding='utf-8'))
+        wild = document['mundo']['criaturas']['habitat']
+        wild['lista'][0]['id'] = 'nao-existe'
+        path.write_text(json.dumps(document), encoding='utf-8')
+        before, refused, after = self.creatures(('evento', ['abater_ficha']), ('estado', 0),
+                                                ('carregar', 0), ('estado', 0))
+        self.assertIn('A partida atual foi mantida.', refused)
+        self.assertEqual(before, after)
+        self.assertFalse(after['alvos'][FERA]['viva'])
 
     def test_carrega_o_personagem_salvo(self):
         self.assertEqual(self.run_probe('salvar', 'ana')['feedback'], '')
@@ -160,6 +327,19 @@ class CaseSave(unittest.TestCase):
                 self.assertEqual(loaded['feedback'], f'Sessão salva recusada: {cause}. A partida atual foi mantida.')
                 self.assertEqual((loaded['nota'], loaded['caso_jogador'], loaded['jogador']), ('desta partida', 'bane', 'bane'))
                 self.assertEqual(loaded['posicao_depois'], loaded['posicao_antes'])
+
+    def test_deposito_em_conta_recusado_espera_antes_de_tentar_de_novo(self):
+        out = self.run_probe('banco', 'bane', str(ENGINE / 'blueprints' / 'pagamento.json'))
+        self.assertTrue(out['rota_banco'])
+        self.assertEqual(out['tentativas_5s'], 1)
+        self.assertEqual(out['recebido_5s'], 0)
+        self.assertEqual(out['tentativas_7s'], 2)
+        self.assertEqual(out['recebido_7s'], 0)
+        self.assertEqual(out['tentativas_depois'], 3)
+        self.assertEqual(out['recebido_depois'], 750)
+        self.assertEqual(out['pago_pct'], 100)
+        self.assertEqual(out['tentativas_final'], 3)
+        self.assertEqual(json.loads(self.save_file().read_text(encoding='utf-8'))['valor_recebido'], 750)
 
 
 if __name__ == '__main__':

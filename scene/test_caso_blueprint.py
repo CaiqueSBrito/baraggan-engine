@@ -193,6 +193,18 @@ class Story(test_targets.Bench):
     def test_failure_pays_nothing(self):
         self.assertEqual(self.play(('avisar', 'escapou'), AT_ANA, TALK, ('campo', 'recibos'), cena=self.paying()), [False, {}])
 
+    def test_pay_now_event_pays_once_without_action_and_does_not_halt(self):
+        cena = cast(fim=OVER, pagamento=ready('pagamento', grupo='pagador', valor=500))
+        out = self.play(
+            ('quadros', 2),
+            ('avisar', 'pagar_agora'), ('campo', 'recibos'),
+            ('avisar', 'ameaca_eliminada'),
+            ('avisar', 'pagar_agora'), ('campo', 'recibos'),
+            ('avisar', 'pagar_agora'), ('campo', 'recibos'),
+            cena=cena,
+        )
+        self.assertEqual(out, [{}, {'pagamento': 500}, {'pagamento': 500}])
+
     # Conversa.
 
     TOPIC = [('tecla', '1'), ('quadros', 600)]
@@ -306,6 +318,40 @@ class Story(test_targets.Bench):
     def test_third_objective_ignores_its_event_before_its_turn(self):
         out = self.play(('quadros', 2), ('avisar', 'pago'), ('campo', 'objetivo'), cena=cast('rota-guiada'))
         self.assertEqual(out[-1]['texto'], 'Encontre um vestígio.')
+
+    def test_route_supports_up_to_six_steps_empty_start_and_skip(self):
+        empty = cast(rota=ready('rota-guiada', objetivo_1=''))
+        self.assertNotIn('objetivo', self.play(('quadros', 2), ('caso', 0), cena=empty)[0])
+
+        steps = {f'{field}_{n}': value for n in range(1, 7)
+                 for field, value in (('objetivo', f'Passo {n}.'), ('tecla', f'T{n}'), ('evento', f'evt_{n}'))}
+        cena = cast('salvar-e-carregar', rota=ready('rota-guiada', aviso_pular='Rota pulada.', tempo_aviso=5, **steps))
+        out = self.play(
+            ('quadros', 2), ('campo', 'objetivo'),
+            ('avisar', 'evt_6'), ('campo', 'objetivo'),
+            ('avisar', 'evt_1'), ('campo', 'objetivo'),
+            ('avisar', 'evt_2'), ('campo', 'objetivo'),
+            SAVE,
+            ('avisar', 'evt_3'), ('campo', 'objetivo'),
+            ('avisar', 'evt_4'), ('campo', 'objetivo'),
+            ('avisar', 'evt_5'), ('campo', 'objetivo'),
+            ('avisar', 'evt_6'), ('caso', 0),
+            cena=cena,
+        )
+        self.assertEqual([out[i] for i in (0, 1, 2, 3, 5, 6, 7)],
+                         [{'texto': 'Passo 1.', 'tecla': 'T1'}, {'texto': 'Passo 1.', 'tecla': 'T1'},
+                          {'texto': 'Passo 2.', 'tecla': 'T2'}, {'texto': 'Passo 3.', 'tecla': 'T3'},
+                          {'texto': 'Passo 4.', 'tecla': 'T4'}, {'texto': 'Passo 5.', 'tecla': 'T5'},
+                          {'texto': 'Passo 6.', 'tecla': 'T6'}])
+        self.assertTrue(out[4])
+        self.assertNotIn('objetivo', out[-1])
+
+        loaded = self.play(LOAD, ('quadros', 2), ('campo', 'objetivo'), cena=cena)
+        self.assertEqual(loaded[1], {'texto': 'Passo 3.', 'tecla': 'T3'})
+
+        skipped = self.play(('quadros', 2), ('avisar', 'evt_1'), ('avisar', 'pular_rota'), ('caso', 0), ('avisos', 0), cena=cena)
+        self.assertNotIn('objetivo', skipped[0])
+        self.assertEqual(skipped[1][-1], 'Rota pulada.')
 
     def test_lessons_appear_until_learned_and_only_when_easy(self):
         cena = cast('licoes', 'caderno', objects=CLUES)

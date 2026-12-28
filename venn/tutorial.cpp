@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <iterator>
 #include <limits>
+#include <string>
+#include <utility>
 
 namespace venn {
 namespace {
@@ -132,9 +134,8 @@ struct Canvas {
 
 } // namespace
 
-void Tutorial::setRoute(std::string_view title, std::span<const RouteStep> route) {
+void Tutorial::setRouteTitle(std::string_view title) {
     title_ = title;
-    route_ = route;
 }
 
 void Tutorial::beginNew() {
@@ -160,8 +161,8 @@ bool Tutorial::takeSkip() {
     return taken;
 }
 
-void Tutorial::observe(const Context& context, float dt) {
-    last_ = context;
+void Tutorial::observe(Context context, float dt) {
+    last_ = std::move(context);
     if (difficulty != syncedDifficulty_) {
         syncedDifficulty_ = difficulty;
         resetTransient();
@@ -173,21 +174,21 @@ void Tutorial::observe(const Context& context, float dt) {
         return;
     }
 
-    if (context.baneActive && context.pageClinic && context.wounded) complete(Lesson::Clinic);
-    if (context.away && (context.pageClinic || context.pageKit))
-        completeAction(context.pageClinic ? Action::HomeClinic : Action::HomeKit);
+    if (last_.baneActive && last_.pageClinic && last_.wounded) complete(Lesson::Clinic);
+    if (last_.away && (last_.pageClinic || last_.pageKit))
+        completeAction(last_.pageClinic ? Action::HomeClinic : Action::HomeKit);
 
-    const bool focusOk = context.inField && context.fieldFocused && context.cursorLocked && !context.capturing;
-    const bool stateOk = context.away || (context.baneActive && context.baneBuried) || fieldUnobstructed(context);
+    const bool focusOk = last_.inField && last_.fieldFocused && last_.cursorLocked && !last_.capturing;
+    const bool stateOk = last_.away || (last_.baneActive && last_.baneBuried) || fieldUnobstructed(last_);
     if (!focusOk || !stateOk) {
         contextualAdvancing_ = false;
         return;
     }
 
-    std::uint32_t relevant = relevantLessons(context);
+    std::uint32_t relevant = relevantLessons(last_);
     std::uint32_t suspended = 0;
     // O bloqueio de mãos não encerra lições ainda pertinentes após a emergência.
-    if (context.baneActive && !context.away && (context.baneBusy || context.caseBusy || context.carrying)) {
+    if (last_.baneActive && !last_.away && (last_.baneBusy || last_.caseBusy || last_.carrying)) {
         suspended = relevantMask_ & ~relevant;
         relevant |= suspended;
     }
@@ -298,19 +299,12 @@ float Tutorial::contextualDelay() const {
 }
 
 bool Tutorial::routeOpen() const {
-    return last_.openingRoutePending && difficulty < Difficulty::Hard && last_.openingStep >= 0 &&
-           static_cast<std::size_t>(last_.openingStep) < route_.size();
+    return !last_.routePrompt.empty() && difficulty < Difficulty::Hard;
 }
 
 // Mesmo critério de ShowOpeningGuide: Fácil só mostra o guia com as dicas ligadas.
 bool Tutorial::guideVisible() const {
     return last_.guideContext && routeOpen() && (difficulty != Difficulty::Easy || easyTips);
-}
-
-const Tutorial::RouteStep* Tutorial::currentStep() const {
-    if (!routeOpen()) return nullptr;
-    if (last_.routeOverride) return last_.routeOverride;
-    return &route_[static_cast<std::size_t>(last_.openingStep)];
 }
 
 const char* Tutorial::contextualKey() const {
@@ -422,7 +416,6 @@ void Tutorial::paintContextual(ImDrawList& list, ImVec2 origin, float scale) con
 
 void Tutorial::paintGuide(ImDrawList& list, ImVec2 origin, float scale) const {
     if (!guideVisible()) return;
-    const RouteStep* step = currentStep();
     const Canvas canvas{list, {origin, scale}};
 
     const bool field = last_.inField;
@@ -434,9 +427,8 @@ void Tutorial::paintGuide(ImDrawList& list, ImVec2 origin, float scale) const {
     constexpr float inset = 18.f;
     const float width = zoomed ? 274.f : 382.f;
     const float inner = width - inset * 2.f;
-    const float bodyHeight = canvas.height(25.f, inner, step->prompt);
-    // Os passos são literais do caso, terminados em zero.
-    const char* keys = padKeys(step->keys.data());
+    const float bodyHeight = canvas.height(25.f, inner, last_.routePrompt);
+    const char* keys = padKeys(last_.routeKeys.c_str());
     const char* skipText = padHint(skipLabel, "{LB} · Pular instruções e salvar");
     const float keysHeight = canvas.height(18.f, inner, keys);
     const float skipHeight = canvas.height(17.f, inner, skipText);
@@ -448,7 +440,7 @@ void Tutorial::paintGuide(ImDrawList& list, ImVec2 origin, float scale) const {
     canvas.outline(x, y, width, height, fineLine);
     canvas.fill(x + inset, y + 17.f, 28.f, 2.f, amberColor);
     canvas.text(x + inset + 39.f, y + 3.f, inner - 39.f, 18.f, amberColor, title_);
-    canvas.text(x + inset, y + 44.f, inner, 25.f, inkColor, step->prompt);
+    canvas.text(x + inset, y + 44.f, inner, 25.f, inkColor, last_.routePrompt);
     canvas.text(x + inset, y + 55.f + bodyHeight, inner, 18.f, amberColor, keys);
 
     const float skipY = y + 67.f + bodyHeight + keysHeight;

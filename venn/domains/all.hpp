@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../domain.hpp"
+#include "../habitat.hpp"
 
 #include <filesystem>
 #include <initializer_list>
@@ -32,6 +33,7 @@ struct SceneStage {
     const std::filesystem::path& package; // O casa.vig aberto; a estrutura das paredes está ao lado.
     SceneTargets& targets; // Os mesmos de `systems.targets`, para quem põe gente ou coisa na cena com `add`.
     Actors* actors;        // Nulo: o jogo abriu sem elenco.
+    const std::vector<Habitat::Member>* creatures = nullptr; // Nulo: vale a lista da cena livre.
 };
 // Cria o sistema de um domínio e liga o ponteiro dele em Systems. Nunca devolve nulo. O jogo põe o sistema em
 // Systems::domains, avança-o depois dos blueprints e zera o ponteiro ao fechar; numa ocorrência, é ela quem o avança,
@@ -98,6 +100,9 @@ inline constexpr std::initializer_list<OpenDomain> occurrenceOpeners = {
 #endif
 #if __has_include("pessoas.hpp")
     openPeople,
+#endif
+#if __has_include("criaturas.hpp")
+    openBeasts,
 #endif
 #if __has_include("caso.hpp")
     openStory,

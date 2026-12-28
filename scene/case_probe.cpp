@@ -9,10 +9,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <SDL3/SDL_error.h>
+#include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_surface.h>
 
 // Sem o `private` no caminho: o probe lê o inventário do Case de verdade, como panel_probe.cpp.
@@ -20,9 +22,11 @@
 #include "../venn/acoustics.hpp"
 #include "../venn/audio.hpp"
 #include "../venn/case.hpp"
+#include "../venn/case_actions.hpp"
 #include "../venn/domain.hpp"
 #include "../venn/exploration.hpp"
 #include "../venn/playable.hpp"
+#include "../venn/player_actions.hpp"
 #include "../venn/incident.hpp"
 #include "../venn/ragdoll.hpp"
 #include "../venn/renderer.hpp"
@@ -30,6 +34,12 @@
 #undef private
 #include "../venn/domains/all.hpp"
 #include "../venn/dust.hpp"
+#include "../venn/nodes/casa.hpp"
+#include "../venn/nodes/criaturas.hpp"
+#include "../venn/nodes/som.hpp"
+#include "../venn/studio.hpp"
+#include "../venn/nodes/energia.hpp"
+#include "../venn/nodes/tela.hpp"
 #include "../venn/scene_targets.hpp"
 #include "fake_renderer.hpp"
 
@@ -55,6 +65,7 @@ extern "C" SDL_Surface* SDL_ConvertSurface(SDL_Surface*, SDL_PixelFormat) { retu
 extern "C" bool SDL_SavePNG(SDL_Surface*, const char*) { return false; }
 extern "C" std::uint64_t SDL_GetTicksNS() { return 0; }
 extern "C" SDL_Surface* SDL_LoadPNG(const char*) { return nullptr; }
+extern "C" SDL_Keymod SDL_GetModState(void) { return 0; }
 
 namespace venn {
 // Nenhuma prova deste banco rompe a casa: quem chegar aqui falha.
@@ -103,6 +114,11 @@ int Audio::loop(std::string_view, glm::vec3, bool) { return 0; }
 bool Audio::setLoop(int, float, float, glm::vec3) { return true; }
 void Audio::stopLoop(int) {}
 float Audio::seconds(int, std::string_view) const { return 0.f; }
+void Audio::feedback(glm::vec3, float) {}
+Utterance Audio::voice(int, glm::vec3, const char*, float) { return {}; }
+void Audio::tread(glm::vec3, glm::vec3, float, float) {}
+void Audio::setEnclosed(bool) {}
+bool Audio::has(std::string_view) const { return true; }
 const char* padHint(const char* text) { return text; }
 const char* padHint(const char* keyboard, const char*) { return keyboard; }
 const char* padKeys(const char* text) { return text; }
@@ -136,6 +152,7 @@ const Room& scenario() {
 Incident::Incident(const std::filesystem::path&, Renderer& target, Acoustics& paths, Audio&, const OccurrenceSpec& spec)
     : game(scenario(), spec, usualPlayable()), renderer(target), acoustics(paths), ruins_(target, Demolition(std::unique_ptr<Demolition::Impl>{}), 0) {}
 void Incident::rebuild(std::vector<Case::Impact>&, bool, const Rubble::Snapshot*) {}
+void Incident::reroute() {}
 std::optional<bool> Incident::strike(glm::vec3&, glm::vec3, int, float, const Target&) { return std::nullopt; }
 } // namespace venn
 
@@ -173,7 +190,8 @@ struct ProbeClock final : Clock {
     explicit ProbeClock(const Case& occurrence) : game(occurrence) {}
     double now() const override { return game.seconds(); }
     double start() const override { return game.startSecond(); }
-    double step() const override { return 0; }
+    double step() const override { return game.step(); }
+    double played() const override { return game.played(); }
     const Case& game;
 };
 
@@ -189,11 +207,30 @@ struct ProbeSession final : Session {
     void sky(int) override { throw std::logic_error("céu sem partida neste banco de prova"); }
     void store(const Ticket&, bool) override { throw std::logic_error("bilhete sem partida neste banco de prova"); }
     std::filesystem::path file() const override { return game.file(); }
-    bool pay(std::string_view, std::string_view, double value) override { return game.recordPayment(int(value)); }
+    bool pay(std::string_view, std::string_view, double value) override {
+        ++payAttempts;
+        if (refusePay) return false;
+        return game.recordPayment(int(value));
+    }
     double fact(std::string_view name) const override { return game.fact(name); }
     const Case& game;
     double marcha = 1;
     double ate = never;
+    bool refusePay = false;
+    int payAttempts = 0;
+};
+
+struct ProbePower final : Power {
+    bool on() const override { return true; }
+    void set(bool) override {}
+};
+
+struct ProbeScreen final : Screen {
+    explicit ProbeScreen(Case& occurrence) : game(occurrence) {}
+    void notice(std::string_view text, float seconds) override { game.notice(text, seconds); }
+    void hint(std::string_view, std::string_view) override {}
+    std::string_view shown() const override { return game.shown(); }
+    Case& game;
 };
 } // namespace
 
@@ -207,27 +244,77 @@ int main(int argc, char** argv) try {
     bool comAna = true;
     bool comNota = false;
     Note note;
-    for (int i = 3; i < argc; ++i) {
-        const std::string_view extra = argv[i];
-        if (extra == "sem-ana") comAna = false;
-        else if (extra.starts_with("nota=")) {
-            note.text = extra.substr(5);
-            comNota = true;
-        } else throw std::runtime_error("argumento desconhecido: " + std::string(extra));
+    Json fixture;
+    if (mode != "banco") {
+        for (int i = 3; i < argc; ++i) {
+            const std::string_view extra = argv[i];
+            if (extra == "sem-ana") comAna = false;
+            else if (extra.starts_with("nota=")) {
+                note.text = extra.substr(5);
+                comNota = true;
+            } else if (extra.starts_with("ficha=")) {
+                std::ifstream input(std::string(extra.substr(6)));
+                fixture = Json::parse(input);
+            } else throw std::runtime_error("argumento desconhecido: " + std::string(extra));
+        }
     }
     Room room = cena(comAna);
     canvas.room = &room;
-    const OccurrenceSpec spec = occurrence();
+    OccurrenceSpec spec = occurrence();
+    if (!fixture.is_null()) {
+        Studio studio;
+        studio.baseBodies = room.bodies.size();
+        studio.update(room,{},fixture.at("cena"));
+        room.slabs.push_back({{-20,-20},{20,60},-.12f,0});
+        room.hasNavigation = true;
+        room.reindex();
+        for (const auto& id : fixture.at("cena").at("studio").at("rules").items()) spec.rules.push_back(id.key());
+        const auto species = std::make_shared<const Species>(Species::parse(fixture.at("especie")));
+        if (fixture.at("manifesto") == true) spec.creatures.push_back({species,Individual::parse(fixture.at("individuo"))});
+        spec.cast = "venn";
+        spec.parasite = species;
+    }
+    if (mode == "banco") {
+        if (argc < 4) throw std::runtime_error("uso: probe banco <quem> <caminho-pagamento.json>");
+        std::ifstream bpFile(argv[3]);
+        if (!bpFile) throw std::runtime_error(std::string("não abriu: ") + argv[3]);
+        const Json bp = Json::parse(bpFile);
+        room.blueprints = std::make_shared<const Json>(Json{
+            {"graphs", {{"Pagamento", bp.at("graph")}}},
+            {"rules", {{"A/regra/pagamento", {{"auto", false}}}}},
+            {"bindings", {{"A/regra/pagamento", {
+                {"graph", "Pagamento"},
+                {"refs", Json::object()},
+                {"values", {
+                    {"grupo", "pagador"},
+                    {"valor", 0.0},
+                    {"valor_parcial", 0.0},
+                    {"desconto", 0.0},
+                    {"dica", ""},
+                    {"aviso", "Recompensa do contrato registrada: R$ {n},00."},
+                    {"aviso_falha", "Falha ao gravar recibo."},
+                    {"tempo_aviso", 6.0},
+                }},
+            }}}},
+        });
+        spec.id = "vig-001";
+        spec.cast = "venn";
+        spec.payment = 750;
+        spec.damageDiscount = 20;
+        spec.rules = {"A/regra/pagamento"};
+    }
     Case game(room, spec, Case::playerIn(room, argv[2]));
     ProbeSession session(game);
     ProbeClock clock(game);
+    ProbeScreen screen(game);
+    ProbePower power;
+    PlayerActions actions;
     View view = mode == "carregar" ? viewAt(12, 20) : viewAt(5, 5);
-    Exploration player(room, view, game.who());
-    // Acústica e poeira o domínio só guarda por referência: ficam em espaço sem construtor.
-    alignas(Acoustics) std::byte acousticsSlot[sizeof(Acoustics)];
-    alignas(DustEffects) std::byte dustSlot[sizeof(DustEffects)];
+    Exploration player(room, view, game.who(), spec.rules);
+    // A poeira só seria usada por uma estrutura que não é dublê.
+    alignas(DustEffects) std::byte dustSlot[sizeof(DustEffects)]{};
     Renderer gpu(nullptr, false, false);
-    Acoustics& acoustics = *reinterpret_cast<Acoustics*>(acousticsSlot);
+    Acoustics acoustics(room);
     DustEffects& dust = *reinterpret_cast<DustEffects*>(dustSlot);
     SceneTargets targets;
     targets.open(player, room, view, [](std::string_view, glm::vec3, float, float) {});
@@ -236,20 +323,172 @@ int main(int argc, char** argv) try {
     systems.session = &session;
     systems.clock = &clock;
     systems.targets = &targets;
+    actions.adopt(room.blueprints.get());
+    systems.actions = &actions;
+    systems.power = &power;
+    systems.screen = &screen;
     if (comNota) systems.domains.push_back(&note);
     const std::filesystem::path package;
-    const SceneStage stage{systems, player, gpu, acoustics, audio, view, dust, package, targets, nullptr};
+    const SceneStage stage{systems, player, gpu, acoustics, audio, view, dust, package, targets, nullptr, &spec.creatures};
     std::vector<std::unique_ptr<Domain>> opened;
-    for (const OpenDomain make : {openItems, openHouse, openPeople, openStory}) {
+    for (const OpenDomain make : occurrenceOpeners) {
         opened.push_back(make(stage));
         systems.domains.push_back(opened.back().get());
     }
     player.join(&systems);
+    player.reserve([&](std::string_view id) { return game.claims(id); });
+    targets.add([&](std::vector<Being>& out) { beastsBeings(*systems.beasts,out); });
+    targets.add([&](std::vector<Being>& out) { game.beings(out); },
+                [&](glm::vec3 from, glm::vec3 way, float reach) { return game.touch(from,way,reach); });
+    targets.add([&](std::vector<Being>& out) { systems.people->beings(out); });
     // Como no jogo: `arrive` liga o Case ao sistema da cena antes do save e do load.
     game.arrive(player);
-    systems.items->change("camera", Items::hand, 1); // Ana não a carrega.
+    if (mode != "banco") systems.items->change("camera", Items::hand, 1); // Ana não a carrega.
     Json out{{"quem", game.who().id}};
-    if (mode == "salvar") {
+    if (mode == "criaturas") {
+        Incident incident({}, gpu, acoustics, audio, spec);
+        systems.house->share(incident);
+        auto& wild = *game.habitat();
+        for (auto& actor : game.state.actors) actor.visible = false;
+        game.state.actors[Mara].visible = true;
+        game.state.actors[Mara].feet = {16,0,20};
+        game.state.actors[Parasite].visible = true;
+        game.state.actors[Parasite].feet = {-16,0,20};
+        if (!wild.empty()) {
+            const Habitat::PartBox part{1, {-.2f,.2f,-.2f}, {.2f,.9f,.2f}};
+            wild.shape(wild.creature(0).species().id,std::span(&part,1));
+        }
+        const auto xyz = [](glm::vec3 v) { return Json::array({v.x,v.y,v.z}); };
+        const auto at = [&](const Json& v) { return glm::vec3(v.at(0),v.at(1),v.at(2)); };
+        const auto target = [&](const Json& id) { return targets.named(id.get_ref<const std::string&>()).value(); };
+        const auto frame = [&] {
+            constexpr float dt = 1.f / 60.f;
+            targets.frame(view);
+            player.circuits(view,dt);
+            game.advance(player,view,audio,incident,dt,[&] {
+                for (Domain* domain : systems.domains) domain->advance(dt);
+            });
+        };
+        const auto frames = [&](int n) { while (n-- > 0) frame(); };
+        const auto inspect = [&] {
+            targets.frame(view);
+            Json result{{"vida_jogador",game.clinic().life()},{"feridas_jogador",systems.health->state().wounds},
+                        {"desfecho",game.story().result()},
+                        {"alvos",Json::object()},{"pessoas",Json::object()},{"amostras",Json::array()},{"rombos",Json::array()},
+                        {"aviso",game.shown()},{"falha",player.failure()}};
+            targets.each("criatura",[&](const Target& who) {
+                BeastState state;
+                if (const auto cause = systems.beasts->state(who,state); !cause.empty()) throw std::runtime_error(cause);
+                result["alvos"][targets.saved(who)] = {{"indice",who.index},{"viva",state.alive},{"visivel",state.visible},
+                                                      {"vida",state.life},{"fazendo",state.activity},{"pes",xyz(*targets.at(who))}};
+            });
+            targets.each("npc",[&](const Target& who) {
+                const auto state = systems.people->state(who).value();
+                result["pessoas"][targets.saved(who)] = {{"estado",nameOf(state.condition)},{"causa",nameOf(state.harm)},
+                                                       {"pes",xyz(*targets.at(who))}};
+            });
+            for (const auto& sample : game.samples_) result["amostras"].push_back({sample.kind,sample.actor});
+            for (const auto& hit : game.impacts) result["rombos"].push_back({hit.destruction,hit.centimeters,hit.creature});
+            std::vector<Downed> falling;
+            beastsDowned(*systems.beasts,falling);
+            for (const auto& body : falling) result["caidos"][body.id] = xyz(body.feet);
+            if (!wild.empty()) {
+                result["parte_ferida"] = wild.creature(0).wounds().wound(1);
+                result["hospedeiro"] = wild.host(0);
+            }
+            return result;
+        };
+        auto& results = out["roteiro"] = Json::array();
+        for (const auto& step : fixture.at("passos")) {
+            const auto& verb = step.at(0).get_ref<const std::string&>();
+            const auto& arg = step.at(1);
+            if (verb == "quadros") frames(arg.get<int>());
+            else if (verb == "pulo") {
+                game.skip(arg.get<double>());
+                frame();
+            } else if (verb == "invalidos") {
+                Json errors = Json::array();
+                BeastState state;
+                for (const Target target : {Target{Target::Kind::Creature,uint32_t(wild.size()),7},
+                                            Target{Target::Kind::Creature,uint32_t(wild.size()+1)},targets.player()})
+                    errors.push_back(systems.beasts->state(target,state));
+                results.push_back(std::move(errors));
+            } else if (verb == "estado") results.push_back(inspect());
+            else if (verb == "evento") {
+                Signal signal{.event = eventNamed("evento.recebido"),.filter = arg.at(0).get_ref<const std::string&>()};
+                if (arg.size() > 1) signal.out[0].target = target(arg[1]);
+                if (arg.size() > 2) signal.out[1].number = arg[2];
+                systems.signals.push(signal);
+                frames(5);
+            } else if (verb == "ate_contato") {
+                const auto from = wild.creature(0).feet();
+                int n = 0;
+                for (; n < 480; ++n) {
+                    frame();
+                    if (std::ranges::any_of(wild.events(),[&](const HabitatEvent& hit) {
+                            return hit.event.kind == CreatureEvent::Kind::Contact &&
+                                   beastsPresence(*systems.beasts,hit.event.presence) == arg.get_ref<const std::string&>();
+                        })) break;
+                }
+                frames(5);
+                results.push_back({{"contato",n < 480},{"percurso",glm::distance(from,wild.creature(0).feet())}});
+            } else if (verb == "mover") {
+                const auto& who = arg.at(0).get_ref<const std::string&>();
+                if (who == "jogador") player.put(view,at(arg.at(1)));
+                else if (who == "A/npc/mara") game.state.actors[Mara].feet = at(arg.at(1));
+                else player.put(who,at(arg.at(1)));
+            } else if (verb == "aparelho") {
+                const auto& item = arg.get_ref<const std::string&>();
+                const Target point{.kind = Target::Kind::Point,.point = wild.creature(0).feet() - glm::vec3(0,0,.5f),.normal = {0,1,0}};
+                systems.items->change(item,Items::hand,1);
+                const auto placed = systems.items->place(item,point);
+                if (!placed) throw std::runtime_error("não pôs o aparelho " + item);
+                systems.items->watch(*placed,{.group = "criatura",.reach = 2.f,.every = 100.f});
+            } else if (verb == "tiro") {
+                view.eye = wild.creature(0).center() - glm::vec3(0,0,2);
+                view.forward = {0,0,1};
+                targets.frame(view);
+                systems.items->strike({.reach = 10,.shots = arg.get<int>()});
+                frames(5);
+            } else if (verb == "caido") {
+                if (!beastsLay(*systems.beasts,"fera",at(arg))) throw std::runtime_error("não acomodou o corpo");
+            } else if (verb == "salvar") results.push_back(game.save(player,view,nullptr));
+            else if (verb == "carregar") results.push_back(game.load(player,view,incident));
+            else throw std::runtime_error("passo desconhecido: " + verb);
+        }
+    } else if (mode == "banco") {
+        Incident incident({}, gpu, acoustics, audio, spec);
+        game.consequences_.change(Mara, Physical::Dead, Cause::Creature);
+        game.consequences_.applyDamageSource(kP06ReserveSite, 4);
+        game.consequences_.creatureKilled();
+        game.consequences_.evaluateOutcome();
+        game.story().finish("parcial", "");
+        out["rota_banco"] = game.consequences_.paymentRoute() == P06PaymentRoute::Bank;
+        out["save"] = game.save(player, view, nullptr);
+        const auto stepFrames = [&](int count) {
+            constexpr float dt = 1.f / 60.f;
+            for (int i = 0; i < count; ++i) {
+                player.circuits(view, dt);
+                game.advance(player, view, audio, incident, dt, [&] {
+                    for (Domain* domain : systems.domains) domain->advance(dt);
+                });
+            }
+        };
+        session.refusePay = true;
+        stepFrames(300);
+        out["tentativas_5s"] = session.payAttempts;
+        out["recebido_5s"] = game.received();
+        stepFrames(120);
+        out["tentativas_7s"] = session.payAttempts;
+        out["recebido_7s"] = game.received();
+        session.refusePay = false;
+        stepFrames(360);
+        out["tentativas_depois"] = session.payAttempts;
+        out["recebido_depois"] = game.received();
+        out["pago_pct"] = game.consequences_.paidPercent();
+        stepFrames(420);
+        out["tentativas_final"] = session.payAttempts;
+    } else if (mode == "salvar") {
         out["feedback"] = game.save(player, view, nullptr);
     } else if (mode == "carregar") {
         // Sem GPU nem acústica: o Incident dublê só guarda as referências, e a carga não as usa.
@@ -264,7 +503,7 @@ int main(int argc, char** argv) try {
         out["posicao_depois"] = vec2(player.feet());
         out["nota"] = note.text;
         Json left;
-        opened.front()->save(left);
+        for (const auto& domain : opened) if (domain->key() == "itens") domain->save(left);
         out["postos"] = left.value("colocados", Json::array());
     } else if (mode == "novo") {
         out["inventario"] = game.inventory();

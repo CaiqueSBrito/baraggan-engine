@@ -21,16 +21,6 @@ namespace {
 constexpr glm::vec3 up{0, 1, 0};
 constexpr float parasiteForce = 60.f; // N·s de um golpe da criatura do elenco.
 
-// Rota guiada da primeira noite: chegar, desembarcar, bater, conversar, instalar e vigiar.
-constexpr std::array<Tutorial::RouteStep, 6> openingRoute{{
-    {"Chegue à propriedade dos Venn.", "V ACELERA EM CASA"},
-    {"Desembarque da F-1000.", "E SAI DA CABINE"},
-    {"Contorne o canteiro e bata à porta da frente.", "E BATE À PORTA"},
-    {"Converse com Mara sobre a casa.", "E CONVERSA"},
-    {"Retire o kit na caçamba e instale uma câmera com vista para os acessos.", "J RETIRA · P INSTALA"},
-    {"Volte à cabine e vigie até o movimento aparecer.", "X VIGIA"},
-}};
-
 // Relógio HH:MM a partir dos segundos desde 00:00.
 std::string clockLabel(double seconds) {
     const int minute = int(std::fmod(std::fmod(seconds, 86400.) + 86400., 86400.) / 60.);
@@ -92,8 +82,7 @@ void Case::wireModules() {
     consequences_.attach(state);
     if (spec_.venn()) consequences_.setPayee(Mara);
     consequences_.setGroundSampler([this](const glm::vec3& desired) { return groundAt(room_, desired); });
-    if (spec_.venn()) tutorial_.setRoute("Primeira noite", openingRoute);
-    else routePending_ = false;
+    if (spec_.venn()) tutorial_.setRouteTitle("Primeira noite");
 }
 
 void Case::feedConsequences(const Exploration& player, const View& view) {
@@ -147,7 +136,7 @@ void Case::feedConsequences(const Exploration& player, const View& view) {
 
 void Case::consumeHits(Exploration& player) {
     if (!state.hitCount) return;
-    const Target beast{.kind = Target::Kind::Creature,.index = vennCast() ? uint32_t(creatures.size()) : 0};
+    const Target beast{.kind = Target::Kind::Creature,.index = uint32_t(creatureCount())};
     for (std::size_t i = 0; i < std::size_t(state.hitCount); ++i) {
         const Hit& hit = state.hits[i];
         if (hit.victim < 0) // As regras da saúde ouvem o golpe.
@@ -241,8 +230,10 @@ Tutorial::Context Case::tutorialContext(const Exploration& player) const {
     ctx.usingInstrument = !equipped.empty() || player.held >= 0;
     ctx.watching = watching();
     ctx.cameraPreview = placingCamera();
-    ctx.openingRoutePending = routePending_;
-    ctx.openingStep = routePending_ ? routeStep_ : -1;
+    if (systems_ && systems_->story) {
+        ctx.routePrompt = story().objective();
+        ctx.routeKeys = story().objectiveAction();
+    }
     ctx.away = clinic().atHome();
     ctx.baneActive = state.actors[Parasite].alive;
     ctx.baneBuried = clinic().buried();
@@ -262,34 +253,6 @@ Tutorial::Context Case::tutorialContext(const Exploration& player) const {
         ctx.victimSheltered = consequences_.residentSheltered(victim);
     }
     return ctx;
-}
-
-void Case::advanceRoute() {
-    if (!routePending_) return;
-    switch (routeStep_) {
-    case 0: // Chegada: concluída assim que o jogo começa.
-        routeStep_ = 1;
-        break;
-    case 1: // Desembarque.
-        if (!seated()) routeStep_ = 2;
-        break;
-    case 2: // Bater à porta.
-        if (visit() != DoorVisit::Waiting) routeStep_ = 3;
-        break;
-    case 3: // Conversa com Mara.
-        if (interviews_[Mara] > 0) routeStep_ = 4;
-        break;
-    case 4: { // Instalação da câmera.
-        systems_->targets->each("item:camera", [this](const Target&) { routeStep_ = 5; });
-        break;
-    }
-    case 5: // Vigia na cabine encerra a rota.
-        if (watching()) routePending_ = false;
-        break;
-    default:
-        routePending_ = false;
-        break;
-    }
 }
 
 std::string Case::controls() const {
@@ -339,18 +302,6 @@ std::vector<Dossier::Line> Case::reportLines() const {
     if (state.damaged)
         out.push_back({Quiet, "Dano material registrado: desconto único de " + std::to_string(spec_.damageDiscount) + "% sobre o valor combinado."});
     return out;
-}
-
-void Case::settlePayment() {
-    const int paid = consequences_.paidAmount();
-    if (paid <= received_) return;
-    received_ = paid;
-    if (recordPayment(paid)) {
-        feedback_ = "Recompensa do contrato registrada: R$ " + std::to_string(paid) + ",00.";
-    } else {
-        feedback_ = "O recebimento não pôde ser gravado no arquivo. Salve de novo com F5.";
-    }
-    feedbackHold_ = 6.f;
 }
 
 } // namespace venn

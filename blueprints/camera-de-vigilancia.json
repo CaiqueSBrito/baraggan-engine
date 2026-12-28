@@ -1,7 +1,7 @@
 {
   "formato": 1,
   "id": "camera-de-vigilancia",
-  "versao": 2,
+  "versao": 3,
   "titulo": "Câmera de vigilância",
   "grupo": "Aparelhos",
   "descricao": "O jogador fixa a câmera numa superfície e a recolhe. Ela filma, avisa quem aparece à frente e, entre as horas escolhidas, anota no caderno.",
@@ -613,6 +613,15 @@
         },
         "x": 1692,
         "y": 297
+      },
+      {
+        "id": "emitir_fixou",
+        "type": "evento.emitir",
+        "values": {
+          "nome": "camera_instalada"
+        },
+        "x": 2532,
+        "y": 12
       }
     ],
     "edges": [
@@ -915,6 +924,14 @@
       [
         "mao_fixar.saida",
         "avisar_fixou.entrada"
+      ],
+      [
+        "avisar_fixou.saida",
+        "emitir_fixou.entrada"
+      ],
+      [
+        "colocar.objeto",
+        "emitir_fixou.alvo"
       ]
     ],
     "parameters": {},

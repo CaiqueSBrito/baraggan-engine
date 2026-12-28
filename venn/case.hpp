@@ -35,7 +35,6 @@ class Rubble;
 struct Being;
 struct Stance;
 struct View;
-namespace dialogue { struct Line; struct Topic; }
 
 // Falso: ferramenta que o caso ainda não usa; o inventário e a tecla E dizem isso.
 bool toolHasFunction(std::string_view tool);
@@ -60,6 +59,7 @@ public:
     float hours() const;
     // O mesmo relógio em segundos: quanto correu nesta partida e a hora do dia em que ela começou.
     double seconds() const { return double(state.elapsed)*clockScale; }
+    double played() const { return double(state.elapsed) - clockJumps_; }
     void skip(double gameSeconds);
     double step() const { return step_; } // Ver Clock::step.
     double startSecond() const { return startSeconds; }
@@ -72,7 +72,7 @@ public:
     static Playable playerIn(const Room& room, std::string_view id);
     void arrive(Exploration&); // A partida nova: as portas que começam trancadas.
     GameState state;
-    Habitat creatures; // As do manifesto; a do elenco vive em `state`.
+    Habitat* habitat() const;
     // Golpe na estrutura, na ordem em que aconteceu. Os valores padrão são os de um tiro.
     struct Impact {
         glm::vec3 point;
@@ -87,8 +87,6 @@ public:
     static constexpr size_t shotLimit = 12, breachLimit = 12; // Os mesmos de scene/incident.py.
     std::vector<Impact> impacts;
     void ruptured(const Impact& impact); // A casa se abriu: a poeira, o som e o prejuízo.
-    // O golpe de uma criatura do manifesto rompeu a casa.
-    void breached(const Impact& impact, const View& view);
     struct WallImpact { glm::vec3 point, normal; bool mineral, collapse; };
     std::vector<WallImpact> wallImpacts;
     uint64_t loadRevision{};
@@ -106,21 +104,17 @@ public:
     bool escape();
     // `scene`: os sistemas da cena andam no meio do quadro, depois das teclas e do relógio. Parada ou recém-carregada, não andam.
     void advance(Exploration&, View&, Audio&, Incident&, float dt, const std::function<void()>& scene);
-    // `passed`: segundos decorridos neste quadro, já com a pressa da vigília.
-    void advanceCreatures(Exploration&, const View&, const Acoustics&, float passed);
-    // NPCs dos blueprints como as criaturas os deixaram.
-    std::span<const PlacedActor> people(Exploration&);
     // Onde os corpos caídos ficam; sem ele, quem cai só muda de pose.
     void attachFallen(Fallen& fallen) { fallen_ = &fallen; }
     // Quem não se sustenta neste quadro, com o golpe que o derrubou. Uma vez por quadro, antes de Actors::animate.
-    std::span<const Downed> downed(Exploration&);
-    // O corpo `id` de downed() parou com o quadril sobre `feet`.
-    void lay(Exploration&, std::string_view id, glm::vec3 feet);
+    void downed(std::vector<Downed>& out);
+    // O corpo do elenco parou com o quadril sobre `feet`.
+    bool lay(std::string_view id, glm::vec3 feet);
     // O corpo de quem ocupa `slot` do estado está caído.
     bool lying(int slot) const { return fallen_ && fallen_->hips(bodyId(slot)).has_value(); }
     // Atualiza as marcas nos corpos do elenco; chamar antes de cada Actors::animate.
     void dress();
-    // O NPC que é do elenco ou morreu: não obedece mais aos blueprints.
+    // O NPC que o caso encena não obedece aos blueprints de atuação.
     bool claims(std::string_view id) const;
     // `reticle`: posição da mira na tela, de 0 a 1. Devolve o topo das legendas, em pixels.
     float draw(glm::vec2 reticle = glm::vec2(.5f), float subtitleScale = 1.f);
@@ -171,7 +165,15 @@ public:
     bool pointerOpen() const;
     bool monitorOpen() const;
     bool photoMode() const;
-    bool openInterview(int resident);
+    bool talking() const { return systems_ && !story().talking().empty(); }
+    TalkStart talkOpened(std::string_view npcId) override;
+    bool topicAllowed(std::string_view npcId, const nlohmann::json& when) const override;
+    bool talkSpoke(std::string_view npcId, std::string_view topicId, std::string_view title,
+                   std::string_view text, std::string_view grants, float seconds) override;
+    void talkSilence() override;
+    void talkClosed() override;
+    bool talkSpeaking(std::string_view npcId) const override;
+    std::string_view talkSpeech() const override;
     std::string_view shown() const { return noticeHold_ > 0.f ? std::string_view(notice_) : feedbackHold_ > 0.f ? std::string_view(feedback_) : std::string_view{}; }
 
 private:
@@ -181,21 +183,11 @@ private:
     enum class Evidence : uint8_t { Denial, Appetite, Fever, Television, Party, Clock, Laundry, Bed,
                                    Seal, Trail, Work, DarenRecovered, Body, Meal, Count };
     enum class Request : uint8_t { None, Save, Load };
-    enum class Section : uint8_t { Report, Matters, People, Routine, Evidence, Photo, After, Count };
-    static constexpr std::array sectionNames{"Relato", "Assuntos", "Pessoas", "Rotina",
-                                             "Provas", "Foto", "Depois"};
     struct Sample {
         uint8_t kind{}; // Em `watchers`.
         glm::vec3 origin{}, position{};
         float elapsed{};
-        int actor = -1; // A partir de ActorCount, uma das `creatures`.
-    };
-    // NPC de blueprint ferido por uma criatura.
-    struct Victim {
-        std::string id;
-        float wound{}, pain{}; // 1 mata; segundos de dor na pose.
-        PlacedActor body;      // Onde ficou depois de morrer.
-        MarkList marks;        // O que o corpo mostra; refeitas em people().
+        int actor = -1; // A partir de ActorCount, uma criatura do manifesto.
     };
     // Golpe recente em alguém: vale para o corpo que começar a cair logo depois.
     struct Blow { std::string id; ragdoll::Impulse impulse; int frames{}; };
@@ -203,8 +195,6 @@ private:
     static constexpr float clockScale = 12.f;
     static constexpr std::size_t maximumSamples = 512;
     static constexpr std::array speakers{"Mara", "Daren", "Lia", "Nilo", "Parasita"};
-    // Presenças para as criaturas: o jogador, os moradores e os NPCs pela ordem na planta.
-    static constexpr int playerPresence = 0, residentPresence = 1, npcPresence = 100;
     // Pontos da casa vindos da montagem da Unity; usados pelo caso e pela integração.
     static constexpr glm::vec3 cabSeat{1.25f,0.f,-5.19f}, cabStep{2.95f,0.f,-4.15f};
     // Lado do passageiro da F-1000: chão junto à porta, janela mirada e topo do banco.
@@ -246,11 +236,11 @@ private:
             return nullptr;
         }
     };
-    Gates interviewGates(int resident) const;
+    Gates talkGates(int resident) const;
     Gates actionGates(SDL_Scancode) const;
-    Gate topicGate(const dialogue::Topic&) const;
-    static std::span<const char* const> interviewTerms(std::string_view title);
-    static const dialogue::Topic* topic(std::string_view id);
+    Gate topicGate(const nlohmann::json& when) const;
+    bool termsMatch(const nlohmann::json& terms) const;
+    static Evidence evidenceNamed(std::string_view grants);
 
     // Personagem mais próximo no raio, até limit; -1 quando não há.
     std::pair<int,float> figure(glm::vec3 origin, glm::vec3 direction, float limit) const;
@@ -270,34 +260,14 @@ private:
     std::string load(Exploration&, View&, Incident&);
     void showNotice();
     static std::string newOccurrenceId();
-    void talk(const dialogue::Line&, Evidence = Evidence::Count);
+    void speakLine(int actor, std::string_view text, float seconds, Evidence = Evidence::Count);
     void addEvidence(Evidence);
     void stopTalking();
-    void closeInterview();
-    void selectInterviewSection(int section);
-    void sayLine(const dialogue::Line&, const char* title);
-    Evidence interviewEvidence(const dialogue::Line&) const;
-    bool interviewAfterUnlocked() const;
-    bool interviewHasSection(int resident, const char* section) const;
-    int interviewSectionCount(int resident) const;
-    static const char* interviewSectionName(int section);
-    int interviewTopicCount(int resident, int section) const;
-    const dialogue::Topic* interviewTopicAt(int resident, int section, int index) const;
-    bool interviewTopicVisible(int resident, const dialogue::Topic&) const;
-    bool interviewTermsMatch(const char* title) const;
     void sample(Audio&);
     int resident(std::string_view id) const; // O lugar deste NPC entre os moradores; -1: não é um deles.
     int slotOf(const Target& who) const;
     const Thing* castOf(int resident) const; // O NPC da planta que ele é; nulo: não há.
-    bool sees(const View&, const Creature&, float reach) const;
-    // Fere e avisa conforme o que as criaturas fizeram; true se o jogador precisa reagir.
-    bool heedCreatures(const Exploration&, const View&, std::span<const PlacedActor> persons);
-    // O golpe com PD segue até a parede ou o piso adiante.
-    void batter(const Exploration&, const Creature&, const CreatureEvent&);
-    void saveCreatures(nlohmann::json&) const;
-    void loadCreatures(const nlohmann::json&);
-    // Quem uma criatura percebeu; vazio quando é um som sem dono.
-    std::string presenceName(int presence) const;
+    size_t creatureCount() const;
     void advanceSound(const Exploration&, const View&, Audio&, float);
     void struck(std::span<const Items::Pellet> pellets);
     void collapse(Audio&);
@@ -305,9 +275,7 @@ private:
     void wireModules();                // vínculos do ctor: consequências, clínica e rota do tutorial
     void feedConsequences(const Exploration&, const View&); // pose, caminhonete, móveis, reserva e habitabilidade
     void consumeHits(Exploration&); // hits do behavior: Bane para a clínica
-    void settlePayment();              // espelha o pagamento do módulo no recibo do save
     Tutorial::Context tutorialContext(const Exploration&) const;
-    void advanceRoute();                // progresso da rota guiada da primeira noite
     // Ocorrência sem moradores: o desfecho vem dos vestígios do manifesto.
     int received() const; // O que o jogador já recebeu, em reais.
     bool collected(std::size_t trace) const;
@@ -338,19 +306,16 @@ private:
     int backDoor_ = -1;
     uint32_t supportPoint() const;
     uint32_t benchPoint() const; // O índice do apoio entre os pontos do manifesto.
+    uint32_t reservePoint() const;
     int weakBody_ = -1;
     std::vector<glm::vec3> speakers_; // caixas tocando neste quadro
     glm::vec3 loudest_{};             // a que mais alcança a criatura
     std::vector<Sample> samples_;
     std::vector<Sample> album_;
-    std::vector<Victim> victims_;
-    std::vector<Noise> noises_;         // Começaram neste quadro.
-    std::vector<Inhabitant> crowd_;     // Reaproveitado a cada quadro.
-    std::vector<PlacedActor> people_;
+    double clockJumps_{}; // Saltos de data não entram em Clock::played.
     std::string_view bodyId(int slot) const; // O de Actors::figure.
     void blow(std::string_view id, glm::vec3 point, glm::vec3 direction, float force);
     Fallen* fallen_{};
-    std::vector<Downed> downed_;
     std::vector<Blow> blows_;
     bool rested_{true}; // Quem estiver no chão na próxima lista já estava lá: aparece assentado.
     std::array<MarkList, ActorCount> castMarks_; // O que `state.actors[i].marks` mostra.
@@ -363,7 +328,7 @@ private:
     uint32_t evidence_{};
     Request request_{};
     Ticket ticket_{};
-    int parasiteHits_{}, received_{}; // `received_`: só do elenco; sem ele, os recibos estão em `Story`.
+    int parasiteHits_{};
     int sampleCursor_{};
     float talkRemaining_{}, vulnerable_{};
     float doorWait_{}; // Segundos até abrirem a quem bateu, para o save: quem espera é a regra.
@@ -373,19 +338,16 @@ private:
     float feedbackHold_ = 6.f;
     std::string notice_; // Aviso de blueprint, aplicado depois das teclas do quadro.
     float noticeHold_{};
+    float bankRetry_{}; // Espera entre tentativas do depósito em conta; fora do save.
     std::vector<std::string> watchIds_; // Dos pontos de vigília do manifesto.
     bool externalPause_{};
     uint64_t saveRevision_{};
     bool weakWarned_{}, structureFailed_{};
     bool aboard_{}; // Estava sentado no quadro anterior.
-    bool routePending_ = true; // rota guiada da primeira noite ainda não concluída
-    int routeStep_{};
     bool holdingE_{}; // E segurado; release() solta e interrompe o socorro.
     bool spareE_{}; // Nada do caso serviu a este E: advance o oferece às regras.
-    bool interview_{}, stopVoice_{};
-    uint8_t interviewResident_{}, interviewSection_{};
-    int interviewFocus_{-1};
-    std::string subtitle_, feedback_, interviewAnswer_;
+    bool stopVoice_{};
+    std::string subtitle_, feedback_;
     std::string prompt_;           // Texto de interação recalculado pela simulação (estático ou vindo das consequências).
     std::array<Physical, Parasite> physicalWas_{}; // Estado físico no quadro anterior, para transições do tutorial.
     bool wasBuried_{}, wasAway_{}, wasNursing_{}, wasDown_{}; // Bane no quadro anterior, para as lições.

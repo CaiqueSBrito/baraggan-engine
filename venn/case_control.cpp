@@ -2,7 +2,7 @@
 #include "blueprint.hpp"
 #include "case.hpp"
 #include "case_actions.hpp"
-#include "dialogue.hpp"
+#include "domains/criaturas.hpp"
 #include "navigation.hpp"
 #include "player_actions.hpp"
 #include "replay.hpp"
@@ -142,7 +142,7 @@ json CaseControl::creature(const Creature& c) const {
     json lost = json::array(), percepts = json::array();
     for (size_t i = 0; i < species.parts.size(); ++i) if (c.wounds().lost(int(i))) lost.push_back(species.parts[i].id);
     for (const auto& p : c.percepts()) {
-        const auto who = game ? game->presenceName(p.presence) : std::string();
+        const auto who = beastsPresence(*player.systems->beasts,p.presence);
         percepts.push_back({{"sense",idOf(p.sense)},{"presence",who.empty() ? json() : json(who)},{"strength",p.strength},
                             {"distance",p.distance},{"position",xyz(p.point)}});
     }
@@ -175,8 +175,12 @@ json CaseControl::state() const {
                               {"locked",player.locked(i)}});
     }
     for (const auto& thing : room.things) if (thing.kind == Target::Kind::Door) s["doors"][size_t(thing.body)]["id"] = thing.id;
-    if (const auto* wild = port.creatures())
-        for (size_t i = 0; i < wild->size(); ++i) s["creatures"][wild->id(i)] = creature(wild->creature(i));
+    if (const auto* wild = port.creatures()) for (size_t i = 0; i < wild->size(); ++i) {
+        const auto& id = wild->id(i);
+        auto& one = s["creatures"][id] = creature(wild->creature(i));
+        if (game && game->fallen_) if (const auto hips = game->fallen_->hips(id))
+            one["fallen"] = {{"hips",xyz(*hips)},{"settled",game->fallen_->settled(id)}};
+    }
     if (game) occurrence(s);
     return s;
 }
@@ -187,10 +191,6 @@ void CaseControl::occurrence(json& s) const {
             one["fallen"] = {{"hips",xyz(*hips)},{"settled",game->fallen_->settled(id)}};
     };
     for (const auto& npc : room.npcs) if (game->fallen_ && game->fallen_->hips(npc.id)) fallen(npc.id,s["npcs"][npc.id]);
-    for (size_t i = 0; i < game->creatures.size(); ++i) {
-        const auto& id = game->creatures.id(i);
-        fallen(id,s["creatures"][id]);
-    }
     if (game->vennCast()) for (int i = 0; i < ActorCount; ++i) {
         const auto& actor = game->state.actors[i];
         json one{{"alive",actor.alive},{"visible",actor.visible},{"position",xyz(actor.feet)},
@@ -220,16 +220,16 @@ void CaseControl::occurrence(json& s) const {
         static_assert(std::size(evidence) == size_t(Case::Evidence::Count));
         for (size_t i = 0; i < std::size(evidence); ++i)
             if (game->evidence_ & (1u << i)) s["evidence"].push_back(evidence[i]);
+        const bool open = game->talking();
+        const int who = open ? game->resident(game->story().talking()) : -1;
+        const std::string_view section = open ? game->story().talkSection() : std::string_view{};
         json topics = json::array();
-        if (game->interview_) for (int i = 0;; ++i) {
-            const auto* t = game->interviewTopicAt(game->interviewResident_,game->interviewSection_,i);
-            if (!t) break;
-            topics.push_back({{"id",t->id},{"title",t->title}});
-        }
-        s["dialogue"] = {{"open",game->interview_},
-            {"resident",game->interview_ ? json(Case::residentIds[game->interviewResident_]) : json()},
-            {"section",game->interview_ ? json(Case::interviewSectionName(game->interviewSection_)) : json()},
-            {"topics",std::move(topics)}};
+        if (open) for (const auto& t : game->story().sectionTopics())
+            topics.push_back({{"id", t.id}, {"title", t.title}});
+        s["dialogue"] = {{"open", open},
+            {"resident", who >= 0 ? json(Case::residentIds[size_t(who)]) : json()},
+            {"section", open && !section.empty() ? json(section) : json()},
+            {"topics", std::move(topics)}};
     } else for (size_t i = 0; i < game->spec_.traces.size(); ++i)
         if (game->collected(i)) s["evidence"].push_back(game->spec_.traces[i].id);
 }
@@ -251,19 +251,22 @@ json CaseControl::why(const std::string& target) const {
         return refuse(kind == "line" ? "não há falas sem ocorrência" : "não há desfecho sem ocorrência",
                       "Abra uma ocorrência com live connect --case ID");
     if (kind == "line") {
-        const auto* t = game->vennCast() ? Case::topic(id) : nullptr;
-        if (!t) return refuse("fala inexistente nesta ocorrência: "+id,"Consulte os IDs em live state --section dialogue");
-        gates(game->interviewGates(t->line->actor));
-        const auto gate = game->topicGate(*t);
-        const auto terms = Case::interviewTerms(t->title);
+        const auto found = game->vennCast() ? game->story().findTopic(id) : std::nullopt;
+        if (!found) return refuse("fala inexistente nesta ocorrência: "+id,"Consulte os IDs em live state --section dialogue");
+        const int r = game->resident(found->npcId);
+        if (r >= 0) gates(game->talkGates(r));
+        const auto gate = game->topicGate(found->topic.when);
         if (std::string_view(gate.id) == "terms") {
+            std::vector<std::string> terms;
+            for (const auto& term : found->topic.when.at("terms"))
+                if (term.is_string()) terms.push_back(term.get<std::string>());
             json actual = json::array();
             for (int i = 0; i < int(Case::Evidence::Count); ++i)
-                if (game->evidence_ & (1u << i) && std::ranges::any_of(terms,[&](const char* term) {
+                if (game->evidence_ & (1u << i) && std::ranges::any_of(terms,[&](const std::string& term) {
                         return std::string_view(Case::evidenceTitles[i]).find(term) != std::string_view::npos ||
                                std::string_view(Case::evidenceNotes[i]).find(term) != std::string_view::npos; }))
                     actual.push_back(Case::evidenceTitles[i]);
-            add(gate.id,gate.met,json(std::vector<std::string>(terms.begin(),terms.end())),std::move(actual),gate.fix);
+            add(gate.id,gate.met,json(terms),std::move(actual),gate.fix);
         } else if (*gate.fix) add(gate.id,gate.met,true,gate.met,gate.fix);
     } else if (kind == "action") {
         const auto* found = port.action(id);
@@ -446,13 +449,15 @@ void CaseControl::look(const json& args) {
 void CaseControl::say(const json& args) {
     if (!game) return fail("say","line","não há falas sem ocorrência","Abra uma ocorrência com live connect --case ID");
     const auto id = args.at("line").get<std::string>();
-    topic = game->vennCast() ? Case::topic(id) : nullptr;
-    if (!topic) return fail("say","line","fala inexistente nesta ocorrência: "+id,"Consulte live state --section dialogue");
-    const char* resident = Case::residentIds[topic->line->actor];
-    if (!game->interview_ || game->interviewResident_ != topic->line->actor)
+    const auto found = game->vennCast() ? game->story().findTopic(id) : std::nullopt;
+    if (!found) return fail("say","line","fala inexistente nesta ocorrência: "+id,"Consulte live state --section dialogue");
+    const int r = game->resident(found->npcId);
+    const char* resident = r >= 0 ? Case::residentIds[size_t(r)] : found->npcId.c_str();
+    if (!game->talking() || game->story().talking() != found->npcId)
         return fail(id,"line",std::string("a conversa com ")+resident+" não está aberta",
                     std::string("Aproxime-se, use look --at ")+resident+" e press talk");
-    if (const auto gate = game->topicGate(*topic); !gate.met) return fail(id,"line","assunto indisponível",gate.fix);
+    if (const auto gate = game->topicGate(found->topic.when); !gate.met) return fail(id,"line","assunto indisponível",gate.fix);
+    sayTopic_ = SayTopic{found->npcId, found->topic.id, found->topic.category, found->topic.text};
     spoken = false;
     begin(Job::Say,args.value("timeout",10.f));
 }
@@ -520,17 +525,21 @@ void CaseControl::pad(const json& args) {
 }
 
 // Uma tecla por quadro, como quem navega pela entrevista: seção pelas setas, assunto pelo número.
-void CaseControl::speak() {
-    if (!game->interview_) return;
-    if (std::string_view(topic->section) != Case::interviewSectionName(game->interviewSection_))
-        return game->key(SDL_SCANCODE_RIGHT);
-    int index = 0;
-    while (const auto* t = game->interviewTopicAt(game->interviewResident_,game->interviewSection_,index)) {
-        if (t == topic) break;
-        ++index;
-    }
-    if (index > 8 && game->interviewFocus_ != index) return game->key(SDL_SCANCODE_DOWN);
-    game->key(index > 8 ? SDL_SCANCODE_RETURN : SDL_Scancode(SDL_SCANCODE_1+index));
+void CaseControl::speak(ReplayInput& controls) {
+    if (!game || !game->talking() || !sayTopic_) return;
+    const auto tap = [&](SDL_Scancode code) {
+        const CaseAction one{"", code, false, false, nullptr, 0};
+        port.press(one, controls);
+    };
+    if (game->story().talkSection() != sayTopic_->category)
+        return tap(SDL_SCANCODE_RIGHT);
+    const auto topics = game->story().sectionTopics();
+    int index = -1;
+    for (int i = 0; i < int(topics.size()); ++i)
+        if (topics[size_t(i)].id == sayTopic_->id) { index = i; break; }
+    if (index < 0) return;
+    if (index > 8 && game->story().talkFocus() != index) return tap(SDL_SCANCODE_DOWN);
+    tap(index > 8 ? SDL_SCANCODE_RETURN : SDL_Scancode(SDL_SCANCODE_1 + index));
     spoken = true;
 }
 
@@ -601,7 +610,7 @@ void CaseControl::input(ReplayInput& controls) {
         break;
     }
     case Job::Walk: step(controls); break;
-    case Job::Say: if (!spoken) speak(); break;
+    case Job::Say: if (!spoken) speak(controls); break;
     case Job::None: case Job::Look: case Job::Wait: case Job::Pad: break;
     }
 }
@@ -639,9 +648,9 @@ bool CaseControl::settle(json& result) {
             break;
         }
         case Job::Say:
-            if (spoken && game->interviewAnswer_ == topic->line->text) done();
-            else if (!game->interview_) fail(topic->id,"line","a conversa foi encerrada","Abra a conversa outra vez");
-            else if (ticks >= limit) fail(topic->id,"timeout","a fala não começou a tempo","Aumente --timeout");
+            if (spoken && sayTopic_ && game->story().talkAnswer() == sayTopic_->text) done();
+            else if (!game->talking()) fail(sayTopic_ ? sayTopic_->id : "", "line", "a conversa foi encerrada", "Abra a conversa outra vez");
+            else if (ticks >= limit) fail(sayTopic_ ? sayTopic_->id : "", "timeout", "a fala não começou a tempo", "Aumente --timeout");
             break;
         case Job::Walk: {
             const vec3 feet = player.feet();

@@ -1,6 +1,8 @@
 #include "caso_partida.hpp"
 
+#include "../dossier.hpp"
 #include "../exploration.hpp"
+#include "../nodes/tela.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -101,7 +103,7 @@ int StoryState::records(std::string_view kind) const { return int(std::ranges::c
 
 // Conversa ------------------------------------------------------------------------------------------------------------
 
-std::vector<StoryState::Topic> StoryState::allTopics(std::string_view npc) const {
+std::vector<Story::Topic> StoryState::allTopics(std::string_view npc) const {
     std::vector<Topic> out;
     const auto& blueprints = player_.house().blueprints;
     if (!blueprints) return out;
@@ -109,36 +111,173 @@ std::vector<StoryState::Topic> StoryState::allTopics(std::string_view npc) const
     if (all == blueprints->end()) return out;
     const auto own = all->find(npc);
     if (own == all->end()) return out;
-    for (const auto& line : *own)
-        out.push_back({line.value("id", line.at("title").get<std::string>()), line.at("title"), line.at("text"), line.at("category")});
+    for (const auto& line : *own) {
+        Json when = line.contains("when") && line.at("when").is_object() ? line.at("when") : Json::object();
+        out.push_back({line.value("id", line.at("title").get<std::string>()), line.at("title"), line.at("text"),
+                       line.at("category"), line.value("grants", std::string()), std::move(when)});
+    }
     return out;
 }
 
-std::string StoryState::talk(const Target& npc) {
+bool StoryState::topicVisible(std::string_view npcId, const Topic& one) const {
+    if (const auto hidden = hidden_.find(npcId); hidden != hidden_.end() && hidden->second.contains(one.id))
+        return false;
+    if (dossier_) return dossier_->topicAllowed(npcId, one.when);
+    if (one.when.value("requires_photo", false)) return notebook_.photoCount() > 0;
+    return true;
+}
+
+std::vector<std::string> StoryState::sections() const {
+    const auto all = allTopics(talking_);
+    std::vector<std::string> order;
+    for (const auto& one : all) {
+        if (one.category.empty() || std::ranges::contains(order, one.category)) continue;
+        order.push_back(one.category);
+    }
+    std::vector<std::string> out;
+    for (const auto& category : order) {
+        bool allAfter = true, anyVisible = false;
+        for (const auto& one : all) {
+            if (one.category != category) continue;
+            if (!one.when.value("after_fall", false)) allAfter = false;
+            if (topicVisible(talking_, one)) anyVisible = true;
+        }
+        if (allAfter && !anyVisible) continue;
+        out.push_back(category);
+    }
+    return out;
+}
+
+const char* StoryState::emptySectionHint() const {
+    bool any = false, allPhotos = true, allTraces = true;
+    for (const auto& topic : allTopics(talking_)) {
+        if (topic.category != section_) continue;
+        any = true;
+        allPhotos &= topic.when.value("requires_photo", false);
+        const auto terms = topic.when.find("terms");
+        allTraces &= terms != topic.when.end() && terms->is_array() && !terms->empty();
+    }
+    if (any && allPhotos) return "Nenhuma fotografia para mostrar.";
+    if (any && allTraces) return "Nenhum vestígio ou amostra para apresentar.";
+    return "Nenhuma pergunta disponível.";
+}
+
+std::vector<Story::Topic> StoryState::sectionTopics() const {
+    auto out = topics();
+    if (sectioned_)
+        std::erase_if(out, [&](const Topic& one) { return one.category != section_; });
+    return out;
+}
+
+std::string StoryState::talk(const Target& npc, bool sectioned, bool autoSpeak) {
     const auto id = systems_.targets->saved(npc);
     if (allTopics(id).empty())
         return std::format("{} não tem assuntos. Dê um título às falas que o jogador pode pedir.", systems_.targets->name(npc));
+    TalkStart start;
+    if (dossier_) {
+        start = dossier_->talkOpened(id);
+        if (!start.blocked.empty()) {
+            if (systems_.screen) systems_.screen->notice(start.blocked, 6.f);
+            return {};
+        }
+    }
     talking_ = id;
+    sectioned_ = sectioned;
+    answer_.clear();
+    focus_ = -1;
+    section_.clear();
+    if (sectioned_) {
+        const auto secs = sections();
+        if (!start.section.empty() && std::ranges::contains(secs, start.section)) section_ = start.section;
+        else if (!secs.empty()) section_ = secs.front();
+    }
+    const auto visible = sectionTopics();
+    if (dossier_ && !start.opening.empty()) {
+        answer_ = start.opening;
+        focus_ = -1;
+        if (systems_.screen)
+            systems_.screen->notice(std::format("{} · {}\n{}", systems_.targets->name(npc), start.openingTitle, start.opening), 6.f);
+    } else {
+        focus_ = visible.empty() ? -1 : 0;
+        if (autoSpeak && !visible.empty()) choose(visible.front());
+    }
     return {};
 }
 
-std::string StoryState::release(const Target& npc, std::string_view topic, bool free) {
+void StoryState::selectSection(std::string_view name) {
+    if (name == section_) return;
+    speaker_.clear();
+    started_ = false;
+    answer_.clear();
+    if (dossier_) dossier_->talkSilence();
+    section_ = name;
+    focus_ = sectionTopics().empty() ? -1 : 0;
+}
+
+void StoryState::hangUp() {
+    if (talking_.empty()) return;
+    talking_.clear();
+    section_.clear();
+    sectioned_ = false;
+    answer_.clear();
+    focus_ = -1;
+    speaker_.clear();
+    started_ = false;
+    if (dossier_) dossier_->talkClosed();
+}
+
+std::optional<Story::FoundTopic> StoryState::findTopic(std::string_view id) const {
+    const auto& blueprints = player_.house().blueprints;
+    if (!blueprints) return std::nullopt;
+    const auto all = blueprints->find("assuntos");
+    if (all == blueprints->end()) return std::nullopt;
+    for (const auto& [npcId, list] : all->items()) {
+        for (const auto& line : list) {
+            const std::string lineId = line.value("id", line.at("title").get<std::string>());
+            if (lineId != id) continue;
+            Json when = line.contains("when") && line.at("when").is_object() ? line.at("when") : Json::object();
+            return FoundTopic{npcId, {lineId, line.at("title"), line.at("text"), line.at("category"),
+                                      line.value("grants", std::string()), std::move(when)}};
+        }
+    }
+    return std::nullopt;
+}
+
+bool StoryState::speak(std::string_view npcId, std::string_view lineId, std::string_view title,
+                       std::string_view text, float seconds) {
+    if (!dossier_) return false;
+    std::string shownTitle(title), grants;
+    for (const auto& one : allTopics(npcId)) {
+        const bool match = !lineId.empty() ? one.id == lineId : one.text == text;
+        if (!match) continue;
+        if (shownTitle.empty()) shownTitle = one.title;
+        grants = one.grants;
+        break;
+    }
+    return dossier_->talkSpoke(npcId, lineId, shownTitle, text, grants, seconds);
+}
+
+std::string StoryState::release(const Target& npc, std::string_view topic, bool free, bool ifPresent) {
     const auto id = systems_.targets->saved(npc);
+    if (npc.kind != Target::Kind::Npc || id.empty()) return "o alvo precisa ser um NPC da cena.";
     for (const auto& one : allTopics(id)) {
         if (one.id != topic && one.title != topic) continue;
         if (free) hidden_[id].erase(one.id);
         else hidden_[id].insert(one.id);
         return {};
     }
+    if (ifPresent) return {};
     return std::format("{} não tem o assunto \"{}\". Use o ID ou o título de uma fala.", systems_.targets->name(npc), topic);
 }
 
-bool StoryState::speaking(const Target& npc) const { return speaks(stateOf(player_, systems_.targets->saved(npc))); }
+bool StoryState::speaking(const Target& npc) const {
+    const auto id = systems_.targets->saved(npc);
+    return speaks(stateOf(player_, id)) || (dossier_ && dossier_->talkSpeaking(id));
+}
 
-std::vector<StoryState::Topic> StoryState::topics() const {
+std::vector<Story::Topic> StoryState::topics() const {
     auto out = allTopics(talking_);
-    if (const auto hidden = hidden_.find(talking_); hidden != hidden_.end())
-        std::erase_if(out, [&](const Topic& one) { return hidden->second.contains(one.id); });
+    std::erase_if(out, [&](const Topic& one) { return !topicVisible(talking_, one); });
     return out;
 }
 
@@ -169,6 +308,7 @@ void StoryState::choose(const Topic& topic) {
     speaker_ = talking_;
     topic_ = topic.id;
     speech_ = topic.text;
+    answer_ = topic.text;
     started_ = false;
     heard_[talking_].insert(topic.id);
     emit("conversa.escolheu", false);
@@ -253,10 +393,12 @@ void StoryState::advance() {
     if (systems_.clock->now() >= arrival_) arrive();
     if (!speaker_.empty()) {
         const NpcState* npc = stateOf(player_, speaker_);
-        const bool now = speaks(npc) && *npc->speech == speech_;
+        const bool castSpeaks = dossier_ && dossier_->talkSpeaking(speaker_);
+        const bool active = speaks(npc) || castSpeaks;
+        const bool now = (speaks(npc) && *npc->speech == speech_) || (castSpeaks && dossier_->talkSpeech() == speech_);
         if (started_ && !now) {
             started_ = false;
-            if (!speaks(npc)) emit("conversa.disse", true); // Outra fala por cima: ele não terminou esta.
+            if (!active) emit("conversa.disse", true); // Outra fala por cima: ele não terminou esta.
             speaker_.clear();
         } else started_ = now;
     }
@@ -321,6 +463,10 @@ void StoryState::clear() {
     hidden_.clear();
     heard_.clear();
     talking_.clear();
+    section_.clear();
+    sectioned_ = false;
+    answer_.clear();
+    focus_ = -1;
     speaker_.clear();
     topic_.clear();
     speech_.clear();

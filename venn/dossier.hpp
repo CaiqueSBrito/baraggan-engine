@@ -2,6 +2,8 @@
 
 #include "notebook.hpp"
 
+#include <nlohmann/json.hpp>
+
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -22,7 +24,14 @@ struct BagSheet {
     virtual Row bagRow(std::string_view /*item*/, int held) const { return held > 0 ? Row::Counted : Row::Hidden; } // `held`: na mão e no depósito.
 };
 
-// O que dizem as folhas do domínio `caso`: caderno, guia e relatório. Uma ocorrência escreve as dela; sem ela, valem as da partida.
+// O que dizem as folhas e os ganchos de conversa do domínio `caso`. Uma ocorrência escreve os dela; sem ela, valem os da partida.
+struct TalkStart {
+    std::string blocked;      // Vazio: pode abrir; senão, aviso mostrado e a conversa não abre.
+    std::string opening;      // Vazio: abertura comum; senão, resposta inicial exibida sem falar o primeiro assunto.
+    std::string openingTitle; // Título da resposta inicial para o aviso.
+    std::string section;      // Categoria inicial preferida (vazio: a primeira).
+};
+
 struct Dossier {
     using Line = SheetLine;
     virtual ~Dossier() = default;
@@ -32,5 +41,13 @@ struct Dossier {
     virtual std::string controls() const = 0;
     virtual std::string stakes() const = 0; // O que a dificuldade escolhida muda; vazio: nada a dizer.
     virtual std::string tip() const = 0;    // Mais uma tecla do guia, no teclado; vazio: nenhuma.
+    virtual TalkStart talkOpened(std::string_view /*npcId*/) { return {}; }
+    virtual bool topicAllowed(std::string_view /*npcId*/, const nlohmann::json& /*when*/) const { return true; }
+    virtual bool talkSpoke(std::string_view /*npcId*/, std::string_view /*topicId*/, std::string_view /*title*/,
+                           std::string_view /*text*/, std::string_view /*grants*/, float /*seconds*/) { return false; }
+    virtual void talkSilence() {}
+    virtual void talkClosed() {}
+    virtual bool talkSpeaking(std::string_view /*npcId*/) const { return false; }
+    virtual std::string_view talkSpeech() const { return {}; }
 };
 } // namespace venn

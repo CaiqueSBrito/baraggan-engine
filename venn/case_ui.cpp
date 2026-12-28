@@ -1,6 +1,5 @@
 #include "case.hpp"
 #include "devices.hpp"
-#include "dialogue.hpp"
 #include "gamepad.hpp"
 #include "audio.hpp"
 #include "theme.hpp"
@@ -53,71 +52,7 @@ float Case::draw(glm::vec2 reticle, float subtitleScale) {
         cameras().exportResult(ok);
     }
     const auto* viewport = ImGui::GetMainViewport();
-    if (interview_) {
-        const int resident = interviewResident_;
-        int section = interviewSection_;
-        bool closeRequested = false;
-        theme::pushField();
-        if (ImGui::Begin("Entrevista###venn_case_interview", nullptr, theme::fieldFlags)) {
-            ImGui::TextColored(theme::fieldAmber, "Entrevista   ·   %s", speakers[resident]);
-            ImGui::SameLine();
-            if (ImGui::Button(padHint("Encerrar [Esc / E]", "Encerrar [{B}]"))) closeRequested = true;
-            theme::fieldHeading("Depoimento");
-            if (interviewAnswer_.empty()) theme::fieldHint("Escolha uma pergunta abaixo.");
-            else ImGui::TextWrapped("%s", interviewAnswer_.c_str());
-            ImGui::Spacing();
-
-            const int sectionCount = interviewSectionCount(resident);
-            const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
-            const auto& style = ImGui::GetStyle();
-            for (int i = 0; i < sectionCount; ++i) {
-                const char* name = interviewSectionName(i);
-                const float buttonWidth = ImGui::CalcTextSize(name).x + 2.f * style.FramePadding.x;
-                if (i > 0 && ImGui::GetItemRectMax().x + style.ItemSpacing.x + buttonWidth <= right)
-                    ImGui::SameLine();
-                const bool active = i == section;
-                if (active) ImGui::PushStyleColor(ImGuiCol_Button, {.37f, .28f, .19f, 1.f});
-                if (ImGui::Button(name)) {
-                    selectInterviewSection(i);
-                    section = interviewSection_;
-                }
-                if (active) ImGui::PopStyleColor();
-            }
-            theme::fieldHint(padHint("Esq./Dir.: trocar seção · Cima/Baixo + Enter ou 1 a 9: falar · Esc/E: encerrar",
-                         "{LB}/{RB}: trocar seção · D-pad + {A}: falar · {B}: encerrar"));
-            ImGui::Separator();
-
-            ImGui::PushID(section);
-            if (ImGui::BeginChild("perguntas", {0.f, 0.f}, ImGuiChildFlags_None)) {
-                const int count = interviewTopicCount(resident, section);
-                if (count == 0) {
-                    if (section == int(Section::Evidence)) theme::fieldHint("Nenhum vestígio ou amostra para apresentar.");
-                    else if (section == int(Section::Photo)) theme::fieldHint("Nenhuma fotografia para mostrar.");
-                    else theme::fieldHint("Nenhuma pergunta disponível.");
-                } else {
-                    theme::fieldHint(padHint("Clique em uma pergunta ou use as teclas numéricas.", "Escolha uma pergunta com o D-pad."));
-                    for (int i = 0; i < count; ++i) {
-                        const auto* topic = interviewTopicAt(resident, section, i);
-                        if (!topic || !topic->line) continue;
-                        char label[256];
-                        std::snprintf(label, sizeof label, "%d. %s", i + 1, topic->title ? topic->title : "");
-                        ImGui::PushID(i);
-                        if (ImGui::Selectable(label, interviewFocus_ == i)) {
-                            interviewFocus_ = i;
-                            sayLine(*topic->line, topic->title);
-                        }
-                        ImGui::PopID();
-                    }
-                }
-            }
-            ImGui::EndChild();
-            ImGui::PopID();
-        }
-        ImGui::End();
-        theme::popField();
-        if (closeRequested) closeInterview();
-        return viewport->WorkPos.y + viewport->WorkSize.y;
-    }
+    if (talking()) return viewport->WorkPos.y + viewport->WorkSize.y;
     const auto time = clockAt(startSeconds + double(state.elapsed) * clockScale);
 
     tutorial_.draw(*ImGui::GetForegroundDrawList(), viewport->Pos, viewport->Size);

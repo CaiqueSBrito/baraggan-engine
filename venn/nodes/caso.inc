@@ -28,10 +28,10 @@ VENN_BLUEPRINT_NODE("caderno.quantos", "Quantos registros", "Caderno", value, ""
 VENN_BLUEPRINT_PIN("caderno.quantos", "tipo", "opções: prova, relato, amostra, nota")
 VENN_BLUEPRINT_NODE("caderno.foto", "Guardar foto no caderno", "Caderno", action, "cena", "entrada:exec|saida:exec",
     "Põe no álbum do caderno a última foto tirada. Ligue depois de Foto tirada.")
-VENN_BLUEPRINT_NODE("conversa.abrir", "Abrir conversa", "Conversa", action, "npc", "entrada:exec,npc:npc!|saida:exec",
+VENN_BLUEPRINT_NODE("conversa.abrir", "Abrir conversa", "Conversa", action, "npc", "entrada:exec,npc:npc!,secoes:bool,falar_ao_abrir:bool|saida:exec",
     "Abre a tela de assuntos do NPC. Cada fala dele com título é um assunto.")
-VENN_BLUEPRINT_NODE("conversa.liberar", "Liberar assunto", "Conversa", action, "npc", "entrada:exec,npc:npc!,assunto:text!,liberado:bool!|saida:exec",
-    "Mostra ou esconde um assunto do NPC. O assunto é o ID ou o título da fala.")
+VENN_BLUEPRINT_NODE("conversa.liberar", "Liberar assunto", "Conversa", action, "npc", "entrada:exec,npc:npc!,assunto:text!,liberado:bool!,se_existir:bool|saida:exec",
+    "Mostra ou esconde um assunto do NPC pelo ID ou título da fala. Com se_existir, segue sem mudança se o NPC não tiver esse assunto.")
 VENN_BLUEPRINT_NODE("conversa.escolheu", "Jogador escolheu assunto", "Conversa", event, "", "assunto:text|saida:exec,npc:alvo,qual:text",
     "Começa quando o jogador escolhe um assunto. Ligue a Falar para o NPC responder.")
 VENN_BLUEPRINT_NODE("conversa.disse", "NPC disse", "Conversa", event, "", "assunto:text|saida:exec,npc:alvo,qual:text,relato:text",

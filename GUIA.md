@@ -52,7 +52,7 @@ P=~/jogos/"Meu Jogo"
 ./engine/run --project "$P" blueprint apply --proposal proposta.json
 ```
 
-Depois ponha **Vestígio** nos objetos, crie um NPC com falas, dê a ele **Conversa por assuntos** e a propriedade `pagador`. `./engine/run blueprint library list` mostra os outros prontos, entre eles criaturas, câmeras de vigilância, socorro e porta trancada.
+Depois ponha **Vestígio** nos objetos, crie NPCs com falas tituladas e dê a propriedade `pagador` a quem paga. Insira **Conversa por assuntos** uma vez por casa, como regra da cena, sem vincular a cada NPC. Uma cópia antiga já vinculada continua funcionando e não é convertida automaticamente. `./engine/run blueprint library list` mostra os outros prontos, entre eles criaturas, câmeras de vigilância, socorro e porta trancada.
 
 ## 5. Entregar o jogo
 

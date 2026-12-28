@@ -90,6 +90,7 @@ void SceneTargets::frame(View& view) {
 
 void SceneTargets::add(std::function<void(std::vector<Being>&)> source, Strike strike) {
     sources_.push_back({std::move(source), std::move(strike)});
+    changed();
 }
 
 const Thing* SceneTargets::thing(const Target& target) const {
@@ -236,7 +237,7 @@ std::optional<vec3> SceneTargets::at(const Target& target) const {
 }
 
 Targets::About SceneTargets::about(const Target& target) const {
-    if (const Being* one = being(target)) return {one->id, one->name, one->note};
+    if (const Being* one = being(target)) return {one->id, one->name, one->note, one->alive, one->visible};
     if (const Thing* owner = thing(target)) return {owner->id, name(target), {}};
     return {};
 }

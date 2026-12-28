@@ -20,7 +20,6 @@ class Exploration;
 class StoryState final : public Story {
 public:
     struct Record { std::string kind, id, text; };
-    struct Topic { std::string id, title, text, category; }; // `id`: como os nós o chamam.
     struct Lesson { std::string id, text, action; };
     struct Line { std::string title, text; };
     struct Question { std::string title; std::vector<std::string> options; Ticket ticket; };
@@ -41,9 +40,18 @@ public:
         notebook_.addPhoto(std::move(photo));
         notebook_.takeNotice(); // Quem avisa é o blueprint.
     }
-    std::string talk(const Target& npc) override;
-    std::string release(const Target& npc, std::string_view topic, bool free) override;
+    std::string talk(const Target& npc, bool sectioned = false, bool autoSpeak = false) override;
+    std::string release(const Target& npc, std::string_view topic, bool free, bool ifPresent) override;
     bool speaking(const Target& npc) const override;
+    const std::string& talking() const override { return talking_; } // NPC da conversa aberta; vazio: nenhuma.
+    void hangUp() override;
+    std::string_view talkSection() const override { return section_; }
+    std::vector<Topic> sectionTopics() const override;
+    std::string_view talkAnswer() const override { return answer_; }
+    int talkFocus() const override { return focus_; }
+    std::optional<FoundTopic> findTopic(std::string_view id) const override;
+    bool speak(std::string_view npcId, std::string_view lineId, std::string_view title,
+               std::string_view text, float seconds) override;
     void ask(std::string_view title, std::span<const std::string_view> options, const Ticket& ticket) override;
     void objective(std::string_view text, std::string_view action) override;
     void lesson(std::string_view id, std::string_view text, std::string_view action) override;
@@ -72,15 +80,18 @@ public:
     static constexpr std::string_view pages[]{"caderno", "guia", "relatorio"};
     Dossier* dossier() const { return dossier_; } // Nulo: as folhas são as da partida.
     const std::vector<Record>& notes() const { return records_; }
-    const std::string& objective() const { return objective_; }
-    const std::string& objectiveAction() const { return objectiveAction_; }
+    std::string_view objective() const override { return objective_; }
+    std::string_view objectiveAction() const override { return objectiveAction_; }
     const Lesson* lesson() const; // A que se mostra agora.
     const std::vector<Line>& report() const { return report_; }
     const std::string& reason() const { return reason_; }
     double received() const override;
     bool chosenDifficulty() const { return difficulty_.has_value(); }
-    const std::string& talking() const { return talking_; } // NPC da conversa aberta; vazio: nenhuma.
-    void hangUp() { talking_.clear(); }
+    bool sectioned() const { return sectioned_; }
+    std::vector<std::string> sections() const;
+    const char* emptySectionHint() const;
+    void selectSection(std::string_view name);
+    void setFocus(int index) { focus_ = index; }
     std::vector<Topic> topics() const; // Os liberados do NPC da conversa.
     bool heard(std::string_view topic) const;
     bool answering() const { return started_; } // O NPC da conversa ainda responde.
@@ -93,6 +104,7 @@ private:
     struct Answer { Ticket ticket; std::size_t exit; double option; };
 
     std::vector<Topic> allTopics(std::string_view npc) const;
+    bool topicVisible(std::string_view npcId, const Topic& one) const;
     void emit(std::string_view event, bool said);
     void clear();
     void pace(double times, std::optional<double> until);
@@ -103,6 +115,9 @@ private:
     std::vector<Record> records_;
     Topics hidden_, heard_;
     std::string talking_;
+    bool sectioned_ = false;
+    std::string section_, answer_;
+    int focus_ = -1;
     std::string speaker_, topic_, speech_; // O último assunto escolhido, até o fim da fala.
     bool started_ = false;
     std::string objective_, objectiveAction_;

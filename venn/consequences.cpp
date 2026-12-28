@@ -653,12 +653,18 @@ bool Consequences::setDownOnGround() {
 bool Consequences::canCollectPayment() const {
     return paidPercent_ == 0 && paymentRoute_ == P06PaymentRoute::Reserve;
 }
-bool Consequences::collectPayment() {
-    if (paidPercent_ != 0 || paymentRoute_ != P06PaymentRoute::Reserve) return false;
-    evaluateOutcomeInternal(false);
-    if (paymentRoute_ == P06PaymentRoute::Bank) { if (game_) mirror(*game_); return paidPercent_ > 0; }
-    if (!deliverPayment(P06PaymentRoute::Reserve)) return false;
-    notice_ = "Valor reservado recolhido · R$ " + std::to_string(paidAmount());
+bool Consequences::canDeliverPayment(P06PaymentRoute route) const {
+    const bool validRoute = route == P06PaymentRoute::Mara || route == P06PaymentRoute::Reserve || route == P06PaymentRoute::Bank;
+    return validRoute && paidPercent_ == 0 && paymentRoute_ == route && !baneDeath_ &&
+           (result_ == P06Result::Success || result_ == P06Result::Partial);
+}
+bool Consequences::confirmPayment(P06PaymentRoute route) {
+    if (!canDeliverPayment(route)) return false;
+    const bool damaged = game_ && game_->damaged;
+    paidPercent_ = damaged ? kP06DiscountPercent : 100;
+    const std::string note = "Contrato Venn · R$ " + std::to_string(paidAmount()) + " (" +
+        std::to_string(paidPercent_) + "%)" + (route == P06PaymentRoute::Bank ? " · crédito em conta" : " · recebido");
+    addUnique(notes_, note);
     if (game_) mirror(*game_);
     return true;
 }
@@ -682,10 +688,10 @@ TalkResult Consequences::talk(int speaker) {
         out.text = "Consigo falar, mas preciso descansar antes de lembrar os detalhes.";
         return out;
     }
-    if (speaker == payee_ && deliverPayment(P06PaymentRoute::Mara)) {
-        out.text = "O combinado. Aqui estão R$ " + std::to_string(paidAmount()) + ".";
+    if (speaker == payee_ && canDeliverPayment(P06PaymentRoute::Mara)) {
+        const int due = kP06AgreedPayment * ((game_ && game_->damaged) ? kP06DiscountPercent : 100) / 100;
+        out.text = "O combinado. Aqui estão R$ " + std::to_string(due) + ".";
         out.deliveredPayment = true;
-        if (game_) mirror(*game_);
         return out;
     }
     if (canAskWork(speaker)) {
@@ -781,17 +787,6 @@ void Consequences::evaluateHabitability() {
     }
 }
 
-bool Consequences::deliverPayment(P06PaymentRoute route) {
-    const bool validRoute = route == P06PaymentRoute::Mara || route == P06PaymentRoute::Reserve || route == P06PaymentRoute::Bank;
-    if (!validRoute || paidPercent_ != 0 || paymentRoute_ != route || baneDeath_ ||
-        (result_ != P06Result::Success && result_ != P06Result::Partial)) return false;
-    const bool damaged = game_ && game_->damaged;
-    paidPercent_ = damaged ? kP06DiscountPercent : 100;
-    const std::string note = "Contrato Venn · R$ " + std::to_string(paidAmount()) + " (" +
-        std::to_string(paidPercent_) + "%)" + (route == P06PaymentRoute::Bank ? " · crédito em conta" : " · recebido");
-    addUnique(notes_, note);
-    return true;
-}
 void Consequences::evaluateOutcomeInternal(bool restoring) {
     const bool hostDead = residents_[Daren].physical == Physical::Dead;
     if (!restoring && hostDead && link_ == P06Link::HostLost && !killed_ && !escaped_) {
@@ -816,9 +811,6 @@ void Consequences::evaluateOutcomeInternal(bool restoring) {
         return;
     }
     paymentRoute_ = reserveLost() ? P06PaymentRoute::Bank : P06PaymentRoute::Reserve;
-    if (!restoring && !tickingResidents_ && paymentRoute_ == P06PaymentRoute::Bank && deliverPayment(P06PaymentRoute::Bank)) {
-        notice_ = "Contrato depositado · R$ " + std::to_string(paidAmount());
-    }
 }
 Outcome Consequences::evaluateOutcome(bool restoring) {
     evaluateOutcomeInternal(restoring);

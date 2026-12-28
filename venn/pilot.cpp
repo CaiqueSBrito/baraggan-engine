@@ -328,7 +328,7 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
             release(SDL_SCANCODE_E);
             break;
         case 1:
-            require(game.interview_ && game.interviewResident_ == id && game.state.speaking == id,
+            require(game.talking() && game.resident(game.story().talking()) == id && game.state.speaking == id,
                     "E não abriu a entrevista com a primeira fala");
             break;
         case 45:
@@ -337,18 +337,18 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
             std::printf("Etapa %s: concluída.\n",mark);
             break;
         case 90:
-            game.key(SDL_SCANCODE_RIGHT);
-            game.key(SDL_SCANCODE_RETURN);
+            press(SDL_SCANCODE_RIGHT);
+            press(SDL_SCANCODE_RETURN);
             break;
         case 91:
-            require(game.interviewSection_ == int(Case::Section::Matters) && game.state.speaking == id,
+            require(game.story().talkSection() == "Assuntos" && game.state.speaking == id,
                     "a segunda seção da entrevista não respondeu");
             break;
         case 150:
-            game.key(SDL_SCANCODE_ESCAPE);
+            press(SDL_SCANCODE_ESCAPE);
             break;
         case 151:
-            require(!game.interview_ && game.state.speaking < 0,"ESC não encerrou a entrevista");
+            require(!game.talking() && game.state.speaking < 0,"ESC não encerrou a entrevista");
             talk_ = 0;
             return true;
         default: break;
@@ -895,12 +895,13 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
             const vec2 kitchen[]{laundryArch,diningAisle,interviewRoute[2],{-.60f,10.60f}};
             if (!path(kitchen)) break;
             look(view,{-2.f,.97f,11.40f});
+            const auto janta = game.story().findTopic("maraProvasJanta");
             if (!attempts_++) {
-                require(!game.interviewTermsMatch("janta"),"a conversa sobre a janta abriu antes da prova");
+                require(janta && !game.topicAllowed(janta->npcId, janta->topic.when),"a conversa sobre a janta abriu antes da prova");
                 game.key(SDL_SCANCODE_O);
                 break;
             }
-            require((game.evidence_ & (1u << int(Case::Evidence::Meal))) && game.interviewTermsMatch("janta"),
+            require((game.evidence_ & (1u << int(Case::Evidence::Meal))) && janta && game.topicAllowed(janta->npcId, janta->topic.when),
                     "a vasilha não virou prova nem liberou a conversa sobre a janta");
             capture_ = "06c-vasilha";
             std::printf("Prova da vasilha e assunto da janta: concluída.\n");
@@ -1153,26 +1154,26 @@ Movement Pilot::input(Case& game, Exploration& player, const Room& room, View& v
             release(SDL_SCANCODE_E);
             ++attempts_;
         } else if (attempts_ == 4) {
-            require(game.interview_ && game.interviews_[Mara] > 1 &&
+            require(game.talking() && game.interviews_[Mara] > 1 &&
                     game.consequences_.paidPercent() == 100 &&
                     game.received() == game.consequences_.paidAmount() && game.received() == game.agreedPayment,
                     "a conversa não registrou o pagamento integral com a casa intacta");
             std::printf("Prova pagamento com Mara (R$ %d): concluída.\n",game.received());
-            game.key(SDL_SCANCODE_ESCAPE);
+            press(SDL_SCANCODE_ESCAPE);
             ++attempts_;
         } else if (attempts_ == 5) {
             // Uma segunda conversa não pode duplicar o recebimento.
-            require(!game.interview_,"Esc não fechou a entrevista do pagamento");
+            require(!game.talking(),"Esc não fechou a entrevista do pagamento");
             resident(Mara);
             press(SDL_SCANCODE_E);
             release(SDL_SCANCODE_E);
             ++attempts_;
         } else if (attempts_ == 6) {
-            require(game.interview_ && game.consequences_.paidPercent() == 100 &&
+            require(game.talking() && game.consequences_.paidPercent() == 100 &&
                     game.received() == game.consequences_.paidAmount() && game.received() == game.agreedPayment,
                     "a segunda conversa duplicou ou alterou o pagamento");
             std::printf("Prova pagamento sem duplicação na segunda conversa: concluída.\n");
-            game.key(SDL_SCANCODE_ESCAPE);
+            press(SDL_SCANCODE_ESCAPE);
             look(view,game.state.actors[Mara].feet);
             next(Balance,"16-mara-pagou");
         }

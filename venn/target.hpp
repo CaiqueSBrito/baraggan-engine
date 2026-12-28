@@ -39,7 +39,7 @@ struct Targets {
     virtual std::optional<glm::vec3> grip(const Target&) const { return std::nullopt; } // Onde a mão o pega por cima; nulo: o ponto que se vê.
     virtual std::string_view name(const Target&) const = 0;                 // Como aparece para o jogador; vale até a cena mudar.
     // O que o caderno anota deste alvo; vale até a cena mudar. Vazio: saiu da cena.
-    struct About { std::string_view id, name, note; };
+    struct About { std::string_view id, name, note; bool alive{}, visible{}; };
     virtual About about(const Target&) const = 0;
     virtual bool in(const Target&, std::string_view group) const = 0;       // Grupos do sistema; as propriedades ficam na máquina.
     virtual void each(std::string_view group, const std::function<void(const Target&)>& visit) const = 0;

@@ -2,11 +2,15 @@
 
 #include "node.hpp"
 
+#include <nlohmann/json.hpp>
+
 #include <filesystem>
 #include <limits>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace venn {
 
@@ -34,6 +38,14 @@ struct Session {
 // Caderno, conversa, painéis, lições, relógio e resultado da partida. A cena implementa e liga em Systems::story.
 struct Story {
     enum class Receipt { Paid, Repeated, Refused };
+    struct Topic {
+        std::string id, title, text, category, grants;
+        nlohmann::json when;
+    };
+    struct FoundTopic {
+        std::string npcId;
+        Topic topic;
+    };
 
     virtual ~Story() = default;
 
@@ -54,12 +66,23 @@ struct Story {
     virtual void album(Photo photo) = 0;
 
     // Vazias: fizeram. Senão, a causa.
-    virtual std::string talk(const Target& npc) = 0;
-    virtual std::string release(const Target& npc, std::string_view topic, bool free) = 0;
+    virtual std::string talk(const Target& npc, bool sectioned = false, bool autoSpeak = false) = 0;
+    virtual std::string release(const Target& npc, std::string_view topic, bool free, bool ifPresent) = 0;
     virtual bool speaking(const Target& npc) const = 0;
+    virtual const std::string& talking() const = 0;
+    virtual void hangUp() = 0;
+    virtual std::string_view talkSection() const = 0;
+    virtual std::vector<Topic> sectionTopics() const = 0;
+    virtual std::string_view talkAnswer() const = 0;
+    virtual int talkFocus() const = 0;
+    virtual std::optional<FoundTopic> findTopic(std::string_view id) const = 0;
+    virtual bool speak(std::string_view npcId, std::string_view lineId, std::string_view title,
+                       std::string_view text, float seconds) = 0;
 
     virtual void ask(std::string_view title, std::span<const std::string_view> options, const Ticket& ticket) = 0;
     virtual void objective(std::string_view text, std::string_view action) = 0;
+    virtual std::string_view objective() const = 0;
+    virtual std::string_view objectiveAction() const = 0;
     virtual void lesson(std::string_view id, std::string_view text, std::string_view action) = 0;
     virtual void learned(std::string_view id) = 0;
     virtual void report(std::string_view title, std::string_view text) = 0;

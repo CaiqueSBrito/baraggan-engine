@@ -640,7 +640,7 @@ struct Place final : Power, Screen, Clock, Domain, Session {
     double start() const override { return game ? game->startSecond() : first; }
     double step() const override { return game ? game->step() : stepped; }
     std::string_view shown() const override { return game ? game->shown() : left > 0 ? std::string_view(text) : std::string_view{}; }
-    double played() const override { return game ? double(game->state.elapsed) : seconds; }
+    double played() const override { return game ? game->played() : seconds; }
     double pace() const override { return times; }
     // Hora do dia, de 0 a 24.
     float hour() const { return game ? game->hours() : float(std::fmod((first+seconds)/3600,24)); }
@@ -948,7 +948,9 @@ void feel(Gamepad& gamepad, const Case& game, glm::vec3 eye) {
         if (hit.victim < 0) gamepad.rumble(.9f,1.f,.35f);
         else if (hit.cause == Cause::Creature) gamepad.rumble(.6f*near(hit.at,8.f),.5f*near(hit.at,8.f),.2f);
     }
-    for (const auto& [creature,event] : game.creatures.events()) {
+    const auto* wild = game.habitat();
+    if (!wild) return;
+    for (const auto& [creature,event] : wild->events()) {
         const bool blow = event.kind == CreatureEvent::Kind::Contact;
         if (!blow && event.kind != CreatureEvent::Kind::Warning) continue;
         const float share = near(event.point,8.f);
@@ -1258,14 +1260,15 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
         });
         populate();
         domains.open({place.systems,*player,renderer,*acoustics,*audio,camera.view,dust,loadedPackage,
-                      targets,actors ? &*actors : nullptr},occurrenceSpec ? occurrenceOpeners : domainOpeners);
-        if (occurrenceSpec) return;
-        if (const People* people = place.systems.people) targets.add([people](std::vector<Being>& out) { people->beings(out); });
-        gamepad.setMap(actions.pad(freePad));
+                      targets,actors ? &*actors : nullptr,occurrenceSpec ? &occurrenceSpec->creatures : nullptr},
+                     occurrenceSpec ? occurrenceOpeners : domainOpeners);
         if (Beasts* beasts = place.systems.beasts) {
             targets.add([beasts](std::vector<Being>& out) { beastsBeings(*beasts, out); });
             if (actors) shapeCreatures(*beastsHabitat(*beasts), *actors);
         }
+        if (occurrenceSpec) return;
+        if (const People* people = place.systems.people) targets.add([people](std::vector<Being>& out) { people->beings(out); });
+        gamepad.setMap(actions.pad(freePad));
     };
     auto listen = [&] {
         acoustics.emplace(renderer.room());
@@ -1294,13 +1297,14 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
         player->reserve([game](std::string_view id) { return game->claims(id); });
         targets.add([game](std::vector<Being>& out) { game->beings(out); },
                     [game](glm::vec3 from, glm::vec3 way, float reach) { return game->touch(from,way,reach); });
-        shapeCreatures(game->creatures,*actors);
+        targets.add([people = place.systems.people](std::vector<Being>& out) { people->beings(out); });
         place.systems.house->share(*incident);
         game->arrive(*player);
         player->circuits(camera.view,0); // As regras de início enchem o depósito antes de alguém olhar.
     };
     if (incident) enterCase();
     CreaturePoses creaturePoses;
+    std::vector<Downed> falling;
     // As ações desta partida só mudam em `enter`.
     const auto padMap = [&] { return game ? casePad : player ? actions.pad(freePad) : freePad; };
     // Medição e percurso reproduzido não dependem do que está ligado na máquina.
@@ -1494,7 +1498,6 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
                                 .hint = [&] { return game ? std::string() : std::string(place.tip()); }, // A da ocorrência é o convite da tela.
                                 .covered = [&] { return domains.cover() >= Cover::Panel; },
                                 .creatures = [&]() -> const Habitat* {
-                                    if (game) return &game->creatures;
                                     return place.systems.beasts ? beastsHabitat(*place.systems.beasts) : nullptr;
                                 }});
         }
@@ -2016,7 +2019,7 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
             if (running && (!game || !game->paused())) camera.advance(dt);
             if (running) place.follow();
             if (population && running && (!game || !game->paused())) {
-                Population::Scene scene = streetScene(game ? game->people(*player) : player->npcs());
+                Population::Scene scene = streetScene(player->npcs());
                 if (game) scene.shots = place.systems.items->strikes(); // Cada aumento é um tiro para a rua.
                 population->advance(float(dt),scene);
             }
@@ -2089,21 +2092,22 @@ void run(SDL_Window* window, const Options& opts, const std::optional<GameSpec>&
             int width = 0, height = 0;
             SDL_GetWindowSizeInPixels(window,&width,&height);
             if (width > 0 && height > 0) reticle = avatar->reticle(camera.view,float(width)/float(height));
-            auto people = game ? game->people(*player) : player->npcs();
-            if (place.systems.people) people = place.systems.people->dress(people,*actors);
-            if (game) fallen->advance(game->downed(*player), renderer.room(), camera.view, step,
-                                      [&](std::string_view id, glm::vec3 feet) { game->lay(*player, id, feet); });
-            else {
-                const auto downed = place.systems.people->downed();
-                std::vector<Downed> falling(downed.begin(), downed.end());
-                if (place.systems.beasts) beastsDowned(*place.systems.beasts, falling);
-                fallen->advance(falling, renderer.room(), camera.view, step, [&](std::string_view id, glm::vec3 feet) {
-                    if (!place.systems.beasts || !beastsLay(*place.systems.beasts, id, feet)) player->lay(id, feet);
-                });
+            auto people = player->npcs();
+            std::span<const Downed> downed;
+            if (place.systems.people) {
+                people = place.systems.people->dress(people,*actors);
+                downed = place.systems.people->downed();
             }
+            falling.assign(downed.begin(),downed.end());
+            Beasts* const beasts = place.systems.beasts;
+            if (beasts) beastsDowned(*beasts,falling);
+            if (game) game->downed(falling);
+            fallen->advance(falling,renderer.room(),camera.view,step,[&](std::string_view id, glm::vec3 feet) {
+                if (game && game->lay(id,feet)) return;
+                if (!beasts || !beastsLay(*beasts,id,feet)) player->lay(id,feet);
+            });
             if (game) game->dress();
-            const Habitat* wild = game ? &game->creatures :
-                place.systems.beasts ? beastsHabitat(*place.systems.beasts) : nullptr;
+            const Habitat* wild = beasts ? beastsHabitat(*beasts) : nullptr;
             actors->animate(avatar->camera(),step,avatar->pose(),population ? population->with(people) : people,
                             game ? &game->state : place.systems.people->shoulder(),
                             wild ? creaturePoses(*wild) : std::span<const CreaturePose>{});

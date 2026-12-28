@@ -131,7 +131,7 @@ public:
     }
     Cover cover() const override {
         if (state_.question() || !state_.talking().empty() || !state_.page().empty()) return Cover::Panel;
-        return state_.lesson() || !state_.objective().empty() || clocked() ? Cover::Mark : Cover::None;
+        return state_.lesson() || (!state_.objective().empty() && !state_.dossier()) || clocked() ? Cover::Mark : Cover::None;
     }
 
     bool key(int code) override {
@@ -143,12 +143,74 @@ public:
             return true;
         }
         if (!state_.talking().empty()) {
-            if (leave) state_.hangUp();
-            else if (!state_.answering()) {
-                const auto topics = state_.topics();
-                pick(scancode, int(topics.size()), [&](int row) { choose(topics[std::size_t(row)]); });
+            if (state_.sectioned()) {
+                switch (scancode) {
+                case SDL_SCANCODE_ESCAPE:
+                case SDL_SCANCODE_E:
+                case SDL_SCANCODE_I:
+                    state_.hangUp();
+                    return true;
+                case SDL_SCANCODE_LEFT:
+                case SDL_SCANCODE_RIGHT: {
+                    const auto secs = state_.sections();
+                    if (secs.size() > 1) {
+                        const auto it = std::ranges::find(secs, state_.talkSection());
+                        const int cur = it == secs.end() ? 0 : int(it - secs.begin());
+                        const int next = (cur + (scancode == SDL_SCANCODE_LEFT ? int(secs.size()) - 1 : 1)) % int(secs.size());
+                        state_.selectSection(secs[std::size_t(next)]);
+                    }
+                    return true;
+                }
+                case SDL_SCANCODE_UP:
+                case SDL_SCANCODE_DOWN: {
+                    const auto topics = state_.sectionTopics();
+                    if (!topics.empty()) {
+                        const int count = int(topics.size());
+                        const int focus = std::clamp(state_.talkFocus(), 0, count - 1);
+                        state_.setFocus((focus + (scancode == SDL_SCANCODE_UP ? count - 1 : 1)) % count);
+                    }
+                    return true;
+                }
+                case SDL_SCANCODE_RETURN:
+                case SDL_SCANCODE_KP_ENTER: {
+                    const auto topics = state_.sectionTopics();
+                    if (!topics.empty()) {
+                        const int focus = std::clamp(state_.talkFocus(), 0, int(topics.size()) - 1);
+                        state_.setFocus(focus);
+                        choose(topics[std::size_t(focus)]);
+                    }
+                    return true;
+                }
+                case SDL_SCANCODE_1: case SDL_SCANCODE_2: case SDL_SCANCODE_3:
+                case SDL_SCANCODE_4: case SDL_SCANCODE_5: case SDL_SCANCODE_6:
+                case SDL_SCANCODE_7: case SDL_SCANCODE_8: case SDL_SCANCODE_9: {
+                    const int index = int(scancode - SDL_SCANCODE_1);
+                    const auto topics = state_.sectionTopics();
+                    if (index >= 0 && index < int(topics.size())) {
+                        state_.setFocus(index);
+                        choose(topics[std::size_t(index)]);
+                    }
+                    return true;
+                }
+                default:
+                    return false;
+                }
             }
-            return true;
+            if (leave) {
+                state_.hangUp();
+                return true;
+            }
+            if (scancode == SDL_SCANCODE_UP || scancode == SDL_SCANCODE_DOWN ||
+                scancode == SDL_SCANCODE_RETURN || scancode == SDL_SCANCODE_KP_ENTER ||
+                scancode == SDL_SCANCODE_E || (scancode >= SDL_SCANCODE_1 && scancode <= SDL_SCANCODE_9)) {
+                if (!state_.answering()) {
+                    const auto topics = state_.topics();
+                    const auto pickCode = scancode == SDL_SCANCODE_KP_ENTER ? SDL_SCANCODE_RETURN : scancode;
+                    pick(pickCode, int(topics.size()), [&](int row) { choose(topics[std::size_t(row)]); });
+                }
+                return true;
+            }
+            return false;
         }
         const auto page = state_.page();
         if (page.empty()) return false;
@@ -248,6 +310,69 @@ private:
     void drawTalk() {
         const auto target = systems_.targets->named(state_.talking());
         if (!target || !systems_.targets->at(*target)) return state_.hangUp(); // Saiu da cena.
+        if (state_.sectioned()) {
+            bool closeRequested = false;
+            std::string chosenSection;
+            std::optional<Topic> chosen;
+            const auto secs = state_.sections();
+            const std::string_view activeSection = state_.talkSection();
+            theme::pushField();
+            if (ImGui::Begin("Entrevista###venn_case_interview", nullptr, theme::fieldFlags)) {
+                ImGui::TextColored(theme::fieldAmber, "Entrevista   ·   %s", std::string(systems_.targets->name(*target)).c_str());
+                ImGui::SameLine();
+                if (ImGui::Button(padHint("Encerrar [Esc / E]", "Encerrar [{B}]"))) closeRequested = true;
+                theme::fieldHeading("Depoimento");
+                const std::string_view answer = state_.talkAnswer();
+                if (answer.empty()) theme::fieldHint("Escolha uma pergunta abaixo.");
+                else ImGui::TextWrapped("%.*s", int(answer.size()), answer.data());
+                ImGui::Spacing();
+
+                const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+                const auto& style = ImGui::GetStyle();
+                for (int i = 0; i < int(secs.size()); ++i) {
+                    const std::string& name = secs[std::size_t(i)];
+                    const float buttonWidth = ImGui::CalcTextSize(name.c_str()).x + 2.f * style.FramePadding.x;
+                    if (i > 0 && ImGui::GetItemRectMax().x + style.ItemSpacing.x + buttonWidth <= right)
+                        ImGui::SameLine();
+                    const bool active = name == activeSection;
+                    if (active) ImGui::PushStyleColor(ImGuiCol_Button, {.37f, .28f, .19f, 1.f});
+                    if (ImGui::Button(name.c_str())) chosenSection = name;
+                    if (active) ImGui::PopStyleColor();
+                }
+                theme::fieldHint(padHint("Esq./Dir.: trocar seção · Cima/Baixo + Enter ou 1 a 9: falar · Esc/E: encerrar",
+                             "{LB}/{RB}: trocar seção · D-pad + {A}: falar · {B}: encerrar"));
+                ImGui::Separator();
+
+                ImGui::PushID(activeSection.data(), activeSection.data() + activeSection.size());
+                if (ImGui::BeginChild("perguntas", {0.f, 0.f}, ImGuiChildFlags_None)) {
+                    const auto topics = state_.sectionTopics();
+                    if (topics.empty()) {
+                        theme::fieldHint(state_.emptySectionHint());
+                    } else {
+                        theme::fieldHint(padHint("Clique em uma pergunta ou use as teclas numéricas.", "Escolha uma pergunta com o D-pad."));
+                        const int focus = state_.talkFocus();
+                        for (int i = 0; i < int(topics.size()); ++i) {
+                            const auto& one = topics[std::size_t(i)];
+                            const std::string label = std::format("{}. {}", i + 1, one.title);
+                            ImGui::PushID(i);
+                            if (ImGui::Selectable(label.c_str(), focus == i)) {
+                                state_.setFocus(i);
+                                chosen = one;
+                            }
+                            ImGui::PopID();
+                        }
+                    }
+                }
+                ImGui::EndChild();
+                ImGui::PopID();
+            }
+            ImGui::End();
+            theme::popField();
+            if (closeRequested) state_.hangUp();
+            else if (!chosenSection.empty()) state_.selectSection(chosenSection);
+            else if (chosen) choose(*chosen);
+            return;
+        }
         const auto topics = state_.topics();
         const Topic* chosen = nullptr;
         row_ = std::clamp(row_, 0, std::max(0, int(topics.size()) - 1));
@@ -290,7 +415,7 @@ private:
         sources.contract = "CADERNO DE CAMPO";
         sources.title = state_.result().empty() ? "Em andamento" : resultName();
         sources.heading = "REGISTROS";
-        sources.brief = state_.objective().empty() ? "Sem objetivo marcado." : "Objetivo: " + state_.objective();
+        sources.brief = state_.objective().empty() ? "Sem objetivo marcado." : "Objetivo: " + std::string(state_.objective());
         sources.clock = clockText(daySecond());
         sources.floors = floors();
         return sources;
@@ -396,7 +521,7 @@ private:
         endPaper();
     }
 
-    void drawCard(const char* id, const char* heading, const std::string& text, std::string_view action, float& y) {
+    void drawCard(const char* id, const char* heading, std::string_view text, std::string_view action, float& y) {
         const auto* viewport = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos({viewport->WorkPos.x + 24, y});
         ImGui::SetNextWindowBgAlpha(.86f);
@@ -404,9 +529,11 @@ private:
                                   ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoSavedSettings);
         ImGui::TextColored(theme::textMuted, "%s", heading);
         ImGui::PushTextWrapPos(std::min(380.f, viewport->WorkSize.x * .4f));
-        ImGui::TextUnformatted(text.c_str());
-        if (const auto label = systems_.actions->label(action); !label.empty())
-            ImGui::TextColored(theme::amber, "%s", padKeys(std::string(label).c_str()));
+        ImGui::TextUnformatted(text.data(), text.data() + text.size());
+        const auto resolved = systems_.actions->label(action);
+        const std::string_view shown = !resolved.empty() ? resolved : action;
+        if (!shown.empty())
+            ImGui::TextColored(theme::amber, "%s", padKeys(std::string(shown).c_str()));
         ImGui::PopTextWrapPos();
         y += ImGui::GetWindowSize().y + 10;
         ImGui::End();
@@ -414,7 +541,7 @@ private:
 
     void drawMarks() {
         float y = ImGui::GetMainViewport()->WorkPos.y + 24;
-        if (!state_.objective().empty()) drawCard("##objetivo", "OBJETIVO", state_.objective(), state_.objectiveAction(), y);
+        if (!state_.objective().empty() && !state_.dossier()) drawCard("##objetivo", "OBJETIVO", state_.objective(), state_.objectiveAction(), y);
         if (const auto* lesson = state_.lesson()) drawCard("##licao", "LIÇÃO", lesson->text, lesson->action, y);
     }
 

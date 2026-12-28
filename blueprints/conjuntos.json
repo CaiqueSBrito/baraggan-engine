@@ -49,6 +49,11 @@
       "ferramenta-de-golpe",
       "estrutura-danificada",
       "apoio-que-cede",
+      "criatura-que-ataca",
+      "criatura-que-morre",
+      "criatura-que-muda",
+      "criatura-soterrada",
+      "ferimento-de-pessoa",
       "monitor",
       "foto",
       "televisao",
@@ -57,6 +62,7 @@
       "veiculo-abrigo",
       "vigilia",
       "bater-e-ser-recebido",
+      "conversa-por-assuntos",
       "evacuacao",
       "socorro",
       "carregar-e-abrigar",
@@ -64,12 +70,14 @@
       "derrota-e-recuperacao",
       "sair-e-voltar",
       "auto-resgate",
+      "rota-guiada",
       "caderno",
       "guia-e-dificuldade",
       "relatorio",
       "salvar-e-carregar",
       "vestigios-do-lugar",
       "desfecho-por-vestigios",
+      "desfecho-por-ameaca",
       "pagamento"
     ],
     "valores": {
@@ -113,6 +121,12 @@
       "desfecho-por-vestigios": {
         "total": 0,
         "aviso": "{a} Todos os vestígios foram registrados. Consulte o Relatório. [F6]",
+        "tempo_aviso": 6
+      },
+      "desfecho-por-ameaca": {
+        "todos": 0,
+        "minimo": 0,
+        "aviso": "Contrato encerrado. Consulte o Relatório. [F6]",
         "tempo_aviso": 6
       },
       "pagamento": {
@@ -199,11 +213,18 @@
         "so_parede": true,
         "movimento": 0.08,
         "ruido": 0,
-        "tempo_presa": 0,
+        "tempo_presa": 4.8,
         "tempo_aviso": 6,
         "aviso_sem": "Não há armadilha na caçamba.",
         "aviso_armou": "Armadilha armada. Só dispara se a criatura passar pelo dispositivo.",
         "aviso_disparou": ""
+      },
+      "criatura-que-morre": {
+        "emitir_ameaca_eliminada": false,
+        "dano_projetil": 0.1111111111111111
+      },
+      "ferimento-de-pessoa": {
+        "so_ataques_de_criatura": true
       },
       "foto": {
         "aviso": ""
@@ -316,6 +337,14 @@
         "aviso_abriu": "{a} destrancou a porta. Entre e procure-a para conversar.",
         "tempo_aviso": 6
       },
+      "conversa-por-assuntos": {
+        "dica": "",
+        "registrar": false,
+        "secoes": true,
+        "falar_ao_abrir": true,
+        "aviso_falando": "Aguarde a pessoa terminar de falar.",
+        "tempo_aviso": 6
+      },
       "evacuacao": {
         "alcance": 2.5,
         "ao_desabar": true,
@@ -382,6 +411,19 @@
         "preso": false,
         "dica": "Soterrado! Segure [{a}] para se libertar.",
         "aviso": "O impacto tirou seu fôlego. Saia do vão e procure vítimas.",
+        "tempo_aviso": 6
+      },
+      "rota-guiada": {
+        "objetivo_1": "",
+        "tecla_1": "",
+        "evento_1": "",
+        "objetivo_2": "",
+        "tecla_2": "",
+        "evento_2": "",
+        "objetivo_3": "",
+        "tecla_3": "",
+        "evento_3": "",
+        "aviso_pular": "Rota guiada encerrada. F5 grava o progresso.",
         "tempo_aviso": 6
       }
     },

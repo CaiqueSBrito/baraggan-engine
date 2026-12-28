@@ -11,6 +11,7 @@
 #include "nodes/pessoas.hpp"
 #include "session.hpp"
 #include <SDL3/SDL_surface.h>
+#include <imgui_internal.h>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -131,6 +132,23 @@ struct SceneBench final : ItemsBench, Session {
         if (verb == "relogio") return place.seconds += with.get<double>(), pass(3), Json();
         if (verb == "hora") return std::fmod(place.now(),86400)/3600;
         if (verb == "campo") return story(with.get_ref<const std::string&>().c_str());
+        if (verb == "entrevista") {
+            ImGuiContext* gui = ImGui::CreateContext();
+            auto& io = ImGui::GetIO();
+            io.IniFilename = nullptr;
+            io.DisplaySize = {1280, 720};
+            unsigned char* pixels;
+            int width, height;
+            io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+            ImGui::NewFrame();
+            ImGui::LogToClipboard();
+            for (const auto& one : opened) if (one->shows("conversa")) one->draw(view);
+            std::string text = gui->LogBuffer.c_str();
+            ImGui::LogFinish();
+            ImGui::EndFrame();
+            ImGui::DestroyContext(gui);
+            return text;
+        }
         if (verb == "fotos") return story("caderno").value("fotos",Json::array()).size();
         if (verb == "pessoa") {
             const auto now = scene.people->state(the(with));

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -22,7 +23,6 @@ struct ReplayInput;
 struct Room;
 struct Route;
 struct View;
-namespace dialogue { struct Topic; }
 
 // O que o canal pede a quem roda a partida, com ou sem ocorrência.
 struct PlayPort {
@@ -75,7 +75,7 @@ private:
     void say(const nlohmann::json& args);
     void pad(const nlohmann::json& args);
     void unplug();
-    void speak();
+    void speak(ReplayInput& controls);
     bool met();
     glm::vec3 target(const std::string& id) const;
     void begin(Job job, float seconds);
@@ -98,7 +98,8 @@ private:
     nlohmann::json condition;       // argumentos de wait
     const CaseAction* pressed{};
     std::unique_ptr<const CaseAction> typed; // Tecla avulsa de `act key`.
-    const dialogue::Topic* topic{};
+    struct SayTopic { std::string npcId, id, category, text; };
+    std::optional<SayTopic> sayTopic_;
     bool spoken{};
     unsigned ticks{}, limit{}, moved{};
     glm::vec3 last{};               // última posição com avanço, para detectar bloqueio

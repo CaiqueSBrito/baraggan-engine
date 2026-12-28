@@ -608,7 +608,7 @@ class Scene(test_casa.Walls):
     TALK = ('apertar', 'talk')
 
     def test_any_npc_talks_by_topics_and_the_account_is_kept(self):
-        cena = world('conversa-por-assuntos', owners={'conversa-por-assuntos': ANA})
+        cena = world('conversa-por-assuntos')
         out = self.play(AT_ANA, ('dica', 0), self.TALK, ('painel', 0), *self.TOPIC, ('campo', 'registros'), ('campo', 'ouvidos'), *self.TOPIC,
                         ('tecla', 41), ('painel', 0), ('campo', 'registros'), cena=cena)
         self.assertEqual(out[:4], ['[E] Conversar', 'regra', 'conversa', True])
@@ -618,24 +618,90 @@ class Scene(test_casa.Walls):
         self.assertEqual(self.play(*self.HURT, self.TALK, ('painel', 0), cena=cena), ['', ''])
 
     def test_restricted_topic_waits_for_the_record(self):
-        cena = world('conversa-por-assuntos', owners={'conversa-por-assuntos': ANA},
+        cena = world('conversa-por-assuntos',
                      values={'conversa-por-assuntos': dict(assunto_restrito='noite', registro_exigido='quadro')})
         cena['studio']['graphs'][PICTURE] = clue('Quadro torto.', identificador='quadro')
         cena['studio']['bindings'][PICTURE] = dict(graph=PICTURE, refs={})
+        cena['studio']['npcs'][RUI]['categories'] = [dict(name='Rua', lines=[dict(id='rua', title='A rua', text='A rua está vazia.')])]
+        at_rui = ('ir', [[-3.5, 0, -1], [-3.5, 1.1, .2]])
         first = [AT_ANA, self.TALK, *self.TOPIC, ('campo', 'ouvidos'), ('tecla', 41)]
-        self.assertEqual(self.play(*first, cena=cena)[2], {ANA: ['O sótão']})
-        self.assertEqual(self.play(AT_PICTURE, ('apertar', 'collect'), *first, cena=cena)[3], {ANA: ['noite']})
+        second = [at_rui, self.TALK, ('painel', 0), *self.TOPIC, ('campo', 'ouvidos'), ('tecla', 41)]
+        out = self.play(*first, *second, AT_PICTURE, ('apertar', 'collect'), *first, *second, cena=cena)
+        self.assertEqual([one for one in out if isinstance(one, dict)], [
+            {ANA: ['O sótão']}, {ANA: ['O sótão'], RUI: ['rua']},
+            {ANA: ['O sótão', 'noite'], RUI: ['rua']}, {ANA: ['O sótão', 'noite'], RUI: ['rua']},
+        ])
+        self.assertEqual(out.count('conversa'), 2)
+
+    def test_conversa_v1_vinculada_a_tomas_no_exemplo(self):
+        exemplo = json.loads((test_caso_blueprint.ENGINE / 'templates/exemplo/cenas/plan.json').read_text(encoding='utf-8'))['studio']
+        who = 'A/npc/npc-001'
+        cena = world()
+        linked = exemplo['bindings'][who]
+        name = linked['graph']
+        cena['studio']['graphs'][name] = exemplo['graphs'][name]
+        cena['studio']['bindings'][who] = linked
+        # A sala do banco tem uma parede no fundo; só a posição muda.
+        npc = dict(exemplo['npcs'][who], position=[1.7, 0, 1.9])
+        cena['studio']['npcs'][who] = npc
+        cena['entities'][who] = dict(npc, kind='npc')
+        at_tomas = ('ir', [[1.7, 0, .6], [1.7, 1.15, 1.9]])
+        out = self.play(at_tomas, self.TALK, ('painel', 0), *self.TOPIC,
+                        ('campo', 'registros'), ('tecla', 41), ('painel', 0), cena=cena)
+        self.assertEqual(out[:3], ['regra', 'conversa', True])
+        self.assertEqual(out[3][0]['texto'], 'Tomás: Acordo e as coisas estão fora do lugar. Moro sozinho.')
+        self.assertEqual(out[4:], [True, ''])
+
+    def test_abas_vazias_usam_as_condicoes_e_nao_o_nome(self):
+        conditions = {
+            'Imagens de arquivo': [{'requires_photo': True}, {'requires_photo': True, 'terms': ['neve']}],
+            'Achados': [{'terms': ['neve']}],
+            'Provas': [{'terms': ['neve']}, {'requires_photo': True}],
+            'Foto': [{'terms': []}],
+        }
+        tabs = [dict(name=name, lines=[dict(id=f'aba-{i}-{j}', title=f'Pergunta {j}', text='Resposta.', when=when)
+                                      for j, when in enumerate(rows)])
+                for i, (name, rows) in enumerate(conditions.items())]
+        # Esconda todos os assuntos para exercitar o texto da aba antes do filtro de visibilidade.
+        nodes = {'inicio': ('evento.recebido', {'nome': 'ocultar_assuntos'})}
+        edges, previous = [], 'inicio'
+        for tab in tabs:
+            for line in tab['lines']:
+                key = line['id']
+                nodes[key] = ('conversa.liberar', {'assunto': key, 'liberado': False})
+                edges.extend((f'{previous}.saida {key}.entrada', f'inicio.alvo {key}.npc'))
+                previous = key
+        cena = world('conversa-por-assuntos', values={'conversa-por-assuntos': dict(secoes=True)},
+                     rules={'ocultar': graph(nodes, *edges)})
+        cena['studio']['npcs'][ANA]['categories'] = tabs
+        out = self.play(('avisar', ['ocultar_assuntos', ANA]), AT_ANA, self.TALK, ('entrevista', 0),
+                        *((step, data) for _ in tabs[1:] for step, data in (('tecla', 79), ('entrevista', 0))), cena=cena)
+        taken = [line for page in out if isinstance(page, str) for line in page.splitlines() if line.strip().startswith('Nenhum')]
+        self.assertEqual([line.strip() for line in taken], [
+            'Nenhuma fotografia para mostrar.', 'Nenhum vestígio ou amostra para apresentar.',
+            'Nenhuma pergunta disponível.', 'Nenhuma pergunta disponível.',
+        ])
 
     def test_speech_goes_on_after_loading(self):
-        cena = world('conversa-por-assuntos', owners={'conversa-por-assuntos': ANA})
+        cena = world('conversa-por-assuntos')
         now, later = self.both([AT_ANA, self.TALK, ('tecla', 30), ('quadros', 5)], [('campo', 'registros'), ('quadros', 600), ('campo', 'registros')], cena=cena)
         self.assertEqual((now, len(later)), ({}, 1))
 
     def test_npc_without_topics_stops_with_the_cause(self):
-        cena = world('conversa-por-assuntos', owners={'conversa-por-assuntos': ANA})
+        cena = world('conversa-por-assuntos')
         cena['studio']['npcs'][ANA]['categories'] = []
         *_, failure = test_targets.Bench.play(self, AT_ANA, self.TALK, ('quadros', 3), FAILED, cena=cena)
         self.assertIn('conversa.abrir: Ana não tem assuntos. Dê um título às falas', failure)
+
+    def test_sectioned_conversation_opens_speaking_switches_tabs_and_closes_with_talk(self):
+        cena = world('conversa-por-assuntos',
+                     values={'conversa-por-assuntos': dict(secoes=True, falar_ao_abrir=True, registrar=False)})
+        out = self.play(AT_ANA, self.TALK, ('painel', 0), ('campo', 'ouvidos'),
+                        ('tecla', 79), ('tecla', 30), ('campo', 'ouvidos'),
+                        ('tecla', 8), ('painel', 0), ('quadros', 600), ('campo', 'registros'), cena=cena)
+        self.assertEqual((out[0], out[1], out[2]), ('regra', 'conversa', {ANA: ['noite']}))
+        self.assertEqual((out[3], out[4], set(out[5][ANA])), (True, True, {'O sótão', 'noite'}))
+        self.assertEqual((out[6], out[7], out[8]), (True, '', {}))
 
     def test_the_outcome_counts_who_lived(self):
         cena = world('desfecho-por-ameaca', values={'desfecho-por-ameaca': dict(todos=2, minimo=1)})
@@ -644,6 +710,18 @@ class Scene(test_casa.Walls):
                             ([('avisar', ['escapou', ANA]), end], 'fracasso'), ([die(ANA)], None)):
             with self.subTest(want, steps=len(steps)):
                 self.assertEqual(self.play(*steps, ('quadros', 3), result, cena=cena)[-1].get('tipo'), want)
+
+    def test_host_death_fails_with_custom_notice_and_stops_watch(self):
+        cena = world('desfecho-por-ameaca', 'vigilia', properties={BOX: {'vigilia': 1}},
+                     values={'desfecho-por-ameaca': dict(todos=2, minimo=1, aviso_fracasso='Sem sucesso.')})
+        out = self.play(AT_BOX, ('apertar', 'watch'), ('hora', 0), ('quadros', 600), ('hora', 0),
+                        ('avisar', ['hospedeiro_morto', ANA]), ('quadros', 3), ('campo', 'resultado'),
+                        ('hora', 0), ('quadros', 600), ('hora', 0), SHOWN, cena=cena)
+        _, t0, t1, res, t2, t3, shown = out
+        self.assertGreater(t1 - t0, 0.15)
+        self.assertEqual(res['tipo'], 'fracasso')
+        self.assertAlmostEqual(t3 - t2, 120 / 3600, delta=0.005)
+        self.assertIn('Sem sucesso.', shown)
 
     def test_report_writes_how_each_one_is(self):
         cena = world('relatorio')

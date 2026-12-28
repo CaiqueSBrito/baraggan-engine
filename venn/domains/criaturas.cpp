@@ -2,6 +2,7 @@
 #include "criaturas.hpp"
 
 #include "../audio.hpp"
+#include "../clinic.hpp"
 #include "../exploration.hpp"
 #include "../fallen.hpp"
 #include "../habitat.hpp"
@@ -9,7 +10,6 @@
 #include "../nodes/criaturas.hpp"
 #include "../nodes/pessoas.hpp"
 #include "../nodes/som.hpp"
-#include "../renderer.hpp"
 #include "../scene_targets.hpp"
 #include "../view.hpp"
 
@@ -47,18 +47,20 @@ public:
     explicit SceneBeasts(const SceneStage& stage)
         : systems_(stage.systems),
           player_(stage.player),
-          renderer_(stage.renderer),
+          targets_(stage.targets),
           acoustics_(stage.acoustics),
           audio_(stage.audio),
           view_(stage.view),
           bridge_(*this),
-          lastShifted_(stage.renderer.room().shifted),
-          lastPlayerFeet_(stage.player.feet()) {
-        if (const auto& bundle = renderer_.room().creatures) {
+          occurrence_(stage.creatures != nullptr),
+          lastShifted_(stage.player.house().shifted),
+          lastPlayerFeet_(stage.player.feet()),
+          lastPlayed_(occurrence_ ? systems_.clock->played() : 0.) {
+        std::vector<Habitat::Member> members;
+        if (!occurrence_) if (const auto& bundle = player_.house().creatures) {
             const Json& speciesTable = bundle->at("species");
             const Json& creatureTable = bundle->at("creatures");
             std::map<std::string, std::shared_ptr<const Species>> loadedSpecies;
-            std::vector<Habitat::Member> members;
             members.reserve(creatureTable.size());
             for (const auto& [id, raw] : creatureTable.items()) {
                 if (!raw.is_object()) continue;
@@ -72,25 +74,26 @@ public:
                 }
                 Json copy = raw;
                 if (!copy.contains("id")) copy["id"] = id;
-                forages_ |= std::ranges::contains(specPtr->routine, Species::Chore::Feed, &Species::Task::chore);
                 members.push_back({specPtr, Individual::parse(copy)});
             }
-            if (!members.empty()) {
-                habitat_ = Habitat(members);
-                habitat_.save(initialSnapshot_);
-                hosts_.resize(habitat_.size());
-                initialHosts_.resize(habitat_.size());
-                for (size_t i = 0; i < habitat_.size(); ++i) {
-                    hosts_[i] = initialHosts_[i] = habitat_.host(i);
-                }
-                crowd_.reserve(32);
-                noises_.reserve(16);
-                seenPercepts_.resize(habitat_.size());
-                for (auto& list : seenPercepts_) list.reserve(32);
-                rememberPercepts();
-                didEvent_ = eventNamed("criatura.fez");
-                sensedEvent_ = eventNamed("criatura.percebeu");
+        }
+        const auto& source = occurrence_ ? *stage.creatures : members;
+        if (!source.empty()) {
+            habitat_ = Habitat(source);
+            habitat_.save(initialSnapshot_);
+            hosts_.resize(habitat_.size());
+            initialHosts_.resize(habitat_.size());
+            for (size_t i = 0; i < habitat_.size(); ++i) {
+                hosts_[i] = initialHosts_[i] = habitat_.host(i);
+                forages_ |= std::ranges::contains(source[i].species->routine, Species::Chore::Feed, &Species::Task::chore);
             }
+            crowd_.reserve(32);
+            noises_.reserve(16);
+            seenPercepts_.resize(habitat_.size());
+            for (auto& list : seenPercepts_) list.reserve(32);
+            rememberPercepts();
+            didEvent_ = eventNamed("criatura.fez");
+            sensedEvent_ = eventNamed("criatura.percebeu");
         }
         if (systems_.targets) {
             innerTargets_ = systems_.targets;
@@ -107,6 +110,11 @@ public:
         std::string error;
         const size_t i = creatureAt(creature, error);
         if (!error.empty()) return error;
+        if (i == habitat_.size()) {
+            const auto about = innerTargets_->about(creature);
+            out = {.alive = about.alive, .visible = about.visible};
+            return {};
+        }
         const Creature& c = habitat_.creature(i);
         out.alive = c.alive();
         out.visible = c.manifested();
@@ -118,7 +126,7 @@ public:
     std::string harm(const Target& creature, float damage, std::string_view agent, std::string_view part) override {
         std::string error;
         const size_t i = creatureAt(creature, error);
-        if (!error.empty()) return error;
+        if (!error.empty() || i == habitat_.size()) return error;
         if (!(damage >= 0) || !std::isfinite(damage)) return "o dano precisa ser um número finito não negativo.";
         const auto parsedAgent = fromId<Agent>(agent);
         if (!parsedAgent) return "agente desconhecido: \"" + std::string(agent) + "\".";
@@ -133,13 +141,14 @@ public:
         }
         c.hit(partIndex, damage, *parsedAgent);
         emitCreatureEvents(i);
+        targets_.changed();
         return {};
     }
 
     std::string hold(const Target& creature, float seconds) override {
         std::string error;
         const size_t i = creatureAt(creature, error);
-        if (!error.empty()) return error;
+        if (!error.empty() || i == habitat_.size()) return error;
         if (!(seconds >= 0) || !std::isfinite(seconds)) return "o tempo precisa ser um número finito não negativo.";
         habitat_.creature(i).hold(seconds);
         return {};
@@ -148,8 +157,9 @@ public:
     std::string expose(const Target& creature, std::string_view part, float seconds) override {
         std::string error;
         const size_t i = creatureAt(creature, error);
-        if (!error.empty()) return error;
+        if (!error.empty() || i == habitat_.size()) return error;
         if (!(seconds >= 0) || !std::isfinite(seconds)) return "o tempo precisa ser um número finito não negativo.";
+        if (part.empty()) return "informe o nome da parte a expor.";
         Creature& c = habitat_.creature(i);
         const auto& parts = c.species().parts;
         const auto found = std::ranges::find(parts, part, &Species::Part::id);
@@ -162,7 +172,7 @@ public:
     std::string command(const Target& creature, std::string_view mode, const Target& destination) override {
         std::string error;
         const size_t i = creatureAt(creature, error);
-        if (!error.empty()) return error;
+        if (!error.empty() || i == habitat_.size()) return error;
         Creature::OrderKind kind = Creature::OrderKind::None;
         if (mode == "fugir") kind = Creature::OrderKind::Flee;
         else if (mode == "investigar") kind = Creature::OrderKind::Investigate;
@@ -178,9 +188,10 @@ public:
     std::string host(const Target& creature, bool attach, const Target& hostTarget) override {
         std::string error;
         const size_t i = creatureAt(creature, error);
-        if (!error.empty()) return error;
+        if (!error.empty() || i == habitat_.size()) return error;
         Creature& c = habitat_.creature(i);
         if (attach) {
+            if (!hostTarget) return "informe o hospedeiro para ligar a criatura.";
             if (hostTarget.kind != Target::Kind::Npc && hostTarget.kind != Target::Kind::Player)
                 return "o hospedeiro precisa ser uma pessoa da cena.";
             const auto pos = innerTargets_ ? innerTargets_->at(hostTarget) : std::nullopt;
@@ -188,6 +199,7 @@ public:
             hosts_[i] = innerTargets_->saved(hostTarget);
             habitat_.setHost(i, hosts_[i]);
             c.setHosted(true, *pos);
+            targets_.changed();
             return {};
         }
         glm::vec3 exitPos = c.feet();
@@ -199,13 +211,14 @@ public:
         hosts_[i].clear();
         habitat_.setHost(i, {});
         c.setHosted(false, exitPos);
+        targets_.changed();
         return {};
     }
 
     std::string feed(const Target& creature, std::string_view food, float amount) override {
         std::string error;
         const size_t i = creatureAt(creature, error);
-        if (!error.empty()) return error;
+        if (!error.empty() || i == habitat_.size()) return error;
         if (food.empty()) return "informe o nome do alimento.";
         if (!(amount >= 0) || !std::isfinite(amount)) return "a quantidade precisa ser um número finito não negativo.";
         habitat_.creature(i).feed(food, amount);
@@ -213,21 +226,28 @@ public:
     }
 
     std::string_view part(const Target& creature, glm::vec3 from, glm::vec3 way) const override {
+        if (creature.kind != Target::Kind::Creature || creature.serial != 0 || creature.index >= habitat_.size()) return {};
         const auto met = habitat_.aim(from, way, kFarthestBlow);
-        if (creature.kind != Target::Kind::Creature || met.creature != int(creature.index) || met.part < 0) return {};
+        if (met.creature != int(creature.index) || met.part < 0) return {};
         return habitat_.creature(creature.index).species().parts[size_t(met.part)].id;
     }
 
     std::string_view key() const override { return "criaturas"; }
 
     void advance(float dt) override {
-        if (habitat_.empty() || !(dt > 0) || !std::isfinite(dt)) return;
-        const Room& room = renderer_.room();
+        if (habitat_.empty()) return;
+        if (occurrence_) {
+            const double played = systems_.clock->played();
+            dt = float(played - std::exchange(lastPlayed_, played));
+        }
+        if (!(dt > 0) || !std::isfinite(dt)) return;
+        const Room& room = player_.house();
         if (room.shifted != lastShifted_) {
             lastShifted_ = room.shifted;
             habitat_.invalidate();
         }
         const auto npcs = player_.npcs();
+        if (occurrence_) targets_.changed(); // Elenco e corpos seguem o quadro atual, não a última mira.
         for (size_t i = 0; i < habitat_.size(); ++i) {
             Creature& c = habitat_.creature(i);
             if (hosts_[i].empty() || !c.alive()) continue;
@@ -236,16 +256,15 @@ public:
                     if (const auto pos = innerTargets_->at(*ht)) c.setHosted(true, *pos);
                 }
             }
-            for (const auto& npc : npcs) {
-                if (dead(npc) &&
-                    (npc.id == hosts_[i] || npc.id.ends_with("/" + hosts_[i]))) {
-                    c.hostDied();
-                    if (!c.alive()) {
-                        hosts_[i].clear();
-                        habitat_.setHost(i, {});
-                        emitCreatureEvents(i);
-                    }
-                    break;
+            const auto host = std::ranges::find_if(room.npcs, [&](const PlacedActor& npc) {
+                return npc.id == hosts_[i] || npc.id.ends_with("/" + hosts_[i]);
+            });
+            if (host != room.npcs.end() && dead(*host)) {
+                c.hostDied();
+                if (!c.alive()) {
+                    hosts_[i].clear();
+                    habitat_.setHost(i, {});
+                    emitCreatureEvents(i);
                 }
             }
         }
@@ -254,40 +273,47 @@ public:
         const glm::vec3 pFeet = player_.feet();
         const float pSpeed = glm::distance(pFeet, lastPlayerFeet_) / dt;
         lastPlayerFeet_ = pFeet;
-        crowd_.push_back({
+        const auto* clinic = systems_.people ? &systems_.people->clinic() : nullptr;
+        const bool seated = systems_.house && systems_.house->seat();
+        if (!occurrence_ || !clinic || clinic->canBeAttacked(seated)) crowd_.push_back({
             .id = 0,
             .name = "jogador",
             .feet = pFeet,
-            .height = Exploration::standing,
-            .radius = .3f,
-            .speed = pSpeed,
-            .effort = 0.f,
-            .voice = 0.f,
+            .height = occurrence_ ? std::max(.6f, view_.eye.y - pFeet.y + .1f) : Exploration::standing,
+            .radius = occurrence_ ? .25f : .3f,
+            .speed = occurrence_ ? 3.2f * player_.exertion() : pSpeed,
+            .effort = occurrence_ && clinic ? 1.f - clinic->stamina() : 0.f,
             .torch = view_.flashlight,
-            .alive = true,
-            .food = {},
         });
-        for (const auto& npc : npcs) {
-            int roomIdx = -1;
-            for (size_t k = 0; k < room.npcs.size(); ++k) {
-                if (room.npcs[k].id == npc.id) {
-                    roomIdx = int(k);
-                    break;
+        auto npc = npcs.begin();
+        for (size_t k = 0; k < room.npcs.size(); ++k) {
+            const auto& placed = room.npcs[k];
+            const PlacedActor* actor = npc != npcs.end() && npc->id == placed.id ? &*npc++ : nullptr;
+            if (!actor && (!occurrence_ || !innerTargets_ || player_.hidden(placed.id))) continue;
+            glm::vec3 feet = actor ? actor->feet : placed.feet;
+            float height = 1.7f, radius = .25f;
+            const auto target = innerTargets_ ? innerTargets_->named(placed.id) : std::nullopt;
+            if (occurrence_ && target) {
+                const Being* body = targets_.being(*target);
+                if (body && !body->visible) continue;
+                if (!actor && !body) continue;
+                const auto at = innerTargets_->at(*target);
+                if (!at) continue;
+                feet = *at;
+                if (body) {
+                    height = body->height;
+                    radius = body->radius;
                 }
-            }
-            if (roomIdx < 0) continue;
+            } else if (!actor) continue;
             crowd_.push_back({
-                .id = kFirstNpcPresence + roomIdx,
-                .name = npc.id,
-                .feet = npc.feet,
-                .height = 1.7f,
-                .radius = .25f,
-                .speed = 0.f,
-                .effort = 0.f,
-                .voice = 0.f,
-                .torch = false,
-                .alive = !dead(npc),
-                .food = {},
+                .id = kFirstNpcPresence + int(k),
+                .name = placed.id,
+                .feet = feet,
+                .height = height,
+                .radius = radius,
+                .speed = occurrence_ && actor && actor->walking ? NpcState::defaultSpeed : 0.f,
+                .voice = occurrence_ && actor ? actor->talk : 0.f,
+                .alive = !dead(actor ? *actor : placed, target),
             });
         }
 
@@ -295,7 +321,8 @@ public:
             for (size_t k = 0; k < room.things.size(); ++k) {
                 const Thing& thing = room.things[k];
                 if (thing.kind != Target::Kind::Object || player_.hidden(thing.id) || machine->property(thing.id, kFood) == 0) continue;
-                glm::vec3 at = innerTargets_->at(*innerTargets_->named(thing.id)).value_or(thing.at);
+                const auto target = innerTargets_->named(thing.id);
+                glm::vec3 at = target ? innerTargets_->at(*target).value_or(thing.at) : thing.at;
                 if (thing.body >= 0) at.y = room.bodies[size_t(thing.body)].top; // Dentro do móvel, ninguém a veria.
                 crowd_.push_back({.id = kFirstFoodPresence + int(k), .name = {}, .feet = at, .height = .15f,
                                   .radius = .1f, .alive = false, .food = kFood});
@@ -307,8 +334,10 @@ public:
 
         RoomLight light(room, view_);
         float left = std::min(dt, kMaxLeap);
-        while (left > 0.f) {
-            const float step = std::min(left, kMaxSubstep);
+        const int steps = int(std::ceil(left / kMaxSubstep));
+        const float substep = occurrence_ ? left / float(steps) : kMaxSubstep;
+        for (int n = 0; occurrence_ ? n < steps : left > 0.f; ++n) {
+            const float step = occurrence_ ? substep : std::min(left, substep);
             left -= step;
             habitat_.advance({room, view_, &acoustics_, light, crowd_, noises_, seals}, step);
             noises_.clear();
@@ -342,6 +371,7 @@ public:
                 std::erase_if(seen, [](const SeenPercept& one) { return one.left <= 0; });
             }
         }
+        targets_.changed();
     }
 
     void save(Json& out) const override {
@@ -360,14 +390,32 @@ public:
             throw std::invalid_argument("a parte \"criaturas\" do arquivo está errada");
         if (habitat_.empty())
             throw std::invalid_argument("esta cena não tem criaturas");
+        if (const auto& snapshot = in.at("habitat"); snapshot.is_object() && snapshot.contains("lista")) {
+            const auto& list = snapshot.at("lista");
+            if (!list.is_array() || list.size() != habitat_.size())
+                throw std::invalid_argument("a lista do habitat não corresponde às criaturas desta cena");
+            std::vector<bool> seen(habitat_.size());
+            for (const auto& entry : list) {
+                if (!entry.is_object() || !entry.contains("id") || !entry.at("id").is_string())
+                    throw std::invalid_argument("a lista do habitat contém uma criatura sem identificador");
+                const size_t i = findById(entry.at("id").get_ref<const std::string&>());
+                if (i == habitat_.size() || seen[i])
+                    throw std::invalid_argument("a lista do habitat contém uma criatura desconhecida ou repetida");
+                seen[i] = true;
+            }
+        }
         habitat_.check(in.at("habitat"));
         if (in.contains("hospedeiros")) {
             const Json& savedHosts = in.at("hospedeiros");
             if (!savedHosts.is_object())
                 throw std::invalid_argument("a parte \"criaturas\" do arquivo está errada");
             for (const auto& [cid, value] : savedHosts.items()) {
-                if (findById(cid) == habitat_.size() || !value.is_string() ||
-                    value.get_ref<const std::string&>().empty())
+                const auto id = value.is_string() ? std::string_view(value.get_ref<const std::string&>()) : std::string_view{};
+                const bool npc = !id.empty() && std::ranges::any_of(player_.house().things, [&](const Thing& actor) {
+                    return actor.kind == Target::Kind::Npc && (actor.id == id ||
+                           (actor.id.ends_with(id) && actor.id[actor.id.size() - id.size() - 1] == '/'));
+                });
+                if (findById(cid) == habitat_.size() || (!npc && id != "jogador"))
                     throw std::invalid_argument("a parte \"criaturas\" do arquivo está errada");
             }
         }
@@ -375,6 +423,9 @@ public:
 
     void load(const Json& in) override {
         if (habitat_.empty()) return;
+        if (occurrence_) lastPlayed_ = systems_.clock->played();
+        habitat_.invalidate();
+        targets_.changed();
         if (in.is_null()) {
             habitat_.restore(initialSnapshot_);
             hosts_ = initialHosts_;
@@ -384,19 +435,16 @@ public:
             return;
         }
         habitat_.restore(in.at("habitat"));
-        for (size_t i = 0; i < habitat_.size(); ++i) {
-            hosts_[i].clear();
-            habitat_.setHost(i, {});
-        }
+        for (auto& host : hosts_) host.clear();
         if (in.contains("hospedeiros")) {
             for (const auto& [cid, value] : in.at("hospedeiros").items()) {
                 const size_t i = findById(cid);
                 if (i < habitat_.size()) {
                     hosts_[i] = value.get<std::string>();
-                    habitat_.setHost(i, hosts_[i]);
                 }
             }
         }
+        for (size_t i = 0; i < habitat_.size(); ++i) habitat_.setHost(i, hosts_[i]);
         lastPlayerFeet_ = player_.feet();
         rememberPercepts();
     }
@@ -416,10 +464,11 @@ public:
                 s.model.height,
                 s.model.radius,
                 c.manifested(),
-                {},
+                "criatura_de_ficha",
                 c.alive(),
             });
             out.back().trappable = !s.bodiless;
+            out.back().shaped = occurrence_; // Na ocorrência, Case::touch compara as partes com a mira no elenco.
         }
     }
 
@@ -444,6 +493,12 @@ public:
         return true;
     }
 
+    std::string_view presence(int who) const {
+        if (!innerTargets_ || who < 0) return {};
+        if (who == 0) return "player"; // Nome que o controle usa para o jogador.
+        return innerTargets_->about(targetOf(who, {})).id;
+    }
+
     Habitat& habitat() { return habitat_; }
     const Habitat& habitat() const { return habitat_; }
 
@@ -457,6 +512,7 @@ private:
         }
         std::string saved(const Target& t) const override { return owner_.innerTargets_->saved(t); }
         std::optional<glm::vec3> at(const Target& t) const override { return owner_.innerTargets_->at(t); }
+        std::optional<glm::vec3> grip(const Target& t) const override { return owner_.innerTargets_->grip(t); }
         std::string_view name(const Target& t) const override { return owner_.innerTargets_->name(t); }
         About about(const Target& t) const override { return owner_.innerTargets_->about(t); }
         bool in(const Target& t, std::string_view group) const override { return owner_.innerTargets_->in(t, group); }
@@ -471,6 +527,7 @@ private:
         }
         Target player() const override { return owner_.innerTargets_->player(); }
         const Aim& aim() const override { return owner_.innerTargets_->aim(); }
+        const Aim& surface() const override { return owner_.innerTargets_->surface(); }
         std::string_view show(const Target& t, bool visible) override {
             if (t.kind != Target::Kind::Creature) return owner_.innerTargets_->show(t, visible);
             if (t.serial != 0 || t.index >= owner_.habitat_.size())
@@ -480,6 +537,7 @@ private:
                 owner_.emitDid(t.index, "escapou", {Target::Kind::Point, 0, 0, c.feet(), {0, 1, 0}}, 0.0, {});
             }
             c.setHidden(!visible);
+            owner_.targets_.changed();
             return {};
         }
         std::string_view move(const Target& t, const Target& to) override { return owner_.innerTargets_->move(t, to); }
@@ -495,24 +553,25 @@ private:
     }
 
     size_t creatureAt(const Target& t, std::string& error) const {
-        if (t.kind != Target::Kind::Creature || t.serial != 0 || t.index >= habitat_.size()) {
-            error = "o alvo não é uma criatura. Escolha uma criatura da cena.";
-            return habitat_.size();
+        if (t.kind == Target::Kind::Creature && t.serial == 0) {
+            if (t.index < habitat_.size()) return t.index;
+            if (occurrence_ && innerTargets_ && !innerTargets_->about(t).id.empty()) return habitat_.size();
         }
-        return t.index;
+        error = "o alvo não é uma criatura. Escolha uma criatura da cena.";
+        return habitat_.size();
     }
 
     Target targetOf(int presence, glm::vec3 point) const {
         if (presence == 0 && innerTargets_) return innerTargets_->player();
         if (presence >= kFirstFoodPresence && presence < Habitat::firstCreature && innerTargets_) {
-            const auto& things = renderer_.room().things;
+            const auto& things = player_.house().things;
             const size_t idx = size_t(presence - kFirstFoodPresence);
             if (idx < things.size()) {
                 if (const auto found = innerTargets_->named(things[idx].id)) return *found;
             }
         } else if (presence >= kFirstNpcPresence && presence < Habitat::firstCreature && innerTargets_) {
             const size_t idx = size_t(presence - kFirstNpcPresence);
-            const auto& npcs = renderer_.room().npcs;
+            const auto& npcs = player_.house().npcs;
             if (idx < npcs.size()) {
                 if (const auto found = innerTargets_->named(npcs[idx].id)) return *found;
             }
@@ -566,10 +625,10 @@ private:
     }
 
     // Morto na planta ou pelas regras da partida.
-    bool dead(const PlacedActor& npc) const {
+    bool dead(const PlacedActor& npc, std::optional<Target> target = std::nullopt) const {
         if (npc.motion == ResidentMotion::Die) return true;
         if (!systems_.people || !innerTargets_) return false;
-        const auto target = innerTargets_->named(npc.id);
+        if (!target) target = innerTargets_->named(npc.id);
         const auto state = target ? systems_.people->state(*target) : std::nullopt;
         return state && state->condition == Condition::Dead;
     }
@@ -589,14 +648,15 @@ private:
         const Target point{Target::Kind::Point, 0, 0, ev.point, {0, 1, 0}};
         switch (ev.kind) {
         case CreatureEvent::Kind::Noise:
-            if (ev.up != glm::vec3(0) && !s.bodiless) audio_.tread(ev.point, ev.up, ev.amount, s.model.height);
+            if (ev.up != glm::vec3(0) && !s.bodiless && (!occurrence_ || systems_.clock->pace() == 1))
+                audio_.tread(ev.point, ev.up, ev.amount, s.model.height);
             break;
         case CreatureEvent::Kind::Warning:
             emitDid(i, "vai atacar", targetOf(ev.presence, ev.point), 0.0, skillId(ev.skill));
             break;
         case CreatureEvent::Kind::Contact:
             if (ev.presence >= 0) emitDid(i, "acertou", targetOf(ev.presence, ev.point), ev.amount, skillId(ev.skill), ev.point);
-            else emitDid(i, "bateu na casa", point, ev.destruction, skillId(ev.skill));
+            else emitDid(i, "bateu na casa", {.kind = Target::Kind::Point, .point = ev.point}, ev.destruction, skillId(ev.skill));
             break;
         case CreatureEvent::Kind::Lost: {
             std::string_view name;
@@ -646,12 +706,13 @@ private:
 
     Systems& systems_;
     Exploration& player_;
-    Renderer& renderer_;
+    SceneTargets& targets_;
     Acoustics& acoustics_;
     Audio& audio_;
     View& view_;
     Targets* innerTargets_ = nullptr;
     TargetBridge bridge_;
+    const bool occurrence_;
     Habitat habitat_;
     Json initialSnapshot_;
     std::vector<std::string> hosts_, initialHosts_;
@@ -661,6 +722,7 @@ private:
     std::vector<std::vector<SeenPercept>> seenPercepts_;
     uint32_t lastShifted_ = 0;
     glm::vec3 lastPlayerFeet_{};
+    double lastPlayed_{};
     EventId didEvent_{}, sensedEvent_{};
 };
 
@@ -682,6 +744,10 @@ Habitat* beastsHabitat(Beasts& beasts) {
 
 const Habitat* beastsHabitat(const Beasts& beasts) {
     return &static_cast<const SceneBeasts&>(beasts).habitat();
+}
+
+std::string_view beastsPresence(const Beasts& beasts, int presence) {
+    return static_cast<const SceneBeasts&>(beasts).presence(presence);
 }
 
 void beastsDowned(const Beasts& beasts, std::vector<Downed>& out) {
